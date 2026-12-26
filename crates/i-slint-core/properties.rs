@@ -4,141 +4,13 @@
 /*!
     Property binding engine.
 
-    The current implementation uses lots of heap allocation but that can be optimized later using
-    thin dst container, and intrusive linked list
+    Each binding is an allocation, and has one more for the records of what it depends on
 */
 
 // cSpell: ignore rustflags
 
 #![allow(unsafe_code)]
 #![warn(missing_docs)]
-
-/// A singly linked list whose nodes are pinned in raw allocations.
-/// Nodes are also referenced through external raw pointers in the
-/// dependency tracking system.
-mod single_linked_list_pin {
-    #![allow(unsafe_code)]
-    use core::cell::Cell;
-    use core::mem::ManuallyDrop;
-    use core::pin::Pin;
-    use core::ptr::NonNull;
-
-    type NodePtr<T> = Option<NonNull<SingleLinkedListPinNode<T>>>;
-    struct SingleLinkedListPinNode<T> {
-        next: NodePtr<T>,
-        value: T,
-    }
-
-    pub struct SingleLinkedListPinHead<T>(NodePtr<T>);
-    impl<T> Default for SingleLinkedListPinHead<T> {
-        fn default() -> Self {
-            Self::new()
-        }
-    }
-
-    impl<T> Drop for SingleLinkedListPinHead<T> {
-        fn drop(&mut self) {
-            // Iterative drop to avoid stack overflow on long lists.
-            let mut cur = self.0.take();
-            while let Some(node) = cur {
-                // Safety: we own this node.
-                // drop_in_place keeps the value at its pinned address.
-                unsafe {
-                    cur = (*node.as_ptr()).next;
-                    core::ptr::drop_in_place(&raw mut (*node.as_ptr()).value);
-                    alloc::alloc::dealloc(
-                        node.as_ptr().cast(),
-                        core::alloc::Layout::new::<SingleLinkedListPinNode<T>>(),
-                    );
-                }
-            }
-        }
-    }
-
-    impl<T> SingleLinkedListPinHead<T> {
-        pub const fn new() -> Self {
-            Self(None)
-        }
-
-        pub fn push_front(&mut self, value: T) -> Pin<&T> {
-            let node = SingleLinkedListPinNode { next: self.0.take(), value };
-            // Safety: raw allocation, written once and never moved
-            let ptr = unsafe {
-                let layout = core::alloc::Layout::new::<SingleLinkedListPinNode<T>>();
-                let mem = alloc::alloc::alloc(layout) as *mut SingleLinkedListPinNode<T>;
-                assert!(!mem.is_null(), "allocation failed");
-                core::ptr::write(mem, node);
-                NonNull::new_unchecked(mem)
-            };
-            self.0 = Some(ptr);
-            // Safety: the value is pinned because we never move it out of the allocation
-            unsafe { Pin::new_unchecked(&(*ptr.as_ptr()).value) }
-        }
-
-        /// Like `push_front`, but moves the first node of `pool` to the front of this list
-        /// instead of allocating one, if there is one. The node keeps its value, and `value`
-        /// is dropped.
-        pub fn push_front_from(&mut self, pool: &Cell<ManuallyDrop<Self>>, value: T) -> Pin<&T> {
-            let mut nodes = pool.take();
-            let Some(node) = nodes.0 else {
-                return self.push_front(value);
-            };
-            // Safety: `node` is a valid allocation that `nodes` owned and this list owns now.
-            unsafe {
-                nodes.0 = (*node.as_ptr()).next;
-                pool.set(nodes);
-                (*node.as_ptr()).next = self.0;
-                self.0 = Some(node);
-                Pin::new_unchecked(&(*node.as_ptr()).value)
-            }
-        }
-
-        #[allow(unused)]
-        pub fn iter(&self) -> impl Iterator<Item = Pin<&T>> {
-            struct I<'a, T>(&'a NodePtr<T>);
-
-            impl<'a, T> Iterator for I<'a, T> {
-                type Item = Pin<&'a T>;
-                fn next(&mut self) -> Option<Self::Item> {
-                    if let Some(node) = self.0 {
-                        // Safety: node is a valid allocation we own
-                        let r = unsafe { Pin::new_unchecked(&(*node.as_ptr()).value) };
-                        self.0 = unsafe { &(*node.as_ptr()).next };
-                        Some(r)
-                    } else {
-                        None
-                    }
-                }
-            }
-            I(&self.0)
-        }
-
-        /// Returns true if the list is empty
-        pub fn is_empty(&self) -> bool {
-            self.0.is_none()
-        }
-    }
-
-    #[test]
-    fn test_list() {
-        let mut head = SingleLinkedListPinHead::default();
-        head.push_front(1);
-        head.push_front(2);
-        head.push_front(3);
-        assert_eq!(
-            head.iter().map(|x: Pin<&i32>| *x.get_ref()).collect::<std::vec::Vec<i32>>(),
-            std::vec![3, 2, 1]
-        );
-    }
-    #[test]
-    fn big_list() {
-        // should not stack overflow
-        let mut head = SingleLinkedListPinHead::default();
-        for x in 0..100000 {
-            head.push_front(x);
-        }
-    }
-}
 
 pub(crate) mod dependency_tracker {
     //! This module contains an implementation of a double linked list that can be used
@@ -280,10 +152,6 @@ pub(crate) mod dependency_tracker {
             Self { next: Cell::new(core::ptr::null()), prev: Cell::new(core::ptr::null()), binding }
         }
 
-        pub fn binding(&self) -> &T {
-            &self.binding
-        }
-
         /// Assert that the invariant of `next` and `prev` are met.
         pub fn debug_assert_valid(&self) {
             // Under Miri with Tree Borrows, reading through prev/next creates
@@ -320,6 +188,26 @@ pub(crate) mod dependency_tracker {
             }
             self.prev.set(core::ptr::null());
             self.next.set(core::ptr::null());
+        }
+    }
+
+    impl<T: Copy> DependencyNode<T> {
+        /// Moves the node to other memory and mends the list it is in.
+        ///
+        /// Safety: `from` is a valid node and `to` valid for writes and aligned.
+        /// There is no node in `from` any more afterwards.
+        pub unsafe fn mem_move(from: *mut Self, to: *mut Self) {
+            unsafe {
+                (*from).debug_assert_valid();
+                to.write(from.read());
+                if let Some(prev) = (*to).prev.get().as_ref() {
+                    prev.set(to);
+                }
+                if let Some(next) = (*to).next.get().as_ref() {
+                    next.prev.set(&raw const (*to).next);
+                }
+                (*to).debug_assert_valid();
+            }
         }
     }
 
@@ -415,54 +303,32 @@ impl<T, F: Fn(&mut T) -> BindingResult> BindingCallable<T> for F {
     }
 }
 
-/// Stores a raw pointer to the binding currently being evaluated,
-/// and the nodes of its previous evaluation that new nodes are taken from first.
+/// Stores a raw pointer to the binding currently being evaluated
 mod current_binding_storage {
     use super::BindingHolder;
-    use super::DependencyNode;
-    use super::single_linked_list_pin::SingleLinkedListPinHead;
     use core::cell::Cell;
-    use core::mem::ManuallyDrop;
-
-    pub(super) type Nodes = SingleLinkedListPinHead<DependencyNode>;
-
-    /// The nodes of the previous evaluation of the current binding. A read takes one before it
-    /// allocates. `ManuallyDrop` keeps this free of a `Drop`, so the thread-local has no
-    /// destructor and doesn't panic when read at thread exit.
-    type Pool = Cell<ManuallyDrop<Nodes>>;
 
     fn set_in<T>(
         current: &Cell<*const BindingHolder>,
-        current_pool: &Pool,
         binding: Option<*const BindingHolder>,
-        pool: Nodes,
         f: impl FnOnce() -> T,
     ) -> T {
         let old = current.replace(binding.unwrap_or(core::ptr::null()));
-        let old_pool = current_pool.replace(ManuallyDrop::new(pool));
-        let res = f();
-        current.set(old);
-        // The nodes that were not reused are dropped, which unlinks them.
-        drop(ManuallyDrop::into_inner(current_pool.replace(old_pool)));
-        res
+        // Also when `f` panics, as the binding may be gone afterwards.
+        scopeguard::defer! { current.set(old); }
+        f()
     }
 
     #[cfg(feature = "std")]
     std::thread_local! {
         static CURRENT_BINDING: Cell<*const BindingHolder> = const { Cell::new(core::ptr::null()) };
-        static CURRENT_POOL: Pool = const { Cell::new(ManuallyDrop::new(Nodes::new())) };
     }
 
-    /// Runs `f` with `binding` as the current binding, and `pool` as the nodes it takes first.
+    /// Runs `f` with `binding` as the current binding. Use [`BindingHolder::track`] for one that
+    /// isn't `None`, as it needs a place for its nodes.
     #[cfg(feature = "std")]
-    pub(super) fn set<T>(
-        binding: Option<*const BindingHolder>,
-        pool: Nodes,
-        f: impl FnOnce() -> T,
-    ) -> T {
-        CURRENT_BINDING.with(|current| {
-            CURRENT_POOL.with(|current_pool| set_in(current, current_pool, binding, pool, f))
-        })
+    pub(super) fn set<T>(binding: Option<*const BindingHolder>, f: impl FnOnce() -> T) -> T {
+        CURRENT_BINDING.with(|current| set_in(current, binding, f))
     }
 
     #[cfg(feature = "std")]
@@ -473,17 +339,9 @@ mod current_binding_storage {
         })
     }
 
-    #[cfg(feature = "std")]
-    pub(super) fn with_pool<T>(f: impl FnOnce(&Pool) -> T) -> T {
-        CURRENT_POOL.with(f)
-    }
-
     #[cfg(all(not(feature = "std"), feature = "unsafe-single-threaded"))]
     static CURRENT_BINDING: ScopedRawPtr<*const BindingHolder> =
         ScopedRawPtr(Cell::new(core::ptr::null()));
-    #[cfg(all(not(feature = "std"), feature = "unsafe-single-threaded"))]
-    static CURRENT_POOL: ScopedRawPtr<ManuallyDrop<Nodes>> =
-        ScopedRawPtr(Cell::new(ManuallyDrop::new(Nodes::new())));
 
     #[cfg(all(not(feature = "std"), feature = "unsafe-single-threaded"))]
     struct ScopedRawPtr<T>(Cell<T>);
@@ -494,12 +352,8 @@ mod current_binding_storage {
     unsafe impl<T> Sync for ScopedRawPtr<T> {}
 
     #[cfg(all(not(feature = "std"), feature = "unsafe-single-threaded"))]
-    pub(super) fn set<T>(
-        binding: Option<*const BindingHolder>,
-        pool: Nodes,
-        f: impl FnOnce() -> T,
-    ) -> T {
-        set_in(&CURRENT_BINDING.0, &CURRENT_POOL.0, binding, pool, f)
+    pub(super) fn set<T>(binding: Option<*const BindingHolder>, f: impl FnOnce() -> T) -> T {
+        set_in(&CURRENT_BINDING.0, binding, f)
     }
 
     #[cfg(all(not(feature = "std"), feature = "unsafe-single-threaded"))]
@@ -507,16 +361,11 @@ mod current_binding_storage {
         let ptr = CURRENT_BINDING.0.get();
         f(if ptr.is_null() { None } else { Some(ptr) })
     }
-
-    #[cfg(all(not(feature = "std"), feature = "unsafe-single-threaded"))]
-    pub(super) fn with_pool<T>(f: impl FnOnce(&Pool) -> T) -> T {
-        f(&CURRENT_POOL.0)
-    }
 }
 
 /// Evaluate a function without registering any property dependencies.
 pub fn evaluate_no_tracking<T>(f: impl FnOnce() -> T) -> T {
-    current_binding_storage::set(None, Default::default(), f)
+    current_binding_storage::set(None, f)
 }
 
 /// Returns true if a binding is currently being evaluated
@@ -532,8 +381,7 @@ struct BindingHolder<B = ()> {
     dependencies: Cell<*mut ()>,
     /// Nodes that link this binding into the dependency lists of
     /// the properties it reads.
-    /// UnsafeCell allows in-place mutation without moving the allocation.
-    dep_nodes: UnsafeCell<single_linked_list_pin::SingleLinkedListPinHead<DependencyNode>>,
+    dep_nodes: DependencyNodes,
     vtable: &'static BindingVTable,
     /// The binding is dirty and need to be re_evaluated
     dirty: Cell<bool>,
@@ -557,25 +405,20 @@ impl BindingHolder {
         if dependents.first() == Some(self_ptr) {
             return;
         }
-        let node = DependencyNode::new(self_ptr);
         // Safety: self_ptr is valid and pinned
-        let dep_nodes = unsafe { &mut *(*self_ptr).dep_nodes.get() };
-        let node = current_binding_storage::with_pool(|pool| dep_nodes.push_front_from(pool, node));
-        debug_assert!(*node.binding() == self_ptr, "the pool has the nodes of another binding");
+        let node = unsafe { (*self_ptr).dep_nodes.push(self_ptr) };
         dependents.append(node);
     }
 
-    /// Takes the nodes of the previous evaluation, for the next one to reuse.
-    /// They are unlinked from the properties they were read from, so that those don't notify
-    /// the binding during the evaluation, as if the nodes were dropped.
+    /// Runs `f`, and makes the binding depend on the properties that it reads, and on no others.
     ///
-    /// Safety: `self_ptr` is valid and pinned.
-    unsafe fn take_dep_nodes(self_ptr: *const BindingHolder) -> current_binding_storage::Nodes {
-        let nodes = core::mem::take(unsafe { &mut *(*self_ptr).dep_nodes.get() });
-        for node in nodes.iter() {
-            node.remove();
+    /// Safety: `self_ptr` is valid and pinned, and stays so until this returns.
+    unsafe fn track<R>(self_ptr: *const BindingHolder, f: impl FnOnce() -> R) -> R {
+        unsafe {
+            DependencyNodes::evaluate(&raw const (*self_ptr).dep_nodes, || {
+                current_binding_storage::set(Some(self_ptr), f)
+            })
         }
-        nodes
     }
 }
 
@@ -875,9 +718,8 @@ impl PropertyHandle {
                 // Safety: binding is Some so binding_ptr is too
                 let binding_ptr = unsafe { binding_ptr.unwrap_unchecked() };
 
-                let pool = unsafe { BindingHolder::take_dep_nodes(binding_ptr) };
                 let r = unsafe {
-                    current_binding_storage::set(Some(binding_ptr), pool, || {
+                    BindingHolder::track(binding_ptr, || {
                         ((*binding_ptr).vtable.evaluate)(binding_ptr, value as *mut c_void)
                     })
                 };
@@ -1334,9 +1176,11 @@ fn properties_simple_test() {
 }
 
 mod change_tracker;
+mod dependency_nodes;
 mod erased_bindings;
 mod two_way_binding;
 pub use change_tracker::*;
+use dependency_nodes::DependencyNodes;
 pub use erased_bindings::*;
 mod properties_animations;
 pub use properties_animations::*;
@@ -1484,8 +1328,7 @@ impl<const NEEDS_SET_DIRTY: bool, DirtyHandler: PropertyDirtyHandler>
 
     /// Registers this property tracker as a dependency to the current binding being evaluated.
     pub fn register_as_dependency_to_current_binding(self: Pin<&Self>) {
-        // Safety: only reading dep_nodes, not moving it
-        if !NEEDS_SET_DIRTY && unsafe { (*self.holder.dep_nodes.get()).is_empty() } {
+        if !NEEDS_SET_DIRTY && self.holder.dep_nodes.is_empty() {
             return;
         }
         current_binding_storage::with(|cur_binding| {
@@ -1526,9 +1369,8 @@ impl<const NEEDS_SET_DIRTY: bool, DirtyHandler: PropertyDirtyHandler>
     /// any changes to accessed properties will not propagate to the other tracker.
     pub fn evaluate_as_dependency_root<R>(self: Pin<&Self>, f: impl FnOnce() -> R) -> R {
         let holder_ptr = &raw const self.holder as *const BindingHolder;
-        let pool = unsafe { BindingHolder::take_dep_nodes(holder_ptr) };
-
-        let r = current_binding_storage::set(Some(holder_ptr), pool, f);
+        // Safety: self is pinned, and borrowed until this returns
+        let r = unsafe { BindingHolder::track(holder_ptr, f) };
         self.holder.dirty.set(false);
         r
     }
@@ -1699,13 +1541,8 @@ fn test_property_dirty_handler() {
 }
 
 #[test]
-fn test_evaluating_again_reuses_nodes_and_drops_the_unread_ones() {
-    fn node_addresses(tracker: &PropertyTracker) -> std::vec::Vec<usize> {
-        // Safety: nothing else accesses the list in this test.
-        unsafe { (*tracker.holder.dep_nodes.get()).iter() }
-            .map(|node| &*node as *const DependencyNode as usize)
-            .collect()
-    }
+fn test_evaluating_again_drops_the_nodes_that_are_not_read() {
+    let nodes = |tracker: &PropertyTracker| tracker.holder.dep_nodes.iter().count();
 
     let tracker = Box::pin(<PropertyTracker>::default());
     let mode = Box::pin(Property::new(0));
@@ -1722,15 +1559,12 @@ fn test_evaluating_again_reuses_nodes_and_drops_the_unread_ones() {
     };
 
     evaluate();
-    let first = node_addresses(&tracker);
-    assert_eq!(first.len(), 3);
+    assert_eq!(nodes(&tracker), 3);
 
-    // Fewer reads: the nodes of the reads are nodes from before, and the others are gone.
+    // Fewer reads: the nodes of the others are gone.
     mode.as_ref().set(1);
     evaluate();
-    let second = node_addresses(&tracker);
-    assert_eq!(second.len(), 2);
-    assert!(second.iter().all(|node| first.contains(node)));
+    assert_eq!(nodes(&tracker), 2);
 
     // The properties that are not read any more don't notify the tracker.
     a.as_ref().set(1);
@@ -1739,12 +1573,10 @@ fn test_evaluating_again_reuses_nodes_and_drops_the_unread_ones() {
     c.as_ref().set(1);
     assert!(tracker.as_ref().is_dirty());
 
-    // More reads than nodes: the nodes from before are used, and new ones are made.
+    // More reads than nodes: new ones are made.
     mode.as_ref().set(2);
     evaluate();
-    let third = node_addresses(&tracker);
-    assert_eq!(third.len(), 4);
-    assert!(second.iter().all(|node| third.contains(node)));
+    assert_eq!(nodes(&tracker), 4);
 }
 
 #[test]
@@ -1757,8 +1589,7 @@ fn test_reading_a_property_again_adds_no_node() {
             .as_ref()
             .evaluate(|| a.as_ref().get() + a.as_ref().get() + b.as_ref().get() + a.as_ref().get())
     };
-    // Safety: nothing else accesses the list in this test.
-    let nodes = || unsafe { (*tracker.holder.dep_nodes.get()).iter() }.count();
+    let nodes = || tracker.holder.dep_nodes.iter().count();
 
     assert_eq!(evaluate(), 5);
     assert_eq!(nodes(), 2);

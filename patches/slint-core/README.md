@@ -107,7 +107,7 @@ On iOS every scroll view gives as it is pulled past its edge. A list of Slint
 ## Sources and adaptation
 
 `crates/i-slint-core` is the published 1.19.1 archive, revision
-`5d235f5fbf237c74d18c1c6af4dd1821fe46acd0`, plus thirty-one patches. The
+`5d235f5fbf237c74d18c1c6af4dd1821fe46acd0`, plus thirty-five patches. The
 ninth, the eleventh, the twelfth, the sixteenth, the eighteenth and the
 twenty-second bring Slint's own changes, the others are ours.
 
@@ -190,7 +190,7 @@ from the patched compiler needs; see `patches/slint-compiler/README.md`.
 `0012-reuse-dependency-nodes.patch` takes the nodes of the last evaluation
 first and allocates only those that are missing. It is
 [Slint #15230](https://github.com/slint-ui/slint/pull/15230), merged after
-1.19.1, without its integration test.
+1.19.1, without its integration test. `0043` replaces its pool.
 
 `0013-fewer-function-tables.patch` creates the element of an `if`, and lets go
 of a component's items, without passing closures and iterators as trait objects.
@@ -416,6 +416,13 @@ shaped and its lines are broken, and its layouts stay in the cache with what
 they didn't use. A short text took 5018 bytes and takes 2923. Only a text whose
 number of lines changed is copied, not one that is drawn again.
 
+`0043-dependencies-in-one-block.patch` keeps what a binding depends on in one
+block of memory. Each dependency was an allocation of its own, 24 bytes that
+took 48, and the app has over eleven thousand. A binding with a single one now
+takes 24 bytes for it, and one with more a block of just their number. While a
+binding is evaluated again, its places are used again in order, so a binding
+that reads the same properties as before allocates nothing.
+
 `0050-bindings-through-one-call.patch` installs a component's bindings and
 callback handlers through functions that are not copied into each place. The
 generated code calls them about once per binding. It goes together with
@@ -464,3 +471,24 @@ workspace exclusion, the `.gitattributes` entry, the verifier, its CI step, and
 its paragraph in
 `THIRD_PARTY_NOTICES.md`. Then update the three lockfiles and
 `packaging/flatpak/cargo-sources.json`.
+eighteenth and the twenty-second patch. The thirteenth, the fourteenth, the one
+for dependencies in one block and the one for bindings only save memory and
+time, and don't have to outlive the others. When a Slint release keeps flings
+with reduced motion, scrolls a `Flickable` for a drag near its edge, reports a
+reliable layer texture limit, places the Android text menu of read-only text,
+shows an image the application draws at the size it takes, lets the application
+choose its own motion preference, stops blinking the text cursor after a while,
+doesn't repaint an input of which nothing shows, gives a list's rows the swipes
+across them and a list the quick drags over its scroll bar, keeps a touch when
+the mouse pointer leaves, lets the application ask for the keyboard, clicks
+nothing with two fingers, gives the hover to what is under the mouse after
+scrolling, keeps a step of the wheel in view, keeps the cursor's line of a tall
+text input in view, tells the backend when an input is pressed and which part of
+it shows, lets a list on iOS give at its top, taps nothing with a finger that
+stops a list, takes a swipe by the finger's own times, asks the application
+where the text is that it draws itself, places each end of a selection beside
+its own letter, pastes a line without its line break and asks the font for emoji
+first for an emoji, remove the vendored crate, this directory, the three
+manifest patches, the root workspace exclusion, the `.gitattributes` entry, the
+verifier, its CI step, and its paragraph in `THIRD_PARTY_NOTICES.md`. Then
+update the three lockfiles and `packaging/flatpak/cargo-sources.json`.

@@ -1,0 +1,1207 @@
+diff --git a/crates/i-slint-core/properties.rs b/crates/i-slint-core/properties.rs
+index 03d6ddb08..932befa8e 100644
+--- a/crates/i-slint-core/properties.rs
++++ b/crates/i-slint-core/properties.rs
+@@ -4,8 +4,7 @@
+ /*!
+     Property binding engine.
+ 
+-    The current implementation uses lots of heap allocation but that can be optimized later using
+-    thin dst container, and intrusive linked list
++    Each binding is an allocation, and has one more for the records of what it depends on
+ */
+ 
+ // cSpell: ignore rustflags
+@@ -13,133 +12,6 @@
+ #![allow(unsafe_code)]
+ #![warn(missing_docs)]
+ 
+-/// A singly linked list whose nodes are pinned in raw allocations.
+-/// Nodes are also referenced through external raw pointers in the
+-/// dependency tracking system.
+-mod single_linked_list_pin {
+-    #![allow(unsafe_code)]
+-    use core::cell::Cell;
+-    use core::mem::ManuallyDrop;
+-    use core::pin::Pin;
+-    use core::ptr::NonNull;
+-
+-    type NodePtr<T> = Option<NonNull<SingleLinkedListPinNode<T>>>;
+-    struct SingleLinkedListPinNode<T> {
+-        next: NodePtr<T>,
+-        value: T,
+-    }
+-
+-    pub struct SingleLinkedListPinHead<T>(NodePtr<T>);
+-    impl<T> Default for SingleLinkedListPinHead<T> {
+-        fn default() -> Self {
+-            Self::new()
+-        }
+-    }
+-
+-    impl<T> Drop for SingleLinkedListPinHead<T> {
+-        fn drop(&mut self) {
+-            // Iterative drop to avoid stack overflow on long lists.
+-            let mut cur = self.0.take();
+-            while let Some(node) = cur {
+-                // Safety: we own this node.
+-                // drop_in_place keeps the value at its pinned address.
+-                unsafe {
+-                    cur = (*node.as_ptr()).next;
+-                    core::ptr::drop_in_place(&raw mut (*node.as_ptr()).value);
+-                    alloc::alloc::dealloc(
+-                        node.as_ptr().cast(),
+-                        core::alloc::Layout::new::<SingleLinkedListPinNode<T>>(),
+-                    );
+-                }
+-            }
+-        }
+-    }
+-
+-    impl<T> SingleLinkedListPinHead<T> {
+-        pub const fn new() -> Self {
+-            Self(None)
+-        }
+-
+-        pub fn push_front(&mut self, value: T) -> Pin<&T> {
+-            let node = SingleLinkedListPinNode { next: self.0.take(), value };
+-            // Safety: raw allocation, written once and never moved
+-            let ptr = unsafe {
+-                let layout = core::alloc::Layout::new::<SingleLinkedListPinNode<T>>();
+-                let mem = alloc::alloc::alloc(layout) as *mut SingleLinkedListPinNode<T>;
+-                assert!(!mem.is_null(), "allocation failed");
+-                core::ptr::write(mem, node);
+-                NonNull::new_unchecked(mem)
+-            };
+-            self.0 = Some(ptr);
+-            // Safety: the value is pinned because we never move it out of the allocation
+-            unsafe { Pin::new_unchecked(&(*ptr.as_ptr()).value) }
+-        }
+-
+-        /// Like `push_front`, but moves the first node of `pool` to the front of this list
+-        /// instead of allocating one, if there is one. The node keeps its value, and `value`
+-        /// is dropped.
+-        pub fn push_front_from(&mut self, pool: &Cell<ManuallyDrop<Self>>, value: T) -> Pin<&T> {
+-            let mut nodes = pool.take();
+-            let Some(node) = nodes.0 else {
+-                return self.push_front(value);
+-            };
+-            // Safety: `node` is a valid allocation that `nodes` owned and this list owns now.
+-            unsafe {
+-                nodes.0 = (*node.as_ptr()).next;
+-                pool.set(nodes);
+-                (*node.as_ptr()).next = self.0;
+-                self.0 = Some(node);
+-                Pin::new_unchecked(&(*node.as_ptr()).value)
+-            }
+-        }
+-
+-        #[allow(unused)]
+-        pub fn iter(&self) -> impl Iterator<Item = Pin<&T>> {
+-            struct I<'a, T>(&'a NodePtr<T>);
+-
+-            impl<'a, T> Iterator for I<'a, T> {
+-                type Item = Pin<&'a T>;
+-                fn next(&mut self) -> Option<Self::Item> {
+-                    if let Some(node) = self.0 {
+-                        // Safety: node is a valid allocation we own
+-                        let r = unsafe { Pin::new_unchecked(&(*node.as_ptr()).value) };
+-                        self.0 = unsafe { &(*node.as_ptr()).next };
+-                        Some(r)
+-                    } else {
+-                        None
+-                    }
+-                }
+-            }
+-            I(&self.0)
+-        }
+-
+-        /// Returns true if the list is empty
+-        pub fn is_empty(&self) -> bool {
+-            self.0.is_none()
+-        }
+-    }
+-
+-    #[test]
+-    fn test_list() {
+-        let mut head = SingleLinkedListPinHead::default();
+-        head.push_front(1);
+-        head.push_front(2);
+-        head.push_front(3);
+-        assert_eq!(
+-            head.iter().map(|x: Pin<&i32>| *x.get_ref()).collect::<std::vec::Vec<i32>>(),
+-            std::vec![3, 2, 1]
+-        );
+-    }
+-    #[test]
+-    fn big_list() {
+-        // should not stack overflow
+-        let mut head = SingleLinkedListPinHead::default();
+-        for x in 0..100000 {
+-            head.push_front(x);
+-        }
+-    }
+-}
+-
+ pub(crate) mod dependency_tracker {
+     //! This module contains an implementation of a double linked list that can be used
+     //! to track dependency, such that when a node is dropped, the nodes are automatically
+@@ -280,10 +152,6 @@ pub(crate) mod dependency_tracker {
+             Self { next: Cell::new(core::ptr::null()), prev: Cell::new(core::ptr::null()), binding }
+         }
+ 
+-        pub fn binding(&self) -> &T {
+-            &self.binding
+-        }
+-
+         /// Assert that the invariant of `next` and `prev` are met.
+         pub fn debug_assert_valid(&self) {
+             // Under Miri with Tree Borrows, reading through prev/next creates
+@@ -323,6 +191,26 @@ pub(crate) mod dependency_tracker {
+         }
+     }
+ 
++    impl<T: Copy> DependencyNode<T> {
++        /// Moves the node to other memory and mends the list it is in.
++        ///
++        /// Safety: `from` is a valid node and `to` valid for writes and aligned.
++        /// There is no node in `from` any more afterwards.
++        pub unsafe fn mem_move(from: *mut Self, to: *mut Self) {
++            unsafe {
++                (*from).debug_assert_valid();
++                to.write(from.read());
++                if let Some(prev) = (*to).prev.get().as_ref() {
++                    prev.set(to);
++                }
++                if let Some(next) = (*to).next.get().as_ref() {
++                    next.prev.set(&raw const (*to).next);
++                }
++                (*to).debug_assert_valid();
++            }
++        }
++    }
++
+     impl<T> Drop for DependencyNode<T> {
+         fn drop(&mut self) {
+             self.remove();
+@@ -415,54 +303,32 @@ impl<T, F: Fn(&mut T) -> BindingResult> BindingCallable<T> for F {
+     }
+ }
+ 
+-/// Stores a raw pointer to the binding currently being evaluated,
+-/// and the nodes of its previous evaluation that new nodes are taken from first.
++/// Stores a raw pointer to the binding currently being evaluated
+ mod current_binding_storage {
+     use super::BindingHolder;
+-    use super::DependencyNode;
+-    use super::single_linked_list_pin::SingleLinkedListPinHead;
+     use core::cell::Cell;
+-    use core::mem::ManuallyDrop;
+-
+-    pub(super) type Nodes = SingleLinkedListPinHead<DependencyNode>;
+-
+-    /// The nodes of the previous evaluation of the current binding. A read takes one before it
+-    /// allocates. `ManuallyDrop` keeps this free of a `Drop`, so the thread-local has no
+-    /// destructor and doesn't panic when read at thread exit.
+-    type Pool = Cell<ManuallyDrop<Nodes>>;
+ 
+     fn set_in<T>(
+         current: &Cell<*const BindingHolder>,
+-        current_pool: &Pool,
+         binding: Option<*const BindingHolder>,
+-        pool: Nodes,
+         f: impl FnOnce() -> T,
+     ) -> T {
+         let old = current.replace(binding.unwrap_or(core::ptr::null()));
+-        let old_pool = current_pool.replace(ManuallyDrop::new(pool));
+-        let res = f();
+-        current.set(old);
+-        // The nodes that were not reused are dropped, which unlinks them.
+-        drop(ManuallyDrop::into_inner(current_pool.replace(old_pool)));
+-        res
++        // Also when `f` panics, as the binding may be gone afterwards.
++        scopeguard::defer! { current.set(old); }
++        f()
+     }
+ 
+     #[cfg(feature = "std")]
+     std::thread_local! {
+         static CURRENT_BINDING: Cell<*const BindingHolder> = const { Cell::new(core::ptr::null()) };
+-        static CURRENT_POOL: Pool = const { Cell::new(ManuallyDrop::new(Nodes::new())) };
+     }
+ 
+-    /// Runs `f` with `binding` as the current binding, and `pool` as the nodes it takes first.
++    /// Runs `f` with `binding` as the current binding. Use [`BindingHolder::track`] for one that
++    /// isn't `None`, as it needs a place for its nodes.
+     #[cfg(feature = "std")]
+-    pub(super) fn set<T>(
+-        binding: Option<*const BindingHolder>,
+-        pool: Nodes,
+-        f: impl FnOnce() -> T,
+-    ) -> T {
+-        CURRENT_BINDING.with(|current| {
+-            CURRENT_POOL.with(|current_pool| set_in(current, current_pool, binding, pool, f))
+-        })
++    pub(super) fn set<T>(binding: Option<*const BindingHolder>, f: impl FnOnce() -> T) -> T {
++        CURRENT_BINDING.with(|current| set_in(current, binding, f))
+     }
+ 
+     #[cfg(feature = "std")]
+@@ -473,17 +339,9 @@ mod current_binding_storage {
+         })
+     }
+ 
+-    #[cfg(feature = "std")]
+-    pub(super) fn with_pool<T>(f: impl FnOnce(&Pool) -> T) -> T {
+-        CURRENT_POOL.with(f)
+-    }
+-
+     #[cfg(all(not(feature = "std"), feature = "unsafe-single-threaded"))]
+     static CURRENT_BINDING: ScopedRawPtr<*const BindingHolder> =
+         ScopedRawPtr(Cell::new(core::ptr::null()));
+-    #[cfg(all(not(feature = "std"), feature = "unsafe-single-threaded"))]
+-    static CURRENT_POOL: ScopedRawPtr<ManuallyDrop<Nodes>> =
+-        ScopedRawPtr(Cell::new(ManuallyDrop::new(Nodes::new())));
+ 
+     #[cfg(all(not(feature = "std"), feature = "unsafe-single-threaded"))]
+     struct ScopedRawPtr<T>(Cell<T>);
+@@ -494,12 +352,8 @@ mod current_binding_storage {
+     unsafe impl<T> Sync for ScopedRawPtr<T> {}
+ 
+     #[cfg(all(not(feature = "std"), feature = "unsafe-single-threaded"))]
+-    pub(super) fn set<T>(
+-        binding: Option<*const BindingHolder>,
+-        pool: Nodes,
+-        f: impl FnOnce() -> T,
+-    ) -> T {
+-        set_in(&CURRENT_BINDING.0, &CURRENT_POOL.0, binding, pool, f)
++    pub(super) fn set<T>(binding: Option<*const BindingHolder>, f: impl FnOnce() -> T) -> T {
++        set_in(&CURRENT_BINDING.0, binding, f)
+     }
+ 
+     #[cfg(all(not(feature = "std"), feature = "unsafe-single-threaded"))]
+@@ -507,16 +361,11 @@ mod current_binding_storage {
+         let ptr = CURRENT_BINDING.0.get();
+         f(if ptr.is_null() { None } else { Some(ptr) })
+     }
+-
+-    #[cfg(all(not(feature = "std"), feature = "unsafe-single-threaded"))]
+-    pub(super) fn with_pool<T>(f: impl FnOnce(&Pool) -> T) -> T {
+-        f(&CURRENT_POOL.0)
+-    }
+ }
+ 
+ /// Evaluate a function without registering any property dependencies.
+ pub fn evaluate_no_tracking<T>(f: impl FnOnce() -> T) -> T {
+-    current_binding_storage::set(None, Default::default(), f)
++    current_binding_storage::set(None, f)
+ }
+ 
+ /// Returns true if a binding is currently being evaluated
+@@ -532,8 +381,7 @@ struct BindingHolder<B = ()> {
+     dependencies: Cell<*mut ()>,
+     /// Nodes that link this binding into the dependency lists of
+     /// the properties it reads.
+-    /// UnsafeCell allows in-place mutation without moving the allocation.
+-    dep_nodes: UnsafeCell<single_linked_list_pin::SingleLinkedListPinHead<DependencyNode>>,
++    dep_nodes: DependencyNodes,
+     vtable: &'static BindingVTable,
+     /// The binding is dirty and need to be re_evaluated
+     dirty: Cell<bool>,
+@@ -557,25 +405,20 @@ impl BindingHolder {
+         if dependents.first() == Some(self_ptr) {
+             return;
+         }
+-        let node = DependencyNode::new(self_ptr);
+         // Safety: self_ptr is valid and pinned
+-        let dep_nodes = unsafe { &mut *(*self_ptr).dep_nodes.get() };
+-        let node = current_binding_storage::with_pool(|pool| dep_nodes.push_front_from(pool, node));
+-        debug_assert!(*node.binding() == self_ptr, "the pool has the nodes of another binding");
++        let node = unsafe { (*self_ptr).dep_nodes.push(self_ptr) };
+         dependents.append(node);
+     }
+ 
+-    /// Takes the nodes of the previous evaluation, for the next one to reuse.
+-    /// They are unlinked from the properties they were read from, so that those don't notify
+-    /// the binding during the evaluation, as if the nodes were dropped.
++    /// Runs `f`, and makes the binding depend on the properties that it reads, and on no others.
+     ///
+-    /// Safety: `self_ptr` is valid and pinned.
+-    unsafe fn take_dep_nodes(self_ptr: *const BindingHolder) -> current_binding_storage::Nodes {
+-        let nodes = core::mem::take(unsafe { &mut *(*self_ptr).dep_nodes.get() });
+-        for node in nodes.iter() {
+-            node.remove();
++    /// Safety: `self_ptr` is valid and pinned, and stays so until this returns.
++    unsafe fn track<R>(self_ptr: *const BindingHolder, f: impl FnOnce() -> R) -> R {
++        unsafe {
++            DependencyNodes::evaluate(&raw const (*self_ptr).dep_nodes, || {
++                current_binding_storage::set(Some(self_ptr), f)
++            })
+         }
+-        nodes
+     }
+ }
+ 
+@@ -875,9 +718,8 @@ impl PropertyHandle {
+                 // Safety: binding is Some so binding_ptr is too
+                 let binding_ptr = unsafe { binding_ptr.unwrap_unchecked() };
+ 
+-                let pool = unsafe { BindingHolder::take_dep_nodes(binding_ptr) };
+                 let r = unsafe {
+-                    current_binding_storage::set(Some(binding_ptr), pool, || {
++                    BindingHolder::track(binding_ptr, || {
+                         ((*binding_ptr).vtable.evaluate)(binding_ptr, value as *mut c_void)
+                     })
+                 };
+@@ -1334,9 +1176,11 @@ fn properties_simple_test() {
+ }
+ 
+ mod change_tracker;
++mod dependency_nodes;
+ mod erased_bindings;
+ mod two_way_binding;
+ pub use change_tracker::*;
++use dependency_nodes::DependencyNodes;
+ pub use erased_bindings::*;
+ mod properties_animations;
+ pub use properties_animations::*;
+@@ -1484,8 +1328,7 @@ impl<const NEEDS_SET_DIRTY: bool, DirtyHandler: PropertyDirtyHandler>
+ 
+     /// Registers this property tracker as a dependency to the current binding being evaluated.
+     pub fn register_as_dependency_to_current_binding(self: Pin<&Self>) {
+-        // Safety: only reading dep_nodes, not moving it
+-        if !NEEDS_SET_DIRTY && unsafe { (*self.holder.dep_nodes.get()).is_empty() } {
++        if !NEEDS_SET_DIRTY && self.holder.dep_nodes.is_empty() {
+             return;
+         }
+         current_binding_storage::with(|cur_binding| {
+@@ -1526,9 +1369,8 @@ impl<const NEEDS_SET_DIRTY: bool, DirtyHandler: PropertyDirtyHandler>
+     /// any changes to accessed properties will not propagate to the other tracker.
+     pub fn evaluate_as_dependency_root<R>(self: Pin<&Self>, f: impl FnOnce() -> R) -> R {
+         let holder_ptr = &raw const self.holder as *const BindingHolder;
+-        let pool = unsafe { BindingHolder::take_dep_nodes(holder_ptr) };
+-
+-        let r = current_binding_storage::set(Some(holder_ptr), pool, f);
++        // Safety: self is pinned, and borrowed until this returns
++        let r = unsafe { BindingHolder::track(holder_ptr, f) };
+         self.holder.dirty.set(false);
+         r
+     }
+@@ -1699,13 +1541,8 @@ fn test_property_dirty_handler() {
+ }
+ 
+ #[test]
+-fn test_evaluating_again_reuses_nodes_and_drops_the_unread_ones() {
+-    fn node_addresses(tracker: &PropertyTracker) -> std::vec::Vec<usize> {
+-        // Safety: nothing else accesses the list in this test.
+-        unsafe { (*tracker.holder.dep_nodes.get()).iter() }
+-            .map(|node| &*node as *const DependencyNode as usize)
+-            .collect()
+-    }
++fn test_evaluating_again_drops_the_nodes_that_are_not_read() {
++    let nodes = |tracker: &PropertyTracker| tracker.holder.dep_nodes.iter().count();
+ 
+     let tracker = Box::pin(<PropertyTracker>::default());
+     let mode = Box::pin(Property::new(0));
+@@ -1722,15 +1559,12 @@ fn test_evaluating_again_reuses_nodes_and_drops_the_unread_ones() {
+     };
+ 
+     evaluate();
+-    let first = node_addresses(&tracker);
+-    assert_eq!(first.len(), 3);
++    assert_eq!(nodes(&tracker), 3);
+ 
+-    // Fewer reads: the nodes of the reads are nodes from before, and the others are gone.
++    // Fewer reads: the nodes of the others are gone.
+     mode.as_ref().set(1);
+     evaluate();
+-    let second = node_addresses(&tracker);
+-    assert_eq!(second.len(), 2);
+-    assert!(second.iter().all(|node| first.contains(node)));
++    assert_eq!(nodes(&tracker), 2);
+ 
+     // The properties that are not read any more don't notify the tracker.
+     a.as_ref().set(1);
+@@ -1739,12 +1573,10 @@ fn test_evaluating_again_reuses_nodes_and_drops_the_unread_ones() {
+     c.as_ref().set(1);
+     assert!(tracker.as_ref().is_dirty());
+ 
+-    // More reads than nodes: the nodes from before are used, and new ones are made.
++    // More reads than nodes: new ones are made.
+     mode.as_ref().set(2);
+     evaluate();
+-    let third = node_addresses(&tracker);
+-    assert_eq!(third.len(), 4);
+-    assert!(second.iter().all(|node| third.contains(node)));
++    assert_eq!(nodes(&tracker), 4);
+ }
+ 
+ #[test]
+@@ -1757,8 +1589,7 @@ fn test_reading_a_property_again_adds_no_node() {
+             .as_ref()
+             .evaluate(|| a.as_ref().get() + a.as_ref().get() + b.as_ref().get() + a.as_ref().get())
+     };
+-    // Safety: nothing else accesses the list in this test.
+-    let nodes = || unsafe { (*tracker.holder.dep_nodes.get()).iter() }.count();
++    let nodes = || tracker.holder.dep_nodes.iter().count();
+ 
+     assert_eq!(evaluate(), 5);
+     assert_eq!(nodes(), 2);
+diff --git a/crates/i-slint-core/properties/change_tracker.rs b/crates/i-slint-core/properties/change_tracker.rs
+index c7d63b7e1..81d7ab7a8 100644
+--- a/crates/i-slint-core/properties/change_tracker.rs
++++ b/crates/i-slint-core/properties/change_tracker.rs
+@@ -1,7 +1,7 @@
+ // Copyright © SixtyFPS GmbH <info@slint.dev>
+ // SPDX-License-Identifier: GPL-3.0-only OR LicenseRef-Slint-Royalty-free-2.0 OR LicenseRef-Slint-Software-3.0
+ 
+-use super::{BindingHolder, BindingResult, BindingVTable, DependencyListHead, DependencyNode};
++use super::{BindingHolder, BindingResult, BindingVTable, DependencyListHead};
+ use alloc::boxed::Box;
+ use core::cell::{Cell, UnsafeCell};
+ use core::ffi::c_void;
+@@ -119,12 +119,9 @@ impl ChangeTracker {
+                 let _self_raw = _self;
+                 let _self = _self as *const BindingHolder<ChangeTrackerInner<T, EF, NF, Data>>;
+                 let inner = core::ptr::addr_of!((*_self).binding).as_ref().unwrap();
+-                let pool = super::BindingHolder::take_dep_nodes(_self_raw);
+                 assert!(!inner.evaluating.get());
+                 inner.evaluating.set(true);
+-                let new_value = super::current_binding_storage::set(Some(_self_raw), pool, || {
+-                    (inner.eval_fn)(&inner.data)
+-                });
++                let new_value = BindingHolder::track(_self_raw, || (inner.eval_fn)(&inner.data));
+                 {
+                     // Safety: We just set `evaluating` to true which means we can borrow
+                     let inner_value = &mut *inner.value.get();
+@@ -190,8 +187,7 @@ impl ChangeTracker {
+         if delayed {
+             // Safety: raw is valid and we own it
+             unsafe {
+-                let dep_nodes = &mut *(*core::ptr::addr_of!((*raw).dep_nodes)).get();
+-                let node = dep_nodes.push_front(DependencyNode::new(raw as *const BindingHolder));
++                let node = (*raw).dep_nodes.push(raw as *const BindingHolder);
+                 CHANGED_NODES.with(|changed_nodes| {
+                     changed_nodes.append(node);
+                 });
+@@ -200,11 +196,7 @@ impl ChangeTracker {
+         }
+         let value = unsafe {
+             let inner = core::ptr::addr_of!((*raw).binding).as_ref().unwrap();
+-            super::current_binding_storage::set(
+-                Some(raw as *const BindingHolder),
+-                Default::default(),
+-                || (inner.eval_fn)(&inner.data),
+-            )
++            BindingHolder::track(raw as *const BindingHolder, || (inner.eval_fn)(&inner.data))
+         };
+         unsafe {
+             *core::ptr::addr_of_mut!((*raw).binding).as_mut().unwrap().value.get_mut() = value
+@@ -218,7 +210,7 @@ impl ChangeTracker {
+         if inner.is_null() {
+             return 0;
+         }
+-        unsafe { (*(*core::ptr::addr_of!((*inner).dep_nodes)).get()).iter().count() }
++        unsafe { (*inner).dep_nodes.iter().count() }
+     }
+ 
+     /// Clear the change tracker.
+@@ -269,18 +261,15 @@ impl ChangeTracker {
+ 
+     pub(super) unsafe fn mark_dirty(_self: *const BindingHolder, _was_dirty: bool) {
+         unsafe {
+-            // Take dep_nodes out so we can iterate without alias conflicts.
+-            let dep_nodes = &mut *(*_self).dep_nodes.get();
+-            let node_head = core::mem::take(dep_nodes);
+-            if let Some(node) = node_head.iter().next() {
++            // The one that was added last is ahead of the others of this binding in each list.
++            // What goes through the list of a property now got to it first, so none of the
++            // nodes that are still to come moves to another list.
++            if let Some(node) = (*_self).dep_nodes.last() {
+                 node.remove();
+                 CHANGED_NODES.with(|changed_nodes| {
+                     changed_nodes.append(node);
+                 });
+             }
+-            // Restore the list.
+-            let other = core::mem::replace(dep_nodes, node_head);
+-            debug_assert!(other.iter().next().is_none());
+         }
+     }
+ 
+diff --git a/crates/i-slint-core/properties/dependency_nodes.rs b/crates/i-slint-core/properties/dependency_nodes.rs
+new file mode 100644
+index 000000000..fcbfaf5cb
+--- /dev/null
++++ b/crates/i-slint-core/properties/dependency_nodes.rs
+@@ -0,0 +1,638 @@
++// Copyright © SixtyFPS GmbH <info@slint.dev>
++// SPDX-License-Identifier: GPL-3.0-only OR LicenseRef-Slint-Royalty-free-2.0 OR LicenseRef-Slint-Software-3.0
++
++//! The [`DependencyNode`]s of a binding, in one allocation.
++//!
++//! Most bindings read one property, so a single node is allocated as it is. Several nodes lie
++//! behind each other in a [`Block`].
++//!
++//! The nodes are in the lists of the properties the binding read, so they can't just be copied.
++//! While the binding is evaluated they stay where they are. An evaluation takes the places of the
++//! one before in the same order, and the nodes that don't fit there lie in the [`Evaluation`] for
++//! the time being. Only if the number of nodes changed they move to an allocation that fits, and
++//! the lists are mended.
++
++use super::{BindingHolder, DependencyNode};
++use alloc::vec::Vec;
++use core::alloc::Layout;
++use core::cell::{Cell, UnsafeCell};
++use core::mem::MaybeUninit;
++use core::pin::Pin;
++use core::ptr::{NonNull, null_mut};
++
++/// The nodes of a binding: null, or a pointer whose two least significant bits tell to what.
++///
++/// Without a flag it is the only node.
++#[repr(transparent)]
++pub(super) struct DependencyNodes(Cell<*mut ()>);
++
++/// The pointer is to a [`Block`].
++const BLOCK: usize = 0b01;
++/// The pointer is to the [`Evaluation`] that currently collects the nodes.
++const EVALUATION: usize = 0b10;
++const FLAGS: usize = BLOCK | EVALUATION;
++
++const _: () = assert!(core::mem::align_of::<DependencyNode>() > FLAGS);
++const _: () = assert!(core::mem::align_of::<Block>() > FLAGS);
++const _: () = assert!(core::mem::align_of::<Evaluation>() > FLAGS);
++
++/// Up to this many nodes a block has no room for more.
++const EXACT: usize = 8;
++/// How many new nodes an evaluation holds without allocating.
++const INLINE: usize = 4;
++/// How many nodes the first of [`Evaluation::chunks`] has. Each one is twice as large as the
++/// one before.
++const FIRST_CHUNK: usize = 8;
++
++/// The start of an allocation with `capacity` nodes behind it, the first `len` of them in use.
++#[repr(C)]
++struct Block {
++    len: Cell<u32>,
++    capacity: u32,
++    nodes: [DependencyNode; 0],
++}
++
++impl Block {
++    fn layout(capacity: usize) -> Layout {
++        let nodes = Layout::array::<DependencyNode>(capacity).unwrap();
++        Layout::new::<Self>().extend(nodes).unwrap().0.pad_to_align()
++    }
++}
++
++/// Where the nodes of an allocation are.
++#[derive(Clone, Copy)]
++struct Places {
++    first: *mut DependencyNode,
++    len: usize,
++    capacity: usize,
++}
++
++impl Places {
++    /// Safety: `nodes` is null or a valid allocation, not an evaluation
++    unsafe fn of(nodes: *mut ()) -> Self {
++        debug_assert!(nodes.addr() & EVALUATION == 0);
++        if nodes.is_null() {
++            Self { first: null_mut(), len: 0, capacity: 0 }
++        } else if nodes.addr() & BLOCK == 0 {
++            Self { first: nodes.cast(), len: 1, capacity: 1 }
++        } else {
++            let block = nodes.map_addr(|a| a & !FLAGS).cast::<Block>();
++            unsafe {
++                Self {
++                    first: (&raw mut (*block).nodes).cast(),
++                    len: (*block).len.get() as usize,
++                    capacity: (*block).capacity as usize,
++                }
++            }
++        }
++    }
++}
++
++/// Allocates places for `len` nodes, which the caller has to write.
++fn allocate(len: usize) -> *mut () {
++    fn allocate(layout: Layout) -> *mut u8 {
++        // Safety: the size of the layout isn't zero
++        let memory = unsafe { alloc::alloc::alloc(layout) };
++        if memory.is_null() {
++            alloc::alloc::handle_alloc_error(layout)
++        }
++        memory
++    }
++    if len == 0 {
++        return null_mut();
++    }
++    if len == 1 {
++        return allocate(Layout::new::<DependencyNode>()).cast();
++    }
++    // With some room for a long list, as one that changes a little each time would otherwise
++    // be copied each time.
++    let capacity = if len <= EXACT { len } else { len + len / 8 };
++    let block = allocate(Block::layout(capacity)).cast::<Block>();
++    let head = Block {
++        len: Cell::new(len.try_into().unwrap()),
++        capacity: capacity.try_into().unwrap(),
++        nodes: [],
++    };
++    // Safety: the allocation is large enough and aligned
++    unsafe { block.write(head) };
++    block.cast::<()>().map_addr(|a| a | BLOCK)
++}
++
++/// Frees what [`allocate`] returned.
++///
++/// Safety: no node in it is in a list
++unsafe fn free(nodes: *mut ()) {
++    let layout = match unsafe { Places::of(nodes) }.capacity {
++        0 => return,
++        1 => Layout::new::<DependencyNode>(),
++        capacity => Block::layout(capacity),
++    };
++    unsafe { alloc::alloc::dealloc(nodes.map_addr(|a| a & !FLAGS).cast(), layout) };
++}
++
++/// Collects the nodes of a binding while it is evaluated.
++struct Evaluation {
++    /// The allocation of the previous evaluation, whose places are used first.
++    previous: *mut (),
++    /// The same allocation.
++    places: Places,
++    /// How many nodes there are so far.
++    len: Cell<usize>,
++    /// The first nodes that don't fit in `places`.
++    inline: UnsafeCell<[MaybeUninit<DependencyNode>; INLINE]>,
++    /// The nodes after these.
++    chunks: UnsafeCell<Vec<NonNull<DependencyNode>>>,
++}
++
++impl Evaluation {
++    /// Safety: `previous` is null or a valid allocation
++    unsafe fn new(previous: *mut ()) -> Self {
++        let places = unsafe { Places::of(previous) };
++        // The properties the binding read before don't notify it any more.
++        for i in 0..places.len {
++            // Safety: the first `len` places have a node
++            unsafe { (*places.first.add(i)).remove() };
++        }
++        Self {
++            previous,
++            places,
++            len: Cell::new(0),
++            inline: UnsafeCell::new([const { MaybeUninit::uninit() }; INLINE]),
++            chunks: UnsafeCell::new(Vec::new()),
++        }
++    }
++
++    /// The place of the node `index`, which must be used already or the next one.
++    #[inline]
++    fn place(&self, index: usize) -> *mut DependencyNode {
++        if index < self.places.capacity {
++            // Safety: `places` has `capacity` places
++            unsafe { self.places.first.add(index) }
++        } else {
++            self.place_of_new(index - self.places.capacity)
++        }
++    }
++
++    #[inline(never)]
++    fn place_of_new(&self, index: usize) -> *mut DependencyNode {
++        if index < INLINE {
++            // Safety: `inline` has `INLINE` places
++            return unsafe { self.inline.get().cast::<DependencyNode>().add(index) };
++        }
++        // The chunk `n` starts at `FIRST_CHUNK * (2^n - 1)`.
++        let index = index - INLINE;
++        let chunk = (index / FIRST_CHUNK + 1).ilog2() as usize;
++        let start = FIRST_CHUNK * ((1 << chunk) - 1);
++        // Safety: nothing else has a reference to the vector, and what it points to doesn't move
++        // when it grows.
++        let chunks = unsafe { &mut *self.chunks.get() };
++        if chunk == chunks.len() {
++            let layout = Self::chunk_layout(chunk);
++            // Safety: the size of the layout isn't zero
++            let memory = unsafe { alloc::alloc::alloc(layout) };
++            let Some(memory) = NonNull::new(memory.cast()) else {
++                alloc::alloc::handle_alloc_error(layout)
++            };
++            chunks.push(memory);
++        }
++        // Safety: the chunk has more than `index - start` places
++        unsafe { chunks[chunk].as_ptr().add(index - start) }
++    }
++
++    fn chunk_layout(chunk: usize) -> Layout {
++        Layout::array::<DependencyNode>(FIRST_CHUNK << chunk).unwrap()
++    }
++
++    /// Lets go of the nodes collected so far.
++    fn restart(&self) {
++        for i in 0..self.len.replace(0) {
++            // Safety: these places have a node
++            unsafe { (*self.place(i)).remove() };
++        }
++    }
++
++    /// Returns the allocation with the nodes.
++    ///
++    /// Safety: must be called once, at the end
++    unsafe fn finish(&self) -> *mut () {
++        let len = self.len.get();
++        let capacity = self.places.capacity;
++        let fits = len == capacity || (len > EXACT && len <= capacity && capacity <= 2 * len);
++        let nodes = if fits {
++            if capacity > 1 {
++                // Safety: an allocation for more than one node is a block
++                unsafe {
++                    let block = self.previous.map_addr(|a| a & !FLAGS).cast::<Block>();
++                    (*block).len.set(len as u32);
++                }
++            }
++            self.previous
++        } else {
++            let nodes = allocate(len);
++            // Safety: there are `len` nodes and as many new places. The previous allocation has
++            // no node in a list after that.
++            unsafe {
++                let to = Places::of(nodes).first;
++                for i in 0..len {
++                    DependencyNode::mem_move(self.place(i), to.add(i));
++                }
++                free(self.previous);
++            }
++            nodes
++        };
++        // Safety: this is the only reference to the vector, and the chunks have no node in a list
++        // any more
++        for (i, chunk) in core::mem::take(unsafe { &mut *self.chunks.get() }).iter().enumerate() {
++            unsafe { alloc::alloc::dealloc(chunk.as_ptr().cast(), Self::chunk_layout(i)) };
++        }
++        nodes
++    }
++}
++
++impl Default for DependencyNodes {
++    fn default() -> Self {
++        Self::new()
++    }
++}
++
++impl DependencyNodes {
++    pub const fn new() -> Self {
++        Self(Cell::new(null_mut()))
++    }
++
++    fn evaluation(&self) -> Option<&Evaluation> {
++        let nodes = self.0.get();
++        // Safety: `evaluate` keeps the evaluation until it takes the pointer away
++        (nodes.addr() & EVALUATION != 0)
++            .then(|| unsafe { &*nodes.map_addr(|a| a & !FLAGS).cast::<Evaluation>() })
++    }
++
++    /// Runs `f`, which evaluates the binding, and keeps the nodes that are added meanwhile
++    /// instead of the ones from before.
++    ///
++    /// # Safety
++    /// `this` must be valid until this returns, and the nodes must not be dropped before.
++    pub unsafe fn evaluate<R>(this: *const Self, f: impl FnOnce() -> R) -> R {
++        // Safety: `this` is valid, and only has interior mutability
++        let this = unsafe { &*this };
++        if let Some(evaluation) = this.evaluation() {
++            // A tracker that evaluates within its own evaluation, which goes on afterwards.
++            evaluation.restart();
++            return f();
++        }
++        // Safety: it isn't an evaluation
++        let evaluation = unsafe { Evaluation::new(this.0.get()) };
++        this.0.set((&raw const evaluation).cast_mut().cast::<()>().map_addr(|a| a | EVALUATION));
++        // Also when `f` panics, as the properties have the nodes in their lists.
++        // Safety: this runs once, and nothing uses the evaluation afterwards
++        scopeguard::defer! { this.0.set(unsafe { evaluation.finish() }); }
++        f()
++    }
++
++    /// Adds a node for `binding`, the binding these nodes belong to. It is in no list yet.
++    ///
++    /// The node may move when the current evaluation ends.
++    pub fn push(&self, binding: *const BindingHolder) -> Pin<&DependencyNode> {
++        let place = if let Some(evaluation) = self.evaluation() {
++            let len = evaluation.len.get();
++            let place = evaluation.place(len);
++            evaluation.len.set(len + 1);
++            place
++        } else {
++            debug_assert!(self.is_empty(), "nodes are only added by an evaluation");
++            let nodes = allocate(1);
++            self.0.set(nodes);
++            nodes.cast()
++        };
++        // Safety: the place is valid and has no node that is in a list. The node only moves with
++        // `mem_move`, which mends the lists.
++        unsafe {
++            place.write(DependencyNode::new(binding));
++            Pin::new_unchecked(&*place)
++        }
++    }
++
++    /// Returns true if there are no nodes
++    pub fn is_empty(&self) -> bool {
++        self.evaluation().map_or(self.0.get().is_null(), |evaluation| evaluation.len.get() == 0)
++    }
++
++    fn len(&self) -> usize {
++        // Safety: it isn't an evaluation
++        self.evaluation().map_or_else(
++            || unsafe { Places::of(self.0.get()) }.len,
++            |evaluation| evaluation.len.get(),
++        )
++    }
++
++    fn get(&self, index: usize) -> Pin<&DependencyNode> {
++        debug_assert!(index < self.len());
++        let place = match self.evaluation() {
++            Some(evaluation) => evaluation.place(index),
++            // Safety: it isn't an evaluation, and has more than `index` nodes
++            None => unsafe { Places::of(self.0.get()).first.add(index) },
++        };
++        // Safety: the place has a node, which only moves with `mem_move`
++        unsafe { Pin::new_unchecked(&*place) }
++    }
++
++    /// The node that was added last
++    pub fn last(&self) -> Option<Pin<&DependencyNode>> {
++        self.len().checked_sub(1).map(|index| self.get(index))
++    }
++
++    #[cfg(test)]
++    pub fn iter(&self) -> impl Iterator<Item = Pin<&DependencyNode>> {
++        (0..self.len()).map(|index| self.get(index))
++    }
++}
++
++impl Drop for DependencyNodes {
++    fn drop(&mut self) {
++        if let Some(evaluation) = self.evaluation() {
++            debug_assert!(false, "a binding was dropped while it was evaluated");
++            evaluation.restart();
++            return;
++        }
++        for index in 0..self.len() {
++            self.get(index).remove();
++        }
++        // Safety: the nodes are in no list any more
++        unsafe { free(self.0.get()) };
++    }
++}
++
++#[cfg(test)]
++mod tests {
++    use super::super::{ChangeTracker, Property, PropertyTracker};
++    use super::*;
++    use std::boxed::Box;
++    use std::panic::{AssertUnwindSafe, catch_unwind};
++    use std::rc::Rc;
++
++    type Properties = Vec<Pin<Rc<Property<i32>>>>;
++
++    fn properties(count: usize) -> Properties {
++        (0..count).map(|_| Rc::pin(Property::new(0))).collect()
++    }
++
++    fn read(properties: &[Pin<Rc<Property<i32>>>]) -> i32 {
++        properties.iter().map(|p| p.as_ref().get()).sum()
++    }
++
++    fn nodes(tracker: &PropertyTracker) -> &DependencyNodes {
++        &tracker.holder.dep_nodes
++    }
++
++    fn addresses(tracker: &PropertyTracker) -> Vec<usize> {
++        nodes(tracker).iter().map(|node| &raw const *node as usize).collect()
++    }
++
++    /// Whether exactly the first `count` of `properties` notify `tracker`, which reads them.
++    fn assert_notified_by(
++        tracker: &Pin<Box<PropertyTracker>>,
++        properties: &Properties,
++        count: usize,
++    ) {
++        for (i, property) in properties.iter().enumerate() {
++            assert!(!tracker.as_ref().is_dirty());
++            property.as_ref().set(property.as_ref().get() + 1);
++            assert_eq!(tracker.as_ref().is_dirty(), i < count, "{i} of {count}");
++            tracker.as_ref().evaluate_if_dirty(|| read(&properties[..count]));
++        }
++    }
++
++    #[test]
++    fn a_node_is_small() {
++        #[cfg(target_pointer_width = "64")]
++        assert_eq!(core::mem::size_of::<DependencyNode>(), 24);
++        assert_eq!(core::mem::size_of::<DependencyNodes>(), core::mem::size_of::<usize>());
++        assert_eq!(
++            Block::layout(3).size(),
++            3 * core::mem::size_of::<DependencyNode>() + core::mem::size_of::<Block>()
++        );
++    }
++
++    #[test]
++    fn every_number_of_nodes_after_every_other() {
++        let sizes = [0, 1, 2, 3, 4, 5, 7, 8, 9, 12, 13, 14, 29, 40];
++        let all = properties(41);
++        for before in sizes {
++            for after in sizes {
++                let tracker = Box::pin(<PropertyTracker>::default());
++                for count in [before, after] {
++                    tracker.as_ref().evaluate(|| read(&all[..count]));
++                    assert_eq!(nodes(&tracker).len(), count);
++                    assert_notified_by(&tracker, &all, count);
++                }
++            }
++        }
++        // Nothing is left in the lists.
++        for property in &all {
++            property.as_ref().set(-1);
++        }
++    }
++
++    #[test]
++    fn the_same_number_of_nodes_stays_where_it_is() {
++        let all = properties(24);
++        for count in [1, 2, 8, 9, 24] {
++            let tracker = Box::pin(<PropertyTracker>::default());
++            tracker.as_ref().evaluate(|| read(&all[..count]));
++            let before = addresses(&tracker);
++            tracker.as_ref().evaluate(|| read(&all[24 - count..]));
++            assert_eq!(addresses(&tracker), before);
++            all[23].as_ref().set(all[23].as_ref().get() + 1);
++            assert!(tracker.is_dirty());
++        }
++    }
++
++    #[test]
++    fn a_long_list_has_room() {
++        let all = properties(160);
++        let tracker = Box::pin(<PropertyTracker>::default());
++        tracker.as_ref().evaluate(|| read(&all[..100]));
++        let first = addresses(&tracker)[0];
++        for count in [101, 112, 90, 56] {
++            tracker.as_ref().evaluate(|| read(&all[..count]));
++            assert_eq!(nodes(&tracker).len(), count);
++            assert_eq!(addresses(&tracker)[0], first, "copied for {count}");
++        }
++        assert_notified_by(&tracker, &all, 56);
++        // Too large by far, and too small.
++        for (count, capacity) in [(20, 22), (160, 180)] {
++            tracker.as_ref().evaluate(|| read(&all[..count]));
++            // Safety: nothing is evaluated
++            assert_eq!(unsafe { Places::of(nodes(&tracker).0.get()) }.capacity, capacity);
++            assert_notified_by(&tracker, &all, count);
++        }
++    }
++
++    #[test]
++    fn nodes_of_one_binding_next_to_each_other_in_a_list_move() {
++        // `a`, `b` and `a` again leaves two nodes of one tracker in the list of `a`, and with the
++        // one of `other` gone they are neighbors.
++        let (a, b) = (Rc::pin(Property::new(0)), Rc::pin(Property::new(0)));
++        let tracker = Box::pin(<PropertyTracker>::default());
++        let other = Box::pin(<PropertyTracker>::default());
++        tracker.as_ref().evaluate_as_dependency_root(|| {
++            a.as_ref().get();
++            other.as_ref().evaluate_as_dependency_root(|| a.as_ref().get());
++            a.as_ref().get();
++            other.as_ref().evaluate_as_dependency_root(|| 0);
++            b.as_ref().get();
++        });
++        assert_eq!(nodes(&tracker).len(), 3);
++        a.as_ref().set(1);
++        assert!(tracker.is_dirty());
++        tracker.as_ref().evaluate(|| b.as_ref().get());
++        a.as_ref().set(2);
++        assert!(!tracker.is_dirty());
++        b.as_ref().set(2);
++        assert!(tracker.is_dirty());
++    }
++
++    #[test]
++    fn a_property_dropped_while_its_reader_is_evaluated() {
++        let kept = properties(3);
++        let tracker = Box::pin(<PropertyTracker>::default());
++        tracker.as_ref().evaluate(|| {
++            let gone = properties(6);
++            read(&gone);
++            read(&kept);
++            read(&gone);
++        });
++        assert_notified_by(&tracker, &kept, 3);
++    }
++
++    #[test]
++    fn nested_evaluations_have_nodes_of_their_own() {
++        let all = properties(30);
++        let outer = Box::pin(<PropertyTracker>::default());
++        let inner = Box::pin(<PropertyTracker>::default());
++        for (o, i) in [(20, 2), (3, 25), (3, 25), (1, 1)] {
++            outer.as_ref().evaluate_as_dependency_root(|| {
++                read(&all[..o / 2]);
++                inner.as_ref().evaluate_as_dependency_root(|| read(&all[..i]));
++                read(&all[o / 2..o]);
++            });
++            assert_eq!((nodes(&outer).len(), nodes(&inner).len()), (o, i));
++        }
++        all[0].as_ref().set(1);
++        assert!(outer.is_dirty() && inner.is_dirty());
++    }
++
++    #[test]
++    fn a_tracker_evaluated_within_its_own_evaluation() {
++        let all = properties(12);
++        let tracker = Box::pin(<PropertyTracker>::default());
++        tracker.as_ref().evaluate_as_dependency_root(|| {
++            read(&all[..10]);
++            tracker.as_ref().evaluate_as_dependency_root(|| read(&all[10..11]));
++            read(&all[11..]);
++        });
++        // The reads before the inner evaluation don't count, as they were replaced.
++        assert_eq!(nodes(&tracker).len(), 2);
++        all[0].as_ref().set(1);
++        assert!(!tracker.is_dirty());
++        all[10].as_ref().set(1);
++        assert!(tracker.is_dirty());
++    }
++
++    #[test]
++    fn an_evaluation_that_panics_leaves_valid_lists() {
++        let all = properties(20);
++        let outer = Box::pin(<PropertyTracker>::default());
++        let inner = Box::pin(<PropertyTracker>::default());
++        inner.as_ref().evaluate(|| read(&all[..3]));
++        outer.as_ref().evaluate_as_dependency_root(|| {
++            read(&all[..2]);
++            let result = catch_unwind(AssertUnwindSafe(|| {
++                inner.as_ref().evaluate_as_dependency_root(|| {
++                    read(&all[..15]);
++                    std::panic::resume_unwind(Box::new(()));
++                })
++            }));
++            assert!(result.is_err());
++            // These belong to the outer one again.
++            read(&all[2..6]);
++        });
++        assert_eq!(nodes(&inner).len(), 15);
++        assert_eq!(nodes(&outer).len(), 6);
++        assert!(!super::super::is_currently_tracking());
++        assert_notified_by(&outer, &all, 6);
++        inner.as_ref().evaluate(|| read(&all[..1]));
++        assert_notified_by(&inner, &all, 1);
++    }
++
++    #[test]
++    fn a_binding_that_panics_can_be_evaluated_again() {
++        let source = Rc::pin(Property::new(0));
++        let others = properties(4);
++        let property = Rc::pin(Property::new(0));
++        property.as_ref().set_binding({
++            let (source, others) = (source.clone(), others.clone());
++            move || {
++                read(&others);
++                match source.as_ref().get() {
++                    0 => std::panic::resume_unwind(Box::new(())),
++                    value => value,
++                }
++            }
++        });
++        assert!(catch_unwind(AssertUnwindSafe(|| property.as_ref().get())).is_err());
++        assert!(!super::super::is_currently_tracking());
++        source.as_ref().set(7);
++        assert_eq!(property.as_ref().get(), 7);
++        others[3].as_ref().set(1);
++        assert!(property.is_dirty());
++        assert_eq!(property.as_ref().get(), 7);
++    }
++
++    #[test]
++    fn a_change_tracker_notified_while_it_is_evaluated() {
++        let all = properties(12);
++        let seen = Rc::new(Cell::new(0));
++        let tracker = ChangeTracker::default();
++        tracker.init(
++            (all.clone(), seen.clone()),
++            |(all, _)| {
++                let sum = read(all);
++                // Changes something it read already, once.
++                if all[0].as_ref().get() == 1 {
++                    all[1].as_ref().set(10);
++                }
++                sum + read(&all[..5])
++            },
++            |(_, seen), value| seen.set(*value),
++        );
++        all[0].as_ref().set(1);
++        ChangeTracker::run_change_handlers();
++        assert_eq!(seen.get(), 22);
++        all[11].as_ref().set(5);
++        ChangeTracker::run_change_handlers();
++        assert_eq!(seen.get(), 27);
++    }
++
++    #[test]
++    fn a_delayed_change_tracker_runs_once() {
++        let all = properties(3);
++        let evaluations = Rc::new(Cell::new(0));
++        let tracker = ChangeTracker::default();
++        tracker.init_delayed(
++            (all.clone(), evaluations.clone()),
++            |(all, evaluations)| {
++                evaluations.set(evaluations.get() + 1);
++                read(all)
++            },
++            |_, _| (),
++        );
++        assert_eq!(evaluations.get(), 0);
++        ChangeTracker::run_change_handlers();
++        ChangeTracker::run_change_handlers();
++        assert_eq!(evaluations.get(), 1);
++        all[2].as_ref().set(1);
++        ChangeTracker::run_change_handlers();
++        assert_eq!(evaluations.get(), 2);
++    }
++}
+diff --git a/crates/i-slint-core/properties/ffi.rs b/crates/i-slint-core/properties/ffi.rs
+index b2607a160..85fdb527a 100644
+--- a/crates/i-slint-core/properties/ffi.rs
++++ b/crates/i-slint-core/properties/ffi.rs
+@@ -563,10 +563,8 @@ pub unsafe extern "C" fn slint_change_tracker_init(
+         let _self_raw = _self;
+         let _self = _self as *mut BindingHolder<C_ChangeTrackerInner>;
+         let inner = unsafe { core::ptr::addr_of_mut!((*_self).binding).as_mut().unwrap() };
+-        let pool = unsafe { super::BindingHolder::take_dep_nodes(_self_raw) };
+-        let notify = super::current_binding_storage::set(Some(_self_raw), pool, || {
+-            (inner.eval_fn)(inner.user_data)
+-        });
++        let notify =
++            unsafe { BindingHolder::track(_self_raw, || (inner.eval_fn)(inner.user_data)) };
+         if notify {
+             (inner.notify_fn)(inner.user_data);
+         }
+@@ -602,11 +600,9 @@ pub unsafe extern "C" fn slint_change_tracker_init(
+     unsafe { ct.set_internal(raw as *mut BindingHolder) };
+ 
+     let inner = unsafe { core::ptr::addr_of_mut!((*raw).binding).as_mut().unwrap() };
+-    super::current_binding_storage::set(
+-        Some(raw as *const BindingHolder),
+-        Default::default(),
+-        || (inner.eval_fn)(inner.user_data),
+-    );
++    unsafe {
++        BindingHolder::track(raw as *const BindingHolder, || (inner.eval_fn)(inner.user_data))
++    };
+ }
+ 
+ /// return the current animation tick for the `animation-tick` function
