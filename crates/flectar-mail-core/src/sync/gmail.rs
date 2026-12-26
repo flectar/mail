@@ -2710,7 +2710,8 @@ async fn store_resources(
             }
 
             for resource in parsed {
-                let existing = repo::messages::by_gm_msgid(&tx, account_id, &resource.provider_id)?;
+                let mut existing =
+                    repo::messages::by_gm_msgid(&tx, account_id, &resource.provider_id)?;
                 // It was here before Gmail was asked and isn't any more: it
                 // was replaced, sent or deleted meanwhile. An unknown draft in
                 // a list that is behind can be a version of one that is here.
@@ -2728,9 +2729,12 @@ async fn store_resources(
                 // A queued save or send owns the whole draft, as on JMAP. This
                 // message may be its previous upload, whose subject and
                 // recipients would otherwise go out with the newest text.
-                // Sync after the upload brings what Gmail has.
+                // Sync after the upload brings what Gmail has. The text of one
+                // that failed for good is only here too.
+                let is_a_draft = resource.labels.iter().any(|label| label == "DRAFT");
                 if let Some(existing) = &existing
-                    && repo::actions::has_pending_remote_creation(&tx, existing.id)?
+                    && (repo::actions::has_pending_remote_creation(&tx, existing.id)?
+                        || (is_a_draft && repo::actions::text_is_only_here(&tx, existing.id)?))
                 {
                     tx.prepare_cached(
                         "UPDATE messages
@@ -2739,6 +2743,14 @@ async fn store_resources(
                     )?
                     .execute(params![existing.id, generation])?;
                     continue;
+                }
+                // Another device sent the draft as Gmail had it.
+                if let Some(draft) = &existing
+                    && !is_a_draft
+                    && repo::messages::part_unsaved(&tx, draft.id, true)?
+                {
+                    old_threads.extend(draft.thread_id);
+                    existing = None;
                 }
                 let thread_id =
                     match repo::threads::by_gm_thrid(&tx, account_id, &resource.thread_id)? {
@@ -3022,6 +3034,7 @@ async fn store_resources(
                         if let Some(gm_msgid) = gm_msgid
                             && !ids.contains(&gm_msgid)
                             && !listed.keeps(&tx, id, &gm_msgid)?
+                            && !repo::messages::keep_unsaved(&tx, id)?
                         {
                             repo::messages::delete(&tx, id)?;
                         }
@@ -3071,11 +3084,28 @@ async fn remove_provider_thread(
                 tx.commit()?;
                 return Ok(Vec::new());
             };
+            let mut kept = false;
             for (id, gm_msgid) in messages_of(&tx, account_id, &provider_thread_id)? {
-                if let Some(gm_msgid) = gm_msgid
-                    && !Extent::Whole.keeps(&tx, id, &gm_msgid)?
-                {
+                let Some(gm_msgid) = gm_msgid else {
+                    continue;
+                };
+                if Extent::Whole.keeps(&tx, id, &gm_msgid)? {
+                    continue;
+                }
+                if repo::messages::keep_unsaved(&tx, id)? {
+                    kept = true;
+                } else {
                     repo::messages::delete(&tx, id)?;
+                }
+            }
+            if kept {
+                // A draft that is saved again names its conversation, and
+                // this one isn't there any more.
+                for sql in [
+                    "UPDATE threads SET gm_thrid = NULL WHERE id = ?1",
+                    "UPDATE messages SET gm_thrid = NULL WHERE thread_id = ?1 AND gm_msgid IS NULL",
+                ] {
+                    tx.execute(sql, params![thread_id])?;
                 }
             }
             repo::threads::recompute(&tx, thread_id)?;
@@ -3796,14 +3826,18 @@ async fn store_hydrated_body(
                 .optional()?
                 .ok_or_else(|| CoreError::NotFound("Gmail message".into()))?;
             // A draft whose save or send waits has its newest text and files
-            // here, and these are of its previous upload. One that another
-            // device scheduled can wait without its text.
+            // here, and these are of its previous upload. So has one whose
+            // save or send failed for good. One that another device scheduled
+            // can wait without its text.
             let has_text = tx.query_row(
                 "SELECT body_state = 'cached' FROM messages WHERE id = ?1",
                 params![local_message_id],
                 |row| row.get::<_, bool>(0),
             )?;
-            if has_text && repo::actions::has_pending_remote_creation(&tx, local_message_id)? {
+            if has_text
+                && (repo::actions::has_pending_remote_creation(&tx, local_message_id)?
+                    || repo::actions::text_is_only_here(&tx, local_message_id)?)
+            {
                 return Ok(None);
             }
             // Files read from an original are numbered as the original's
@@ -6073,9 +6107,12 @@ async fn settle(
         // at once, though only Gmail knows whether the message had
         // the new folder's label before, or went there with another
         // message of its conversation. So the conversation is read
-        // again, which puts a star or a read mark back too.
+        // again, which puts a star or a read mark back too. While a
+        // draft waited, the passes left out what another app wrote
+        // in it.
         if let Some(message_id) = action.message_id
-            && changes_labels(&action.kind)
+            && (changes_labels(&action.kind)
+                || matches!(action.kind.as_str(), "save_draft" | "send"))
         {
             ctx.db
                 .write(move |conn| repo::gmail::read_again(conn, message_id))
@@ -7398,6 +7435,69 @@ mod tests {
             .unwrap();
         let left = ctx.db.read(|conn| messages_of(conn, 1, "thread-1")).await;
         assert_eq!(left.unwrap(), [(700, Some("uploaded".to_owned()))]);
+    }
+
+    /// Drafts 1 and 2 in Gmail's conversation `thread-1`. The save of the
+    /// first failed for good, and that of the second is done.
+    async fn failed_and_saved(ctx: &SyncCtx) {
+        ctx.db
+            .write(|conn| {
+                conn.execute_batch(
+                    "INSERT INTO threads (id, account_id, gm_thrid, subject_norm)
+                       VALUES (70, 1, 'thread-1', 'plans');
+                     INSERT INTO messages (id, thread_id, account_id, folder_id, gm_msgid,
+                         gm_thrid, message_id, subject, date, is_draft, body_state)
+                       VALUES (1, 70, 1, 1, 'first', 'thread-1', 'first@test.dev', 'Plans',
+                               2, 1, 'cached'),
+                              (2, 70, 1, 1, 'second', 'thread-1', 'second@test.dev', 'Plans',
+                               3, 1, 'cached');",
+                )?;
+                for (draft, state) in [(1, "failed"), (2, "done")] {
+                    let save = repo::actions::queue_save(conn, 1, draft, Some(70), None)?;
+                    repo::actions::set_state(conn, save, state, None)?;
+                }
+                Ok(())
+            })
+            .await
+            .unwrap();
+    }
+
+    /// The drafts here, with their ids and conversations on Gmail.
+    async fn drafts_here(ctx: &SyncCtx) -> Vec<(i64, Option<String>, Option<String>)> {
+        ctx.db
+            .read(|conn| {
+                let mut stmt = conn.prepare(
+                    "SELECT m.id, m.gm_msgid, t.gm_thrid
+                     FROM messages m JOIN threads t ON t.id = m.thread_id ORDER BY m.id",
+                )?;
+                let rows = stmt.query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))?;
+                Ok(rows.collect::<rusqlite::Result<_>>()?)
+            })
+            .await
+            .unwrap()
+    }
+
+    #[tokio::test]
+    async fn a_text_that_is_only_here_outlives_its_conversation() {
+        let (_dir, ctx, _config) = gmail_account().await;
+        failed_and_saved(&ctx).await;
+        remove_provider_thread(&ctx, 1, "thread-1".into())
+            .await
+            .unwrap();
+        assert_eq!(drafts_here(&ctx).await, [(1, None, None)]);
+    }
+
+    #[tokio::test]
+    async fn a_text_that_is_only_here_outlives_a_full_sync() {
+        let (_dir, ctx, _config) = gmail_account().await;
+        failed_and_saved(&ctx).await;
+        cleanup_full_generation(&ctx, 1, 7, now_ms(), None)
+            .await
+            .unwrap();
+        assert_eq!(
+            drafts_here(&ctx).await,
+            [(1, None, Some("thread-1".to_owned()))]
+        );
     }
 
     /// A sent draft is read again from Gmail's copy when its send signed or

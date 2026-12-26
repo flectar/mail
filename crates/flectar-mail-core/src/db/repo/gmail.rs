@@ -112,7 +112,9 @@ pub fn remove_gone(conn: &Connection, account_id: i64, ids: &[String]) -> Result
         .collect::<rusqlite::Result<Vec<(i64, Option<i64>)>>>()?;
     let mut threads = std::collections::BTreeSet::new();
     for (id, thread_id) in gone {
-        super::messages::delete(conn, id)?;
+        if !super::messages::keep_unsaved(conn, id)? {
+            super::messages::delete(conn, id)?;
+        }
         threads.extend(thread_id);
     }
     for thread_id in &threads {

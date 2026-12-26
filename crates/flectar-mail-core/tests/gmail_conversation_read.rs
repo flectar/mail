@@ -181,6 +181,73 @@ impl Case {
         .await;
     }
 
+    /// Gmail refuses the save of `draft` with the text "Second", so it fails
+    /// for good. `before` runs while that save waits.
+    async fn refused_save(&self, draft: i64, before: impl AsyncFnOnce()) {
+        self.hold_saves().await;
+        self.save(Some(draft), "Second").await;
+        before().await;
+        self.gmail().refusing_drafts = true;
+        self.release_saves().await;
+        wait_for("gave up the save", async || {
+            let failed = self.core.db.read(|conn| {
+                Ok(conn.query_row(
+                    "SELECT EXISTS (SELECT 1 FROM pending_actions
+                                    WHERE kind = 'save_draft' AND state = 'failed')",
+                    [],
+                    |row| row.get(0),
+                )?)
+            });
+            failed.await.unwrap()
+        })
+        .await;
+        self.gmail().refusing_drafts = false;
+    }
+
+    /// Another app writes `text` in the draft that has "First" on Gmail, and
+    /// keeps its Message-ID.
+    fn write_elsewhere(&self, text: &str) {
+        let mut gmail = self.gmail();
+        let mime = gmail.drafts["offer2"].mime.replace("First", text);
+        assert!(mime.contains(text), "{mime}");
+        gmail.write("offer2", &mime);
+    }
+
+    /// Both texts are here as drafts, that of this device under `draft`, and
+    /// it goes up as a draft of its own.
+    async fn keeps_both(&self, draft: i64) {
+        sync(&self.core).await;
+        let rows = self.rows().await;
+        assert_eq!(rows.len(), 3, "{rows:?}");
+        assert_eq!(rows[1], (draft, None, true));
+        assert!(rows[2].1.is_some() && rows[2].2, "{rows:?}");
+        assert_eq!(self.text(draft).await, "Second");
+        let theirs = rows[2].0;
+        let release = self.read().await;
+        self.answer(release).await;
+        wait_for("got the other app's text", async || {
+            self.core.get_body(theirs).await.unwrap().body_state == "cached"
+        })
+        .await;
+        assert_eq!(self.text(theirs).await, "Theirs");
+
+        self.save(Some(draft), "Third").await;
+        sync(&self.core).await;
+        wait_for("saved the draft on Gmail", async || {
+            self.on_gmail(draft).await.is_some()
+        })
+        .await;
+        let gmail = self.gmail();
+        assert!(gmail.drafts["offer2"].mime.contains("Theirs"));
+        let ours = &gmail.drafts["offer3"].mime;
+        assert!(ours.contains("Third"), "{ours}");
+        let id = |mime: &str| {
+            let line = mime.lines().find(|line| line.starts_with("Message-ID:"));
+            line.unwrap().to_owned()
+        };
+        assert_ne!(id(ours), id(&gmail.drafts["offer2"].mime));
+    }
+
     async fn text(&self, id: i64) -> String {
         let body = self.core.get_body(id).await.unwrap();
         body.text_body.unwrap().trim().to_owned()
@@ -479,6 +546,64 @@ async fn a_send_taken_back() {
     }
 }
 
+/// Gmail refuses the save, and still has the text before. Neither a pass nor
+/// the reader puts that over the newer one.
+async fn a_refused_save() {
+    let case = Case::start().await;
+    let draft = case.uploaded().await;
+    let first = case.on_gmail(draft).await;
+    case.refused_save(draft, async || {
+        case.write("UPDATE messages SET subject = 'Newer offer' WHERE is_draft = 1")
+            .await;
+    })
+    .await;
+    case.read_past_the_draft().await;
+    assert_eq!(case.on_gmail(draft).await, first);
+    assert_eq!(case.text(draft).await, "Second");
+    let subject = case.core.db.read(move |conn| {
+        let sql = "SELECT subject FROM messages WHERE id = ?1";
+        Ok(conn.query_row(sql, [draft], |row| row.get::<_, String>(0))?)
+    });
+    assert_eq!(subject.await.unwrap(), "Newer offer");
+}
+
+/// Another app changes the draft once the save has failed.
+async fn a_refused_save_of_a_draft_changed_later() {
+    let case = Case::start().await;
+    let draft = case.uploaded().await;
+    case.refused_save(draft, async || {}).await;
+    sync(&case.core).await;
+    case.write_elsewhere("Theirs");
+    case.keeps_both(draft).await;
+}
+
+/// A pass reads the other app's version while the save still waits.
+async fn a_refused_save_of_a_draft_changed_before() {
+    let case = Case::start().await;
+    let draft = case.uploaded().await;
+    case.refused_save(draft, async || {
+        case.write_elsewhere("Theirs");
+        sync(&case.core).await;
+    })
+    .await;
+    case.keeps_both(draft).await;
+}
+
+/// Another device sends the draft as Gmail has it.
+async fn a_refused_save_of_a_draft_sent_elsewhere() {
+    let case = Case::start().await;
+    let draft = case.uploaded().await;
+    let first = case.on_gmail(draft).await;
+    case.refused_save(draft, async || {}).await;
+    case.gmail().change("offer2", &["SENT"], &["DRAFT"]);
+    sync(&case.core).await;
+    let rows = case.rows().await;
+    assert_eq!(rows.len(), 3, "{rows:?}");
+    assert_eq!(rows[1], (draft, None, true));
+    assert_eq!((&rows[2].1, rows[2].2), (&first, false));
+    assert_eq!(case.text(draft).await, "Second");
+}
+
 /// The message is archived and marked read, and a pass has read that from
 /// Gmail before the older list comes.
 async fn an_archived_message() {
@@ -558,6 +683,10 @@ fn what_changes_while_a_conversation_downloads_stays() {
         a_save_of_a_newer_text,
         a_scheduled_send_without_a_file,
         a_send_taken_back,
+        a_refused_save,
+        a_refused_save_of_a_draft_changed_later,
+        a_refused_save_of_a_draft_changed_before,
+        a_refused_save_of_a_draft_sent_elsewhere,
         an_archived_message,
         a_message_that_is_gone,
     ];
