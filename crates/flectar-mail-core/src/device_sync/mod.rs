@@ -37,6 +37,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 use store::RecordId;
+pub(crate) use store::forget_sends_of_others;
 use tokio::sync::{Notify, oneshot};
 use tokio::task::JoinHandle;
 
@@ -65,6 +66,13 @@ pub(crate) struct GroupView {
     me: Option<String>,
     reach: scheduled::Reach,
     others: bool,
+}
+
+impl GroupView {
+    /// This device's id in hex, while it syncs.
+    pub(crate) fn me(&self) -> Option<&str> {
+        self.me.as_deref()
+    }
 }
 
 /// Cancel on every device the shared send, if any, that the user stopped
@@ -1082,6 +1090,25 @@ impl Core {
             )
     }
 
+    /// The network came back, unless only something else about it changed:
+    /// then a sync that failed runs again. After a return sync runs in any
+    /// case, and listens over a new connection. A device that the server
+    /// turned away goes on waiting.
+    pub(crate) fn device_sync_network(&self, returned: bool) {
+        let service = self.sync_service();
+        let Some(client) = service.client() else {
+            return;
+        };
+        let failed = matches!(lock(&service.status).state, DeviceSyncState::Error(_));
+        if self.turned_away() || !(returned || failed) {
+            return;
+        }
+        if returned && lock(&service.events_task).is_some() {
+            self.start_sync_events(client);
+        }
+        service.wake.notify_one();
+    }
+
     /// Listen to the group's live events and sync when another device
     /// changes something.
     fn start_sync_events(&self, client: Arc<SyncClient>) {
@@ -1141,10 +1168,17 @@ impl Core {
 
     /// Do what is left of a change from another device.
     pub(crate) async fn follow_up(&self, follow_up: FollowUp) {
+        let (FollowUp::EndSends(account_id) | FollowUp::RestartAccount(account_id)) = follow_up;
+        // Its shared mailboxes read and send through its server.
+        let opened = self.mailboxes_opened_by(account_id).await;
+        // First, so agents don't count a complete sync with the server of
+        // before while the workers stop.
+        self.sync_baseline.changed(account_id);
+        for mailbox in opened.iter().flatten() {
+            self.sync_baseline.changed(mailbox.id);
+        }
         match follow_up {
-            FollowUp::EndSends(account_id) => {
-                // Its shared mailboxes read and send through its server.
-                let opened = self.mailboxes_opened_by(account_id).await;
+            FollowUp::EndSends(_) => {
                 self.end_sends_elsewhere(account_id).await;
                 match opened {
                     Ok(opened) => {
@@ -1157,9 +1191,9 @@ impl Core {
                     }
                 }
             }
-            FollowUp::RestartAccount(account_id) => {
+            FollowUp::RestartAccount(_) => {
                 self.restart_actor(account_id).await;
-                match self.mailboxes_opened_by(account_id).await {
+                match opened {
                     Ok(opened) => self.restart_opened(&opened).await,
                     Err(error) => {
                         tracing::warn!(account_id, %error, "could not restart the shared mailboxes of an account");
@@ -1349,6 +1383,13 @@ impl Core {
         } else if !applied.threads_changed.is_empty() {
             self.bus.emit(CoreEvent::MailUpdated {
                 thread_ids: applied.threads_changed,
+            });
+        }
+        for action_id in applied.maybe_sent {
+            self.bus.emit(CoreEvent::ActionState {
+                action_id,
+                state: "uncertain".into(),
+                error: None,
             });
         }
 

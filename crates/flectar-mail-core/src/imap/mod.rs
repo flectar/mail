@@ -30,6 +30,9 @@ pub type Session = async_imap::Session<MailStream>;
 
 /// Metadata and mutation commands must never be able to wedge a sync actor.
 pub const METADATA_TIMEOUT: Duration = Duration::from_secs(30);
+/// How long a connection from before the network came back has to answer a
+/// command that asks the server for nothing.
+const ANSWER_TIMEOUT: Duration = Duration::from_secs(5);
 /// Background message-content reads are allowed a little longer, but remain
 /// bounded so a throttled server cannot pin a worker forever.
 pub const CONTENT_TIMEOUT: Duration = Duration::from_secs(60);
@@ -159,11 +162,14 @@ impl ServerReply {
     }
 }
 
+const NO: &str = "NO";
+const BAD: &str = "BAD";
+
 /// The reply as the server wrote it, such as
 /// `NO [NONEXISTENT] Unknown Mailbox: Old (Failure)`.
 impl std::fmt::Display for ServerReply {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(if self.bad { "BAD" } else { "NO" })?;
+        f.write_str(if self.bad { BAD } else { NO })?;
         let text = self.text.trim();
         // imap-proto takes the codes it knows out of the text.
         if let Some(code) = &self.code
@@ -247,6 +253,20 @@ fn leading_response_code(text: &str) -> Option<String> {
 /// The response code of a refusal, as [`CoreError::ImapRefused`] quotes it.
 fn refusal_code(reply: &str) -> Option<String> {
     leading_response_code(reply.split_once(' ')?.1)
+}
+
+/// The server's own words in a refusal, as [`CoreError::ImapRefused`] quotes
+/// it, without the response code. What the app itself says there starts with
+/// neither NO nor BAD.
+pub(crate) fn server_words(reply: &str) -> Option<&str> {
+    let (NO | BAD, text) = reply.split_once(' ')? else {
+        return None;
+    };
+    let words = match leading_response_code(text) {
+        Some(_) => text.split_once(']')?.1.trim(),
+        None => text.trim(),
+    };
+    (!words.is_empty()).then_some(words)
 }
 
 /// Whether a server refused a command only for now: with UNAVAILABLE, as part
@@ -1274,7 +1294,7 @@ fn fetched_flags(attributes: &[AttributeValue<'_>]) -> FetchedFlags {
 /// The keyword recording that a read receipt was sent or declined (RFC 3503).
 pub const MDN_SENT: &str = "$MDNSent";
 
-const HEADER_FIELDS: &str = "BODY.PEEK[HEADER.FIELDS (MESSAGE-ID X-FLECTAR-SUBMISSION-ID IN-REPLY-TO REFERENCES SUBJECT FROM REPLY-TO TO CC BCC DATE LIST-ID LIST-UNSUBSCRIBE LIST-UNSUBSCRIBE-POST PRECEDENCE AUTO-SUBMITTED AUTHENTICATION-RESULTS RETURN-PATH DISPOSITION-NOTIFICATION-TO DISPOSITION-NOTIFICATION-OPTIONS IMPORTANCE X-PRIORITY X-MSMAIL-PRIORITY PRIORITY)]";
+const HEADER_FIELDS: &str = "BODY.PEEK[HEADER.FIELDS (MESSAGE-ID X-FLECTAR-SUBMISSION-ID IN-REPLY-TO REFERENCES SUBJECT FROM REPLY-TO TO CC BCC DATE LIST-ID LIST-POST LIST-UNSUBSCRIBE LIST-UNSUBSCRIBE-POST PRECEDENCE AUTO-SUBMITTED AUTHENTICATION-RESULTS RETURN-PATH DISPOSITION-NOTIFICATION-TO DISPOSITION-NOTIFICATION-OPTIONS IMPORTANCE X-PRIORITY X-MSMAIL-PRIORITY PRIORITY)]";
 
 /// Fetch envelope headers + flags for a UID set (e.g. "100:200" or "5,7,9").
 pub async fn fetch_headers(session: &mut Session, uid_set: &str) -> Result<Vec<FetchedHeader>> {
@@ -2699,6 +2719,12 @@ pub async fn noop(session: &mut Session) -> Result<()> {
     with_deadline("NOOP", METADATA_TIMEOUT, noop_inner(session)).await
 }
 
+/// Whether the connection still works, after the network came back: a server
+/// answers within [`ANSWER_TIMEOUT`], and a dead connection shows it soon.
+pub async fn answers(session: &mut Session) -> Result<()> {
+    with_deadline("NOOP", ANSWER_TIMEOUT, noop_inner(session)).await
+}
+
 async fn noop_inner(session: &mut Session) -> Result<()> {
     session.noop().await.map_err(command_error)
 }
@@ -2926,18 +2952,24 @@ pub enum IdleOutcome<C> {
 /// reports activity, `max` elapses, or a command arrives on `rx` - whichever
 /// comes first. Always leaves IDLE (`DONE`) on the happy path so the returned
 /// session is reusable. On any IMAP/IO error the session is consumed and `Err`
-/// is returned; the caller must reconnect.
+/// is returned; the caller must reconnect. After a command that `returns`
+/// names, which says that the network came back, a dead connection shows it
+/// within [`ANSWER_TIMEOUT`].
 pub async fn idle_wait<C>(
     session: Session,
     rx: &mut tokio::sync::mpsc::Receiver<C>,
     max: std::time::Duration,
+    returns: impl Fn(&C) -> bool,
 ) -> Result<(Session, IdleOutcome<C>)> {
     use async_imap::extensions::idle::IdleResponse;
 
     let mut idle = session.idle();
-    idle.init()
-        .await
-        .map_err(|e| CoreError::Imap(e.to_string()))?;
+    with_deadline("IDLE", METADATA_TIMEOUT, async {
+        idle.init()
+            .await
+            .map_err(|e| CoreError::Imap(e.to_string()))
+    })
+    .await?;
 
     // The wait future borrows `idle` mutably and `done()` consumes it, so the
     // future and its StopSource must live only inside this block and be dropped
@@ -2966,7 +2998,10 @@ pub async fn idle_wait<C>(
     };
 
     // Leave IDLE. Bound DONE so a server that never acks can't wedge the actor.
-    let done = net::timeouts::scaled(std::time::Duration::from_secs(10));
+    let done = net::timeouts::scaled(match &outcome {
+        IdleOutcome::Command(command) if returns(command) => ANSWER_TIMEOUT,
+        _ => std::time::Duration::from_secs(10),
+    });
     let session = match tokio::time::timeout(done, idle.done()).await {
         Ok(r) => r.map_err(|e| CoreError::Imap(e.to_string()))?,
         Err(_) => return Err(CoreError::Imap("IDLE DONE timed out".into())),

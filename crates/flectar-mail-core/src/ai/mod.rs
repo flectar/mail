@@ -17,6 +17,13 @@ const MAX_AI_RESPONSE_BODY_BYTES: usize = 8 * 1024 * 1024;
 const MAX_AI_ERROR_BODY_BYTES: usize = 1024 * 1024;
 const MAX_AI_URL_BYTES: usize = 16 * 1024;
 
+/// Whether this build has AI features. AppGallery takes an app with
+/// generative AI only once China's regulator has its algorithm on file and it
+/// has passed a security assessment, so the build for it goes without.
+pub fn offered() -> bool {
+    option_env!("FLECTAR_AI") != Some("off")
+}
+
 pub struct AiConfig {
     pub base_url: String,
     pub model: String,
@@ -668,9 +675,9 @@ async fn stream_sse(
 }
 
 /// Clean untrusted email text before it enters a prompt: drop invisible
-/// characters (zero-width spaces/joiners, soft hyphens, BOM, bidi controls)
-/// that attackers use to hide injected instructions from human review while
-/// keeping them model-readable.
+/// characters (zero-width spaces/joiners, soft hyphens, BOM, bidi controls,
+/// tags, blank letters) that attackers use to hide injected instructions from
+/// human review while keeping them model-readable.
 pub fn clean_untrusted(text: &str) -> String {
     text.chars()
         .filter(|c| {
@@ -678,9 +685,13 @@ pub fn clean_untrusted(text: &str) -> String {
                 c,
                 '\u{200B}'..='\u{200F}' // zero-width + bidi marks
                     | '\u{202A}'..='\u{202E}' // bidi embedding/overrides
-                    | '\u{2060}' // word joiner
+                    | '\u{2060}'..='\u{206F}' // word joiner, operators, isolates
+                    | '\u{061C}' // Arabic letter mark
                     | '\u{FEFF}' // BOM / zero-width no-break
                     | '\u{00AD}' // soft hyphen
+                    | '\u{3164}' | '\u{FFA0}' // Hangul fillers
+                    | '\u{2800}' // blank Braille pattern
+                    | '\u{E0000}'..='\u{E007F}' // tags
             )
         })
         .collect()
@@ -1650,16 +1661,19 @@ mod tests {
             attachments: vec![],
             list_unsubscribe: None,
             list_unsubscribe_post: None,
+            list_post: None,
             via: None,
             sender_verification: Default::default(),
             send_state: None,
             send_error: None,
             in_spam: false,
+            in_drafts: false,
             in_shared_mailbox: false,
             sender_blocked: false,
             receipt_request: None,
             returned_receipts: Vec::new(),
             shows_messages_inside: false,
+            text_repair: Default::default(),
         }
     }
 
@@ -1826,6 +1840,30 @@ mod tests {
     fn clean_untrusted_strips_invisible_chars() {
         let hidden = "hi\u{200B} the\u{00AD}re\u{202E}!\u{FEFF}";
         assert_eq!(clean_untrusted(hidden), "hi there!");
+    }
+
+    #[test]
+    fn characters_without_a_picture_are_left_out() {
+        for left_out in [
+            '\u{061C}',
+            '\u{2061}',
+            '\u{2064}',
+            '\u{2066}',
+            '\u{2069}',
+            '\u{206F}',
+            '\u{2800}',
+            '\u{3164}',
+            '\u{FFA0}',
+            '\u{E0001}',
+            '\u{E0041}',
+            '\u{E007F}',
+        ] {
+            let text = format!("one{left_out} two");
+            assert_eq!(clean_untrusted(&text), "one two", "{left_out:?}");
+        }
+        // What chooses an emoji's look stays, as do letters and spaces.
+        let kept = "Danke \u{2764}\u{FE0F} 한글 עברית عربي\u{A0}!";
+        assert_eq!(clean_untrusted(kept), kept);
     }
 
     #[test]

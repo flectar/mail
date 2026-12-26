@@ -19,7 +19,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
-use flectar_mail::flectar_mail_core::accounts::credentials::{CredentialStore, Slot};
+use flectar_mail::flectar_mail_core::accounts::credentials::{CredentialStore, Slot, WITHOUT_ID};
 use flectar_mail::flectar_mail_core::error::{CoreError, Result as CoreResult};
 use slint_ohos_backend::ffi::{self, napi_env, napi_value};
 
@@ -29,7 +29,13 @@ mod documents;
 mod metered;
 mod oauth;
 mod proxy;
+#[cfg(not(feature = "scan-kit"))]
+mod qr;
 mod trust;
+
+// HarmonyOS scans with Scan Kit, and a feature can't take a dependency away.
+#[cfg(feature = "scan-kit")]
+use rqrr as _;
 
 /// NAPI module name; must match the XComponent `libraryname` in the ArkTS page
 /// (the loader resolves it to `libflectar_mail_ohos.so`).
@@ -153,41 +159,11 @@ fn window_holds_lock(file: &File) -> bool {
 /// the Android shell's observability setup. Application stderr is not visible
 /// on device, so this is the only way to see the app's own logs.
 mod observability {
-    use std::io::{self, Write};
     use std::sync::Once;
-
-    #[derive(Default)]
-    struct HilogWriter(Vec<u8>);
-
-    impl Write for HilogWriter {
-        fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
-            self.0.extend_from_slice(bytes);
-            if self.0.contains(&b'\n') {
-                self.flush()?;
-            }
-            Ok(bytes.len())
-        }
-
-        fn flush(&mut self) -> io::Result<()> {
-            if self.0.is_empty() {
-                return Ok(());
-            }
-            let message = String::from_utf8_lossy(&self.0).replace('\0', "\u{FFFD}");
-            write_log(message.trim_end());
-            self.0.clear();
-            Ok(())
-        }
-    }
-
-    impl Drop for HilogWriter {
-        fn drop(&mut self) {
-            let _ = self.flush();
-        }
-    }
 
     fn write_log(message: &str) {
         let mut buffer = String::with_capacity(message.len() + 1);
-        buffer.push_str(message);
+        buffer.push_str(&message.replace('\0', "\u{FFFD}"));
         buffer.push('\0');
         // SAFETY: static NUL-terminated format string + matching `%{public}s`
         // argument (LOG_APP, LOG_INFO, domain 0xD00D).
@@ -206,29 +182,18 @@ mod observability {
     pub(super) fn install() {
         static INSTALL: Once = Once::new();
         INSTALL.call_once(|| {
-            use tracing_subscriber::{
-                filter::Targets, layer::SubscriberExt, util::SubscriberInitExt,
-            };
-            // rmcp logs three lines at INFO for every request an AI agent's
-            // app makes.
-            let levels = Targets::new()
-                .with_default(tracing::Level::INFO)
-                .with_target("rmcp", tracing::Level::WARN);
-            let _ = tracing_subscriber::fmt()
-                .with_ansi(false)
-                .with_max_level(tracing::Level::INFO)
-                .with_writer(HilogWriter::default)
-                .finish()
-                .with(levels)
-                .try_init();
             // Panics in the cdylib would otherwise kill the process silently
             // (application stderr is not visible on device): route them to
             // hilog so a crash leaves a trace we can read afterwards.
             let previous = std::panic::take_hook();
             std::panic::set_hook(Box::new(move |info| {
-                write_log(&format!("PANIC: {info}"));
-                previous(info);
+                write_log(&format!("PANIC: {}", flectar_mail::said_of_panic(info)));
+                // This one writes all of the panic to stderr.
+                if cfg!(debug_assertions) {
+                    previous(info);
+                }
             }));
+            flectar_mail::log_to_system(write_log);
         });
     }
 }
@@ -306,6 +271,10 @@ unsafe fn register_module_functions(env: napi_env, exports: napi_value) {
                 bridge::set_bridge as ffi::napi_callback,
             ),
             (
+                &b"setSystemLanguages\0"[..],
+                bridge::set_system_languages as ffi::napi_callback,
+            ),
+            (
                 &b"submitBridgeResult\0"[..],
                 bridge::submit_bridge_result as ffi::napi_callback,
             ),
@@ -380,6 +349,11 @@ unsafe fn register_module_functions(env: napi_env, exports: napi_value) {
             (
                 &b"dropFailed\0"[..],
                 bridge::drop_failed_napi as ffi::napi_callback,
+            ),
+            #[cfg(not(feature = "scan-kit"))]
+            (
+                &b"findQrCode\0"[..],
+                bridge::find_qr_code as ffi::napi_callback,
             ),
         ] {
             let mut function: napi_value = core::ptr::null_mut();
@@ -464,22 +438,22 @@ fn configure_native_libraries() -> std::result::Result<(), String> {
     flectar_mail::platform::configure_pdfium(directory.to_path_buf())
 }
 
-/// Scans with Scan Kit's scanner through the page (`bridge::scan_qr`), which
-/// needs no camera permission.
+/// Scans through the page (`bridge::scan_qr`), which needs no camera
+/// permission: with Scan Kit's scanner on HarmonyOS, and in a picture from the
+/// system's camera or gallery on OpenHarmony.
 struct PageQrScanner;
 
 impl flectar_mail::QrScannerHost for PageQrScanner {
     fn available(&self) -> bool {
-        cfg!(feature = "scan-kit") && device::scans_qr()
+        if cfg!(feature = "scan-kit") {
+            device::scans_qr()
+        } else {
+            device::scans_qr_in_pictures()
+        }
     }
 
-    /// Scan Kit's scanner has words of its own.
-    fn scan(&self, _texts: flectar_mail::ScanTexts) -> flectar_mail::ScanFuture {
-        Box::pin(async {
-            bridge::scan_qr()
-                .await
-                .map_err(flectar_mail::ScanError::Unavailable)
-        })
+    fn scan(&self, texts: flectar_mail::ScanTexts) -> flectar_mail::ScanFuture {
+        Box::pin(bridge::scan_qr(texts))
     }
 }
 
@@ -488,11 +462,8 @@ fn run_mail() -> std::result::Result<(), Box<dyn std::error::Error + Send + Sync
     // Application stderr is not reliably visible on device; route panics to
     // hilog so first-boot crashes are diagnosable.
     std::panic::set_hook(Box::new(|info| {
-        let location = info
-            .location()
-            .map(|l| format!("{}:{}", l.file(), l.line()))
-            .unwrap_or_else(|| "unknown location".into());
-        slint_ohos_backend::ohos_error!("mail: panic at {location}: {info}");
+        let said = flectar_mail::said_of_panic(info);
+        slint_ohos_backend::ohos_error!("mail: panic: {said}");
     }));
 
     configure_native_libraries()?;
@@ -598,8 +569,11 @@ fn run_mail() -> std::result::Result<(), Box<dyn std::error::Error + Send + Sync
     proxy::install();
     // Whether the network is metered, for Pause downloads in Settings.
     metered::install();
+    bridge::wait_for_system_languages();
     slint_ohos_backend::ohos_info!("mail: entering flectar_mail::run");
-    let result = flectar_mail::run(platform).map_err(|err| err.to_string());
+    let result = flectar_mail::run(platform)
+        .inspect_err(|error| tracing::error!(%error, "the app ended with an error"))
+        .map_err(|err| err.to_string());
     flectar_mail::window_ended();
     drop(store_lock);
     drop(window_lock);
@@ -1017,21 +991,6 @@ impl CredentialStore for OhosFileCredentialStore {
 /// (see `slint_ohos_backend::asset`). No per-app permission is required.
 struct OhosAssetCredentialStore;
 
-const ALL_SLOTS: [Slot; 12] = [
-    Slot::Password,
-    Slot::RefreshToken,
-    Slot::AccessToken,
-    Slot::OAuthClientId,
-    Slot::OAuthClientSecret,
-    Slot::OAuthBundle,
-    Slot::AiApiKey,
-    Slot::AccountCaldavPassword,
-    Slot::CarddavPassword,
-    Slot::DeviceSync,
-    Slot::SyncTrial,
-    Slot::ProxyPassword,
-];
-
 impl OhosAssetCredentialStore {
     fn alias(account_id: i64, slot: Slot) -> String {
         format!("flectar:{account_id}:{}", slot.key())
@@ -1059,7 +1018,7 @@ impl CredentialStore for OhosAssetCredentialStore {
     }
 
     fn delete_all(&self, account_id: i64) -> CoreResult<()> {
-        for slot in ALL_SLOTS {
+        for slot in WITHOUT_ID {
             self.delete(account_id, slot)?;
         }
         Ok(())

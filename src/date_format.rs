@@ -897,7 +897,7 @@ fn time_locale() -> Option<String> {
             }
         }
     }
-    sys_locale::get_locale()
+    crate::platform::system_language()
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

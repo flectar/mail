@@ -226,7 +226,7 @@ fontique_0_12 = { package = "fontique", version = "=0.12.0", features = ["fontco
 chrono.workspace = true
 # The composer finds fonts in the folders Fontconfig lists, as Slint and Blitz do. In the
 # Flatpak those include the host's, which it shares as /run/host/fonts and the like.
-cosmic-text = { version = "0.19", default-features = false, features = ["std", "swash", "fontconfig"] }
+cosmic-text = { version = "0.19", default-features = false, features = ["std", "swash", "fontconfig", "peniko"] }
 # The script type of cosmic-text's font fallback lists (src/han_fallback.rs).
 unicode-script = "0.5"
 image = { version = "0.25", default-features = false, features = ["gif", "ico", "jpeg", "png", "webp"] }
@@ -262,7 +262,9 @@ slint = { version = "1.19.1", default-features = false, features = [
 i-slint-core = { version = "=1.19.1", default-features = false }
 tokio = { version = "1", features = ["rt-multi-thread", "sync", "time", "net", "io-util", "fs", "process"] }
 tracing.workspace = true
-unicode-properties = { version = "0.1", default-features = false, features = ["emoji"] }
+# The log (src/app_log.rs). `Targets` reads RUST_LOG without a regex engine.
+tracing-subscriber = { version = "0.3", default-features = false, features = ["registry", "std"] }
+unicode-properties = { version = "0.1", default-features = false, features = ["emoji", "general-category"] }
 url = "2"
 webbrowser = "1.2"
 
@@ -314,6 +316,7 @@ windows = { version = "0.62", default-features = false, features = [
     "Win32_Storage_FileSystem",
     "Win32_System_Com",
     "Win32_System_Com_StructuredStorage",
+    "Win32_System_Power",
     "Win32_System_Variant",
     "Win32_UI_Notifications",
     "Win32_UI_Shell",
@@ -425,8 +428,6 @@ rfd = { version = "0.16", default-features = false, features = ["async-std", "xd
 # The official MCP SDK, for `flectar-mail mcp`. Only that bridge process runs
 # it; the running app answers the bridge over its own small protocol.
 rmcp = { version = "3.10", default-features = false, features = ["server", "transport-io"] }
-# The log (src/app_log.rs). `Targets` reads RUST_LOG without a regex engine.
-tracing-subscriber = { version = "0.3", default-features = false, features = ["registry", "std"] }
 
 # OpenHarmony has no desktop command to launch, so the app serves MCP's
 # Streamable HTTP transport itself on loopback while agent access is on.

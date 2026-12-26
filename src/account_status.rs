@@ -328,6 +328,7 @@ fn update_account_rows(
     now: Instant,
     clock: &DateTime<Local>,
 ) {
+    let before = connected_account_rows(app);
     let model = app.get_connected_accounts();
     for index in 0..model.row_count() {
         let Some(mut row) = model.row_data(index) else {
@@ -357,6 +358,7 @@ fn update_account_rows(
             model.set_row_data(index, row);
         }
     }
+    oauth_browser::accounts_changed(app, &before);
 }
 
 #[cfg(test)]

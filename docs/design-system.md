@@ -292,7 +292,7 @@ shared by several has a card of its own in `ui/components/`:
 
 | | Card |
 | --- | --- |
-| A form | `FormCard`. On a page too low for its fields it scrolls with its title and its buttons |
+| A form | `FormCard`, a `FormSurface` (below) that scrolls with its title and its buttons on a page too low for its fields |
 | Finding one of many, such as a folder, a label or a font | `PickerCard`, a search field over a list that arrows move through |
 | What one account has, such as its folders or its calendars | `AccountListCard`, rows with a column for each switch |
 
@@ -328,15 +328,45 @@ question, or pressed with Ctrl, Alt or Cmd, answers nothing. Give a reason that
 arrives after the answer to `error`, and the question asks again with it, and
 turn `can-confirm` off while the answer is carried out.
 `DeleteQuestion` (`ui/dialogs/delete-question.slint`) is the one that asks
-before a folder, a label, an address book, a calendar or a saved search is
-deleted. `DiscardQuestion` (`ui/dialogs/discard-question.slint`) is the one that
-asks before a form with unsaved changes closes. A form that has nothing to lose
-closes without it. A new form gets a value in `UnsavedForm`
+before a folder, a label, an address book, a calendar, a saved search or a
+signature is deleted. `DiscardQuestion` (`ui/dialogs/discard-question.slint`) is
+the one that asks before a form with unsaved changes closes. A form that has
+nothing to lose closes without it. A new form gets a value in `UnsavedForm`
 (`ui/unsaved-changes.slint`), tells `UnsavedChanges.answered` what was answered,
 and joins the forms the app asks about before it ends
 (`ask_about_unsaved_changes` in `src/window_controller.rs`).
 
-**A form** starts with a `FormTitle` and ends with `FormAnswers`, which puts
+**A form**, and any other dialog that is more than a question, is a
+`FormSurface` (`ui/components/form-surface.slint`), a `DialogSurface` that has
+the keyboard. So are the three cards above. Its `name` is what screen readers
+call it. It has the focus as it
+opens, keeps Tab and Shift+Tab inside, and calls `leave` for Escape. Escape
+first closes what is open inside, such as a select's list or a date picker, and
+ends a word that an input method hasn't finished. Say in `enter` which control
+starts with the focus, `self.enter-first()` for the first one. A phone would
+bring its keyboard up over the form for that, so there the form itself has the
+focus, unless `typing` says that typing is what it is for, as in a new folder's
+name. Call `start` when a step replaces the controls, and `hold-focus` when the
+control that had the focus goes away. A question over a form gives the focus
+back to the control that had it when it is called off. This follows the
+[WAI-ARIA dialog pattern](https://www.w3.org/WAI/ARIA/apg/patterns/dialog-modal/).
+Each window connects `FormFocus` (`src/form_focus.rs`) for it. A form of Settings
+gives the focus back to the control that opened it, and so do the import and the
+company directory, which the app's window has (`shared-form-open` in
+`ui/app.slint`).
+
+Add a new form to `FORMS` in `tests/form_keyboard.rs`, which opens each and goes
+round it with Tab. `scripts/check-looks.py` asks for a `FormSurface` where it sees
+a `DialogSurface`, and for the form's title in that test. It can't see a form
+drawn on a plain `Rectangle` or another card, or whether the test has one whose
+title comes from what uses it, such as a picker's, so look for those yourself.
+Nor does it notice a new step with a title of its own in a form whose other
+title is in the test.
+Before a form that asks about its changes compares them, it calls
+`FormFocus.finish-word`, since a word that an input method hasn't finished isn't
+in its field yet.
+
+It starts with a `FormTitle` and ends with `FormAnswers`, which puts
 Cancel and the button that confirms where the look has them. A title beside the
 form's close button is a `FittingTitle`, which on a phone wraps where every word
 has room and otherwise ends in "…". Give `FormAnswers` other buttons as
@@ -365,6 +395,12 @@ start are the look's. Tab moves that choice to the next button in every look.
 Mail, Calendar, Files, Contacts and Settings build their sidebars from the
 same parts, in `sidebar-row.slint` and `sidebar-controls.slint`, with the
 measures in `SidebarStyle`. Every sidebar has the same background.
+
+On a computer the sidebar of Mail, Calendar, Files and Contacts is as wide as
+somebody drags its edge (`SidebarResizeHandle`), between the look's
+`sidebar-pane-min-width` and what the list and the message leave. Until then it
+has the look's `sidebar-width`. `SidebarPane.width` is the width it has now, so
+what stands beside the sidebar reads that.
 
 - The top holds the workspace's primary button, such as New email, and
   `SidebarSearch` when the sidebar can be searched. Settings has no primary
@@ -614,7 +650,7 @@ else that takes the same properties.
 | The buttons a form ends with | `FormAnswers`, or `ThreeAnswers` where there is a third way on | `Button`s in a row |
 
 A surface is a face that takes contents. Use `CardSurface` for a card,
-`DialogSurface` for a dialog and `PopoverSurface` for what floats over the
+`FormSurface` for a dialog and `PopoverSurface` for what floats over the
 window, in place of a `Rectangle` with an edge and corners of its own. A row of
 the message list stands on `ListRowSurface`, where a look that rules its lists
 draws the line between two rows. A row that draws its own fill, in a list of
@@ -769,11 +805,12 @@ table with `scripts/check-system-symbols.swift`.
 `scripts/check-looks.py` fails the build when a file names an icon's file or
 imports from a look instead of from the seven files that hand it on, when one
 takes a scroll view from Slint's own widgets, when a text takes the red of a
-fill, when a dialog lets the wheel through to what it dims, when a face handles
-input, when another look lacks a file, a face, a value, an input or an icon that
-the default one has, and when a `slint!` test draws the app's UI without naming
-the look. Its `--fix` writes each look's list of icons and turns each icon named
-by file into its role.
+fill, when a dialog lets the wheel through to what it dims, when a form on a
+`DialogSurface` isn't a `FormSurface`, when `tests/form_keyboard.rs` doesn't open
+a form by its title, when a face handles input, when another look lacks a file, a
+face, a value, an input or an icon that the default one has, and when a `slint!`
+test draws the app's UI without naming the look. Its `--fix` writes each look's
+list of icons and turns each icon named by file into its role.
 
 ### Menus and questions the system shows
 
@@ -1235,13 +1272,15 @@ The program has 121,896,960 bytes of them and the look's library 121,782,272.
 The README shows each look on the system it is made for, since a look's font,
 its icons and the ground of its window may be that system's own.
 
-Ten pictures are made as photographs of the released app, which the system takes
-from its own screen with its own wallpaper behind the window. Windows 11 takes the
-Windows-style look's and `frameless/windows-*`, and macOS takes the
-Apple-style look's, `frameless/macos-*`, `desktop-light` and `desktop-dark`. Only
-the desktop around the window is cut away, and on Windows the thin border the
-system draws around it. No color is changed and nothing is scaled. Remote images
-are switched on for the pictures, which the app leaves off at first.
+Twelve pictures are made as photographs of the released app, which the system
+takes from its own screen. Windows 11 takes the Windows-style look's and
+`frameless/windows-*`, macOS takes the Apple-style look's, `frameless/macos-*`,
+`desktop-light` and `desktop-dark`, and an iPhone takes
+`looks/apple-mobile-*`. On a computer the system's own wallpaper is behind the
+window. Only the desktop around the window is cut away, and on Windows the thin
+border the system draws around it. No color is changed and nothing is scaled.
+Remote images are switched on for the pictures, which the app leaves off at
+first. `FLECTAR_LOOK` names the look, which people choose in Settings.
 
 GitHub's machines have no screen of high resolution, so the script adds one. On a
 Mac it also shows macOS's own wallpaper file in a window under all others where
@@ -1249,29 +1288,39 @@ macOS leaves it off, and sets transparency, motion and scroll bars as on a new
 Mac. On Windows it has Mica drawn without a graphics card. The clock stands at the
 demo mail's day.
 
+The iPhone is Apple's simulator. The released iPhone package runs on a real
+iPhone only, so the simulator gets the same version built for it from the
+release's tag, with nothing changed in it. It is built without the app's Google
+and Microsoft registrations, which only a release gets. It is optimized less,
+which no picture shows. The app has the permission for notifications beforehand,
+since iOS would otherwise ask for it in front of the list. simctl takes the
+photograph with the round corners and the black island of the iPhone's display.
+
 `scripts/photographs/photograph.py` takes them. It starts a small mail
 server with the demo mailbox on the same machine, and the app fetches its mail
 from there. It deletes the app's data on the machine first, so it runs only on
 GitHub's. The Photographs workflow starts it for a release when asked to, with
 the release's tag:
 
-1. Run it once the release is out: `gh workflow run photographs.yml -f tag=v0.1.0-beta.2`.
+1. Run it once the release is out:
+   `gh workflow run photographs.yml -f tag=v0.1.0-beta.2`. Windows and macOS
+   take minutes. The iPhone's app is compiled first, which takes about two
+   hours.
 2. Look at every picture closely, and at the uncut photographs in `screens`.
 3. Make the files smaller without loss, with `oxipng -o 4`, and copy what is in
    `pictures` over `resources/screenshots`.
 
 What a system needs for this is in a module of its own beside the script, such
-as `windows.py` and `mac.py`. The script's first lines say what each of its
-functions does.
+as `windows.py`, `mac.py` and `iphone.py`. The script's first lines say what
+each of its functions does.
 
 `scripts/generate-look-screenshots.sh` draws the pictures of the other looks
 offscreen, from the app's real window and the fixture of the other screenshots
-(`src/screenshot_looks.rs`): Omarchy's and the Material-style look's on Linux
-and the Apple-style look's on macOS. The Look screenshots workflow runs it on a
-machine of each when asked to, and the pictures in its artifacts go in
-`resources/screenshots/looks`. `apple-light.png` and `apple-dark.png` there are
-still drawn ones, until a release's photographs take their place. Don't copy new
-drawn ones over the photographs.
+(`src/screenshot_looks.rs`): Omarchy's and the Material-style look's, both on
+Linux. The Look screenshots workflow runs it when asked to, and the pictures in
+its artifacts go in `resources/screenshots/looks`. `apple-light.png` and
+`apple-dark.png` there are still drawn ones, until a release's photographs take
+their place.
 
 ### Keeping a face free
 

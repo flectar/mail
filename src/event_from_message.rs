@@ -94,19 +94,8 @@ impl Controller {
             return;
         };
         let key = host.key();
-        let Some(row) = crate::reader_host::row(&self.state, key)
-            .as_ref()
-            .and_then(MailTarget::of)
-        else {
+        let Some(target) = crate::reader_host::shown_target(&self.state, key) else {
             return;
-        };
-        // The message shown, or while its conversation loads, the newest.
-        let target = match crate::reader_host::shown_conversation_message(&self.state, key) {
-            Some(id) => MailTarget::Message {
-                id,
-                thread_id: row.thread_id(),
-            },
-            None => row,
         };
         let host = host.clone();
         let task = self

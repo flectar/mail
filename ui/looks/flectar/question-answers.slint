@@ -1,5 +1,6 @@
 import { AnswerButton } from "../../components/answer-button.slint";
 import { LayoutMetrics } from "../../design-system.slint";
+import { TypeScale } from "../../typography.slint";
 
 // A question's answers in the default look (docs/design-system.md, Looks). A
 // row ends with the one that confirms. A stack starts with it, or with the
@@ -29,12 +30,24 @@ export component QuestionAnswers inherits VerticalLayout {
     callback answered(answer: int);
     // Tab chose an answer that may be out of view.
     callback reveal(top: length, height: length);
-    // How wide they are in a row.
-    out property <length> row-width: root.alternative-label != "" ? 376px : 316px;
+    // How wide they are in a row, where each is as wide as the longest.
+    out property <length> row-width: max(root.count == 3 ? 376px : 316px,
+        root.count * (max(confirm.width, alternative.width, cancel.width) + 2 * LayoutMetrics.button-padding) + (root.count - 1) * 8px);
+    private property <int> count: root.alternative-label != "" ? 3 : 2;
     // What Return presses until Tab moves: Cancel, whatever the question.
     out property <int> default-answer: 0;
     // The one that confirms comes before Cancel, as they are seen.
     out property <bool> confirm-first: root.stacked;
+
+    // A label may be as long as a site's name, so they ask for no width.
+    Rectangle {
+        visible: false;
+        min-width: 0px;
+        height: 0px;
+        confirm := Text { text: root.confirm-label; font-size: TypeScale.body; font-weight: 500; }
+        alternative := Text { text: root.alternative-label; font-size: TypeScale.body; font-weight: 500; }
+        cancel := Text { text: root.cancel-label; font-size: TypeScale.body; font-weight: 500; }
+    }
 
     if !root.stacked : GridLayout {
         height: 34px;
