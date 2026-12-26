@@ -2221,29 +2221,47 @@ fn generate_sub_component_body(
         )
     });
 
-    let default = quote!(::core::default::Default::default());
-    let parent_init = parent_ctx.map(|_| quote!(parent: #default,));
+    // Every field of the struct below but the sub-components, which are filled in place.
+    let parent_name = parent_ctx.map(|_| format_ident!("parent"));
+    let default_names = item_names
+        .iter()
+        .chain(&popup_id_names)
+        .chain(&declared_property_vars)
+        .chain(&declared_callbacks)
+        .chain(&callback_tracker_names)
+        .chain(&repeater_names)
+        .chain(&change_tracker_names)
+        .chain(&timer_names)
+        .chain(&parent_name)
+        .collect::<Vec<_>>();
     quote!(
-        impl ::core::default::Default for #inner_component_id {
-            // Not inlined, so the optimizer can build each nested sub-component in place
-            // instead of in a stack temporary that is then moved.
+        impl #inner_component_id {
+            /// Fills a new component where it lies, so that no part of it is ever on the stack.
+            ///
+            /// If this panics, the fields that are already filled leak.
+            ///
+            /// # Safety
+            /// `this` must be valid for writes and aligned.
+            /// All of it is initialized when this returns.
             #[inline(never)]
-            fn default() -> Self {
-                Self {
-                    #(#item_names: #default,)*
-                    #(#sub_component_names: #default,)*
-                    #(#popup_id_names: #default,)*
-                    #(#declared_property_vars: #default,)*
-                    #(#declared_callbacks: #default,)*
-                    #(#callback_tracker_names: #default,)*
-                    #(#repeater_names: #default,)*
-                    #(#change_tracker_names: #default,)*
-                    #(#timer_names: #default,)*
-                    self_weak: #default,
-                    #parent_init
-                    globals: #default,
-                    tree_index: #default,
-                    tree_index_of_first_child: #default,
+            #[allow(unsafe_code)]
+            pub(super) unsafe fn fill(this: *mut Self) {
+                // Doesn't compile if a field is missing here.
+                let _ = |&Self {
+                    #(#default_names: _,)*
+                    #(#sub_component_names: _,)*
+                    self_weak: _,
+                    globals: _,
+                    tree_index: _,
+                    tree_index_of_first_child: _,
+                }: &Self| ();
+                unsafe {
+                    #(sp::vtable::write_default(&raw mut (*this).#default_names);)*
+                    #(#sub_component_types::fill(&raw mut (*this).#sub_component_names);)*
+                    sp::vtable::write_default(&raw mut (*this).self_weak);
+                    sp::vtable::write_default(&raw mut (*this).globals);
+                    sp::vtable::write_default(&raw mut (*this).tree_index);
+                    sp::vtable::write_default(&raw mut (*this).tree_index_of_first_child);
                 }
             }
         }
@@ -2864,7 +2882,8 @@ fn generate_item_tree_body(
 
     let new_body = if is_root_component {
         quote!(
-            let self_rc = sp::VRc::new_with(Self::default);
+            #[allow(unsafe_code)]
+            let self_rc = unsafe { sp::VRc::new_in_place(|this| Self::fill(this)) };
             let self_dyn_rc = sp::VRc::into_dyn(self_rc.clone());
             let globals = #globals;
             let _ = sp::VRc::map(self_rc.clone(), |x| x).as_pin_ref().globals.set(globals.clone());
@@ -2876,7 +2895,10 @@ fn generate_item_tree_body(
     } else {
         quote!(
             let globals = #globals;
-            let self_rc = sp::VRc::<sp::ItemTreeVTable, Self>::new_with(Self::default);
+            #[allow(unsafe_code)]
+            let self_rc = unsafe {
+                sp::VRc::<sp::ItemTreeVTable, Self>::new_in_place(|this| Self::fill(this))
+            };
             #(let _ = self_rc.parent.set(parent as #parent_component_type);)*
             let _ = self_rc.globals.set(globals.clone());
             slint::private_unstable_api::new_item_tree(self_rc, #register_window_adapter_arg, globals, Self::init)

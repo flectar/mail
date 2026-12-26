@@ -73,9 +73,16 @@ does for `Arc`. The places that let go of a reference only count down and call
 it. Rust 1.101 copied that code into about 38,800 of them, while 1.100 called a
 shared function on its own.
 
+`0051-components-filled-in-place.patch` finishes what `0006` began. That one
+leaves it to the optimizer to write a component to the heap at once, and in the
+app's release builds it still built the large ones on the stack and copied them.
+Now the generated code fills each component through a pointer to its final
+place, one field at a time, and does the same for the components in it.
+
 `Cargo.toml.orig` is kept unchanged for provenance. The application lockfiles
 resolve the patched crates, so the standalone lockfiles of `slint` and its
 compiler are omitted. The one of `vtable` stays for its tests, which CI runs.
+
 
 ## Verification and removal
 
