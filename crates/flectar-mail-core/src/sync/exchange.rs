@@ -65,6 +65,11 @@ use tokio::sync::{mpsc, oneshot, watch};
 /// Inbox waiting for no more than 2,048 of them.
 const PAGES_PER_PASS: usize = 4;
 
+/// The wait before a pass that only goes on with older mail. It leaves room for
+/// the texts of the newest mail, which download while the worker has nothing
+/// else to do. What wakes the worker ends it.
+const OLDER_MAIL_PAUSE: std::time::Duration = std::time::Duration::from_secs(2);
+
 /// Pages of its newest messages that a pass reads of a folder whose changes it
 /// is still going through: 500 messages. More that came in at once come with
 /// the folder's next changes.
@@ -550,7 +555,11 @@ async fn actor(
                             Scope::Pushed(changes)
                         }
                     });
-                    Some(std::time::Duration::ZERO)
+                    Some(if only_older && !pass.at_once {
+                        OLDER_MAIL_PAUSE
+                    } else {
+                        std::time::Duration::ZERO
+                    })
                 } else {
                     due.map(|due| due.saturating_duration_since(tokio::time::Instant::now()))
                 };
@@ -808,6 +817,8 @@ fn finish_waiters(
 struct Pass {
     /// Some folder has more changes than the pass read.
     more: bool,
+    /// In one of them that isn't only mail older than what is here.
+    at_once: bool,
     /// The Inbox has all the mail the server had when the pass started, but
     /// for older mail that a listing still brings.
     inbox_current: bool,
@@ -874,6 +885,7 @@ async fn sync_mail(
         .await?;
         if read.more {
             pass.more = true;
+            pass.at_once |= !read.older;
             if !synced {
                 pass.unfinished_checks.push(folder.id);
             }
@@ -1297,6 +1309,8 @@ fn placed_folders(tree: &[TreeFolder], known: &WellKnown) -> Vec<PlacedFolder> {
 struct FolderRead {
     /// It has more changes than the pass read.
     more: bool,
+    /// What is left is the rest of its listing, and all newer mail is here.
+    older: bool,
     /// It's up to date.
     current: bool,
     /// All the mail that came in since the last one is here. Older mail may
@@ -1518,6 +1532,7 @@ async fn sync_items(
     }
     round.open = true;
     read.more = true;
+    read.older = folder.listing && read.newest;
     Ok(read)
 }
 

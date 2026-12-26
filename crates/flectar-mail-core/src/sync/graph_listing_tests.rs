@@ -201,6 +201,16 @@ impl State {
         (200, json!({"responses":answers}))
     }
 
+    /// A change made here to whether a message is read.
+    fn change(&mut self, path: &str, body: &Value) -> (u16, Value) {
+        let id = path.strip_prefix("/v1.0/me/messages/").unwrap();
+        self.changes += 1;
+        let at = self.changes;
+        let kept = self.mail.iter_mut().find(|kept| kept.id == id).unwrap();
+        (kept.read, kept.changed) = (body["isRead"].as_bool().unwrap(), at);
+        (200, json!({}))
+    }
+
     fn answer(&mut self, path: &str, size: usize) -> (u16, Value) {
         self.requests.push(path.into());
         let url = reqwest::Url::parse(&format!("{GRAPH_ORIGIN}{path}")).unwrap();
@@ -345,6 +355,7 @@ impl Server {
                     match method.as_str() {
                         "GET" => state.answer(&path, size),
                         "POST" if path == "/v1.0/$batch" => state.batch(&body),
+                        "PATCH" => state.change(&path, &body),
                         _ => panic!("{method} {path}"),
                     }
                 };
@@ -830,6 +841,44 @@ async fn an_account_is_up_to_date_while_older_mail_still_comes() {
         }
     };
     tokio::time::timeout(A_LONG_TIME, shown).await.unwrap();
+}
+
+/// The clock stands still but for the one step.
+#[tokio::test]
+async fn between_passes_of_older_mail_texts_and_changes_have_their_turn() {
+    let (server, f) = Server::start(100 * PAGE).await;
+    let mut events = f.ctx.bus.subscribe();
+    tokio::time::pause();
+    let worker = Worker::start(&f);
+    at_this_moment(a_pass(&mut events, true)).await;
+    let until = async |done: fn(&State) -> bool| {
+        while !server.with(|state| done(state)) {
+            tokio::task::yield_now().await;
+        }
+    };
+    let texts = |state: &State| {
+        let texts = state
+            .requests
+            .iter()
+            .filter(|path| path.contains("/$value"));
+        texts.count() >= PAGES_PER_PASS * PAGE
+    };
+    at_this_moment(until(texts)).await;
+    let pages = || server.with(|state| state.sizes.len());
+    assert_eq!(pages(), PAGES_PER_PASS, "the next pass waits");
+    let id = at_this_moment(f.message_id("old-0")).await.unwrap();
+    at_this_moment(f.act(id, ActionKind::MarkRead, None)).await;
+    worker.run_actions();
+    at_this_moment(until(|state| state.mail[0].read)).await;
+    assert_eq!(pages(), PAGES_PER_PASS, "the next pass waits for its time");
+    tokio::time::advance(OLDER_MAIL_PAUSE).await;
+    at_this_moment(a_pass(&mut events, true)).await;
+    assert_eq!(pages(), 2 * PAGES_PER_PASS);
+    // A check that someone asks for doesn't wait.
+    let check = SyncCmd::SyncNow { complete: None };
+    worker.commands.try_send(check).unwrap();
+    at_this_moment(a_pass(&mut events, true)).await;
+    assert_eq!(pages(), 3 * PAGES_PER_PASS);
 }
 
 /// A message that moves into the Inbox stands above mail that came in before.
