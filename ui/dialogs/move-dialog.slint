@@ -1,13 +1,11 @@
-import { ScrollView } from "../scroll-view.slint";
 import { AppTheme, ControlMetrics, LayoutMetrics, MailIconPalette, SidebarMetrics } from "../design-system.slint";
 import { TypeScale } from "../typography.slint";
 import { MailboxWords } from "../mailbox-words.slint";
 import { MailboxRole } from "../models.slint";
-import { LineEdit, ToolbarIconButton } from "../components/controls.slint";
-import { InputShield } from "../components/input-shield.slint";
+import { PickerCard, PickerRowArea } from "../components/picker-card.slint";
 import { FolderDialog } from "folder-dialog.slint";
 import { DialogBack } from "../dialog-back.slint";
-import { DialogSurface, FormTitle, Icons } from "../look.slint";
+import { Icons, PressSurface } from "../look.slint";
 
 // One destination in the Move to picker, or a heading above a group of them.
 export struct MoveTargetRow {
@@ -72,95 +70,15 @@ export global MovePickerUi {
 export component MoveDialog inherits Rectangle {
     in property <bool> compact: false;
 
-    private property <[MoveTargetRow]> rows: MovePickerUi.rows;
-    private property <length> row-height: root.compact ? LayoutMetrics.touch-target : 34px;
     private property <length> indent: 16px;
-    private property <int> highlighted: -1;
-    private property <length> scroll-y: 0px;
-    private property <length> list-height: 0px;
-    // The card keeps the size it opens with, so the search field stays put
-    // while the list narrows.
-    private property <int> opened-rows: 0;
-    // Everything on the card but the rows.
-    private property <length> chrome-height: root.compact ? 136px : 124px;
     // "New folder…" asks for the folder's name in place of the list.
     private property <bool> naming: false;
     private property <string> folder-name: "";
 
-    background: AppTheme.scrim;
-    forward-focus: search-field;
-    accessible-role: groupbox;
-    accessible-label: MovePickerUi.mode == "copy" ? @tr("Copy to") : @tr("Move to");
-
-    // A heading is always followed by a destination, so one step past it
-    // reaches one.
-    function first-choice() -> int {
-        if root.rows.length == 0 { return -1; }
-        root.rows[0].key >= 0 ? 0 : 1
-    }
-
-    function reset() {
-        root.scroll-y = 0px;
-        root.highlighted = root.first-choice();
-    }
-
-    // Moves the highlight `steps` rows, on past a heading it lands on, and
-    // stops at either end.
-    function move-highlight(steps: int) {
-        if root.rows.length == 0 { return; }
-        let last = root.rows.length - 1;
-        let landed = root.highlighted < 0
-            ? root.first-choice()
-            : max(0, min(last, root.highlighted + steps));
-        // A heading at the top leads into its destinations.
-        let past = root.rows[landed].key >= 0 ? landed
-            : steps < 0 && landed > 0 ? landed - 1
-            : landed + 1;
-        root.highlighted = past > last ? root.highlighted
-            : root.rows[past].key >= 0 ? past
-            : root.first-choice();
-        root.bring-highlight-into-view();
-    }
-
-    function bring-highlight-into-view() {
-        if root.highlighted < 0 { return; }
-        // A heading just above the highlight scrolls in with it.
-        let top = root.highlighted > 0 && root.rows[root.highlighted - 1].key < 0
-            ? root.highlighted - 1 : root.highlighted;
-        let item-y = 4px + top * root.row-height;
-        let item-bottom = 4px + (root.highlighted + 1) * root.row-height;
-        if item-y + root.scroll-y < 0px {
-            root.scroll-y = -item-y;
-        } else if item-bottom + root.scroll-y > root.list-height {
-            root.scroll-y = root.list-height - item-bottom;
-        }
-    }
-
-    function choose-highlighted() {
-        if root.highlighted < 0 || root.highlighted >= root.rows.length { return; }
-        let key = root.rows[root.highlighted].key;
-        if key < 0 { return; }
-        if root.rows[root.highlighted].kind == "new-folder" {
-            root.folder-name = "";
-            MovePickerUi.folder-error = "";
-            root.naming = true;
-            return;
-        }
-        MovePickerUi.open = false;
-        MovePickerUi.choose(key);
-    }
-
-    changed rows => { root.reset(); }
-    init => {
-        root.opened-rows = root.rows.length;
-        root.reset();
-        search-field.focus();
-    }
-
     function stop-naming() {
         root.naming = false;
         MovePickerUi.folder-error = "";
-        search-field.focus();
+        picker.start();
     }
     // Android's back and a mouse's back button close the picker as Escape
     // does, and the new folder's name before it.
@@ -173,213 +91,126 @@ export component MoveDialog inherits Rectangle {
         }
     }
 
-    // A click outside the card closes the picker.
-    InputShield {
-        clicked => { MovePickerUi.open = false; }
-    }
+    picker := PickerCard {
+        property <[MoveTargetRow]> rows: MovePickerUi.rows;
 
-    card := DialogSurface {
         // Hidden, not removed, while a name is asked for: Cancel comes back
         // to the list as it was.
         visible: !root.naming;
-        width: root.compact ? root.width - 24px : min(440px, root.width - 32px);
-        height: min(root.height - (root.compact ? 48px : 64px),
-            root.chrome-height + max(4, root.opened-rows) * root.row-height);
-        x: (root.width - self.width) / 2;
-        y: (root.height - self.height) / 2;
-        picker: true;
-        clip: true;
+        compact: root.compact;
+        title: MovePickerUi.mode == "copy" ? @tr("Copy to") : @tr("Move to");
+        search-label: @tr("Search folders");
+        empty-text: @tr("No matching folders");
+        list-label: @tr("Folders");
+        pointer-width: 440px;
+        row-count: self.rows.length;
+        query <=> MovePickerUi.query;
+        changed rows => { self.reset(); }
+        heading(index) => { self.rows[index].key < 0 }
+        search(value) => { MovePickerUi.search(value); }
+        picked(index) => {
+            let row = self.rows[index];
+            if row.kind == "new-folder" {
+                root.folder-name = "";
+                MovePickerUi.folder-error = "";
+                root.naming = true;
+                return;
+            }
+            MovePickerUi.open = false;
+            MovePickerUi.choose(row.key);
+        }
+        close => { MovePickerUi.open = false; }
 
-        // Swallows clicks so only the backdrop closes the picker.
-        TouchArea { }
+        for row[index] in picker.rows : Rectangle {
+            x: 0px;
+            y: picker.row-y(index);
+            width: picker.row-width;
+            height: picker.row-height;
 
-        keys := FocusScope {
-            // Arrows, Return and Escape steer the list while the search
-            // field keeps every other key.
-            capture-key-pressed(event) => {
-                if event.text == Key.DownArrow {
-                    root.move-highlight(1);
-                    return accept;
-                }
-                if event.text == Key.UpArrow {
-                    root.move-highlight(-1);
-                    return accept;
-                }
-                if event.text == Key.PageDown {
-                    root.move-highlight(max(1, floor(root.list-height / root.row-height) - 1));
-                    return accept;
-                }
-                if event.text == Key.PageUp {
-                    root.move-highlight(-max(1, floor(root.list-height / root.row-height) - 1));
-                    return accept;
-                }
-                if event.text == Key.Return {
-                    root.choose-highlighted();
-                    return accept;
-                }
-                if event.text == Key.Escape {
-                    MovePickerUi.open = false;
-                    return accept;
-                }
-                reject
+            if row.key < 0 : Text {
+                x: 10px;
+                width: parent.width - 20px;
+                height: parent.height - 4px;
+                text: MovePickerUi.display-name(row.kind, row.label);
+                color: AppTheme.muted;
+                font-size: TypeScale.caption;
+                font-weight: 600;
+                font-family: row.label_has_emoji ? "Noto Emoji" : "";
+                vertical-alignment: bottom;
+                overflow: elide;
+                accessible-role: none;
             }
 
-            VerticalLayout {
-                padding: 12px;
-                padding-bottom: 8px;
-                spacing: 10px;
+            if row.key >= 0 : PressSurface {
+                property <length> start: 10px + row.depth * root.indent;
 
-                HorizontalLayout {
-                    spacing: 8px;
+                property <string> shown-name: MovePickerUi.display-name(row.kind, row.label);
+                property <bool> lit: index == picker.highlighted || hit.pressed;
+                property <bool> inverse: ControlMetrics.contrast && self.lit;
 
-                    FormTitle {
-                        text: MovePickerUi.mode == "copy" ? @tr("Copy to") : @tr("Move to");
-                        color: AppTheme.title;
-                        vertical-alignment: center;
-                        overflow: elide;
-                        horizontal-stretch: 1;
-                    }
-                    ToolbarIconButton {
-                        compact: root.compact;
-                        icon: Icons.x;
-                        icon-color: AppTheme.secondary;
-                        hover-background: AppTheme.muted-control-bg;
-                        tooltip-text: @tr("Close");
-                        clicked => { MovePickerUi.open = false; }
-                    }
+                pressed: hit.pressed;
+                press-x: hit.pressed-x;
+                press-y: hit.pressed-y;
+                border-radius: LayoutMetrics.small-radius;
+                background: self.lit ? picker.row-fill : transparent;
+
+                icon := Image {
+                    x: parent.start;
+                    y: (parent.height - self.height) / 2;
+                    width: LayoutMetrics.icon-size;
+                    height: LayoutMetrics.icon-size;
+                    source: row.kind == "inbox" ? Icons.inbox-flectar-filled
+                        : row.kind == "drafts" ? Icons.draft-filled
+                        : row.kind == "archive" ? Icons.archive-filled
+                        : row.kind == "spam" ? Icons.alert-filled
+                        : row.kind == "trash" ? Icons.trash-filled
+                        : row.kind == "new-folder" ? Icons.folder-add
+                        : Icons.file-directory-filled;
+                    // One color where the look's sidebars show their
+                    // mailboxes so.
+                    colorize: parent.inverse ? ControlMetrics.contrast-ink
+                        : SidebarMetrics.plain-icons ? AppTheme.heading
+                        : row.kind == "inbox" ? MailIconPalette.inbox
+                        : row.kind == "drafts" ? MailIconPalette.drafts
+                        : row.kind == "archive" ? MailIconPalette.archive
+                        : row.kind == "spam" ? MailIconPalette.spam
+                        : row.kind == "trash" ? MailIconPalette.trash
+                        : row.kind == "new-folder" ? AppTheme.secondary
+                        : MailIconPalette.folders;
+                    image-fit: contain;
+                    accessible-role: none;
                 }
-
-                search-field := LineEdit {
-                    height: root.compact ? LayoutMetrics.touch-target : 36px;
-                    text <=> MovePickerUi.query;
-                    placeholder-text: @tr("Search folders");
-                    input-label: @tr("Search folders");
-                    show-leading-icon: true;
-                    leading-icon: Icons.search;
-                    leading-icon-color: AppTheme.muted;
-                    edited(value) => { MovePickerUi.search(value); }
+                name := Text {
+                    x: icon.x + icon.width + 10px;
+                    width: min(self.preferred-width, parent.width - self.x - 10px);
+                    height: parent.height;
+                    text: parent.shown-name;
+                    color: parent.inverse ? ControlMetrics.contrast-ink : AppTheme.heading;
+                    font-size: TypeScale.body;
+                    font-weight: SidebarMetrics.label-weight;
+                    font-family: row.label_has_emoji ? "Noto Emoji" : "";
+                    vertical-alignment: center;
+                    overflow: elide;
+                    accessible-role: none;
                 }
-
-                Rectangle {
-                    vertical-stretch: 1;
-
-                    folder-list := ScrollView {
-                        accessible-role: list;
-                        accessible-label: @tr("Folders");
-                        accessible-item-count: root.rows.length;
-                        content-y <=> root.scroll-y;
-                        content-height: max(self.visible-height, root.rows.length * root.row-height + 8px);
-                        horizontal-scrollbar-policy: always-off;
-                        changed visible-height => { root.list-height = self.visible-height; }
-                        init => { root.list-height = self.visible-height; }
-
-                        for row[index] in root.rows : Rectangle {
-                            x: 0px;
-                            y: 4px + index * root.row-height;
-                            width: folder-list.visible-width;
-                            height: root.row-height;
-                            border-radius: LayoutMetrics.small-radius;
-                            background: row.key >= 0 && index == root.highlighted
-                                ? AppTheme.control-bg : transparent;
-
-                            if row.key < 0 : Text {
-                                x: 10px;
-                                width: parent.width - 20px;
-                                height: parent.height - 4px;
-                                text: MovePickerUi.display-name(row.kind, row.label);
-                                color: AppTheme.muted;
-                                font-size: TypeScale.caption;
-                                font-weight: 600;
-                                font-family: row.label_has_emoji ? "Noto Emoji" : "";
-                                vertical-alignment: bottom;
-                                overflow: elide;
-                                accessible-role: none;
-                            }
-
-                            if row.key >= 0 : Rectangle {
-                                property <length> start: 10px + row.depth * root.indent;
-
-                                property <string> shown-name: MovePickerUi.display-name(row.kind, row.label);
-
-                                icon := Image {
-                                    x: parent.start;
-                                    y: (parent.height - self.height) / 2;
-                                    width: LayoutMetrics.icon-size;
-                                    height: LayoutMetrics.icon-size;
-                                    source: row.kind == "inbox" ? Icons.inbox-flectar-filled
-                                        : row.kind == "drafts" ? Icons.draft-filled
-                                        : row.kind == "archive" ? Icons.archive-filled
-                                        : row.kind == "spam" ? Icons.alert-filled
-                                        : row.kind == "trash" ? Icons.trash-filled
-                                        : row.kind == "new-folder" ? Icons.folder-add
-                                        : Icons.file-directory-filled;
-                                    // One color where the look's sidebars show their
-                                    // mailboxes so.
-                                    colorize: SidebarMetrics.plain-icons ? AppTheme.heading
-                                        : row.kind == "inbox" ? MailIconPalette.inbox
-                                        : row.kind == "drafts" ? MailIconPalette.drafts
-                                        : row.kind == "archive" ? MailIconPalette.archive
-                                        : row.kind == "spam" ? MailIconPalette.spam
-                                        : row.kind == "trash" ? MailIconPalette.trash
-                                        : row.kind == "new-folder" ? AppTheme.secondary
-                                        : MailIconPalette.folders;
-                                    image-fit: contain;
-                                    accessible-role: none;
-                                }
-                                name := Text {
-                                    x: icon.x + icon.width + 10px;
-                                    width: min(self.preferred-width, parent.width - self.x - 10px);
-                                    height: parent.height;
-                                    text: parent.shown-name;
-                                    color: AppTheme.heading;
-                                    font-size: TypeScale.body;
-                                    font-weight: SidebarMetrics.label-weight;
-                                    font-family: row.label_has_emoji ? "Noto Emoji" : "";
-                                    vertical-alignment: center;
-                                    overflow: elide;
-                                    accessible-role: none;
-                                }
-                                Text {
-                                    x: name.x + name.width + 8px;
-                                    width: max(0px, parent.width - self.x - 10px);
-                                    height: parent.height;
-                                    text: row.detail;
-                                    color: AppTheme.muted;
-                                    font-size: TypeScale.secondary;
-                                    vertical-alignment: center;
-                                    overflow: elide;
-                                    accessible-role: none;
-                                }
-                                TouchArea {
-                                    accessible-role: button;
-                                    accessible-label: row.detail == "" ? parent.shown-name : parent.shown-name + ", " + row.detail;
-                                    accessible-item-index: index;
-                                    accessible-action-default => {
-                                        root.highlighted = index;
-                                        root.choose-highlighted();
-                                    }
-                                    changed has-hover => {
-                                        if self.has-hover { root.highlighted = index; }
-                                    }
-                                    clicked => {
-                                        root.highlighted = index;
-                                        root.choose-highlighted();
-                                    }
-                                    mouse-cursor: ControlMetrics.press-cursor;
-                                }
-                            }
-                        }
-                    }
-
-                    if root.rows.length == 0 : Text {
-                        width: parent.width;
-                        height: 64px;
-                        text: @tr("No matching folders");
-                        color: AppTheme.muted;
-                        font-size: TypeScale.body;
-                        horizontal-alignment: center;
-                        vertical-alignment: center;
-                    }
+                Text {
+                    x: name.x + name.width + 8px;
+                    width: max(0px, parent.width - self.x - 10px);
+                    height: parent.height;
+                    text: row.detail;
+                    color: parent.inverse ? ControlMetrics.contrast-ink : parent.lit ? picker.row-muted : AppTheme.muted;
+                    font-size: TypeScale.secondary;
+                    vertical-alignment: center;
+                    overflow: elide;
+                    accessible-role: none;
+                }
+                hit := PickerRowArea {
+                    accessible-role: button;
+                    accessible-label: row.detail == "" ? parent.shown-name : parent.shown-name + ", " + row.detail;
+                    accessible-item-index: index;
+                    accessible-action-default => { picker.pick(index); }
+                    pointed-at => { picker.highlighted = index; }
+                    clicked => { picker.pick(index); }
                 }
             }
         }
@@ -388,7 +219,6 @@ export component MoveDialog inherits Rectangle {
     // Names the new folder over the dimmed window, as the sidebar's New
     // folder does. Cancel goes back to the list.
     if root.naming : FolderDialog {
-        backdrop: transparent;
         on-device: true;
         name <=> root.folder-name;
         error: MovePickerUi.folder-error;

@@ -182,6 +182,7 @@ mod rendering_report;
 mod retained_model;
 mod rich_compose;
 mod saved_searches;
+mod sender_name;
 mod sender_picker;
 mod server_search;
 mod settings_controller;
@@ -8260,6 +8261,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
     );
 
     dav_discovery::install(&app, &state, &runtime);
+    sender_name::install(&app, &runtime);
 
     let gmail_form = app.as_weak();
     app.global::<AccountDiscovery>().on_use_gmail_servers(move || {
@@ -8406,6 +8408,18 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
                 ));
                 return;
             };
+            // JMAP and Exchange servers give the name themselves.
+            let named = sends_mail
+                && matches!(mail_protocol, MailProtocol::Imap | MailProtocol::Pop3);
+            let sender_name = if named {
+                let Some(name) = sender_name::chosen(&app) else {
+                    app.set_sync_status(UiMessage::EMPTY);
+                    return;
+                };
+                Some(name)
+            } else {
+                None
+            };
             app.set_sync_status(progress);
             let args = AddPasswordAccountArgs {
                 email: email.to_string(),
@@ -8454,7 +8468,10 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
                 let mut args = args;
                 let added = match exchange_setup::find_web_services(&window, &mut args).await {
                     Ok(()) => loop {
-                        let error = match core.add_password_account(args.clone()).await {
+                        let error = match core
+                            .add_password_account(args.clone(), sender_name.clone())
+                            .await
+                        {
                             Ok(account) => break Ok(account),
                             Err(error) => error,
                         };
