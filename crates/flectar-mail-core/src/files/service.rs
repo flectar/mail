@@ -1903,6 +1903,14 @@ async fn perform(
         }
         return Ok(Output::Status(Status::ListNotRead));
     }
+    // The list goes on for as long as it did before the change.
+    let loaded = shown.map_or(0, |entries| entries.len());
+    while dir.next.is_some() && dir.entries.len() < loaded {
+        let before = dir.entries.len();
+        if dir.refresh(core, true).await.is_err() || dir.entries.len() == before {
+            break;
+        }
+    }
     if dir.awaits_onedrive() {
         return Ok(Output::Status(Status::Quiet));
     }

@@ -885,6 +885,26 @@ async fn the_whole_list_is_counted_and_not_what_is_loaded() {
     assert!(profile.files.next.is_some());
 }
 
+/// The preview of a file far down the list would otherwise lose it.
+#[tokio::test]
+async fn a_change_leaves_as_much_of_the_list_as_was_loaded() {
+    let mut profile = Profile::offline().await;
+    profile.files.offline = false;
+    for number in 0..250 {
+        let id = format!("more{number:03}");
+        let name = format!("{id}.txt");
+        let item = (id, name, Some("docs".into()), Some("more".into()));
+        profile.storage.lock().unwrap().items.push(item);
+    }
+    profile.run("refresh", "", "").await.unwrap();
+    profile.run("rename", "first.txt", "").await.unwrap();
+    assert_eq!(profile.files.entries.len(), 100);
+    profile.run("more", "", "").await.unwrap();
+    profile.run("rename", "second.txt", "").await.unwrap();
+    assert_eq!(profile.files.entries.len(), 200);
+    assert!(profile.files.next.is_some());
+}
+
 #[tokio::test]
 async fn a_waiting_change_stays_in_the_list_behind_many_that_are_done() {
     let mut profile = Profile::offline().await;
