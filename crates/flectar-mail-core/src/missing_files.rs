@@ -3,6 +3,7 @@
 
 use std::collections::HashMap;
 use std::path::PathBuf;
+use std::sync::Arc;
 
 use rusqlite::{Connection, OptionalExtension, params};
 
@@ -10,6 +11,7 @@ use crate::Core;
 use crate::db::repo;
 use crate::error::{CoreError, Result};
 use crate::models::MissingFile;
+use crate::saved_message::SavedMessage;
 
 /// A file of a forwarded message, here now.
 pub struct FetchedFile {
@@ -28,6 +30,13 @@ pub struct FetchedFile {
 enum Found {
     Message(i64),
     Attachment(i64),
+}
+
+/// What a missing file comes from.
+enum Place {
+    Stored(Found),
+    /// A message opened from a file.
+    Opened(Arc<SavedMessage>),
 }
 
 fn find(conn: &Connection, file: &MissingFile) -> Result<Option<Found>> {
@@ -103,12 +112,9 @@ impl Core {
     ) -> Vec<(MissingFile, Result<Vec<FetchedFile>>)> {
         let mut found = Vec::with_capacity(files.len());
         for file in files {
-            if self.saved_message(file.message_id).is_some() {
-                let place = match file.attachment_id {
-                    Some(id) => Found::Attachment(id),
-                    None => Found::Message(file.message_id),
-                };
-                found.push((file, Ok(place)));
+            // Its window may close before all of its files are here.
+            if let Some(message) = self.saved_message(file.message_id) {
+                found.push((file, Ok(Place::Opened(message))));
                 continue;
             }
             let looked_for = file.clone();
@@ -118,14 +124,15 @@ impl Core {
                 .await
                 .and_then(|place| {
                     place.ok_or_else(|| CoreError::NotFound("the original message".into()))
-                });
+                })
+                .map(Place::Stored);
             found.push((file, place));
         }
         // Whole messages come together, over one connection.
         let messages: Vec<i64> = found
             .iter()
             .filter_map(|(_, place)| match place {
-                Ok(Found::Message(id)) => Some(*id),
+                Ok(Place::Stored(Found::Message(id))) => Some(*id),
                 _ => None,
             })
             .collect();
@@ -140,12 +147,15 @@ impl Core {
         let mut fetched = Vec::with_capacity(found.len());
         for (file, place) in found {
             let result = match place {
-                Ok(Found::Message(id)) => match originals.remove(&id) {
+                Ok(Place::Opened(message)) => self.opened_original(&message, &file).await,
+                Ok(Place::Stored(Found::Message(id))) => match originals.remove(&id) {
                     Some(Ok(path)) => whole_message(&file, path).await,
                     Some(Err(error)) => Err(error),
                     None => Err(CoreError::NotFound("the original message".into())),
                 },
-                Ok(Found::Attachment(id)) => self.original_attachment(id, &file).await,
+                Ok(Place::Stored(Found::Attachment(id))) => {
+                    self.original_attachment(id, &file).await
+                }
                 Err(error) => Err(error),
             };
             fetched.push((file, result));
@@ -153,12 +163,20 @@ impl Core {
         fetched
     }
 
+    /// `file` of a message opened from a file, or all of that message.
+    async fn opened_original(
+        &self,
+        message: &Arc<SavedMessage>,
+        file: &MissingFile,
+    ) -> Result<Vec<FetchedFile>> {
+        let path = match file.attachment_id {
+            Some(id) => self.saved_file_copy(message, id).await?,
+            None => self.saved_original(message).await?,
+        };
+        whole_message(file, path).await
+    }
+
     async fn original_attachment(&self, id: i64, file: &MissingFile) -> Result<Vec<FetchedFile>> {
-        // The window of a message opened from a file may close meanwhile.
-        if let Some(message) = self.saved_message(file.message_id) {
-            let path = self.saved_file_copy(&message, id).await?;
-            return whole_message(file, path).await;
-        }
         let listed = if id < 0 {
             Vec::new()
         } else {

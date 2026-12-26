@@ -181,6 +181,15 @@ impl Core {
         Ok(path.to_string_lossy().into_owned())
     }
 
+    /// All of `message` on disk, to forward as a file.
+    pub(crate) async fn saved_original(
+        &self,
+        message: &SavedMessage,
+    ) -> Result<tempfile::TempPath> {
+        let raw = mime::without_bcc(&message.raw);
+        self.temporary_file("forward-", ".eml", &raw).await
+    }
+
     /// The file numbered `id` of `message`, on disk for as long as whoever
     /// asked needs it.
     pub(crate) async fn saved_file_copy(

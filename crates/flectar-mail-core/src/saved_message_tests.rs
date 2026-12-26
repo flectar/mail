@@ -345,8 +345,21 @@ async fn an_open_message_answers_for_its_files_until_its_window_closes() {
         panic!("both are here");
     };
 
-    // What a forward took stays when the window closes, and nothing else.
+    // The window closes while a forward still gets its files.
+    let mut fetching = Box::pin(core.fetch_missing_files(vec![
+        missing(Some(prices)),
+        missing(Some(prices)),
+        missing(None),
+    ]));
+    let started = std::future::poll_fn(|context| {
+        std::task::Poll::Ready(fetching.as_mut().poll(context).is_pending())
+    });
+    assert!(started.await);
     drop(hold);
+    let left = fetching.await;
+    assert!(left.iter().all(|(_, file)| file.is_ok()));
+
+    // What a forward took stays then, and nothing else.
     assert_eq!(std::fs::read(&file[0].path).unwrap().trim_ascii(), b"Tea 3");
     assert_eq!(std::fs::read(&whole[0].path).unwrap(), MESSAGE);
     assert!(!std::path::Path::new(&path).exists());
