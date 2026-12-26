@@ -22,6 +22,8 @@ export component TextEdit inherits Rectangle {
     // The selection's ends, as byte offsets into the text.
     out property <int> anchor-offset: editor.anchor-position-byte-offset;
     out property <int> cursor-offset: editor.cursor-position-byte-offset;
+    // Whether anything is typed, with a word an input method is still at.
+    out property <bool> has-text: root.text != "" || editor.preedit-text != "";
     callback edited(string);
     callback select-all;
     callback copy;
@@ -49,7 +51,7 @@ export component TextEdit inherits Rectangle {
             x: root.flat ? 0px : face.text-inset;
             y: 10px;
             width: parent.width - (root.flat ? 0px : 2 * face.text-inset);
-            visible: root.text == "" && editor.preedit-text == "";
+            visible: !root.has-text;
             text: root.placeholder-text;
             color: ControlMetrics.inks-disabled && !root.enabled ? ControlMetrics.disabled-hint : AppTheme.placeholder;
             font-size: root.font-size;
@@ -204,6 +206,7 @@ export component SelectionCheckBox inherits FocusVisibleScope {
     accessible-role: checkbox;
     accessible-checkable: true;
     accessible-label: root.checked ? @tr("Clear selection") : @tr("Select");
+    accessible-enabled: root.enabled;
     accessible-checked: root.checked;
     accessible-action-default => {
         if root.enabled {
@@ -271,6 +274,7 @@ export component CheckBox inherits FocusVisibleScope {
     focus-on-tab-navigation: true;
     accessible-role: checkbox;
     accessible-label: root.text;
+    accessible-enabled: root.enabled;
     accessible-checkable: true;
     accessible-checked: root.checked;
     accessible-action-default => { root.toggle(); }
@@ -415,6 +419,7 @@ export component IconButton inherits Rectangle {
     forward-focus: keyboard;
     accessible-role: button;
     accessible-label: root.tooltip-text;
+    accessible-enabled: root.interactive;
     accessible-action-default => {
         if root.interactive {
             root.clicked();
@@ -598,6 +603,9 @@ export component LineEdit inherits Rectangle {
     out property <bool> has-focus: editor.has-focus;
     // An input method is still at a word, which `text` doesn't have yet.
     out property <bool> composing: editor.preedit-text != "";
+    // Whether anything is typed, such a word included. A button that needs
+    // the field to be filled asks this: a click on it ends the word first.
+    out property <bool> has-text: root.text != "" || root.composing;
     forward-focus: editor;
 
     // Hide the password again once the field is cleared, as when a form
@@ -639,7 +647,7 @@ export component LineEdit inherits Rectangle {
             width: max(0px, parent.width - root.text-inset - root.text-end-inset - root.trailing-content-width - root.clear-width
                 - (face.icon-at-end && root.show-leading-icon ? face.icon-room : 0px));
             height: parent.height;
-            visible: root.text == "" && !root.composing;
+            visible: !root.has-text;
             text: root.placeholder-text;
             color: ControlMetrics.inks-disabled && !root.enabled ? ControlMetrics.disabled-hint : AppTheme.placeholder;
             font-size: TypeScale.body;

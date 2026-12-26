@@ -85,7 +85,7 @@ export component CalendarsDialog inherits Rectangle {
     private property <bool> step-open: CalendarsUi.step != "";
     changed step-open => {
         if !self.step-open {
-            card.take-keyboard();
+            card.start();
         }
     }
 
@@ -98,6 +98,7 @@ export component CalendarsDialog inherits Rectangle {
     }
 
     card := AccountListCard {
+        name: @tr("Calendars of {}", root.account.email);
         // Hidden, not removed, while one is named or colored, as the Move
         // dialog's list is: Cancel comes back to the list as it was.
         visible: !root.step-open || CalendarsUi.step == "delete";
@@ -258,92 +259,80 @@ export component CalendarColorDialog inherits Rectangle {
 
     private property <[string]> color-names: [@tr("Blue"), @tr("Purple"), @tr("Orange"), @tr("Green")];
 
-    accessible-role: groupbox;
-    accessible-label: heading.text;
-
     InputShield { }
 
-    keys := FocusScope {
-        init => { self.focus(); }
-        key-pressed(event) => {
-            if event.text == Key.Escape {
-                if !root.busy {
-                    root.cancel();
-                }
-                return accept;
-            }
-            reject
+    // As a name is asked for, in FolderDialog's card.
+    FormCard {
+        name: heading.text;
+        leave => {
+            if !root.busy { root.cancel(); }
         }
+        width: min(420px, parent.width - 32px);
+        height: min(self.form-height, parent.height - 16px);
+        x: (parent.width - self.width) / 2;
+        y: (parent.height - self.height) / 2;
+        form-height: card.preferred-height;
+        form-foot: color-answers.foot;
+        flat: true;
 
-        // As a name is asked for, in FolderDialog's card.
-        FormCard {
-            width: min(420px, parent.width - 32px);
-            height: min(self.form-height, parent.height - 16px);
-            x: (parent.width - self.width) / 2;
-            y: (parent.height - self.height) / 2;
-            form-height: card.preferred-height;
-            form-foot: color-answers.foot;
-            flat: true;
+        card := VerticalLayout {
+            padding-top: 20px;
+            padding-right: 22px;
+            padding-bottom: 22px;
+            padding-left: 22px;
 
-            card := VerticalLayout {
-                padding-top: 20px;
-                padding-right: 22px;
-                padding-bottom: 22px;
-                padding-left: 22px;
-
-                heading := FormTitle {
-                    height: max(28px, self.preferred-height);
-                    text: @tr("Calendar color");
-                    color: AppTheme.title;
-                    overflow: elide;
-                }
-                Rectangle { height: 6px; }
-                Text {
-                    text: @tr("Choose the color “{}” shows in.", root.name);
-                    color: AppTheme.muted;
-                    font-size: TypeScale.secondary;
-                    wrap: word-wrap;
-                }
-                Rectangle { height: 14px; }
-                HorizontalLayout {
-                    spacing: 12px;
-                    alignment: start;
-                    accessible-role: list;
-                    accessible-label: heading.text;
-                    for color-name[index] in root.color-names : ProfileColorChoice {
-                        width: 32px;
-                        height: 32px;
-                        value: CalendarAgendaStyle.color(index);
-                        selected: root.color-index == index;
-                        label: color-name;
-                        chosen => {
-                            if !root.busy {
-                                root.color-index = index;
-                            }
+            heading := FormTitle {
+                height: max(28px, self.preferred-height);
+                text: @tr("Calendar color");
+                color: AppTheme.title;
+                overflow: elide;
+            }
+            Rectangle { height: 6px; }
+            Text {
+                text: @tr("Choose the color “{}” shows in.", root.name);
+                color: AppTheme.muted;
+                font-size: TypeScale.secondary;
+                wrap: word-wrap;
+            }
+            Rectangle { height: 14px; }
+            HorizontalLayout {
+                spacing: 12px;
+                alignment: start;
+                accessible-role: list;
+                accessible-label: heading.text;
+                for color-name[index] in root.color-names : ProfileColorChoice {
+                    width: 32px;
+                    height: 32px;
+                    value: CalendarAgendaStyle.color(index);
+                    selected: root.color-index == index;
+                    label: color-name;
+                    chosen => {
+                        if !root.busy {
+                            root.color-index = index;
                         }
                     }
                 }
-                if root.error != "" : VerticalLayout {
-                    padding-top: 10px;
-                    Text {
-                        text: root.error;
-                        color: AppTheme.destructive-text;
-                        font-size: TypeScale.secondary;
-                        wrap: word-wrap;
-                    }
+            }
+            if root.error != "" : VerticalLayout {
+                padding-top: 10px;
+                Text {
+                    text: root.error;
+                    color: AppTheme.destructive-text;
+                    font-size: TypeScale.secondary;
+                    wrap: word-wrap;
                 }
-                Rectangle { height: 26px; }
-                color-answers := FormAnswers {
-                    above: 26px;
-                    below: 22px;
-                    grows: true;
-                    cancel-label: @tr("Cancel");
-                    can-cancel: !root.busy;
-                    confirm-label: @tr("Save");
-                    can-confirm: !root.busy && root.color-index >= 0;
-                    cancelled => { root.cancel(); }
-                    confirmed => { root.submit(); }
-                }
+            }
+            Rectangle { height: 26px; }
+            color-answers := FormAnswers {
+                above: 26px;
+                below: 22px;
+                grows: true;
+                cancel-label: @tr("Cancel");
+                can-cancel: !root.busy;
+                confirm-label: @tr("Save");
+                can-confirm: !root.busy && root.color-index >= 0;
+                cancelled => { root.cancel(); }
+                confirmed => { root.submit(); }
             }
         }
     }

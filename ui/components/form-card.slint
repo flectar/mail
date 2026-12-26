@@ -1,10 +1,10 @@
 import { ScrollView } from "../scroll-view.slint";
-import { DialogSurface } from "../look.slint";
+import { FormSurface } from "form-surface.slint";
 
-// The card of a dialog with fields. On a page too low for them, as beside the
-// keyboard of a phone held sideways, it scrolls with its title and its
-// buttons, so there is always room for the field with the cursor.
-export component FormCard inherits DialogSurface {
+// A form with fields. On a page too low for them, as beside the keyboard of a
+// phone held sideways, it scrolls with its title and its buttons, so there is
+// always room for the field with the cursor.
+export component FormCard inherits FormSurface {
     // How tall the form is with all of it showing.
     in property <length> form-height;
     // How low it can get before that, where its fields scroll by themselves

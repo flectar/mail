@@ -2,10 +2,11 @@ import { ConfirmationDialog } from "../components/confirmation-dialog.slint";
 import { AppTheme } from "../design-system.slint";
 import { Icons } from "../look.slint";
 
-// Asks before a folder, a label, an address book, a calendar or a saved search
-// is deleted, and says what becomes of what it holds.
+// Asks before a folder, a label, an address book, a calendar, a saved search or
+// a signature is deleted, and says what becomes of what it holds. Whether that
+// can be undone is in the description, except for a signature.
 export component DeleteQuestion inherits ConfirmationDialog {
-    // folder, label, address-book, calendar or saved-search.
+    // folder, label, address-book, calendar, saved-search or signature.
     in property <string> item-kind: "folder";
     in property <string> name;
     // The account or label it is in, which a label's words name.
@@ -21,6 +22,7 @@ export component DeleteQuestion inherits ConfirmationDialog {
         : root.item-kind == "address-book" ? @tr("Delete address book?")
         : root.item-kind == "calendar" ? @tr("Delete calendar?")
         : root.item-kind == "saved-search" ? @tr("Delete saved search?")
+        : root.item-kind == "signature" ? @tr("Delete signature?")
         : @tr("Delete folder?");
     description: root.item-kind == "label"
         ? root.has-descendants
@@ -36,10 +38,12 @@ export component DeleteQuestion inherits ConfirmationDialog {
                 : @tr("Delete “{}” and its events from the server? This can't be undone.", root.name)
         : root.item-kind == "saved-search"
             ? @tr("“{}” leaves the sidebar. The mail it finds stays where it is.", root.name)
+        : root.item-kind == "signature"
+            ? @tr("“{}” will be deleted from this account. Messages you have already written keep it.", root.name)
         : root.device-only
             ? @tr("Delete “{}” and its contents from this device? This can't be undone.", root.name)
             : @tr("Delete “{}” and its contents from the mail server?", root.name);
-    detail: "";
+    detail: root.item-kind == "signature" ? @tr("This action cannot be undone.") : "";
     confirm-label: @tr("Delete");
     icon: Icons.trash;
     dialog-border-color: AppTheme.border;

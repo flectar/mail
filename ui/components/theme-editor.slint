@@ -1,3 +1,4 @@
+import { StackedAnswers } from "stacked-answers.slint";
 import { HorizontalBox, VerticalBox } from "std-widgets.slint";
 import { AppTheme, ControlMetrics, ThemeUtilities, LayoutMetrics, SettingsMetrics, TabStripMetrics } from "../design-system.slint";
 import { TypeScale } from "../typography.slint";
@@ -71,11 +72,20 @@ component ThemePresetCard inherits FocusVisibleScope {
             height: max(18px, self.preferred-height);
             text: root.name;
             color: root.selected ? AppTheme.accent-text : AppTheme.body;
-            font-size: TypeScale.caption;
+            font-size: TypeScale.caption * clamp((root.width - 20px) / max(1px, preset-width.preferred-width), 0.75, 1);
             font-weight: root.selected ? 700 : 600;
             horizontal-alignment: center;
             vertical-alignment: center;
             overflow: elide;
+        }
+        preset-width := Text {
+            x: 0px;
+            y: 0px;
+            visible: false;
+            text: root.name;
+            font-size: TypeScale.caption;
+            font-weight: 700;
+            accessible-role: none;
         }
         preset-hit := TouchArea {
             clicked => { root.pointer-activated(); root.chosen(); }
@@ -123,8 +133,19 @@ component ThemeModeCard inherits FocusVisibleScope {
         mode-name := Text {
             x: 8px; y: 44px; width: parent.width - 16px; height: max(17px, self.preferred-height);
             text: root.name; color: root.selected ? AppTheme.accent-text : AppTheme.body;
-            font-size: TypeScale.caption; font-weight: root.selected ? 700 : 600;
+            // A name a little wider than its card gets smaller.
+            font-size: TypeScale.caption * clamp((root.width - 16px) / max(1px, mode-width.preferred-width), 0.75, 1);
+            font-weight: root.selected ? 700 : 600;
             horizontal-alignment: center; vertical-alignment: center; overflow: elide;
+        }
+        mode-width := Text {
+            x: 0px;
+            y: 0px;
+            visible: false;
+            text: root.name;
+            font-size: TypeScale.caption;
+            font-weight: 700;
+            accessible-role: none;
         }
         mode-hit := TouchArea { clicked => { root.pointer-activated(); root.chosen(); } mouse-cursor: ControlMetrics.press-cursor; }
     }
@@ -493,6 +514,35 @@ export component ThemeEditor inherits Rectangle {
         { label: @tr("Dark · Primary button text"), ratio: root.dark-action-contrast },
     ];
 
+    // The five palettes, and the five colors of one, are in pairs on a phone and
+    // where a name doesn't fit beside the others.
+    private property <bool> presets-paired: root.compact || root.width - 36px < 5 * (preset-names.preferred-width + 20px) + 32px;
+    private property <bool> tokens-paired: root.compact || root.width - 36px < 5 * (token-names.preferred-width + 49px) + 32px;
+    preset-names := VerticalLayout {
+        x: 0px;
+        y: 0px;
+        visible: false;
+        for name in [@tr("Default"), @tr("Teal"), @tr("Green"), @tr("Purple"), @tr("Custom")] : Text { text: name; font-size: TypeScale.caption; font-weight: 700; accessible-role: none; }
+    }
+    private property <bool> palette-apart: root.compact || root.width - 36px < palette-row.preferred-width;
+    palette-row := HorizontalLayout {
+        x: 0px;
+        y: 0px;
+        visible: false;
+        spacing: 8px;
+        Text { text: @tr("Custom palette"); font-size: TypeScale.body; font-weight: 700; accessible-role: none; }
+        for mode in [@tr("Light"), @tr("Dark")] : Text { text: mode; font-size: TypeScale.body; accessible-role: none; }
+        // The circles of the two choices.
+        Rectangle { width: 64px; }
+        Text { text: ThemeDraft.dirty ? @tr("Unsaved changes") : @tr("Saved"); font-size: TypeScale.caption; accessible-role: none; }
+    }
+    token-names := VerticalLayout {
+        x: 0px;
+        y: 0px;
+        visible: false;
+        for name in [@tr("Primary"), @tr("Canvas"), @tr("Surface"), @tr("Text"), @tr("Border")] : Text { text: name; font-size: TypeScale.caption; font-weight: 700; accessible-role: none; }
+    }
+
     vertical-stretch: 0;
     height: max(
         !SettingsMetrics.offers-palette ? 0px
@@ -621,7 +671,7 @@ export component ThemeEditor inherits Rectangle {
         Rectangle { height: SettingsMetrics.offers-palette ? 1px : 0px; background: AppTheme.border-subtle; }
         Text { height: SettingsMetrics.offers-palette ? max(18px, self.preferred-height) : 0px; text: SettingsMetrics.offers-palette ? @tr("Palette") : ""; color: AppTheme.secondary; font-size: TypeScale.caption; font-weight: 700; vertical-alignment: center; }
 
-        if SettingsMetrics.offers-palette && !root.compact : HorizontalBox {
+        if SettingsMetrics.offers-palette && !root.presets-paired : HorizontalBox {
             padding: 0px;
             spacing: 8px;
             ThemePresetCard { horizontal-stretch: 1; name: @tr("Default"); preview-primary: #0969da; preview-page: AppTheme.dark ? #111213 : #f2f2f0; preview-surface: AppTheme.dark ? #18191a : white; preview-text: AppTheme.dark ? #f3f3f2 : #202120; selected: AppTheme.preset == "default"; chosen => { root.choose-preset("default"); } }
@@ -630,7 +680,7 @@ export component ThemeEditor inherits Rectangle {
             ThemePresetCard { horizontal-stretch: 1; name: @tr("Purple"); preview-primary: #78418a; preview-page: AppTheme.dark ? #171119 : #f6f1f7; preview-surface: AppTheme.dark ? #201722 : #fdfbfe; preview-text: AppTheme.dark ? #f1e8f3 : #332537; selected: AppTheme.preset == "purple"; chosen => { root.choose-preset("purple"); } }
             ThemePresetCard { horizontal-stretch: 1; name: @tr("Custom"); preview-primary: root.current-primary; preview-page: root.current-page-bg; preview-surface: root.current-surface; preview-text: root.current-text; selected: AppTheme.preset == "custom"; chosen => { root.choose-preset("custom"); } }
         }
-        if SettingsMetrics.offers-palette && root.compact : VerticalBox {
+        if SettingsMetrics.offers-palette && root.presets-paired : VerticalBox {
             padding: 0px;
             spacing: 8px;
             HorizontalBox {
@@ -649,15 +699,15 @@ export component ThemeEditor inherits Rectangle {
                 padding: 0px;
                 spacing: 8px;
                 Rectangle { horizontal-stretch: 1; }
-                ThemePresetCard { horizontal-stretch: 1; min-width: 0px; label-bottom-padding: 6px; name: @tr("Custom"); preview-primary: root.current-primary; preview-page: root.current-page-bg; preview-surface: root.current-surface; preview-text: root.current-text; selected: AppTheme.preset == "custom"; chosen => { root.choose-preset("custom"); } }
+                ThemePresetCard { horizontal-stretch: 2; min-width: 0px; label-bottom-padding: 6px; name: @tr("Custom"); preview-primary: root.current-primary; preview-page: root.current-page-bg; preview-surface: root.current-surface; preview-text: root.current-text; selected: AppTheme.preset == "custom"; chosen => { root.choose-preset("custom"); } }
                 Rectangle { horizontal-stretch: 1; }
             }
         }
 
         if SettingsMetrics.offers-palette && AppTheme.preset == "custom" : Rectangle { height: 1px; background: AppTheme.border-subtle; }
-        // A phone row only fits the mode choice, so the heading and the save
-        // state get their own lines there.
-        if SettingsMetrics.offers-palette && AppTheme.preset == "custom" && root.compact : Text {
+        // On a phone, and where they don't fit beside the mode choice, the
+        // heading and the save state get their own lines.
+        if SettingsMetrics.offers-palette && AppTheme.preset == "custom" && root.palette-apart : Text {
             text: @tr("Custom palette");
             color: AppTheme.heading;
             font-size: TypeScale.body;
@@ -670,7 +720,7 @@ export component ThemeEditor inherits Rectangle {
             height: max(26px, self.preferred-height);
             padding-top: 0px;
             padding-bottom: 0px;
-            if !root.compact : Text {
+            if !root.palette-apart : Text {
                 text: @tr("Custom palette");
                 color: AppTheme.heading;
                 font-size: TypeScale.body;
@@ -690,21 +740,21 @@ export component ThemeEditor inherits Rectangle {
                 clicked => { root.editing-dark = true; }
             }
             Rectangle { horizontal-stretch: 1; }
-            if !root.compact : Text {
+            if !root.palette-apart : Text {
                 text: ThemeDraft.dirty ? @tr("Unsaved changes") : @tr("Saved");
                 color: ThemeDraft.dirty ? AppTheme.accent-text : AppTheme.secondary;
                 font-size: TypeScale.caption;
                 vertical-alignment: center;
             }
         }
-        if SettingsMetrics.offers-palette && AppTheme.preset == "custom" && root.compact : Text {
+        if SettingsMetrics.offers-palette && AppTheme.preset == "custom" && root.palette-apart : Text {
             text: ThemeDraft.dirty ? @tr("Unsaved changes") : @tr("Saved");
             color: ThemeDraft.dirty ? AppTheme.accent-text : AppTheme.secondary;
             font-size: TypeScale.caption;
             wrap: word-wrap;
         }
 
-        if SettingsMetrics.offers-palette && AppTheme.preset == "custom" && !root.compact : HorizontalBox {
+        if SettingsMetrics.offers-palette && AppTheme.preset == "custom" && !root.tokens-paired : HorizontalBox {
             height: 48px;
             spacing: 8px;
             ThemeColorChip { horizontal-stretch: 1; name: @tr("Primary"); value: root.current-primary; selected: root.selected-token == "primary"; chosen => { root.selected-token = "primary"; } }
@@ -713,7 +763,7 @@ export component ThemeEditor inherits Rectangle {
             ThemeColorChip { horizontal-stretch: 1; name: @tr("Text"); value: root.current-text; selected: root.selected-token == "text"; chosen => { root.selected-token = "text"; } }
             ThemeColorChip { horizontal-stretch: 1; name: @tr("Border"); value: root.current-border; selected: root.selected-token == "border"; chosen => { root.selected-token = "border"; } }
         }
-        if SettingsMetrics.offers-palette && AppTheme.preset == "custom" && root.compact : VerticalBox {
+        if SettingsMetrics.offers-palette && AppTheme.preset == "custom" && root.tokens-paired : VerticalBox {
             height: 160px;
             padding: 0px;
             spacing: 8px;
@@ -736,7 +786,7 @@ export component ThemeEditor inherits Rectangle {
                 padding: 0px;
                 spacing: 8px;
                 Rectangle { horizontal-stretch: 1; }
-                ThemeColorChip { horizontal-stretch: 1; min-width: 0px; name: @tr("Border"); value: root.current-border; selected: root.selected-token == "border"; chosen => { root.selected-token = "border"; } }
+                ThemeColorChip { horizontal-stretch: 2; min-width: 0px; name: @tr("Border"); value: root.current-border; selected: root.selected-token == "border"; chosen => { root.selected-token = "border"; } }
                 Rectangle { horizontal-stretch: 1; }
             }
         }
@@ -781,14 +831,48 @@ export component ThemeEditor inherits Rectangle {
             }
         }
 
-        // A phone row may be too narrow for three long translated labels.
-        if SettingsMetrics.offers-palette && AppTheme.preset == "custom" : HorizontalBox {
-            height: 32px;
-            spacing: 8px;
-            Button { text: root.compact ? @tr("Reset") : @tr("Reset this palette"); label-overflow: elide; clicked => { root.reset-current-palette(); } }
-            Rectangle { horizontal-stretch: 1; }
-            Button { text: @tr("Revert"); label-overflow: elide; enabled: ThemeDraft.dirty; clicked => { root.revert(); } }
-            Button { text: root.compact ? @tr("Save") : @tr("Save palette"); label-overflow: elide; primary: true; enabled: ThemeDraft.dirty; clicked => { root.persist(); } }
+        // One under another where the labels don't fit side by side.
+        if SettingsMetrics.offers-palette && AppTheme.preset == "custom" : palette-actions := Rectangle {
+            property <bool> stacked: self.width < palette-labels.preferred-width;
+            property <string> reset-label: root.compact ? @tr("Reset") : @tr("Reset this palette");
+            property <string> save-label: root.compact ? @tr("Save") : @tr("Save palette");
+
+            height: self.stacked ? 3 * LayoutMetrics.touch-target + 16px : 32px;
+            palette-labels := HorizontalLayout {
+                x: 0px;
+                y: 0px;
+                visible: false;
+                padding-left: LayoutMetrics.button-padding + 4px;
+                padding-right: LayoutMetrics.button-padding + 4px;
+                spacing: 2 * LayoutMetrics.button-padding + 8px;
+                Text { text: palette-actions.reset-label; font-size: TypeScale.body; font-weight: 500; accessible-role: none; }
+                Text { text: @tr("Revert"); font-size: TypeScale.body; font-weight: 500; accessible-role: none; }
+                Text { text: palette-actions.save-label; font-size: TypeScale.body; font-weight: 500; accessible-role: none; }
+            }
+            if !palette-actions.stacked : HorizontalLayout {
+                spacing: 8px;
+                Button { text: palette-actions.reset-label; clicked => { root.reset-current-palette(); } }
+                Rectangle { horizontal-stretch: 1; }
+                Button { text: @tr("Revert"); enabled: ThemeDraft.dirty; clicked => { root.revert(); } }
+                Button { text: palette-actions.save-label; primary: true; enabled: ThemeDraft.dirty; clicked => { root.persist(); } }
+            }
+            if palette-actions.stacked : StackedAnswers {
+                button-height: LayoutMetrics.touch-target;
+                confirm-label: palette-actions.save-label;
+                other-label: palette-actions.reset-label;
+                cancel-label: @tr("Revert");
+                can-confirm: ThemeDraft.dirty;
+                can-cancel: ThemeDraft.dirty;
+                answered(answer) => {
+                    if answer == 2 {
+                        root.persist();
+                    } else if answer == 1 {
+                        root.reset-current-palette();
+                    } else {
+                        root.revert();
+                    }
+                }
+            }
         }
     }
 }

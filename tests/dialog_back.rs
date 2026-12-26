@@ -5,10 +5,11 @@
 //! (#1525).
 
 use flectar_mail::{
-    AccountMailPreferences, AccountRow, AppWindow, AutoReplies, BlockSender, CalendarEditorForm,
-    CalendarEventRow, ComposerUi, ContactImport, EmailReader, EmailRow, ExchangeSetup, FilesUi,
-    LinkWarning, MailListEntry, MailRules, MotionSettings, MovePickerUi, MoveTargetRow, ReaderUi,
-    RemoteImages, SavedSearchUi, SyncUi, TabsUi, Unsubscribe, WhenUi, WindowChrome,
+    AccountImport, AccountMailPreferences, AccountRow, AppWindow, AutoReplies, BlockSender,
+    CalendarEditorForm, CalendarEventRow, ComposerUi, ContactImport, EmailReader, EmailRow,
+    ExchangeSetup, FilesUi, LinkWarning, MailListEntry, MailRules, MotionSettings, MovePickerUi,
+    MoveTargetRow, ReaderUi, RemoteImages, SavedSearchUi, SyncUi, TabsUi, Unsubscribe, WhenUi,
+    WindowChrome,
 };
 use i_slint_core::accessibility::{AccessibilityAction, AccessibleStringProperty};
 use i_slint_core::item_tree::ItemRc;
@@ -40,6 +41,7 @@ fn window(width: u32, height: u32, mail: bool) -> (AppWindow, impl Fn()) {
     let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
     slint::platform::set_platform(Box::new(Headless(window.clone()))).unwrap();
     let app = AppWindow::new().unwrap();
+    flectar_mail::form_focus::connect(&app);
     app.global::<MotionSettings>().set_enabled(false);
     app.window()
         .set_size(slint::PhysicalSize::new(width, height));
@@ -379,6 +381,16 @@ fn back_waits_for_a_dialog_at_work() {
     draw();
     assert_eq!(import.get_stage(), "working");
     import.set_stage("".into());
+
+    // One of accounts and mail goes on behind the mail, as Escape has it.
+    let import = app.global::<AccountImport>();
+    import.set_stage("importing".into());
+    import.set_open(true);
+    draw();
+    assert!(app.invoke_navigate_back());
+    assert!(!import.get_open() && import.get_in_background());
+    import.set_in_background(false);
+    import.set_stage("choose".into());
     draw();
     assert!(!app.invoke_navigate_back());
     app.hide().unwrap();
@@ -673,23 +685,81 @@ fn return_makes_the_label_being_named() {
     app.hide().unwrap();
 }
 
-/// A contact's page asks in its own bar, and leaving the page answers no.
+/// The app asks before a contact is deleted, and Back answers no and leaves
+/// its page open.
 #[test]
-fn leaving_a_contact_takes_its_question_back() {
+fn a_contact_is_deleted_only_after_a_yes() {
     const QUESTION: &str = "Delete this contact?";
     let (app, draw) = window(390, 844, true);
+    let deleted = Rc::new(Cell::new(0));
+    let id = deleted.clone();
+    app.on_delete_contact(move |contact| id.set(contact));
     app.set_active_view("contacts".into());
     app.set_contact_has_selection(true);
     app.set_contact_id(3);
     app.invoke_show_contact_editor();
     draw();
     press(&app, &draw, "Delete contact");
+    draw();
     assert!(shown(&app, QUESTION).is_some());
     assert!(app.invoke_navigate_back());
     draw();
-    app.invoke_show_contact_editor();
+    assert!(shown(&app, QUESTION).is_none());
+    assert!(shown(&app, "Delete contact").is_some(), "its page is open");
+    assert_eq!(deleted.get(), 0);
+
+    press(&app, &draw, "Delete contact");
     draw();
-    assert!(shown(&app, "Delete contact").is_some());
+    press(&app, &draw, "Delete");
+    assert_eq!(deleted.get(), 3);
+    assert!(shown(&app, QUESTION).is_none());
+    app.hide().unwrap();
+}
+
+/// Settings asks before a signature is deleted, and names it.
+#[test]
+fn a_signature_is_deleted_only_after_a_yes() {
+    const QUESTION: &str = "Delete signature?";
+    // Tall enough for the whole page.
+    let (app, draw) = window(390, 2000, true);
+    let draw = settled(draw);
+    let deleted = Rc::new(Cell::new(0));
+    let preferences = app.global::<AccountMailPreferences>();
+    let count = deleted.clone();
+    preferences.on_delete_signature(move || count.set(count.get() + 1));
+    preferences.set_signature_names(ModelRc::new(VecModel::from(vec![
+        "Private".into(),
+        "Work".into(),
+    ])));
+    preferences.set_editing_index(1);
+    preferences.set_editing_id("work".into());
+    app.set_settings_tab("Accounts".into());
+    app.invoke_open_settings();
+    app.set_settings_open_account(1);
+    preferences.set_account_id(1);
+    draw();
+    press(&app, &draw, "Signatures");
+
+    press(&app, &draw, "Delete");
+    draw();
+    assert!(shown(&app, QUESTION).is_some());
+    let text =
+        "“Work” will be deleted from this account. Messages you have already written keep it.";
+    assert!(shown(&app, text).is_some(), "it names the signature");
+    assert!(app.invoke_navigate_back());
+    draw();
+    assert!(shown(&app, QUESTION).is_none(), "Back answers no");
+    assert!(shown(&app, "Edit signature").is_some(), "its page is open");
+    assert_eq!(deleted.get(), 0);
+
+    press(&app, &draw, "Delete");
+    draw();
+    // Cancel has the focus first, and Delete is after it.
+    key(&app, Key::Tab);
+    draw();
+    key(&app, Key::Return);
+    draw();
+    assert_eq!(deleted.get(), 1);
     assert!(shown(&app, QUESTION).is_none());
     app.hide().unwrap();
 }

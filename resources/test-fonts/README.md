@@ -84,3 +84,23 @@ fallbacks map 漢 and 〇 to the E and F glyphs so the test needs no installed
 CJK fonts. One has outlines. The other is monospaced and has only Apple
 bitmap tables (`bhed`, `bloc`, `bdat`), like GB18030 Bitmap. The composer
 must skip that face while keeping the other two in the same collection.
+
+# Korean letters for the layout test
+
+`NotoSansKR-app.otf` is a test-only subset of [Noto Sans KR Regular
+2.004](https://github.com/notofonts/noto-cjk/tree/Sans2.004/Sans/SubsetOTF/KR),
+licensed under SIL OFL 1.1 (see `OFL-NotoSansKR.txt`). The app does not ship it.
+It has the letters of the app's own Korean texts, so that
+[`tests/text_fit.rs`](../../tests/text_fit.rs) measures those the same on every
+machine. A letter that a later translation adds is measured with a font of the
+machine until the subset is made again.
+
+Reproduce it from the repository's folder with FontTools 4.59.1.
+
+```sh
+curl -fLO https://raw.githubusercontent.com/notofonts/noto-cjk/Sans2.004/Sans/SubsetOTF/KR/NotoSansKR-Regular.otf
+echo '69975a0ac8472717870aefeab0a4d52739308d90856b9955313b2ad5e0148d68  NotoSansKR-Regular.otf' | sha256sum --check
+grep -oP '[\x{AC00}-\x{D7A3}\x{3131}-\x{318E}]' lang/ko/LC_MESSAGES/flectar-mail.po | LC_ALL=C sort -u > letters.txt
+python3 -m fontTools.subset NotoSansKR-Regular.otf --text-file=letters.txt \
+  --unicodes=U+0020 --output-file=resources/test-fonts/NotoSansKR-app.otf
+```
