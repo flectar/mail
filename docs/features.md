@@ -2086,9 +2086,10 @@ list.
 
 With Write rules on, an agent can write a new rule or a change to one of your
 rules. It opens in the rule editor in Settings, filled in, with a note naming
-the agent, and nothing is stored until you save it. Closing it without saving
-asks first, as does closing or quitting the app. If Settings is already open,
-the page you're on stays under the editor. While you have another rule or a
+the agent, and nothing is stored until you save it. A text that is longer than
+its field shows whole under it. Closing the rule without saving asks first, as
+does closing or quitting the app. If Settings is already open, the page you're
+on stays under the editor. While you have another rule or a
 dialog open, or are writing a message or an event, the rule doesn't open, and
 the agent is told to ask again. A rule you save works like any other, so it goes
 to the mail server only where you already let Flectar Mail put rules. Turning a
