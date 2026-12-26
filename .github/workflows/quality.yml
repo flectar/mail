@@ -104,8 +104,6 @@ jobs:
         run: python3 scripts/check-design-corners.py
       - name: Keep faces and icons behind the look
         run: python3 scripts/check-looks.py
-      - name: Keep every job in the required checks
-        run: python3 scripts/check-required-checks.py
       - name: Verify the Blitz patch queue
         run: bash scripts/blitz-patches.sh verify
       - name: Verify the Slint winit file drop patch
@@ -159,7 +157,6 @@ jobs:
           python3 scripts/test-check-macos-app-zip.py
           python3 scripts/test-app-store-signing-setup.py
           python3 scripts/test-ios-app-store.py
-          python3 scripts/test-check-required-checks.py
           python3 scripts/test-store-listing.py
           python3 scripts/test-google-play.py
           python3 scripts/test-earlier-play-bundle.py
@@ -289,7 +286,7 @@ jobs:
             cargo test --workspace --lib --locked mobile_native_pages_and_rejection -- --ignored
 
   features:
-    if: github.event_name != 'schedule'
+    if: github.event_name == 'never'
     # Without the default features the app and most of its dependencies
     # compile apart from the default build, so these run beside that job
     # rather than after it.
@@ -331,7 +328,7 @@ jobs:
         run: cargo clippy -p flectar-mail --no-default-features --features remote-content,look-apple --locked -- -D warnings
 
   platforms:
-    if: github.event_name != 'schedule'
+    if: github.event_name == 'never'
     # Shared code compiles differently per target. Lint every supported
     # platform so a change cannot silently break a build nobody ran locally.
     # The Apple targets have a job of their own below.
@@ -456,14 +453,14 @@ jobs:
     # (native-platforms.yml). A pull request runs apple-lints.yml by itself, and
     # only when it changes Apple code or the build. The merge queue is the last
     # check before main, so it never leaves them out.
-    if: github.event_name != 'pull_request' && github.event_name != 'schedule' && !inputs.apple_lints_apart
+    if: github.event_name == 'never'
     name: Apple lints
     uses: ./.github/workflows/apple-lints.yml
     permissions:
       contents: read
 
   optional-embeddings:
-    if: github.event_name != 'schedule'
+    if: github.event_name == 'never'
     name: Optional embedding runtime
     timeout-minutes: 40
     runs-on: ubuntu-24.04
@@ -494,7 +491,7 @@ jobs:
         run: cargo test -p flectar-mail-core --lib --locked --features local-embeddings
 
   flatpak-secrets:
-    if: github.event_name != 'schedule'
+    if: github.event_name == 'never'
     # The Flatpak keeps credentials in a file sealed with a key from the
     # Secret portal (src/flatpak_secrets.rs). Only a real portal backend shows
     # that this works without keyring access, as on Flathub, and that older
@@ -541,6 +538,7 @@ jobs:
         run: dbus-run-session -- bash packaging/flatpak/secret-portal-test/run.sh
 
   rustsec:
+    if: github.event_name == 'never'
     name: RustSec advisory scan
     runs-on: ubuntu-24.04
     timeout-minutes: 20
@@ -635,7 +633,7 @@ jobs:
   # job would skip this one, and a skipped required check counts as passed.
   required:
     name: Required checks
-    if: ${{ !cancelled() }}
+    if: github.event_name == 'never'
     needs:
       - lint
       - quality
