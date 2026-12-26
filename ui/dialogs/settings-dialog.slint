@@ -3884,6 +3884,7 @@ export component SettingsDialog inherits Rectangle {
                             }
                             if root.sign-in-failure != "" && root.sign-in-failure-account < 0 : CopyableDiagnostic {
                                 text: root.sign-in-failure;
+                                live: polite;
                                 text-color: AppTheme.destructive-text;
                                 font-size: TypeScale.secondary;
                             }
@@ -4158,6 +4159,7 @@ export component SettingsDialog inherits Rectangle {
                                         y: account-header.height;
                                         width: parent.width - self.x - 10px;
                                         text: drop-target.failure;
+                                        live: root.sign-in-failure != "" && self.text == root.sign-in-failure ? AccessibleLiveness.polite : AccessibleLiveness.off;
                                         text-color: account.status == "throttled" && self.text == account.sync_error ? root.faint-text : AppTheme.destructive-text;
                                         font-size: TypeScale.caption;
                                     }
