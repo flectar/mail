@@ -941,10 +941,12 @@ fn resource_name(uid: &str, apart: bool) -> String {
     format!("{name}-{own}")
 }
 
+/// Keeps what a URL takes as it is (RFC 3986 section 2.3), so that a server
+/// which names an event by its UID, as Google does, is asked for that name.
 fn sanitize_uid(uid: &str) -> String {
     uid.chars()
         .map(|c| {
-            if c.is_ascii_alphanumeric() || c == '-' || c == '.' || c == '@' {
+            if c.is_ascii_alphanumeric() || matches!(c, '-' | '.' | '_' | '~' | '@') {
                 c
             } else {
                 '-'
@@ -1734,8 +1736,8 @@ mod tests {
     #[tokio::test]
     async fn google_is_asked_before_an_event_from_a_file_goes_up() {
         for (uid, asks, edited) in [
-            ("trip@example.com", true, false),
-            ("trip@example.com", true, true),
+            ("trip_1~a@example.com", true, false),
+            ("trip_1~a@example.com", true, true),
             ("trip@flectar-mail", false, false),
         ] {
             let (db, _dir) = seed_db().await;
@@ -1779,6 +1781,8 @@ mod tests {
             for _ in 0..if asks { 2 } else { 1 } {
                 push_dirty(&db, &bus, &t, 1, "me@test.dev").await.unwrap();
             }
+            let name = format!("/{uid}.ics");
+            assert!(t.seen.lock().unwrap().iter().all(|s| s.1.ends_with(&name)));
             let asked: Vec<String> = t.seen.lock().unwrap().iter().map(|s| s.0.clone()).collect();
             let titles: Vec<String> = db
                 .read(|c| {
