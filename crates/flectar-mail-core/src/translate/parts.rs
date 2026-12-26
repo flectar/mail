@@ -73,11 +73,22 @@ fn same_everywhere(word: &str) -> bool {
             || word.split('.').count() > 1 && word.split('.').all(|part| !part.is_empty()))
 }
 
-/// The parts of the pieces worth sending, each at most `limit` long.
-pub(super) fn split(pieces: &[Piece], limit: usize, measure: Measure) -> Vec<Part> {
+/// The parts of the pieces worth sending, each at most `limit` long. A piece
+/// that is `translated` already isn't sent, so it stays whole.
+pub(super) fn split(
+    pieces: &[Piece],
+    limit: usize,
+    measure: Measure,
+    translated: impl Fn(&str) -> bool,
+) -> Vec<Part> {
     let mut parts = Vec::new();
     for (index, piece) in pieces.iter().enumerate() {
         if !piece.text.trim().is_empty() {
+            let limit = if translated(&piece.text) {
+                usize::MAX
+            } else {
+                limit
+            };
             cut(index, &piece.text, limit, measure, &mut parts);
         }
     }

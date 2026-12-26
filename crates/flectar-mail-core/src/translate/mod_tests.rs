@@ -422,6 +422,9 @@ async fn a_message_that_failed_goes_on_where_it_stopped() {
         if n == 1 {
             return (400, Vec::new(), json!({"error": "out of memory"}).to_string());
         }
+        if n == 2 {
+            return (413, Vec::new(), "{}".to_owned());
+        }
         let body = request.json();
         let user: Value =
             serde_json::from_str(body["messages"][1]["content"].as_str().unwrap()).unwrap();
@@ -434,9 +437,11 @@ async fn a_message_that_failed_goes_on_where_it_stopped() {
     use_model(&core, &url).await;
     let ours = || unfinished().iter().any(|((_, _, id), _)| id.contains(&url));
 
-    let failed = core.translate_message(message_id, english_reader()).await;
-    assert!(failed.is_err());
-    assert!(ours());
+    for _ in 0..2 {
+        let failed = core.translate_message(message_id, english_reader()).await;
+        assert!(failed.is_err());
+        assert!(ours());
+    }
     let translation = core
         .translate_message(message_id, english_reader())
         .await
@@ -450,7 +455,7 @@ async fn a_message_that_failed_goes_on_where_it_stopped() {
         let body = request.json();
         let user: Value =
             serde_json::from_str(body["messages"][1]["content"].as_str().unwrap()).unwrap();
-        if n != 1 {
+        if n != 1 && n != 2 {
             let texts = user["texts"].as_array().unwrap().iter();
             answered.extend(texts.map(|item| item["text"].as_str().unwrap().to_owned()));
         }

@@ -10,7 +10,7 @@ fn piece(text: &str) -> Piece {
 }
 
 fn cut_up(text: &str, limit: usize) -> Vec<Part> {
-    let parts = split(&[piece(text)], limit, Measure::Characters);
+    let parts = split(&[piece(text)], limit, Measure::Characters, |_| false);
     // Whatever the text, no part is too long, and a service that gives each
     // back as it came gives the whole back.
     for part in &parts {
@@ -113,7 +113,7 @@ fn the_white_space_at_a_cut_comes_back() {
         "<g1>One here. </g1>Two here.",
     ] {
         let limit = Measure::Characters.of(text) - 2;
-        let parts = split(&[piece(text)], limit, Measure::Characters);
+        let parts = split(&[piece(text)], limit, Measure::Characters, |_| false);
         assert_eq!(parts.len(), 2, "{parts:?}");
         let upper: Vec<String> = parts.iter().map(|part| part.text.to_uppercase()).collect();
         let whole = join(1, &parts, &upper).remove(0);
@@ -223,7 +223,7 @@ fn entities_and_tags_are_never_cut() {
 #[test]
 fn a_part_that_did_not_come_back_stays_as_it_was() {
     let pieces = [piece("Eins ist hier. Zwei ist hier."), piece("Drei.")];
-    let parts = split(&pieces, 16, Measure::Characters);
+    let parts = split(&pieces, 16, Measure::Characters, |_| false);
     assert_eq!(parts.len(), 3);
     let some = ["One is here.".to_owned(), String::new(), String::new()];
     assert_eq!(join(2, &parts, &some), ["One is here. Zwei ist hier.", ""]);
@@ -232,7 +232,7 @@ fn a_part_that_did_not_come_back_stays_as_it_was() {
 #[test]
 fn only_words_a_reader_would_miss_count_as_left_out() {
     let left_out = |text: &str| {
-        let parts = split(&[piece(text)], 100, Measure::Characters);
+        let parts = split(&[piece(text)], 100, Measure::Characters, |_| false);
         super::left_out(1, &parts, &vec![String::new(); parts.len()])[0]
     };
     for same in [

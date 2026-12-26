@@ -165,6 +165,11 @@ impl Progress {
         self.so_far().since = Instant::now();
     }
 
+    /// Whether nothing is translated yet.
+    pub(crate) fn is_empty(&self) -> bool {
+        self.so_far().done.is_empty()
+    }
+
     /// The model was too slow for a request of this size.
     fn ask_for_less(&self) {
         let mut so_far = self.so_far();
@@ -282,7 +287,10 @@ impl Service {
                 (MODEL_TEXTS, limit, Measure::Bytes)
             }
         };
-        let parts = parts::split(pieces, limit, measure);
+        // What came whole before stays whole, though the limit is lower now.
+        let parts = parts::split(pieces, limit, measure, |text| {
+            progress.so_far().done.contains_key(text)
+        });
         let request = match self {
             Service::LibreTranslate { .. } => usize::MAX,
             _ => limit,
@@ -992,11 +1000,13 @@ fn answer_entries(content: &str, count: usize) -> Vec<(usize, String)> {
 }
 
 /// Whether an entry ends before `rest`. A quote that a model forgot to
-/// escape ends the text too early, and words of it follow.
+/// escape ends the text too early, and words of it follow, also after a `}`
+/// of its own.
 fn ends_entry(rest: &str) -> bool {
     let rest = rest.trim_start();
     if let Some(after) = rest.strip_prefix('}') {
-        return !after.trim_start().starts_with('"');
+        let after = after.trim_start();
+        return after.is_empty() || after.starts_with([',', ']', '}', '{']);
     }
     rest.strip_prefix(',')
         .is_some_and(|after| after.trim_start().starts_with("\"id\""))
@@ -1146,6 +1156,7 @@ async fn model_translate(
         })?;
         if GAVE_UP.contains(&status) {
             progress.ask_for_less();
+            return Err(TranslationError::TooMany);
         }
         if status == 400 && json_mode && text.contains("response_format") {
             // A server without JSON mode: ask again without it.
