@@ -288,7 +288,7 @@ const UNREACHED_SEND_LIMIT_MS: i64 = 20_000;
 const DRAFT_TEXT_WAIT: std::time::Duration = std::time::Duration::from_secs(30);
 /// How long until that text is asked for again, if nothing downloads it.
 const DRAFT_TEXT_ASK_AGAIN: std::time::Duration = std::time::Duration::from_millis(500);
-/// What isn't found when the server doesn't send it.
+/// What isn't found when the server doesn't send it, or a file of the draft.
 pub const DRAFT_TEXT: &str = "message body";
 const SEND_STATUS_POLL_INTERVAL: std::time::Duration = std::time::Duration::from_millis(250);
 
@@ -10355,6 +10355,38 @@ impl Core {
         }
     }
 
+    /// What a file of draft `draft_id` that fails with `error` says, as its
+    /// text does: what went wrong on this device, or that it can't be
+    /// downloaded.
+    async fn why_without_file(&self, draft_id: i64, error: CoreError) -> CoreError {
+        use sync::body_failures::BodyFailure;
+        if matches!(
+            error,
+            CoreError::Db(_)
+                | CoreError::StoreDamaged { .. }
+                | CoreError::Io(_)
+                | CoreError::CredentialStoreUnavailable(_)
+        ) {
+            return error;
+        }
+        let signed_out = self.db.read(move |conn| {
+            Ok(conn.query_row(
+                "SELECT a.sync_state IS 'needs_reauth' FROM messages m
+                 JOIN accounts a ON a.id = m.account_id WHERE m.id = ?1",
+                [draft_id],
+                |row| row.get::<_, bool>(0),
+            )?)
+        });
+        if signed_out.await.unwrap_or_default() {
+            return CoreError::NeedsReauth;
+        }
+        tracing::warn!(draft_id, %error, "a file of a draft could not be downloaded");
+        match BodyFailure::of(&error) {
+            BodyFailure::Unreachable => self.why_unreachable(draft_id).await,
+            BodyFailure::Failed => CoreError::NotFound(DRAFT_TEXT.into()),
+        }
+    }
+
     /// Load the complete editable state for a saved draft. Message detail omits
     /// Bcc and app-managed attachment paths, so reopening from the rendered
     /// message alone would silently lose both on the next save. A draft whose
@@ -10477,7 +10509,10 @@ impl Core {
             if shown.contains(&attachment_id) {
                 continue;
             }
-            let file_path = self.get_attachment(attachment_id).await?;
+            let file_path = match self.get_attachment(attachment_id).await {
+                Ok(file_path) => file_path,
+                Err(error) => return Err(self.why_without_file(draft_id, error).await),
+            };
             draft.attachments.push(crate::models::DraftAttachmentIn {
                 file_path,
                 // `stored_message` gives agents the same names.
@@ -20220,6 +20255,54 @@ mod replaced_worker_tests {
             core.get_draft(draft_id).await.unwrap().body_text,
             "Real text"
         );
+    }
+
+    /// A file of a draft that can't be downloaded is told of as its text is,
+    /// without the server's words.
+    #[tokio::test]
+    async fn a_draft_whose_file_cannot_be_downloaded_says_so() {
+        let (_tmp, core, _, draft_id) = core_with_message().await;
+        core.db
+            .write(move |conn| {
+                conn.execute("UPDATE messages SET is_draft = 1 WHERE id = ?1", [draft_id])?;
+                conn.execute(
+                    "INSERT INTO attachments (message_id, filename, mime_type, size, imap_section)
+                     VALUES (?1, 'plan.pdf', 'application/pdf', 5, '2')",
+                    [draft_id],
+                )?;
+                repo::messages::store_body(conn, draft_id, Some("Text"), None, None, false, None)
+            })
+            .await
+            .unwrap();
+        let (body_tx, mut asked) = mpsc::channel(8);
+        let answers = tokio::spawn(async move {
+            for words in [
+                "imap error: NO [SERVERBUG] Not available",
+                "imap error: connection closed",
+                "auth failed: no",
+            ] {
+                let Some(PriorityFetchCmd::Attachment { complete, .. }) = asked.recv().await else {
+                    panic!("the file is asked for");
+                };
+                complete.send(Err(words.into())).unwrap();
+            }
+        });
+        let handle = AccountHandle::for_test_bodies(1, body_tx, answers);
+        core.handles.write().await.insert(1, handle);
+
+        let error = core.get_draft(draft_id).await.unwrap_err();
+        assert!(
+            matches!(&error, CoreError::NotFound(what) if what == DRAFT_TEXT),
+            "{error}"
+        );
+        let error = core.get_draft(draft_id).await.unwrap_err();
+        assert!(matches!(error, CoreError::Offline), "{error}");
+        core.db
+            .write(|conn| Ok(conn.execute("UPDATE accounts SET sync_state = 'needs_reauth'", [])?))
+            .await
+            .unwrap();
+        let error = core.get_draft(draft_id).await.unwrap_err();
+        assert!(matches!(error, CoreError::NeedsReauth), "{error}");
     }
 
     /// The text of a draft can wait for others that download, and its request
