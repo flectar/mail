@@ -861,6 +861,8 @@ fn a_rule_is_for_the_sender_of_the_message_open_in_the_conversation() {
         };
         assert_eq!(condition.value, sender, "from message {id}");
         rules.invoke_close();
+        // The rule opened in Settings, and mail shows in its own view alone.
+        inbox.app.invoke_close_settings();
     });
 }
 
