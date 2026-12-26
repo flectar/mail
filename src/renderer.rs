@@ -579,6 +579,7 @@ impl GpuEmailRenderer {
             prepare_email_html_at_with_font_ctx(
                 html,
                 provider,
+                Some(&self.resources),
                 self.preparation_size,
                 build_email_font_ctx(),
                 self.appearance,
@@ -2150,15 +2151,14 @@ fn invalidate_selection_tiles(
 /// Images the reader won't load, such as blocked remote images and ones past
 /// its limits or failing to load, are failed in the document, which lays them
 /// out with their alt text, as browsers lay out an image they can't show.
-fn fail_unavailable_images(email: &mut PreparedEmail, ledger: &crate::remote::ResourceLedger) {
+fn fail_unavailable_images(document: &mut BaseDocument, ledger: &crate::remote::ResourceLedger) {
     use crate::remote::ResourceState;
-    let id = email.document.id();
+    let id = document.id();
     let unavailable: Vec<String> = {
         let states = ledger
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        email
-            .document
+        document
             .pending_image_urls()
             .filter(|url| {
                 matches!(
@@ -2170,7 +2170,7 @@ fn fail_unavailable_images(email: &mut PreparedEmail, ledger: &crate::remote::Re
             .collect()
     };
     for url in unavailable {
-        email.document.fail_image(&url);
+        document.fail_image(&url);
     }
 }
 
@@ -2183,7 +2183,7 @@ fn drain_email_updates(
     metadata_revision: &mut u64,
     tile_height: f32,
 ) -> bool {
-    fail_unavailable_images(email, ledger);
+    fail_unavailable_images(&mut email.document, ledger);
     let updates = email.document.drain_pending_updates();
     *dirty |= updates.layout;
     if updates.changed {
@@ -2824,6 +2824,7 @@ pub(crate) fn render_screenshot_email(
     let mut email = prepare_email_html_at_with_font_ctx(
         &ScannedHtml::new(html),
         Some(Arc::new(layout_block::EmbeddedPictures)),
+        None,
         layout_size(
             logical_width as f32,
             INITIAL_HEIGHT as f32,
@@ -2862,6 +2863,7 @@ fn prepare_email_html_at(
     prepare_email_html_at_with_font_ctx(
         html,
         net_provider,
+        None,
         size,
         build_email_font_ctx(),
         appearance,
@@ -2877,6 +2879,7 @@ fn prepare_email_html_with_font_ctx(
     prepare_email_html_at_with_font_ctx(
         &ScannedHtml::new(html),
         None,
+        None,
         initial_layout_size(),
         font_ctx,
         EmailAppearance::default(),
@@ -2884,9 +2887,11 @@ fn prepare_email_html_with_font_ctx(
     )
 }
 
+/// `ledger` is where `net_provider` writes what became of each image.
 fn prepare_email_html_at_with_font_ctx(
     html: &ScannedHtml,
     net_provider: Option<Arc<dyn NetProvider>>,
+    ledger: Option<&crate::remote::ResourceLedger>,
     size: (u32, u32, u32, u32, u32),
     font_ctx: parley::FontContext,
     appearance: EmailAppearance,
@@ -2931,6 +2936,13 @@ fn prepare_email_html_at_with_font_ctx(
     quotes::prepare(&mut document, repeated);
     details::prepare(&mut document);
     embedded::prepare(&mut document);
+    if let Some(ledger) = ledger {
+        // Blocked images were refused as the message was read. Failed before
+        // the first layout, they don't take a second one, and that layout
+        // covers every change so far.
+        fail_unavailable_images(&mut document, ledger);
+        document.drain_pending_updates();
+    }
     let mut appearance = AppearanceDocument::new(appearance);
     appearance.resolve(&mut document);
     let links = collect_email_links(&document, f32::from_bits(size.3));
