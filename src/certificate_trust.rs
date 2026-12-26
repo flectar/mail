@@ -30,7 +30,7 @@ pub(super) struct Consent {
 thread_local! {
     /// The certificate the form shows for the user's choice, and the
     /// account's other servers it names.
-    static PENDING: RefCell<Option<(CertificateMismatch, Vec<Server>)>> =
+    static PENDING: RefCell<Option<Box<(CertificateMismatch, Vec<Server>)>>> =
         const { RefCell::new(None) };
     /// The choice to trust it, until the form connects again with it.
     static CONSENT: RefCell<Option<Consent>> = const { RefCell::new(None) };
@@ -45,7 +45,7 @@ pub(super) fn register(app: &AppWindow) {
         };
         let trust = app.global::<CertificateTrust>();
         trust.set_pending(false);
-        let Some((mismatch, servers)) = PENDING.with_borrow_mut(Option::take) else {
+        let Some((mismatch, servers)) = PENDING.take().map(|pending| *pending) else {
             return;
         };
         let exceptions = trusted(form_exceptions(&app), &mismatch);
@@ -172,7 +172,7 @@ pub(super) fn show(app: &AppWindow, mismatch: CertificateMismatch, servers: Vec<
     let trust = app.global::<CertificateTrust>();
     trust.set_certificate(untrusted(&mismatch, trusted.as_ref(), &servers));
     trust.set_pending(true);
-    PENDING.with_borrow_mut(|pending| *pending = Some((mismatch, servers)));
+    PENDING.with_borrow_mut(|pending| *pending = Some(Box::new((mismatch, servers))));
 }
 
 /// Take the certificate shown away, as when the form connects again.

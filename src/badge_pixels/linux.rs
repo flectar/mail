@@ -19,7 +19,7 @@ thread_local! {
     /// The bold face, once found; it stays the same for the session.
     static FACE: RefCell<Option<(Blob<u8>, u32)>> = const { RefCell::new(None) };
     /// The scaler's caches, kept from one count to the next.
-    static SCALING: RefCell<ScaleContext> = RefCell::new(ScaleContext::new());
+    static SCALING: RefCell<Box<ScaleContext>> = RefCell::new(Box::new(ScaleContext::new()));
 }
 
 /// How much bold text covers each pixel of a badge `height` pixels tall,

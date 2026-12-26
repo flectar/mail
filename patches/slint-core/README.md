@@ -416,6 +416,11 @@ shaped and its lines are broken, and its layouts stay in the cache with what
 they didn't use. A short text took 5018 bytes and takes 2923. Only a text whose
 number of lines changed is copied, not one that is drawn again.
 
+`0041-large-thread-local-values-in-a-box.patch` puts the context that lays out
+text and the font collection waiting for its window in a box. The system gives
+every thread room for all thread-local values and clears it, 2.1 KB for these
+two, while only the window's thread uses them.
+
 `0043-dependencies-in-one-block.patch` keeps what a binding depends on in one
 block of memory. Each dependency was an allocation of its own, 24 bytes that
 took 48, and the app has over eleven thousand. A binding with a single one now
@@ -476,6 +481,8 @@ eighteenth and the twenty-second patch. The thirteenth, the fourteenth and the o
 for bindings only save memory and time, and don't have to outlive the others. When a Slint release
 eighteenth and the twenty-second patch. The thirteenth, the fourteenth and those
 for bindings and icons only save memory and time, and don't have to outlive the others. When a Slint release
+one that puts thread-local values in a box only save memory and time, and don't
+have to outlive the others. When a Slint release
 keeps flings with reduced motion, scrolls a `Flickable` for a drag near its
 edge, reports a reliable layer texture limit, places the Android text menu of
 read-only text, shows an image the application draws at the size it takes, lets

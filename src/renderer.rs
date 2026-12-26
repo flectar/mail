@@ -2602,12 +2602,12 @@ pub fn prepare_email_html(html: &str) -> Result<PreparedEmail, String> {
 /// a helper there. Keep the two in sync by hand if either changes.
 fn build_email_font_ctx() -> parley::FontContext {
     thread_local! {
-        static FONTS: std::cell::RefCell<EmailFontCtx> = std::cell::RefCell::new(
+        static FONTS: std::cell::RefCell<Box<EmailFontCtx>> = std::cell::RefCell::new(Box::new(
             create_email_font_ctx_with_han_fallback(!cfg!(target_arch = "wasm32")),
-        );
+        ));
     }
     FONTS.with(|fonts| {
-        let EmailFontCtx { font_ctx, han } = &mut *fonts.borrow_mut();
+        let EmailFontCtx { font_ctx, han } = &mut **fonts.borrow_mut();
         if let Some(han) = han {
             han.follow(&mut font_ctx.collection);
         }

@@ -31,7 +31,8 @@ fn is_emoji(cluster: &str) -> bool {
 }
 
 std::thread_local! {
-    static LAYOUT_CONTEXT: RefCell<parley::LayoutContext<Brush>> = Default::default();
+    static LAYOUT_CONTEXT: RefCell<alloc::boxed::Box<parley::LayoutContext<Brush>>> =
+        Default::default();
 }
 
 #[derive(Debug, Default, PartialEq, Clone, Copy)]

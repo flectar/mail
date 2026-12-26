@@ -65,7 +65,7 @@ thread_local! {
     /// app's language.
     static TARGETS: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
     /// The settings as last loaded.
-    static SETTINGS: RefCell<TranslationSettings> = RefCell::new(TranslationSettings::default());
+    static SETTINGS: RefCell<Box<TranslationSettings>> = RefCell::default();
     /// Counts the times the settings were asked for or changed. An answer to
     /// an earlier time comes too late and changes nothing.
     static ASKED: Cell<u64> = const { Cell::new(0) };
@@ -642,7 +642,7 @@ fn languages(tags: &[String]) -> ModelRc<TranslationLanguage> {
 
 /// Settings shows what the core has.
 fn project_settings(app: &AppWindow) {
-    let settings = SETTINGS.with_borrow(Clone::clone);
+    let settings = SETTINGS.with_borrow(|settings| (**settings).clone());
     let ui = app.global::<Translation>();
     // The model comes last, so leaving it out moves no other.
     let index = SERVICES
@@ -751,7 +751,7 @@ pub(super) fn refresh() {
                 if ASKED.get() != asked {
                     return;
                 }
-                SETTINGS.set(settings);
+                SETTINGS.set(Box::new(settings));
                 project_settings(&app);
                 app.global::<Translation>().set_key_saved(key_saved);
                 crate::composer::services_changed();
@@ -780,9 +780,9 @@ pub(super) fn refresh() {
 
 /// Saves the settings as `change` leaves them, without showing them again.
 fn save_settings_quietly(change: impl FnOnce(&mut TranslationSettings)) {
-    let mut settings = SETTINGS.with_borrow(Clone::clone);
+    let mut settings = SETTINGS.with_borrow(|settings| (**settings).clone());
     change(&mut settings);
-    SETTINGS.set(settings.clone());
+    SETTINGS.set(Box::new(settings.clone()));
     ENV.with_borrow(|env| {
         let Some(env) = env else { return };
         let Some(core) = core(&env.state) else { return };
@@ -805,7 +805,7 @@ pub(super) fn core_ready(core: Arc<Core>) {
                 return;
             };
             let _ = weak.upgrade_in_event_loop(move |app| {
-                SETTINGS.set(settings);
+                SETTINGS.set(Box::new(settings));
                 project_settings(&app);
                 project_targets(&app, Vec::new());
             });
@@ -816,9 +816,9 @@ pub(super) fn core_ready(core: Arc<Core>) {
 /// Saves the settings as `change` leaves them, then shows them.
 fn save_settings(change: impl FnOnce(&mut TranslationSettings)) {
     ask();
-    let mut settings = SETTINGS.with_borrow(Clone::clone);
+    let mut settings = SETTINGS.with_borrow(|settings| (**settings).clone());
     change(&mut settings);
-    SETTINGS.set(settings.clone());
+    SETTINGS.set(Box::new(settings.clone()));
     ENV.with_borrow(|env| {
         let Some(env) = env else { return };
         let Some(core) = core(&env.state) else { return };
@@ -845,10 +845,10 @@ fn save_service(app: &AppWindow, key: String) {
     let ui = app.global::<Translation>();
     let url = ui.get_libretranslate_url().trim().to_owned();
     let region = ui.get_microsoft_region().trim().to_owned();
-    let mut settings = SETTINGS.with_borrow(Clone::clone);
+    let mut settings = SETTINGS.with_borrow(|settings| (**settings).clone());
     settings.libretranslate_url = url;
     settings.microsoft_region = region;
-    SETTINGS.set(settings.clone());
+    SETTINGS.set(Box::new(settings.clone()));
     ui.set_settings_state("saving".into());
     ENV.with_borrow(|env| {
         let Some(env) = env else { return };

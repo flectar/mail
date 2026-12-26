@@ -15,7 +15,7 @@ use std::{cell::Cell, future::Future};
 thread_local! {
     /// The account's sender addresses as Settings last listed them, which a
     /// search lists again from (#252).
-    static IDENTITIES: RefCell<Option<Listed>> = const { RefCell::new(None) };
+    static IDENTITIES: RefCell<Option<Box<Listed>>> = const { RefCell::new(None) };
     /// The message each reader's OpenPGP view is of.
     static READ: PerReader<i64> = const { PerReader::new() };
 }
@@ -270,7 +270,7 @@ fn list_identities(ui: &AccountMailPreferences<'_>) {
             settings,
             identities,
             ..
-        }) = listed
+        }) = listed.as_deref()
         else {
             return;
         };
@@ -359,12 +359,12 @@ fn project_identities(
             .collect::<Vec<_>>(),
     )));
     ui.set_sender_identities(ModelRc::new(VecModel::from(choices)));
-    IDENTITIES.set(Some(Listed {
+    IDENTITIES.set(Some(Box::new(Listed {
         settings: config.settings.clone(),
         identities: identities.to_vec(),
         sign_in_named: sender_name_choosable(config),
         provider_name: provider_name.map(str::to_owned),
-    }));
+    })));
     list_identities(&ui);
     ui.set_sender_identity_policy(policy_name(config).into());
     ui.set_gmail_sender_identities(config.mail_protocol == MailProtocol::Gmail);
