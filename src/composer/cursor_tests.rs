@@ -260,7 +260,7 @@ fn a_picture_that_waited_is_saved() {
     let writing = Writing::new("안");
     writing.compose("녕");
     writing.drop_pictures(1);
-    save_open_messages();
+    save_open_messages(crate::mail::COMPOSE_IMAGES_WAIT);
     assert_eq!(writing.body(), "안녕\u{fffc}");
 }
 

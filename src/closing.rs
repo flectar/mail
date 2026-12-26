@@ -17,15 +17,42 @@ use std::time::Duration;
 /// the app closes. Those that don't leave at the next start.
 const SEND_LIMIT: Duration = Duration::from_secs(10);
 
-type Work = Box<dyn FnOnce(Duration)>;
+/// How long the closing work may wait.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[cfg_attr(not(any(target_os = "windows", test)), allow(dead_code))]
+pub(crate) enum Limit {
+    /// For messages to leave, however long the work before that took.
+    Sends(Duration),
+    /// For all of it, as the system ends the app soon after.
+    All(Duration),
+}
+
+impl Limit {
+    /// How long any one part of the work may wait.
+    pub(crate) fn longest(self) -> Duration {
+        match self {
+            Self::Sends(limit) | Self::All(limit) => limit,
+        }
+    }
+
+    /// What is left for messages to leave after `spent` on the work before.
+    pub(crate) fn for_sends(self, spent: Duration) -> Duration {
+        match self {
+            Self::Sends(limit) => limit,
+            Self::All(limit) => limit.saturating_sub(spent),
+        }
+    }
+}
+
+type Work = Box<dyn FnOnce(Limit)>;
 
 thread_local! {
     static WORK: RefCell<Option<Work>> = const { RefCell::new(None) };
 }
 
-/// Have `work` done as the app closes, given how long messages may take to
-/// leave. It outlives the caller on macOS, so it holds the app's state weakly.
-pub(crate) fn prepare(work: impl FnOnce(Duration) + 'static) {
+/// Have `work` done as the app closes, given how long it may wait.
+/// It outlives the caller on macOS, so it holds the app's state weakly.
+pub(crate) fn prepare(work: impl FnOnce(Limit) + 'static) {
     WORK.with(|slot| *slot.borrow_mut() = Some(Box::new(work)));
     #[cfg(target_os = "macos")]
     macos::finish_with_the_app();
@@ -35,12 +62,12 @@ pub(crate) fn prepare(work: impl FnOnce(Duration) + 'static) {
 
 /// The app is closing: do the work, unless it is done.
 pub(crate) fn finish() {
-    finish_within(SEND_LIMIT);
+    finish_within(Limit::Sends(SEND_LIMIT));
 }
 
-fn finish_within(send_limit: Duration) {
+fn finish_within(limit: Limit) {
     if let Some(work) = WORK.with(|slot| slot.borrow_mut().take()) {
-        work(send_limit);
+        work(limit);
     }
 }
 
@@ -167,6 +194,7 @@ mod macos {
 
 #[cfg(target_os = "windows")]
 mod windows {
+    use super::Limit;
     use std::cell::Cell;
     use std::ptr::{null, null_mut};
     use std::time::Duration;
@@ -177,9 +205,9 @@ mod windows {
         WS_EX_TOOLWINDOW, WS_POPUP,
     };
 
-    /// Windows gives an app five seconds to answer `WM_ENDSESSION`. Messages
-    /// get three of them, which leaves time for the rest of the work.
-    const SESSION_SEND_LIMIT: Duration = Duration::from_secs(3);
+    /// Windows gives an app five seconds to answer `WM_ENDSESSION`. What the
+    /// closing work waits for gets three of them, which leaves time to save.
+    const SESSION_LIMIT: Duration = Duration::from_secs(3);
 
     thread_local! {
         static LISTENER: Cell<HWND> = const { Cell::new(null_mut()) };
@@ -245,7 +273,7 @@ mod windows {
             // Zero says that the session goes on after all.
             WM_ENDSESSION if wparam != 0 => {
                 // The process may end as soon as this returns.
-                super::finish_within(SESSION_SEND_LIMIT);
+                super::finish_within(Limit::All(SESSION_LIMIT));
                 // An installer waits for the app to end by itself.
                 let _ = slint::quit_event_loop();
                 0
@@ -277,7 +305,7 @@ mod windows {
             send(WM_ENDSESSION, 0);
             assert!(done.borrow().is_empty());
             assert_eq!(send(WM_ENDSESSION, 1), 0);
-            assert_eq!(*done.borrow(), [SESSION_SEND_LIMIT]);
+            assert_eq!(*done.borrow(), [Limit::All(SESSION_LIMIT)]);
             // What follows as the event loop ends has nothing left to do.
             crate::closing::finish();
             assert_eq!(done.borrow().len(), 1);
@@ -300,10 +328,21 @@ mod tests {
         });
         // What the end of the session does first isn't done again as the
         // event loop ends after it.
-        let short = Duration::from_secs(3);
+        let short = Limit::All(Duration::from_secs(3));
         finish_within(short);
         finish();
         assert_eq!(*done.borrow(), [short]);
+    }
+
+    /// Windows ends the app soon after it was told, so waits that follow each
+    /// other share its limit. Nothing else ends it before it is done.
+    #[test]
+    fn messages_leave_in_what_is_left_as_the_session_ends() {
+        let (three, ten) = (Duration::from_secs(3), Duration::from_secs(10));
+        let two = Duration::from_secs(2);
+        assert_eq!(Limit::All(three).for_sends(two), Duration::from_secs(1));
+        assert_eq!(Limit::All(three).for_sends(ten), Duration::ZERO);
+        assert_eq!(Limit::Sends(ten).for_sends(two), ten);
     }
 
     #[cfg(linux_desktop)]
