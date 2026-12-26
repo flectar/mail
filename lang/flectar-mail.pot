@@ -3530,6 +3530,11 @@ msgid "This message is still loading. Print it again in a moment."
 msgstr ""
 
 #: ui/app.slint
+#: ui/views/mail-reading-pane.slint
+msgid "This message couldn't be downloaded."
+msgstr ""
+
+#: ui/app.slint
 msgid "Opened the message in your browser."
 msgstr ""
 
@@ -17309,10 +17314,6 @@ msgstr ""
 
 #: ui/views/mail-reading-pane.slint
 msgid "This message couldn't be downloaded. Check the connection and try again."
-msgstr ""
-
-#: ui/views/mail-reading-pane.slint
-msgid "This message couldn't be downloaded."
 msgstr ""
 
 #: ui/views/mail-reading-pane.slint
