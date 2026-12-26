@@ -790,7 +790,10 @@ fn the_find_bar_leaves_send_above_a_phones_keyboard() {
         ("Replace with", [false, true]),
         ("Find in message", [true, false]),
     ] {
-        phone.tap(field);
+        // No page scrolls the bar.
+        let at = place(&phone.item(field));
+        phone.tap_at((at.start + at.end) / 2.0);
+        phone.assert_cursor_in(field);
         for keyboard in [0, 200, 250, 290, 310, 350, 390, 430] {
             phone.raise_keyboard(keyboard);
             phone.frame();
@@ -887,14 +890,29 @@ fn a_match_stays_above_the_keyboard_of_the_find_bar() {
     phone.write_a_long_message();
     phone.scroll_to(700.0);
     phone.tap_at(phone.view().end - 1.5 * LINE);
-    phone.ui.global::<FindInText>().invoke_show();
+    let find = phone.ui.global::<FindInText>();
+    find.invoke_show();
     phone.frame();
     phone.assert_cursor_in("Find in message");
     phone.frame();
     for keyboard in (10..=300).step_by(10) {
         phone.raise_keyboard(keyboard);
         phone.assert_line_in_view();
+        phone.assert_send_above(667 - keyboard);
     }
+    // What the bar says in words has a line of its own.
+    let height = || {
+        let bar = place(&phone.item("Find and replace"));
+        bar.end - bar.start
+    };
+    let before = height();
+    find.set_query("cat".into());
+    phone.settle();
+    phone.frame();
+    let grown = height() - before;
+    assert!(grown > 10.0, "the bar grew by {grown}");
+    phone.assert_line_in_view();
+    phone.assert_send_above(367);
 }
 
 /// Someone who has scrolled away from the cursor to read stays there as the
