@@ -676,8 +676,10 @@ impl ShmBuffer {
 
     /// Begin waiting for the SHM processing to finish.
     fn begin_wait(&mut self, c: &impl Connection) -> Result<(), PushBufferError> {
-        let cookie = c.get_input_focus()?.sequence_number();
-        let old_cookie = self.done_processing.replace(cookie);
+        // `finish_wait` collects the reply. Dropping the cookie would add its number to x11rb's list
+        // of replies to throw away, which only reading events through this connection empties.
+        let cookie = mem::ManuallyDrop::new(c.get_input_focus()?);
+        let old_cookie = self.done_processing.replace(cookie.sequence_number());
         debug_assert!(old_cookie.is_none());
         Ok(())
     }
