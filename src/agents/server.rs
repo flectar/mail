@@ -228,6 +228,17 @@ impl From<CoreError> for Failure {
     }
 }
 
+/// Why an agent gets no draft: it can be there with its text still on the
+/// mail server.
+fn no_draft(error: &CoreError) -> Failure {
+    Failure::Failed(match error {
+        CoreError::NotFound(what) if what != flectar_mail_core::DRAFT_TEXT => {
+            "There's no draft with that id.".into()
+        }
+        _ => "The draft couldn't be downloaded from the mail server. Ask again later.".into(),
+    })
+}
+
 /// Carries out one request and logs it.
 pub(super) async fn answer(
     core: &Core,
@@ -1385,7 +1396,10 @@ async fn update_draft(
     if !core.agent_draft_unchanged(draft_id).await? {
         return Err(Failure::Refused(NOT_AGENTS_DRAFT.to_owned()));
     }
-    let mut draft = core.get_draft(draft_id).await?;
+    let mut draft = core
+        .get_draft(draft_id)
+        .await
+        .map_err(|error| no_draft(&error))?;
     if scope.account(draft.account_id).is_none() {
         return Err(Failure::Refused(NOT_SHARED.to_owned()));
     }
@@ -1457,7 +1471,7 @@ async fn send_draft(
     let draft = core
         .get_draft(draft_id)
         .await
-        .map_err(|_| Failure::Failed("There's no draft with that id.".into()))?;
+        .map_err(|error| no_draft(&error))?;
     if scope.account(draft.account_id).is_none() {
         return Err(Failure::Refused(NOT_SHARED.to_owned()));
     }

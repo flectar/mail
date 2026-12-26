@@ -153,8 +153,9 @@ date with its weekday in the UI language's words, and reads it back typed the
 way that language writes dates, year first as ISO 8601 has it, or with a
 month's name. A date typed without its year is the one nearest the field's.
 Its calendar button opens a picker under the field, or in the middle of the
-screen on a phone, with 44 px days. The picker always shows six weeks, so it
-keeps its height, from the first day of the week in
+screen on a phone, with 44 px days. On a phone held sideways its heading goes
+beside the days, as in Android's own picker. The picker always shows six weeks,
+so it keeps its height, from the first day of the week in
 `DateTimeFields.first-weekday`. It rings today and fills the date chosen, and
 its heading opens the months of the year. The keys follow the
 [WAI-ARIA date picker](https://www.w3.org/WAI/ARIA/apg/patterns/dialog-modal/examples/datepicker-dialog/).
@@ -222,6 +223,9 @@ and questions the system shows).
   `PopupMenuSpace`. A look may ask for room to the window's edges
   (`MenuMetrics.edge-room-x` and `edge-room-y`), as Material does. A menu that
   has none at its button's start then goes to the button's end.
+- A phone's own bars cover the window's edges and take the presses there. Slint
+  places a `PopupWindow` under them too, so give each one its place and height
+  with `clear-x`, `clear-y` and `clear-height` of `PopupMenuSpace`.
 - The keys follow the
   [WAI-ARIA menu pattern](https://www.w3.org/WAI/ARIA/apg/patterns/menubar/).
   The arrows move and wrap around, Home and End go to the ends, Return and
@@ -283,14 +287,33 @@ light paper and `dark-link` on dark. An error is in
 ## Dialogs
 
 A dialog is a card in the middle of the dimmed window, a `DialogSurface`. It is
-as tall as its contents and scrolls them where the window is lower. Under the
-card an `InputShield` (`input-shield.slint`) covers all that is dimmed, so that
-neither a click nor the wheel reaches it. A plain `TouchArea` takes only the
-clicks. A phone's drawer has one over the page beside it as well. Escape,
-Android's back and a mouse's back button close the one on top, and so does a
-window's close button on a computer. For the last three `ui/app.slint` counts up
-`DialogBack.presses`, or `DialogBack.view-presses` for a dialog that Mail or the
-calendar opens over itself, and the dialog closes when its count changes.
+as tall as its contents and scrolls them where the window is lower. What is
+shared by several has a card of its own in `ui/components/`:
+
+| | Card |
+| --- | --- |
+| A form | `FormCard`. On a page too low for its fields it scrolls with its title and its buttons |
+| Finding one of many, such as a folder, a label or a font | `PickerCard`, a search field over a list that arrows move through |
+| What one account has, such as its folders or its calendars | `AccountListCard`, rows with a column for each switch |
+
+A list that scrolls by itself never stands in a card that scrolls, where a finger
+on it would move only the list. Where the card scrolls, the list shows all of its
+rows.
+
+A row in a picker (`ui/components/picker-card.slint`) is a `PressSurface` with a
+`PickerRowArea` in it. While it is marked or pressed it has the `row-fill` of the
+look's dialog, and in a contrast theme its text has `ControlMetrics.contrast-ink`
+then.
+
+Under the card an `InputShield` (`input-shield.slint`) covers all that is dimmed,
+so that neither a click nor the wheel reaches it. A plain `TouchArea` takes only
+the clicks. A phone's drawer has one over the page beside it as well.
+
+Escape, Android's back and a mouse's back button close the one on top, and so
+does a window's close button on a computer. For the last three `ui/app.slint`
+counts up `DialogBack.presses`, or `DialogBack.view-presses` for a dialog that
+Mail or the calendar opens over itself, and the dialog closes when its count
+changes.
 
 **A question** (`ConfirmationDialog` in `confirmation-dialog.slint`) asks before
 something is done that can't be taken back, or that covers more than the user
@@ -417,12 +440,24 @@ measures in `SidebarStyle`. Every sidebar has the same background.
   keyboard off a scroll view's room by itself.
 - A phone held sideways leaves little more than a row, a line of text and a bar
   above its keyboard. The rows above a text scroll there, and the text and the bar
-  stay in view, as in the composer. A field without any room to show loses the
-  cursor.
-- A tap into a field shows the keyboard again after it was put away. A `TextInput`
-  does so by itself. Where the app draws the text and lays a `TouchArea` over the
-  input, as for a message's text, Rust calls
-  `input_method::show_keyboard_again` when the finger lifts.
+  stay in view, as in the composer. On a small phone the composer's bar goes while
+  the cursor is in a row, so that 24 px of the text are left to tap. A field
+  without any room to show loses the cursor. One of several lines that is taller
+  than the room shows the line with the cursor, which our copy of Slint sees to.
+- A list below something else scrolls with it on a phone held sideways, such as
+  the chosen day's events below the calendar's month. The bars above slide away
+  as they do over a list alone.
+- A list that a computer opens beside its button is a page of its own on a phone,
+  such as an open message's labels. Its search field waits for a tap, since the
+  keyboard would cover the choices (`PickerCard`). No row is marked for Return
+  until something is typed or a key moves to one, as in Android's
+  [touch mode](https://developer.android.com/develop/ui/views/touch-and-input/input-events#TouchMode).
+- A tap into a field shows the keyboard again after it was put away, and
+  Android's long press selects the word at the cursor. A `TextInput` sees to both
+  by itself. Where the app draws the text and lays a `TouchArea` over the input,
+  as for a message's text, Rust calls `input_method::text_pressed` once the press
+  has moved the cursor and `input_method::show_keyboard_again` when the finger
+  lifts.
 
 ## Looks
 
@@ -1196,19 +1231,44 @@ The program has 121,896,960 bytes of them and the look's library 121,782,272.
 
 The README shows each look on the system it is made for, since a look's font,
 its icons and the ground of its window may be that system's own.
-`scripts/generate-look-screenshots.sh` takes the pictures of the look a build
-has, from the app's real window and the fixture of the other screenshots
-(`src/screenshot_looks.rs`): Omarchy's and the Material-style look's on Linux,
-the Windows-style look's on Windows 11 and the Apple-style look's on macOS.
-The Look screenshots workflow runs it on a machine of each when asked to, and
-the pictures in its artifacts go in `resources/screenshots/looks`.
 
-The window is drawn offscreen, where nothing is behind it. Windows draws its
-material behind a window on the screen only, so
-`scripts/photograph-window-material.py` photographs the material by itself, in
-an empty window over a desktop picture of its own, and the Windows-style
-look's frame is laid over the photograph the way Windows lays a window's
-frame over the material.
+Ten pictures are made as photographs of the released app, which the system takes
+from its own screen with its own wallpaper behind the window. Windows 11 takes the
+Windows-style look's and `frameless/windows-*`, and macOS takes the
+Apple-style look's, `frameless/macos-*`, `desktop-light` and `desktop-dark`. Only
+the desktop around the window is cut away, and on Windows the thin border the
+system draws around it. No color is changed and nothing is scaled. Remote images
+are switched on for the pictures, which the app leaves off at first.
+
+GitHub's machines have no screen of high resolution, so the script adds one. On a
+Mac it also shows macOS's own wallpaper file in a window under all others where
+macOS leaves it off, and sets transparency, motion and scroll bars as on a new
+Mac. On Windows it has Mica drawn without a graphics card. The clock stands at the
+demo mail's day.
+
+`scripts/photographs/photograph.py` takes them. It starts a small mail
+server with the demo mailbox on the same machine, and the app fetches its mail
+from there. It deletes the app's data on the machine first, so it runs only on
+GitHub's. The Photographs workflow starts it for a release when asked to, with
+the release's tag:
+
+1. Run it once the release is out: `gh workflow run photographs.yml -f tag=v0.1.0-beta.2`.
+2. Look at every picture closely, and at the uncut photographs in `screens`.
+3. Make the files smaller without loss, with `oxipng -o 4`, and copy what is in
+   `pictures` over `resources/screenshots`.
+
+What a system needs for this is in a module of its own beside the script, such
+as `windows.py` and `mac.py`. The script's first lines say what each of its
+functions does.
+
+`scripts/generate-look-screenshots.sh` draws the pictures of the other looks
+offscreen, from the app's real window and the fixture of the other screenshots
+(`src/screenshot_looks.rs`): Omarchy's and the Material-style look's on Linux
+and the Apple-style look's on macOS. The Look screenshots workflow runs it on a
+machine of each when asked to, and the pictures in its artifacts go in
+`resources/screenshots/looks`. `apple-light.png` and `apple-dark.png` there are
+still drawn ones, until a release's photographs take their place. Don't copy new
+drawn ones over the photographs.
 
 ### Keeping a face free
 

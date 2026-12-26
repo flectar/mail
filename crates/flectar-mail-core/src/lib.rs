@@ -46,7 +46,6 @@ pub mod jscontact;
 pub(crate) mod jsconvert;
 pub mod link_safety;
 pub mod links;
-#[cfg(desktop)]
 pub mod log_words;
 mod mail_files;
 pub mod mail_import;
@@ -285,6 +284,12 @@ const SEND_START_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(6
 /// after it on average and 19 at the latest, and the one after them comes
 /// 23 seconds after it at the earliest.
 const UNREACHED_SEND_LIMIT_MS: i64 = 20_000;
+/// How long opening a draft waits for its text from the server.
+const DRAFT_TEXT_WAIT: std::time::Duration = std::time::Duration::from_secs(30);
+/// How long until that text is asked for again, if nothing downloads it.
+const DRAFT_TEXT_ASK_AGAIN: std::time::Duration = std::time::Duration::from_millis(500);
+/// What isn't found when the server doesn't send it.
+pub const DRAFT_TEXT: &str = "message body";
 const SEND_STATUS_POLL_INTERVAL: std::time::Duration = std::time::Duration::from_millis(250);
 
 #[cfg(test)]
@@ -2026,7 +2031,12 @@ impl Core {
             // expose mailbox sync should not pay the memory cost of a local
             // BERT model they cannot use.
             core.provision_bundled_model().await;
-            embed::worker::spawn(core.db.clone(), core.embed.clone(), core.paths.clone());
+            embed::worker::spawn(
+                core.db.clone(),
+                core.embed.clone(),
+                core.paths.clone(),
+                core.pace.clone(),
+            );
         }
         #[cfg(not(feature = "local-embeddings"))]
         let _ = enable_embeddings;
@@ -2247,6 +2257,7 @@ impl Core {
             body_failures: self.body_failures.clone(),
             push_hubs: self.push_hubs.clone(),
             workers: Arc::downgrade(&self.handles),
+            open_drafts: self.open_drafts.clone(),
         }
     }
 
@@ -3546,6 +3557,17 @@ impl Core {
     }
 
     pub async fn add_account_password(&self, args: AddPasswordAccountArgs) -> Result<Account> {
+        self.add_account_password_named(args, None).await
+    }
+
+    /// As [`Self::add_account_password`], where a new account sends with the
+    /// name `sender_name` (#1483). An account that is edited keeps its own.
+    pub async fn add_account_password_named(
+        &self,
+        args: AddPasswordAccountArgs,
+        sender_name: Option<String>,
+    ) -> Result<Account> {
+        let sender_name = sender_identities::chosen_sender_name(sender_name)?;
         net::tls::trusted_certificates(&args.connection.trusted_certificate_pem)?;
         net::tls::validate_exceptions(&args.connection.certificate_exceptions)?;
         net::tls::validate_dhe_servers(&args.connection.dhe_servers)?;
@@ -3987,7 +4009,10 @@ impl Core {
                             smtp_host: &a.smtp_host,
                             smtp_port: a.smtp_port,
                         },
-                        &AccountSettings::new(a.connection.clone()),
+                        &AccountSettings {
+                            sender_name,
+                            ..AccountSettings::new(a.connection.clone())
+                        },
                         repo::accounts::CREDENTIAL_SETUP_STATE,
                     )?;
                     if let Some(probe) = pop3_probe {
@@ -7697,18 +7722,15 @@ impl Core {
             _ => return DrawnBody::unchanged(html),
         };
         let mut fetched = Vec::new();
+        // The parts read, also those that turn out to be no image.
+        let mut read = 0;
         let mut remaining = limits.message;
         for (attachment_id, content_id, mime, declared_size, file_path) in atts {
-            if fetched.len() == limits.images || remaining == 0 {
+            if read == limits.images || remaining == 0 {
                 break;
             }
             let normalized = crate::mime::normalize_cid(&content_id);
-            // Only an image whose type can go into the markup as written.
-            if !referenced.contains(&normalized)
-                || !mime
-                    .as_deref()
-                    .is_some_and(|value| crate::mime::image_media_type(value).is_some())
-            {
+            if !referenced.contains(&normalized) || !crate::mime::may_be_image(mime.as_deref()) {
                 continue;
             }
             let max_bytes = limits.image.min(remaining);
@@ -7729,12 +7751,16 @@ impl Core {
             let Ok(bytes) = crate::file_io::read(path, max_bytes, "inline image").await else {
                 continue;
             };
+            read += 1;
             remaining -= bytes.len();
+            let Some(mime_type) = crate::mime::shown_image_type(mime.as_deref(), &bytes) else {
+                continue;
+            };
             fetched.push((
                 normalized,
                 crate::mime::CidImage {
                     attachment_id,
-                    mime_type: mime.unwrap_or_else(|| "application/octet-stream".to_string()),
+                    mime_type,
                     bytes,
                 },
             ));
@@ -7831,13 +7857,10 @@ impl Core {
         let mut message_counts: HashMap<i64, usize> = HashMap::new();
         for (message_id, attachment_id, content_id, mime, file_path, declared_size) in atts {
             let normalized = crate::mime::normalize_cid(&content_id);
-            // Only an image whose type can go into the markup as written.
             if !referenced
                 .get(&message_id)
                 .is_some_and(|cids| cids.contains(&normalized))
-                || !mime
-                    .as_deref()
-                    .is_some_and(|value| crate::mime::image_media_type(value).is_some())
+                || !crate::mime::may_be_image(mime.as_deref())
             {
                 continue;
             }
@@ -7863,16 +7886,18 @@ impl Core {
             };
             match bytes {
                 Some(bytes) => {
+                    // Also a part that turns out to be no image counts.
                     *count += 1;
                     *message_remaining -= bytes.len();
                     thread_remaining -= bytes.len();
+                    let mime_type = crate::mime::shown_image_type(mime.as_deref(), &bytes);
+                    let Some(mime_type) = mime_type else { continue };
                     fetched.push((
                         message_id,
                         normalized,
                         crate::mime::CidImage {
                             attachment_id,
-                            mime_type: mime
-                                .unwrap_or_else(|| "application/octet-stream".to_string()),
+                            mime_type,
                             bytes,
                         },
                     ));
@@ -9995,8 +10020,12 @@ impl Core {
                         if updated != 1 {
                             return Err(CoreError::NotFound("draft".into()));
                         }
-                        if mail_protocol == MailProtocol::Graph {
-                            // Keep local edits if Outlook changes the same draft.
+                        if matches!(
+                            mail_protocol,
+                            MailProtocol::Graph | MailProtocol::Exchange | MailProtocol::Imap
+                        ) {
+                            // Keep local edits if another app changes the same
+                            // draft on the server.
                             tx.execute(
                                 "INSERT OR IGNORE INTO drafts_meta (message_id, mode) VALUES (?1, ?2)",
                                 rusqlite::params![id, args.mode],
@@ -10262,10 +10291,113 @@ impl Core {
         Ok(draft_id)
     }
 
+    /// Draft `draft_id` for the user to go on with, who can unlock the password
+    /// store for it.
+    pub async fn draft_to_go_on_with(&self, draft_id: i64) -> Result<SaveDraftArgs> {
+        self.credentials.ask_again();
+        self.get_draft(draft_id).await
+    }
+
+    /// Has the text of draft `draft_id` on this device, downloading it first
+    /// if need be. A draft opened without it would look empty, and the next
+    /// save would replace the real text.
+    async fn need_draft_text(&self, draft_id: i64) -> Result<()> {
+        use sync::body_failures::BodyFailure;
+        // Whatever failed before, it is asked for now.
+        self.body_failures.forget(draft_id);
+        let mut ask_at = tokio::time::Instant::now();
+        let mut asked = false;
+        loop {
+            let failures = self.body_failures.clone();
+            let (account_id, here, loading, signed_out, failure) = self
+                .db
+                .read(move |conn| {
+                    let (account_id, here, loading, signed_out) = conn
+                        .query_row(
+                            "SELECT m.account_id, m.body_state = 'cached' OR EXISTS (
+                               SELECT 1 FROM message_bodies WHERE message_id = m.id),
+                               m.body_state = 'fetching', a.sync_state = 'needs_reauth'
+                             FROM messages m JOIN accounts a ON a.id = m.account_id
+                             WHERE m.id = ?1",
+                            [draft_id],
+                            |row| {
+                                Ok((
+                                    row.get::<_, i64>(0)?,
+                                    row.get::<_, bool>(1)?,
+                                    row.get::<_, bool>(2)?,
+                                    row.get::<_, bool>(3)?,
+                                ))
+                            },
+                        )
+                        .optional()?
+                        .ok_or_else(|| CoreError::NotFound("draft".into()))?;
+                    let failure = failures.get(conn, draft_id)?;
+                    Ok((account_id, here, loading, signed_out, failure))
+                })
+                .await?;
+            if here {
+                return Ok(());
+            }
+            if signed_out {
+                return Err(CoreError::NeedsReauth);
+            }
+            // The request can wait for others, or go with a worker that is
+            // replaced. Only a failure ends the wait, so it is made again.
+            let now = tokio::time::Instant::now();
+            let failure = if failure.is_none() && !loading && now >= ask_at {
+                ask_at = now + DRAFT_TEXT_ASK_AGAIN;
+                match self.request_body(account_id, draft_id, true).await {
+                    Ok(false) if !asked => Some(BodyFailure::Unreachable),
+                    Ok(_) => {
+                        asked = true;
+                        None
+                    }
+                    Err(failure) => Some(failure),
+                }
+            } else {
+                failure
+            };
+            match failure {
+                None => tokio::time::sleep(std::time::Duration::from_millis(50)).await,
+                Some(BodyFailure::Unreachable) => return Err(CoreError::Offline),
+                Some(BodyFailure::Failed) => return Err(CoreError::NotFound(DRAFT_TEXT.into())),
+            }
+        }
+    }
+
+    /// Why the text of draft `draft_id` doesn't come: `Offline`, unless its
+    /// account can't get its password from the store.
+    async fn why_unreachable(&self, draft_id: i64) -> CoreError {
+        let reason = self.db.read(move |conn| {
+            Ok(conn
+                .query_row(
+                    "SELECT a.sync_error FROM messages m JOIN accounts a ON a.id = m.account_id
+                     WHERE m.id = ?1",
+                    [draft_id],
+                    |row| row.get::<_, Option<String>>(0),
+                )
+                .optional()?
+                .flatten())
+        });
+        let reason = reason.await.ok().flatten().unwrap_or_default();
+        let store = CoreError::CredentialStoreUnavailable(String::new()).to_string();
+        match reason.split_once(&store) {
+            Some((_, reason)) => CoreError::CredentialStoreUnavailable(reason.to_owned()),
+            None => CoreError::Offline,
+        }
+    }
+
     /// Load the complete editable state for a saved draft. Message detail omits
     /// Bcc and app-managed attachment paths, so reopening from the rendered
-    /// message alone would silently lose both on the next save.
+    /// message alone would silently lose both on the next save. A draft whose
+    /// text can't be had now doesn't load.
     pub async fn get_draft(&self, draft_id: i64) -> Result<SaveDraftArgs> {
+        match tokio::time::timeout(DRAFT_TEXT_WAIT, self.need_draft_text(draft_id)).await {
+            Ok(Err(CoreError::Offline)) | Err(_) => {
+                return Err(self.why_unreachable(draft_id).await);
+            }
+            Ok(text) => text?,
+        }
         let (mut draft, remote_attachments) = self
             .db
             .read(move |conn| {
@@ -10516,8 +10648,9 @@ impl Core {
                         )?;
                         // A save that stopped may have left a version on the
                         // server that isn't known here (#1493).
-                        let unknown = repo::draft_versions::interrupted_by(conn, draft_id)?
-                            .and(repo::messages::get_row(conn, draft_id)?)
+                        let imports = repo::draft_versions::noted_imports(conn, draft_id)?;
+                        let unknown = repo::messages::get_row(conn, draft_id)?
+                            .filter(|_| !imports.is_empty())
                             .and_then(|row| row.message_id);
                         if row.9.is_some() || unknown.is_some() {
                             repo::draft_versions::remove(
@@ -10525,7 +10658,7 @@ impl Core {
                                 row.0,
                                 row.1,
                                 row.9.as_deref(),
-                                unknown.as_deref(),
+                                unknown.as_deref().map(|id| (id, imports.as_slice())),
                             )?;
                             nudge_account = Some(row.0);
                         }
@@ -20110,6 +20243,112 @@ mod replaced_worker_tests {
         assert_eq!(body_state(&core, message_id).await, "fetching");
     }
 
+    /// A draft whose text is still on the server opens with it, or not at
+    /// all: an empty one would replace the real text once it's saved.
+    #[tokio::test]
+    async fn a_draft_opens_only_with_its_text() {
+        let (_tmp, core, _, draft_id) = core_with_message().await;
+        core.db
+            .write(move |conn| {
+                conn.execute("UPDATE messages SET is_draft = 1 WHERE id = ?1", [draft_id])?;
+                Ok(())
+            })
+            .await
+            .unwrap();
+        // Offline.
+        let error = core.get_draft(draft_id).await.unwrap_err();
+        assert!(matches!(error, CoreError::Offline), "{error}");
+        assert_eq!(body_state(&core, draft_id).await, "none");
+
+        // The password store stays closed, and then the account signs out.
+        let state = |sql: &'static str| core.db.write(move |conn| Ok(conn.execute(sql, [])?));
+        state(
+            "UPDATE accounts SET sync_state = 'offline',
+                    sync_error = 'secure credential storage is unavailable: closed'",
+        )
+        .await
+        .unwrap();
+        let error = core.get_draft(draft_id).await.unwrap_err();
+        assert!(
+            matches!(&error, CoreError::CredentialStoreUnavailable(reason) if reason == "closed"),
+            "{error}"
+        );
+        state("UPDATE accounts SET sync_state = 'needs_reauth', sync_error = NULL")
+            .await
+            .unwrap();
+        let error = core.get_draft(draft_id).await.unwrap_err();
+        assert!(matches!(error, CoreError::NeedsReauth), "{error}");
+        state("UPDATE accounts SET sync_state = 'idle'")
+            .await
+            .unwrap();
+
+        // The server doesn't send it.
+        let ctx = core.sync_ctx();
+        worker(&core, move |id| async move {
+            use sync::body_failures::{BodyFailure, release_all};
+            release_all(&ctx, 1, [id], BodyFailure::Failed).await;
+        })
+        .await;
+        let error = core.get_draft(draft_id).await.unwrap_err();
+        assert!(matches!(error, CoreError::NotFound(_)), "{error}");
+
+        let db = core.db.clone();
+        worker(&core, move |id| async move {
+            db.write(move |conn| {
+                repo::messages::store_body(conn, id, Some("Real text"), None, None, false, None)
+            })
+            .await
+            .unwrap();
+        })
+        .await;
+        assert_eq!(
+            core.get_draft(draft_id).await.unwrap().body_text,
+            "Real text"
+        );
+    }
+
+    /// The text of a draft can wait for others that download, and its request
+    /// can be dropped with a worker that is replaced. The draft opens once its
+    /// text is here.
+    #[tokio::test]
+    async fn a_draft_waits_for_its_text_behind_others() {
+        let (_tmp, core, _, draft_id) = core_with_message().await;
+        let others = core.db.write(move |conn| {
+            conn.execute("UPDATE messages SET is_draft = 1 WHERE id = ?1", [draft_id])?;
+            Ok([(); 4].map(|()| db::testutil::seed_message(conn, "b@test.dev", "Lunch", false)))
+        });
+        let others = others.await.unwrap();
+        let start = async || {
+            let (body_tx, bodies) = mpsc::channel(128);
+            let task = tokio::spawn(std::future::pending());
+            let handle = AccountHandle::for_test_bodies(1, body_tx, task);
+            core.handles.write().await.insert(1, handle);
+            bodies
+        };
+        let mut bodies = start().await;
+        for (thread_id, id) in others {
+            core.get_thread(thread_id).await.unwrap();
+            assert_eq!(next_body(&mut bodies).await, id);
+        }
+        let opening = tokio::spawn({
+            let core = core.clone();
+            async move { core.get_draft(draft_id).await }
+        });
+        let early = tokio::time::timeout(std::time::Duration::from_millis(700), bodies.recv());
+        assert!(early.await.is_err(), "more is asked for at once");
+        assert!(!opening.is_finished());
+
+        core.stop_actor(1).await;
+        let mut bodies = start().await;
+        assert_eq!(next_body(&mut bodies).await, draft_id);
+        let stored = core.db.write(move |conn| {
+            let text = Some("Real text");
+            repo::messages::store_body(conn, draft_id, text, None, None, false, None)
+        });
+        stored.await.unwrap();
+        assert_eq!(opening.await.unwrap().unwrap().body_text, "Real text");
+    }
+
     #[tokio::test]
     async fn replacing_the_worker_releases_its_changes() {
         let (_tmp, core, _, message_id) = core_with_message().await;
@@ -23124,7 +23363,7 @@ mod draft_staging_tests {
                     repo::actions::enqueue(conn, 1, "save_draft", of, None, &payload, None)?;
                 assert!(repo::actions::try_claim(conn, save)?);
                 if interrupted {
-                    assert!(repo::draft_versions::note_import(conn, save)?);
+                    assert!(repo::draft_versions::note_import(conn, save, 1_000)?);
                 }
                 Ok(draft)
             });
@@ -23142,6 +23381,7 @@ mod draft_staging_tests {
             let mut expected = serde_json::json!({"jmapEmailId": "E1"});
             if interrupted {
                 expected["messageId"] = "plans@test.dev".into();
+                expected["imported"] = serde_json::json!([1_000]);
             }
             assert_eq!(deletion, expected);
         }
@@ -23226,6 +23466,10 @@ mod draft_action_race_tests {
                 conn.execute(
                     "UPDATE messages SET is_draft=1,is_outgoing=1,uid=NULL WHERE id=?1",
                     rusqlite::params![draft_id],
+                )?;
+                conn.execute(
+                    "INSERT INTO message_bodies (message_id, text_body) VALUES (?1, 'Hi.')",
+                    [draft_id],
                 )?;
                 let action_id = repo::actions::enqueue(
                     conn,
@@ -23766,7 +24010,8 @@ mod read_receipt_answer_tests {
     #[tokio::test]
     async fn a_failed_send_queued_again_keeps_its_note() {
         let (_temp, core) = core_with_identity().await;
-        let (draft_id, note) = core
+        let noted = vec![1_000, 2_000];
+        let (draft_id, send) = core
             .db
             .write(|conn| {
                 conn.execute("UPDATE accounts SET mail_protocol = 'jmap'", [])?;
@@ -23780,13 +24025,15 @@ mod read_receipt_answer_tests {
                 let send =
                     repo::actions::enqueue(conn, 1, "send", Some(draft), None, &payload, None)?;
                 assert!(repo::actions::try_claim(conn, send)?);
-                assert!(repo::draft_versions::note_import(conn, send)?);
+                assert!(repo::draft_versions::note_import(conn, send, 1_000)?);
+                repo::actions::set_state(conn, send, "pending", None)?;
+                assert!(repo::actions::try_claim(conn, send)?);
+                assert!(repo::draft_versions::note_import(conn, send, 2_000)?);
                 repo::actions::set_state(conn, send, "failed", Some("refused"))?;
-                Ok((draft, repo::draft_versions::interrupted_by(conn, draft)?))
+                Ok((draft, send))
             })
             .await
             .unwrap();
-        assert!(note.is_some());
         let queued = core
             .queue_send(QueueSendArgs {
                 draft_id,
@@ -23795,25 +24042,22 @@ mod read_receipt_answer_tests {
             })
             .await
             .unwrap();
-        assert_eq!(Some(queued.action_id), note);
+        assert_eq!(queued.action_id, send);
         let kept = core
             .db
-            .read(move |conn| repo::draft_versions::interrupted_by(conn, draft_id));
-        assert_eq!(kept.await.unwrap(), note);
+            .read(move |conn| repo::draft_versions::noted_imports(conn, draft_id));
+        assert_eq!(kept.await.unwrap(), noted);
 
         // Scheduled for any of the user's devices, it keeps it too.
         let shared = core.db.write(move |conn| {
-            repo::actions::set_state(conn, note.unwrap(), "failed", Some("refused"))?;
+            repo::actions::set_state(conn, send, "failed", Some("refused"))?;
             let draft = repo::messages::get_row(conn, draft_id)?.unwrap();
             let policy = crate::mail_security::MailSecurity::default();
             let at = now_ms() + 3_600_000;
-            let send = schedule_shared_send(conn, &draft, &policy, at, "this-device", true)?;
-            Ok((
-                Some(send),
-                repo::draft_versions::interrupted_by(conn, draft_id)?,
-            ))
+            let shared = schedule_shared_send(conn, &draft, &policy, at, "this-device", true)?;
+            Ok((shared, repo::draft_versions::noted_imports(conn, draft_id)?))
         });
-        assert_eq!(shared.await.unwrap(), (note, note));
+        assert_eq!(shared.await.unwrap(), (send, noted));
     }
 
     #[tokio::test]
@@ -30729,6 +30973,180 @@ mod body_image_tests {
         );
         let shown = quoted.attachments.iter().filter(|file| file.in_body);
         assert_eq!(shown.map(|file| file.id).collect::<Vec<_>>(), [logo]);
+    }
+
+    /// An image whose part has a generic type, or none, shows by what its
+    /// bytes are (#1594), wherever the message is read, and isn't listed as a
+    /// file below it then. A part that says it's something else stays a file.
+    #[tokio::test]
+    async fn an_image_without_a_type_of_its_own_shows_in_the_body() {
+        const PIXEL: &str = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk\
+                             +A8AAQUBAScY42YAAAAASUVORK5CYII=";
+        for (declared, stored, drawn) in [
+            ("image/png", Some("image/png"), true),
+            (
+                "application/octet-stream",
+                Some("application/octet-stream"),
+                true,
+            ),
+            ("application/octet-stream", None, true),
+            ("text/html", Some("text/html"), false),
+        ] {
+            let temp = tempfile::tempdir().unwrap();
+            let core = Core::start_mail_ui(Paths::for_tests(temp.path()))
+                .await
+                .unwrap();
+            let raw = format!(
+                "From: sender@test.example\r\nTo: reader@mail.example\r\n\
+                 Subject: Chart\r\nMessage-ID: <chart@test.example>\r\n\
+                 MIME-Version: 1.0\r\n\
+                 Content-Type: multipart/related; boundary=\"demo\"\r\n\r\n\
+                 --demo\r\nContent-Type: text/html; charset=utf-8\r\n\r\n\
+                 <p>Black square:</p><img src=\"cid:chart@test.example\">\r\n\
+                 --demo\r\nContent-Type: {declared}; name=\"chart.png\"\r\n\
+                 Content-ID: <chart@test.example>\r\n\
+                 Content-Disposition: attachment; filename=\"chart.png\"\r\n\
+                 Content-Transfer-Encoding: base64\r\n\r\n{PIXEL}\r\n--demo--\r\n"
+            );
+            let raw_path = temp.path().join("chart.eml").to_string_lossy().into_owned();
+            std::fs::write(&raw_path, &raw).unwrap();
+            let mut parsed = crate::mime::parse_message(raw.as_bytes()).unwrap();
+            parsed.attachments[0].mime_type = stored.map(str::to_owned);
+            let (id, thread) = core
+                .db
+                .write(move |conn| {
+                    db::testutil::seed_account(conn);
+                    let (thread, id) =
+                        db::testutil::seed_message(conn, "sender@test.example", "Chart", false);
+                    sync::ingest::store_body(conn, id, &raw_path, &parsed)?;
+                    Ok((id, thread))
+                })
+                .await
+                .unwrap();
+            let shows = |detail: &MessageDetail| {
+                let html = detail.html_body.as_deref().unwrap();
+                let shown = html.contains(&format!("src=\"data:image/png;base64,{PIXEL}\""));
+                assert_eq!(detail.attachments.len(), 1, "{stored:?}");
+                assert_eq!(detail.attachments[0].in_body, shown, "{stored:?}");
+                shown
+            };
+
+            // The part isn't on this device yet: the conversation fetches it
+            // in the background and says when it's here.
+            let mut events = core.bus.subscribe();
+            let opened = core.get_thread(thread).await.unwrap();
+            assert!(!shows(&opened.messages[0]), "{stored:?}");
+            if drawn {
+                let here = async {
+                    while !matches!(
+                        events.recv().await,
+                        Ok(CoreEvent::MailUpdated { thread_ids }) if thread_ids == [thread]
+                    ) {}
+                };
+                let here = tokio::time::timeout(std::time::Duration::from_secs(60), here);
+                here.await.expect("the image");
+            }
+            let mut opened = core.get_thread(thread).await.unwrap();
+            for detail in [
+                opened.messages.remove(0),
+                core.get_body(id).await.unwrap(),
+                core.get_stored_body(id).await.unwrap().unwrap(),
+                core.get_latest_thread_body(thread).await.unwrap(),
+                // What a reply or forward carries.
+                core.get_body_for_compose(id).await.unwrap(),
+            ] {
+                assert_eq!(shows(&detail), drawn, "{stored:?}");
+            }
+        }
+    }
+
+    /// A message whose HTML names 40 parts of text without a type of their own,
+    /// none of them on this device yet: its conversation and its id.
+    async fn message_with_many_untyped_parts(core: &Core, dir: &std::path::Path) -> (i64, i64) {
+        let named = (0..40).map(|n| format!("<img src=\"cid:part{n}@test.example\">"));
+        let parts = (0..40).map(|n| {
+            format!(
+                "--demo\r\nContent-Type: application/octet-stream; name=\"part{n}.bin\"\r\n\
+                 Content-ID: <part{n}@test.example>\r\n\r\nJust text.\r\n"
+            )
+        });
+        let raw = format!(
+            "From: sender@test.example\r\nTo: reader@mail.example\r\n\
+             Subject: Parts\r\nMessage-ID: <parts@test.example>\r\n\
+             MIME-Version: 1.0\r\n\
+             Content-Type: multipart/related; boundary=\"demo\"\r\n\r\n\
+             --demo\r\nContent-Type: text/html; charset=utf-8\r\n\r\n\
+             <p>Parts:</p>{}\r\n{}--demo--\r\n",
+            named.collect::<String>(),
+            parts.collect::<String>(),
+        );
+        let raw_path = dir.join("parts.eml").to_string_lossy().into_owned();
+        std::fs::write(&raw_path, &raw).unwrap();
+        let parsed = crate::mime::parse_message(raw.as_bytes()).unwrap();
+        assert_eq!(parsed.attachments.len(), 40);
+        core.db
+            .write(move |conn| {
+                db::testutil::seed_account(conn);
+                let (thread, id) =
+                    db::testutil::seed_message(conn, "sender@test.example", "Parts", false);
+                sync::ingest::store_body(conn, id, &raw_path, &parsed)?;
+                Ok((thread, id))
+            })
+            .await
+            .unwrap()
+    }
+
+    /// How many parts of messages this device has got.
+    async fn parts_here(core: &Core) -> usize {
+        core.db
+            .read(|conn| {
+                let here = "SELECT COUNT(*) FROM attachments WHERE file_path IS NOT NULL";
+                Ok(conn.query_row(here, [], |row| row.get::<_, i64>(0))?)
+            })
+            .await
+            .unwrap() as usize
+    }
+
+    /// Parts that turn out to be no image count towards the limit for images,
+    /// also once they are on this device.
+    #[tokio::test]
+    async fn a_message_reads_no_more_untyped_parts_than_images() {
+        let temp = tempfile::tempdir().unwrap();
+        let core = Core::start_mail_ui(Paths::for_tests(temp.path()))
+            .await
+            .unwrap();
+        let (_, id) = message_with_many_untyped_parts(&core, temp.path()).await;
+        for _ in 0..2 {
+            let html = core.get_body(id).await.unwrap().html_body.unwrap();
+            assert!(!html.contains("data:"));
+            assert_eq!(parts_here(&core).await, MAX_INLINE_CID_IMAGES_PER_MESSAGE);
+        }
+    }
+
+    /// The same in a conversation, which fetches them in the background. Once
+    /// they are here, opening it again asks for no more.
+    #[tokio::test]
+    async fn a_conversation_fetches_no_more_untyped_parts_than_images() {
+        let temp = tempfile::tempdir().unwrap();
+        let core = Core::start_mail_ui(Paths::for_tests(temp.path()))
+            .await
+            .unwrap();
+        let (thread, _) = message_with_many_untyped_parts(&core, temp.path()).await;
+        let mut events = core.bus.subscribe();
+        core.get_thread(thread).await.unwrap();
+        let here = async {
+            while !matches!(
+                events.recv().await,
+                Ok(CoreEvent::MailUpdated { thread_ids }) if thread_ids == [thread]
+            ) {}
+        };
+        let here = tokio::time::timeout(std::time::Duration::from_secs(60), here);
+        here.await.expect("the parts");
+        assert_eq!(parts_here(&core).await, MAX_INLINE_CID_IMAGES_PER_MESSAGE);
+
+        core.get_thread(thread).await.unwrap();
+        tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+        assert_eq!(parts_here(&core).await, MAX_INLINE_CID_IMAGES_PER_MESSAGE);
     }
 
     /// The copy of a sent message this device keeps has its images in its HTML

@@ -278,7 +278,7 @@ pub(super) fn apply_background_mail_page(
             }
         }
         state.messages = merged;
-        state.mailboxes = mailboxes;
+        state.set_mailboxes(mailboxes);
         state.next_cursor = next;
         // Mail that arrives pushes the reader's conversation down the list,
         // further than a refresh reads when there is much of it. Its row is
@@ -973,7 +973,7 @@ pub(super) fn render_current(
             OPENING.set(Some(opening));
             let show = move || {
                 if let Err(error) = show() {
-                    eprintln!("message: {error}");
+                    tracing::warn!(%error, "a message could not be shown");
                 }
             };
             let app = app.as_weak();

@@ -136,6 +136,18 @@ Keyboard where available, with suggestions enabled.
    is selected.
 7. With the cursor in Subject, switch to another keyboard and type. The text
    should arrive.
+8. In a message that is longer than the screen, tap a word. The round handle
+   under the cursor should go after four seconds, or with the next letter, and a
+   tap on it should open the menu. Tap again and scroll away. The handle should
+   go with its line, and the keyboard should stay as it was. Hold a finger on a
+   word until it is selected and type a letter, which should replace just that
+   word. Try the same in an event's description.
+9. Hold a finger on a word in a message and drag the handles at its ends over a
+   few lines. Each should hang from the letter under the finger, and the menu
+   should come back as the finger lifts. Try the same in Subject and in an
+   event's description.
+10. Do the same with a word in Arabic or Hebrew. Both handles should hang
+    outside the marked text, the one at its start on the right.
 
 ## Sign-in acceptance check
 
@@ -150,6 +162,12 @@ those callbacks use the same library-loading path.
 Record the APK version, Android version and test results before closing #64.
 If Google authorization still fails, preserve the provider's error separately
 from JNI linkage failures; never include access tokens or mailbox data in logs.
+
+## Reading the log
+
+`adb logcat -s flectar-mail` shows the app's log. A debug build writes the
+app's own messages in full. For those of a library, add it to `OWN_CRATES` in
+`src/app_log.rs`.
 
 ## OAuth configuration and issue #65
 

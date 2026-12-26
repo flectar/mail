@@ -332,7 +332,7 @@ fn wanted(conn: &Connection, account_id: i64, now: i64) -> Result<Vec<String>> {
         "SELECT json_extract(payload, '$.archiveIn') FROM pending_actions
          WHERE {WAITING} GROUP BY 1
          ORDER BY MAX((not_before IS NULL OR not_before <= ?2) AND {}) DESC, MIN(id)",
-        repo::actions::may_run_sql()
+        repo::actions::may_run_sql("?1", "?2")
     ))?;
     Ok(stmt
         .query_map([account_id, now], |row| row.get(0))?

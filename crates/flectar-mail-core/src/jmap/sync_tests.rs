@@ -169,6 +169,9 @@ struct MockJmap {
     /// The server gets to an earlier Email/import, as Email `E-late`, only
     /// right before the next one.
     late_import: Arc<AtomicBool>,
+    /// That one is a save of another device, not the import whose answer was
+    /// lost.
+    late_is_anothers: bool,
     /// It got to that one, which changed the state of its mail.
     late_arrived: AtomicBool,
     /// Mail arrives before each Email/import that names a state.
@@ -187,6 +190,9 @@ struct MockJmap {
     /// of each, as Email/get reports them and Email/set changes them. Null
     /// once destroyed.
     places: Arc<std::sync::Mutex<HashMap<String, Value>>>,
+    /// The messages of its Emails by their blobs, which a test may add to.
+    /// They go before `blobs`.
+    originals: Arc<std::sync::Mutex<HashMap<String, String>>>,
     /// Each change to these, for a server that keeps track of them: what
     /// Email/changes tells then, in place of `changes`.
     mail_log: Option<MailLog>,
@@ -298,6 +304,7 @@ impl Default for MockJmap {
             hides_existing: false,
             search_behind: false,
             late_import: Arc::default(),
+            late_is_anothers: false,
             late_arrived: AtomicBool::new(false),
             never_rests: false,
             pages_overlap: false,
@@ -305,6 +312,7 @@ impl Default for MockJmap {
             ignore_holds: false,
             gone: Vec::new(),
             places: Arc::default(),
+            originals: Arc::default(),
             mail_log: None,
             filed_meanwhile: None,
             submitted_meanwhile: Arc::default(),
@@ -340,6 +348,7 @@ struct Mock {
     downloads: Arc<std::sync::Mutex<Vec<String>>>,
     /// Where the server keeps the Emails it tracks, and what changed there.
     places: Arc<std::sync::Mutex<HashMap<String, Value>>>,
+    originals: Arc<std::sync::Mutex<HashMap<String, String>>>,
     mail_log: Option<MailLog>,
 }
 
@@ -449,6 +458,7 @@ impl MockJmap {
         let downloads = Arc::new(std::sync::Mutex::new(Vec::new()));
         let submissions = self.submissions.clone();
         let places = self.places.clone();
+        let originals = self.originals.clone();
         let mail_log = self.mail_log.clone();
         let server = Arc::new((self, session));
         let task = tokio::spawn({
@@ -487,6 +497,7 @@ impl MockJmap {
             submissions,
             downloads,
             places,
+            originals,
             mail_log,
         }
     }
@@ -539,11 +550,14 @@ impl MockJmap {
             let mut hold = Duration::ZERO;
             let response = if download {
                 downloads.lock().unwrap().push(blob.clone());
-                match self.blobs.iter().find(|(id, _)| *id == blob) {
-                    Some((_, content)) => (*content).to_owned(),
-                    None => "From: sender@mail.example\r\nSubject: Conversation\r\n\r\nBody\r\n"
-                        .to_owned(),
-                }
+                let original = self.originals.lock().unwrap().get(&blob).cloned();
+                let listed = self.blobs.iter().find(|(id, _)| *id == blob);
+                original
+                    .or(listed.map(|(_, content)| (*content).to_owned()))
+                    .unwrap_or_else(|| {
+                        "From: sender@mail.example\r\nSubject: Conversation\r\n\r\nBody\r\n"
+                            .to_owned()
+                    })
             } else if get {
                 if self.session_down.load(Ordering::SeqCst) {
                     status = "500 Internal Server Error";
@@ -821,7 +835,14 @@ impl MockJmap {
                 {
                     let mut places = self.places.lock().unwrap();
                     places.insert("E-late".to_owned(), draft_in("drafts-remote"));
-                    imported.lock().unwrap().push(plans_draft("E-late"));
+                    let mut imported = imported.lock().unwrap();
+                    let mut late = plans_draft("E-late");
+                    if !self.late_is_anothers
+                        && let Some(lost) = imported.last()
+                    {
+                        late["receivedAt"] = lost["receivedAt"].clone();
+                    }
+                    imported.push(late);
                     self.late_arrived.store(true, Ordering::SeqCst);
                 }
                 let state = self.mail_state();
@@ -856,7 +877,9 @@ impl MockJmap {
                         }
                         let id = format!("E-{blob}");
                         places.insert(id.clone(), draft_in("drafts-remote"));
-                        imported.lock().unwrap().push(plans_draft(&id));
+                        let mut email = plans_draft(&id);
+                        email["receivedAt"] = import["receivedAt"].clone();
+                        imported.lock().unwrap().push(email);
                     }
                     created.insert(
                         create_id.clone(),

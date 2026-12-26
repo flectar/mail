@@ -988,6 +988,7 @@ pub(super) fn register_import_callbacks(
                                     // A failure part way may still have added
                                     // accounts; show whatever exists now.
                                     refresh_accounts(&app, &core, &state, &runtime_for_restore);
+                                    tracing::warn!(%error, "a backup could not be restored");
                                     show_error(&app, "restore-failed", error);
                                 }
                             }
@@ -1452,6 +1453,19 @@ pub(super) fn register_import_callbacks(
         let state = Rc::clone(&confirm_state);
         let runtime = confirm_runtime.clone();
         documents::run_request(&confirm_runtime, request, move |result| {
+            match &result {
+                Ok(outcome) => {
+                    for account in outcome.accounts.iter().flat_map(|report| &report.failed) {
+                        let error = &account.error;
+                        tracing::warn!(%error, "an account could not be brought over");
+                    }
+                    if let Some(error) = outcome.mail.as_ref().and_then(|mail| mail.error.as_ref())
+                    {
+                        tracing::warn!(%error, "bringing over mail stopped");
+                    }
+                }
+                Err(error) => tracing::warn!(%error, "an import failed"),
+            }
             let Some(app) = app_weak.upgrade() else {
                 return;
             };

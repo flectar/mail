@@ -522,7 +522,10 @@ With more than one account, the **Accounts** heading has a button beside **Add
 account** that collapses every account while any is expanded, and expands them
 all when every account is collapsed. Its tooltip reads **Collapse all accounts**
 or **Expand all accounts**. Expanding brings back each account's previous labels
-and **More** rows; accounts still start expanded.
+and **More** rows. A new account starts expanded.
+
+The next start shows the accounts, folders and sections expanded or collapsed
+as you left them on this device.
 
 A collapsed account shows the sum of its folders' unread counts, except for
 Starred and Drafts. To leave out Spam and Trash too, turn off **Include Spam
@@ -1397,7 +1400,9 @@ on the **Composing** tab of its card in Settings → Accounts, and replies and
 forwards to plain-text messages start as plain text unless that's turned off
 there. In plain text, quotes are written with
 `>` as they go out, and with **Plain text in a fixed-width font** the message
-is written in the font it's read in. A draft opens again as it was saved.
+is written in the font it's read in. A draft opens again as it was saved,
+once its text and files are on this device. One that wasn't downloaded yet
+doesn't open offline.
 
 A message is kept on this device while you write it, a second or two after you
 pause and every ten seconds while you type on. If the app or the computer stops
@@ -2161,6 +2166,9 @@ errors in the terminal it is started from, too. Only the file and **Copy
 diagnostics** leave private things out, the terminal can show more. The
 `RUST_LOG` environment variable sets another level for both, such as
 `RUST_LOG=debug`.
+
+On Android and HarmonyOS, the app writes to the system's log instead, which
+leaves the same things out.
 
 ## Network and proxies
 

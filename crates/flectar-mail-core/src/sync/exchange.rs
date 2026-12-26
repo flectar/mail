@@ -1666,7 +1666,8 @@ fn content_changed(kept: &KeptMessage, item: &crate::exchange::mail::Item) -> bo
     if kept.is_draft && kept.graph_draft_key.is_some() {
         return kept.graph_draft_key != item.graph_draft_key;
     }
-    kept.subject != item.headers().subject || (kept.is_draft && kept.size != item.size)
+    (!kept.edited_here && kept.subject != item.headers().subject)
+        || (kept.is_draft && kept.size != item.size)
 }
 
 /// The properties of the items `wanted`, by their ids. Items gone since, or
