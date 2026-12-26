@@ -420,7 +420,7 @@ mod tests {
 
     #[tokio::test]
     async fn contacts_whose_server_was_not_reached_try_again_soon() {
-        let (port, in_use) = crate::net::closed_loopback_port().await;
+        let (port, in_use) = crate::net::closed_loopback_port();
         let (task, _db, _dir) = contacts_at(format!("http://127.0.0.1:{port}/")).await;
         task.sync_now().await;
         drop(in_use);

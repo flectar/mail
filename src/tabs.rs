@@ -267,7 +267,8 @@ impl SavedTab {
         };
         let settings = self
             .settings
-            .filter(|page| SETTINGS_PAGES.contains(&page.as_str()));
+            .filter(|page| SETTINGS_PAGES.contains(&page.as_str()))
+            .filter(|page| page != "AI" || flectar_mail_core::ai::offered());
         (
             Place {
                 location: self.location,

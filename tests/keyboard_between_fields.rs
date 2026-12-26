@@ -26,6 +26,7 @@ use std::cell::{Cell, RefCell};
 use std::rc::{Rc, Weak};
 
 #[path = "../src/input_method.rs"]
+#[allow(dead_code)]
 mod input_method;
 
 slint::slint! {

@@ -41,7 +41,9 @@ must use the aliases.
 | `demo/` | `slint-ohos-demo`: minimal cdylib used as a smoke target for backend changes. |
 | `shell/` | DevEco shell project (ArkTS). `page-templates/Index.mail.ets` is the real app page and `page-templates/Index.demo.ets` the demo page; `page-templates/ScanQr.harmony.ets` and `ScanQr.openharmony.ets` are the scanner implementations, and `FileStaging.ets` is the shared bounded copy helper. `build-hap.sh` copies the selected templates to `shell/entry/src/main/ets/pages/`. |
 | `scripts/env.sh` | Environment: SDK paths, `hdc`, `hap-sign-tool`, `LD_LIBRARY_PATH` for lld. Source it before any `cargo` command in this workspace. |
-| `scripts/build-hap.sh` | End-to-end build: Rust cdylib → ArkTS `modules.abc` → hap staging → resources → signing. `APP=mail` or `APP=demo`; `SCAN_KIT=harmony`, `openharmony` or `auto`. |
+| `scripts/build-hap.sh` | End-to-end build: Rust cdylib → ArkTS `modules.abc` → hap staging → resources → signing. `APP=mail` or `APP=demo`; `SCAN_KIT=harmony`, `openharmony` or `auto`; `PACKAGE=app` for AppGallery's package. |
+| `scripts/check-app.py` | Reads AppGallery's package back before it is signed. |
+| `scripts/fetch-tools.sh` | Fetches Huawei's Command Line Tools for the workflow that builds AppGallery's package. |
 | `scripts/run-device.sh` | Installs the built hap, starts it and streams filtered logs (demo by default). |
 | `scripts/fetch-pdfium.sh` | Fetches the prebuilt `libpdfium.so` used by the PDF preview. |
 | `prebuilt/arm64/` | Prebuilt native libraries that ride inside the hap (signature covers `libs/**`). |
@@ -85,6 +87,11 @@ The x64 `command-line-tools` archive cannot run its native tools on an arm64
 device; use the DevEco Studio / HNP CLT installed for the device (the HNP
 `node`, `es2abc`, `restool` and `hap-sign-tool` are arm64).
 
+An x64 Linux computer builds with that archive instead, and the SDK's clang
+cross-compiles the Rust library. Set `HARMONY_CLT_ROOT` to the unpacked
+`command-line-tools`, `OHOS_SDK_ROOT` to `sdk/default/openharmony` in it, and
+`JAVA_HOME` to JDK 21.
+
 ## Flavours
 
 The port builds in two flavours, chosen with `SCAN_KIT`.
@@ -94,8 +101,9 @@ The port builds in two flavours, chosen with `SCAN_KIT`.
   flavour scans QR codes on phones and tablets. Its minimum is HarmonyOS
   `6.1.0(23)`.
 - **OpenHarmony** (`SCAN_KIT=openharmony`) compiles it with the OpenHarmony
-  SDK. Scan Kit is not part of that SDK, so this flavour has no scanner, and
-  Sync still pairs through codes and displayed QR codes. The profile keeps
+  SDK. Scan Kit is not part of that SDK, so this flavour looks for the QR code
+  with `rqrr`, in a photo from Camera Kit's system camera picker or a picture
+  from the gallery. The profile keeps
   `compatibleSdkVersion: '18'` for its build, but the port's packaging keeps
   the HarmonyOS manifest coordinates the device loads, so the packaged hap
   still carries the HarmonyOS minimum. There is no OpenHarmony phone target
@@ -123,7 +131,7 @@ hdc file send platform/ohos/build/flectar_mail_ohos-signed.hap /data/local/tmp/f
 hdc shell "bm install -r -d -p /data/local/tmp/flectar.hap"
 hdc shell "aa start -a EntryAbility -b com.flectar.mail"
 
-# OpenHarmony, without a scanner. Codes and displayed QR codes still pair.
+# OpenHarmony, which finds QR codes in a photo or a picture.
 SCAN_KIT=openharmony APP=mail PROFILE=release CARGO_BUILD_JOBS=4 \
     sh platform/ohos/scripts/build-hap.sh
 ```
@@ -174,7 +182,8 @@ signing instead of producing a hap the device rejects with
 
 Debug signing is for local device testing only: CI builds with `SKIP_SIGN=1`
 and never receives the keystore or its password. The password comes from
-`DEBUG_KEY_PWD`/`DEBUG_STORE_PWD` or `DEBUG_PWD_FILE`.
+`DEBUG_KEY_PWD`/`DEBUG_STORE_PWD` or `DEBUG_PWD_FILE`. `SIGN_ONLY=1` signs the
+package such a build left in `build/` and builds nothing.
 
 `bm install -r -d` is deliberate: `hdc install` rejects the hap ("install
 version downgrade") because the shared bundle name carries the DevEco
@@ -189,12 +198,39 @@ the bundle and version in that copy's `app.json5` and, for OpenHarmony, puts
 build of `shell/` itself needs the same pages copied into
 `shell/entry/src/main/ets/pages/` first.
 
+## AppGallery's package
+
+AppGallery takes an `.app`, one package for phones, tablets and PCs:
+
+```sh
+PACKAGE=app APP=mail SCAN_KIT=harmony SKIP_SIGN=1 \
+    sh platform/ohos/scripts/build-hap.sh
+```
+
+hvigor and Huawei's packing tool assemble it, so it needs the complete Command
+Line Tools on a computer. It differs from the hap above in three ways:
+
+- The Rust library is built like the releases for the other platforms, with the
+  `store` profile in `Cargo.toml`.
+- The version has no suffix, so `0.1.0-beta.2` is `0.1.0` there. AppGallery
+  takes no test versions. The version code stays.
+- AI features and AI agents are left out (`FLECTAR_AI=off`). AppGallery takes
+  generative AI only with an algorithm filing and a security assessment in
+  China.
+
+`scripts/check-app.py` then reads the package back, since hvigor packs whatever
+the project holds without a word about what is missing. The hap inside it is
+left in `build/` as `flectar_mail_ohos-app-unsigned.hap`, to sign for a test on
+a device. [Huawei AppGallery package](../../docs/appgallery.md) covers the
+workflow that builds and signs it on GitHub, and the release.
+
 ## CI
 
-The platform is tier 3: it is built by a manually dispatched workflow
-(`.github/workflows/ohos.yml`), not on every pull request. The HarmonyOS SDK
-and hvigor are not anonymously downloadable, so the build job targets a
-self-hosted runner with the prerequisites above. The workflow checks formatting
+The platform is tier 3: it is built by manually dispatched workflows, not on
+every pull request. `.github/workflows/appgallery.yml` builds and signs
+AppGallery's package on GitHub's runners. `.github/workflows/ohos.yml` builds a
+hap. The HarmonyOS SDK is not anonymously downloadable, so its build job
+targets a self-hosted runner with the prerequisites above. It checks formatting
 and clippy, runs the backend library tests, then runs the script with
 `SKIP_SIGN=1` for the flavour chosen at dispatch and uploads the unsigned hap
 under a name that carries the flavour. It never receives signing material, so
@@ -202,10 +238,11 @@ release signing stays the local `RELEASE_SIGN=1` step above.
 
 ## Why the hap is re-packed by hand
 
-DevEco's `PackageHap` step needs the packing-tool jar, so `build-hap.sh`
-builds the payload with hvigor only up to `modules.abc` and assembles the hap
-itself. Three device-side quirks make the hand packing necessary — they are
-handled (and asserted) in the script, do not "simplify" them away:
+DevEco's `PackageHap` step needs the packing-tool jar, which the tools on a
+device lack, so `build-hap.sh` builds the payload with hvigor only up to
+`modules.abc` and assembles the hap itself. Three device-side quirks make the
+hand packing necessary — they are handled (and asserted) in the script, do not
+"simplify" them away:
 
 1. **Resources index.** hvigor's resource compile passes a `compression`
    option and emits a legacy `resources.index` this device cannot load; every
@@ -333,6 +370,11 @@ handled (and asserted) in the script, do not "simplify" them away:
   (`OH_GetMarketName`, or `OH_GetProductModel` when there is none), so Flectar
   Mail Sync lists this device by a name people know instead of "Unnamed
   device".
+- **Languages**: only ArkTS can read the languages chosen in the system's
+  settings, so the page passes them to the module (`setSystemLanguages`) as soon
+  as it has loaded, and the app waits for them before it builds its window. The
+  background check gets them the same way. A language changed in the system
+  shows after a restart.
 - **App icon**: API 26 exposes alternate app icons
   (`bundleManager.setAlternateIcon`), so the host offers the Settings picker
   from API 26 only. `AppScope/app.json5` declares the five alternate icons;
@@ -342,9 +384,12 @@ handled (and asserted) in the script, do not "simplify" them away:
   icon). The page asks the system which icon it shows
   (`bundleManager.getAlternateIcons`) and switches only to a different one,
   one call at a time, since the system sets and announces an icon again even
-  when it already shows it. `resources/app-icon/generate.py` renders the
-  alternate PNGs full bleed, like `app_icon.png`. The saved choice is stored
-  by the shared app and replayed at startup.
+  when it already shows it. Every icon is two layers, a background and a
+  foreground, which AppGallery requires and the system cuts to shape.
+  `resources/app-icon/generate.py` renders them, and `start_icon.png`, the
+  finished shape for the start window and the consent screen, which show a
+  picture as it is. The saved choice is stored by the shared app and replayed at
+  startup.
 - **Mail links**: `EntryAbility` declares `mailto` URI skills for
   `ohos.want.action.viewData` and `ohos.want.action.sendToData`. A cold or
   warm `mailto:` Want is passed through the ArkTS page to Rust and opens the
@@ -376,6 +421,17 @@ handled (and asserted) in the script, do not "simplify" them away:
   touch. It appears once the finger has moved off where it pressed, at the
   finger's x on the line being selected, and goes when the finger lifts or the
   page disappears. A mouse or touchpad drag shows none.
+- **QR scanning**: HarmonyOS uses Scan Kit. On OpenHarmony, the Sync scan
+  button offers **Take a photo** (Camera Kit's system camera picker) and
+  **Choose a picture** (the system's photo picker). Neither needs a
+  permission. The words come from the app, so they follow its language. Image
+  Kit decodes the picture off the UI thread, to at most 3200 pixels on the
+  longer side, so every format the device reads works, HEIC included. The
+  page hands the pixels to the NAPI `findQrCode` hook, and `rqrr` looks for
+  the code on a thread of its own, at half, full and double size in turn. The
+  photo is written to the app's cache and removed after decoding, or at the
+  next start when the app stopped in between. A picture from the gallery isn't
+  copied.
 - **Spell checking**: OpenHarmony has no system spell-checking service for
   third-party apps, so the app bundles the `en_US` Hunspell dictionary from
   `resources/spelling/en_US` and checks with `flectar-spell`. The host names
@@ -457,15 +513,20 @@ OpenHarmony 6.0.2.130 (API 22), foldable phone (HUAWEI Mate X7):
   composer moves past the touch slop, the magnifier shows the selected line at
   the finger's x, and it goes when the finger lifts while the selection stays
   highlighted. A long press, a smaller move or a mouse drag shows none.
+- OpenHarmony QR scanning, in its first version: the Sync scan action showed
+  its menu, taking a photo opened Camera Kit's system camera picker, and
+  scanning a pairing QR shown on another screen and approving the new device
+  completed the join flow. A code that isn't for pairing was rejected as not
+  a Flectar Mail Sync code.
 
 ## Known limitations
 
 - Pasting what another app copied uses the ACL permission
-  `ohos.permission.READ_PASTEBOARD` (approved). A hap that declares it
-  installs only with a signing profile whose `acls.allowed-acls` lists it.
+  `ohos.permission.READ_PASTEBOARD`, which Huawei grants to each app on request.
+  A hap that declares it installs only with a signing profile whose
+  `acls.allowed-acls` lists it.
 - Backup and snapshot import and multi-account setups are not yet exercised on
   device.
-- The clipboard carries text and HTML only, so pictures can't be pasted.
 - Drops take files from other apps. Text, links and pictures without a file
   can't be dropped, and folders are left out.
 - The soft keyboard is summoned explicitly (Alt+Shift on 2-in-1) because the
@@ -489,6 +550,9 @@ OpenHarmony 6.0.2.130 (API 22), foldable phone (HUAWEI Mate X7):
   chosen in Settings.
 - The email renderer runs on the CPU (upstream enables the GPU path only on
   desktop).
+- On OpenHarmony, choosing a picture from the gallery, decoding with Image Kit
+  and the removal of a leftover photo at the next start are not yet exercised
+  on device.
 - AI agents are offered on 2-in-1 devices only, and answer only while
   Flectar Mail stays open. MCP apps use the Streamable HTTP address the AI
   agents page shows, which changes each time the app starts or access is

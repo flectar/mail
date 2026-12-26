@@ -280,7 +280,7 @@ pub(super) fn apply_background_mail_page(
             }
         }
         state.messages = merged;
-        state.mailboxes = mailboxes;
+        state.set_mailboxes(mailboxes);
         state.next_cursor = next;
         // Mail that arrives pushes the reader's conversation down the list,
         // further than a refresh reads when there is much of it. Its row is
@@ -1058,6 +1058,7 @@ pub(super) fn render_current(
             .set_selected_details(MessageDetails::default());
         app.global::<ReaderUi>().set_selected_label("".into());
         app.global::<ReaderUi>().set_selected_is_draft(false);
+        app.global::<ReaderUi>().set_selected_draft_moves(false);
         app.global::<ReaderUi>().set_selected_initials("?".into());
         app.global::<ReaderUi>().set_selected_starred(false);
         app.global::<ReaderUi>().set_selected_unread(false);
@@ -1075,6 +1076,7 @@ pub(super) fn render_current(
         crate::attachment_controller::clear(&ReaderRef::main(app));
         crate::translation::clear(&ReaderRef::main(app));
         crate::ai_features::clear(&ReaderRef::main(app));
+        crate::quick_reply::clear(&ReaderRef::main(app));
         app.global::<EmailReader>().set_message_id(-1);
         app.global::<EmailReader>().set_authored_text("".into());
         app.global::<EmailReader>().set_notice("".into());

@@ -29,7 +29,10 @@ pub(super) fn watch(
     runtime: &tokio::runtime::Handle,
 ) {
     runtime.spawn(async move {
-        if let Some(session) = in_time(Connection::session()).await
+        // The connection the other portals share, so this adds no thread. The
+        // limit leaves time for a new one after a portal that never answers.
+        let session = tokio::time::timeout(BUS_TIMEOUT * 2, crate::notifications::session_bus());
+        if let Ok(Some(session)) = session.await
             && portal(&session, &reported).await
         {
             return;

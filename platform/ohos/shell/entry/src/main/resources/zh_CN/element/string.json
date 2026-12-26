@@ -2,7 +2,7 @@
   "string": [
     {
       "name": "pasteboard_permission_reason",
-      "value": "用于将剪贴板中的文本粘贴到邮件正文、主题和收件人输入框。"
+      "value": "用于将您复制的文字和图片粘贴到邮件和其他输入框中。"
     },
     { "name": "privacy_consent_title", "value": "隐私政策" },
     {
@@ -13,7 +13,7 @@
       "name": "privacy_consent_bullet_local",
       "value": "邮件、附件、联系人和日历只在本设备与您添加的服务商之间传输。"
     },
-    { "name": "privacy_consent_bullet_clipboard", "value": "剪贴板仅在您主动粘贴时读取纯文本。" },
+    { "name": "privacy_consent_bullet_clipboard", "value": "剪贴板仅在您主动粘贴时读取。" },
     { "name": "privacy_consent_bullet_withdraw", "value": "您可以在“设置 → 关于”中撤回同意。" },
     { "name": "privacy_consent_view_policy", "value": "查看隐私政策" },
     { "name": "privacy_consent_agree", "value": "同意并继续" },

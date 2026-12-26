@@ -8,11 +8,14 @@
 //! marks out parts of it stays: bold and the other marks, links, lists, quotes, headings,
 //! colors, highlights and alignment.
 
+#[path = "compose_paste/draft.rs"]
+pub(crate) mod draft;
+
 use crate::rich_compose::paragraph::HtmlParagraph;
 use crate::rich_compose::{
     BOLD, CODE, CharacterStyle, ComposeStyleRun, Embed, FontFamily, ITALIC, InlineImage,
-    OBJECT_PLACEHOLDER, ParagraphDirection, ParagraphStyle, QUOTE_MARKER, Rgb, STRIKE, TextSize,
-    UNDERLINE, is_forced_line_break,
+    LayoutBlock, OBJECT_PLACEHOLDER, ParagraphDirection, ParagraphStyle, QUOTE_MARKER, Rgb, STRIKE,
+    TextSize, UNDERLINE, is_forced_line_break,
 };
 use html5ever::tokenizer::{
     BufferQueue, TagKind, Token, TokenSink, TokenSinkResult, Tokenizer, states::RawKind,
@@ -256,6 +259,79 @@ pub(crate) fn with_picture_sources(
     output
 }
 
+/// `html` with a gray box in place of each picture on the web, which the composer never loads,
+/// that says what the picture shows.
+pub(crate) fn with_picture_boxes(html: &str) -> std::borrow::Cow<'_, str> {
+    if !html.contains("src=\"http") && !html.contains("src=\"HTTP") {
+        return html.into();
+    }
+    let mut output = String::with_capacity(html.len());
+    for part in parts(html) {
+        match part {
+            Part::Start {
+                name, attributes, ..
+            } => {
+                let attribute = |wanted: &str| {
+                    attributes
+                        .iter()
+                        .find(|(name, _)| name == wanted)
+                        .map(|(_, value)| value.trim())
+                        .unwrap_or_default()
+                };
+                if name == "img" && web_picture(attribute("src")).is_some() {
+                    let (width, height) = draft::picture_size(&attributes);
+                    let (width, height) = InlineImage::box_size(width, height);
+                    output.push_str(&picture_box(
+                        width,
+                        height,
+                        attribute("alt"),
+                        "inline-block",
+                    ));
+                    continue;
+                }
+                push_start_tag(
+                    &mut output,
+                    &name,
+                    attributes
+                        .iter()
+                        .map(|(name, value)| (name.as_str(), value.as_str())),
+                );
+            }
+            Part::End(name) => {
+                output.push_str("</");
+                output.push_str(&name);
+                output.push('>');
+            }
+            Part::Text(text) => push_text(&mut output, &text),
+            Part::Comment(_) => {}
+        }
+    }
+    output.into()
+}
+
+/// The box that stands for a picture on the web, in HTML.
+pub(crate) fn picture_box(width: u32, height: u32, alt: &str, display: &str) -> String {
+    let mut html = format!(
+        "<span style=\"display:{display};box-sizing:border-box;width:{width}px;max-width:100%;\
+         height:{height}px;overflow:hidden;padding:2px 6px;background-color:#c8c8c8;\
+         color:#333333;font-size:12px;line-height:16px;text-align:left\">"
+    );
+    push_text(&mut html, alt.trim());
+    html.push_str("</span>");
+    html
+}
+
+/// `src` if it's the address of a picture on the web.
+pub(crate) fn web_picture(src: &str) -> Option<&str> {
+    ["http://", "https://"]
+        .iter()
+        .any(|scheme| {
+            src.get(..scheme.len())
+                .is_some_and(|start| start.eq_ignore_ascii_case(scheme))
+        })
+        .then_some(src)
+}
+
 /// Elements whose content doesn't show, as browsers render them.
 const HIDDEN_ELEMENTS: [&str; 19] = [
     "head", "template", "noscript", "svg", "math", "select", "object", "audio", "video", "canvas",
@@ -444,6 +520,8 @@ enum Piece {
     Text(Look),
     /// An image the HTML holds, with the link and alignment where it is.
     Image(Arc<InlineImage>, Look),
+    /// A table or a rule of a draft, kept as it is, on a line of its own.
+    Layout(Arc<LayoutBlock>, HtmlParagraph),
     /// A list or quote marker, which readers show in their usual text.
     Marker(HtmlParagraph),
     LineEnd(HtmlParagraph),
@@ -481,6 +559,8 @@ struct Reader {
     quotes: usize,
     /// Whether the quote being read has text yet, so that a blank line is part of it.
     quote_has_text: bool,
+    /// How many quotes are around the text written last.
+    quotes_around_last: usize,
     /// Cells written in the table row being read.
     cells: usize,
     /// Whether the text being read was copied, rather than what holds it.
@@ -491,6 +571,11 @@ struct Reader {
     paragraph_breaks: usize,
     /// How long the marker the line being written starts with is.
     line_marker_len: usize,
+    /// The HTML is a draft's: pictures on the web keep their place, and quotes in a quote
+    /// their marks.
+    draft: bool,
+    /// What was written last is a layout block.
+    after_layout: bool,
 }
 
 impl Reader {
@@ -506,11 +591,14 @@ impl Reader {
             lists: Vec::new(),
             quotes: 0,
             quote_has_text: false,
+            quotes_around_last: 0,
             cells: 0,
             copying,
             in_conditional: false,
             paragraph_breaks,
             line_marker_len: 0,
+            draft: false,
+            after_layout: false,
         }
     }
 
@@ -570,13 +658,18 @@ impl Reader {
             "img" => {
                 let look = self.look();
                 if self.copying && !look.hidden && !self.in_conditional {
-                    let image = attribute("src").and_then(|src| {
-                        InlineImage::from_data_uri(src.trim(), attribute("alt").unwrap_or_default())
-                    });
-                    if let Some(mut image) = image {
+                    let alt = attribute("alt").unwrap_or_default();
+                    let src = attribute("src").map(str::trim).unwrap_or_default();
+                    let mut image = InlineImage::from_data_uri(src, alt);
+                    if let Some(image) = &mut image {
                         image.shown_width = attribute("width")
                             .and_then(|width| width.trim().parse::<u32>().ok())
                             .filter(|width| *width > 0 && *width != image.width);
+                    } else if self.draft {
+                        let (width, height) = draft::picture_size(attributes);
+                        image = InlineImage::on_the_web(src, alt, width, height);
+                    }
+                    if let Some(image) = image {
                         let mut placeholder = [0; 4];
                         let text = OBJECT_PLACEHOLDER.encode_utf8(&mut placeholder);
                         self.write_piece(text, Piece::Image(Arc::new(image), look.clone()), &look);
@@ -684,6 +777,11 @@ impl Reader {
         if let Some(style) = attribute("style") {
             let parent_px = self.look().px;
             let margins_off = apply_css(style, &mut look, parent_px, &mut word_list_item);
+            // What a draft hides was taken out before, all but the bullets Word writes itself.
+            if self.draft {
+                look.hidden = self.look().hidden
+                    || draft::Style::of(style).last(&["mso-list"]) == Some("ignore");
+            }
             // A paragraph without margins, as document editors write each line, and Word's list
             // paragraphs are a line each.
             if name == "p" && (margins_off || word_list_item) {
@@ -720,7 +818,8 @@ impl Reader {
         }
         if quote {
             self.quotes += 1;
-            self.quote_has_text = false;
+            // In a draft the line between a quote and one in it belongs to the outer one.
+            self.quote_has_text &= self.draft && self.quotes > 1;
         }
         if name == "li" || word_list_item {
             // An item of a nested list is indented a step for each list around it.
@@ -834,8 +933,7 @@ impl Reader {
                 // Paragraphs have a blank line between them, which a quote's keep in the quote.
                 if self.pending_breaks > 1 {
                     if self.quotes > 0 && self.quote_has_text {
-                        self.push(QUOTE_MARKER, Piece::Marker(look.paragraph));
-                        self.line_marker_len = QUOTE_MARKER.len();
+                        self.quote_marker(look, self.quotes.min(self.quotes_around_last));
                     }
                     self.end_line(look.paragraph);
                 }
@@ -848,8 +946,7 @@ impl Reader {
                 self.push(&marker, Piece::Marker(look.paragraph));
                 self.line_marker_len = marker.len();
             } else if self.quotes > 0 && !self.text_line_has_marker() {
-                self.push(QUOTE_MARKER, Piece::Marker(look.paragraph));
-                self.line_marker_len = QUOTE_MARKER.len();
+                self.quote_marker(look, self.quotes);
             }
             self.pending_space = None;
         }
@@ -858,9 +955,39 @@ impl Reader {
         }
         self.push(text, piece);
         self.line_has_text = true;
+        self.after_layout = false;
         if self.quotes > 0 {
             self.quote_has_text = true;
+            self.quotes_around_last = self.quotes;
         }
+    }
+
+    /// Starts a line with `quotes` around it. The composer has one level of quotes, so in a
+    /// draft the marks of those inside stay as text.
+    fn quote_marker(&mut self, look: &Look, quotes: usize) {
+        self.push(QUOTE_MARKER, Piece::Marker(look.paragraph));
+        self.line_marker_len = QUOTE_MARKER.len();
+        if self.draft && quotes > 1 {
+            let marks = format!("{} ", ">".repeat(quotes - 1));
+            self.push(&marks, Piece::Marker(look.paragraph));
+        }
+    }
+
+    /// Writes a layout block on a line of its own, with one to write on above it, and between
+    /// it and another.
+    fn layout(&mut self, block: Arc<LayoutBlock>) {
+        let look = self.look();
+        if self.text.is_empty() {
+            self.end_line(look.paragraph);
+            self.pending_breaks = 0;
+        } else {
+            self.request_breaks(if self.after_layout { 2 } else { 1 });
+        }
+        let mut placeholder = [0; 4];
+        let text = OBJECT_PLACEHOLDER.encode_utf8(&mut placeholder);
+        self.write_piece(text, Piece::Layout(block, look.paragraph), &look);
+        self.after_layout = true;
+        self.request_breaks(1);
     }
 
     /// Whether the line being written already starts with a quote marker.
@@ -878,6 +1005,7 @@ impl Reader {
             return;
         }
         self.end_line(look.paragraph);
+        self.after_layout = false;
     }
 
     fn end_line(&mut self, paragraph: HtmlParagraph) {
@@ -953,7 +1081,9 @@ impl Reader {
             .map(|(range, piece)| {
                 if range.start >= after {
                     let source = match &piece {
-                        Piece::Marker(style) | Piece::LineEnd(style) => *style,
+                        Piece::Marker(style) | Piece::LineEnd(style) | Piece::Layout(_, style) => {
+                            *style
+                        }
                         Piece::Text(look) | Piece::Image(_, look) => look.paragraph,
                     };
                     let rest = &self.text[range.start..];
@@ -975,6 +1105,11 @@ impl Reader {
                     Piece::LineEnd(_) => CharacterStyle {
                         paragraph,
                         ..base.clone()
+                    },
+                    Piece::Layout(block, _) => CharacterStyle {
+                        paragraph,
+                        embed: Some(Embed::Layout(block)),
+                        ..CharacterStyle::default()
                     },
                     Piece::Image(image, look) => CharacterStyle {
                         link: look.link,
@@ -1069,6 +1204,7 @@ impl<T: PartialEq + Clone> Tally<T> {
 fn apply_css(style: &str, look: &mut Look, parent_px: f32, list_item: &mut bool) -> bool {
     let mut margin_top = None;
     let mut margin_bottom = None;
+    let mut not_displayed = false;
     for declaration in style.split(';') {
         let Some((property, value)) = declaration.split_once(':') else {
             continue;
@@ -1133,7 +1269,7 @@ fn apply_css(style: &str, look: &mut Look, parent_px: f32, list_item: &mut bool)
                     look.px = px;
                 }
             }
-            "display" if value == "none" => look.hidden = true,
+            "display" => not_displayed = value == "none",
             "visibility" if value == "hidden" || value == "collapse" => look.hidden = true,
             "mso-hide" if value == "all" => look.hidden = true,
             "mso-list" if value == "ignore" => look.hidden = true,
@@ -1154,6 +1290,7 @@ fn apply_css(style: &str, look: &mut Look, parent_px: f32, list_item: &mut bool)
             _ => {}
         }
     }
+    look.hidden |= not_displayed;
     margin_top == Some(true) && margin_bottom == Some(true)
 }
 
@@ -1277,6 +1414,12 @@ fn css_size_px(value: &str, parent_px: f32) -> Option<f32> {
         _ => return None,
     };
     (px > 0.0).then_some(px)
+}
+
+/// A length in pixels, with or without its unit.
+fn css_px(value: &str) -> Option<f32> {
+    let number = value.strip_suffix("px").unwrap_or(value);
+    number.trim().parse().ok().filter(|px: &f32| px.is_finite())
 }
 
 fn luminance(color: Rgb) -> f32 {

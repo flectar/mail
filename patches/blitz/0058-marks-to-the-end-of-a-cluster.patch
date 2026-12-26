@@ -1,0 +1,24 @@
+diff --git a/crates/blitz-paint/src/text.rs b/crates/blitz-paint/src/text.rs
+index 2cde9531c..06d27c156 100644
+--- a/crates/blitz-paint/src/text.rs
++++ b/crates/blitz-paint/src/text.rs
+@@ -1531,12 +1531,18 @@ pub fn text_selection_rects(
+ }
+ 
+ /// The rectangles of a byte range of a layout's text, with the line each is
+-/// on, from Parley's selection geometry.
++/// on, from Parley's selection geometry. A letter is marked with all that is
++/// drawn as one with it, also where the range ends before its vowel sign.
+ pub(crate) fn text_range_rects(
+     layout: &Layout<TextBrush>,
+     start: usize,
+     end: usize,
+ ) -> Vec<(usize, Rect)> {
++    // A cursor inside a cluster goes back to its start.
++    let end = parley::Cluster::from_byte_index(layout, end)
++        .map(|cluster| cluster.text_range())
++        .filter(|cluster| start < end && cluster.start < end)
++        .map_or(end, |cluster| cluster.end);
+     let anchor = Cursor::from_byte_index(layout, start, Affinity::Downstream);
+     let focus = Cursor::from_byte_index(layout, end, Affinity::Upstream);
+     let mut rects = Vec::new();

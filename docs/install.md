@@ -199,6 +199,17 @@ Starting automatically at sign-in goes through the same portal, and starts
 without a window while **Start in the background** is on. The app icon stays orange there,
 because the sandbox cannot change the launcher icon on the host.
 
+### Snap
+
+Flectar Mail is also on the [Snap Store](https://snapcraft.io/flectar-mail),
+which keeps it up to date. The snap can't reach your [keyring](#keyring) until
+you allow it, so do that before you add an account:
+
+```bash
+sudo snap install flectar-mail
+sudo snap connect flectar-mail:password-manager-service
+```
+
 ### Keyring
 
 On Linux, passwords, OAuth tokens, and API keys are kept in the system keyring

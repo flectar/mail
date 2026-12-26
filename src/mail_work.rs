@@ -2264,10 +2264,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
 
         // An IMAP account whose server does not answer: nothing is sent.
-        let dead_port = {
-            let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-            listener.local_addr().unwrap().port()
-        };
+        let (closed_port, _port_in_use) = crate::closed_port::closed_loopback_port();
         let source = runtime
             .block_on(CoreMailSource::start(
                 flectar_mail_core::config::Paths::for_tests(dir.path()),
@@ -2294,9 +2291,9 @@ mod tests {
                         jmap_account_id: None,
                         ews_url: "",
                         incoming_host: "127.0.0.1",
-                        incoming_port: dead_port,
+                        incoming_port: closed_port,
                         smtp_host: "127.0.0.1",
-                        smtp_port: dead_port,
+                        smtp_port: closed_port,
                     },
                     &AccountSettings::new(MailConnectionSettings::new(
                         ConnectionSecurity::Tls,

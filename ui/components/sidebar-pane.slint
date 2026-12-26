@@ -1,0 +1,40 @@
+import { AppIcon } from "../app-icon.slint";
+import { LayoutMetrics } from "../design-system.slint";
+
+// How wide the workspaces' sidebar is. Mail, Calendar, Contacts and Files
+// share the width, which is the look's own until somebody drags the edge
+// (SidebarResizeHandle, workspace-layout.slint). A phone's drawers and
+// Settings' list of pages have widths of their own.
+export global SidebarPane {
+    // The width somebody chose, or 0px for the look's own.
+    in-out property <length> chosen: 0px;
+    // The width the workspaces have, with their sidebar in it (SidebarRoom).
+    in property <length> room;
+    // A phone or a tablet has no edge to drag, so it doesn't take a width that
+    // came with a backup from a computer either.
+    out property <bool> adjustable: AppIcon.platform != "android" && AppIcon.platform != "ios" && AppIcon.platform != "ohos";
+    out property <length> narrowest: LayoutMetrics.sidebar-pane-min-width;
+    // The list and the message keep the least they need side by side, also in
+    // a layout that shows one of them at a time, so the width is the same in
+    // all four workspaces and in both layouts. The look's own width is always
+    // there, and the widest one is what the settings keep
+    // (MAX_WORKSPACE_SIDEBAR_WIDTH).
+    out property <length> widest: max(LayoutMetrics.sidebar-width, min(560px,
+        root.room - LayoutMetrics.list-pane-width - LayoutMetrics.divider-width - LayoutMetrics.detail-pane-min-width));
+    out property <length> width: root.adjustable && root.chosen > 0px
+        ? root.chosen.clamp(root.narrowest, root.widest) : LayoutMetrics.sidebar-width;
+    // Keep the chosen width for the next start.
+    callback save(length);
+
+    public function choose(width: length) {
+        let whole = (width / 1px).round() * 1px;
+        // The look's own width is no choice, so another look has its own.
+        root.chosen = whole == LayoutMetrics.sidebar-width ? 0px : whole;
+        root.save(root.chosen);
+    }
+}
+
+// The window says here how much room the workspaces have.
+export component SidebarRoom {
+    in property <length> room <=> SidebarPane.room;
+}

@@ -23,7 +23,7 @@ use flectar_mail_core::{
     models::{
         Account, AccountConfig, Archivable, CalendarConnection, CardDavConnection, InTrash,
         JmapContacts, ListOrder, MailGrouping, MailRights, MessageCursor, RowRights, Settings,
-        ThreadCursor, normalized_workspace_list_pane_width,
+        ThreadCursor, normalized_workspace_list_pane_width, normalized_workspace_sidebar_width,
     },
 };
 use serde::{Deserialize, Serialize};
@@ -1368,6 +1368,7 @@ pub(crate) fn apply_settings(
     app.set_undo_send_seconds(i32::try_from(settings.undo_send_seconds.clamp(0, 30)).unwrap_or(10));
     app.set_compose_font(settings.compose_font.as_str().into());
     app.set_compose_in_window(settings.compose_in_window);
+    crate::quick_reply::offer(app, settings.reply_under_message);
     app.set_compose_text_size(settings.compose_text_size.as_str().into());
     app.set_mark_read(settings.mark_read.as_str().into());
     app.global::<crate::ReadReceipts>()
@@ -1456,6 +1457,11 @@ fn apply_device_settings(app: &AppWindow, settings: &Settings) {
     app.set_workspace_list_pane_width(normalized_workspace_list_pane_width(
         settings.workspace_list_pane_width,
     ) as f32);
+    app.global::<crate::SidebarPane>().set_chosen(
+        settings
+            .workspace_sidebar_width
+            .map_or(0, normalized_workspace_sidebar_width) as f32,
+    );
 }
 
 /// The light or dark mode, palette and custom colors.

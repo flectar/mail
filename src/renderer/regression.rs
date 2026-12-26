@@ -348,6 +348,72 @@ fn issue_23_gpu_paints_text_digits_with_color_emoji_installed() {
     assert!(dark_pixels > 100);
 }
 
+/// A message in 24-pixel text, painted on the CPU with a font whose emoji are pictures, as those of
+/// Linux and Apple's systems are.
+fn with_emoji_pictures(body: &str) -> slint::SharedPixelBuffer<slint::Rgba8Pixel> {
+    let (ctx, _) = font_ctx_with_color_emoji();
+    let mut prepared = prepare_email_html_with_font_ctx(
+        &format!(
+            r#"<body style="margin:0;background:#fff;color:#000;font-size:24px">{body}</body>"#
+        ),
+        ctx,
+    )
+    .unwrap();
+    render_prepared_cpu(&mut prepared, 120, 80, 1.0)
+        .unwrap()
+        .picture()
+}
+
+fn colored_pixels(pixels: &[slint::Rgba8Pixel]) -> usize {
+    let colored = |p: &&slint::Rgba8Pixel| p.r.max(p.g).max(p.b) - p.r.min(p.g).min(p.b) > 60;
+    pixels.iter().filter(colored).count()
+}
+
+#[test]
+fn emoji_that_are_pictures_are_in_color() {
+    let upright = colored_pixels(with_emoji_pictures("<div>😀</div>").as_slice());
+    assert!(upright > 200, "{upright} pixels in color");
+    for (what, style, times) in [
+        ("large", "font-size:48px", 4.0),
+        (
+            "turned",
+            "transform:rotate(30deg);width:30px;margin:20px",
+            1.0,
+        ),
+        ("scaled", "transform:scale(2);transform-origin:0 0", 4.0),
+        ("in italics", "font-style:italic", 1.0),
+        ("on black", "background:#000", 1.0),
+    ] {
+        let picture = with_emoji_pictures(&format!(
+            r#"<div style="height:80px"><div style="{style}">😀</div></div>"#
+        ));
+        let count = colored_pixels(picture.as_slice());
+        let share = count as f64 / upright as f64 / times;
+        assert!(
+            (0.75..1.33).contains(&share),
+            "{what}: {count} pixels in color, upright {upright}"
+        );
+    }
+    let hidden = with_emoji_pictures(r#"<div style="color:transparent">😀</div>"#);
+    assert_eq!(colored_pixels(hidden.as_slice()), 0, "text without a color");
+}
+
+/// Neighbouring tiles are painted in passes, each with a scene of its own.
+#[test]
+fn an_emoji_between_two_passes_is_whole() {
+    let seam = CPU_TILE_ROWS * CPU_TILES_PER_PASS;
+    let rows = |above: u32| {
+        let picture = with_emoji_pictures(&format!(
+            r#"<div style="height:{above}px"></div><div>😀</div>"#
+        ));
+        let width = picture.width() as usize;
+        picture.as_slice()[above as usize * width..][..width * 28].to_vec()
+    };
+    let whole = rows(seam - 100);
+    assert!(colored_pixels(&whole) > 200);
+    assert!(rows(seam - 14) == whole);
+}
+
 /// Fonts built like Calibri, whose outlines come with monochrome bitmap
 /// strikes. See resources/test-fonts/README.md.
 fn bitmap_strike_fonts() -> [(parley::fontique::Blob<u8>, &'static str); 2] {
@@ -1282,9 +1348,10 @@ fn downsampled_images_keep_intrinsic_layout_and_background_scale() {
         assert_eq!((decoded.width, decoded.height), (4096, 1100));
         assert!(decoded.pixel_width < decoded.width);
         assert!(u64::from(decoded.pixel_width) * u64::from(decoded.pixel_height) <= 2048 * 2048);
+        // Two strips, which both hold the two rows where they meet.
         assert_eq!(
-            decoded.data.len(),
-            (decoded.pixel_width * decoded.pixel_height * 4) as usize
+            decoded.retained_bytes(),
+            (decoded.pixel_width * (decoded.pixel_height + 2) * 4) as usize
         );
         // The reader's UA stylesheet fits this auto-sized image to available width.
         // Its original aspect ratio must survive decoder scaling.
@@ -1338,9 +1405,10 @@ fn culled_text_tiles_match_a_full_surface() {
             if name == "cached-lines" {
                 assert!(email.paint_cache.line_count() >= 16);
             }
+            let mut emoji = Default::default();
             let full = render_to_buffer::<VelloCpuImageRenderer, _>(
                 |scene| {
-                    let mut scene = cpu_scene::CpuScene(scene);
+                    let mut scene = cpu_scene::CpuScene(scene, &mut emoji);
                     paint_canvas(&mut scene, canvas, tiled.width, tiled.height);
                     paint_scene(
                         &mut scene,
@@ -1822,6 +1890,24 @@ fn find_handles_unicode_cycles_and_decoded_fragments() {
     assert!(!r.has_selection());
 }
 
+/// By the same rules as in a message being written (`text_search`).
+#[test]
+fn find_has_whole_characters_in_every_script() {
+    let mut r = renderer(
+        "<body><p>Straße STRASSE ΟΔΟΣ οδός οδος cafe\u{301} लड़का กิน 👩\u{200d}💻</p>\
+         <details><summary>More</summary><p>Straße cafe\u{301} लड़के กุ้ง</p></details></body>",
+    );
+    assert_eq!(r.find("strasse", 0).1, 3);
+    assert_eq!(r.selected_text().as_deref(), Some("Straße"));
+    assert_eq!(r.find("οδος", 0).1, 2);
+    assert_eq!(r.find("👩", 0).1, 0);
+    assert_eq!(r.find("cafe\u{301}", 0).1, 2);
+    // Without the marks its last letter has in the message.
+    assert_eq!(r.find("cafe", 0).1, 2);
+    assert_eq!(r.find("लड़क", 0).1, 2);
+    assert_eq!(r.find("ก", 0).1, 2);
+}
+
 #[test]
 fn blocked_images_keep_room_for_their_alt_text() {
     // Remote images are blocked by default. One without a size lays out with
@@ -1853,7 +1939,7 @@ fn limited_images_are_counted_separately_from_failed_images() {
     use base64::Engine as _;
 
     let mut png = std::io::Cursor::new(Vec::new());
-    image::RgbaImage::new(1, 4_097)
+    image::GrayImage::new(1, 16_385)
         .write_to(&mut png, image::ImageFormat::Png)
         .unwrap();
     let encoded = base64::engine::general_purpose::STANDARD.encode(png.into_inner());
@@ -3395,4 +3481,172 @@ fn a_root_with_overflow_does_not_leave_the_body_cut_off() {
         let painted = red_rows_below(&body_with_red(overflow, overflow), 1000);
         assert!(painted >= 1600, "{overflow}: only {painted} red rows");
     }
+}
+
+#[test]
+fn tall_infographic_images_keep_readable_width_and_paint_seamlessly() {
+    for format in [image::ImageFormat::Png, image::ImageFormat::Jpeg] {
+        let provider = Arc::new(DeferredImages::default());
+        let html = "<body style='margin:0;background:#fff'>\
+                    <img id='tall' src='https://cdn.example/infographic' \
+                    style='display:block'></body>";
+        let mut r = GpuEmailRenderer::default();
+        r.set_email(prepare_email_html_with_provider(html, Some(provider.clone())).unwrap());
+
+        // Over the 4.19 MP that are kept, so it is made smaller, and kept in
+        // strips of 1022 rows and one of each neighbour.
+        let mut bytes = std::io::Cursor::new(Vec::new());
+        image::RgbImage::from_pixel(600, 9000, image::Rgb([15, 30, 210]))
+            .write_to(&mut bytes, format)
+            .unwrap();
+        provider.deliver("infographic", bytes.into_inner());
+        r.render_cpu_if_needed(557, 700, 1.0).unwrap().unwrap();
+
+        let (pixel_w, pixel_h, seam_row, layout_size) = {
+            let doc = &r.email.as_ref().unwrap().document;
+            let node = doc
+                .get_node(doc.get_element_by_id("tall").unwrap())
+                .unwrap();
+            let decoded = node.element_data().unwrap().raster_image_data().unwrap();
+            assert_eq!((decoded.width, decoded.height), (600, 9000));
+            assert!(
+                decoded.pixel_width >= 300,
+                "{format:?}: narrow pixel_width {}",
+                decoded.pixel_width
+            );
+            assert_eq!(
+                decoded.strips.len(),
+                decoded.pixel_height.div_ceil(1022) as usize
+            );
+            assert!(decoded.strips.iter().all(|s| s.height <= 1024));
+            (
+                decoded.pixel_width,
+                decoded.pixel_height,
+                decoded.strips[1].y,
+                node.final_layout().size,
+            )
+        };
+        assert_eq!(layout_size.width, 557.0);
+        let expected_h = 557.0 * 15.0;
+        assert!((layout_size.height - expected_h).abs() <= 2.0);
+        assert!(u64::from(pixel_w) * u64::from(pixel_h) <= 2048 * 2048);
+
+        // Where the first two strips meet, at a scale that isn't whole, nothing
+        // of the white behind them shows.
+        let seam_y = (seam_row as f32 / pixel_h as f32) * layout_size.height;
+        r.set_visible_region(seam_y - 120.0, 240.0);
+        r.render_cpu_if_needed(557, 700, 1.0).unwrap();
+
+        let start_row = (seam_y - 24.0).floor() as i32;
+        let end_row = (seam_y + 24.0).ceil() as i32;
+        let mut checked = 0;
+        for tile in r.tiles.values() {
+            let tile_top = (tile.y * r.layout_width).round() as i32;
+            let rgba = tile.image.to_rgba8().unwrap();
+            let (tw, th) = (rgba.width() as i32, rgba.height() as i32);
+            for doc_y in start_row.max(tile_top)..end_row.min(tile_top + th) {
+                let local_y = (doc_y - tile_top) as usize;
+                let pixel = rgba.as_slice()[local_y * (tw as usize) + 200];
+                assert!(
+                    pixel.b > 170 && pixel.r < 30 && pixel.g < 45,
+                    "{format:?}: seam bleed at y={doc_y} (seam={seam_y}): {pixel:?}"
+                );
+                checked += 1;
+            }
+        }
+        assert!(
+            checked >= 40,
+            "{format:?}: seam rows not covered ({checked})"
+        );
+    }
+}
+
+#[cfg(feature = "gpu-renderer")]
+fn painted<R: anyrender::ImageRenderer>(
+    email: &mut PreparedEmail,
+    width: u32,
+    height: u32,
+    scale: f32,
+) -> Vec<u8> {
+    let scale = f64::from(scale);
+    let document = &mut email.document;
+    render_to_buffer::<R, _>(
+        |scene| paint_scene(scene, document, scale, width, height, 0, 0),
+        width,
+        height,
+    )
+}
+
+#[cfg(feature = "gpu-renderer")]
+#[test]
+#[ignore = "requires a working WGPU adapter"]
+fn a_tall_translucent_image_looks_the_same_on_the_gpu() {
+    // Rows that differ, so one painted twice, left out or moved would show.
+    let image = image::RgbaImage::from_fn(60, 3000, |x, y| {
+        let wave = (y / 8 % 32) as u8;
+        image::Rgba([x as u8 * 2, wave * 6, 200 - wave * 5, 128])
+    });
+    let mut bytes = std::io::Cursor::new(Vec::new());
+    image
+        .write_to(&mut bytes, image::ImageFormat::Png)
+        .unwrap();
+    for scale in [1.0_f32, 1.25, 1.5] {
+        let provider = Arc::new(DeferredImages::default());
+        let html = "<body style='margin:0;background:#fff'>\
+                    <img src='https://cdn.example/tall' style='display:block;width:59px'></body>";
+        let mut prepared = prepare_email_html_with_provider(html, Some(provider.clone())).unwrap();
+        provider.deliver("tall", bytes.get_ref().clone());
+        let (width, height) = ((60.0 * scale) as u32, (1300.0 * scale) as u32);
+        prepared.document.set_viewport(Viewport::new(
+            width,
+            height,
+            scale,
+            prepared.appearance.colors.scheme(),
+        ));
+        prepared.appearance.resolve(&mut prepared.document);
+        // The part with the first edge between two strips.
+        prepared
+            .document
+            .set_viewport_scroll(blitz_dom::Point { x: 0.0, y: 400.0 });
+        let on_gpu =
+            painted::<anyrender_vello::VelloImageRenderer>(&mut prepared, width, height, scale);
+        let on_cpu = painted::<VelloCpuImageRenderer>(&mut prepared, width, height, scale);
+        let row_bytes = width as usize * 4;
+        for (y, (gpu, cpu)) in on_gpu
+            .chunks(row_bytes)
+            .zip(on_cpu.chunks(row_bytes))
+            .enumerate()
+        {
+            let most = gpu.iter().zip(cpu).map(|(a, b)| a.abs_diff(*b)).max();
+            assert!(most <= Some(3), "row {y} at {scale}: {most:?} apart");
+        }
+    }
+}
+
+#[test]
+fn a_tall_css_image_shows_all_of_it() {
+    let html = "<style>#logo{width:300px;height:4500px;content:url(https://example.com/logo.png)}</style><body style='margin:0'><div id='logo'>Brand</div></body>";
+    let (mut r, images) = deferred(html, 520, 1.0);
+    images.deliver("logo.png", png(600, 9000));
+    let mut seen = std::collections::BTreeSet::new();
+    for top in (0..4500).step_by(400) {
+        r.set_visible_region(top as f32, 400.0);
+        r.render_cpu_if_needed(520, 400, 1.0).unwrap();
+        for tile in r.tiles.values() {
+            let tile_top = (tile.y * r.layout_width).round() as usize;
+            let rgba = tile.image.to_rgba8().unwrap();
+            let rows = rgba.as_slice().chunks_exact(rgba.width() as usize);
+            for (y, row) in rows.enumerate().take_while(|(y, _)| tile_top + y < 4500) {
+                let pixel = row[150];
+                assert!(
+                    pixel.r < 10 && pixel.g > 150 && pixel.b < 10,
+                    "row {}: {pixel:?}",
+                    tile_top + y
+                );
+                seen.insert(tile_top + y);
+            }
+        }
+    }
+    assert_eq!(seen.len(), 4500);
+    assert_eq!(size_of(&r, "logo"), (300.0, 4500.0));
 }

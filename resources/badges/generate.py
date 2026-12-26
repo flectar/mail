@@ -9,7 +9,11 @@ which has the size, color, border and corners of Google's badge.
 
 Google's server has the badge in every README language. Its Arabic file still
 shows the old Google Play logo, and Google asks for current artwork, so the
-Arabic README uses the English badge.
+Arabic README uses the English badge. The Snap Store has no badge in Hindi or
+Simplified Chinese, so those READMEs use its English one.
+
+The Snapcraft logo is a registered trademark of Canonical Ltd, licensed under
+CC BY-ND 2.0 UK, which allows it only unmodified.
 
 Needs network access and nothing outside the standard library:
 
@@ -22,6 +26,7 @@ from pathlib import Path
 import re
 import struct
 import urllib.request
+from xml.etree import ElementTree
 import zlib
 
 ROOT = Path(__file__).resolve().parent
@@ -38,6 +43,7 @@ MIN_SIDE = 12
 
 GOOGLE = "https://play.google.com/intl/en_us/badges/static/images/badges/{}_badge_web_generic.png"
 MICROSOFT = "https://get.microsoft.com/images/{}%20dark.svg"
+SNAP = "https://snapcraft.io/{}/dark/install.svg"
 
 BADGES = {
     "google-play": (GOOGLE, "en", "Get it on Google Play"),
@@ -49,6 +55,13 @@ BADGES = {
     "google-play-ru": (GOOGLE, "ru", "Скачать из Google Play"),
     "google-play-zh-cn": (GOOGLE, "zh-cn", "去商店下载 Google Play"),
     "microsoft-store": (MICROSOFT, "en-us", "Download from the Microsoft Store"),
+    "snap-store": (SNAP, "en", "Get it from the Snap Store"),
+    "snap-store-ar": (SNAP, "ar", "احصل عليه من Snap Store"),
+    "snap-store-de": (SNAP, "de", "Installieren vom Snap Store"),
+    "snap-store-es": (SNAP, "es", "Instalar desde Snap Store"),
+    "snap-store-fr": (SNAP, "fr", "Installer à partir du Snap Store"),
+    "snap-store-pt-br": (SNAP, "pt", "Disponível na Snap Store"),
+    "snap-store-ru": (SNAP, "ru", "Загрузите из Snap Store"),
 }
 
 
@@ -209,6 +222,43 @@ def microsoft_art(data):
     return inner, path_bounds(inner), float(view_box[3])
 
 
+def snap_art(data):
+    """Drops the background of the Snap Store's badge, which has its outline.
+
+    Returns the logo and text as paths with the colors of its style sheet,
+    their bounds, and the badge's height in its own units.
+    """
+    namespace = "{http://www.w3.org/2000/svg}"
+    root = ElementTree.fromstring(data)
+    colors = dict(re.findall(r"\.(\w+)\s*{[^}]*?fill:\s*(#\w+)", root.find(f"{namespace}style").text))
+    shapes = []
+
+    def collect(group, x, y):
+        for element in group:
+            # A translation without its second number moves sideways only.
+            move = [float(value) for value in re.findall(r"-?[\d.]+", element.get("transform", ""))] + [0, 0]
+            left, top = x + move[0], y + move[1]
+            if element.tag == f"{namespace}g":
+                collect(element, left, top)
+            elif element.tag in (f"{namespace}path", f"{namespace}polygon"):
+                color = next(colors[name] for name in element.get("class").split() if name in colors)
+                shapes.append((element.get("d") or f"M{element.get('points')}z", color, left, top))
+
+    collect(root, 0, 0)
+    if [color for _, color, _, _ in shapes] != ["#252525", "#82BEA0", "#FA6441", "#FFFFFF", "#FFFFFF"]:
+        raise ValueError("The Snap Store's badge is no longer its background, logo and two lines of text")
+    bounds = []
+    for d, _, left, top in shapes[1:]:
+        x0, y0, x1, y1 = path_bounds(f'<path d="{d}"/>')
+        bounds.append((x0 + left, y0 + top, x1 + left, y1 + top))
+    x0, y0, x1, y1 = zip(*bounds)
+    inner = "".join(
+        f'<path transform="translate({number(left)} {number(top)})" fill="{color}" d="{" ".join(d.split())}"/>'
+        for d, color, left, top in shapes[1:]
+    )
+    return inner, (min(x0), min(y0), max(x1), max(y1)), float(root.get("viewBox").split()[3])
+
+
 def path_bounds(svg):
     """Bounds of every path's points, control points included."""
     xs, ys = [], []
@@ -285,7 +335,7 @@ def main():
                 f'href="data:image/png;base64,{base64.b64encode(png).decode()}"/>'
             )
         else:
-            inner, (x0, y0, x1, y1), badge_height = microsoft_art(data)
+            inner, (x0, y0, x1, y1), badge_height = (snap_art if url == SNAP else microsoft_art)(data)
             x, y, w, h = place(x1 - x0, y1 - y0, HEIGHT / badge_height)
             art = (
                 f'<svg x="{number(x)}" y="{number(y)}" width="{number(w)}" height="{number(h)}" '

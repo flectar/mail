@@ -1,10 +1,14 @@
+use super::sent_tests::smtp_server;
 use super::stand_in::{Mailboxes, Server, stored};
 use super::*;
 use crate::accounts::credentials::DevelopmentFileCredentialStore;
-use crate::models::{ActionKind, ActionParams, ActionTarget, ArchiveFrom, PerformActionArgs};
+use crate::models::{
+    ActionKind, ActionParams, ActionTarget, ArchiveFrom, PerformActionArgs, SentCopyPolicy,
+};
+use crate::sync::engine::{AccountHandle, PriorityFetchCmd};
 use crate::{Core, config::Paths, db::testutil};
 use std::collections::BTreeMap;
-use std::sync::Arc;
+use std::sync::{Arc, atomic::Ordering};
 
 #[tokio::test]
 async fn undo_and_star_find_a_moved_message_before_its_mailbox_syncs() {
@@ -1259,4 +1263,506 @@ async fn changes_find_their_message_in_a_renumbered_folder() {
         assert_eq!(server.mailbox("Trash"), trash, "noticed: {noticed}");
         assert_eq!(server.mailbox("INBOX"), [stored(5, "notes@test.dev", &[])]);
     }
+}
+
+/// A draft that the server has as UID 5 of the folder `folder_id`, with its
+/// text here. Returns its id.
+async fn synced_draft(core: &Core, folder_id: i64) -> i64 {
+    core.db
+        .write(move |conn| {
+            let (_, draft_id) = testutil::seed_message(conn, "me@test.dev", "Plans", false);
+            conn.execute(
+                "UPDATE messages SET is_draft = 1, is_outgoing = 1, folder_id = ?2, uid = 5,
+                        message_id = 'monday@mail.example', body_state = 'cached'
+                 WHERE id = ?1",
+                [draft_id, folder_id],
+            )?;
+            conn.execute(
+                "INSERT OR REPLACE INTO message_bodies (message_id, text_body) VALUES (?1, 'Old')",
+                [draft_id],
+            )?;
+            Ok(draft_id)
+        })
+        .await
+        .unwrap()
+}
+
+/// The mailboxes of a server with that draft in `holder`.
+fn with_draft_in(holder: &str) -> Mailboxes {
+    ["Drafts", "Trash", "Trash/Old", "Projects", "Junk"]
+        .map(|name| {
+            let mail = vec![stored(5, "monday@mail.example", &["\\Draft"])];
+            let mail = if name == holder { mail } else { Vec::new() };
+            (name.to_owned(), (20, mail))
+        })
+        .into()
+}
+
+/// How many messages this device has.
+async fn messages_here(core: &Core) -> i64 {
+    core.db
+        .read(|conn| Ok(conn.query_row("SELECT COUNT(*) FROM messages", [], |row| row.get(0))?))
+        .await
+        .unwrap()
+}
+
+/// Continue editing takes a draft out of Trash and Spam, here and on the
+/// server, and leaves one in any other folder where the user keeps it (#1370).
+#[tokio::test]
+async fn a_draft_to_go_on_with_leaves_trash_and_spam_only() {
+    for (holder, folder_id, moves) in [
+        ("Trash", 3, true),
+        ("Junk", 6, true),
+        ("Trash/Old", 7, true),
+        ("Projects", 5, false),
+        ("Drafts", 2, false),
+    ] {
+        let (_temp, core, config, server) = draft_account(with_draft_in(holder)).await;
+        core.db
+            .write(|conn| {
+                conn.execute(
+                    "INSERT INTO folders (id, account_id, path, role, uidvalidity, parent_id)
+                     VALUES (6, 1, 'Junk', 'spam', 7, NULL), (7, 1, 'Trash/Old', NULL, 7, 3)",
+                    [],
+                )?;
+                Ok(())
+            })
+            .await
+            .unwrap();
+        let draft_id = synced_draft(&core, folder_id).await;
+        core.take_draft_back(draft_id).await.unwrap();
+        let home = if moves { 2 } else { folder_id };
+        assert_eq!(folder_of(&core, draft_id).await, Some(home), "{holder}");
+        let mut session = server.connect().await;
+        run_queue(&core, &config, &mut session).await;
+
+        assert_eq!(folder_of(&core, draft_id).await, Some(home), "{holder}");
+        assert_eq!(messages_here(&core).await, 1, "{holder}");
+        let there = if moves { "Drafts" } else { holder };
+        for (name, (_, mail)) in server.mailboxes() {
+            assert_eq!(mail.len(), usize::from(name == there), "{holder}: {name}");
+        }
+        let queued = queued_moves(&core).await;
+        assert_eq!(queued.len(), usize::from(moves), "{holder}");
+        assert!(queued.iter().all(|(_, state, _)| state == "done"));
+    }
+}
+
+/// A draft in Trash with a file still on the server. The file has no place to
+/// be asked for while the draft moves, so it comes first, and the draft stays
+/// in Trash if it doesn't.
+#[tokio::test]
+async fn a_draft_to_go_on_with_is_all_here_before_it_moves() {
+    let (_temp, core, _config, _server) = draft_account(with_draft_in("Trash")).await;
+    let draft_id = synced_draft(&core, 3).await;
+    core.db
+        .write(move |conn| {
+            conn.execute(
+                "INSERT INTO attachments (message_id, part_id, imap_section, filename, mime_type)
+                 VALUES (?1, '2', '2', 'plan.txt', 'text/plain')",
+                [draft_id],
+            )?;
+            Ok(())
+        })
+        .await
+        .unwrap();
+    assert!(core.draft_to_go_on_with(draft_id).await.is_err());
+    assert_eq!(folder_of(&core, draft_id).await, Some(3));
+    assert!(queued_moves(&core).await.is_empty());
+
+    let db = core.db.clone();
+    let (body_tx, mut body_rx) = tokio::sync::mpsc::channel(4);
+    let worker = tokio::spawn(async move {
+        while let Some(asked) = body_rx.recv().await {
+            let PriorityFetchCmd::Attachment { complete, .. } = asked else {
+                continue;
+            };
+            let row = db.read(move |conn| repo::messages::get_row(conn, draft_id));
+            let has_place = row.await.unwrap().unwrap().uid.is_some();
+            let file = has_place.then(|| b"The plan".to_vec());
+            let _ = complete.send(file.ok_or_else(|| "no place on the server".to_owned()));
+        }
+    });
+    core.handles
+        .write()
+        .await
+        .insert(1, AccountHandle::for_test_bodies(1, body_tx, worker));
+    let draft = core.draft_to_go_on_with(draft_id).await.unwrap();
+    assert_eq!(draft.body_text, "Old");
+    let [file] = draft.attachments.as_slice() else {
+        panic!("{:?}", draft.attachments);
+    };
+    assert_eq!(file.filename, "plan.txt");
+    assert_eq!(std::fs::read(&file.file_path).unwrap(), b"The plan");
+    assert_eq!(folder_of(&core, draft_id).await, Some(2));
+    assert_eq!(queued_moves(&core).await.len(), 1);
+}
+
+/// A server that keeps the draft in Trash: it is there again, one of it.
+#[tokio::test]
+async fn a_draft_the_server_does_not_let_out_of_trash_is_there_again() {
+    let (_temp, core, config, server) = draft_account(with_draft_in("Trash")).await;
+    server.now(|ways| ways.refusing = ["monday@mail.example".to_owned()].into());
+    let draft_id = synced_draft(&core, 3).await;
+    core.take_draft_back(draft_id).await.unwrap();
+    let mut session = server.connect().await;
+    run_queue(&core, &config, &mut session).await;
+
+    assert_eq!(folder_of(&core, draft_id).await, Some(3));
+    assert_eq!(messages_here(&core).await, 1);
+    assert_eq!(server.mailbox("Trash").len(), 1);
+    assert!(server.mailbox("Drafts").is_empty());
+    let queued = queued_moves(&core).await;
+    assert_eq!(queued.len(), 1);
+    assert_eq!(queued[0].1, "failed");
+}
+
+/// Without a folder to go to, the draft stays where it is and the user reads
+/// why.
+#[tokio::test]
+async fn a_draft_stays_in_trash_without_a_drafts_folder() {
+    let (_temp, core, _config, _server) = draft_account(BTreeMap::new()).await;
+    let draft_id = synced_draft(&core, 3).await;
+    core.db
+        .write(|conn| {
+            conn.execute("DELETE FROM folders WHERE id = 2", [])?;
+            Ok(())
+        })
+        .await
+        .unwrap();
+    let error = core.take_draft_back(draft_id).await.unwrap_err();
+    assert_eq!(error.to_string(), "not found: no drafts folder");
+    assert_eq!(folder_of(&core, draft_id).await, Some(3));
+    assert!(queued_moves(&core).await.is_empty());
+}
+
+/// A draft kept in another folder goes to Drafts with its first save, with
+/// the text written here, and the server has one of it, too.
+#[tokio::test]
+async fn a_draft_saved_in_another_folder_ends_as_one_in_drafts() {
+    for holder in ["Projects", "Trash"] {
+        let folder_id = if holder == "Trash" { 3 } else { 5 };
+        let (_temp, core, config, server) = draft_account(with_draft_in(holder)).await;
+        let draft_id = synced_draft(&core, folder_id).await;
+        for text in ["New", "Newer"] {
+            let mut draft = core.get_draft(draft_id).await.unwrap();
+            draft.draft_id = Some(draft_id);
+            draft.body_text = text.into();
+            assert_eq!(core.save_draft(draft).await.unwrap(), draft_id);
+        }
+        assert_eq!(folder_of(&core, draft_id).await, Some(2), "{holder}");
+        let written = core.db.read(move |conn| {
+            Ok(conn.query_row(
+                "SELECT EXISTS (SELECT 1 FROM drafts_meta WHERE message_id = ?1)",
+                [draft_id],
+                |row| row.get::<_, bool>(0),
+            )?)
+        });
+        assert!(written.await.unwrap(), "{holder}");
+        let mut session = server.connect().await;
+        run_queue(&core, &config, &mut session).await;
+
+        assert_eq!(folder_of(&core, draft_id).await, Some(2), "{holder}");
+        assert_eq!(messages_here(&core).await, 1, "{holder}");
+        assert_eq!(server.mailbox("Drafts").len(), 1, "{holder}");
+        assert!(server.mailbox(holder).is_empty(), "{holder}");
+        assert_eq!(core.get_draft(draft_id).await.unwrap().body_text, "Newer");
+        let moved = ("move".to_string(), "done".to_string(), None);
+        assert_eq!(queued_moves(&core).await, [moved], "{holder}");
+    }
+}
+
+/// Only drafts move into Drafts. A conversation counts as far as the folder
+/// it is listed in has it, and no other mail of it moves along.
+#[tokio::test]
+async fn only_drafts_move_into_drafts() {
+    use crate::models::ActionParams;
+    let (_temp, core, _config, _server) = draft_account(BTreeMap::new()).await;
+    // A reply in Trash, whose original is in the Inbox, and another message.
+    let (thread_id, original, reply, other_thread, other) = core
+        .db
+        .write(|conn| {
+            let (thread_id, original) =
+                testutil::seed_message(conn, "alice@mail.example", "Plans", false);
+            let (stray, reply) = testutil::seed_message(conn, "me@mail.example", "Plans", false);
+            conn.execute(
+                "UPDATE messages SET is_draft = 1, thread_id = ?2, folder_id = 3, uid = 90 WHERE id = ?1",
+                [reply, thread_id],
+            )?;
+            conn.execute("DELETE FROM threads WHERE id = ?1", [stray])?;
+            let (other_thread, other) =
+                testutil::seed_message(conn, "bob@mail.example", "Lunch", false);
+            conn.execute("UPDATE messages SET folder_id = 3 WHERE id = ?1", [other])?;
+            Ok((thread_id, original, reply, other_thread, other))
+        })
+        .await
+        .unwrap();
+    let inbox = folder_of(&core, original).await;
+    let conversation = |id| ActionTarget::Threads(vec![id]);
+    let message = |id| ActionTarget::Messages(vec![id]);
+    for (mail, drafts) in [
+        (vec![(conversation(thread_id), Some(3))], true),
+        (vec![(message(reply), None)], true),
+        (vec![(conversation(thread_id), None)], false),
+        (vec![(conversation(thread_id), inbox)], false),
+        (vec![(message(original), None)], false),
+        (vec![(message(reply), None), (message(other), None)], false),
+        (
+            vec![
+                (conversation(thread_id), Some(3)),
+                (conversation(other_thread), Some(3)),
+            ],
+            false,
+        ),
+        (Vec::new(), false),
+    ] {
+        assert_eq!(
+            core.all_drafts(mail.clone()).await.unwrap(),
+            drafts,
+            "{mail:?}"
+        );
+    }
+
+    let into_drafts = |target, from| {
+        core.perform_action(PerformActionArgs {
+            kind: ActionKind::Move,
+            target,
+            params: Some(ActionParams {
+                target_folder_id: Some(2),
+                source_folder_id: from,
+                ..Default::default()
+            }),
+        })
+    };
+    for (target, from) in [
+        (message(original), None),
+        (ActionTarget::Messages(vec![original, reply]), None),
+        (conversation(thread_id), None),
+        (conversation(other_thread), Some(3)),
+    ] {
+        let error = into_drafts(target, from).await.unwrap_err();
+        assert_eq!(error.to_string(), "only drafts can move to Drafts");
+    }
+    assert!(queued_moves(&core).await.is_empty());
+    assert_eq!(folder_of(&core, reply).await, Some(3));
+
+    into_drafts(conversation(thread_id), Some(3)).await.unwrap();
+    assert_eq!(folder_of(&core, reply).await, Some(2));
+    assert_eq!(folder_of(&core, original).await, inbox);
+    assert_eq!(folder_of(&core, other).await, Some(3));
+    assert_eq!(queued_moves(&core).await.len(), 1);
+}
+
+/// A move that ends after its draft was sent leaves the message in Sent.
+#[tokio::test]
+async fn a_move_that_ends_late_leaves_a_sent_draft_where_it_is() {
+    let (_temp, core, _config, _server) = draft_account(BTreeMap::new()).await;
+    let draft_id = synced_draft(&core, 3).await;
+    core.take_draft_back(draft_id).await.unwrap();
+    core.db
+        .write(move |conn| {
+            let id = conn.query_row("SELECT id FROM pending_actions", [], |row| row.get(0))?;
+            let moved = repo::actions::get(conn, id)?.unwrap();
+            let sent = serde_json::json!({ "draftId": draft_id });
+            let send = repo::actions::enqueue(conn, 1, "send", Some(draft_id), None, &sent, None)?;
+            repo::actions::set_state(conn, send, "done", None)?;
+            conn.execute(
+                "UPDATE messages SET is_draft = 0, folder_id = 5, uid = NULL WHERE id = ?1",
+                [draft_id],
+            )?;
+            repo::actions::note_moved(conn, &moved, 2, Some(20))
+        })
+        .await
+        .unwrap();
+    assert_eq!(folder_of(&core, draft_id).await, Some(5));
+}
+
+/// Sends the draft `draft_id` from here, over SMTP.
+async fn send_out(core: &Core, config: &AccountConfig, draft_id: i64) {
+    let (port, taken) = smtp_server("220 localhost ESMTP\r\n").await;
+    let config = AccountConfig {
+        smtp_host: "127.0.0.1".into(),
+        smtp_port: port,
+        ..config.clone()
+    };
+    let send = core
+        .db
+        .write(move |conn| {
+            let mut settings = repo::accounts::get_config(conn, 1)?.unwrap().settings;
+            settings.connection.smtp_security = ConnectionSecurity::None;
+            settings.connection.smtp_login = LoginMethod::None;
+            settings.sent_copy_policy = SentCopyPolicy::Server;
+            repo::accounts::set_settings(conn, 1, &settings)?;
+            repo::sender_identities::ensure_primary(conn, &config)?;
+            conn.execute(
+                "UPDATE messages SET from_addr = ?2,
+                        to_json = '[{\"email\":\"alice@test.dev\"}]' WHERE id = ?1",
+                rusqlite::params![draft_id, config.email],
+            )?;
+            let payload = serde_json::json!({ "draftId": draft_id });
+            let send =
+                repo::actions::enqueue(conn, 1, "send", Some(draft_id), None, &payload, None)?;
+            Ok((AccountConfig { settings, ..config }, send))
+        })
+        .await
+        .unwrap();
+    let (config, send) = send;
+    execute_due_sends(&core.sync_ctx(), &config).await.unwrap();
+    assert_eq!(outcome(core, send).await, ("done".into(), None));
+    assert_eq!(taken.load(Ordering::SeqCst), 1);
+}
+
+/// The server's drafts with their flags.
+fn drafts_there(server: &Server) -> Vec<(u32, bool)> {
+    let deleted = |flags: &[String]| flags.iter().any(|flag| flag == "\\Deleted");
+    let drafts = server.mailbox("Drafts").into_iter();
+    drafts
+        .map(|draft| (draft.uid, deleted(&draft.flags)))
+        .collect()
+}
+
+/// A draft that another device wrote goes from the server once it was sent
+/// here, and nothing else does (#1606).
+#[tokio::test]
+async fn a_sent_draft_goes_from_the_server_too() {
+    enum Then {
+        Nothing,
+        /// Another device saved a new version of the draft meanwhile.
+        Changed,
+        /// The server gave its mail new UIDs.
+        Renumbered,
+        /// The same, and the draft is another version.
+        RenumberedAndChanged,
+        NoUidplus,
+    }
+    let gone = vec![(6, false)];
+    for (then, left) in [
+        (Then::Nothing, gone.clone()),
+        (Then::Changed, vec![(6, false), (21, false)]),
+        (Then::Renumbered, vec![(6, false)]),
+        (Then::RenumberedAndChanged, vec![(6, false), (7, false)]),
+        (Then::NoUidplus, vec![(5, true), (6, false)]),
+    ] {
+        let mut mailboxes = with_draft_in("Drafts");
+        let other = stored(6, "other@mail.example", &["\\Draft"]);
+        mailboxes.get_mut("Drafts").unwrap().1.push(other);
+        let (_temp, core, config, server) = draft_account(mailboxes).await;
+        let draft_id = synced_draft(&core, 2).await;
+        core.db
+            .write(move |conn| {
+                conn.execute("UPDATE messages SET size = 100 WHERE id = ?1", [draft_id])?;
+                Ok(())
+            })
+            .await
+            .unwrap();
+        send_out(&core, &config, draft_id).await;
+        let draft = |uid, size| super::stand_in::Stored {
+            size,
+            ..stored(uid, "monday@mail.example", &["\\Draft"])
+        };
+        let replace = |with| {
+            server.change(|mailboxes| {
+                let drafts = &mut mailboxes.get_mut("Drafts").unwrap().1;
+                drafts.retain(|draft| draft.uid != 5);
+                drafts.push(with);
+            });
+        };
+        match then {
+            Then::Nothing => {}
+            Then::Changed => replace(draft(21, 120)),
+            Then::Renumbered => {
+                replace(draft(7, 100));
+                server.now(|ways| ways.uid_validity = 8);
+            }
+            Then::RenumberedAndChanged => {
+                replace(draft(7, 120));
+                server.now(|ways| ways.uid_validity = 8);
+            }
+            Then::NoUidplus => server.now(|ways| ways.capabilities = "IMAP4rev1"),
+        }
+        let mut session = server.connect().await;
+        run_queue(&core, &config, &mut session).await;
+        assert_eq!(drafts_there(&server), left);
+    }
+}
+
+/// So does one whose move into Drafts was not over when it was sent, wherever
+/// the server has it by then.
+#[tokio::test]
+async fn a_sent_draft_goes_from_the_server_in_the_middle_of_a_move() {
+    for moved_first in [false, true] {
+        let (_temp, core, config, server) = draft_account(with_draft_in("Trash")).await;
+        let draft_id = synced_draft(&core, 3).await;
+        core.db
+            .write(move |conn| {
+                conn.execute("UPDATE messages SET size = 100 WHERE id = ?1", [draft_id])?;
+                Ok(())
+            })
+            .await
+            .unwrap();
+        core.take_draft_back(draft_id).await.unwrap();
+        let mut session = server.connect().await;
+        if moved_first {
+            // Its new UID isn't known here yet.
+            run_queue(&core, &config, &mut session).await;
+            assert_eq!(drafts_there(&server), [(20, false)]);
+        }
+        send_out(&core, &config, draft_id).await;
+        run_queue(&core, &config, &mut session).await;
+        assert!(drafts_there(&server).is_empty(), "{moved_first}");
+        assert!(server.mailbox("Trash").is_empty(), "{moved_first}");
+    }
+}
+
+/// A draft whose send may have gone out can stand for the copy in Sent by the
+/// time it is sent again. That copy is no draft, and stays.
+#[tokio::test]
+async fn the_copy_in_sent_does_not_go_as_a_draft() {
+    let mut mailboxes = with_draft_in("Drafts");
+    let copy = stored(9, "monday@mail.example", &["\\Seen"]);
+    mailboxes.insert("Sent".into(), (20, vec![copy.clone()]));
+    let (_temp, core, config, server) = draft_account(mailboxes).await;
+    let draft_id = synced_draft(&core, 2).await;
+    core.db
+        .write(move |conn| {
+            conn.execute(
+                "INSERT INTO folders (id, account_id, path, role, uidvalidity)
+                 VALUES (40, 1, 'Sent', 'sent', 7)",
+                [],
+            )?;
+            conn.execute(
+                "UPDATE messages SET folder_id = 40, uid = 9 WHERE id = ?1",
+                [draft_id],
+            )?;
+            Ok(())
+        })
+        .await
+        .unwrap();
+    send_out(&core, &config, draft_id).await;
+    let mut session = server.connect().await;
+    run_queue(&core, &config, &mut session).await;
+    assert_eq!(server.mailbox("Sent"), [copy]);
+}
+
+/// A draft that was only ever here leaves nothing to do on the server.
+#[tokio::test]
+async fn a_draft_written_here_is_not_looked_for_once_sent() {
+    let (_temp, core, config, _server) = draft_account(BTreeMap::new()).await;
+    let draft_id = synced_draft(&core, 2).await;
+    core.db
+        .write(move |conn| {
+            conn.execute("UPDATE messages SET uid = NULL WHERE id = ?1", [draft_id])?;
+            Ok(())
+        })
+        .await
+        .unwrap();
+    send_out(&core, &config, draft_id).await;
+    let queued = core.db.read(|conn| {
+        Ok(conn.query_row(
+            "SELECT COUNT(*) FROM pending_actions WHERE kind = 'delete_draft'",
+            [],
+            |row| row.get::<_, i64>(0),
+        )?)
+    });
+    assert_eq!(queued.await.unwrap(), 0);
 }

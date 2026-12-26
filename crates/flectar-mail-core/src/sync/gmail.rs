@@ -678,7 +678,7 @@ impl GmailApi {
                 .get(&url)
                 .bearer_auth(token)
                 // A large message gets time to arrive, as base64, at 64 KiB/s.
-                .timeout(HTTP_TIMEOUT.max(Duration::from_secs(size * 4 / 3 / (64 * 1024))))
+                .timeout(crate::net::timeouts::for_size(HTTP_TIMEOUT, size * 4 / 3))
                 .send()
                 .await
                 .map_err(network_error)?;
@@ -2267,7 +2267,7 @@ impl GmailApi {
         body.extend_from_slice(format!("\r\n--{boundary}--\r\n").as_bytes());
         let body = hyper::body::Bytes::from(body);
         // A large message gets time to upload at 64 KiB/s.
-        let timeout = HTTP_TIMEOUT.max(Duration::from_secs(raw.len() as u64 / (64 * 1024)));
+        let timeout = crate::net::timeouts::for_size(HTTP_TIMEOUT, raw.len() as u64);
         for attempt in 0..2 {
             let token = self.token().await?;
             self.spend(units);
@@ -3169,7 +3169,7 @@ async fn remove_unlisted(
                 config,
                 &kept,
                 Some(generation),
-                false,
+                Extent::Part,
                 false,
                 None,
                 Arrivals::None,
@@ -7260,7 +7260,7 @@ mod tests {
                 &config,
                 std::slice::from_ref(&resource),
                 None,
-                false,
+                Extent::Part,
                 false,
                 None,
                 Arrivals::None,
@@ -10795,7 +10795,7 @@ mod body_retry_tests {
         };
         let worker = tokio::spawn(run_actor(ctx.clone(), config, rx, settings, wakes));
         server
-            .passes(|| commands.try_send(SyncCmd::RunActions).unwrap())
+            .passes(&ctx.db, || commands.try_send(SyncCmd::RunActions).unwrap())
             .await;
         worker.abort();
     }
@@ -10849,7 +10849,9 @@ mod body_retry_tests {
         };
         let worker = tokio::spawn(run_actor(ctx.clone(), config, rx, settings, wakes));
         server
-            .is_tried_once_the_network_is_back(|| commands.try_send(SyncCmd::NetworkBack).unwrap())
+            .is_tried_once_the_network_is_back(&ctx.db, || {
+                commands.try_send(SyncCmd::NetworkBack).unwrap()
+            })
             .await;
         worker.abort();
     }

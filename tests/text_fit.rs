@@ -17,15 +17,15 @@
 use flectar_mail::{
     AccountImport, AccountMailPreferences, AccountRow, AgentAccess, AppIcon, AppTheme, AppWindow,
     CalendarAgendaRow, CalendarBar, CalendarConnectionRow, CalendarDay, CalendarEditorForm,
-    CalendarEditorTimes, CalendarEventRow, CalendarSourceRow, CalendarTimedBlock, CalendarWeekDay,
-    ComposerUi, ContactAccountRow, ContactNameForm, ContactRow, ContactSidebarRow,
-    ContactSidebarRowKind, ContactSyncState, ContactValueRow, EmailRow, FilesUi, ImportAccountRow,
-    ImportFailureRow, ImportFindingRow, ImportProfileRow, LocalizedMessage, MailAttachment,
-    MailAttachments, MailLabelRow, MailListEntry, MailProfileRow, MailboxRole, MailboxRow,
-    MessageDetails, MessagePerson, MotionSettings, OperationRow, ProfileEditor, ProfileMemberRow,
-    ProfileMenu, ReaderUi, SidebarRow, SidebarRowKind, SidebarViewChoice, SidebarViewsUi,
-    SidebarVisibility, StorageUsageRow, SyncDeviceRow, SyncUi, TabsUi, ThreadMessageRow,
-    UnsavedChanges, UnsavedForm,
+    CalendarEditorTimes, CalendarEventRow, CalendarFiles, CalendarSourceRow, CalendarTimedBlock,
+    CalendarWeekDay, ComposerUi, ContactAccountRow, ContactNameForm, ContactRow, ContactSidebarRow,
+    ContactSidebarRowKind, ContactSyncState, ContactValueRow, EmailRow, FilesUi, FindInText,
+    ImportAccountRow, ImportFailureRow, ImportFindingRow, ImportProfileRow, LocalizedMessage,
+    MailAttachment, MailAttachments, MailLabelRow, MailListEntry, MailProfileRow, MailboxRole,
+    MailboxRow, MessageDetails, MessagePerson, MotionSettings, OperationRow, ProfileEditor,
+    ProfileMemberRow, ProfileMenu, QuickReply, ReaderUi, SidebarRow, SidebarRowKind,
+    SidebarViewChoice, SidebarViewsUi, SidebarVisibility, StorageUsageRow, SyncDeviceRow, SyncUi,
+    TabsUi, ThreadMessageRow, UnsavedChanges, UnsavedForm,
 };
 use i_slint_core::accessibility::{
     AccessibilityAction, AccessibleStringProperty, SupportedAccessibilityAction,
@@ -847,7 +847,18 @@ fn reset(app: &AppWindow) {
     app.set_settings_tab("General".into());
     app.set_settings_general_tab(0);
     app.global::<ComposerUi>().set_open(false);
+    app.global::<FindInText>().set_open(false);
+    app.global::<FindInText>().set_replaced(0);
+    let reply = app.global::<QuickReply>();
+    reply.set_offered(false);
+    reply.set_continues(false);
+    reply.set_ready(false);
+    reply.set_written(Default::default());
+    reply.set_recipients(0);
+    reply.set_to(Default::default());
+    reply.set_from(Default::default());
     app.set_calendar_editor_open(false);
+    app.global::<CalendarFiles>().set_stage("".into());
     show_agenda(app, &calendar_events());
     app.global::<CalendarEditorForm>()
         .set_confirm_discard(false);
@@ -1199,6 +1210,38 @@ fn states() -> Vec<State> {
                 .collect(),
             ))
         }),
+        State {
+            desktop_only: true,
+            ..state("mail quick reply", |app| {
+                let reply = app.global::<QuickReply>();
+                reply.set_offered(true);
+                reply.set_written("Thanks, see you on Friday.".into());
+            })
+        },
+        State {
+            desktop_only: true,
+            ..state("mail quick reply to everyone", |app| {
+                let reply = app.global::<QuickReply>();
+                reply.set_offered(true);
+                reply.set_ready(true);
+                reply.set_recipients(1);
+                reply.set_to("Maya Chen, Ben Ortiz".into());
+                reply.set_from("alex.morgan@example.com".into());
+                // Large text leaves an empty field no room in the narrow window.
+                reply.set_written("Thanks, see you on Friday.".into());
+            })
+        },
+        State {
+            desktop_only: true,
+            ..state("mail quick reply continued", |app| {
+                let reply = app.global::<QuickReply>();
+                reply.set_offered(true);
+                reply.set_continues(true);
+                // It keeps the field in the narrow window.
+                reply.set_written("Thanks, see you on Friday.".into());
+                reply.set_draft("Thanks, see you on Friday.".into());
+            })
+        },
         state("message details", |app| {
             // The phone shows the message on a page of its own.
             app.global::<TabsUi>().set_shown_conversation(true);
@@ -1277,6 +1320,26 @@ fn states() -> Vec<State> {
             app.set_active_view("calendar".into());
             app.set_calendar_view_mode("agenda".into());
         }),
+        state("calendar import", |app| {
+            app.set_active_view("calendar".into());
+            let files = app.global::<CalendarFiles>();
+            files.set_calendars(model(vec![
+                "Work · alex.morgan@example.com".into(),
+                "Local calendar".into(),
+            ]));
+            files.set_in_outlook(model(vec![true, false]));
+            files.set_event_count(1_250);
+            files.set_unreadable_count(12);
+            files.set_not_in_outlook_count(34);
+            files.set_stage("import".into());
+        }),
+        state("Outlook calendar export", |app| {
+            app.set_active_view("calendar".into());
+            let files = app.global::<CalendarFiles>();
+            files.set_calendars(model(vec!["Work · alex.morgan@example.com".into()]));
+            files.set_in_outlook(model(vec![true]));
+            files.set_stage("export".into());
+        }),
         state("calendar agenda without events", |app| {
             app.set_active_view("calendar".into());
             app.set_calendar_view_mode("agenda".into());
@@ -1354,6 +1417,16 @@ fn states() -> Vec<State> {
             composer.set_subject("Re: Quarterly planning notes".into());
             composer.set_from_label("alex@flectar.com".into());
             composer.set_open(true);
+        }),
+        state("compose find", |app| {
+            let composer = app.global::<ComposerUi>();
+            composer.set_to("jamie.rivera@example.com".into());
+            composer.set_subject("Re: Quarterly planning notes".into());
+            composer.set_open(true);
+            let find = app.global::<FindInText>();
+            find.set_query("the quarterly budget".into());
+            find.set_replaced(5_000);
+            find.set_open(true);
         }),
         state("rendering info", |app| {
             app.global::<ReaderUi>().set_rendering_info_open(true)
