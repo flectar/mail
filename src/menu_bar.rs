@@ -620,7 +620,7 @@ impl Menus {
 
 /// Whether a list row is a message still to be sent.
 fn is_draft(row: &MailMessage) -> bool {
-    row.folder == "Drafts" || row.send_at.is_some() || row.label == "DRAFT"
+    row.in_drafts || row.send_at.is_some() || row.is_draft()
 }
 
 /// A tool of the composer's toolbar, which plain-text messages don't have.
