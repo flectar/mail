@@ -1078,8 +1078,10 @@ async fn store(
             // A message the account already has stays where it is, such as
             // the Sent copy of mail the user sent to themselves.
             if let Some(message_id) = parsed.headers.message_id.as_deref()
-                && let Some(existing) = repo::messages::by_message_id(tx, account_id, message_id)?
+                && let Some(existing) =
+                    repo::messages::of_server_message(tx, account_id, message_id, false, None)?
             {
+                repo::sent_drafts::note_arrived(tx, existing.id)?;
                 repo::pop3::record_matched(tx, account_id, &uidl, size, sent_at, existing.id, now)?;
                 repo::pop3::record_retrieved(tx, account_id, &uidl, signed_in_at)?;
                 return Ok(None);
@@ -1169,6 +1171,8 @@ async fn store(
         tracing::warn!(account_id, message_id, %error, "could not record a POP3 message's invitations");
     }
     ctx.bus.emit(CoreEvent::MailUpdated { thread_ids });
+    // A copy of what may have gone out proves that it did.
+    crate::queue::arrived::end_sends(ctx, account_id).await;
     if !fresh.is_empty() {
         ctx.bus.emit(CoreEvent::MailNew {
             account_id,
