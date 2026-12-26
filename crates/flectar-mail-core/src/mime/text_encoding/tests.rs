@@ -111,6 +111,31 @@ fn text_that_names_no_encoding_reads_in_its_own() {
     }
 }
 
+/// Both encodings Polish mail is written in, in a short text and in one with
+/// few letters that show which it is.
+#[test]
+fn polish_text_reads_whoever_sent_it() {
+    for written in [
+        "Cześć, już jadę!",
+        "Witam, dokument jest gotowy. Termin mija w piątek, proszę zadzwonić i zapytać o \
+         godziny pracy biura. Pozdrawiam, Kuźma",
+    ] {
+        for encoding in ["iso-8859-2", "windows-1250"] {
+            let bytes = encoded(encoding, written);
+            let fields = [b"Subject: ".as_slice(), &bytes, b"\r\n"].concat();
+            for country in ["pl", "com"] {
+                let body = read(&message(country, &fields, &bytes));
+                assert_eq!(text(&body), written, "{encoding} {country}");
+                assert_eq!(subject(&body), written, "{encoding} {country}");
+            }
+            // The sender's country speaks for other letters here.
+            let body = read(&message("de", b"", &bytes));
+            let repaired = body.repaired.as_deref().expect(encoding);
+            assert_eq!(text(repaired), written, "{encoding} de");
+        }
+    }
+}
+
 #[test]
 fn a_repair_reads_text_that_names_the_wrong_encoding() {
     for sample in &SAMPLES {
