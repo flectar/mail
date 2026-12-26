@@ -25,13 +25,34 @@ impl ComposeSession {
         };
         if plain {
             self.set_plain_text(true);
+            self.plain_as_original
+                .set(settings.message_format == MessageFormat::Formatted);
         }
+    }
+
+    /// The original turned out to be formatted once all of it was here: the reply isn't plain
+    /// text for its sake any more, and has its signature formatted.
+    pub(super) fn original_is_formatted(&self) {
+        if self.format_pending.get().is_some() {
+            self.format_pending.set(Some(false));
+            return;
+        }
+        if !self.plain_as_original.take() {
+            return;
+        }
+        self.start_format(false);
+        let signed = self.signature.borrow().is_some();
+        if let Some(host) = self.host().filter(|_| signed) {
+            self.choose_signature(host.preferences().get_composer_signature_index());
+        }
+        self.document.borrow_mut().forget_history();
     }
 
     /// Start the message as plain text or formatted, as the draft or the message edited as new
     /// it opens from is.
     pub(super) fn start_format(&self, plain: bool) {
         self.format_pending.set(None);
+        self.plain_as_original.set(false);
         *self.plain_edit.borrow_mut() = None;
         self.plain_text.set(plain);
         self.show_format();
@@ -41,6 +62,7 @@ impl ComposeSession {
     /// undo takes back, or formatted again, from the toolbar.
     pub(super) fn set_plain_text(&self, plain: bool) {
         self.format_pending.set(None);
+        self.plain_as_original.set(false);
         if plain == self.plain_text.get() {
             self.show_format();
             return;
