@@ -1032,7 +1032,7 @@ impl Db {
             }
             outcome
         };
-        match &self.lazy {
+        let outcome = match &self.lazy {
             None => self.while_closed(work).await?,
             Some(store) => {
                 // No first use opens the store while its file is replaced.
@@ -1044,7 +1044,10 @@ impl Db {
                         .map_err(|error| CoreError::Other(error.to_string()))?,
                 }
             }
-        }
+        };
+        // What it holds now can differ, as after a write.
+        self.written.send_modify(|writes| *writes += 1);
+        outcome
     }
 
     /// How far [`Db::rebuild`] has got, from 0 to 1. `None` while none runs.
