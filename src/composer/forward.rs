@@ -206,6 +206,7 @@ mod tests {
             account_id: 1,
             thread_id: Some(1),
             subject: subject.to_owned(),
+            date: 0,
         }
     }
 

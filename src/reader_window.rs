@@ -127,6 +127,14 @@ pub(super) fn install(
     ui.on_open(open);
 }
 
+/// The conversations that have a window of their own.
+pub(super) fn open_threads() -> Vec<i64> {
+    all()
+        .iter()
+        .filter_map(|reader| reader.row.borrow().thread_id)
+        .collect()
+}
+
 /// How many conversation windows are open.
 pub(super) fn open_windows() -> usize {
     registry().map_or(0, |windows| windows.open.borrow().len())
@@ -165,6 +173,11 @@ pub(crate) fn row(id: u64) -> Option<MailMessage> {
 
 pub(crate) fn shown_message(id: u64) -> Option<MailMessage> {
     Some(find(id)?.shown())
+}
+
+/// What lays out the window's message.
+pub(crate) fn renderer(id: u64) -> Option<Rc<RefCell<GpuEmailRenderer>>> {
+    Some(Rc::clone(&find(id)?.renderer))
 }
 
 /// The message of the conversation the window shows, once the
@@ -323,6 +336,7 @@ fn open_row(
     let id = windows.next_id.get() + 1;
     windows.next_id.set(id);
     copy_appearance(&app, &window);
+    crate::form_focus::connect(&window);
     #[cfg(system_symbols)]
     {
         crate::look::apple::show(&window);
@@ -331,6 +345,9 @@ fn open_row(
     window
         .global::<Shortcuts>()
         .set_single_keys(app.global::<Shortcuts>().get_single_keys());
+    window
+        .global::<QuickReply>()
+        .set_offered(app.global::<QuickReply>().get_offered());
     crate::shortcuts::show_in(&window.global::<Shortcuts>());
     window
         .global::<crate::PopupMenuSpace>()
@@ -370,6 +387,11 @@ fn open_row(
     crate::window_places::shown(crate::window_places::Kind::Reader, &reader.window);
     if activation_token.is_some() {
         crate::window_chrome::focus(&reader.window, activation_token);
+    }
+    let opened = reader.row.borrow().thread_id;
+    if let (Some(core), Some(thread)) = (&windows.state.borrow().core, opened) {
+        let colors = crate::message_appearance::EmailAppearance::from_app(&app);
+        core.repeated_ends.show_in_window(thread, colors);
     }
     load(windows, &reader, message_id);
     mark_read(windows, &reader);
@@ -448,6 +470,9 @@ fn close(id: u64) {
     let Some(windows) = registry() else {
         return;
     };
+    if let (Some(app), Some(reader)) = (windows.app.upgrade(), find(id)) {
+        crate::quick_reply::window_closes(&reader.reader(&app));
+    }
     let reader = {
         let mut open = windows.open.borrow_mut();
         let Some(index) = open.iter().position(|reader| reader.id == id) else {
@@ -466,6 +491,9 @@ fn close(id: u64) {
     crate::unsubscribe::forget(key);
     crate::message_source::forget(key);
     crate::account_mail_preferences::forget(key);
+    if let Some(app) = windows.app.upgrade() {
+        crate::quick_reply::clear(&reader.reader(&app));
+    }
     // The window goes once the event that closed it is handled, as the
     // callback that asked may still be running.
     Timer::single_shot(Duration::ZERO, move || {
@@ -549,15 +577,24 @@ fn load_with(
 /// one it opens on. Its row is newer than the list's, which is read later, or only once
 /// the main window shows mail again.
 fn show_loaded(
-    windows: &Windows,
-    reader: &WindowReader,
+    windows: &Rc<Windows>,
+    reader: &Rc<WindowReader>,
     row: MailMessage,
     conversation: MailConversation,
     shown: Option<i64>,
 ) {
     let opening_index = conversation.opening_index();
     let messages = conversation.messages;
-    let index = shown
+    // As in the main window, the next draft follows one that is sent.
+    let next = reader
+        .messages
+        .borrow()
+        .get(reader.selected.get())
+        .filter(|_| row.in_drafts)
+        .and_then(|before| crate::mail_view_model::next_draft(before, &messages))
+        .map(i64::from);
+    let index = next
+        .or(shown)
         .and_then(|shown| {
             messages
                 .iter()
@@ -568,6 +605,10 @@ fn show_loaded(
     *reader.messages.borrow_mut() = messages;
     reader.selected.set(index);
     render(windows, reader);
+    // Only the message asked for came with its body.
+    if next.is_some() {
+        load(windows, reader, next);
+    }
 }
 
 /// Load window `id`'s conversation again and wait for it, as no event loop
@@ -658,9 +699,13 @@ fn render(windows: &Windows, reader: &WindowReader) {
     );
     reminder.set_open_due(shown.reply_reminder_due);
     reminder.set_can_remind(sent_here);
+    let id = i64::from(shown.id);
     crate::ignored_mail::show_selected(&host, &windows.state);
     if let Err(error) = apply_email(&host, shown, &reader.renderer, false, allow_remote) {
         app.set_render_status(UiMessage::detail("Could not show the message: {}", error));
+    } else if let Some(core) = &windows.state.borrow().core {
+        let end = &reader.renderer.borrow().repeated_end;
+        core.repeated_ends.shown(id, end.as_ref());
     }
     crate::reader_host::shown_again(&windows.state, &host);
 }
@@ -676,7 +721,7 @@ fn refresh_row(windows: &Windows, reader: &WindowReader) {
         let mut row = reader.row.borrow_mut();
         // The window stays with what it was opened from.
         let (from_trash, archive_list) = (row.from_trash, row.archive_list);
-        row.clone_from(current);
+        row.update_from(current);
         row.from_trash = from_trash;
         row.archive_list = archive_list;
     }
@@ -790,6 +835,7 @@ fn copy_appearance(app: &AppWindow, window: &ReaderWindow) {
     window.set_theme(app.get_theme_mode());
     window.set_interface_text_size(app.get_interface_text_size());
     window.set_print_supported(app.get_print_supported());
+    window.set_browser_supported(app.get_browser_supported());
     let preference = app.global::<MessageColors>().get_preference();
     let colors = window.global::<MessageColors>();
     if colors.get_preference() != preference {
@@ -809,6 +855,14 @@ pub(super) fn appearance_changed(app: &AppWindow) {
 pub(super) fn single_keys_changed(enabled: bool) {
     for reader in all() {
         reader.window.global::<Shortcuts>().set_single_keys(enabled);
+    }
+}
+
+/// The reply under a message was turned on or off in Settings: the windows
+/// follow.
+pub(super) fn quick_reply_offered(enabled: bool) {
+    for reader in all() {
+        reader.window.global::<QuickReply>().set_offered(enabled);
     }
 }
 
@@ -912,8 +966,12 @@ fn connect(windows: &Rc<Windows>, app: &AppWindow, reader: &Rc<WindowReader>) {
     crate::block_sender::attach(&host);
     crate::sender_contact::attach(&host);
     crate::ignored_mail::attach(&host);
+    crate::label_keys::attach(&host, &windows.state);
+    crate::text_encoding::attach(&host);
+    crate::quick_reply::attach(&host);
     crate::remote_images::attach(&host, &windows.state, &windows.runtime);
     crate::message_source::attach(&host);
+    crate::message_files::attach(&host);
     crate::mail_rules::attach(&host);
     crate::event_from_message::attach(&host);
     crate::attachment_controller::register(
@@ -973,6 +1031,7 @@ fn watch(window: &ReaderWindow, id: u64) {
             && event.state.is_pressed()
             && let Some(window) = help.upgrade()
         {
+            crate::label_keys::note_key(event, modifiers.get());
             window.global::<ActionTooltip>().set_keyboard(true);
         }
         match event {
@@ -1123,6 +1182,9 @@ fn act(id: u64, action: &str) {
         return;
     };
     // The buttons for it are hidden, but its keys work still.
+    if row.drafts_lack(action) {
+        return;
+    }
     if !crate::mail_limits::allows(row.rights, action) {
         crate::undo::not_allowed(&app);
         return;
@@ -1167,36 +1229,45 @@ fn compose(id: u64, action: &str, reply: Option<String>) {
 }
 
 fn toggle_label(id: u64, label_id: i32, applied: bool) {
-    let (Some(windows), Some(reader)) = (registry(), find(id)) else {
+    let Some(reader) = find(id) else {
         return;
     };
     let row = reader.row.borrow().clone();
-    match crate::toggle_mail_label(&windows.state, Some(&row), label_id, applied) {
-        Ok(()) => {
-            // The chips change at once; the list's row follows later.
-            let mut row = reader.row.borrow_mut();
-            let label = i64::from(label_id);
+    if let Ok(operations) = crate::label_operations(Some(&row), label_id, applied) {
+        change_labels(id, operations);
+    }
+}
+
+/// Changes the labels of the message in the window.
+pub(crate) fn change_labels(id: u64, operations: crate::label_keys::LabelOperations) {
+    let (Some(windows), Some(reader)) = (registry(), find(id)) else {
+        return;
+    };
+    let Some(app) = windows.app.upgrade() else {
+        return;
+    };
+    let result = crate::label_keys::enqueue(&windows.state, operations.clone());
+    if result.is_err() {
+        return crate::label_keys::show(&app, result);
+    }
+    // The chips change at once; the list's row follows later.
+    let mut row = reader.row.borrow_mut();
+    for (_, _, operation) in operations {
+        if let mail_work::Operation::Label(label, applied) = operation {
             row.labels.retain(|applied| *applied != label);
             if applied {
                 row.labels.push(label);
             }
-            drop(row);
-            if let Some(app) = windows.app.upgrade() {
-                let state = windows.state.borrow();
-                crate::mail_view_model::apply_label_rows(
-                    &reader.reader(&app),
-                    &state.labels,
-                    Some(&reader.row.borrow()),
-                    &reader.label_search.borrow(),
-                );
-            }
-        }
-        Err(error) => {
-            if let Some(app) = windows.app.upgrade() {
-                app.set_render_status(UiMessage::detail("Could not update label: {}", error));
-            }
         }
     }
+    drop(row);
+    let state = windows.state.borrow();
+    crate::mail_view_model::apply_label_rows(
+        &reader.reader(&app),
+        &state.labels,
+        Some(&reader.row.borrow()),
+        &reader.label_search.borrow(),
+    );
 }
 
 fn save_label(id: u64, label_id: i32, name: String, color: slint::Color, global: bool) {
@@ -1248,11 +1319,13 @@ fn print(id: u64) {
     let Some(app) = windows.app.upgrade() else {
         return;
     };
-    match crate::account_controller::print_shown_message(&windows.state, ReaderKey::Window(id)) {
+    match crate::account_controller::print_shown_message(
+        &app,
+        &windows.state,
+        ReaderKey::Window(id),
+    ) {
         Ok(()) => app.set_render_status(UiMessage::plain("Opened the system print view.")),
-        Err(error) => {
-            app.set_render_status(UiMessage::detail("Could not print message: {}", error))
-        }
+        Err(error) => crate::undo::tell(&app, error),
     }
 }
 

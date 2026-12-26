@@ -176,6 +176,9 @@ pub struct FilePage {
     pub state: String,
     pub query_state: String,
     pub next_position: Option<usize>,
+    /// How many items there are on all pages. Not known where some of what the
+    /// server found is left out here.
+    pub total: Option<usize>,
 }
 /// A change of this client found a storage in one state and left it in another,
 /// as the server says (RFC 8620, section 5.3). It doesn't promise that nobody
@@ -492,10 +495,11 @@ impl FileClient {
             )?);
         }
         // What was asked for was wider than this.
+        let by_pattern = text.contains(['*', '?', '[', ']']);
         if let Some(max) = options.max_size {
             nodes.retain(|node| node.size.is_none_or(|size| size <= u64::from(max)));
         }
-        if text.contains(['*', '?', '[', ']']) {
+        if by_pattern {
             let text = text.nfc().collect::<String>().to_lowercase();
             nodes.retain(|node| node.name.to_lowercase().contains(&text));
         }
@@ -535,6 +539,7 @@ impl FileClient {
             query_state: query["queryState"].as_str().unwrap_or_default().into(),
             next_position: (!ids.is_empty() && total.map_or(ids.len() == PAGE_SIZE, |n| next < n))
                 .then_some(next),
+            total: total.filter(|_| options.max_size.is_none() && !by_pattern),
         })
     }
     /// RFC 8620 EventSource is a wake-up hint. Durable /changes and periodic

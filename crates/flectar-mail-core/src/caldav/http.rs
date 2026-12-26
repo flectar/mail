@@ -1,7 +1,7 @@
 //! Thin HTTP layer for WebDAV verbs. The `Transport` trait is the seam that
 //! makes discovery/sync/push unit-testable against canned responses.
 
-use crate::error::{CoreError, Result};
+use crate::error::{CoreError, LimitKind, Result};
 use crate::http_body;
 use crate::net::proxy::Owner;
 use crate::net::retry_after::NamedWait;
@@ -244,6 +244,14 @@ impl Transport for HttpTransport {
         let dav = (!dav.is_empty()).then(|| dav.join(", "));
         let body =
             http_body::text(resp, MAX_DAV_RESPONSE_BODY_BYTES, "CalDAV response body").await?;
+        if status == 403 && crate::carddav::google::over_calendar_limit(&body) {
+            return Err(CoreError::RateLimited {
+                service: "Google".into(),
+                kind: LimitKind::Requests,
+                retry_after: None,
+                detail: "HTTP 403".into(),
+            });
+        }
         Ok(DavResponse {
             status,
             etag,

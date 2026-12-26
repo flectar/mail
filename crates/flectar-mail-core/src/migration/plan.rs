@@ -922,15 +922,8 @@ fn clean(value: Option<&str>) -> Option<String> {
 }
 
 fn is_google_host(host: &str) -> bool {
-    matches!(
-        host,
-        "imap.gmail.com"
-            | "imap.googlemail.com"
-            | "pop.gmail.com"
-            | "pop.googlemail.com"
-            | "smtp.gmail.com"
-            | "smtp.googlemail.com"
-    )
+    providers::GMAIL_INCOMING_HOSTS.contains(&host)
+        || matches!(host, "smtp.gmail.com" | "smtp.googlemail.com")
 }
 
 fn is_microsoft_host(host: &str) -> bool {

@@ -390,6 +390,29 @@ public final class FlectarActivity extends NativeActivity {
             }
         },"flectar-documents").start();
     }
+    /**
+     * Called from Rust: copy the files another app shared. Those that can't be
+     * read are left out.
+     */
+    public void copyShared(long requestId, String[] files, int limit) {
+        List<Uri> uris = new ArrayList<>();
+        for (String file : files) {
+            Uri uri = Uri.parse(file);
+            if (uris.size() < limit && Incoming.readable(this, uri)) uris.add(uri);
+        }
+        SharedCopies.start(this, uris, SharedCopies.PATIENCE_MS, new SharedCopies.Request() {
+            @Override
+            public boolean active() {
+                return nativeDocumentRequestActive(requestId);
+            }
+
+            @Override
+            public void done(List<String> paths, List<String> names, String error) {
+                deliverDocuments(requestId, limit, paths, names, error);
+            }
+        });
+    }
+
     private void exportDocument(long id,String exportPath,Uri uri) {
         new Thread(() -> {
             try {
@@ -449,6 +472,7 @@ public final class FlectarActivity extends NativeActivity {
     @SuppressWarnings("deprecation")
     protected void onCreate(Bundle savedInstanceState) {
         FlectarApplication.windowOpened();
+        SharedCopies.sweep(this);
         super.onCreate(savedInstanceState);
         if (Build.VERSION.SDK_INT >= 35) {
             // Without a color for their bar, Android colors its buttons for
@@ -460,8 +484,10 @@ public final class FlectarActivity extends NativeActivity {
             pendingDocumentExport=savedInstanceState.getString("pendingDocumentExport","");
             pendingGoogleRequest = savedInstanceState.getLong("pendingGoogleRequest", -1);
         } else {
-            // Rust keeps the tap until the mail store opens.
-            openNotification(getIntent());
+            // Rust keeps the tap until the mail store opens, and so what
+            // another app asks to write. An activity made again has a saved
+            // state, and both have been opened.
+            openIntent(getIntent());
         }
     }
 
@@ -519,7 +545,22 @@ public final class FlectarActivity extends NativeActivity {
                 && "com.flectar.mail".equals(intent.getData().getHost())) {
             nativeMicrosoftRedirect(intent.getData().toString());
         }
-        openNotification(intent);
+        openIntent(intent);
+    }
+
+    private static void openIntent(Intent intent) {
+        if (!isFromRecentApps(intent)) {
+            openNotification(intent);
+            Incoming.open(intent);
+        }
+    }
+
+    /**
+     * Opened again from the list of recent apps, the app gets the intent that
+     * once started it, and what that asked for has been opened.
+     */
+    static boolean isFromRecentApps(Intent intent) {
+        return (intent.getFlags() & Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY) != 0;
     }
 
     /**

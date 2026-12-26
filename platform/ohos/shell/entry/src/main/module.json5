@@ -18,7 +18,7 @@
         description: '$string:EntryAbility_desc',
         icon: '$media:app_icon',
         label: '$string:EntryAbility_label',
-        startWindowIcon: '$media:app_icon',
+        startWindowIcon: '$media:start_icon',
         startWindowBackground: '$color:start_window_background',
         exported: true,
         // Keep one instance so a browser sign-in returns to the flow that

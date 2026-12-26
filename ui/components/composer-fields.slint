@@ -3,6 +3,7 @@ import { AccountRow, ComposeContact } from "../models.slint";
 import { Avatar } from "avatar.slint";
 import { IconButton, ToolbarIconButton } from "controls.slint";
 import { ModeButton, RecipientRow } from "composer-controls.slint";
+import { FindInText } from "composer-find.slint";
 import { MenuPlace } from "menu-entry.slint";
 import { PopupMenuSpace } from "popup-menu.slint";
 import { TextMenu } from "text-menu.slint";
@@ -167,7 +168,8 @@ export component ComposerFromRow inherits Rectangle {
     private property <string> signature-label: root.signature-index <= 0 || root.signature-index >= root.signature-names.length
         ? @tr("No signature") : root.signature-names[root.signature-index];
     private property <length> signature-width: root.compact ? 44px
-        : min(190px, signature-probe.preferred-width + 54px);
+        // Only a signature's own name may be too long for it.
+        : min(root.signature-index <= 0 ? 260px : 190px, signature-probe.preferred-width + 54px);
     private property <length> security-width: root.security == "" ? 0px : root.compact ? 44px : 32px;
 
     // The menu's rows: the accounts, then the addresses.
@@ -661,7 +663,7 @@ export component ComposerFromRow inherits Rectangle {
     }
 
     signature-popup := PopupWindow {
-        width: 230px;
+        width: max(230px, 19rem);
         x: min(root.width - self.width - 12px, signature-trigger.x);
         y: PopupMenuSpace.clear-y(signature-trigger.y + signature-trigger.height + 4px, self.height, root.absolute-position.y, 0px);
         height: PopupMenuSpace.clear-height(min(8, root.signature-names.length) * root.option-pitch + 2 * MenuMetrics.ends);
@@ -917,6 +919,9 @@ export component ComposerRecipients inherits Rectangle {
     // Each message that opens, also one opened in place of a minimized one
     // with `open` true all along.
     changed openings => {
+        // The rows of the one it replaced close.
+        root.show-cc = root.cc != "";
+        root.show-bcc = root.bcc != "";
         if root.open {
             root.take-opening-focus();
         }
@@ -1094,6 +1099,12 @@ export component ComposerSubject inherits Rectangle {
                 vertical-alignment: center;
                 accepted => { root.finished(); }
                 cursor-position-changed(cursor) => { text-menu.cursor = cursor; }
-                key-pressed(event) => { text-menu.takes-key(event) ? accept : reject }
+                key-pressed(event) => {
+                    if self.preedit-text == "" && FindInText.is-asked-by(event) {
+                        FindInText.show();
+                        return accept;
+                    }
+                    text-menu.takes-key(event) ? accept : reject
+                }
             }
 }

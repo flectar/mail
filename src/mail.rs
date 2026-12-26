@@ -1,6 +1,8 @@
 use crate::favicon::domain_from_address;
 use crate::mail_scope::{LabelKind, Scope, StandardMailbox};
 use crate::recipient_field::{parse_address, recipient_entries};
+pub(crate) use flectar_mail_core::mime::own_html;
+use flectar_mail_core::repeated_text::RepeatedEnd;
 use flectar_mail_core::{
     Core, DraftHold, ReminderChoice,
     config::Paths,
@@ -21,7 +23,7 @@ use flectar_mail_core::{
         RowRights, RsvpEventArgs, SaveDraftArgs, ScheduledSend, SearchCursor, SenderIdentity,
         ServerRules, ServerRulesAnswer, ServerSearchCursor, Settings, Snippet, ThreadCursor,
         ThreadSummary, UnfinishedRecipients, UnsubscribeOffer, UnsubscribeOutcome, View,
-        normalized_workspace_list_pane_width, roles,
+        normalized_workspace_list_pane_width, normalized_workspace_sidebar_width, roles,
     },
     open_messages::{OpenMessage, OpenSave},
     reply_to_line::list_to_reply_to,
@@ -32,9 +34,13 @@ use std::slice;
 use std::sync::Arc;
 use std::time::Duration;
 
+/// How long an opened message may wait to know which of its end repeats an
+/// earlier one: less than two frames on the screen.
+pub(crate) const REPEATED_END_WAIT: Duration = Duration::from_millis(20);
+
 /// How long opening a reply or forward waits for the original's own images
 /// to download, so they go along with it; the thread's copy serves after.
-const COMPOSE_IMAGES_WAIT: Duration = Duration::from_secs(3);
+pub(crate) const COMPOSE_IMAGES_WAIT: Duration = Duration::from_secs(3);
 
 #[cfg(test)]
 #[derive(serde::Deserialize)]
@@ -116,6 +122,9 @@ pub struct MailMessage {
     /// Where Reply sends an answer, when the reader shows it under the
     /// sender (#1111). Loaded with the open message.
     pub reply_to_line: Option<flectar_mail_core::reply_to_line::ReplyToLine>,
+    /// How its body ends where it repeats an earlier message of the
+    /// conversation, which the reader folds away. Loaded with the open message.
+    pub repeated_end: RepeatedEnd,
     pub label: String,
     pub unread: bool,
     pub starred: bool,
@@ -151,11 +160,19 @@ pub struct MailMessage {
     /// The mailing list's address that Reply to list writes to, when that
     /// is offered.
     pub reply_list: Option<String>,
+    /// For a message of the open conversation, that it is in its account's
+    /// Drafts, and for a list row, that Drafts lists it. A draft's row in any
+    /// other list is known by its rights ([`RowRights::unsent`]).
+    pub in_drafts: bool,
+    /// Scheduled lists it, as a row, for what waits there to be sent.
+    pub in_scheduled: bool,
     /// It is in a mailbox that others use too, where blocking its sender
     /// does nothing.
     pub in_shared_mailbox: bool,
     /// Its sender is blocked: their mail goes to Spam.
     pub sender_blocked: bool,
+    /// What its menu offers for the encoding of its text (#883).
+    pub text_repair: flectar_mail_core::models::TextRepair,
     /// The calendar the message carries, as the card above it shows it
     /// (#228). Loaded with the message's body.
     pub invitation: Option<flectar_mail_core::models::InvitationCard>,
@@ -217,6 +234,7 @@ impl MailMessage {
             cc_people: Vec::new(),
             reply_to_people: Vec::new(),
             reply_to_line: None,
+            repeated_end: Default::default(),
             label: email.label.to_owned(),
             unread: email.unread,
             starred: email.starred,
@@ -237,8 +255,11 @@ impl MailMessage {
             can_unsubscribe: false,
             can_block: false,
             reply_list: None,
+            in_drafts: email.folder == "Drafts",
+            in_scheduled: false,
             in_shared_mailbox: false,
             sender_blocked: false,
+            text_repair: Default::default(),
             invitation: None,
             receipt: None,
             returned_receipts: Vec::new(),
@@ -268,9 +289,9 @@ impl MailMessage {
 
     /// The mail Archive takes from here, or None where it has nothing to do.
     /// It is also done with a conversation that is snoozed or waits for a
-    /// reply, wherever its mail is.
+    /// reply, wherever its mail is, unless that is only drafts in Drafts.
     pub fn archives(&self) -> Option<ArchiveFrom> {
-        if self.archivable == Archivable::Never {
+        if self.archivable == Archivable::Never || self.rights.unsent {
             return None;
         }
         let waits = self.snoozed_until.is_some() || self.reply_reminder_due;
@@ -278,7 +299,6 @@ impl MailMessage {
         match self.archive_list {
             ArchiveList::Inbox => Some(ArchiveFrom::Inbox),
             ArchiveList::InboxPart => in_inbox.then_some(ArchiveFrom::Inbox),
-            ArchiveList::Drafts => Some(ArchiveFrom::Drafts),
             ArchiveList::Folder(id) => {
                 (!self.account_uses_labels || in_inbox).then_some(ArchiveFrom::Folder(id))
             }
@@ -293,18 +313,87 @@ impl MailMessage {
     /// shared mailbox that the user can't send from opens like other mail,
     /// but for one still waiting to be sent, which can be stopped there.
     pub fn opens_as_draft(&self) -> bool {
-        self.send_at.is_some() || (self.rights.edit_drafts && self.label == "DRAFT")
+        self.send_at.is_some() || (self.rights.edit_drafts && self.is_draft())
+    }
+
+    /// Whether it is a draft, or a row that stands for the drafts of its
+    /// conversation.
+    pub(crate) fn is_draft(&self) -> bool {
+        self.label == "DRAFT"
+    }
+
+    /// Makes it a row of Drafts, which lists a conversation for its drafts.
+    /// Those can be deleted, but there is no archive or spam for what nobody
+    /// sent yet, and in Gmail no label for it either.
+    fn list_in_drafts(&mut self) {
+        self.in_drafts = true;
+        if self.message_id.is_none() {
+            self.label = "DRAFT".to_owned();
+        }
+        self.rights = self.rights.for_drafts(self.account_uses_labels);
+        self.archive_list = ArchiveList::Nowhere;
+    }
+
+    /// Makes it a row of Scheduled, which lists a conversation for its
+    /// scheduled messages. As in Drafts, there is no archive or spam for
+    /// those.
+    fn list_in_scheduled(&mut self) {
+        self.in_scheduled = true;
+        self.rights = self.rights.for_drafts(self.account_uses_labels);
+    }
+
+    /// Takes on what the list has now for the same mail, `current`, and stays
+    /// a row of the list it is from: Drafts, Scheduled or another.
+    #[cfg(desktop)]
+    pub(crate) fn update_from(&mut self, current: &Self) {
+        let before = std::mem::replace(self, current.clone());
+        let lists = |row: &Self| (row.in_drafts, row.in_scheduled);
+        if lists(&before) == lists(self) {
+            return;
+        }
+        let from_drafts = std::mem::take(&mut self.in_drafts);
+        self.in_scheduled = false;
+        if before.in_drafts {
+            self.list_in_drafts();
+            return;
+        }
+        if from_drafts {
+            self.label = before.label;
+        }
+        if before.in_scheduled {
+            self.list_in_scheduled();
+        } else {
+            self.rights = before.rights;
+        }
+    }
+
+    /// Whether `action` is one there isn't for the drafts this row stands for,
+    /// in Drafts and in any other list, so that its key does nothing. For an
+    /// archive [`Self::archives`] says so.
+    pub(crate) fn drafts_lack(&self, action: &str) -> bool {
+        self.rights.unsent
+            && match action {
+                "spam" => true,
+                "move" => self.account_uses_labels,
+                _ => false,
+            }
     }
 
     /// What its list shows it for, as a row.
     pub(crate) fn listed_for(&self) -> ListedFor {
         if self.send_at.is_some() {
             ListedFor::Send
-        } else if self.label == "DRAFT" {
+        } else if self.is_draft() {
             ListedFor::Draft
         } else {
             ListedFor::Mail
         }
+    }
+
+    /// Whether it is a draft that Move to can put back into Drafts: one in
+    /// another folder that isn't waiting to be sent.
+    pub fn is_draft_elsewhere(&self) -> bool {
+        self.is_draft() && !self.in_drafts && self.send_at.is_none()
     }
 }
 
@@ -316,18 +405,21 @@ pub enum ArchiveList {
     /// Archive, Sent and All Mail: only mail of the conversation that is in
     /// the Inbox.
     InboxPart,
-    Drafts,
     /// A folder of the user's own.
     Folder(i64),
     /// A list of no folder: a search, Starred, Snoozed or a label.
     Wherever,
-    /// Scheduled, Trash and Spam.
+    /// Drafts, Scheduled, Trash and Spam.
     Nowhere,
 }
 
 impl ArchiveList {
     /// The list of `query` in the mailbox `resolved`.
     fn of(query: &str, resolved: &ScopeResolution) -> Self {
+        // A search of Drafts, wherever it was started, finds drafts alone.
+        if shows_only_drafts(query, resolved.view) {
+            return Self::Nowhere;
+        }
         let query = query.trim();
         if !query.is_empty() {
             // A search started in Trash or Spam finds the mail there alone.
@@ -338,8 +430,7 @@ impl ArchiveList {
         match resolved.view {
             View::Inbox => Self::Inbox,
             View::Sent | View::Done => Self::InboxPart,
-            View::Drafts => Self::Drafts,
-            View::Scheduled | View::Trash | View::Spam => Self::Nowhere,
+            View::Drafts | View::Scheduled | View::Trash | View::Spam => Self::Nowhere,
             View::Starred | View::Snoozed => Self::Wherever,
             View::All if resolved.all_mail => Self::InboxPart,
             View::All => resolved.folder_id.map_or(Self::Wherever, Self::Folder),
@@ -482,6 +573,16 @@ pub struct ComposeSource {
     pub shows_messages: bool,
 }
 
+/// A message to reply to, as this device has it stored.
+#[derive(Clone, Debug)]
+pub struct StoredSource {
+    pub source: ComposeSource,
+    /// Its body is here, and not only its preview.
+    pub read: bool,
+    /// Its HTML lacks images that can still be fetched.
+    pub lacks_images: bool,
+}
+
 #[derive(Clone, Debug)]
 pub struct MailPage {
     pub account_revision: u64,
@@ -534,6 +635,8 @@ pub enum MailCursor {
 /// Why a draft doesn't open in a composer.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum DraftRefused {
+    /// Its folders don't let it go back into Drafts.
+    NotAllowed,
     /// The user has to sign in to its account again first.
     SignIn,
     /// Some of it is still on the server, which can't be reached.
@@ -546,6 +649,7 @@ pub enum DraftRefused {
 impl DraftRefused {
     fn from_core(error: CoreError) -> Self {
         match error {
+            CoreError::NotAllowed(_) => Self::NotAllowed,
             CoreError::NeedsReauth => Self::SignIn,
             CoreError::Offline | CoreError::NotConnected(_) => Self::Unreachable,
             CoreError::NotFound(what) if what == flectar_mail_core::DRAFT_TEXT => {
@@ -558,10 +662,16 @@ impl DraftRefused {
 
 /// What an action on a mail-list row applies to: its conversation, or the one
 /// message the row shows. Tab routing and snooze are a conversation's either way.
+/// A row in Drafts stands for the drafts of its conversation: what takes mail
+/// away takes those alone, and marks are the conversation's. So does a row of
+/// any list whose conversation is only drafts in Drafts. A row in Scheduled
+/// stands for the scheduled messages of its conversation in the same way.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum MailTarget {
     Thread(i64),
     Message { id: i64, thread_id: i64 },
+    Drafts(i64),
+    Scheduled(i64),
 }
 
 impl MailTarget {
@@ -570,20 +680,49 @@ impl MailTarget {
         let thread_id = row.thread_id?;
         Some(match row.message_id {
             Some(id) => Self::Message { id, thread_id },
+            None if row.in_scheduled => Self::Scheduled(thread_id),
+            None if row.is_draft() => Self::Drafts(thread_id),
+            // With one in Trash as well, Delete is for that too.
+            None if row.rights.unsent && row.in_trash == InTrash::None => Self::Drafts(thread_id),
             None => Self::Thread(thread_id),
         })
     }
 
     pub fn thread_id(self) -> i64 {
         match self {
-            Self::Thread(thread_id) | Self::Message { thread_id, .. } => thread_id,
+            Self::Thread(thread_id)
+            | Self::Message { thread_id, .. }
+            | Self::Drafts(thread_id)
+            | Self::Scheduled(thread_id) => thread_id,
         }
     }
 
     fn action_target(self) -> ActionTarget {
         match self {
-            Self::Thread(thread_id) => ActionTarget::Threads(vec![thread_id]),
+            Self::Thread(thread_id) | Self::Drafts(thread_id) | Self::Scheduled(thread_id) => {
+                ActionTarget::Threads(vec![thread_id])
+            }
             Self::Message { id, .. } => ActionTarget::Messages(vec![id]),
+        }
+    }
+
+    /// What a move or a deletion takes.
+    fn taken_target(self) -> ActionTarget {
+        match self {
+            Self::Drafts(thread_id) => ActionTarget::Drafts(vec![thread_id]),
+            // The queue of mail actions names these messages before it takes
+            // them.
+            Self::Scheduled(_) => ActionTarget::Messages(Vec::new()),
+            target => target.action_target(),
+        }
+    }
+
+    /// What an action of `kind` applies to.
+    fn target_of(self, kind: ActionKind) -> ActionTarget {
+        if kind.moves_mail() || kind == ActionKind::DeletePermanently {
+            self.taken_target()
+        } else {
+            self.action_target()
         }
     }
 }
@@ -791,6 +930,7 @@ pub struct CoreMailSource {
     grouping: Arc<std::sync::Mutex<MailGrouping>>,
     /// The lists shown oldest first; every other list is newest first.
     oldest_first: Arc<std::sync::Mutex<std::collections::HashSet<Scope>>>,
+    pub(crate) repeated_ends: Arc<crate::repeated_ends::RepeatedEnds>,
 }
 
 /// Accounts changed outside the window, such as on another device through
@@ -950,7 +1090,16 @@ impl CoreMailSource {
             .map_err(|error| error.to_string())
     }
 
+    /// The accounts as they are now. A second read settles one that failed or
+    /// that a change overtook, so an account just added isn't missing.
     pub async fn load_account_snapshot(&self) -> Result<AccountSnapshot, String> {
+        match self.read_account_snapshot().await {
+            Ok(snapshot) if snapshot.revision == self.account_revision() => Ok(snapshot),
+            _ => self.read_account_snapshot().await,
+        }
+    }
+
+    async fn read_account_snapshot(&self) -> Result<AccountSnapshot, String> {
         let revision = self.account_revision();
         let (accounts, configs) =
             tokio::try_join!(self.load_accounts(), self.load_account_configs())?;
@@ -1016,6 +1165,7 @@ impl CoreMailSource {
             profile_accounts: Arc::default(),
             grouping: Arc::default(),
             oldest_first: Arc::new(std::sync::Mutex::new(oldest_first)),
+            repeated_ends: Arc::default(),
         })
     }
 
@@ -1576,33 +1726,51 @@ impl CoreMailSource {
                 let (threads, next_cursor) = self
                     .load_thread_rows(resolved, profile_accounts, query, cursor, limit, order)
                     .await?;
-                // Drafts lists a conversation for its draft. A search there
-                // finds mail of every folder.
-                let for_draft = title == StandardMailbox::Drafts.label() && query.trim().is_empty();
                 let rows = threads
                     .into_iter()
                     .filter_map(|thread| summary_to_message(thread, accounts, title))
-                    .map(|mut row| {
-                        if for_draft {
-                            row.label = "DRAFT".to_owned();
-                        }
-                        row
-                    })
                     .collect();
                 (rows, next_cursor)
             }
         };
         let from_trash = shows_only_trash(query, resolved.view);
+        let in_drafts = shows_only_drafts(query, resolved.view);
         let archive_list = ArchiveList::of(query, resolved);
-        let rows = rows
+        // A search there finds mail of every folder.
+        let in_scheduled = resolved.view == View::Scheduled && query.trim().is_empty();
+        let mut rows: Vec<_> = rows
             .into_iter()
-            .map(|message| MailMessage {
-                from_trash,
-                archive_list,
-                ..shown_times(message, resolved.view, sends)
+            .map(|mut message| {
+                if in_drafts {
+                    message.list_in_drafts();
+                } else if in_scheduled {
+                    message.list_in_scheduled();
+                }
+                MailMessage {
+                    from_trash,
+                    archive_list,
+                    ..shown_times(message, resolved.view, sends)
+                }
             })
             .collect();
+        if in_drafts || in_scheduled {
+            Box::pin(self.count_unsent(&mut rows)).await?;
+        }
         Ok((rows, next_cursor))
+    }
+
+    /// Counts for each conversation of Drafts or Scheduled the messages its
+    /// row stands for, rather than all it has.
+    async fn count_unsent(&self, rows: &mut [MailMessage]) -> Result<(), String> {
+        let scheduled = rows.first().is_some_and(|row| row.in_scheduled);
+        let threads = rows.iter().filter_map(|row| row.thread_id).collect();
+        let counts = self.core.unsent_counts(threads, scheduled).await;
+        let counts = counts.map_err(|error| error.to_string())?;
+        for row in rows.iter_mut().filter(|row| row.message_id.is_none()) {
+            let count = row.thread_id.and_then(|id| counts.get(&id)).copied();
+            row.message_count = count.map_or(1, |count| count.max(1) as i64);
+        }
+        Ok(())
     }
 
     /// The reader's conversation `id` as [`Self::listed_row`] finds it.
@@ -1687,11 +1855,21 @@ impl CoreMailSource {
                 .and_then(|message| message_summary_to_message(message, list.accounts, title)),
         };
         let from_trash = shows_only_trash(list.query, list.resolved.view);
-        Ok(row.map(|message| MailMessage {
-            from_trash,
-            archive_list: ArchiveList::of(list.query, list.resolved),
-            ..shown_times(message, list.resolved.view, list.sends)
-        }))
+        let in_drafts = shows_only_drafts(list.query, list.resolved.view);
+        let mut row = row.map(|mut message| {
+            if in_drafts {
+                message.list_in_drafts();
+            }
+            MailMessage {
+                from_trash,
+                archive_list: ArchiveList::of(list.query, list.resolved),
+                ..shown_times(message, list.resolved.view, list.sends)
+            }
+        });
+        if in_drafts {
+            self.count_unsent(row.as_mut_slice()).await?;
+        }
+        Ok(row)
     }
 
     /// One page of the mailbox or search as conversations.
@@ -1897,7 +2075,7 @@ impl CoreMailSource {
         row: &MailMessage,
         selected_message_id: Option<i64>,
     ) -> Result<MailConversation, String> {
-        self.conversation(row, selected_message_id, false, None)
+        self.conversation(row, selected_message_id, false, None, REPEATED_END_WAIT)
             .await?
             .ok_or_else(|| "message body is unavailable".to_owned())
     }
@@ -1922,15 +2100,71 @@ impl CoreMailSource {
             })
             .await
             .map_err(|error| error.to_string())?;
-        let row = self
+        let mut current = self
             .current_row(row, accounts)
             .await?
             .unwrap_or_else(|| row.clone());
+        let waits = row.in_scheduled && self.waits_in_scheduled(row).await?;
+        current.in_scheduled = false;
+        if waits {
+            current.list_in_scheduled();
+        }
+        // Once its sends are cancelled, the row stands for its drafts, and
+        // once they went out for the whole conversation.
+        let ended = row.in_scheduled && !waits;
+        if ended {
+            current.send_at = None;
+        }
+        let mut listed = current.clone();
+        if row.in_drafts || ended && !self.scheduled_went_out(row).await? {
+            listed.list_in_drafts();
+        }
         let conversation = self
-            .conversation(&row, selected_message_id, false, Some(sends))
+            .conversation(
+                &listed,
+                selected_message_id,
+                false,
+                Some(sends),
+                REPEATED_END_WAIT,
+            )
             .await?
             .ok_or_else(|| "message body is unavailable".to_owned())?;
-        Ok((row, conversation))
+        // Once Drafts has nothing of it, the row stands for its other mail.
+        let has_drafts = conversation
+            .messages
+            .iter()
+            .any(|message| message.in_drafts && message.is_draft());
+        let mut shown = if has_drafts { listed } else { current };
+        // That is in no list, and Archive takes it from wherever it is.
+        if (row.in_drafts || row.in_scheduled) && !shown.in_drafts && !shown.in_scheduled {
+            shown.archive_list = ArchiveList::Wherever;
+        }
+        Ok((shown, conversation))
+    }
+
+    /// Whether the scheduled message that `row` showed was sent, rather than
+    /// made a draft again.
+    #[cfg(desktop)]
+    async fn scheduled_went_out(&self, row: &MailMessage) -> Result<bool, String> {
+        match (row.message_id, row.thread_id) {
+            (Some(id), _) => Ok(self.went_out(id).await?.unwrap_or(true)),
+            (None, Some(thread_id)) => self.last_scheduled_went_out(thread_id).await,
+            (None, None) => Ok(true),
+        }
+    }
+
+    /// Whether what `row` shows, its message or any of its conversation, is in
+    /// Scheduled.
+    #[cfg(desktop)]
+    async fn waits_in_scheduled(&self, row: &MailMessage) -> Result<bool, String> {
+        let Some(thread_id) = row.thread_id else {
+            return Ok(false);
+        };
+        let scheduled = self.scheduled_messages(thread_id).await?;
+        Ok(match row.message_id {
+            Some(id) => scheduled.contains(&id),
+            None => !scheduled.is_empty(),
+        })
     }
 
     /// `row` as the core has it now, or None when its mail is gone.
@@ -1958,13 +2192,10 @@ impl CoreMailSource {
         };
         Ok(current.map(|mut current| {
             // Only its list says these: when it comes back, what Archive
-            // takes, and that the list is about its draft, scheduled or not.
+            // takes, and when it is sent.
             current.archive_list = row.archive_list;
             current.snoozed_until = row.snoozed_until;
             current.send_at = row.send_at;
-            if row.message_id.is_none() && row.listed_for() == ListedFor::Draft {
-                current.label.clone_from(&row.label);
-            }
             current
         }))
     }
@@ -1972,12 +2203,14 @@ impl CoreMailSource {
     /// The conversation of a row about to be opened, as `load_conversation`
     /// loads it, but only from what is stored on this device: `None` when the
     /// body it would show isn't stored yet. Nothing is asked of the server
-    /// (#1066).
+    /// (#1066). `wait` is how long it may take to find which end of the message
+    /// repeats an earlier one, once all else is loaded.
     pub async fn load_stored_conversation(
         &self,
         row: &MailMessage,
+        wait: Duration,
     ) -> Result<Option<MailConversation>, String> {
-        self.conversation(row, None, true, None).await
+        self.conversation(row, None, true, None, wait).await
     }
 
     /// `sends` are the scheduled sends when they were read already.
@@ -1987,18 +2220,30 @@ impl CoreMailSource {
         selected_message_id: Option<i64>,
         stored_only: bool,
         sends: Option<&[ScheduledSend]>,
+        repeated_end_wait: Duration,
     ) -> Result<Option<MailConversation>, String> {
         // A row of a list without conversations opens only its message.
         if let Some(message_id) = row.message_id {
+            if !stored_only {
+                self.repeated_ends.open(message_id);
+            }
             let Some(message) = self.reader_body(message_id, stored_only).await? else {
                 return Ok(None);
             };
+            let search = self
+                .repeated_ends
+                .search(&self.core, &message, repeated_end_wait)
+                .await;
             let reply_list = self.reply_list(&message).await;
             let reply_to_line = self.reply_to_line(&message).await;
             let sends = self.sends_for(slice::from_ref(&message), sends).await?;
             let mut message = detail_to_conversation_message(row, &message, &sends, true)
                 .ok_or_else(|| "message id is out of range".to_owned())?;
             message.invitation = self.invitation_card(message_id).await;
+            message.repeated_end = self
+                .repeated_ends
+                .result(message_id, search, repeated_end_wait, !stored_only)
+                .await;
             message.reply_to_line = reply_to_line;
             message.reply_list = reply_list;
             let summary = self
@@ -2032,9 +2277,22 @@ impl CoreMailSource {
             .filter(|id| thread.messages.iter().any(|message| message.id == *id))
             .or_else(|| opening_message(row.listed_for(), &thread.messages, &sends))
             .ok_or_else(|| "thread has no messages".to_owned())?;
+        if !stored_only {
+            self.repeated_ends.open(selected_message_id);
+            let unread = thread
+                .messages
+                .iter()
+                .filter(|message| !message.is_read && !message.is_outgoing);
+            self.repeated_ends
+                .note_unread(thread_id, unread.map(|message| message.id));
+        }
         let Some(selected) = self.reader_body(selected_message_id, stored_only).await? else {
             return Ok(None);
         };
+        let search = self
+            .repeated_ends
+            .search(&self.core, &selected, repeated_end_wait)
+            .await;
         let reply_list = self.reply_list(&selected).await;
         let reply_to_line = self.reply_to_line(&selected).await;
         if let Some(message) = thread
@@ -2068,12 +2326,17 @@ impl CoreMailSource {
         // The open message's card comes with its body, so the message
         // doesn't move down when the card arrives.
         let card = self.invitation_card(selected_message_id).await;
+        let repeated_end = self
+            .repeated_ends
+            .result(selected_message_id, search, repeated_end_wait, !stored_only)
+            .await;
         if let Some(message) = messages
             .iter_mut()
             .find(|message| i64::from(message.id) == selected_message_id)
         {
             message.invitation = card;
             message.reply_to_line = reply_to_line;
+            message.repeated_end = repeated_end;
             message.reply_list = reply_list;
         }
         Ok(Some(MailConversation {
@@ -2160,8 +2423,7 @@ impl CoreMailSource {
             .find(|message| Some(message.id) == message_id)
             .or_else(|| thread.messages.last())
             .ok_or_else(|| "thread has no messages".to_owned())?;
-        let (account, sender_identities, default_sender_email) =
-            self.answering_account(message).await?;
+        let answering = self.answering_account(message).await?;
         // The original's own images come inline, fetched now if they weren't
         // yet: the thread leaves those still downloading as cid: links, which
         // a reply or forward could not carry. Its body is as it was written,
@@ -2172,65 +2434,61 @@ impl CoreMailSource {
             self.core.get_body_for_compose(message.id),
         )
         .await;
-        let kept = match &for_compose {
-            Ok(Ok(detail)) => detail,
-            _ => message,
-        };
-        let reply_list = list_to_reply_to(kept, |email| {
-            flectar_mail_core::sender_identities::is_own_address(&sender_identities, email)
-        });
-        let (text_body, html_body, attachments, shows_messages, reply_to) = match for_compose {
-            Ok(Ok(detail))
-                if detail.body_state == "cached"
-                    || detail.html_body.is_some()
-                    || detail.text_body.is_some() =>
+        let mut answered = message.clone();
+        let mut shows_messages = false;
+        if let Ok(Ok(detail)) = for_compose {
+            // Read from the original for mail stored without them.
+            answered.reply_to = detail.reply_to;
+            answered.list_post = detail.list_post;
+            if detail.body_state == "cached"
+                || detail.html_body.is_some()
+                || detail.text_body.is_some()
             {
                 // The text written differs from the reader's when the
                 // reader shows messages below it.
-                let shows_messages = detail.text_body != message.text_body;
-                (
-                    detail.text_body,
-                    detail.html_body,
-                    detail.attachments,
-                    shows_messages,
-                    // Read from the original for mail stored without it.
-                    detail.reply_to,
-                )
+                shows_messages = detail.text_body != message.text_body;
+                answered.text_body = detail.text_body;
+                answered.html_body = detail.html_body;
+                answered.attachments = detail.attachments;
             }
-            _ => (
-                message.text_body.clone(),
-                message.html_body.clone(),
-                message.attachments.clone(),
-                false,
-                message.reply_to.clone(),
-            ),
-        };
-        let html_body = html_body.filter(|html| !html.trim().is_empty());
-        let attachments = files_to_carry(attachments, html_body.is_some());
+        }
+        Ok(compose_source(answered, shows_messages, answering))
+    }
 
-        Ok(ComposeSource {
-            message_id: message.id,
-            account_id: account.id,
-            account_email: account.email,
-            sender_identities,
-            default_sender_email,
-            from: message.from.clone(),
-            to: message.to.clone(),
-            cc: message.cc.clone(),
-            reply_to,
-            reply_list,
-            subject: message.subject.clone(),
-            date: message.date,
-            // A message not read yet is answered with its preview, but not
-            // one whose text is all the messages it carries.
-            text_body: text_body
-                .filter(|body| !body.trim().is_empty())
-                .or_else(|| (!shows_messages).then(|| message.snippet.clone()))
-                .unwrap_or_default(),
-            html_body,
-            attachments,
-            shows_messages,
+    /// Message `message_id` to reply to as this device has it, without waiting
+    /// for the server.
+    pub async fn stored_compose_source(&self, message_id: i64) -> Result<StoredSource, String> {
+        let stored = self
+            .core
+            .get_stored_body_for_compose(message_id)
+            .await
+            .map_err(|error| error.to_string())?;
+        let answering = self.answering_account(&stored.detail).await?;
+        Ok(StoredSource {
+            read: stored.detail.body_state == "cached",
+            lacks_images: stored.lacks_images,
+            source: compose_source(stored.detail, stored.shows_messages, answering),
         })
+    }
+
+    /// Message `message_id` to reply to with its whole text and its images,
+    /// once they are fetched, for as long as that takes. `None` when its text
+    /// can't be had.
+    pub async fn whole_compose_source(
+        &self,
+        message_id: i64,
+    ) -> Result<Option<ComposeSource>, String> {
+        let whole = self
+            .core
+            .get_whole_body_for_compose(message_id)
+            .await
+            .map_err(|error| error.to_string())?;
+        let Some(whole) = whole else {
+            return Ok(None);
+        };
+        let mut source = self.stored_compose_source(message_id).await?.source;
+        source.html_body = whole.html_body.filter(|html| !html.trim().is_empty());
+        Ok(Some(source))
     }
 
     /// The messages of `target` to forward as attachments, with their subjects.
@@ -2572,7 +2830,8 @@ impl CoreMailSource {
     }
 
     /// The draft that `row` lists, to edit in a composer, as `draft_to_edit`
-    /// gives it.
+    /// gives it. One in Trash or Spam goes back into Drafts, and stays closed
+    /// if it can't.
     pub async fn load_draft(
         &self,
         row: &MailMessage,
@@ -2583,6 +2842,42 @@ impl CoreMailSource {
         draft
             .map(|draft| (draft, hold))
             .map_err(DraftRefused::from_core)
+    }
+
+    /// The newest draft that answers message `message_id`, and how its text starts.
+    pub async fn draft_answering(&self, message_id: i64) -> Result<Option<(i64, String)>, String> {
+        self.core
+            .draft_answering(message_id)
+            .await
+            .map_err(|error| error.to_string())
+    }
+
+    /// The row of draft `draft_id` alone, to open it by.
+    pub async fn draft_row(&self, draft_id: i64) -> Result<Option<MailMessage>, String> {
+        let text = |error: CoreError| error.to_string();
+        let accounts = self.core.list_accounts().await.map_err(text)?;
+        let summary = self
+            .core
+            .get_message_summary(draft_id)
+            .await
+            .map_err(text)?;
+        Ok(summary.and_then(|draft| {
+            message_summary_to_message(draft, &accounts, StandardMailbox::Drafts.label())
+        }))
+    }
+
+    /// Whether the mail of `rows` is all drafts, as far as the folder beside
+    /// each has it: only drafts move into Drafts.
+    pub async fn all_drafts(&self, rows: Vec<(MailTarget, Option<i64>)>) -> bool {
+        let mail = rows
+            .into_iter()
+            .map(|(target, folder)| (target.action_target(), folder))
+            .collect();
+        self.core
+            .all_drafts(mail)
+            .await
+            .inspect_err(|error| tracing::warn!(%error, "could not tell drafts from other mail"))
+            .unwrap_or_default()
     }
 
     async fn draft_of(&self, row: &MailMessage) -> Result<i64, String> {
@@ -2750,10 +3045,12 @@ impl CoreMailSource {
             .map_err(|error| error.to_string())
     }
 
-    pub async fn delete_all_local_data(&self) -> Result<(), String> {
+    /// Returns why something stays for now, if so, once all else is gone.
+    pub async fn delete_all_local_data(&self) -> Result<Option<String>, String> {
         self.core
             .delete_all_local_data()
             .await
+            .map(|left| left.map(|error| error.to_string()))
             .map_err(|error| error.to_string())
     }
 
@@ -3228,6 +3525,11 @@ impl CoreMailSource {
             .await
     }
 
+    pub async fn set_reply_under_message(&self, enabled: bool) -> Result<(), String> {
+        self.update_settings(move |settings| settings.reply_under_message = enabled)
+            .await
+    }
+
     /// Start new mail from `account` on this device, or from the account the mail view
     /// shows when there is none (#571).
     pub async fn set_new_mail_account(&self, account: Option<i64>) -> Result<(), String> {
@@ -3284,6 +3586,14 @@ impl CoreMailSource {
     pub async fn set_workspace_list_pane_width(&self, width: i64) -> Result<(), String> {
         self.update_settings(move |settings| {
             settings.workspace_list_pane_width = normalized_workspace_list_pane_width(width)
+        })
+        .await
+    }
+
+    /// `None` goes back to the look's own width.
+    pub async fn set_workspace_sidebar_width(&self, width: Option<i64>) -> Result<(), String> {
+        self.update_settings(move |settings| {
+            settings.workspace_sidebar_width = width.map(normalized_workspace_sidebar_width)
         })
         .await
     }
@@ -3720,8 +4030,19 @@ impl CoreMailSource {
     }
 
     /// Mark mail read that was opened. The user isn't told should the server
-    /// refuse it, as they didn't ask for it.
+    /// refuse it, as they didn't ask for it. Whether the end of a message
+    /// repeats an earlier one depends on what was unread until then, so that
+    /// is noted first. A row of one message opens nothing that another could
+    /// repeat.
     pub async fn mark_opened(&self, target: MailTarget) -> Result<Acted, String> {
+        if let MailTarget::Thread(thread_id) = target {
+            let unread = self
+                .core
+                .unread_in_thread(thread_id)
+                .await
+                .map_err(|error| error.to_string())?;
+            self.repeated_ends.note_unread(thread_id, unread);
+        }
         let params = ActionParams {
             automatic: true,
             ..Default::default()
@@ -3766,7 +4087,10 @@ impl CoreMailSource {
         params: Option<ActionParams>,
     ) -> Vec<Result<Acted, String>> {
         let count = targets.len();
-        let targets = targets.into_iter().map(MailTarget::action_target).collect();
+        let targets = targets
+            .into_iter()
+            .map(|target| target.target_of(kind))
+            .collect();
         match self
             .core
             .perform_action_on_each(kind, targets, params)
@@ -3786,7 +4110,7 @@ impl CoreMailSource {
     ) -> Result<Vec<Option<KeptForSending>>, String> {
         let moves = moves
             .into_iter()
-            .map(|(kind, target, params)| (kind, target.action_target(), params))
+            .map(|(kind, target, params)| (kind, target.target_of(kind), params))
             .collect();
         self.core
             .kept_for_sending(moves)
@@ -3807,6 +4131,27 @@ impl CoreMailSource {
             .map_err(|error| error.to_string())
     }
 
+    /// The messages that a conversation has in Scheduled.
+    pub async fn scheduled_messages(&self, thread_id: i64) -> Result<Vec<i64>, String> {
+        self.core
+            .scheduled_messages(thread_id)
+            .await
+            .map_err(|error| error.to_string())
+    }
+
+    /// Whether a message that was a draft has been sent or is on its way out.
+    /// None when it is gone.
+    pub async fn went_out(&self, message_id: i64) -> Result<Option<bool>, String> {
+        let went_out = self.core.went_out(message_id).await;
+        went_out.map_err(|error| error.to_string())
+    }
+
+    /// Whether the last scheduled send of the conversation to end went out.
+    pub async fn last_scheduled_went_out(&self, thread_id: i64) -> Result<bool, String> {
+        let went_out = self.core.last_scheduled_went_out(thread_id).await;
+        went_out.map_err(|error| error.to_string())
+    }
+
     /// Stop the scheduled send of a draft, which stays.
     pub async fn cancel_scheduled_send(&self, draft_id: i64) -> Result<CancelledSend, String> {
         self.core
@@ -3821,7 +4166,9 @@ impl CoreMailSource {
     pub async fn unsubscribe_message_of(&self, target: MailTarget) -> Result<Option<i64>, String> {
         match target {
             MailTarget::Message { id, .. } => Ok(Some(id)),
-            MailTarget::Thread(thread_id) => self
+            MailTarget::Thread(thread_id)
+            | MailTarget::Drafts(thread_id)
+            | MailTarget::Scheduled(thread_id) => self
                 .core
                 .thread_unsubscribe_message(thread_id)
                 .await
@@ -3987,7 +4334,9 @@ impl CoreMailSource {
     pub async fn rule_from(&self, target: MailTarget) -> Result<MailRule, String> {
         match target {
             MailTarget::Message { id, .. } => self.core.rule_from_message(id).await,
-            MailTarget::Thread(thread_id) => self.core.rule_from_thread(thread_id).await,
+            MailTarget::Thread(thread_id)
+            | MailTarget::Drafts(thread_id)
+            | MailTarget::Scheduled(thread_id) => self.core.rule_from_thread(thread_id).await,
         }
         .map_err(|error| error.to_string())
     }
@@ -4122,10 +4471,12 @@ impl CoreMailSource {
         folder_id: i64,
         is_move: bool,
     ) -> Result<Acted, String> {
-        let started = self
-            .core
-            .transfer_mail(target.action_target(), folder_id, is_move)
-            .await;
+        let target = if is_move {
+            target.taken_target()
+        } else {
+            target.action_target()
+        };
+        let started = self.core.transfer_mail(target, folder_id, is_move).await;
         Acted::from_core(started.map(|started| ActionResult {
             action_ids: Vec::new(),
             refused: started.refused,
@@ -4385,7 +4736,9 @@ impl CoreMailSource {
     ) -> Result<flectar_mail_core::models::EventFromMessage, String> {
         let message_id = match target {
             MailTarget::Message { id, .. } => id,
-            MailTarget::Thread(thread_id) => {
+            MailTarget::Thread(thread_id)
+            | MailTarget::Drafts(thread_id)
+            | MailTarget::Scheduled(thread_id) => {
                 self.core
                     .get_latest_thread_body(thread_id)
                     .await
@@ -4573,6 +4926,34 @@ impl CoreMailSource {
             .map_err(|error| error.to_string())
     }
 
+    /// The calendars the calendar's filter hides, as
+    /// [`crate::calendar::LocalCalendarState::agenda_hidden`] has them.
+    pub async fn hidden_calendars(&self) -> Result<std::collections::HashSet<i64>, String> {
+        let hidden = self.core.calendars_out_of_view().await;
+        hidden
+            .map(|ids| {
+                ids.into_iter()
+                    .map(|id| id.unwrap_or(crate::calendar::ON_THIS_DEVICE))
+                    .collect()
+            })
+            .map_err(|error| error.to_string())
+    }
+
+    /// Hide a calendar with the calendar's filter or show it again, or show
+    /// them all with no `id`.
+    pub async fn filter_calendar(&self, id: Option<i64>, shown: bool) -> Result<(), String> {
+        match id {
+            Some(id) => {
+                let id = (id != crate::calendar::ON_THIS_DEVICE).then_some(id);
+                self.core.set_calendar_in_view(id, shown).await
+            }
+            None => self.core.show_calendars_in_view().await,
+        }
+        .map_err(|error| error.to_string())
+    }
+
+    /// Show and sync a calendar, or do neither. One that is shown again
+    /// isn't left to the filter to hide.
     pub async fn set_calendar_enabled(
         &self,
         calendar_id: i64,
@@ -4581,7 +4962,11 @@ impl CoreMailSource {
         self.core
             .set_calendar_enabled(calendar_id, enabled)
             .await
-            .map_err(|error| error.to_string())
+            .map_err(|error| error.to_string())?;
+        if enabled {
+            self.filter_calendar(Some(calendar_id), true).await?;
+        }
+        Ok(())
     }
 
     pub fn cancel_oauth(&self) {
@@ -4805,11 +5190,41 @@ impl CoreMailSource {
             .await
     }
 
-    pub async fn wait_for_send(&self, action_id: i64) -> Result<(), String> {
+    pub async fn wait_for_send(&self, action_id: i64) -> Result<(), NotSent> {
         self.core
             .wait_for_send(action_id)
             .await
-            .map_err(|error| error.to_string())
+            .map_err(|error| match error {
+                CoreError::SendUncertain(_) => NotSent::MayBeOut,
+                error => NotSent::Failed(error.to_string()),
+            })
+    }
+}
+
+/// Why a send ended without the message known to be out.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum NotSent {
+    /// It may have gone out, as the mail server never confirmed it.
+    MayBeOut,
+    Failed(String),
+}
+
+impl NotSent {
+    /// What the user reads of it. The draft stays in both cases.
+    pub(crate) fn message(self) -> crate::UiMessage {
+        match self {
+            Self::MayBeOut => crate::UiMessage::plain(
+                "This message may already have been sent. If you send it again, it may arrive twice. Your draft is kept.",
+            ),
+            Self::Failed(mut error) => {
+                error.truncate(error.trim_end().len());
+                // Another sentence follows it.
+                if !error.ends_with(['.', '!', '?', '…', '。']) {
+                    error.push('.');
+                }
+                crate::UiMessage::detail("Message was not sent: {} Your draft is preserved.", error)
+            }
+        }
     }
 }
 
@@ -4890,7 +5305,7 @@ fn parse_recipients(value: &str) -> Result<Vec<Address>, String> {
 }
 
 /// The addresses in a recipient field, and its entries that are none yet.
-fn split_recipients(value: &str) -> (Vec<Address>, Vec<String>) {
+pub(crate) fn split_recipients(value: &str) -> (Vec<Address>, Vec<String>) {
     let (mut addresses, mut unfinished) = (Vec::new(), Vec::new());
     for entry in recipient_entries(value) {
         match parse_address(entry) {
@@ -4922,13 +5337,15 @@ const fn standard_mailbox_view(mailbox: StandardMailbox) -> View {
     }
 }
 
-/// Scope a search inside Trash or Spam to that folder unless the user already
-/// named a positive folder operator (such as `in:anywhere` or `in:inbox`).
+/// Scope a search inside Trash, Spam or Drafts to that folder unless the user
+/// already named a positive folder operator (such as `in:anywhere` or
+/// `in:inbox`).
 pub(super) fn scoped_search_query(query: &str, view: View) -> String {
     let trimmed = query.trim();
     let role = match view {
         View::Trash => "trash",
         View::Spam => "spam",
+        View::Drafts => "drafts",
         _ => return trimmed.to_owned(),
     };
     if trimmed.is_empty() {
@@ -4944,6 +5361,27 @@ pub(super) fn scoped_search_query(query: &str, view: View) -> String {
 /// Whether the list of `query` in `view` finds mail by what of it is in Trash.
 fn shows_only_trash(query: &str, view: View) -> bool {
     view == View::Trash && !names_folder_positively(&flectar_mail_core::search::parse(query.trim()))
+}
+
+/// Whether everything the list of `query` in `view` finds is in Drafts. The
+/// view says so and not the list's title, which a folder of any name can have.
+fn shows_only_drafts(query: &str, view: View) -> bool {
+    use flectar_mail_core::search::{Expr, Filter};
+    fn only_drafts(expr: &Expr) -> bool {
+        match expr {
+            Expr::Filter(filter) => *filter == Filter::In("drafts"),
+            Expr::And(parts) => parts.iter().any(only_drafts),
+            Expr::Or(parts) => !parts.is_empty() && parts.iter().all(only_drafts),
+            Expr::Not(_) | Expr::Text(_) => false,
+        }
+    }
+    let query = scoped_search_query(query, view);
+    if query.is_empty() {
+        return view == View::Drafts;
+    }
+    let parsed = flectar_mail_core::search::parse(&query);
+    parsed.filters.contains(&Filter::In("drafts"))
+        || parsed.expression.as_ref().is_some_and(only_drafts)
 }
 
 pub(super) fn scoped_search_query_for_scope(query: &str, scope: Scope) -> String {
@@ -5795,6 +6233,7 @@ fn summary_to_message(
         cc_people: Vec::new(),
         reply_to_people: Vec::new(),
         reply_to_line: None,
+        repeated_end: Default::default(),
         label: if thread.unread_count > 0 {
             "UNREAD".to_owned()
         } else {
@@ -5819,8 +6258,11 @@ fn summary_to_message(
         can_unsubscribe: false,
         can_block: false,
         reply_list: None,
+        in_drafts: false,
+        in_scheduled: false,
         in_shared_mailbox: false,
         sender_blocked: false,
+        text_repair: Default::default(),
         invitation: None,
         receipt: None,
         returned_receipts: Vec::new(),
@@ -5929,6 +6371,7 @@ fn message_summary_to_message(
         cc_people: Vec::new(),
         reply_to_people: Vec::new(),
         reply_to_line: None,
+        repeated_end: Default::default(),
         label: if message.is_draft {
             "DRAFT".to_owned()
         } else if !message.is_read {
@@ -5955,8 +6398,11 @@ fn message_summary_to_message(
         can_unsubscribe: false,
         can_block: false,
         reply_list: None,
+        in_drafts: false,
+        in_scheduled: false,
         in_shared_mailbox: false,
         sender_blocked: false,
+        text_repair: Default::default(),
         invitation: None,
         receipt: None,
         returned_receipts: Vec::new(),
@@ -6027,7 +6473,11 @@ fn opening_message(
             .filter(|send| drafts().any(|draft| draft.id == send.draft_id))
             .min_by_key(|send| send.send_at)
             .map(|send| send.draft_id),
-        ListedFor::Draft => drafts().next().map(|draft| draft.id),
+        // One in Trash is a draft too, but not what Drafts lists.
+        ListedFor::Draft => drafts()
+            .find(|draft| draft.in_drafts)
+            .or_else(|| drafts().next())
+            .map(|draft| draft.id),
         ListedFor::Mail => None,
     };
     draft.or_else(|| messages.last().map(|message| message.id))
@@ -6087,6 +6537,7 @@ fn detail_to_message(
         cc_people: message.cc.clone(),
         reply_to_people: message.reply_to.clone(),
         reply_to_line: None,
+        repeated_end: Default::default(),
         label: if message.is_draft {
             "DRAFT".to_owned()
         } else if message.is_outgoing {
@@ -6147,8 +6598,11 @@ fn detail_to_message(
             }),
         can_block: !message.is_draft && !message.is_outgoing && message.from.email.contains('@'),
         reply_list: None,
+        in_drafts: message.in_drafts,
+        in_scheduled: false,
         in_shared_mailbox: message.in_shared_mailbox,
         sender_blocked: message.sender_blocked,
+        text_repair: message.text_repair,
         invitation: None,
         receipt: message
             .receipt_request
@@ -6169,7 +6623,10 @@ fn detail_to_message(
         attachment_total: row.attachment_total,
         detached: false,
     };
-    with_send(shown, send)
+    let mut shown = with_send(shown, send);
+    // Also of one sent at once, which isn't among the scheduled ones.
+    shown.send_uncertain |= message.is_draft && message.send_state.as_deref() == Some("uncertain");
+    shown
 }
 
 fn detail_to_conversation_message(
@@ -6187,15 +6644,11 @@ fn detail_to_conversation_message(
     Some(projected)
 }
 
-/// The HTML a message has of its own: not empty, and not its text in a `<pre>`,
-/// which is how the Gmail sync stores a message that has only text, so that it
-/// shows as plain-text mail from other accounts does.
-pub(crate) fn own_html<'a>(html: Option<&'a str>, text: Option<&str>) -> Option<&'a str> {
-    html.filter(|value| !value.trim().is_empty())
-        .filter(|value| !text.is_some_and(|text| is_text_in_pre(value, text)))
-}
-
-fn readable_message_html(html: Option<&str>, text: Option<&str>, snippet: &str) -> String {
+pub(crate) fn readable_message_html(
+    html: Option<&str>,
+    text: Option<&str>,
+    snippet: &str,
+) -> String {
     own_html(html, text)
         .map(str::to_owned)
         .or_else(|| {
@@ -6206,21 +6659,6 @@ fn readable_message_html(html: Option<&str>, text: Option<&str>, snippet: &str) 
         // body row while its MIME sections are in flight. Its preview shows
         // meanwhile.
         .unwrap_or_else(|| text_to_html(display_preview(snippet)))
-}
-
-/// Whether `html` is `text` in a bare `<pre>`, escaped as the Gmail sync
-/// escapes it.
-fn is_text_in_pre(html: &str, text: &str) -> bool {
-    html.strip_prefix("<pre>")
-        .and_then(|html| html.strip_suffix("</pre>"))
-        .is_some_and(|inner| {
-            inner.len() >= text.len()
-                && inner
-                    == text
-                        .replace('&', "&amp;")
-                        .replace('<', "&lt;")
-                        .replace('>', "&gt;")
-        })
 }
 
 pub(crate) fn account_label(account: &Account) -> String {
@@ -6303,6 +6741,44 @@ pub(crate) fn text_to_html_in(text: &str, right_to_left: bool) -> String {
             ..crate::plain_text_view::look()
         },
     )
+}
+
+/// `message` to reply to, forward or edit as new, from `account`, which has
+/// `sender_identities` and sends from `default_sender_email` by default.
+fn compose_source(
+    message: MessageDetail,
+    shows_messages: bool,
+    (account, sender_identities, default_sender_email): (Account, Vec<SenderIdentity>, String),
+) -> ComposeSource {
+    let reply_list = list_to_reply_to(&message, |email| {
+        flectar_mail_core::sender_identities::is_own_address(&sender_identities, email)
+    });
+    let html_body = message.html_body.filter(|html| !html.trim().is_empty());
+    let attachments = files_to_carry(message.attachments, html_body.is_some());
+    ComposeSource {
+        message_id: message.id,
+        account_id: account.id,
+        account_email: account.email,
+        sender_identities,
+        default_sender_email,
+        from: message.from,
+        to: message.to,
+        cc: message.cc,
+        reply_to: message.reply_to,
+        reply_list,
+        subject: message.subject,
+        date: message.date,
+        // A message not read yet is answered with its preview, but not
+        // one whose text is all the messages it carries.
+        text_body: message
+            .text_body
+            .filter(|body| !body.trim().is_empty())
+            .or_else(|| (!shows_messages).then_some(message.snippet))
+            .unwrap_or_default(),
+        html_body,
+        attachments,
+        shows_messages,
+    }
 }
 
 /// The files of a message that a forward, or a copy edited as new, carries:
@@ -6447,11 +6923,13 @@ mod tests {
                 send_state: None,
                 send_error: None,
                 in_spam: false,
+                in_drafts: false,
                 in_shared_mailbox: false,
                 sender_blocked: false,
                 receipt_request: None,
                 returned_receipts: Vec::new(),
                 shows_messages_inside: false,
+                text_repair: Default::default(),
             };
             change(&mut message);
             detail_to_message(&row, &message, &[], true)
@@ -7871,6 +8349,61 @@ mod search_pagination_adapter_tests {
         assert_eq!(kept.unwrap().reply_list, list);
     }
 
+    /// Drafts is the folder with that role, whatever it is called. A folder or
+    /// a label that only has the name holds a draft that Move to can put back,
+    /// and other mail that is no draft.
+    #[tokio::test]
+    async fn drafts_goes_by_its_role_and_not_by_its_name() {
+        let dir = tempfile::tempdir().unwrap();
+        let source = source_with_27_threads(dir.path()).await;
+        source
+            .core
+            .db
+            .write(|conn| {
+                conn.execute_batch(
+                    "INSERT INTO folders (id,account_id,path,role)
+                     VALUES (2,1,'Unfinished','drafts'), (3,1,'Drafts',NULL);
+                     INSERT INTO labels (id,name,color,keyword,position,is_auto)
+                     VALUES (900,'Drafts','#6b7280','OwnDrafts',0,0);
+                     UPDATE messages SET is_draft = 1 WHERE id IN (1, 2);
+                     UPDATE messages SET folder_id = 2 WHERE id = 1;
+                     UPDATE messages SET folder_id = 3 WHERE id IN (2, 3);
+                     UPDATE message_folders SET folder_id = 2 WHERE message_id = 1;
+                     UPDATE message_folders SET folder_id = 3 WHERE message_id IN (2, 3);
+                     INSERT INTO message_labels (message_id,label_id) VALUES (2,900), (3,900);",
+                )?;
+                Ok(())
+            })
+            .await
+            .unwrap();
+        let label = Scope::Label {
+            kind: LabelKind::of(false, None),
+            id: 900,
+        };
+        for grouping in [MailGrouping::Messages, MailGrouping::Conversations] {
+            source.set_grouping(grouping);
+            // Each row's id, whether it is in Drafts, and whether it is
+            // listed as a draft.
+            let rows = async |scope| {
+                let page = source.load_page(scope, "", None, 25, false).await.unwrap();
+                page.messages
+                    .iter()
+                    .map(|row| (row.id, row.in_drafts, row.label == "DRAFT"))
+                    .collect::<Vec<_>>()
+            };
+            assert_eq!(rows(Scope::Folder(2)).await, [(1, true, true)]);
+            assert_eq!(
+                rows(Scope::Unified(StandardMailbox::Drafts)).await,
+                [(1, true, true)]
+            );
+            // A conversation is listed for its mail there, not for a draft.
+            let draft = grouping == MailGrouping::Messages;
+            let named = [(3, false, false), (2, false, draft)];
+            assert_eq!(rows(Scope::Folder(3)).await, named);
+            assert_eq!(rows(label).await, named);
+        }
+    }
+
     #[tokio::test]
     async fn a_refresh_looks_for_the_open_conversation_past_its_rows() {
         let dir = tempfile::tempdir().unwrap();
@@ -8252,8 +8785,37 @@ mod account_removal_snapshot_tests {
             Ok(())
         }).await.unwrap();
     }
+    /// The files store can't be read, so the account stays.
     #[tokio::test]
-    async fn account_removal_failure_preserves_account_and_invalidates_old_snapshots() {
+    async fn account_removal_failure_preserves_account() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = Paths::for_tests(dir.path());
+        paths.ensure().unwrap();
+        std::fs::write(paths.files_db_file(), [0xA5; 2 * 4096]).unwrap();
+        let source = CoreMailSource::start(
+            paths,
+            Arc::new(DevelopmentFileCredentialStore::new(
+                dir.path().join("credentials.json"),
+            )),
+            Arc::new(flectar_mail_core::oauth::redirect::LoopbackRedirectBroker::default()),
+        )
+        .await
+        .unwrap();
+        seed(&source).await;
+        let before = source.account_revision();
+        let result = source.remove_account(1).await;
+        assert!(result.is_err());
+        let after = source.load_account_snapshot().await.unwrap();
+        assert!(!crate::account_controller::account_was_removed(
+            1,
+            &result,
+            Some(&after)
+        ));
+        assert_eq!(after.accounts.len(), 1);
+        assert_ne!(source.account_revision(), before);
+    }
+    #[tokio::test]
+    async fn account_removal_with_a_locked_keyring_invalidates_old_snapshots() {
         let dir = tempfile::tempdir().unwrap();
         let store = Arc::new(FailingCredentials {
             inner: DevelopmentFileCredentialStore::new(dir.path().join("credentials.json")),
@@ -8276,22 +8838,21 @@ mod account_removal_snapshot_tests {
             .load_page(Scope::UNIFIED_INBOX, "", None, 50, false)
             .await
             .unwrap();
+        // A locked keyring keeps the sign-in for now, and not the account.
         store.fail.store(true, Ordering::Relaxed);
         let result = source.remove_account(1).await;
         assert!(result.is_err());
         let after = source.load_account_snapshot().await.unwrap();
-        assert!(!crate::account_controller::account_was_removed(
+        assert!(crate::account_controller::account_was_removed(
             1,
             &result,
             Some(&after)
         ));
-        assert_eq!(after.accounts.len(), 1);
+        assert!(after.accounts.is_empty());
         assert_ne!(source.account_revision(), before.revision);
         assert_ne!(source.account_revision(), metadata.account_revision);
         assert_ne!(source.account_revision(), page.account_revision);
         store.fail.store(false, Ordering::Relaxed);
-        source.remove_account(1).await.unwrap();
-        assert!(source.load_accounts().await.unwrap().is_empty());
         // Account IDs may be reused by SQLite. Revisions must not act as
         // permanent tombstones that hide a newly connected account.
         seed(&source).await;
@@ -8351,6 +8912,20 @@ mod account_removal_snapshot_tests {
     }
 
     #[test]
+    fn a_list_is_of_drafts_by_its_view_or_by_what_its_search_keeps() {
+        let drafts = |query| shows_only_drafts(query, View::Drafts);
+        assert!(drafts("") && drafts("  ") && drafts("plan") && drafts("plan OR trip"));
+        assert!(!drafts("in:anywhere plan") && !drafts("in:inbox plan"));
+        let inbox = |query| shows_only_drafts(query, View::Inbox);
+        assert!(inbox("in:drafts") && inbox("in:drafts (plan OR trip)"));
+        assert!(inbox("(in:drafts plan) OR (in:drafts trip)"));
+        assert!(!inbox("") && !inbox("drafts") && !inbox("-in:drafts plan"));
+        // OR binds tighter than the space between parts.
+        assert!(inbox("in:drafts plan OR trip") && !inbox("(in:drafts plan) OR trip"));
+        assert!(!inbox("in:drafts OR in:sent"));
+    }
+
+    #[test]
     fn archive_follows_the_list_and_what_the_row_has() {
         use Archivable::{Elsewhere, Inbox, Never, None as Nothing};
         let resolved = |view, folder_id| ScopeResolution {
@@ -8371,10 +8946,6 @@ mod account_removal_snapshot_tests {
             archives(list("", View::Inbox)),
             [Some(ArchiveFrom::Inbox); 3]
         );
-        assert_eq!(
-            archives(list("", View::Drafts)),
-            [Some(ArchiveFrom::Drafts); 3]
-        );
         let folder = ArchiveList::of("", &resolved(View::All, Some(7)));
         assert_eq!(archives(folder), [Some(ArchiveFrom::Folder(7)); 3]);
         // Conversations in Archive, Sent and All Mail can have mail in the
@@ -8388,7 +8959,7 @@ mod account_removal_snapshot_tests {
         ] {
             assert_eq!(archives(list), [None, None, Some(ArchiveFrom::Inbox)]);
         }
-        for view in [View::Trash, View::Spam, View::Scheduled] {
+        for view in [View::Drafts, View::Trash, View::Spam, View::Scheduled] {
             assert_eq!(archives(list("", view)), none);
         }
         let wherever = Some(ArchiveFrom::Wherever);
@@ -8405,6 +8976,11 @@ mod account_removal_snapshot_tests {
         // A search started in Trash or Spam finds only the mail there.
         assert_eq!(archives(list("invoice", View::Trash)), none);
         assert_eq!(archives(list("invoice", View::Spam)), none);
+        // One of Drafts finds only drafts, wherever it was started.
+        assert_eq!(archives(list("invoice", View::Drafts)), none);
+        assert_eq!(archives(list("in:drafts invoice", View::Inbox)), none);
+        let elsewhere = archives(list("in:anywhere invoice", View::Drafts));
+        assert_eq!(elsewhere, [None, wherever, wherever]);
 
         // Gmail's mail outside the Inbox is archived already.
         let label = |archivable| MailMessage {
@@ -8425,6 +9001,12 @@ mod account_removal_snapshot_tests {
             ..row(ArchiveList::Wherever, Nothing)
         };
         assert_eq!(snoozed.archives(), wherever);
+        // But not of a draft in Drafts.
+        let draft = MailMessage {
+            rights: RowRights::ALL.for_drafts(false),
+            ..snoozed
+        };
+        assert_eq!(draft.archives(), None);
 
         // Mail kept on this device is in no list to archive.
         for list in [folder, list("", View::Starred), list("invoice", View::All)] {
@@ -8438,7 +9020,11 @@ mod account_removal_snapshot_tests {
     }
 
     #[test]
-    fn search_query_is_scoped_to_trash_or_spam_view() {
+    fn search_query_is_scoped_to_trash_spam_or_drafts_view() {
+        assert_eq!(
+            scoped_search_query("invoice", View::Drafts),
+            "in:drafts (invoice)"
+        );
         assert_eq!(
             scoped_search_query("invoice", View::Trash),
             "in:trash (invoice)"

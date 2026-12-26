@@ -9,6 +9,13 @@ export struct Shortcut {
     character: bool,
 }
 
+// A key that puts the label at a place on mail and takes it off, or with
+// number 0 the one that takes all labels off.
+export struct LabelKey {
+    number: int,
+    shortcut: Shortcut,
+}
+
 // What a key pressed in the shortcut editor would do for an action.
 export struct ShortcutCheck {
     // "add" when the key is free, "taken" when `other` has it, "same" when
@@ -99,6 +106,32 @@ export global Shortcuts {
         ? [{ keys: @keys(Shift + F5) }, { keys: @keys(Control + Shift + N) }]
         : [{ keys: @keys(Shift + F5) }];
 
+    // Labels by their place in Manage labels (src/label_keys.rs), and all
+    // of a message's labels.
+    in property <[Shortcut]> label-1: [{ keys: @keys(Digit1), character: true }];
+    in property <[Shortcut]> label-2: [{ keys: @keys(Digit2), character: true }];
+    in property <[Shortcut]> label-3: [{ keys: @keys(Digit3), character: true }];
+    in property <[Shortcut]> label-4: [{ keys: @keys(Digit4), character: true }];
+    in property <[Shortcut]> label-5: [{ keys: @keys(Digit5), character: true }];
+    in property <[Shortcut]> label-6: [{ keys: @keys(Digit6), character: true }];
+    in property <[Shortcut]> label-7: [{ keys: @keys(Digit7), character: true }];
+    in property <[Shortcut]> label-8: [{ keys: @keys(Digit8), character: true }];
+    in property <[Shortcut]> label-9: [{ keys: @keys(Digit9), character: true }];
+    in property <[Shortcut]> labels-none: [{ keys: @keys(Digit0), character: true }];
+    // Every key of those ten actions, which Rust keeps in step with them.
+    in property <[LabelKey]> label-keys: [
+        { number: 1, shortcut: { keys: @keys(Digit1), character: true } },
+        { number: 2, shortcut: { keys: @keys(Digit2), character: true } },
+        { number: 3, shortcut: { keys: @keys(Digit3), character: true } },
+        { number: 4, shortcut: { keys: @keys(Digit4), character: true } },
+        { number: 5, shortcut: { keys: @keys(Digit5), character: true } },
+        { number: 6, shortcut: { keys: @keys(Digit6), character: true } },
+        { number: 7, shortcut: { keys: @keys(Digit7), character: true } },
+        { number: 8, shortcut: { keys: @keys(Digit8), character: true } },
+        { number: 9, shortcut: { keys: @keys(Digit9), character: true } },
+        { number: 0, shortcut: { keys: @keys(Digit0), character: true } },
+    ];
+
     in property <[Shortcut]> previous-message: [{ keys: @keys(UpArrow) }];
     in property <[Shortcut]> next-message: [{ keys: @keys(DownArrow) }];
     in property <[Shortcut]> open-message: [{ keys: @keys(Return) }];
@@ -169,14 +202,20 @@ export global Shortcuts {
     // Whether a pressed key's text is a character to type, not a named key.
     pure callback types(string) -> bool;
 
-    // An action's first key that works now, as menus show it. Actions have
+    // The place of an action's first key that works now, or -1. Actions have
     // `most-keys` keys at most.
+    public pure function first-on(list: [Shortcut]) -> int {
+        if list.length > 0 && on(list[0]) { return 0; }
+        if list.length > 1 && on(list[1]) { return 1; }
+        if list.length > 2 && on(list[2]) { return 2; }
+        if list.length > 3 && on(list[3]) { return 3; }
+        return -1;
+    }
+
+    // An action's first key that works now, as menus show it.
     public pure function menu-text(list: [Shortcut]) -> string {
-        if list.length > 0 && on(list[0]) { return KeyboardKeys.text(list[0].keys); }
-        if list.length > 1 && on(list[1]) { return KeyboardKeys.text(list[1].keys); }
-        if list.length > 2 && on(list[2]) { return KeyboardKeys.text(list[2].keys); }
-        if list.length > 3 && on(list[3]) { return KeyboardKeys.text(list[3].keys); }
-        return "";
+        let first = first-on(list);
+        return first < 0 ? "" : KeyboardKeys.text(list[first].keys);
     }
 
     // An action's keys by its name, for the editor.
@@ -201,6 +240,16 @@ export global Shortcuts {
         if action == "undo" { return undo; }
         if action == "check-mail" { return check-mail; }
         if action == "check-all-mail" { return check-all-mail; }
+        if action == "label-1" { return label-1; }
+        if action == "label-2" { return label-2; }
+        if action == "label-3" { return label-3; }
+        if action == "label-4" { return label-4; }
+        if action == "label-5" { return label-5; }
+        if action == "label-6" { return label-6; }
+        if action == "label-7" { return label-7; }
+        if action == "label-8" { return label-8; }
+        if action == "label-9" { return label-9; }
+        if action == "labels-none" { return labels-none; }
         if action == "previous-message" { return previous-message; }
         if action == "next-message" { return next-message; }
         if action == "open-message" { return open-message; }
@@ -243,6 +292,16 @@ export global Shortcuts {
         if action == "undo" { return @tr("Take back a message just sent"); }
         if action == "check-mail" { return @tr("Check for new mail"); }
         if action == "check-all-mail" { return @tr("Check every account for new mail"); }
+        if action == "label-1" { return @tr("Add or remove label {}", 1); }
+        if action == "label-2" { return @tr("Add or remove label {}", 2); }
+        if action == "label-3" { return @tr("Add or remove label {}", 3); }
+        if action == "label-4" { return @tr("Add or remove label {}", 4); }
+        if action == "label-5" { return @tr("Add or remove label {}", 5); }
+        if action == "label-6" { return @tr("Add or remove label {}", 6); }
+        if action == "label-7" { return @tr("Add or remove label {}", 7); }
+        if action == "label-8" { return @tr("Add or remove label {}", 8); }
+        if action == "label-9" { return @tr("Add or remove label {}", 9); }
+        if action == "labels-none" { return @tr("Remove all labels"); }
         if action == "previous-message" { return @tr("Previous message"); }
         if action == "next-message" { return @tr("Next message"); }
         if action == "open-message" { return @tr("Open message"); }
