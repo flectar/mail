@@ -119,11 +119,9 @@ async fn a_shared_mailbox_has_the_calendars_and_contacts_of_its_account() {
     }
 }
 
-/// The worker of a shared mailbox, which signs in as the account that opens
-/// it, has its calendars and contacts sync as that of any account.
-#[tokio::test]
-async fn a_shared_mailbox_brings_its_calendars_and_contacts() {
-    let (_dir, ctx, _) = mailbox_fixture().await;
+/// The shared mailbox, on a server its worker can sign in to.
+async fn mailbox_on_a_server() -> (tempfile::TempDir, SyncCtx, Mock, AccountConfig) {
+    let (dir, ctx, _) = mailbox_fixture().await;
     let nothing = json!({
         "created": [], "updated": [], "destroyed": [], "hasMoreChanges": false
     });
@@ -152,11 +150,14 @@ async fn a_shared_mailbox_brings_its_calendars_and_contacts() {
     .unwrap();
     config.settings.check_interval = crate::models::CheckInterval::Manual;
     crate::db::testutil::store_settings(&ctx.db, &config).await;
+    (dir, ctx, mock, config)
+}
 
-    let mut nudges = ctx.calendars.watch(1).await;
-    let (_commands, rx) = mpsc::channel(4);
-    let (_contacts, contacts_rx) = mpsc::channel(1);
-    let (_settings, settings) = watch::channel(config.settings.clone());
+/// Starts its worker, which runs while the second value is kept.
+fn start_worker(ctx: &SyncCtx, config: AccountConfig) -> (tokio::task::JoinHandle<()>, impl Sized) {
+    let (commands, rx) = mpsc::channel(4);
+    let (contacts, contacts_rx) = mpsc::channel(1);
+    let (changes, settings) = watch::channel(config.settings.clone());
     let worker = tokio::spawn(actor(
         ctx.clone(),
         config,
@@ -171,6 +172,16 @@ async fn a_shared_mailbox_brings_its_calendars_and_contacts() {
             mpsc::channel::<()>(1).1,
         ),
     ));
+    (worker, (commands, contacts, changes))
+}
+
+/// The worker of a shared mailbox, which signs in as the account that opens
+/// it, has its calendars and contacts sync as that of any account.
+#[tokio::test]
+async fn a_shared_mailbox_brings_its_calendars_and_contacts() {
+    let (_dir, ctx, mock, config) = mailbox_on_a_server().await;
+    let mut nudges = ctx.calendars.watch(1).await;
+    let (worker, _kept) = start_worker(&ctx, config);
     // The calendar task takes over from the nudge.
     tokio::time::timeout(Duration::from_secs(20), nudges.recv())
         .await
@@ -192,6 +203,23 @@ async fn a_shared_mailbox_brings_its_calendars_and_contacts() {
     for method in ["CalendarEvent/query", "ContactCard/query"] {
         assert_eq!(asked_of(&mock, method), ["mail-account"], "{method}");
     }
+    worker.abort();
+    mock.task.abort();
+}
+
+/// A check of a shared mailbox shows that the server of its sign-in is there,
+/// also when the mailbox itself doesn't use push.
+#[tokio::test]
+async fn a_shared_mailbox_tells_the_push_of_its_sign_in_that_it_got_through() {
+    let (_dir, ctx, mock, mut config) = mailbox_on_a_server().await;
+    config.settings.push = false;
+    crate::db::testutil::store_settings(&ctx.db, &config).await;
+    let _listener = ctx.push_hubs.listen(&ctx, 2);
+    let mut checks = ctx.push_hubs.checks(2);
+    let (worker, _kept) = start_worker(&ctx, config);
+    tokio::time::timeout(Duration::from_secs(20), checks.wait())
+        .await
+        .expect("the hub never hears of it");
     worker.abort();
     mock.task.abort();
 }
