@@ -296,7 +296,9 @@ async fn bulk_writes_stay_in_their_folder_and_recheck_the_shrinking_set() {
         empty(),
     ])
     .await;
-    mail.mark_folder_read("inbox", 1000).await.unwrap();
+    mail.mark_folder_read("inbox", 1000, &mut Vec::new())
+        .await
+        .unwrap();
     mail.empty_trash().await.unwrap();
     let requests = mock.finish().await;
     assert!(
@@ -1080,7 +1082,9 @@ async fn mail_left_unread_does_not_hold_up_the_rest_of_its_folder() {
     replies.extend([refused(50..61), asks(50..61), status(200), refused(50..60)]);
     replies.extend([page(0..50), page(50..60), page(0..0)]);
     let (_dir, mut mock, mail) = mailbox(replies).await;
-    let left = mail.mark_folder_read("inbox", 1000).await.unwrap();
+    let mut left = Vec::new();
+    let marked = mail.mark_folder_read("inbox", 1000, &mut left).await;
+    marked.unwrap();
     assert_eq!(left, (0..60).map(|id| format!("m{id}")).collect::<Vec<_>>());
     let requests = mock.finish().await;
     let lists = requests
@@ -1101,10 +1105,30 @@ async fn mail_left_unread_does_not_hold_up_the_rest_of_its_folder() {
 }
 
 #[tokio::test]
+async fn marking_a_folder_read_names_what_it_left_even_if_it_breaks_off() {
+    let (_dir, mut mock, mail) = mailbox(vec![
+        Reply::json(json!({"value":[{"id":"a"},{"id":"b"}]})),
+        answers(&[(0, 403, Value::Null), (1, 400, Value::Null)]),
+        Reply::json(receipt("b", true)),
+        status(400),
+    ])
+    .await;
+    let mut left = Vec::new();
+    let marked = mail.mark_folder_read("inbox", 1000, &mut left).await;
+    assert!(matches!(marked, Err(CoreError::ExchangeRefused(_))));
+    assert_eq!(left, ["b"]);
+    mock.finish().await;
+}
+
+#[tokio::test]
 async fn a_folder_that_is_not_marked_ends_the_try() {
     let list = || Reply::json(json!({"value":[{"id":"a"}]}));
     let (_dir, mut mock, mail) = mailbox(vec![list(), status(200), list()]).await;
-    assert!(mail.mark_folder_read("inbox", 1000).await.is_err());
+    assert!(
+        mail.mark_folder_read("inbox", 1000, &mut Vec::new())
+            .await
+            .is_err()
+    );
     mock.finish().await;
 }
 

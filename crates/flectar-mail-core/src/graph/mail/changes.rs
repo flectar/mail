@@ -397,25 +397,30 @@ impl Mail {
             .await
     }
 
-    /// Marks read what `folder` received before the time `before`, and returns
-    /// the IDs of what stays unread there (see [`Marked::LeftUnread`]).
-    pub(crate) async fn mark_folder_read(&self, folder: &str, before: i64) -> Result<Vec<String>> {
+    /// Marks read what `folder` received before the time `before`. The IDs of
+    /// what stays unread there (see [`Marked::LeftUnread`]) go into `left`,
+    /// even if this breaks off.
+    pub(crate) async fn mark_folder_read(
+        &self,
+        folder: &str,
+        before: i64,
+        left: &mut Vec<String>,
+    ) -> Result<()> {
         let date = chrono::DateTime::from_timestamp_millis(before)
             .ok_or_else(|| invalid("mark-read date"))?
             .to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
         let filter = format!("isRead eq false and receivedDateTime lt {date}");
-        let mut left = Vec::new();
         let mut previous = Vec::new();
         loop {
             // What was left unread comes again, and can fill whole pages.
             let mut skip = 0;
             let ids = loop {
                 let mut ids = match self.ids_from(folder, Some(&filter), skip).await {
-                    Err(CoreError::NotFound(_)) => return Ok(left),
+                    Err(CoreError::NotFound(_)) => return Ok(()),
                     result => result?,
                 };
                 if ids.is_empty() {
-                    return Ok(left);
+                    return Ok(());
                 }
                 skip += ids.len();
                 ids.retain(|id| !left.contains(id));
@@ -430,13 +435,15 @@ impl Mail {
             let messages = Vec::from_iter(ids.into_iter().map(|id| (id, Marks::READ)));
             for part in messages.chunks(BATCH_MOST) {
                 let results = self.mark_in(Some(folder), part).await?;
+                let mut went = Ok(());
                 for ((id, _), result) in part.iter().zip(results) {
                     match result {
                         Ok(Marked::LeftUnread) => left.push(id.clone()),
                         Ok(Marked::Done) | Err(CoreError::NotFound(_)) => previous.push(id.clone()),
-                        Err(error) => return Err(error),
+                        Err(error) => went = went.and(Err(error)),
                     }
                 }
+                went?;
             }
         }
     }

@@ -1103,6 +1103,15 @@ async fn marking_a_folder_read_notes_what_stays_unread_on_the_server() {
         refused(),
         asks_for_receipt(),
         refused(),
+        // The first try breaks off here.
+        Response {
+            status: 503,
+            body: Value::Null,
+        },
+        list(&["stable"]),
+        refused(),
+        asks_for_receipt(),
+        refused(),
         list(&["stable"]),
         list(&[]),
         delta(FOLDERS, vec![]),
@@ -1128,6 +1137,8 @@ async fn marking_a_folder_read_notes_what_stays_unread_on_the_server() {
     });
     queued.await.unwrap();
     f.actions().await;
+    assert!(only_here(&f).await);
+    f.try_again().await;
     assert!(f.unfinished().await.is_empty());
     f.pass().await;
     assert_eq!(f.messages().await, [kept("Inbox", "Plan", true, true)]);

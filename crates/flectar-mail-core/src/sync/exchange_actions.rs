@@ -180,9 +180,10 @@ async fn mark_folder_read(
     };
     let client = match client {
         Mailbox::Graph(graph) => {
-            let left = graph.mark_folder_read(&folder, before).await?;
+            let mut left = Vec::new();
+            let went = graph.mark_folder_read(&folder, before, &mut left).await;
             if left.is_empty() {
-                return Ok(());
+                return went;
             }
             let noted = ctx.db.write(move |conn| {
                 let tx = conn.transaction()?;
@@ -194,7 +195,7 @@ async fn mark_folder_read(
                 tx.commit()?;
                 Ok(())
             });
-            return noted.await;
+            return noted.await.and(went);
         }
         Mailbox::Ews(client) => client,
     };
