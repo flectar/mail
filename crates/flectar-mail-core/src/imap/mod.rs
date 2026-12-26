@@ -2950,7 +2950,8 @@ pub enum IdleOutcome<C> {
 
 /// Enter IDLE on the currently-selected mailbox and wait until the server
 /// reports activity, `max` elapses, or a command arrives on `rx` - whichever
-/// comes first. Always leaves IDLE (`DONE`) on the happy path so the returned
+/// comes first. The lines a server sends to keep the connection alive don't
+/// make `max` start again. Always leaves IDLE (`DONE`) on the happy path so the returned
 /// session is reusable. On any IMAP/IO error the session is consumed and `Err`
 /// is returned; the caller must reconnect. After a command that `returns`
 /// names, which says that the network came back, a dead connection shows it
@@ -2971,6 +2972,9 @@ pub async fn idle_wait<C>(
     })
     .await?;
 
+    // `wait_with_timeout` starts its own time again with every line, so on a
+    // server that sends "* OK Still here" more often it never ends.
+    let ends = tokio::time::Instant::now() + max;
     // The wait future borrows `idle` mutably and `done()` consumes it, so the
     // future and its StopSource must live only inside this block and be dropped
     // before we call `done()`. `_stop` is named (not a bare `_`) so it is NOT
@@ -2979,6 +2983,8 @@ pub async fn idle_wait<C>(
         let (wait_fut, _stop) = idle.wait_with_timeout(max);
         tokio::pin!(wait_fut);
         tokio::select! {
+            // A push that came by then goes first, as it says what changed.
+            biased;
             res = &mut wait_fut => match res {
                 Ok(IdleResponse::NewData(data)) => {
                     IdleOutcome::Activity(MailboxChange::of(data.parsed()))
@@ -2994,6 +3000,7 @@ pub async fn idle_wait<C>(
                 Some(c) => IdleOutcome::Command(c),
                 None => IdleOutcome::ChannelClosed,
             },
+            () = tokio::time::sleep_until(ends) => IdleOutcome::Timeout,
         }
     };
 
@@ -3028,6 +3035,77 @@ pub fn uid_set(uids: &[u32]) -> String {
         i += 1;
     }
     parts.join(",")
+}
+
+#[cfg(test)]
+mod idle_tests {
+    use super::{IdleOutcome, Session, idle_wait};
+    use crate::net::MailStream;
+    use std::time::Duration;
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+    use tokio::net::{TcpListener, TcpStream};
+    use tokio::sync::mpsc;
+
+    /// A server that says it is still there every 20 ms of IDLE, and passes
+    /// on what it is asked.
+    async fn talkative() -> (Session, mpsc::UnboundedReceiver<String>) {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let (tell, asked) = mpsc::unbounded_channel();
+        tokio::spawn(async move {
+            let (tcp, _) = listener.accept().await.unwrap();
+            let (read, mut write) = tcp.into_split();
+            let mut lines = BufReader::new(read).lines();
+            let mut idle = None;
+            loop {
+                let line = tokio::select! {
+                    line = lines.next_line() => line,
+                    () = tokio::time::sleep(Duration::from_millis(20)), if idle.is_some() => {
+                        if write.write_all(b"* OK Still here\r\n").await.is_err() {
+                            return;
+                        }
+                        continue;
+                    }
+                };
+                let Ok(Some(line)) = line else { return };
+                let (tag, verb) = line.split_once(' ').unwrap_or(("", &line));
+                let reply = match verb {
+                    "IDLE" => {
+                        idle = Some(tag.to_owned());
+                        "+ idling\r\n".to_owned()
+                    }
+                    "DONE" => format!("{} OK done\r\n", idle.take().unwrap()),
+                    _ => format!("{tag} OK done\r\n"),
+                };
+                let _ = tell.send(verb.split(' ').next().unwrap().to_owned());
+                if write.write_all(reply.as_bytes()).await.is_err() {
+                    return;
+                }
+            }
+        });
+        let stream = MailStream::Plain(TcpStream::connect(address).await.unwrap());
+        let login = async_imap::Client::new(stream).login("user", "pass").await;
+        let Ok(session) = login else {
+            panic!("no login");
+        };
+        (session, asked)
+    }
+
+    #[tokio::test]
+    async fn lines_that_keep_the_connection_alive_dont_put_off_the_end_of_the_wait() {
+        let (session, mut asked) = talkative().await;
+        let (_commands, mut rx) = mpsc::channel::<()>(1);
+        let wait = idle_wait(session, &mut rx, Duration::from_millis(300), |()| false);
+        let (mut session, outcome) = tokio::time::timeout(Duration::from_secs(20), wait)
+            .await
+            .expect("the wait never ended")
+            .unwrap();
+        assert!(matches!(outcome, IdleOutcome::Timeout));
+        session.noop().await.unwrap();
+        for verb in ["LOGIN", "IDLE", "DONE", "NOOP"] {
+            assert_eq!(asked.recv().await.as_deref(), Some(verb));
+        }
+    }
 }
 
 #[cfg(test)]
