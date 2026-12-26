@@ -891,8 +891,9 @@ impl GpuEmailRenderer {
 
     /// Once painting stops, give back the CPU painter's working memory. Its
     /// render context keeps every buffer at the size the busiest tile needed.
-    /// Resizing builds a new context and keeps the converted images and
-    /// prepared glyphs, so the next tile only allocates the buffers again.
+    /// Resizing builds a new context and keeps the prepared glyphs. Its copies
+    /// of the pictures it painted go as well, as the document has them, so the
+    /// next tile converts those it shows again.
     pub fn release_paint_buffers(&mut self) {
         // Like the idle hook with the renderer, skip a backend in use.
         let Ok(mut backend) = self.backend.try_borrow_mut() else {
@@ -901,6 +902,7 @@ impl GpuEmailRenderer {
         if let Some(painter) = backend.cpu_painter.as_mut() {
             let (width, height) = painter.size;
             painter.renderer.resize(width, height);
+            painter.renderer.clear_image_cache();
         }
     }
 
