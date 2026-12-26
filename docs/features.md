@@ -1069,7 +1069,9 @@ background and start at sign-in through the desktop's Background portal.
 **Make default** under **Default email app** has Flectar Mail open the email
 links in browsers and other apps, as a new message for you to review. Windows
 opens Default apps in Windows Settings for you to choose Flectar Mail there, and
-macOS asks you to confirm the change.
+macOS asks you to confirm the change. On Android, choose Flectar Mail when you
+tap an email link, or share text, photos and files to it from another app. Each
+opens as a new message too, and nothing is sent until you send it.
 
 ## Calendar, contacts, and files
 

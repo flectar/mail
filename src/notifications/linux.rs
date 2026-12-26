@@ -877,7 +877,7 @@ mod imp {
         fn the_desktop_can_quit_the_app_and_hears_of_unknown_actions() {
             let (requests, received) = mpsc::channel();
             let requests = Mutex::new(requests);
-            serve_requests(move |request| {
+            let _serving = serve_requests(move |request| {
                 let _ = requests.lock().unwrap().send(request);
             });
 
