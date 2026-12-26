@@ -2577,6 +2577,7 @@ dependencies = [
  "rmcp",
  "roxmltree",
  "rspolib",
+ "rustix 1.1.7",
  "seccompiler",
  "semver",
  "serde",

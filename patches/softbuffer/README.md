@@ -1,4 +1,50 @@
+## Sources and adaptation
+
+`crates/softbuffer` is the published 0.4.8 archive, revision
+`d871852faa1137d4615b99b9ad31c3ba80f345b5`, plus one patch, which is ours.
+
+`0040-wayland-one-buffer-at-rest.patch` has one rule for all compositors, and
+nothing in it asks which one is running:
+
+- A frame goes into the buffer that is shown if the compositor has released it,
+  so it only draws its own changes. The releases that have arrived are read
+  first. If neither buffer is released, the first release decides.
+- Otherwise it goes into the other buffer. If that one is empty or older than
+  the last two frames, it first becomes a copy of the one shown, if both have
+  the same size.
+- `Surface::release_spare_memory` gives back the pages of the buffer that isn't
+  shown and those past the end of the picture that is. It punches a hole in
+  their files, which keep their size, so a compositor that maps them reads
+  zeros there and gets no error. Flectar Mail calls it once the window rests.
+- A buffer that gets another size counts as empty. Before, it kept its age,
+  though its rows no longer matched.
+
 `0042-dependency-scanner.patch` lists eight dependencies that `cargo machete`
 can't see used: `wayland-backend` and `wayland-sys`, which only the features
 name, and six for tests and examples that the published archive leaves out.
 
+## Verification and removal
+
+```sh
+python3 scripts/verify-softbuffer.py
+cargo test --locked --test window_buffers
+cargo test --locked --test x11_frames
+```
+
+The verifier downloads the checksum-pinned archive, checks its revision, applies
+the patches, and compares every file with the vendored crate. It also checks that
+the root, Android and OHOS workspaces patch the crate and that their lockfiles
+resolve it locally. The test copies and gives back pages and compares frames
+drawn into either buffer with whole ones. The other draws thousands of frames
+on an Xvfb of its own, resizes and drops surfaces, and checks that no memory is
+kept, that a window shows the same when its buffer is given back between
+frames, and that the first of them brings the buffer back.
+
+Patch 0041 goes once a softbuffer release keeps the cookie from being dropped.
+When a release also draws into a released front buffer and can give back
+the other one, remove the vendored crate and this directory, the manifest
+patches in the three workspaces, the `.gitignore` and `.gitattributes` entries,
+the notice in `THIRD_PARTY_NOTICES.md`, the verifier and its CI step, and move
+`release_spare_memory` in `crates/i-slint-backend-winit/renderer/sw.rs` to its
+call. Then update the three lockfiles and
+`packaging/flatpak/cargo-sources.json`.

@@ -117,6 +117,13 @@ window can copy a whole row, as it can already blend one. Without a copy of its
 own it goes pixel by pixel as before. Flectar Mail's window has one, in patch
 0040 of `patches/slint-winit`.
 
+`0041-frames-in-either-of-two-buffers.patch` is ours. A window can draw one
+frame over the last one and the next over the one before it, as Flectar Mail's
+does on Wayland with the patched softbuffer. The renderer keeps track of the
+changes across the two, where it drew the whole window for each switch and
+missed the changes of a frame drawn over the last one.
+`tests/window_buffers.rs` compares such frames with whole ones.
+
 `Cargo.toml.orig` is kept unchanged for provenance. The standalone lockfile is
 omitted, and the application lockfiles resolve the patched crate.
 

@@ -125,6 +125,15 @@ macro_rules! make_dispatch {
                     )*
                 }
             }
+
+            fn release_spare_memory(&mut self) -> bool {
+                match self {
+                    $(
+                        $(#[$attr])*
+                        Self::$name(inner) => inner.release_spare_memory(),
+                    )*
+                }
+            }
         }
 
         impl<D: fmt::Debug, W: fmt::Debug> fmt::Debug for SurfaceDispatch<D, W> {

@@ -1,0 +1,69 @@
+diff --git a/crates/i-slint-renderer-software/api.rs b/crates/i-slint-renderer-software/api.rs
+index 84f54d391..ace7662e5 100644
+--- a/crates/i-slint-renderer-software/api.rs
++++ b/crates/i-slint-renderer-software/api.rs
+@@ -195,7 +195,7 @@ pub struct SoftwareRenderer {
+     pub(crate) repaint_buffer_type: Cell<RepaintBufferType>,
+     pub(crate) dirty_region_alignment: Cell<DirtyRegionAlignment>,
+     /// This is the area which was dirty on the previous frame.
+-    /// Only used if repaint_buffer_type == RepaintBufferType::SwappedBuffers
++    /// Only read if repaint_buffer_type == RepaintBufferType::SwappedBuffers
+     pub(crate) prev_frame_dirty: Cell<DirtyRegion>,
+     pub(crate) partial_rendering_state: PartialRenderingState,
+     pub(crate) maybe_window_adapter: RefCell<Option<Weak<dyn i_slint_core::window::WindowAdapter>>>,
+@@ -248,7 +248,13 @@ impl SoftwareRenderer {
+     ///
+     /// This may clear the internal caches
+     pub fn set_repaint_buffer_type(&self, repaint_buffer_type: RepaintBufferType) {
+-        if self.repaint_buffer_type.replace(repaint_buffer_type) != repaint_buffer_type {
++        let old = self.repaint_buffer_type.replace(repaint_buffer_type);
++        // The buffer may hold the last frame one time and the one before it another time. What
++        // changed since is known in both cases.
++        if old != repaint_buffer_type
++            && (old == RepaintBufferType::NewBuffer
++                || repaint_buffer_type == RepaintBufferType::NewBuffer)
++        {
+             self.partial_rendering_state.clear_cache();
+         }
+     }
+diff --git a/crates/i-slint-renderer-software/lib.rs b/crates/i-slint-renderer-software/lib.rs
+index 47b39514f..2405076ab 100644
+--- a/crates/i-slint-renderer-software/lib.rs
++++ b/crates/i-slint-renderer-software/lib.rs
+@@ -680,6 +680,7 @@ impl SoftwareRenderer {
+         factor: ScaleFactor,
+         size: PhysicalSize,
+     ) -> PhysicalRegion {
++        let mut changed = None;
+         match self.repaint_buffer_type.get() {
+             RepaintBufferType::NewBuffer => {
+                 // NewBuffer always redraws the full screen, so skip dirty region
+@@ -688,12 +689,12 @@ impl SoftwareRenderer {
+                 self.partial_rendering_state.clear_cache();
+             }
+             RepaintBufferType::ReusedBuffer => {
+-                self.partial_rendering_state.apply_dirty_region(
++                changed = Some(self.partial_rendering_state.apply_dirty_region(
+                     renderer,
+                     components,
+                     logical_size,
+                     None,
+-                );
++                ));
+             }
+             RepaintBufferType::SwappedBuffers => {
+                 let dirty_region_for_this_frame = self.partial_rendering_state.apply_dirty_region(
+@@ -715,6 +716,13 @@ impl SoftwareRenderer {
+             size,
+             alignment,
+         );
++        // The next frame may go into the other of two buffers, which misses this one. A frame
++        // without a change isn't shown, and what the one before it changed still counts.
++        if let Some(changed) = changed
++            && physical_region.iter().next().is_some()
++        {
++            self.prev_frame_dirty.set(changed);
++        }
+         // A region that ends within a pixel is rounded out as well, as at a fractional scale
+         // factor. Whatever else is in that pixel has to be drawn again too.
+         let rounded_out = renderer.dirty_region.iter().any(|dirty_box| {
