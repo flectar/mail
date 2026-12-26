@@ -199,7 +199,7 @@ fn folders_state(
             // Conversations that Gmail named and sync did not read yet (#897).
             state.backfill_done
                 && state.history_page_token.is_none()
-                && repo::gmail::history_threads(conn, account_id)?.is_empty()
+                && !repo::gmail::any_history_thread(conn, account_id)?
         }
         // `backfill_done` is always 1 for both, also on the first listing.
         MailProtocol::Exchange | MailProtocol::Graph => {
