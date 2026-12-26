@@ -1,0 +1,86 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- Copyright 2026 Flectar -->
+<component type="desktop-application">
+  <id>com.flectar.mail</id>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>AGPL-3.0-only</project_license>
+  <name>Flectar Mail</name>
+  <summary>Native, offline-first email client</summary>
+  <!-- Keep compatibility with AppStream 0.15 on the Ubuntu 22.04 build host. -->
+  <developer_name>Flectar</developer_name>
+  <developer id="com.flectar">
+    <name>Flectar</name>
+  </developer>
+  <description>
+    <p>
+      Flectar Mail is a native Rust and Slint mail client with offline-first
+      storage, Gmail and Microsoft account support, contacts, and calendars.
+    </p>
+  </description>
+  <content_rating type="oars-1.1">
+    <content_attribute id="social-chat">intense</content_attribute>
+    <content_attribute id="social-contacts">intense</content_attribute>
+  </content_rating>
+  <launchable type="desktop-id">com.flectar.mail.desktop</launchable>
+  <url type="homepage">https://flectar.com</url>
+  <url type="bugtracker">https://github.com/flectar/mail/issues</url>
+  <screenshots>
+    <screenshot type="default">
+      <image type="source" width="2640" height="1600">https://raw.githubusercontent.com/flectar/mail/main/resources/screenshots/desktop-light.png</image>
+      <caption>Unified inbox and message workspace in the light theme</caption>
+    </screenshot>
+    <screenshot>
+      <image type="source" width="2640" height="1600">https://raw.githubusercontent.com/flectar/mail/main/resources/screenshots/desktop-dark.png</image>
+      <caption>Unified inbox and message workspace in the dark theme</caption>
+    </screenshot>
+    <screenshot>
+      <image type="source" width="2640" height="1600">https://raw.githubusercontent.com/flectar/mail/main/resources/screenshots/desktop-thread-light.png</image>
+      <caption>Conversation with incoming and replied messages</caption>
+    </screenshot>
+    <screenshot>
+      <image type="source" width="2640" height="1600">https://raw.githubusercontent.com/flectar/mail/main/resources/screenshots/desktop-minimal-light.png</image>
+      <caption>Minimal desktop inbox in the light theme</caption>
+    </screenshot>
+    <screenshot>
+      <image type="source" width="2640" height="1600">https://raw.githubusercontent.com/flectar/mail/main/resources/screenshots/desktop-minimal-dark.png</image>
+      <caption>Minimal desktop inbox in the dark theme</caption>
+    </screenshot>
+    <screenshot>
+      <image type="source" width="780" height="1688">https://raw.githubusercontent.com/flectar/mail/main/resources/screenshots/mobile-light.png</image>
+      <caption>Compact mobile inbox in the light theme</caption>
+    </screenshot>
+    <screenshot>
+      <image type="source" width="780" height="1688">https://raw.githubusercontent.com/flectar/mail/main/resources/screenshots/mobile-dark.png</image>
+      <caption>Compact mobile inbox in the dark theme</caption>
+    </screenshot>
+  </screenshots>
+  <provides>
+    <binary>flectar-mail</binary>
+    <mediatype>x-scheme-handler/mailto</mediatype>
+  </provides>
+  <!-- Every published release, newest first. Preparing a release adds its
+       entry here; packaging dates an unlisted version from its source. -->
+  <releases>
+    <release version="0.1.0-beta.2" date="2026-12-24" type="development">
+      <url type="details">https://github.com/flectar/mail/releases/tag/v0.1.0-beta.2</url>
+    </release>
+    <release version="0.1.0-beta.1" date="2026-12-03" type="development">
+      <url type="details">https://github.com/flectar/mail/releases/tag/v0.1.0-beta.1</url>
+    </release>
+    <release version="0.1.0-alpha.7" date="2026-10-08" type="development">
+      <url type="details">https://github.com/flectar/mail/releases/tag/v0.1.0-alpha.7</url>
+    </release>
+    <release version="0.1.0-alpha.6" date="2026-09-15" type="development">
+      <url type="details">https://github.com/flectar/mail/releases/tag/v0.1.0-alpha.6</url>
+    </release>
+    <release version="0.1.0-alpha.5" date="2026-09-12" type="development">
+      <url type="details">https://github.com/flectar/mail/releases/tag/v0.1.0-alpha.5</url>
+    </release>
+    <release version="0.1.0-alpha.4" date="2026-09-08" type="development">
+      <description>
+        <p>Initial native desktop and mobile preview release.</p>
+      </description>
+      <url type="details">https://github.com/flectar/mail/releases/tag/v0.1.0-alpha.4</url>
+    </release>
+  </releases>
+</component>

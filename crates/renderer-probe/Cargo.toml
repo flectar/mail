@@ -1,0 +1,53 @@
+[package]
+name = "flectar-renderer-probe"
+version = "0.1.0"
+edition = "2024"
+publish = false
+license = "AGPL-3.0-only"
+
+# These imports live in the app modules included by #[path] in the tests.
+# cargo-machete only scans sources inside the probe crate.
+[package.metadata.cargo-machete]
+ignored = [
+    "base64", "css-inline", "cssparser", "flectar-mail-core", "html5ever",
+    "sha2", "unicode-bidi", "unicode-properties", "unicode-segmentation", "url",
+]
+
+[features]
+# Keep the normal renderer checks independent of the mail store and protocols.
+compose-document = ["dep:flectar-mail-core"]
+# Match the app's gate for parsing linked picture URLs in pasted HTML.
+remote-content = ["dep:url"]
+
+[dependencies]
+anyrender = "0.14"
+anyrender_vello_cpu = "0.18"
+# The features the app builds Blitz with.
+blitz-dom = { version = "=0.3.0-beta.4", default-features = false, features = ["floats", "system-fonts", "text-transform-icu"] }
+blitz-html = "=0.3.0-beta.4"
+blitz-paint = { version = "=0.3.0-beta.4", default-features = false }
+blitz-traits = "=0.3.0-beta.4"
+flectar-mail-core = { path = "../flectar-mail-core", optional = true, default-features = false }
+image = { version = "0.25", default-features = false, features = ["gif", "jpeg", "png", "webp"] }
+url = { version = "2", optional = true }
+
+[dev-dependencies]
+base64 = "0.22"
+cosmic-text = { version = "=0.19.0", default-features = false, features = ["std", "swash", "fontconfig"] }
+css-inline = { version = "0.23", default-features = false }
+cssparser = "0.38"
+html5ever = "0.40"
+keyboard-types = "0.8"
+parley = "=0.12.0"
+sha2 = "0.10"
+unicode-bidi = { version = "0.3.18", default-features = false, features = ["hardcoded-data"] }
+unicode-properties = { version = "0.1", default-features = false, features = ["emoji"] }
+unicode-segmentation = "1.13"
+
+[[test]]
+name = "compose_document"
+required-features = ["compose-document"]
+
+[[bin]]
+name = "benchmark-image-decode"
+path = "../../scripts/benchmark-image-decode.rs"

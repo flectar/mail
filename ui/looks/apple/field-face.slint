@@ -1,0 +1,72 @@
+import { AppTheme, LayoutMetrics, ToolbarMetrics } from "../../design-system.slint";
+import { FocusRing } from "focus-ring.slint";
+import { Apple } from "apple.slint";
+import { Glass, SidebarGlass } from "glass.slint";
+
+// What a text field looks like in the Apple-style look
+// (docs/design-system.md, Looks): AppKit's text field, a box with a hairline
+// around it, which its search field is too where it is as tall as a regular
+// control. A taller one is a capsule of glass: a sidebar's, and one as tall as
+// a toolbar's buttons over the content. As tall as a finger needs it is
+// UIKit's, a gray capsule, and an iPhone's search field is a capsule at any
+// height. Each shows the focus ring while it has the focus, and while it can't
+// be used only its text turns gray.
+// LineEdit, TextEdit and AddressField put their text, placeholder and buttons
+// on it.
+export component FieldFace inherits Rectangle {
+    // The variant. A search field is `filled` and not `outlined`; `flat` is
+    // no field at all, for text read like a document.
+    in property <bool> outlined;
+    in property <bool> filled;
+    in property <bool> flat;
+    // A search field in a bar that a list has gone up under.
+    in property <bool> over-content;
+    // What fills the box at rest.
+    in property <color> fill;
+    // The state.
+    in property <bool> invalid;
+    in property <bool> enabled;
+    in property <bool> focused;
+
+    // Where a field puts what is on it in this look: the room before its
+    // text and after it, and its icon, a search field's magnifying glass,
+    // before the text, in room of its own with its center this far from the
+    // field's edge.
+    out property <length> text-inset: root.filled && !root.outlined ? 10px : 8px;
+    out property <length> text-end-inset: 8px;
+    out property <bool> icon-at-end: false;
+    out property <length> icon-room: 20px;
+    out property <length> icon-center: root.on-content ? 18px : 16px;
+
+    private property <bool> boxed: !root.flat && (root.outlined || root.filled || root.invalid || root.focused);
+    private property <bool> capsule: root.filled && !root.outlined
+        && (Platform.os == OperatingSystemType.ios || root.height > LayoutMetrics.medium-control-height);
+    private property <bool> on-content: root.capsule && root.height >= ToolbarMetrics.search-height
+        && root.height < LayoutMetrics.touch-target;
+    private property <bool> in-sidebar: root.capsule && root.height < ToolbarMetrics.search-height;
+    // A capsule has its own corners, whatever the field is given, so the box
+    // and its focus ring are drawn here and the root draws nothing.
+    private property <length> radius: root.capsule ? root.height / 2 : root.border-radius;
+
+    if root.on-content : Glass {
+        shadow-blur: 12px;
+        shadow-y: 2px;
+    }
+
+    if root.in-sidebar : SidebarGlass { }
+
+    if !root.on-content && !root.in-sidebar : Rectangle {
+        border-radius: root.radius;
+        border-width: root.invalid || (root.boxed && !root.capsule) ? 1px : 0px;
+        border-color: root.invalid ? AppTheme.destructive : AppTheme.input-border;
+        background: !root.boxed ? transparent : root.capsule ? Apple.secondary-fill : root.fill;
+    }
+
+    if root.focused && root.enabled && !root.flat : FocusRing {
+        radius: root.radius;
+        around-width: root.width;
+        around-height: root.height;
+    }
+
+    @children
+}

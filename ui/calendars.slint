@@ -1,0 +1,350 @@
+import { AccountRow } from "models.slint";
+import { AppTheme, LayoutMetrics } from "design-system.slint";
+import { TypeScale } from "typography.slint";
+import { AccountListCard } from "components/account-list-card.slint";
+import { Badge } from "components/badge.slint";
+import { CalendarAgendaStyle } from "components/calendar-agenda.slint";
+import { IconButton, Switch } from "components/controls.slint";
+import { FormCard } from "components/form-card.slint";
+import { InputShield } from "components/input-shield.slint";
+import { PopupMenu } from "components/popup-menu.slint";
+import { ProfileColorChoice } from "components/profile-controls.slint";
+import { FormTitle, Icons } from "look.slint";
+import { FormAnswers } from "look-parts.slint";
+
+// One calendar of a JMAP account (#910).
+export struct CalendarRow {
+    // The server's id of it.
+    id: string,
+    name: string,
+    // The color it shows in, as CalendarAgendaStyle draws it, or -1 for one
+    // that doesn't sync here and has no color of its own.
+    color-index: int,
+    // New events go to it.
+    is-default: bool,
+    // Its events sync to this device. Those only in calendars that don't
+    // sync stay on the server.
+    subscribed: bool,
+    // It's on this device, as a sync brings a calendar that syncs.
+    here: bool,
+    // The user may add and change its events.
+    writable: bool,
+    // The user may delete it.
+    deletable: bool,
+    // Others have access to it.
+    shared: bool,
+}
+
+// Calendars (src/calendars.rs): those of a JMAP account, as its server has
+// them. Each change goes to the server, and `rows` then shows what it
+// answered.
+export global CalendarsUi {
+    // The account whose calendars `rows` lists, or -1.
+    in property <int> account-id: -1;
+    in property <bool> loading;
+    // A change is on its way to the server.
+    in property <bool> busy;
+    // Why the calendars couldn't be read or changed, or "".
+    in property <string> error;
+    in property <[CalendarRow]> rows;
+    // The user may create calendars there.
+    in property <bool> may-create;
+    // The server keeps a default calendar, which the user may choose.
+    in property <bool> has-default;
+    // The step shown in the list's place: "create", "rename", "color",
+    // "delete", or "" while there's none. The calendar it's for, by id and
+    // name, whether others have access to it, and the color chosen for it.
+    // Why its change failed, while it stays open.
+    in-out property <string> step;
+    in-out property <string> step-id;
+    in-out property <string> step-name;
+    in-out property <bool> step-shared;
+    in-out property <int> step-color: -1;
+    in property <string> step-error;
+    // Read an account's calendars into `rows`.
+    callback load(/* account */ int);
+    // Make the change `step` names, with the name given.
+    callback submit-step(/* account */ int, /* name */ string);
+    callback set-subscribed(/* account */ int, /* id */ string, bool);
+    callback make-default(/* account */ int, /* id */ string);
+}
+
+export component CalendarsDialog inherits Rectangle {
+    in property <bool> compact;
+    in property <AccountRow> account;
+    callback close();
+
+    // The calendar whose menu is open.
+    private property <int> menu-index: -1;
+    private property <CalendarRow> menu-calendar: CalendarsUi.rows[root.menu-index];
+
+    out property <length> content-height: card.content-height;
+
+    // A step names a calendar or colors it in a dialog of its own, or asks
+    // before one is deleted, and the keyboard comes back from it, for Escape.
+    private property <bool> step-open: CalendarsUi.step != "";
+    changed step-open => {
+        if !self.step-open {
+            card.take-keyboard();
+        }
+    }
+
+    function open-step(step: string, calendar: CalendarRow) {
+        CalendarsUi.step-id = calendar.id;
+        CalendarsUi.step-name = calendar.name;
+        CalendarsUi.step-shared = calendar.shared;
+        CalendarsUi.step-color = calendar.color-index;
+        CalendarsUi.step = step;
+    }
+
+    card := AccountListCard {
+        // Hidden, not removed, while one is named or colored, as the Move
+        // dialog's list is: Cancel comes back to the list as it was.
+        visible: !root.step-open || CalendarsUi.step == "delete";
+        compact: root.compact;
+        title: @tr("Calendars");
+        email: root.account.email;
+        // New events go to the user's own calendars, not to those of a
+        // shared mailbox.
+        about: root.account.opened-with != ""
+            ? @tr("The calendars shared along with this mailbox. Events only in calendars that don't sync stay on the server.")
+            : @tr("The calendars on this account's server. New events go to the default one, and events only in calendars that don't sync stay on the server.");
+        loaded: CalendarsUi.account-id == root.account.id && !CalendarsUi.loading;
+        reading: @tr("Reading the calendars…");
+        columns: [@tr("Sync")];
+        menu-width: root.compact ? LayoutMetrics.touch-target : LayoutMetrics.desktop-icon-button-size;
+        row-count: CalendarsUi.rows.length;
+        empty-text: @tr("No calendars");
+        error: CalendarsUi.account-id == root.account.id ? CalendarsUi.error : "";
+        create-label: CalendarsUi.may-create ? @tr("New calendar") : "";
+        may-create: !CalendarsUi.busy;
+        create => {
+            CalendarsUi.step-id = "";
+            CalendarsUi.step-name = "";
+            CalendarsUi.step-shared = false;
+            CalendarsUi.step-color = -1;
+            CalendarsUi.step = "create";
+        }
+        close => { root.close(); }
+
+        for calendar[index] in CalendarsUi.rows : Rectangle {
+            x: 0px;
+            y: index * card.row-height;
+            width: card.row-width;
+            height: card.row-height;
+            HorizontalLayout {
+                x: 0px;
+                width: card.columns-x - 8px;
+                height: parent.height;
+                spacing: 8px;
+                alignment: start;
+                // Its color, as the calendar view shows it, or a ring while
+                // it has none.
+                VerticalLayout {
+                    alignment: center;
+                    Rectangle {
+                        width: 12px;
+                        height: 12px;
+                        border-radius: self.width / 2;
+                        background: calendar.color-index >= 0 ? CalendarAgendaStyle.color(calendar.color-index) : transparent;
+                        border-width: calendar.color-index >= 0 ? 0px : 1.5px;
+                        border-color: AppTheme.muted;
+                        opacity: calendar.subscribed ? 1 : 0.55;
+                    }
+                }
+                Text {
+                    min-width: 0px;
+                    horizontal-stretch: 1;
+                    text: calendar.name;
+                    color: calendar.subscribed ? AppTheme.heading : AppTheme.muted;
+                    font-size: TypeScale.body;
+                    vertical-alignment: center;
+                    overflow: elide;
+                    accessible-role: none;
+                }
+                if calendar.is-default : VerticalLayout {
+                    alignment: center;
+                    Badge {
+                        text: @tr("calendar" => "Default");
+                        tone: "accent";
+                    }
+                }
+                if calendar.shared : VerticalLayout {
+                    alignment: center;
+                    Badge { text: @tr("Shared"); }
+                }
+                if !calendar.writable : VerticalLayout {
+                    alignment: center;
+                    Badge { text: @tr("Read-only"); }
+                }
+            }
+            Switch {
+                x: card.columns-x + (card.column-width - self.width) / 2;
+                y: (parent.height - self.height) / 2;
+                checked: calendar.subscribed;
+                enabled: !CalendarsUi.busy;
+                control-label: @tr("Sync {}", calendar.name);
+                toggled => { CalendarsUi.set-subscribed(root.account.id, calendar.id, self.checked); }
+            }
+            // A calendar's name and color are the user's own
+            // (draft-ietf-jmap-calendars section 4), so each calendar has a
+            // menu.
+            IconButton {
+                x: parent.width - card.menu-width - 2px;
+                y: (parent.height - self.height) / 2;
+                width: card.menu-width;
+                height: card.menu-width;
+                icon: Icons.kebab-horizontal;
+                icon-color: AppTheme.secondary;
+                ghost: true;
+                hover-background: AppTheme.muted-control-bg;
+                active-background: AppTheme.muted-control-bg;
+                active: calendar-menu.is-open && root.menu-index == index;
+                interactive: !CalendarsUi.busy;
+                tooltip-text: @tr("Actions for {}", calendar.name);
+                accessible-expandable: true;
+                accessible-expanded: calendar-menu.is-open && root.menu-index == index;
+                opens-menu: true;
+                clicked => {
+                    root.menu-index = index;
+                    calendar-menu.open-below(self.absolute-position.x, self.absolute-position.y, self.width, self.height, self.focus-visible);
+                }
+            }
+        }
+    }
+
+    calendar-menu := PopupMenu {
+        align-end: true;
+        compact: root.compact;
+        label: @tr("Actions for {}", root.menu-calendar.name);
+        entries: [
+            { id: "rename", title: @tr("Rename…") },
+            { id: "color", title: @tr("Color…") },
+            {
+                id: "default",
+                title: @tr("calendar" => "Make default"),
+                // The default is where new events go here, so it's here
+                // and takes them.
+                hidden: !CalendarsUi.has-default || root.menu-calendar.is-default || !root.menu-calendar.writable || !root.menu-calendar.subscribed || !root.menu-calendar.here,
+            },
+            { id: "delete", title: @tr("Delete…"), group: 1, destructive: true, hidden: !root.menu-calendar.deletable },
+        ];
+        activated(id, index) => {
+            if id == "rename" {
+                root.open-step("rename", root.menu-calendar);
+            } else if id == "color" {
+                root.open-step("color", root.menu-calendar);
+            } else if id == "default" {
+                CalendarsUi.make-default(root.account.id, root.menu-calendar.id);
+            } else if id == "delete" {
+                root.open-step("delete", root.menu-calendar);
+            }
+        }
+    }
+}
+
+// Chooses the color a calendar shows in, over the list of calendars: one
+// of those the calendar view draws calendars in.
+export component CalendarColorDialog inherits Rectangle {
+    in property <string> name;
+    // The color chosen, as CalendarAgendaStyle numbers them, or -1.
+    in-out property <int> color-index: -1;
+    // Why the change failed, while the dialog stays open.
+    in property <string> error;
+    // The color is being saved, which can't be called off.
+    in property <bool> busy;
+    callback cancel;
+    callback submit;
+
+    private property <[string]> color-names: [@tr("Blue"), @tr("Purple"), @tr("Orange"), @tr("Green")];
+
+    accessible-role: groupbox;
+    accessible-label: heading.text;
+
+    InputShield { }
+
+    keys := FocusScope {
+        init => { self.focus(); }
+        key-pressed(event) => {
+            if event.text == Key.Escape {
+                if !root.busy {
+                    root.cancel();
+                }
+                return accept;
+            }
+            reject
+        }
+
+        // As a name is asked for, in FolderDialog's card.
+        FormCard {
+            width: min(420px, parent.width - 32px);
+            height: min(self.form-height, parent.height - 16px);
+            x: (parent.width - self.width) / 2;
+            y: (parent.height - self.height) / 2;
+            form-height: card.preferred-height;
+            form-foot: color-answers.foot;
+            flat: true;
+
+            card := VerticalLayout {
+                padding-top: 20px;
+                padding-right: 22px;
+                padding-bottom: 22px;
+                padding-left: 22px;
+
+                heading := FormTitle {
+                    height: max(28px, self.preferred-height);
+                    text: @tr("Calendar color");
+                    color: AppTheme.title;
+                    overflow: elide;
+                }
+                Rectangle { height: 6px; }
+                Text {
+                    text: @tr("Choose the color “{}” shows in.", root.name);
+                    color: AppTheme.muted;
+                    font-size: TypeScale.secondary;
+                    wrap: word-wrap;
+                }
+                Rectangle { height: 14px; }
+                HorizontalLayout {
+                    spacing: 12px;
+                    alignment: start;
+                    accessible-role: list;
+                    accessible-label: heading.text;
+                    for color-name[index] in root.color-names : ProfileColorChoice {
+                        width: 32px;
+                        height: 32px;
+                        value: CalendarAgendaStyle.color(index);
+                        selected: root.color-index == index;
+                        label: color-name;
+                        chosen => {
+                            if !root.busy {
+                                root.color-index = index;
+                            }
+                        }
+                    }
+                }
+                if root.error != "" : VerticalLayout {
+                    padding-top: 10px;
+                    Text {
+                        text: root.error;
+                        color: AppTheme.destructive-text;
+                        font-size: TypeScale.secondary;
+                        wrap: word-wrap;
+                    }
+                }
+                Rectangle { height: 26px; }
+                color-answers := FormAnswers {
+                    above: 26px;
+                    below: 22px;
+                    grows: true;
+                    cancel-label: @tr("Cancel");
+                    can-cancel: !root.busy;
+                    confirm-label: @tr("Save");
+                    can-confirm: !root.busy && root.color-index >= 0;
+                    cancelled => { root.cancel(); }
+                    confirmed => { root.submit(); }
+                }
+            }
+        }
+    }
+}

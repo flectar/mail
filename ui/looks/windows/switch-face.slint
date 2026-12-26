@@ -1,0 +1,49 @@
+import { AppTheme, MotionSettings } from "../../design-system.slint";
+import { Win } from "win.slint";
+
+// What a Switch looks like in the Windows look (docs/design-system.md,
+// Looks): WinUI's ToggleSwitch. Off, an outlined track with a gray knob; on,
+// the accent with a knob in the color of text on it; disabled, gray either
+// way. The knob grows under the pointer and stretches while pressed.
+export component SwitchFace inherits Rectangle {
+    // The state.
+    in property <bool> checked;
+    in property <bool> enabled;
+    in property <bool> hovered;
+    in property <bool> pressed;
+    // Where the pointer last went down.
+    in property <length> press-x;
+    in property <length> press-y;
+    in property <bool> focus-visible;
+
+    // The size of a switch in this look.
+    out property <length> natural-width: 40px;
+    out property <length> natural-height: 20px;
+
+    // ToggleSwitchFillOn and ToggleSwitchFillOff, at rest, under the pointer,
+    // pressed and disabled.
+    background: root.checked
+        ? (!root.enabled ? Win.accent-disabled
+            : root.pressed ? AppTheme.accent-pressed : root.hovered ? AppTheme.accent-hover : AppTheme.accent)
+        : !root.enabled ? transparent
+        : root.pressed ? Win.alt-pressed : root.hovered ? Win.alt-hover : Win.alt-fill;
+    border-width: root.checked ? 0px : 1px;
+    border-color: root.enabled ? Win.strong-stroke : Win.strong-stroke-disabled;
+    animate background { duration: 83ms; enabled: MotionSettings.enabled; }
+
+    Rectangle {
+        // 12 px at rest and 14 under the pointer, centered 10 px from the
+        // track's end; 17 px long while pressed, toward the middle.
+        height: root.enabled && (root.hovered || root.pressed) ? 14px : 12px;
+        width: root.enabled && root.pressed ? 17px : self.height;
+        x: root.checked ? parent.width - 10px + self.height / 2 - self.width : 10px - self.height / 2;
+        y: (parent.height - self.height) / 2;
+        border-radius: self.height / 2;
+        background: root.checked
+            ? (!root.enabled ? Win.on-accent-disabled
+                : root.hovered || root.pressed ? Win.on-accent-hover : Win.on-accent)
+            : root.enabled ? Win.text-secondary : Win.text-disabled;
+        animate x { duration: 167ms; easing: cubic-bezier(0, 0, 0, 1); enabled: MotionSettings.movement; }
+        animate width, height { duration: 83ms; enabled: MotionSettings.movement; }
+    }
+}

@@ -1,0 +1,60 @@
+--- a/crates/cosmic-text/src/shape.rs
++++ b/crates/cosmic-text/src/shape.rs
+@@ -847,34 +847,38 @@ impl ShapeWord {
+             // Complex text path: Full grapheme iteration and attribute processing
+             let mut start_run = word_range.start;
+             let mut attrs = attrs_list.defaults();
++            // The glyphs of a run go from left to right. In right-to-left text
++            // a run is on the left of those before it, so turn each one around
++            // and then all of them together.
++            let mut shape_run = |start_run, end_run| {
++                let before = glyphs.len();
++                shaping.run(
++                    &mut glyphs,
++                    font_system,
++                    line,
++                    attrs_list,
++                    start_run,
++                    end_run,
++                    span_rtl,
++                );
++                if span_rtl {
++                    glyphs[before..].reverse();
++                }
++            };
+             for (egc_i, _egc) in word.grapheme_indices(true) {
+                 let start_egc = word_range.start + egc_i;
+                 let attrs_egc = attrs_list.get_span(start_egc);
+                 if !attrs.compatible(&attrs_egc) {
+-                    shaping.run(
+-                        &mut glyphs,
+-                        font_system,
+-                        line,
+-                        attrs_list,
+-                        start_run,
+-                        start_egc,
+-                        span_rtl,
+-                    );
+-
++                    shape_run(start_run, start_egc);
+                     start_run = start_egc;
+                     attrs = attrs_egc;
+                 }
+             }
+             if start_run < word_range.end {
+-                shaping.run(
+-                    &mut glyphs,
+-                    font_system,
+-                    line,
+-                    attrs_list,
+-                    start_run,
+-                    word_range.end,
+-                    span_rtl,
+-                );
++                shape_run(start_run, word_range.end);
++            }
++            if span_rtl {
++                glyphs.reverse();
+             }
+         }
+ 

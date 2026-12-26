@@ -1,0 +1,29 @@
+import { AppTheme, LayoutMetrics } from "../../design-system.slint";
+
+// A row of a menu in the default look (docs/design-system.md, Looks): the fill
+// under the row the menu points at. The menu puts the row's content in, and
+// says whether the row is the first or the last of its group.
+export component MenuRowFace inherits Rectangle {
+    // The menu points at the row, by pointer or by key.
+    in property <bool> highlighted;
+    // The entry has its check.
+    in property <bool> checked;
+    in property <bool> pressed;
+    // Where the pointer last went down.
+    in property <length> press-x;
+    in property <length> press-y;
+    in property <bool> first;
+    in property <bool> last;
+
+    border-radius: LayoutMetrics.small-radius;
+    background: root.highlighted ? AppTheme.popover-hover : transparent;
+
+    @children
+}
+
+// The line between two groups of a menu's entries, across the whole menu.
+export component MenuLine inherits Rectangle {
+    height: 1px;
+    background: AppTheme.control-edge;
+    accessible-role: none;
+}

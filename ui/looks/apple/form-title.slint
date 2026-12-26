@@ -1,0 +1,13 @@
+import { TypeScale } from "../../typography.slint";
+
+// The title of a form in the Apple look (docs/design-system.md, Looks): what
+// starts a sheet's first line in the system's own apps on macOS 27, such as
+// Notes, 17 px in bold.
+export component FormTitle inherits Text {
+    // The default look's own.
+    in property <relative-font-size> size;
+    in property <int> weight;
+
+    font-size: TypeScale.heading;
+    font-weight: 700;
+}

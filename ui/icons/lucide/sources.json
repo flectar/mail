@@ -1,0 +1,804 @@
+{
+  "outlines": {
+    "alarm-clock.svg": {
+      "source": "alarm-clock"
+    },
+    "alert.svg": {
+      "source": "triangle-alert"
+    },
+    "alert-circle.svg": {
+      "source": "circle-alert"
+    },
+    "align-center.svg": {
+      "source": "text-align-center"
+    },
+    "align-left.svg": {
+      "source": "text-align-start"
+    },
+    "align-right.svg": {
+      "source": "text-align-end"
+    },
+    "archive.svg": {
+      "source": "archive"
+    },
+    "arrow-left.svg": {
+      "source": "arrow-left"
+    },
+    "ban.svg": {
+      "source": "ban"
+    },
+    "bell.svg": {
+      "source": "bell"
+    },
+    "bold.svg": {
+      "source": "bold"
+    },
+    "book.svg": {
+      "source": "book-open-text"
+    },
+    "bot.svg": {
+      "source": "bot"
+    },
+    "browser.svg": {
+      "source": "app-window"
+    },
+    "calendar.svg": {
+      "source": "calendar-days"
+    },
+    "calendar-plus.svg": {
+      "source": "calendar-plus"
+    },
+    "check.svg": {
+      "source": "check"
+    },
+    "check-circle.svg": {
+      "source": "circle-check"
+    },
+    "chevron-down.svg": {
+      "source": "chevron-down"
+    },
+    "chevron-left.svg": {
+      "source": "chevron-left"
+    },
+    "chevron-right.svg": {
+      "source": "chevron-right"
+    },
+    "chevron-up.svg": {
+      "source": "chevron-up"
+    },
+    "clock.svg": {
+      "source": "clock"
+    },
+    "code.svg": {
+      "source": "code-xml"
+    },
+    "compose.svg": {
+      "source": "square-pen"
+    },
+    "contacts.svg": {
+      "source": "contact-round"
+    },
+    "contrast.svg": {
+      "source": "contrast"
+    },
+    "copy.svg": {
+      "source": "copy"
+    },
+    "credit-card.svg": {
+      "source": "credit-card"
+    },
+    "dash.svg": {
+      "source": "minus"
+    },
+    "database.svg": {
+      "source": "database"
+    },
+    "download.svg": {
+      "source": "download"
+    },
+    "external-link.svg": {
+      "source": "external-link"
+    },
+    "eye.svg": {
+      "source": "eye"
+    },
+    "eye-off.svg": {
+      "source": "eye-off"
+    },
+    "file.svg": {
+      "source": "file"
+    },
+    "file-added.svg": {
+      "source": "file-plus-2"
+    },
+    "file-directory.svg": {
+      "source": "folder"
+    },
+    "files.svg": {
+      "source": "files"
+    },
+    "filter.svg": {
+      "source": "filter"
+    },
+    "folder-add.svg": {
+      "source": "folder-plus"
+    },
+    "folder-move.svg": {
+      "source": "folder-input"
+    },
+    "font.svg": {
+      "source": "type"
+    },
+    "forward.svg": {
+      "source": "forward"
+    },
+    "gear.svg": {
+      "source": "settings"
+    },
+    "globe.svg": {
+      "source": "globe"
+    },
+    "grip-vertical.svg": {
+      "source": "grip-vertical"
+    },
+    "heading.svg": {
+      "source": "heading"
+    },
+    "highlight.svg": {
+      "source": "highlighter"
+    },
+    "history.svg": {
+      "source": "history"
+    },
+    "horizontal-rule.svg": {
+      "source": "minus"
+    },
+    "indent-decrease.svg": {
+      "source": "list-indent-decrease"
+    },
+    "indent-increase.svg": {
+      "source": "list-indent-increase"
+    },
+    "info.svg": {
+      "source": "info"
+    },
+    "insert-image.svg": {
+      "source": "image-plus"
+    },
+    "italic.svg": {
+      "source": "italic"
+    },
+    "kebab-horizontal.svg": {
+      "source": "ellipsis"
+    },
+    "key.svg": {
+      "source": "key-round"
+    },
+    "languages.svg": {
+      "source": "languages"
+    },
+    "link.svg": {
+      "source": "link-2"
+    },
+    "list-filter.svg": {
+      "source": "list-filter"
+    },
+    "list-filter-plus.svg": {
+      "source": "list-filter-plus"
+    },
+    "list-ordered.svg": {
+      "source": "list-ordered"
+    },
+    "list-unordered.svg": {
+      "source": "list"
+    },
+    "lock.svg": {
+      "source": "lock-keyhole"
+    },
+    "mail-check.svg": {
+      "source": "mail-check"
+    },
+    "mail-open.svg": {
+      "source": "mail-open"
+    },
+    "mail.svg": {
+      "source": "mail"
+    },
+    "mail-x.svg": {
+      "source": "mail-x"
+    },
+    "paper-airplane.svg": {
+      "source": "send"
+    },
+    "paperclip.svg": {
+      "source": "paperclip"
+    },
+    "pencil.svg": {
+      "source": "pencil"
+    },
+    "people.svg": {
+      "source": "users"
+    },
+    "plus.svg": {
+      "source": "plus"
+    },
+    "printer.svg": {
+      "source": "printer"
+    },
+    "qr-code.svg": {
+      "source": "qr-code"
+    },
+    "quote.svg": {
+      "source": "quote"
+    },
+    "redo.svg": {
+      "source": "redo-2"
+    },
+    "remove-formatting.svg": {
+      "source": "remove-formatting"
+    },
+    "reply.svg": {
+      "source": "reply"
+    },
+    "reply-all.svg": {
+      "source": "reply-all"
+    },
+    "scan-qr.svg": {
+      "source": "scan-qr-code"
+    },
+    "screen-full.svg": {
+      "source": "maximize"
+    },
+    "screen-normal.svg": {
+      "source": "minimize"
+    },
+    "search.svg": {
+      "source": "search"
+    },
+    "share.svg": {
+      "source": "share-2"
+    },
+    "shield.svg": {
+      "source": "shield"
+    },
+    "sidebar-collapse.svg": {
+      "source": "panel-left-close"
+    },
+    "sidebar-expand.svg": {
+      "source": "panel-left-open"
+    },
+    "sign-in.svg": {
+      "source": "log-in"
+    },
+    "sparkles.svg": {
+      "source": "sparkles"
+    },
+    "star.svg": {
+      "source": "star"
+    },
+    "strikethrough.svg": {
+      "source": "strikethrough"
+    },
+    "sync.svg": {
+      "source": "refresh-cw"
+    },
+    "text-color.svg": {
+      "source": "baseline"
+    },
+    "text-size.svg": {
+      "source": "a-large-small"
+    },
+    "trash.svg": {
+      "source": "trash-2"
+    },
+    "underline.svg": {
+      "source": "underline"
+    },
+    "undo.svg": {
+      "source": "undo-2"
+    },
+    "upload.svg": {
+      "source": "upload"
+    },
+    "x.svg": {
+      "source": "x"
+    },
+    "zoom-in.svg": {
+      "source": "zoom-in"
+    },
+    "zoom-out.svg": {
+      "source": "zoom-out"
+    }
+  },
+  "sources": {
+    "a-large-small": {
+      "path": "sources/a-large-small.svg",
+      "sha256": "4a043659b619eb1912da6dc070f2d1e33f1873e015c6177535e6e81cb0d90162"
+    },
+    "alarm-clock": {
+      "path": "sources/alarm-clock.svg",
+      "sha256": "901741da7decdfddfd35e3bb55939b7dde33407a90b3df6ad87584476c0cbbc1"
+    },
+    "app-window": {
+      "path": "sources/app-window.svg",
+      "sha256": "54dd72c452605d058e4ea053f5ca479e03c97a101aca0c7257dbd737ca8e0ae0"
+    },
+    "archive": {
+      "path": "sources/archive.svg",
+      "sha256": "b0b66e68e63b91916efdfc557f412cf93dee88c65614e423376b59c6bfb6f1c6"
+    },
+    "arrow-left": {
+      "path": "sources/arrow-left.svg",
+      "sha256": "bef90f9aa435042faf0b71d95e7f9da0f2dff2bb026cafaca2f506aee4c45c03"
+    },
+    "ban": {
+      "path": "sources/ban.svg",
+      "sha256": "7cdacf6d52ee1b4da0406b62bb738c9ff2c2acc98f097ff2916534887fcf280c"
+    },
+    "baseline": {
+      "path": "sources/baseline.svg",
+      "sha256": "7b26d9724b0e7f2c98049e2a6fadec5c9c8048d86791ed1cac4e1e1097e1da16"
+    },
+    "bell": {
+      "path": "sources/bell.svg",
+      "sha256": "5a53e47f042acc608da90edca964a918e656814dab4927c19051542c84df3fd0"
+    },
+    "bold": {
+      "path": "sources/bold.svg",
+      "sha256": "952d5c97c1f5b20877788af658a7ba64eb987dab7d25a5144e9dbeb82193d643"
+    },
+    "book-open-text": {
+      "path": "sources/book-open-text.svg",
+      "sha256": "745b3391ab4b93f641fafaf1f4f96c760f9c1dbff94316243b41287b218d6f43"
+    },
+    "bot": {
+      "path": "sources/bot.svg",
+      "sha256": "7e72f487e479e73c9203555408efcef64544cd0b8b8f18f07560517fe6326b2f"
+    },
+    "building-2": {
+      "path": "sources/building-2.svg",
+      "sha256": "bbebeb117b14cba96442d28fa4d1182e8d8153f51b9888108cebd3f6bc5a1be1"
+    },
+    "calendar-days": {
+      "path": "sources/calendar-days.svg",
+      "sha256": "7e24733305d13b1fa9de1f5e6d316421f110ee2f74308eb58172f83fc7bc5fc1"
+    },
+    "calendar-plus": {
+      "path": "sources/calendar-plus.svg",
+      "sha256": "07bf65d8bb3bd05867187a11ad00dc6dd8468042f13704f448f85d135b68dd92"
+    },
+    "check": {
+      "path": "sources/check.svg",
+      "sha256": "e102b5f2320e040802ce3db8fbf101d57e0a9491906a3663c6fafdd82590cbe0"
+    },
+    "chevron-down": {
+      "path": "sources/chevron-down.svg",
+      "sha256": "099687ac350a8dacf888a8f0c3c55a7e0f399d4e750d723ee9618bcfbd471251"
+    },
+    "chevron-left": {
+      "path": "sources/chevron-left.svg",
+      "sha256": "d5a124b49b704aa914363bab19f4f7213258d8e1e62100627a0ecaa4cb3d2d3a"
+    },
+    "chevron-right": {
+      "path": "sources/chevron-right.svg",
+      "sha256": "3abb8adc7fc16fee93fb45e817cacf63b326d765a390a9202333c692f59ca06a"
+    },
+    "chevron-up": {
+      "path": "sources/chevron-up.svg",
+      "sha256": "4d22ff60442a449baab10caeacbe2613400a34ac14f9df805fedec2472c987a5"
+    },
+    "circle-alert": {
+      "path": "sources/circle-alert.svg",
+      "sha256": "3bbf2a6d6353e20d052a368f7a7101987747a419e6fb21020d9f59c92a693a17"
+    },
+    "circle-check": {
+      "path": "sources/circle-check.svg",
+      "sha256": "f15c5a05d624bf3fd09a1732e1d95760d67d784bda6ef953d190f8deaa58d6c9"
+    },
+    "circle-user-round": {
+      "path": "sources/circle-user-round.svg",
+      "sha256": "820f25212c6bdad7af60a9a05f4d0c1f926bc70ee5819b1495897b2ba3db65bd"
+    },
+    "clock": {
+      "path": "sources/clock.svg",
+      "sha256": "35d53f97cd90c61d03dc44dc3066e18459b40452710252005e0680d8e7743c17"
+    },
+    "cloud": {
+      "path": "sources/cloud.svg",
+      "sha256": "5c524665cb2b0b662f7b78a883a620826ddb42071689d0f468940b1a909081d9"
+    },
+    "cloud-sync": {
+      "path": "sources/cloud-sync.svg",
+      "sha256": "6c5e9c2407131f3943f1917d37d592bfbaacad58fa55ea687e308662baa4bcce"
+    },
+    "code-xml": {
+      "path": "sources/code-xml.svg",
+      "sha256": "371567fe3312e760a20e43fed303c6113db4a17c145480cffff503ce88020f95"
+    },
+    "contact-round": {
+      "path": "sources/contact-round.svg",
+      "sha256": "82308fedbb3cc0a17571161d12f412fc81f588f49052e9487c28c50593c1faa7"
+    },
+    "contrast": {
+      "path": "sources/contrast.svg",
+      "sha256": "108fdef758c6826d93744257327fc32c66659d0844713c1415e406a8c34d3073"
+    },
+    "copy": {
+      "path": "sources/copy.svg",
+      "sha256": "268d1ef461571f0df4e32b0068e6d3d0d73d016d2166d3bb9d0849edc48e736c"
+    },
+    "credit-card": {
+      "path": "sources/credit-card.svg",
+      "sha256": "7b3268db7b3d52be668cf02b5a30a76b99caf7338a552298250f43163c5240f4"
+    },
+    "database": {
+      "path": "sources/database.svg",
+      "sha256": "cb6e163564b1afdbd40ef45753cffd9c3b1cc3f3d879f67bca3985b76ff015e8"
+    },
+    "download": {
+      "path": "sources/download.svg",
+      "sha256": "572549c91735832fbde12712f3793e20083408bd22c5294c7ac09180540356f3"
+    },
+    "ellipsis": {
+      "path": "sources/ellipsis.svg",
+      "sha256": "98a57ae67ca5f122d5cd517332f52b78ce7e685801b954c9d8c02f1a7ab8d939"
+    },
+    "external-link": {
+      "path": "sources/external-link.svg",
+      "sha256": "d53efae83941d0b82bd9a0763f8e703767f45fc880625aa06614cf71bf89045d"
+    },
+    "eye": {
+      "path": "sources/eye.svg",
+      "sha256": "a8ae746151078f5029e740f940609d6d0fb9a2c0dce152002e3d31760d7b0e52"
+    },
+    "eye-off": {
+      "path": "sources/eye-off.svg",
+      "sha256": "03cbcab7ef08b7cd64c339f4e91bc4d76eae5e6b8a97616f7932331bbe608472"
+    },
+    "file": {
+      "path": "sources/file.svg",
+      "sha256": "02a09f1fc37c6d183319a030c70a444e1e7e5079e0f56e43e6e68a597fadbfe4"
+    },
+    "file-archive": {
+      "path": "sources/file-archive.svg",
+      "sha256": "1fab2f77fa3e76ccc6ad4946f22edc077c205c7ca9cb890d6e9b23e4ea8f89fb"
+    },
+    "file-code": {
+      "path": "sources/file-code.svg",
+      "sha256": "364283b5a9787049e53ec6f52c893c428e486c0c2bae05d3a1128cd62213340b"
+    },
+    "file-image": {
+      "path": "sources/file-image.svg",
+      "sha256": "c571922b935bee77d6dba637ebeeb7bfc56699328b2d321637fa91bf5bb62980"
+    },
+    "file-music": {
+      "path": "sources/file-music.svg",
+      "sha256": "b5d1d8dde0b8b1387dc1f5549fc200a298331b2ed63c66ae414e89bb4173d5b4"
+    },
+    "file-pen-line": {
+      "path": "sources/file-pen-line.svg",
+      "sha256": "5f83ca3589ee4b6c6ee2246312c1c072f669d191e9b63a52919a6cece48a9c0d"
+    },
+    "file-play": {
+      "path": "sources/file-play.svg",
+      "sha256": "f4038fb089839485a1f1061bec80203fd3b6eb43b9cd0cb38cbd2f5506a9284e"
+    },
+    "file-plus-2": {
+      "path": "sources/file-plus-2.svg",
+      "sha256": "6d197e35fd8100d90fd8b3d3ce98f1150f64f5f815eb794167344514f75a86ef"
+    },
+    "file-spreadsheet": {
+      "path": "sources/file-spreadsheet.svg",
+      "sha256": "123d66a08ecdee41bf8d105a3dca8a3c03413aa7876a6c360da5609cbfa62695"
+    },
+    "file-text": {
+      "path": "sources/file-text.svg",
+      "sha256": "829ab7c924368e95a4aae152f89da49dde06ec209f4d598810c92c6908f87be8"
+    },
+    "files": {
+      "path": "sources/files.svg",
+      "sha256": "3bcbdc614ed3ba9615417dc5bfc5f61b8744e3cd246666255810527245453f75"
+    },
+    "filter": {
+      "path": "sources/filter.svg",
+      "sha256": "63289de0c724e33bca5e72d5374c362c387b02f0034a4f43d236fc6891d966d0"
+    },
+    "folder": {
+      "path": "sources/folder.svg",
+      "sha256": "6b4194d406c14d50d81f3024b5ad715e81aea3a12a81d4ee80b98ec4c9a71205"
+    },
+    "folder-input": {
+      "path": "sources/folder-input.svg",
+      "sha256": "565c518d7a199b9a7da9a0b3af742db7e6e6538c5811d3d0b8844cee496d5193"
+    },
+    "folder-open": {
+      "path": "sources/folder-open.svg",
+      "sha256": "722f4cae5330e10010ba191769b454cf5b96cf518854d4f6e00f13f757ca6d11"
+    },
+    "folder-plus": {
+      "path": "sources/folder-plus.svg",
+      "sha256": "0f435b1fc6c48ee8906b6e7e1a3ceb56de6840b8a80a21d1e5c34e90e216e874"
+    },
+    "folders": {
+      "path": "sources/folders.svg",
+      "sha256": "730c1105a8044edfb79a0a062933dfcaa6a073332506976dbc84bfc7211c0398"
+    },
+    "forward": {
+      "path": "sources/forward.svg",
+      "sha256": "ea4c6a34e7af10eed97a004a490a347436680a0c41e339c60f6b9baa1bb5a431"
+    },
+    "globe": {
+      "path": "sources/globe.svg",
+      "sha256": "73213c861a1fa5edc0619b20c4cc379ab026f7bdbe05583fdb5dcdfd5af61bdb"
+    },
+    "grip-vertical": {
+      "path": "sources/grip-vertical.svg",
+      "sha256": "4d677b409de9b5bb06084bfabb8da6ab04d8e1799f0eb5bac033588de6a66cdc"
+    },
+    "heading": {
+      "path": "sources/heading.svg",
+      "sha256": "a71e84c9236ede458543ae56cfc19c1bdbf8329e8a55230d0ad1e8cac01d25fb"
+    },
+    "highlighter": {
+      "path": "sources/highlighter.svg",
+      "sha256": "d71e283dc6768893a152fdf2a457cc01494c48e56865cb3efe61550261d2fc0d"
+    },
+    "history": {
+      "path": "sources/history.svg",
+      "sha256": "fa003df2e3e870987f85934a1428e2db2aaa0ebfa9eea22955595b6795d25c4c"
+    },
+    "image-plus": {
+      "path": "sources/image-plus.svg",
+      "sha256": "b8a7081285364f81220606430707969e47b983a544d39225bc7ade6155fdc9c0"
+    },
+    "inbox": {
+      "path": "sources/inbox.svg",
+      "sha256": "943e817966ac518d06ef8896bbd288bbbf0309642fa0fe466dad188e9bdf7f71"
+    },
+    "info": {
+      "path": "sources/info.svg",
+      "sha256": "b84cad2c5150d415b995ae45459cc0cd75a4a501e1d05c4abf02f44a2fc80fee"
+    },
+    "italic": {
+      "path": "sources/italic.svg",
+      "sha256": "25daf3c57cb5b993152059e8b333428a0c1386dbfd4b9b788c5b40108583985f"
+    },
+    "key-round": {
+      "path": "sources/key-round.svg",
+      "sha256": "aa5d5e11cc8c692832ec03c72172f3f1bd48a259450fef2aff0a2db2733468d3"
+    },
+    "keyboard": {
+      "path": "sources/keyboard.svg",
+      "sha256": "63884c1187505b19d2ca05c814df18c893395f118c9280e6fdba65216c36f3a7"
+    },
+    "languages": {
+      "path": "sources/languages.svg",
+      "sha256": "1c0d6aa266b7ddf63fbd19b2ea15d8a065c8e16e98d678069ad37df82921d873"
+    },
+    "layers-3": {
+      "path": "sources/layers-3.svg",
+      "sha256": "25d6d90717692f87d2ceddfc340a5a76ddcf7d65e4c3d9015799aab6d8931a70"
+    },
+    "link-2": {
+      "path": "sources/link-2.svg",
+      "sha256": "4553625afb6f83d2645b6a7e5ce650b49ac0f1931e2bf759d112996d71895cb9"
+    },
+    "list": {
+      "path": "sources/list.svg",
+      "sha256": "061436ccded5e2279cc7b912ec66ad334923d759bae3acf0ab9a63e54b35520f"
+    },
+    "list-filter": {
+      "path": "sources/list-filter.svg",
+      "sha256": "e7df1aaac5d058cb73d7fb730114ab308dcc65ae737080d188a7fac7c11593f6"
+    },
+    "list-filter-plus": {
+      "path": "sources/list-filter-plus.svg",
+      "sha256": "49d9b588a89ff51134ff7297f84638504313afe1f6f9ed7da420eeb74591b2b8"
+    },
+    "list-indent-decrease": {
+      "path": "sources/list-indent-decrease.svg",
+      "sha256": "c6a36d8a9091ea4e2a6fbd70e3003eb86d0f49de7e801a71cd2e147eac5788a9"
+    },
+    "list-indent-increase": {
+      "path": "sources/list-indent-increase.svg",
+      "sha256": "7fffd2d50e8f0748d2bc5c648ac65a93c36aefa705bad700d3784bb1723347e5"
+    },
+    "list-ordered": {
+      "path": "sources/list-ordered.svg",
+      "sha256": "330075de6d45fa61727a98ee239c93dab44d543db6f1fd2816f3d7017ea964b2"
+    },
+    "lock-keyhole": {
+      "path": "sources/lock-keyhole.svg",
+      "sha256": "8b44d8c3d29e92764bb93c20a1ae170f03ce3c35f8fbc4f6c15564fbcf5ed197"
+    },
+    "log-in": {
+      "path": "sources/log-in.svg",
+      "sha256": "2c5d911ec76556f29f870707d0cd4bcd541659eb575e074d4d34d61f09620c20"
+    },
+    "mail": {
+      "path": "sources/mail.svg",
+      "sha256": "9d775f2e0be8e53777adb4ee6526c405c09ea657b1c000363ca70d1c149a4720"
+    },
+    "mail-check": {
+      "path": "sources/mail-check.svg",
+      "sha256": "44b12a7533daf66252e0d6af2ceeb4f02ff61032d5923e458f969492a5164eb6"
+    },
+    "mail-open": {
+      "path": "sources/mail-open.svg",
+      "sha256": "956ac99f10de1ea60b444ed7f4e7834a6604a2e57e4c71b349106def64ea5d9b"
+    },
+    "mail-x": {
+      "path": "sources/mail-x.svg",
+      "sha256": "60f0553127a77adbefafd92cdfc692988444e8a4df0abba4494295cbc4f1fe38"
+    },
+    "maximize": {
+      "path": "sources/maximize.svg",
+      "sha256": "ec608f4e02fa0f9ec9da6b0b9b50b4796def96462d2095211ea2714b740db35b"
+    },
+    "minimize": {
+      "path": "sources/minimize.svg",
+      "sha256": "9a873133e7a6d9d0a2edfc48c995e8c4a23d07d9569706943a0343adae08cdbe"
+    },
+    "minus": {
+      "path": "sources/minus.svg",
+      "sha256": "1f0f9d544c313bde8f1cdd47978d8e0481649356004cdf055266210f53a77fab"
+    },
+    "panel-left-close": {
+      "path": "sources/panel-left-close.svg",
+      "sha256": "016e3fd03b13eb2b84ea5ed55594ce97c2a19a934df4bbd1f9945d9fcc26e9c7"
+    },
+    "panel-left-open": {
+      "path": "sources/panel-left-open.svg",
+      "sha256": "52c7f181fce4d5d86f91b96d2adc5045aa1698c6c651dee4e57e2d5218b4e67f"
+    },
+    "paperclip": {
+      "path": "sources/paperclip.svg",
+      "sha256": "464e9b10caf685effd5d93ce9fb16e24c73bfbfcd2709976240da6a7d8c4aefa"
+    },
+    "pencil": {
+      "path": "sources/pencil.svg",
+      "sha256": "cb3cb6663225e8df5f4a70200b1e7aecce5a220a54dd17f17a64a5202324d785"
+    },
+    "plus": {
+      "path": "sources/plus.svg",
+      "sha256": "f729556dad8f5316a6419a5f44ade394885657fab1ca2908ee80dcd5afe81616"
+    },
+    "printer": {
+      "path": "sources/printer.svg",
+      "sha256": "48fa647af0f143683bcbfd227c35c716aa48bc5ff158d6ac46823871180ffb87"
+    },
+    "qr-code": {
+      "path": "sources/qr-code.svg",
+      "sha256": "baa1f82760d71e382f2308b4c65feeb4b07696251cb90b5ff8668289fca5f70e"
+    },
+    "quote": {
+      "path": "sources/quote.svg",
+      "sha256": "fdf724a054ec2036787dc5477a980eb38c0071baef86398fe0ac371fa8cd5eaf"
+    },
+    "redo-2": {
+      "path": "sources/redo-2.svg",
+      "sha256": "fbff8b48d9e0e8c30b218d367388f9095a428d1dcbce936261ec78f2406b9c33"
+    },
+    "refresh-cw": {
+      "path": "sources/refresh-cw.svg",
+      "sha256": "86f4638bc1f35bfd73300159f6cf32d6c503d35499835cb2e25b46846c300fe3"
+    },
+    "remove-formatting": {
+      "path": "sources/remove-formatting.svg",
+      "sha256": "622d1df5490792fb699b27c0c98c66bb38eb22757d027bf1b0dbaa7c68b70f56"
+    },
+    "reply": {
+      "path": "sources/reply.svg",
+      "sha256": "6740b073a61ef0194e502f85052cfd2425c58df712e889d0d5e0bca80369f900"
+    },
+    "reply-all": {
+      "path": "sources/reply-all.svg",
+      "sha256": "94cbd373d28b15966ae4ac74b2c08afd58c45b3c7de7fab5631cce6dcab87054"
+    },
+    "scan-qr-code": {
+      "path": "sources/scan-qr-code.svg",
+      "sha256": "201fb5027eeba8078d712d0768023c7a1a8f308448069a9d5113cbee37b5db9d"
+    },
+    "search": {
+      "path": "sources/search.svg",
+      "sha256": "3fd087a7cf6f163f60ca1de7680fc5fe84e6624d1621a39c435a617daad0c336"
+    },
+    "send": {
+      "path": "sources/send.svg",
+      "sha256": "36abe6d72963e650c1fb485471ff07ece4772f91a35c19c9dd53e1d10c2941d4"
+    },
+    "settings": {
+      "path": "sources/settings.svg",
+      "sha256": "0ada2477cd92fa2c451d2a776efdd9f61206d2b30bf982b4f92980db709bd4b1"
+    },
+    "share-2": {
+      "path": "sources/share-2.svg",
+      "sha256": "79044911436f7f4ce4741ad86a207cdd8407ad4763a5e41df170edc2a73ae4ae"
+    },
+    "shield": {
+      "path": "sources/shield.svg",
+      "sha256": "f2fd5ad159c52fe8e17b28b535ae1e74b4ef4a637c4fe12112235dc64528460f"
+    },
+    "sliders-horizontal": {
+      "path": "sources/sliders-horizontal.svg",
+      "sha256": "3acbaa175400c6abc1ef34f59333d13b7f7c96ef584362ff9f30f7944d45df70"
+    },
+    "sparkles": {
+      "path": "sources/sparkles.svg",
+      "sha256": "61946c30025875e471afc11f3b209e556992551819ed8dc72edd1d5cf8663886"
+    },
+    "square-pen": {
+      "path": "sources/square-pen.svg",
+      "sha256": "94d4ecdab36c21b5cbd21a0dcbff86c1b59c21013a64861ffde83ee038c781b0"
+    },
+    "star": {
+      "path": "sources/star.svg",
+      "sha256": "bb071f49174dc9af280ed1c8438cf29a3cce8bca3c8efe42a8ad4162fe21bab9"
+    },
+    "strikethrough": {
+      "path": "sources/strikethrough.svg",
+      "sha256": "4c30dbc0fe9afd1b3d4189a5461ab1fab91c9bcdfd9ad85c154fa25e9060d564"
+    },
+    "tag": {
+      "path": "sources/tag.svg",
+      "sha256": "62459c373affdfd4032289c27951fc516fc1d35d2bdc0e105588712e536915ee"
+    },
+    "text-align-center": {
+      "path": "sources/text-align-center.svg",
+      "sha256": "627aeab560d05d95d76ec9232749292d16f309f5846f75c06029052e2b1cf526"
+    },
+    "text-align-end": {
+      "path": "sources/text-align-end.svg",
+      "sha256": "f33915725f1eb7ee1297a22952b8530bf7b0f8592c8527de01d2f122f2b39ad6"
+    },
+    "text-align-start": {
+      "path": "sources/text-align-start.svg",
+      "sha256": "158fdc7d0591bdf159614be6b9a512e0c405b49e2d3ee5752f30b0aa9b9384c2"
+    },
+    "trash-2": {
+      "path": "sources/trash-2.svg",
+      "sha256": "23e1d407ef0a510e9d0fbc6547fea17f30a6dfab5c283e34c7c04bede4ac5af9"
+    },
+    "triangle-alert": {
+      "path": "sources/triangle-alert.svg",
+      "sha256": "a97cf1230a9f3b9f57c7805ce75f3d518204467664b42444571f0651ec09bebc"
+    },
+    "type": {
+      "path": "sources/type.svg",
+      "sha256": "66f93e7ae1ea8dce78cfc8b86c58d43cff886c998367eb82391dfbadd431ff03"
+    },
+    "underline": {
+      "path": "sources/underline.svg",
+      "sha256": "e3dcdeaa087303598a365f0e2093e38417f9c61f1c68e31b2c435e8f1bf71424"
+    },
+    "undo-2": {
+      "path": "sources/undo-2.svg",
+      "sha256": "a40327130a33d779512796125b90386ee78374ff01f4c227af6b41a15fc39aea"
+    },
+    "upload": {
+      "path": "sources/upload.svg",
+      "sha256": "48665b5a82c5952add7ca835810e261bad427faeb1b0179f090a52082bf6a852"
+    },
+    "user-plus": {
+      "path": "sources/user-plus.svg",
+      "sha256": "96c632dd636d1ab5ae25be58d3c04a305bfbf6b3305ed72b4615dc6d0da5e966"
+    },
+    "users": {
+      "path": "sources/users.svg",
+      "sha256": "978d9a4f4cfdd415f0b3bab3adca648155c91483f850679d8829aa04208b43e1"
+    },
+    "x": {
+      "path": "sources/x.svg",
+      "sha256": "7d168da01aba19d3ecdae6abbcc2c6ffc8a1314499178307cfa4beae26794d59"
+    },
+    "zoom-in": {
+      "path": "sources/zoom-in.svg",
+      "sha256": "e4803dd2c91d52b7667ad186cf6b5cd89fa46ed27028039c59ed6f00ea5b690e"
+    },
+    "zoom-out": {
+      "path": "sources/zoom-out.svg",
+      "sha256": "7f91d16a998c73ef99805f8b351af8dd712a264670f080c638d50f9d92bdc405"
+    }
+  },
+  "version": "lucide-static@1.46.0"
+}

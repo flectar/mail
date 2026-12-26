@@ -1,0 +1,280 @@
+//! RFC 6764/6352 discovery from a service URL to address-book collections.
+
+use super::{
+    http::{Transport, validated_url},
+    xml,
+};
+use crate::caldav::origins::may_hold_home_set;
+use crate::error::{CoreError, Result};
+use crate::models::CardDavKind;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DiscoveredAddressBook {
+    pub url: String,
+    pub display_name: Option<String>,
+    pub read_only: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Discovery {
+    pub principal_url: Option<String>,
+    pub home_set_url: String,
+    pub addressbooks: Vec<DiscoveredAddressBook>,
+}
+
+/// Resolve a (possibly relative) href against the URL it came from, whose
+/// origin it must not leave.
+pub fn resolve(base: &str, href: &str) -> Result<String> {
+    let (base, joined) = join(base, href)?;
+    if joined.origin() != base.origin() {
+        return Err(super::err(
+            "address-book href changed origin; refusing to forward credentials",
+        ));
+    }
+    Ok(joined.to_string())
+}
+
+/// Resolve the home set the principal at `principal` names, which may be on
+/// another host (see [`may_hold_home_set`]).
+fn resolve_home_set(principal: &str, href: &str) -> Result<String> {
+    let (principal, home_set) = join(principal, href)?;
+    if !may_hold_home_set(&principal, &home_set) {
+        return Err(super::err(
+            "address-book href changed origin; refusing to forward credentials",
+        ));
+    }
+    Ok(home_set.to_string())
+}
+
+fn join(base: &str, href: &str) -> Result<(url::Url, url::Url)> {
+    let base = validated_url(base)?;
+    let joined = base
+        .join(href)
+        .map_err(|e| super::err(format!("invalid href: {e}")))?;
+    validated_url(joined.as_str())?;
+    Ok((base, joined))
+}
+
+/// PROPFIND `url`. `step` names what is there, such as the principal, in the
+/// error, which leaves the address out.
+async fn propfind(
+    t: &dyn Transport,
+    step: &str,
+    url: &str,
+    depth: &str,
+    body: String,
+) -> Result<xml::Multistatus> {
+    let response = t
+        .request(
+            "PROPFIND",
+            url,
+            Some(depth),
+            &[],
+            Some("application/xml; charset=utf-8"),
+            Some(body),
+        )
+        .await?;
+    if response.status != 207 {
+        return Err(super::err(format!(
+            "PROPFIND {step}: HTTP {}",
+            response.status
+        )));
+    }
+    xml::parse(&response.body)
+}
+
+/// The address books of a connection of `kind` at `base_url`.
+pub async fn discover_for(
+    kind: CardDavKind,
+    t: &dyn Transport,
+    base_url: &str,
+) -> Result<Discovery> {
+    match kind {
+        CardDavKind::Generic => discover(t, base_url).await,
+        CardDavKind::Google => super::google::discover(t, base_url).await,
+        CardDavKind::Microsoft => Err(super::err("Outlook contacts use Microsoft Graph")),
+    }
+}
+
+pub async fn discover(t: &dyn Transport, base_url: &str) -> Result<Discovery> {
+    validated_url(base_url)?;
+    // A pasted collection URL is a useful and common shortcut.
+    if let Ok(multistatus) = propfind(t, "address", base_url, "0", xml::collections()).await
+        && let Some(item) = multistatus.items.iter().find(|item| item.is_addressbook)
+    {
+        return Ok(Discovery {
+            principal_url: None,
+            home_set_url: base_url.into(),
+            addressbooks: vec![DiscoveredAddressBook {
+                url: base_url.into(),
+                display_name: item.display_name.clone(),
+                read_only: item.can_write == Some(false),
+            }],
+        });
+    }
+
+    let mut principal = None;
+    for candidate in [
+        base_url.to_owned(),
+        resolve(base_url, "/.well-known/carddav")?,
+    ] {
+        match propfind(t, "address", &candidate, "0", xml::principal()).await {
+            Ok(ms) => {
+                if let Some(href) = ms.items.iter().find_map(|item| item.principal.clone()) {
+                    principal = Some(resolve(&candidate, &href)?);
+                    break;
+                }
+            }
+            Err(CoreError::NeedsReauth) => return Err(CoreError::NeedsReauth),
+            Err(_) => {}
+        }
+    }
+    let principal = principal.ok_or_else(|| super::err("no current-user-principal found"))?;
+    let home_response = propfind(t, "principal", &principal, "0", xml::home_set()).await?;
+    let home_href = home_response
+        .items
+        .iter()
+        .find_map(|item| item.home_set.clone())
+        .ok_or_else(|| super::err("no addressbook-home-set found"))?;
+    let home = resolve_home_set(&principal, &home_href)?;
+    t.follow_home_set(&home)?;
+    let listing = propfind(t, "home set", &home, "1", xml::collections()).await?;
+    let addressbooks = listing
+        .items
+        .iter()
+        .filter(|item| item.is_addressbook && !item.href.is_empty())
+        .map(|item| {
+            Ok(DiscoveredAddressBook {
+                url: resolve(&home, &item.href)?,
+                display_name: item.display_name.clone(),
+                read_only: item.can_write == Some(false),
+            })
+        })
+        .collect::<Result<Vec<_>>>()?;
+    if addressbooks.is_empty() {
+        return Err(super::err("no address books found on the server"));
+    }
+    Ok(Discovery {
+        principal_url: Some(principal),
+        home_set_url: home,
+        addressbooks,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::carddav::http::{DavResponse, MockTransport};
+    fn response(body: &str) -> DavResponse {
+        DavResponse {
+            status: 207,
+            body: body.into(),
+            etag: None,
+            location: None,
+        }
+    }
+
+    #[tokio::test]
+    async fn discovers_a_standard_addressbook_home() {
+        let not_book = r#"<d:multistatus xmlns:d="DAV:"><d:response><d:href>/</d:href><d:propstat><d:prop><d:resourcetype><d:collection/></d:resourcetype></d:prop><d:status>HTTP/1.1 200 OK</d:status></d:propstat></d:response></d:multistatus>"#;
+        let principal = r#"<d:multistatus xmlns:d="DAV:"><d:response><d:href>/</d:href><d:propstat><d:prop><d:current-user-principal><d:href>/principals/me/</d:href></d:current-user-principal></d:prop><d:status>HTTP/1.1 200 OK</d:status></d:propstat></d:response></d:multistatus>"#;
+        let home = r#"<d:multistatus xmlns:d="DAV:" xmlns:c="urn:ietf:params:xml:ns:carddav"><d:response><d:href>/principals/me/</d:href><d:propstat><d:prop><c:addressbook-home-set><d:href>/dav/addressbooks/me/</d:href></c:addressbook-home-set></d:prop><d:status>HTTP/1.1 200 OK</d:status></d:propstat></d:response></d:multistatus>"#;
+        let books = r#"<d:multistatus xmlns:d="DAV:" xmlns:c="urn:ietf:params:xml:ns:carddav"><d:response><d:href>/dav/addressbooks/me/contacts/</d:href><d:propstat><d:prop><d:resourcetype><d:collection/><c:addressbook/></d:resourcetype><d:displayname>Contacts</d:displayname><d:current-user-privilege-set><d:privilege><d:read/></d:privilege></d:current-user-privilege-set></d:prop><d:status>HTTP/1.1 200 OK</d:status></d:propstat></d:response></d:multistatus>"#;
+        let transport = MockTransport::new(vec![
+            response(not_book),
+            response(principal),
+            response(home),
+            response(books),
+        ]);
+        let found = discover(&transport, "https://dav.example.test/")
+            .await
+            .unwrap();
+        assert_eq!(
+            found.home_set_url,
+            "https://dav.example.test/dav/addressbooks/me/"
+        );
+        assert_eq!(
+            found.addressbooks[0].display_name.as_deref(),
+            Some("Contacts")
+        );
+        assert!(found.addressbooks[0].read_only);
+    }
+
+    #[test]
+    fn refuses_cross_origin_hrefs() {
+        assert!(resolve("https://dav.example.test/", "https://evil.example/a/").is_err());
+    }
+
+    /// iCloud's principal on contacts.icloud.com, and the account's home set
+    /// at `home_set`.
+    fn icloud(home_set: &str) -> MockTransport {
+        let answer = |href: &str, prop: &str| {
+            response(&format!(
+                r#"<multistatus xmlns="DAV:"><response><href>{href}</href><propstat><prop>{prop}</prop><status>HTTP/1.1 200 OK</status></propstat></response></multistatus>"#
+            ))
+        };
+        MockTransport::new(vec![
+            answer("/", "<resourcetype><collection/></resourcetype>"),
+            answer(
+                "/",
+                "<current-user-principal><href>/123/principal/</href></current-user-principal>",
+            ),
+            answer(
+                "/123/principal/",
+                &format!(
+                    r#"<addressbook-home-set xmlns="urn:ietf:params:xml:ns:carddav"><href xmlns="DAV:">{home_set}</href></addressbook-home-set>"#
+                ),
+            ),
+            answer(
+                "/123/carddavhome/card/",
+                r#"<resourcetype><collection/><addressbook xmlns="urn:ietf:params:xml:ns:carddav"/></resourcetype>"#,
+            ),
+        ])
+    }
+
+    #[tokio::test]
+    async fn icloud_keeps_the_address_book_on_another_host() {
+        let transport = icloud("https://p52-contacts.icloud.com:443/123/carddavhome/");
+        let found = discover(&transport, "https://contacts.icloud.com/")
+            .await
+            .unwrap();
+        assert_eq!(
+            found.principal_url.as_deref(),
+            Some("https://contacts.icloud.com/123/principal/")
+        );
+        assert_eq!(
+            found.home_set_url,
+            "https://p52-contacts.icloud.com/123/carddavhome/"
+        );
+        assert_eq!(
+            found.addressbooks[0].url,
+            "https://p52-contacts.icloud.com/123/carddavhome/card/"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_home_set_elsewhere_is_never_asked() {
+        for home_set in [
+            "https://contacts.example.com/123/carddavhome/",
+            "https://icloud.com.example.com/123/carddavhome/",
+            "http://p52-contacts.icloud.com/123/carddavhome/",
+            "https://p52-contacts.icloud.com:8443/123/carddavhome/",
+            "https://192.0.2.1/123/carddavhome/",
+        ] {
+            let transport = icloud(home_set);
+            assert!(
+                discover(&transport, "https://contacts.icloud.com/")
+                    .await
+                    .is_err(),
+                "{home_set}"
+            );
+            let seen = transport.seen.lock().unwrap();
+            assert_eq!(seen.len(), 3, "{home_set}");
+            assert!(
+                seen.iter()
+                    .all(|request| request.1.starts_with("https://contacts.icloud.com/")),
+                "{home_set}"
+            );
+        }
+    }
+}

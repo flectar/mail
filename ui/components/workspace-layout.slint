@@ -1,0 +1,622 @@
+import { HorizontalBox } from "std-widgets.slint";
+import { AppTheme, ControlMetrics, LayoutMetrics, MotionSettings, RailMetrics, SidebarMetrics, TabStripMetrics, ToolbarMetrics } from "../design-system.slint";
+import { TypeScale } from "../typography.slint";
+import { LineEdit, ToolbarIconButton } from "controls.slint";
+import { PopupMenu, PopupMenuEntry } from "popup-menu.slint";
+import { FocusVisibleScope } from "focus-visible-scope.slint";
+import { WindowChrome, WindowControlsClearance } from "../window-chrome.slint";
+import { TabSwitcherButton } from "tab-overview.slint";
+import { TabsUi } from "tabs-ui.slint";
+import { Icons, PageSurface, SidebarSurface } from "../look.slint";
+
+// All top-level workspaces are placed by this component. This prevents a view
+// from silently adding the product-rail offset a second time. It stands on the
+// look's page surface, which may draw where the page meets the rail and the tab
+// strip.
+export component WorkspaceFrame inherits PageSurface {
+    in property <bool> compact: false;
+    in property <length> available-width;
+    in property <length> available-height;
+
+    // A look that shows the destinations itself gives the rail no column.
+    x: root.compact || RailMetrics.in-switcher ? 0px : LayoutMetrics.product-rail-width;
+    y: 0px;
+    width: max(0px, root.available-width - root.x);
+    height: max(0px, root.available-height);
+    // What a look has behind the workspaces shows through the frame.
+    background: SidebarMetrics.see-through ? transparent : AppTheme.page-bg;
+    clip: true;
+    flat: root.compact;
+
+    @children
+}
+
+// How wide a phone's drawers are in a page of this width. The window has them
+// go on behind the system's bars around the page (ui/app.slint).
+export global DrawerMetrics {
+    public pure function mail(page: length) -> length { return min(300px, page - 48px); }
+    public pure function files(page: length) -> length { return min(LayoutMetrics.sidebar-width + 40px, page - 24px); }
+    public pure function settings(page: length) -> length { return min(310px, page - 48px); }
+}
+
+// The part of a phone's drawer behind the system's bars, with what it dims and
+// with the motion of the drawer itself.
+export component DrawerBehindBars inherits Rectangle {
+    in property <bool> open;
+    in property <color> dim;
+    in property <color> ground;
+    // Where the page starts beside a bar, on a phone on its side.
+    in property <length> page-x;
+    in property <length> drawer-width;
+
+    Rectangle {
+        visible: root.open || self.opacity > 0;
+        background: root.dim;
+        opacity: root.open ? 1 : 0;
+        animate opacity { duration: 180ms; easing: ease-out; enabled: MotionSettings.enabled; }
+    }
+    Rectangle {
+        visible: root.open || self.x > -root.drawer-width - 11px;
+        x: root.open ? 0px : -root.drawer-width - 12px;
+        width: root.page-x + root.drawer-width;
+        background: root.ground;
+        opacity: root.open ? 1 : 0.92;
+        drop-shadow-blur: root.open ? 24px : 0px;
+        drop-shadow-offset-x: 6px;
+        drop-shadow-color: #00000035;
+        animate x { duration: 260ms; easing: spring(0.08); enabled: MotionSettings.movement; }
+        animate opacity { duration: 180ms; easing: ease-out; enabled: MotionSettings.enabled; }
+        animate drop-shadow-blur { duration: 180ms; easing: ease-out; enabled: MotionSettings.movement; }
+    }
+}
+
+// A vertical divider between panes. Under the tab strip it fades in from the
+// strip's border, so it doesn't run into the open foot of the active tab.
+export component PaneDivider inherits Rectangle {
+    in property <color> divider-color: AppTheme.border;
+    // What the fade shows through to, for a divider not drawn over a pane.
+    in property <color> backdrop: transparent;
+    private property <length> fade: WindowChrome.top-bar ? min(24px, root.height) : 0px;
+
+    width: LayoutMetrics.divider-width;
+
+    Rectangle {
+        y: 0px;
+        height: root.fade;
+        background: root.backdrop;
+    }
+    Rectangle {
+        y: 0px;
+        height: root.fade;
+        background: @linear-gradient(180deg, root.divider-color.with-alpha(0) 0%, root.divider-color 100%);
+    }
+    Rectangle {
+        y: root.fade;
+        height: root.height - root.fade;
+        background: root.divider-color;
+    }
+}
+
+// Feature-specific sidebars share their outer geometry and divider while
+// retaining their own mailboxes, calendars, contacts, or settings controls.
+// The look draws the pane they stand on.
+export component WorkspaceSidebarSurface inherits SidebarSurface {
+    in property <color> surface-color: AppTheme.sidebar-bg;
+    in property <color> divider-color: AppTheme.border;
+
+    background: root.surface-color;
+    clip: true;
+
+    @children
+
+    PaneDivider {
+        x: parent.width - self.width;
+        height: parent.height;
+        // A panel that floats has its own edge.
+        divider-color: SidebarMetrics.floating && !root.flat ? transparent : root.divider-color;
+    }
+}
+
+// Every feature sidebar uses the same animated extent. Animating a custom
+// property keeps the layout reactive for the full transition; snapping
+// min/max constraints made the previous mail-only implementation jump.
+export component CollapsibleWorkspaceSidebar inherits WorkspaceSidebarSurface {
+    in-out property <bool> collapsed: false;
+    out property <length> current-width: animated-width;
+    private property <length> animated-width: root.collapsed ? 0px : LayoutMetrics.sidebar-width;
+
+    width: root.animated-width;
+    clip: true;
+    foldable: true;
+
+    animate animated-width { duration: 220ms; easing: spring(0); enabled: MotionSettings.movement; }
+}
+
+// A one-pixel divider with a larger, invisible interaction target. The
+// workspace owns the requested width so mail, contacts, and files can share a
+// persisted preference while still clamping it to their current geometry.
+export component WorkspacePaneResizeHandle inherits Rectangle {
+    in property <length> leading-width: LayoutMetrics.list-pane-width;
+    in property <length> minimum-leading-width: LayoutMetrics.list-pane-width;
+    in property <length> maximum-leading-width: root.minimum-leading-width;
+    in property <color> divider-color: AppTheme.border;
+    in property <color> active-color: AppTheme.accent;
+    in property <string> accessibility-label;
+    callback resizing(length);
+    callback resize-finished(length);
+
+    private property <length> effective-maximum: max(root.minimum-leading-width, root.maximum-leading-width);
+    private property <length> drag-start-width: root.leading-width;
+    private property <length> drag-start-pointer-x: 0px;
+    private property <length> last-requested-width: root.leading-width;
+    private property <bool> dragging: false;
+
+    function request-width(value: length) {
+        let bounded = value.clamp(root.minimum-leading-width, root.effective-maximum);
+        root.last-requested-width = bounded;
+        root.resizing(bounded);
+    }
+
+    function commit-width(value: length) {
+        root.request-width(value);
+        root.resize-finished(root.last-requested-width);
+    }
+
+    private property <color> line-color: resize-hit.pressed || resize-hit.has-hover || resize-focus.focus-visible
+        ? root.active-color : root.divider-color;
+    animate line-color { duration: 150ms; easing: ease-out; enabled: MotionSettings.enabled; }
+
+    width: LayoutMetrics.divider-width;
+    horizontal-stretch: 0;
+    z: 2;
+
+    PaneDivider {
+        height: parent.height;
+        divider-color: root.line-color;
+        // The handle sits over the frame's page color; the panes on both
+        // sides meet the tab strip on the plain surface, or on a look's
+        // own layer, which shows there.
+        backdrop: TabStripMetrics.layered ? transparent : AppTheme.surface;
+    }
+
+    resize-focus := FocusVisibleScope {
+        x: -(LayoutMetrics.pane-resize-hit-width - root.width) / 2;
+        y: 0px;
+        width: LayoutMetrics.pane-resize-hit-width;
+        height: parent.height;
+        focus-on-click: true;
+        accessible-role: slider;
+        accessible-label: root.accessibility-label;
+        accessible-orientation: Orientation.horizontal;
+        accessible-value: "\{(root.leading-width / 1px).round()}";
+        accessible-value-minimum: root.minimum-leading-width / 1px;
+        accessible-value-maximum: root.effective-maximum / 1px;
+        accessible-value-step: LayoutMetrics.pane-resize-keyboard-step / 1px;
+        accessible-action-set-value(value) => {
+            if value.is-float() {
+                root.commit-width(value.to-float() * 1px);
+            }
+        }
+        accessible-action-increment => {
+            root.commit-width(root.leading-width + LayoutMetrics.pane-resize-keyboard-step);
+        }
+        accessible-action-decrement => {
+            root.commit-width(root.leading-width - LayoutMetrics.pane-resize-keyboard-step);
+        }
+        key-pressed(event) => {
+            let step = event.modifiers.shift ? 40px : LayoutMetrics.pane-resize-keyboard-step;
+            if event.text == Key.LeftArrow {
+                root.request-width(root.leading-width - step);
+            } else if event.text == Key.RightArrow {
+                root.request-width(root.leading-width + step);
+            } else if event.text == Key.Home {
+                root.request-width(root.minimum-leading-width);
+            } else if event.text == Key.End {
+                root.request-width(root.effective-maximum);
+            } else {
+                return reject;
+            }
+            return accept;
+        }
+        key-released(event) => {
+            if event.text == Key.LeftArrow || event.text == Key.RightArrow
+                    || event.text == Key.Home || event.text == Key.End {
+                root.resize-finished(root.last-requested-width);
+                return accept;
+            }
+            return reject;
+        }
+
+        resize-hit := TouchArea {
+            mouse-cursor: col-resize;
+            pointer-event(event) => {
+                if event.kind == PointerEventKind.down && event.button == PointerEventButton.left {
+                    resize-focus.focus();
+                    resize-focus.pointer-activated();
+                    root.dragging = true;
+                    root.drag-start-width = root.leading-width;
+                    root.last-requested-width = root.leading-width;
+                    root.drag-start-pointer-x = self.absolute-position.x + self.mouse-x;
+                } else if event.kind == PointerEventKind.move && root.dragging {
+                    let pointer-x = self.absolute-position.x + self.mouse-x;
+                    root.request-width(root.drag-start-width + pointer-x - root.drag-start-pointer-x);
+                } else if (event.kind == PointerEventKind.up || event.kind == PointerEventKind.cancel)
+                        && root.dragging {
+                    root.dragging = false;
+                    root.resize-finished(root.last-requested-width);
+                }
+            }
+            double-clicked => { root.commit-width(root.minimum-leading-width); }
+        }
+    }
+}
+
+// Section labels use one compact typographic treatment across mail folders,
+// contact groups, and calendar sources.
+export component WorkspaceMiniHeading inherits Text {
+    in property <string> label;
+    in property <color> label-color: AppTheme.muted;
+
+    height: 18px;
+    text: root.label;
+    color: root.label-color;
+    font-size: TypeScale.micro;
+    font-weight: 600;
+    letter-spacing: 0.6px;
+    vertical-alignment: center;
+}
+
+// Shared title row used both inside two-row list headers and standalone page
+// headers. Feature actions are injected after the title.
+export component WorkspaceTitleRow inherits Rectangle {
+    in property <string> title;
+    in property <bool> show-leading: false;
+    in property <image> leading-icon;
+    in property <string> leading-tooltip: "";
+    in property <string> leading-accessible-id: "";
+    in property <length> horizontal-inset: 0px;
+    // Where the title starts when there is no leading action.
+    in property <length> leading-inset: root.horizontal-inset;
+    in property <length> item-spacing: ToolbarMetrics.capsules && root.grouped ? ToolbarMetrics.spacing : 6px;
+    in property <relative-font-size> title-font-size: TypeScale.title-small;
+    in property <int> title-weight: 700;
+    in property <bool> leading-ghost: false;
+    // The row's buttons stand in groups, as in a pointer layout's toolbar
+    // (controls.slint). The leading one is alone in its own. A look's capsules
+    // reach past the buttons in them, and stay inside the row.
+    in property <bool> grouped: false;
+    callback leading-clicked;
+
+    height: LayoutMetrics.touch-target;
+    background: transparent;
+
+    // Window controls may cover this row's corners.
+    clearance := WindowControlsClearance { width: parent.width; height: parent.height; }
+
+    HorizontalBox {
+        padding-top: 0px;
+        padding-left: max(ToolbarMetrics.capsules && root.grouped && root.show-leading
+            ? root.leading-inset + ToolbarMetrics.reach : root.leading-inset, clearance.leading);
+        padding-right: max(ToolbarMetrics.capsules && root.grouped
+            ? root.horizontal-inset + ToolbarMetrics.reach : root.horizontal-inset, clearance.trailing);
+        padding-bottom: 0px;
+        spacing: root.item-spacing;
+        cross-axis-alignment: center;
+
+        // Created only when shown: a hidden button would still take the
+        // row's spacing and push the title off its content's edge.
+        if root.show-leading : ToolbarIconButton {
+            compact: root.height >= LayoutMetrics.touch-target;
+            width: self.compact ? LayoutMetrics.touch-target : LayoutMetrics.desktop-icon-button-size;
+            icon: root.leading-icon;
+            icon-color: AppTheme.secondary;
+            ghost: root.leading-ghost;
+            grouped: root.grouped;
+            idle-background: AppTheme.control-bg;
+            hover-background: AppTheme.muted-control-bg;
+            active-background: AppTheme.accent-soft;
+            tooltip-text: root.leading-tooltip;
+            accessible-id: root.leading-accessible-id;
+            clicked => { root.leading-clicked(); }
+        }
+
+        Text {
+            horizontal-stretch: 1;
+            text: root.title;
+            color: AppTheme.title;
+            font-size: root.title-font-size;
+            font-weight: root.title-weight;
+            vertical-alignment: center;
+            overflow: elide;
+        }
+
+        @children
+    }
+}
+
+// Mail, contacts, and files share one search, filter, and refresh contract.
+// The optional leading action keeps each workspace's sidebar toggle on the
+// same line, while feature-specific actions are injected before refresh.
+export component WorkspaceSearchToolbar inherits Rectangle {
+    // Bind with `<=>` so the field follows queries set elsewhere, such as a
+    // reset when switching account or folder.
+    in-out property <string> text;
+    in property <string> placeholder-text;
+    in property <bool> show-leading: false;
+    in property <image> leading-icon;
+    in property <string> leading-tooltip: "";
+    in property <string> leading-accessible-id: "";
+    // A dot on the leading button for something behind it that needs a look,
+    // such as an account whose checks fail while the sidebar is hidden.
+    in property <bool> leading-badge: false;
+    in property <string> leading-badge-description;
+    // The filters, first in the menu, as entries whose id is the value. A
+    // list that keeps one filter in use checks it.
+    in property <[PopupMenuEntry]> filters: [];
+    // Newest first and Oldest first after the filters, for lists that sort
+    // by date. Disabled, they show the order the list has anyway.
+    in property <bool> show-sort: false;
+    in property <bool> sort-enabled: true;
+    in property <bool> oldest-first: false;
+    // Save search… at the end of the menu, for fields whose searches can be
+    // kept in the sidebar.
+    in property <bool> show-save-search: false;
+    // Search tips at the end of the menu, for fields that take operators.
+    in property <bool> show-search-tips: false;
+    in property <bool> filter-active: false;
+    in property <string> filter-tooltip;
+    in property <string> filter-accessible-id;
+    in property <string> clear-accessible-id;
+    // Phones refresh mail by pulling the list down. There the button gives way
+    // to an item at the end of the menu, which still checks with one tap.
+    in property <bool> show-refresh: true;
+    in property <bool> refresh-enabled: true;
+    // The buttons stand in groups, as in a pointer layout's toolbar
+    // (controls.slint): the leading one alone, and the refresh with the
+    // buttons the view has before it, where it says it has some.
+    in property <bool> grouped: false;
+    in property <bool> refresh-joined: false;
+    // The list has gone up under the toolbar, on a phone.
+    in property <bool> over-content: false;
+    in property <string> refresh-tooltip;
+    in property <string> refresh-accessible-id;
+    callback edited(string);
+    callback submitted(string);
+    callback filter-selected(string);
+    callback sort-selected(/* oldest first */ bool);
+    callback save-search;
+    callback search-tips;
+    callback leading-clicked;
+    callback refresh;
+    // Invoked when the keyboard moves to one of its buttons.
+    callback keyboard-entered();
+    out property <bool> search-focused: search-edit.has-focus;
+
+    height: max(LayoutMetrics.control-height, ToolbarMetrics.search-height);
+    background: transparent;
+
+    // Typing replaces the field's binding, so programmatic changes (such as
+    // switching tabs) are copied in explicitly.
+    changed text => {
+        if search-edit.text != root.text {
+            search-edit.text = root.text;
+        }
+    }
+
+    public function focus-search() {
+        search-edit.focus();
+        search-edit.select-all();
+    }
+
+    clearance := WindowControlsClearance { width: parent.width; height: parent.height; }
+
+    HorizontalBox {
+        padding: 0px;
+        padding-left: ToolbarMetrics.capsules && root.grouped ? clearance.leading + ToolbarMetrics.reach : clearance.leading;
+        padding-right: ToolbarMetrics.capsules && root.grouped ? clearance.trailing + ToolbarMetrics.reach : clearance.trailing;
+        spacing: ToolbarMetrics.capsules && root.grouped ? ToolbarMetrics.spacing : 6px;
+        // The field and the icon buttons center on one line.
+        cross-axis-alignment: center;
+
+        if root.show-leading : ToolbarIconButton {
+            width: LayoutMetrics.desktop-icon-button-size;
+            grouped: root.grouped;
+            icon: root.leading-icon;
+            icon-color: AppTheme.secondary;
+            ghost: true;
+            hover-background: AppTheme.muted-control-bg;
+            active-background: AppTheme.accent-soft;
+            tooltip-text: root.leading-tooltip;
+            accessible-id: root.leading-accessible-id;
+            accessible-description: root.leading-badge ? root.leading-badge-description : "";
+            clicked => { root.leading-clicked(); }
+            changed focus-visible => {
+                if self.focus-visible {
+                    root.keyboard-entered();
+                }
+            }
+
+            if root.leading-badge : Rectangle {
+                x: parent.width - self.width - 3px;
+                y: 3px;
+                width: 10px;
+                height: 10px;
+                border-radius: self.height / 2;
+                border-width: 2px;
+                border-color: AppTheme.surface;
+                background: AppTheme.destructive;
+            }
+        }
+
+        search-field := Rectangle {
+            height: ToolbarMetrics.search-height;
+            horizontal-stretch: 1;
+            // The filter button is a control inside the field, as far from
+            // its end as from its top.
+            private property <length> filter-room: (ToolbarMetrics.search-height + LayoutMetrics.medium-control-height) / 2;
+
+            search-edit := LineEdit {
+                width: parent.width;
+                height: parent.height;
+                outlined: false;
+                filled: true;
+                over-content: root.over-content;
+                text <=> root.text;
+                placeholder-text: root.placeholder-text;
+                show-leading-icon: true;
+                leading-icon: Icons.search;
+                leading-icon-color: AppTheme.secondary;
+                trailing-content-width: parent.filter-room;
+                // Its clear button comes before the filter button.
+                clearable: true;
+                clear-accessible-id: root.clear-accessible-id;
+                edited(value) => { root.edited(value); }
+                accepted(value) => { root.submitted(value); }
+            }
+
+            ToolbarIconButton {
+                x: parent.width - parent.filter-room;
+                width: LayoutMetrics.medium-control-height;
+                height: LayoutMetrics.medium-control-height;
+                icon: root.filter-active
+                    ? Icons.list-filter-plus
+                    : Icons.list-filter;
+                icon-color: root.filter-active ? AppTheme.accent : AppTheme.secondary;
+                hover-background: AppTheme.muted-control-bg;
+                active: root.filter-active || filter-menu.is-open;
+                active-background: root.filter-active ? AppTheme.accent-soft : AppTheme.muted-control-bg;
+                tooltip-text: root.filter-tooltip;
+                accessible-id: root.filter-accessible-id;
+                accessible-expandable: true;
+                accessible-expanded: filter-menu.is-open;
+                opens-menu: true;
+                clicked => {
+                    filter-menu.open-below(self.absolute-position.x, self.absolute-position.y, self.width, self.height, self.focus-visible);
+                }
+                changed focus-visible => {
+                    if self.focus-visible {
+                        root.keyboard-entered();
+                    }
+                }
+            }
+
+            filter-menu := PopupMenu {
+                label: root.filter-tooltip;
+                // Filters a list keeps one of are all checkable, so the first
+                // one tells.
+                inset: root.show-sort || root.filters[0].checkable;
+                model: root.filters;
+                trailing: [
+                    {
+                        id: "newest",
+                        title: @tr("Newest first"),
+                        group: 1,
+                        hidden: !root.show-sort,
+                        disabled: !root.sort-enabled,
+                        checkable: true,
+                        checked: !root.oldest-first,
+                    },
+                    {
+                        id: "oldest",
+                        title: @tr("Oldest first"),
+                        group: 1,
+                        hidden: !root.show-sort,
+                        disabled: !root.sort-enabled,
+                        checkable: true,
+                        checked: root.oldest-first,
+                    },
+                    { id: "save-search", title: @tr("Save search…"), group: 2, hidden: !root.show-save-search, disabled: root.text == "" },
+                    { id: "search-tips", title: @tr("Search tips"), group: 3, hidden: !root.show-search-tips },
+                    { id: "refresh", title: root.refresh-tooltip, group: 4, hidden: root.show-refresh, disabled: !root.refresh-enabled },
+                ];
+                activated(id, index) => {
+                    if index >= 0 {
+                        root.filter-selected(id);
+                    } else if id == "newest" {
+                        root.sort-selected(false);
+                    } else if id == "oldest" {
+                        root.sort-selected(true);
+                    } else if id == "save-search" {
+                        root.save-search();
+                    } else if id == "search-tips" {
+                        root.search-tips();
+                    } else if id == "refresh" {
+                        root.refresh();
+                    }
+                }
+            }
+        }
+
+        @children
+
+        if root.show-refresh : ToolbarIconButton {
+            interactive: root.refresh-enabled;
+            grouped: root.grouped;
+            joined-before: root.refresh-joined;
+            group-spacing: ToolbarMetrics.spacing;
+            icon: Icons.sync;
+            icon-color: AppTheme.secondary;
+            hover-background: AppTheme.muted-control-bg;
+            tooltip-text: root.refresh-tooltip;
+            accessible-id: root.refresh-accessible-id;
+            clicked => { root.refresh(); }
+            changed focus-visible => {
+                if self.focus-visible {
+                    root.keyboard-entered();
+                }
+            }
+        }
+
+        if TabsUi.enabled && TabsUi.compact : TabSwitcherButton {
+            changed focus-visible => {
+                if self.focus-visible {
+                    root.keyboard-entered();
+                }
+            }
+        }
+    }
+}
+
+// Standalone compact header used by calendar and settings. Mail and contacts
+// share WorkspaceTitleRow above a feature-specific search field.
+export component CompactPageHeader inherits Rectangle {
+    in property <string> title;
+    in property <bool> show-leading: false;
+    in property <image> leading-icon;
+    in property <string> leading-tooltip: "";
+    in property <string> leading-accessible-id: "";
+    in property <color> background-color: AppTheme.surface;
+    in property <bool> leading-ghost: false;
+    in property <length> leading-inset: LayoutMetrics.compact-inset;
+    in property <relative-font-size> title-font-size: TypeScale.title-small;
+    callback leading-clicked;
+
+    height: LayoutMetrics.compact-header-height;
+    background: root.background-color;
+
+    WorkspaceTitleRow {
+        x: 0px;
+        y: (parent.height - self.height) / 2;
+        width: parent.width;
+        title: root.title;
+        show-leading: root.show-leading;
+        leading-icon: root.leading-icon;
+        leading-tooltip: root.leading-tooltip;
+        leading-accessible-id: root.leading-accessible-id;
+        leading-ghost: root.leading-ghost;
+        horizontal-inset: LayoutMetrics.compact-inset;
+        leading-inset: root.leading-inset;
+        title-font-size: root.title-font-size;
+        leading-clicked => { root.leading-clicked(); }
+
+        @children
+    }
+
+    Rectangle {
+        x: 0px;
+        y: parent.height - LayoutMetrics.divider-width;
+        width: parent.width;
+        height: LayoutMetrics.divider-width;
+        background: ControlMetrics.header-line ? AppTheme.border-subtle : transparent;
+    }
+}

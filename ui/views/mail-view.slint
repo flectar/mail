@@ -1,0 +1,744 @@
+import { EmailLink, EmailRow, EmailTile, EmailReader, MailboxRole, MailProfileRow, SidebarRow, MailLabelRow, MailListEntry, MessageDetails, ThreadMessageRow } from "../models.slint";
+import { LayoutMetrics, MotionSettings, TabStripMetrics } from "../design-system.slint";
+import { InputShield } from "../components/input-shield.slint";
+import { MailSidebar } from "../components/sidebar.slint";
+import { DrawerMetrics, WorkspacePaneResizeHandle } from "../components/workspace-layout.slint";
+import { WindowChrome } from "../window-chrome.slint";
+import { MailListPane } from "mail-list-pane.slint";
+import { BoundReadingPane, ReaderUi } from "../reader-ui.slint";
+import { TabsUi } from "../components/workspace-navigation.slint";
+import { MenuCommands, Shortcuts } from "../shortcuts.slint";
+import { MailLimitsUi } from "../mail-limits.slint";
+import { Notice } from "../notice.slint";
+import { LocalMailUi } from "../local-mail.slint";
+import { MovePickerUi } from "../dialogs/move-dialog.slint";
+import { DialogArea } from "../components/window-backdrop.slint";
+
+// Mail workspace composition. AppWindow owns the public state while this
+// component owns the feature layout, interaction wiring, and clipboard bridge.
+export component MailView inherits FocusScope {
+    focus-on-tab-navigation: false;
+    focus-on-click: false;
+    in property <bool> compact: false;
+    in property <length> available-width: 0px;
+    // Keep the animated geometry outside the conditionally instantiated sidebar.
+    private property <length> desktop-sidebar-width: root.mail_sidebar_collapsed ? 0px : LayoutMetrics.sidebar-width;
+    animate desktop-sidebar-width { duration: 220ms; easing: spring(0); enabled: MotionSettings.movement; }
+    in property <string> layout-mode: "default";
+    in-out property <length> list-pane-width: LayoutMetrics.list-pane-width;
+    callback list-pane-width-committed(length);
+    in property <bool> show-avatars: true;
+    in property <bool> loading: false;
+    // Another list is about to show. The rows of the last one can't be opened.
+    in property <bool> replacing: false;
+    in property <[EmailRow]> emails: [];
+    in property <[MailListEntry]> list_entries: [];
+    in property <bool> group_mail_by_date: true;
+    in property <[SidebarRow]> sidebar_rows: [];
+    // Compact layouts choose the profile from the sidebar.
+    in property <[MailProfileRow]> mail_profiles: [];
+    // The desktop sidebar shows the profile switcher when no top bar does.
+    in property <bool> profiles-in-sidebar: false;
+    in property <MailProfileRow> active_mail_profile;
+    in property <int> account_count;
+    // Whether the list can hold more than one account's mail.
+    in property <bool> spans_accounts: true;
+    callback select_mail_profile(string);
+    callback create_mail_profile();
+    in-out property <string> folder_filter_query: "";
+    private property <length> sidebar-scroll-y: 0px;
+    in property <string> active_view: "mail";
+    in property <string> selected_scope: "Unified Inbox";
+    in property <string> selected_scope_title: "Unified Inbox";
+    in property <MailboxRole> selected_scope_role: MailboxRole.none;
+    in property <bool> trash_view: false;
+    in property <string> unified_count: "";
+    in-out property <string> search_query: "";
+    in property <string> search_filter: "All mail";
+    in property <bool> mail_oldest_first: false;
+    in property <bool> mail_compact_rows: false;
+    in property <int> mail_preview_lines: 1;
+    in property <bool> sync_in_progress: false;
+    // An account's checks fail, as its sidebar heading shows.
+    in property <bool> account_problem: false;
+    in property <bool> can_load_more: false;
+    in property <bool> loading_more: false;
+    in property <int> list_content_revision: 0;
+    in property <int> selection-count: 0;
+    in property <bool> has_selected: true;
+    in property <int> previous-email-id: -1;
+    in property <int> next-email-id: -1;
+    in property <bool> monochrome_sidebar_icons: false;
+    in property <bool> print_supported: true;
+    in-out property <bool> mail_sidebar_collapsed: false;
+    // Settings replaces this view, showing the given page.
+    callback open-settings(string);
+    callback show-settings;
+    // An account Settings signs in again once it shows the account.
+    in-out property <int> settings_sign_in_account: -1;
+    // The account whose settings Settings shows open.
+    in-out property <int> settings_open_account: -1;
+    // An Outlook or JMAP account Settings adds a shared mailbox to once it shows
+    // the account.
+    in-out property <int> settings_add_shared_account: -1;
+    in-out property <string> compact-page: "list";
+    in-out property <bool> folders-open: false;
+    // A phone's navigation along the bottom of the window: its height, and
+    // how much of it shows now, as it slides. The message list keeps clear
+    // of it.
+    in property <length> navigation-height: 0px;
+    in property <length> navigation-cover: 0px;
+    // The list's bars have slid away while the user scrolls it down, and the
+    // navigation follows them.
+    out property <bool> list-bars-hidden: root.compact && root.compact-page == "list" && list-pane.bars-hidden;
+    private property <bool> focus-search-after-page-change: false;
+    out property <bool> list-focus-visible: list-pane.keyboard-focus-visible;
+    // The list and the reader exist once, for every layout. They stand side
+    // by side, or are two pages of one pane that slide into each other's
+    // place on compact screens and with the desktop Minimal preference.
+    private property <bool> single-pane: root.compact || root.layout-mode == "minimal";
+    // The reader's dialogs cover its pane. The window dims around that pane
+    // while one is open.
+    out property <DialogArea> dialog-area: {
+        open: reading-pane.dialog-open && reading-pane.visible,
+        form: true,
+        x: reading-pane.absolute-position.x,
+        y: reading-pane.absolute-position.y,
+        width: reading-pane.width,
+        height: reading-pane.height - WindowChrome.keyboard-inset,
+    };
+    // The list's offset, saved with the tab when it is left.
+    private property <length> list-scroll-offset: -list-pane.scroll-y;
+    changed list-scroll-offset => { TabsUi.list-offset = root.list-scroll-offset; }
+    // Whether the list's loaded rows end near the ones it shows.
+    private property <bool> list-near-end: list-pane.near-end;
+    changed list-near-end => { TabsUi.list-near-end = root.list-near-end; }
+    private property <length> list-pane-maximum-width: max(
+        LayoutMetrics.list-pane-width,
+        root.available-width - root.desktop-sidebar-width - LayoutMetrics.divider-width - LayoutMetrics.detail-pane-min-width
+    );
+    private property <length> effective-list-pane-width: root.list-pane-width.clamp(
+        LayoutMetrics.list-pane-width,
+        root.list-pane-maximum-width
+    );
+    // The panes start beside the sidebar, which on compact screens is a
+    // drawer over them.
+    private property <length> content-x: root.compact ? 0px : root.desktop-sidebar-width;
+    private property <length> content-width: max(0px, root.width - root.content-x);
+    private property <length> page-transition-distance: root.compact
+        ? root.content-width
+        : min(96px, root.content-width);
+    // How far a page has yet to slide to its place.
+    private property <length> list-page-offset: root.compact-page == "list" ? 0px : -root.page-transition-distance;
+    private property <length> message-page-offset: root.compact-page == "message" ? 0px : root.page-transition-distance;
+    animate list-page-offset, message-page-offset { duration: 260ms; easing: spring(0); enabled: MotionSettings.movement; }
+    out property <length> email-viewport-width: reading-pane.email-viewport-width;
+    out property <length> email-viewport-height: reading-pane.email-viewport-height;
+    out property <length> email-scroll-document-height: reading-pane.email-scroll-document-height;
+    out property <length> email-banner-height: reading-pane.email-banner-height;
+    in property <color> accent;
+    in property <color> accent-soft;
+    in property <color> avatar-bg;
+    in property <color> avatar-selected-bg;
+    in property <color> body-text;
+    in property <color> border;
+    in property <color> border-subtle;
+    in property <color> control-bg;
+    in property <color> faint-text;
+    in property <color> heading;
+    in property <color> muted-control-bg;
+    in property <color> muted-text;
+    in property <color> secondary-text;
+    in property <color> selected-row;
+    in property <color> sidebar-bg;
+    in property <color> surface;
+    in property <color> surface-raised;
+    in property <color> title-color;
+    callback select_email(int);
+    callback select_thread_message(int);
+    callback search_changed(string);
+    callback set_search_filter(string);
+    callback set_mail_oldest_first(bool);
+    callback select_scope(string);
+    callback toggle_folder(int, bool);
+    callback toggle_sidebar_section(string, bool);
+    callback toggle_all_accounts();
+    callback filter_folders(string);
+    callback request_folder_create(int, int, string, string);
+    callback request_label_create(int, string, int, string);
+    callback request_folder_rename(int, string);
+    callback request_folder_delete(int, string);
+    callback request_folder_hide(int);
+    // Gmail's label list shows a Gmail label, or not (#253).
+    callback request_label_listed(int, bool);
+    callback request_label_rename(int, string, color, string, bool);
+    callback request_label_delete(int, string, string, bool, bool);
+    callback load_more();
+    callback load_earlier_mail();
+    callback sync_mail();
+    callback sync_account(int);
+    callback check_mail_in_view();
+    callback message_action(string);
+    callback message_action_for_email(int, string);
+    callback bulk_message_action(string);
+    callback toggle_mail_group(string);
+    callback request_empty_trash(int);
+    // Mark all as read for a sidebar row: its scope and the name it shows.
+    callback request_mark_all_read(string, string);
+    callback set_email_checked(int, bool);
+    callback set_all_emails_checked(bool);
+    callback check_email_range(int, int, int);
+    callback toggle_mail_label(int, bool);
+    callback save_mail_label(int, int, string, color, bool, int);
+    callback search_mail_labels(string);
+    callback compose_message_action(string);
+    callback close_preview();
+    callback print_message();
+    callback open_message_in_browser();
+    callback open_compose();
+    callback report_rendering_issue();
+    callback load-remote-images-for-message();
+
+    function dispatch-message-action(action: string) {
+        if root.selection-count > 0 && (action == "trash" || action == "delete_permanently") {
+            root.bulk_message_action(action);
+        } else {
+            root.message_action(action);
+        }
+    }
+
+    public function focus-list(show-focus: bool) {
+        root.focus-when-shown = false;
+        list-pane.focus-list(show-focus);
+    }
+
+    function focus-reader() {
+        if root.has_selected { reading-pane.focus-content(); }
+    }
+
+    // The page that shows takes the keys.
+    function focus-page() {
+        if root.single-pane && root.compact-page == "message" { root.focus-reader(); }
+        else { root.focus-list(false); }
+    }
+
+    // The list follows the layout behind a message as well.
+    function follow-layout() {
+        list-pane.follow-layout();
+        root.focus-page();
+    }
+
+    private property <int> keys-back: Notice.keys-back;
+    changed keys-back => { root.focus-page(); }
+
+    // A single pane shows the message instead of the list.
+    function show-message-page() {
+        if root.single-pane {
+            root.compact-page = "message";
+            root.folders-open = false;
+        }
+    }
+
+    // An empty reader shows a message once its body is there, and then gets
+    // the focus that opening the message asked for, unless something else has
+    // taken it from the list by then.
+    private property <bool> focus-when-shown;
+    changed has_selected => {
+        if root.has_selected && root.focus-when-shown {
+            root.focus-when-shown = false;
+            if list-pane.keyboard-focused || (root.single-pane && root.compact-page == "message") {
+                root.focus-reader();
+            }
+        }
+    }
+
+    function focus-search() {
+        root.focus-when-shown = false;
+        root.folders-open = false;
+        if root.single-pane && root.compact-page != "list" {
+            // The list page takes focus once it is shown; send it to the field.
+            root.focus-search-after-page-change = true;
+            root.compact-page = "list";
+            root.close_preview();
+        } else {
+            list-pane.focus-search();
+        }
+    }
+
+    function switch-pane() {
+        if root.single-pane && root.compact-page == "message" {
+            root.compact-page = "list";
+            root.close_preview();
+        } else if !root.single-pane && list-pane.keyboard-focused {
+            root.focus-reader();
+        } else {
+            root.focus-list(true);
+        }
+    }
+
+    // Each action's keys come in a list people can change in Settings. Keys
+    // that type a character wait for the Single-key switch.
+    for shortcut in Shortcuts.compose : KeyBinding {
+        keys: shortcut.keys;
+        enabled: LocalMailUi.can-send && Shortcuts.on(shortcut);
+        activated => { root.open_compose(); }
+    }
+    // Text fields keep Ctrl+Z for their own undo.
+    for shortcut in Shortcuts.undo : KeyBinding {
+        keys: shortcut.keys;
+        enabled: Notice.can-undo && Shortcuts.on(shortcut);
+        activated => { Notice.act(); }
+    }
+    for shortcut in Shortcuts.search : KeyBinding {
+        keys: shortcut.keys;
+        enabled: Shortcuts.on(shortcut);
+        activated => { root.focus-search(); }
+    }
+    private property <int> menu-asked: MenuCommands.asked;
+    changed menu-asked => {
+        if MenuCommands.command == "search" {
+            root.focus-search();
+        } else if MenuCommands.command == "message" {
+            list-pane.act(MenuCommands.argument);
+        }
+    }
+    // The row that the ring is around. Without one the menu bar's commands have
+    // no message, as nothing shows which one they would take.
+    private property <int> cursor-row: list-pane.keyboard-focus-visible ? list-pane.keyboard-email-id : -1;
+    changed cursor-row => { MenuCommands.cursor-row = root.cursor-row; }
+    for shortcut in Shortcuts.switch-pane : KeyBinding {
+        keys: shortcut.keys;
+        enabled: Shortcuts.on(shortcut);
+        activated => { root.switch-pane(); }
+    }
+    for shortcut in Shortcuts.check-mail : KeyBinding {
+        keys: shortcut.keys;
+        enabled: Shortcuts.on(shortcut);
+        activated => { root.check_mail_in_view(); }
+    }
+    for shortcut in Shortcuts.check-all-mail : KeyBinding {
+        keys: shortcut.keys;
+        enabled: Shortcuts.on(shortcut);
+        activated => { root.sync_mail(); }
+    }
+
+    init => {
+        // A new mail view starts at the top; an earlier view's offset is stale.
+        TabsUi.list-offset = root.list-scroll-offset;
+        TabsUi.list-near-end = root.list-near-end;
+        root.follow-layout();
+        MenuCommands.cursor-row = root.cursor-row;
+    }
+    changed compact-page => {
+        // Back at the list, its bars show again.
+        if root.compact-page == "list" { list-pane.show-bars(); }
+        if root.compact-page == "list" && root.focus-search-after-page-change {
+            root.focus-search-after-page-change = false;
+            list-pane.focus-search();
+        } else if root.compact-page == "list" {
+            root.focus-list(false);
+        } else {
+            root.focus-reader();
+        }
+    }
+    capture-key-pressed(event) => {
+        if event.modifiers.control || event.modifiers.meta || event.modifiers.alt { return reject; }
+        if event.text == Key.Escape && root.single-pane && root.compact-page == "message"
+            && !EmailReader.find-open && !ReaderUi.has_selection && !EmailReader.caret-mode && !reading-pane.dialog-open {
+            root.compact-page = "list";
+            root.close_preview();
+            return accept;
+        }
+        reject
+    }
+
+    // The sidebar's Sign in again: Settings opens on Accounts and starts the
+    // account's own sign-in there.
+    function sign-in-again(account-id: int) {
+        root.settings_sign_in_account = account-id;
+        root.open-settings("Accounts");
+    }
+
+    // An account heading's Account settings: Settings opens on Accounts with
+    // that account's settings showing.
+    function show-account-settings(account-id: int) {
+        root.settings_open_account = account-id;
+        root.open-settings("Accounts");
+    }
+
+    // An Outlook or JMAP account heading's Add shared mailbox: Settings opens on
+    // Accounts with the dialog that adds one to that account.
+    function add-shared-mailbox(account-id: int) {
+        root.settings_add_shared_account = account-id;
+        root.open-settings("Accounts");
+    }
+
+    changed layout-mode => {
+        if (root.layout-mode == "minimal") {
+            root.compact-page = "list";
+            root.folders-open = false;
+        }
+        root.follow-layout();
+    }
+    // Focus goes back to where Move to was opened from.
+    private property <bool> move-picker-open: MovePickerUi.open;
+    changed move-picker-open => {
+        if root.move-picker-open { return; }
+        if MovePickerUi.return-to == "reader" { root.focus-reader(); }
+        else { root.focus-list(false); }
+    }
+    changed compact => { root.follow-layout(); }
+
+        Rectangle {
+            visible: root.active_view == "mail";
+            x: 0px;
+            y: 0px;
+            width: parent.width;
+            height: parent.height;
+            // What a sliding page uncovers. A look's own layer shows under the
+            // strip (TabStripMetrics.layered), around the list, which has its
+            // own ground.
+            background: !root.single-pane || TabStripMetrics.layered ? transparent : root.surface;
+            clip: root.single-pane;
+
+            // Minimal changes the mail content presentation, not desktop
+            // navigation: the collapsible sidebar stays, and the list and the
+            // message share what it leaves.
+            if root.active_view == "mail" && !root.compact : MailSidebar {
+                request-mark-all-read(scope, name) => { root.request_mark_all_read(scope, name); }
+                show-profiles: root.profiles-in-sidebar;
+                profiles: root.mail_profiles;
+                active-profile: root.active_mail_profile;
+                account-count: root.account_count;
+                choose-profile(id) => { root.select_mail_profile(id); }
+                create-profile => { root.create_mail_profile(); }
+                manage-profiles => {
+                    root.open-settings("Accounts");
+                }
+                x: 0px;
+                y: 0px;
+                height: parent.height;
+                touch-mode: false;
+                rows: root.sidebar_rows;
+                scroll-y <=> root.sidebar-scroll-y;
+                unified-count: root.unified_count;
+                sync-in-progress: root.sync_in_progress;
+                selected-scope: root.selected_scope;
+                filter-query <=> root.folder_filter_query;
+                monochrome-icons: root.monochrome_sidebar_icons;
+                collapsed <=> root.mail_sidebar_collapsed;
+                background-color: root.sidebar-bg;
+                hover-background: root.muted-control-bg;
+                selection-background: root.accent-soft;
+                accent-color: root.accent;
+                title-color: root.title-color;
+                body-color: root.body-text;
+                muted-color: root.muted-text;
+                select-scope(scope) => {
+                    root.focus-when-shown = false;
+                    root.select_scope(scope);
+                    if root.single-pane { root.compact-page = "list"; }
+                }
+                toggle-section(key, open) => { root.toggle_sidebar_section(key, open); }
+                toggle-all-accounts => { root.toggle_all_accounts(); }
+                toggle-folder(id, expanded) => { root.toggle_folder(id, expanded); }
+                filter-folders(query) => { root.filter_folders(query); }
+                request-create-folder(account-id, parent-id, parent-name, account-name) => {
+                    root.request_folder_create(account-id, parent-id, parent-name, account-name);
+                }
+                request-create-label(account-id, account-name, parent-id, parent-path) => {
+                    root.request_label_create(account-id, account-name, parent-id, parent-path);
+                }
+                request-rename-folder(id, name) => { root.request_folder_rename(id, name); }
+                request-delete-folder(id, name) => { root.request_folder_delete(id, name); }
+                request-hide-folder(id) => { root.request_folder_hide(id); }
+                request-set-label-listed(id, listed) => { root.request_label_listed(id, listed); }
+                request-empty-trash(account-id) => { root.request_empty_trash(account-id); }
+                request-rename-label(id, name, color, account, global) => { root.request_label_rename(id, name, color, account, global); }
+                request-delete-label(id, name, account, global, has-children) => {
+                    root.request_label_delete(id, name, account, global, has-children);
+                }
+                sync-account(account-id) => { root.sync_account(account-id); }
+                sign-in-account(account-id) => { root.sign-in-again(account-id); }
+                compose => { root.open_compose(); }
+                manage-accounts => {
+                    root.open-settings("Accounts");
+                }
+                account-settings(account-id) => { root.show-account-settings(account-id); }
+                add-shared-mailbox(account-id) => { root.add-shared-mailbox(account-id); }
+            }
+
+            list-pane := MailListPane {
+                spans-accounts: root.spans_accounts;
+                loading: root.loading;
+                visible: !root.single-pane || root.compact-page == "list";
+                x: root.content-x + (root.single-pane ? root.list-page-offset : 0px);
+                y: 0px;
+                width: root.single-pane ? root.content-width : root.effective-list-pane-width;
+                height: parent.height;
+                opacity: !root.single-pane || root.compact-page == "list" ? 1 : 0;
+                animate opacity { duration: 170ms; easing: ease-out; enabled: root.single-pane && MotionSettings.enabled; }
+                compact: root.compact;
+                single-pane-navigation: root.compact;
+                preview-on-navigation: !root.single-pane;
+                navigation-height: root.navigation-height;
+                navigation-cover: root.single-pane ? root.navigation-cover : 0px;
+                show-avatars: root.show-avatars;
+                dense: root.single-pane && !root.compact;
+                emails: root.emails;
+                list_entries: root.list_entries;
+                group_mail_by_date: root.group_mail_by_date;
+                selected_scope: root.selected_scope;
+                scope_title: root.selected_scope_title;
+                scope_role: root.selected_scope_role;
+                search_query <=> root.search_query;
+                search_filter: root.search_filter;
+                oldest_first: root.mail_oldest_first;
+                compact-rows: root.mail_compact_rows;
+                preview-lines: root.mail_preview_lines;
+                sync_in_progress: root.sync_in_progress;
+                account-problem: root.account_problem;
+                can_load_more: root.can_load_more;
+                loading_more: root.loading_more;
+                content_revision: root.list_content_revision;
+                selection-count: root.selection-count;
+                mail_sidebar_collapsed <=> root.mail_sidebar_collapsed;
+                accent: root.accent;
+                accent-soft: root.accent-soft;
+                avatar-bg: root.avatar-bg;
+                avatar-selected-bg: root.avatar-selected-bg;
+                body-text: root.body-text;
+                border: root.border;
+                border-subtle: root.border-subtle;
+                control-bg: root.control-bg;
+                faint-text: root.faint-text;
+                heading: root.heading;
+                muted-control-bg: root.muted-control-bg;
+                muted-text: root.muted-text;
+                secondary-text: root.secondary-text;
+                selected-row: root.selected-row;
+                surface: root.surface;
+                title-color: root.title-color;
+                select_email(id) => {
+                    if root.replacing { return; }
+                    root.focus-when-shown = false;
+                    root.select_email(id);
+                    root.show-message-page();
+                }
+                open_email(id) => {
+                    if root.replacing { return; }
+                    root.select_email(id);
+                    root.show-message-page();
+                    root.focus-when-shown = !root.has_selected;
+                    root.focus-reader();
+                }
+                search_changed(query) => { root.search_changed(query); }
+                set_search_filter(filter) => { root.set_search_filter(filter); }
+                set_oldest_first(oldest) => { root.set_mail_oldest_first(oldest); }
+                load_more => { root.load_more(); }
+                load_earlier => { root.load_earlier_mail(); }
+                sync_mail => { root.sync_mail(); }
+                check_mail_in_view => { root.check_mail_in_view(); }
+                open_folders => { root.folders-open = true; }
+                open_compose => { root.open_compose(); }
+                message_action_for_email(id, action) => {
+                    root.message_action_for_email(id, action);
+                }
+                bulk_message_action(action) => { root.bulk_message_action(action); }
+                compose_message_action(action) => { root.compose_message_action(action); }
+                toggle_mail_group(key) => { root.toggle_mail_group(key); }
+                open-mail-history => {
+                    root.open-settings("Accounts");
+                }
+                set_email_checked(id, checked) => { root.set_email_checked(id, checked); }
+                set_all_emails_checked(checked) => { root.set_all_emails_checked(checked); }
+                check_email_range(anchor, target, previous) => { root.check_email_range(anchor, target, previous); }
+            }
+
+            if !root.single-pane : WorkspacePaneResizeHandle {
+                x: root.content-x + root.effective-list-pane-width;
+                y: 0px;
+                height: parent.height;
+                leading-width: root.effective-list-pane-width;
+                maximum-leading-width: root.list-pane-maximum-width;
+                divider-color: root.border;
+                active-color: root.accent;
+                accessibility-label: @tr("Message list width");
+                resizing(width) => { root.list-pane-width = width; }
+                resize-finished(width) => {
+                    root.list-pane-width = width;
+                    root.list-pane-width-committed(width);
+                }
+            }
+
+            // Beside the list, the message takes the rest of the window, so
+            // every pixel reclaimed from a collapsing sidebar belongs to it.
+            reading-pane := BoundReadingPane {
+                print_supported: root.print_supported;
+                full-width: root.single-pane;
+                show-avatars: root.show-avatars;
+                visible: !root.single-pane || root.compact-page == "message";
+                shown: self.visible;
+                x: root.content-x + (root.single-pane ? root.message-page-offset
+                    : root.effective-list-pane-width + LayoutMetrics.divider-width);
+                y: 0px;
+                width: root.single-pane ? root.content-width : max(0px, parent.width - self.x);
+                height: parent.height;
+                opacity: !root.single-pane || root.compact-page == "message" ? 1 : 0;
+                animate opacity { duration: 170ms; easing: ease-out; enabled: root.single-pane && MotionSettings.enabled; }
+                compact: root.compact;
+                window-width: root.single-pane ? self.width : root.width;
+                has_selected: root.has_selected;
+                previous-email-id: root.previous-email-id;
+                next-email-id: root.next-email-id;
+                trash_view: root.trash_view;
+                // While mail is checked, Delete is for that.
+                delete-limits: root.selection-count > 0 ? MailLimitsUi.checked : MailLimitsUi.selected;
+                request_empty_trash => { root.request_empty_trash(-1); }
+                accent: root.accent;
+                accent-soft: root.accent-soft;
+                border: root.border;
+                border-subtle: root.border-subtle;
+                control-bg: root.control-bg;
+                heading: root.heading;
+                muted-control-bg: root.muted-control-bg;
+                muted-text: root.muted-text;
+                secondary-text: root.secondary-text;
+                surface: root.surface;
+                surface-raised: root.surface-raised;
+                title-color: root.title-color;
+                message_action(action) => { root.dispatch-message-action(action); }
+                toggle-mail-label(id, applied) => { root.toggle_mail_label(id, applied); }
+                save-mail-label(id, name, color, global) => { root.save_mail_label(id, -1, name, color, global, -1); }
+                search-mail-labels(query) => { root.search_mail_labels(query); }
+                select_email(id) => { root.select_email(id); }
+                select_thread_message(index) => { root.select_thread_message(index); }
+                compose_message_action(action) => { root.compose_message_action(action); }
+                close_preview => {
+                    if root.single-pane { root.compact-page = "list"; }
+                    root.close_preview();
+                    if !root.single-pane { root.focus-list(false); }
+                }
+                print_message => { root.print_message(); }
+                open_message_in_browser => { root.open_message_in_browser(); }
+                report_rendering_issue => { root.report_rendering_issue(); }
+                load-remote-images-for-message => { root.load-remote-images-for-message(); }
+            }
+
+            // Modal drawer and scrim intentionally sit above both pages.
+            Rectangle {
+                visible: root.compact && (root.folders-open || self.opacity > 0);
+                x: 0px;
+                y: 0px;
+                width: parent.width;
+                height: parent.height;
+                z: 100;
+                background: #00000055;
+                opacity: root.folders-open ? 1 : 0;
+                animate opacity { duration: 180ms; easing: ease-out; enabled: MotionSettings.enabled; }
+                InputShield {
+                    enabled: root.folders-open;
+                    accessible-role: button;
+                    accessible-label: @tr("Close folders");
+                    accessible-action-default => { root.folders-open = false; }
+                    clicked => { root.folders-open = false; }
+                }
+            }
+            if root.active_view == "mail" && root.compact : MailSidebar {
+                request-mark-all-read(scope, name) => { root.request_mark_all_read(scope, name); }
+                visible: root.folders-open || self.x > -self.width - 11px;
+                x: root.folders-open ? 0px : -self.width - 12px;
+                y: 0px;
+                width: DrawerMetrics.mail(parent.width);
+                height: parent.height;
+                z: 101;
+                opacity: root.folders-open ? 1 : 0.92;
+                drop-shadow-blur: root.folders-open ? 24px : 0px;
+                drop-shadow-offset-x: 6px;
+                drop-shadow-color: #00000035;
+                animate x { duration: 260ms; easing: spring(0.08); enabled: MotionSettings.movement; }
+                animate opacity { duration: 180ms; easing: ease-out; enabled: MotionSettings.enabled; }
+                animate drop-shadow-blur { duration: 180ms; easing: ease-out; enabled: MotionSettings.movement; }
+                touch-mode: true;
+                show-profiles: true;
+                profiles: root.mail_profiles;
+                active-profile: root.active_mail_profile;
+                account-count: root.account_count;
+                choose-profile(id) => {
+                    root.select_mail_profile(id);
+                    root.folders-open = false;
+                    root.compact-page = "list";
+                }
+                create-profile => {
+                    root.folders-open = false;
+                    root.create_mail_profile();
+                }
+                manage-profiles => {
+                    root.folders-open = false;
+                    root.open-settings("Accounts");
+                }
+                show-settings => {
+                    root.folders-open = false;
+                    root.show-settings();
+                }
+                rows: root.sidebar_rows;
+                scroll-y <=> root.sidebar-scroll-y;
+                unified-count: root.unified_count;
+                sync-in-progress: root.sync_in_progress;
+                selected-scope: root.selected_scope;
+                filter-query <=> root.folder_filter_query;
+                monochrome-icons: root.monochrome_sidebar_icons;
+                collapsed: false;
+                background-color: root.sidebar-bg;
+                hover-background: root.muted-control-bg;
+                selection-background: root.accent-soft;
+                accent-color: root.accent;
+                title-color: root.title-color;
+                body-color: root.body-text;
+                muted-color: root.muted-text;
+                select-scope(scope) => {
+                    root.focus-when-shown = false;
+                    root.select_scope(scope);
+                    root.folders-open = false;
+                    root.compact-page = "list";
+                }
+                toggle-section(key, open) => { root.toggle_sidebar_section(key, open); }
+                toggle-all-accounts => { root.toggle_all_accounts(); }
+                toggle-folder(id, expanded) => { root.toggle_folder(id, expanded); }
+                filter-folders(query) => { root.filter_folders(query); }
+                request-create-folder(account-id, parent-id, parent-name, account-name) => {
+                    root.request_folder_create(account-id, parent-id, parent-name, account-name);
+                }
+                request-create-label(account-id, account-name, parent-id, parent-path) => {
+                    root.request_label_create(account-id, account-name, parent-id, parent-path);
+                }
+                request-rename-folder(id, name) => { root.request_folder_rename(id, name); }
+                request-delete-folder(id, name) => { root.request_folder_delete(id, name); }
+                request-hide-folder(id) => { root.request_folder_hide(id); }
+                request-set-label-listed(id, listed) => { root.request_label_listed(id, listed); }
+                request-empty-trash(account-id) => { root.request_empty_trash(account-id); }
+                request-rename-label(id, name, color, account, global) => { root.request_label_rename(id, name, color, account, global); }
+                request-delete-label(id, name, account, global, has-children) => {
+                    root.request_label_delete(id, name, account, global, has-children);
+                }
+                sync-account(account-id) => { root.sync_account(account-id); }
+                sign-in-account(account-id) => { root.sign-in-again(account-id); }
+                compose => {
+                    root.folders-open = false;
+                    root.open_compose();
+                }
+                manage-accounts => {
+                    root.folders-open = false;
+                    root.open-settings("Accounts");
+                }
+                account-settings(account-id) => {
+                    root.folders-open = false;
+                    root.show-account-settings(account-id);
+                }
+                add-shared-mailbox(account-id) => {
+                    root.folders-open = false;
+                    root.add-shared-mailbox(account-id);
+                }
+            }
+        }
+}

@@ -1,0 +1,37 @@
+import { SearchChoice, SearchPicker } from "search-picker.slint";
+
+// The font families installed on the device (src/installed_fonts.rs), which
+// the composer offers by name after its default, serif and fixed-width
+// fonts (#840).
+export global InstalledFonts {
+    // Whether this device lists its fonts: desktops do. Phones don't, and
+    // show only a font chosen on another device.
+    in property <bool> offered;
+    // Every family, in alphabetical order, once a picker has asked for them.
+    // Listing them reads every font file, so `wanted` asks ahead.
+    in property <[string]> families;
+    callback wanted();
+    // The picker's search and the families it matches, best first.
+    in-out property <string> query;
+    in property <[SearchChoice]> matches;
+    callback search(string);
+    // The font the picker starts on, the one in use: default, serif,
+    // monospace or a family's name. Its row among `matches` while the search
+    // is empty, or -1.
+    in-out property <string> current;
+    in property <int> current-row: -1;
+}
+
+// Finding an installed font by its name. Choosing one gives back its place
+// in `InstalledFonts.families`. It opens on the font in use, as font
+// choosers do, and stays blank while the fonts load.
+export component FontPicker inherits SearchPicker {
+    title: @tr("Installed fonts");
+    search-label: @tr("Search fonts");
+    empty-text: InstalledFonts.families.length > 0 ? @tr("No matching fonts") : "";
+    rows: InstalledFonts.matches;
+    matches: InstalledFonts.matches.length;
+    current-row: InstalledFonts.current-row;
+    query <=> InstalledFonts.query;
+    search(value) => { InstalledFonts.search(value); }
+}

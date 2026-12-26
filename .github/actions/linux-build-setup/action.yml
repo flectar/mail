@@ -1,0 +1,52 @@
+name: Prepare a Linux runner for the app build
+description: >-
+  Makes room on small runner disks and installs the native libraries that the
+  app and its tests build against.
+runs:
+  using: composite
+  steps:
+    - name: Free runner disk space
+      # The test build peaks at about 33 GiB of disk. Linux runners only
+      # promise 14 GB, and some now have a 72 GB disk instead of 145 GB, which
+      # leaves too little (actions/runner-images#15238). On those, delete
+      # preinstalled SDKs, browsers and Docker images the build never uses.
+      shell: bash
+      run: |
+        df -h /
+        if (( $(df -k --output=avail / | tail -1) < 50 * 1024 * 1024 )); then
+          sudo rm -rf \
+            /usr/local/lib/android \
+            /usr/share/dotnet \
+            /usr/local/.ghcup \
+            /usr/share/swift \
+            "${RUNNER_TOOL_CACHE:?}/CodeQL" \
+            /usr/local/share/powershell \
+            /opt/microsoft \
+            /usr/local/julia* \
+            /usr/local/share/chromium
+          sudo docker image prune --all --force > /dev/null ||
+            echo "::warning::Could not remove the preinstalled Docker images."
+          df -h /
+        fi
+    - name: Install native build dependencies
+      shell: bash
+      run: |
+        # The image's Microsoft repo sometimes answers 403 and nothing here comes from it.
+        sudo rm -f /etc/apt/sources.list.d/microsoft-prod.list
+        sudo apt-get update
+        sudo apt-get install -y \
+          build-essential \
+          dbus-daemon \
+          gettext \
+          gnupg \
+          libdbus-1-dev \
+          libfontconfig1-dev \
+          libx11-dev \
+          libx11-xcb-dev \
+          libxcb-shape0-dev \
+          libxcb-xfixes0-dev \
+          libxcursor-dev \
+          libxkbcommon-dev \
+          libxkbcommon-x11-dev \
+          pkg-config \
+          ripgrep

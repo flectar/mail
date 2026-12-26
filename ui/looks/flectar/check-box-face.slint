@@ -1,0 +1,70 @@
+import { AppTheme, LayoutMetrics, MotionSettings } from "../../design-system.slint";
+import { TypeScale } from "../../typography.slint";
+import { FocusRing } from "focus-ring.slint";
+import { Icons } from "icons.slint";
+
+// What a CheckBox looks like in the default look (docs/design-system.md,
+// Looks): the box, which takes the focus ring, and its label beside it.
+export component CheckBoxFace inherits Rectangle {
+    // The content.
+    in property <string> text;
+    // The state.
+    in property <bool> checked;
+    in property <bool> enabled;
+    in property <bool> hovered;
+    in property <bool> pressed;
+    // Where the pointer last went down.
+    in property <length> press-x;
+    in property <length> press-y;
+    in property <bool> focus-visible;
+
+    // The width that shows the box and its whole label, and the height the
+    // label needs at the face's width.
+    out property <length> content-width: 26px + label.preferred-width;
+    out property <length> content-height: label.preferred-height;
+
+    opacity: root.enabled ? 1 : 0.5;
+
+    box := Rectangle {
+        x: 0px;
+        y: (parent.height - self.height) / 2;
+        width: 18px;
+        height: 18px;
+        border-radius: LayoutMetrics.check-radius;
+        border-width: root.checked ? 0px : 1px;
+        border-color: root.focus-visible ? AppTheme.focus-ring : AppTheme.secondary;
+        background: root.checked ? AppTheme.accent : AppTheme.input-bg;
+        drop-shadow-blur: 2px;
+        drop-shadow-offset-y: 1px;
+        drop-shadow-color: root.checked ? transparent : AppTheme.control-shadow;
+        animate background { duration: 120ms; easing: ease-out; enabled: MotionSettings.enabled; }
+
+        Image {
+            visible: root.checked;
+            x: (parent.width - self.width) / 2;
+            y: (parent.height - self.height) / 2;
+            width: 12px;
+            height: 12px;
+            source: Icons.check;
+            colorize: white;
+            image-fit: contain;
+            accessible-role: none;
+        }
+        if root.focus-visible : FocusRing {
+            radius: box.border-radius;
+            around-width: box.width;
+            around-height: box.height;
+        }
+    }
+
+    label := Text {
+        x: 26px;
+        width: parent.width - 26px;
+        text: root.text;
+        color: AppTheme.body;
+        font-size: TypeScale.body;
+        vertical-alignment: center;
+        wrap: word-wrap;
+        accessible-role: none;
+    }
+}

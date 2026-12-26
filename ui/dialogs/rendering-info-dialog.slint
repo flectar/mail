@@ -1,0 +1,189 @@
+import { VerticalBox } from "std-widgets.slint";
+import { AppTheme, LayoutMetrics } from "../design-system.slint";
+import { TypeScale } from "../typography.slint";
+import { DialogSurface, FormTitle, Icons } from "../look.slint";
+import { ThreeAnswers } from "../look-parts.slint";
+import { InputShield } from "../components/input-shield.slint";
+
+// Explains the browser fallback without hiding the privacy implications of
+// attaching real-world email HTML to a public issue.
+export component RenderingInfoDialog inherits Rectangle {
+    in-out property <bool> open: false;
+    in property <bool> compact: false;
+    // Mail view keeps a reading pane, and so this dialog, for each layout.
+    // Only the one on screen takes focus, since the window drops keys aimed
+    // at a hidden element.
+    in property <bool> shown: true;
+    in property <color> accent;
+    in property <color> accent-soft;
+    in property <color> border;
+    in property <color> body-color;
+    in property <color> muted-color;
+    in property <color> title-color;
+    callback copy-source;
+    callback report-issue;
+    // The answer Return presses: 0 closes, 1 copies the source and 2 reports
+    // the issue.
+    private property <int> selected-action: 2;
+    // Tab moved, so the chosen button shows the focus.
+    private property <bool> tabbed;
+
+    visible: root.open;
+    background: AppTheme.scrim;
+    z: 1000;
+    accessible-role: groupbox;
+    accessible-label: @tr("About email rendering");
+
+    function close() {
+        root.open = false;
+    }
+
+    function activate-selected() {
+        if root.selected-action == 0 {
+            root.close();
+        } else if root.selected-action == 1 {
+            root.copy-source();
+        } else {
+            root.report-issue();
+        }
+    }
+
+    function take-focus() {
+        if root.open && root.shown {
+            dialog-focus.focus();
+        }
+    }
+
+    changed shown => { root.take-focus(); }
+
+    changed open => {
+        if root.open {
+            root.selected-action = 2;
+            root.tabbed = false;
+            root.take-focus();
+        }
+    }
+
+    // Treat this as a modal decision surface; only an explicit close action or
+    // Escape dismisses it, so an accidental scrim click does not lose context.
+    InputShield { enabled: root.open; }
+
+    panel := DialogSurface {
+        x: (parent.width - self.width) / 2;
+        y: (parent.height - self.height) / 2;
+        // Wide enough for the actions, which longer translations widen.
+        width: min(max(540px, rendering-actions.row-width + (root.compact ? 40px : 48px)), parent.width - 32px);
+        height: max(root.compact ? 368px : 312px, rendering-content.preferred-height);
+        foot: rendering-actions.foot;
+        edge: root.border;
+        corner: LayoutMetrics.corner-base * (root.compact ? 1.2 : 1.4);
+        clip: true;
+
+        dialog-focus := FocusScope {
+            key-pressed(event) => {
+                if event.text == Key.Escape {
+                    root.close();
+                    return accept;
+                }
+                if event.text == Key.Tab {
+                    root.tabbed = true;
+                    root.selected-action = rendering-actions.after(root.selected-action, event.modifiers.shift);
+                    return accept;
+                }
+                if event.text == Key.Return || event.text == Key.Space {
+                    root.activate-selected();
+                    return accept;
+                }
+                reject
+            }
+
+            rendering-content := VerticalBox {
+                padding-top: 24px;
+                padding-right: root.compact ? 20px : 24px;
+                padding-bottom: 20px;
+                padding-left: root.compact ? 20px : 24px;
+                spacing: 14px;
+
+                Rectangle {
+                    height: max(48px, heading.preferred-height);
+                    Rectangle {
+                        x: 0px;
+                        width: 44px;
+                        height: 44px;
+                        border-radius: self.height / 2;
+                        background: root.accent-soft;
+                        Image {
+                            x: 12px;
+                            y: 12px;
+                            width: 20px;
+                            height: 20px;
+                            source: Icons.info;
+                            colorize: root.accent;
+                            image-fit: contain;
+                            accessible-role: none;
+                        }
+                    }
+                    heading := FormTitle {
+                        x: 56px;
+                        width: parent.width - self.x;
+                        height: parent.height;
+                        text: @tr("About email rendering");
+                        color: root.title-color;
+                        size: TypeScale.heading-large;
+                        wrap: word-wrap;
+                        vertical-alignment: center;
+                    }
+                }
+
+                Text {
+                    height: max(root.compact ? 80px : 48px, self.preferred-height);
+                    text: @tr("Flectar Mail uses a completely new email renderer built in Rust. It is still in its early stages, so some emails may not render correctly.");
+                    color: root.body-color;
+                    font-size: TypeScale.body;
+                    wrap: word-wrap;
+                    vertical-alignment: top;
+                }
+
+                Rectangle {
+                    height: max(root.compact ? 96px : 72px, help-note.preferred-height + 20px);
+                    border-radius: LayoutMetrics.corner-radius;
+                    border-width: 1px;
+                    border-color: root.border;
+                    background: root.accent-soft;
+                    help-note := Text {
+                        x: 12px;
+                        y: 10px;
+                        width: parent.width - 24px;
+                        height: parent.height - 20px;
+                        text: @tr("Want to help us fix this email? Copy its HTML source and include it in a GitHub issue. Remove private or sensitive information before submitting it.");
+                        color: root.body-color;
+                        font-size: TypeScale.secondary;
+                        wrap: word-wrap;
+                        vertical-alignment: center;
+                    }
+                }
+
+                Rectangle { vertical-stretch: 1; }
+
+                rendering-actions := ThreeAnswers {
+                    // A phone's card is too narrow for a row of them.
+                    stacked: root.compact;
+                    above: 14px;
+                    below: 20px;
+                    confirm-label: @tr("Report issue");
+                    confirm-room: 112px;
+                    other-label: @tr("Copy source");
+                    other-room: 112px;
+                    cancel-label: @tr("Close");
+                    cancel-room: 76px;
+                    chosen: root.selected-action;
+                    tabbed: root.tabbed;
+                    answered(answer) => {
+                        root.selected-action = answer;
+                        root.activate-selected();
+                    }
+                }
+            }
+        }
+    }
+}

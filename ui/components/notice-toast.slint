@@ -1,0 +1,140 @@
+import { IconButton } from "controls.slint";
+import { LoadingSkeletonBlock } from "loading-skeleton.slint";
+import { ControlMetrics, LayoutMetrics } from "../design-system.slint";
+import { Notice } from "../notice.slint";
+import { TypeScale } from "../typography.slint";
+import { Icons, NoticeSurface } from "../look.slint";
+
+// The notice's button, as text in the accent on the notice.
+component NoticeButton inherits Rectangle {
+    in property <string> text;
+    in property <color> text-color;
+    in property <color> hover-background;
+    callback clicked;
+
+    min-width: label.preferred-width + 20px;
+    height: 32px;
+    border-radius: LayoutMetrics.small-radius;
+    background: touch.has-hover ? root.hover-background : transparent;
+    accessible-role: button;
+    accessible-label: root.text;
+    accessible-action-default => { root.clicked(); }
+
+    label := Text {
+        text: root.text;
+        color: root.text-color;
+        font-size: TypeScale.secondary;
+        font-weight: 600;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+    }
+    touch := TouchArea {
+        mouse-cursor: ControlMetrics.press-cursor;
+        clicked => { root.clicked(); }
+    }
+}
+
+// A notice at the foot of the main window, such as "Sending message…" with
+// Undo (src/undo.rs).
+export component NoticeToast inherits NoticeSurface {
+    in property <string> text;
+    // A second line under that, if any.
+    in property <string> note;
+
+    private property <string> action-label: Notice.action == "undo" ? @tr("Undo")
+        : Notice.action == "open-draft" ? @tr("Open draft")
+        : Notice.action == "allow-send" ? @tr("Allow")
+        : Notice.action == "cancel-allow" ? @tr("Cancel")
+        : "";
+
+    height: max(48px, layout.preferred-height);
+
+    layout := HorizontalLayout {
+        padding-left: 16px;
+        padding-right: 6px;
+        padding-top: 8px;
+        padding-bottom: 8px;
+        spacing: 4px;
+        alignment: stretch;
+
+        VerticalLayout {
+            horizontal-stretch: 1;
+            alignment: center;
+            // A long notice stops at ten lines, the last ending in "…".
+            // Eliding also lets the text be narrower than its longest word,
+            // which then breaks across lines: a server's code or a long
+            // address can't widen the notice and push Close out of reach.
+            Text {
+                height: max(20px, self.preferred-height);
+                text: root.text;
+                color: root.ink;
+                font-size: TypeScale.secondary;
+                vertical-alignment: center;
+                wrap: word-wrap;
+                overflow: elide;
+                max-lines: 10;
+            }
+            if root.note != "" : Text {
+                text: root.note;
+                color: root.ink;
+                font-size: TypeScale.caption;
+                wrap: word-wrap;
+                overflow: elide;
+                max-lines: 4;
+            }
+        }
+        if root.action-label != "" : NoticeButton {
+            text: root.action-label;
+            text-color: Notice.error ? root.error-ink : root.action-ink;
+            hover-background: root.hover;
+            clicked => { Notice.act(); }
+        }
+        IconButton {
+            // As high as the button beside it.
+            width: 32px;
+            height: 32px;
+            icon: Icons.x;
+            icon-size: 14px;
+            icon-color: root.ink;
+            hover-background: root.hover;
+            tooltip-text: @tr("Close");
+            clicked => { Notice.dismiss(); }
+        }
+    }
+}
+
+// A notice at the foot of the main window for something the window waits
+// for, such as a launch that takes long: what it waits for, over a bar that
+// moves. It has no button, and whoever shows it takes it away.
+export component BusyNotice {
+    in property <string> text;
+
+    preferred-width: label.preferred-width + 40px;
+    height: 48px;
+    accessible-role: groupbox;
+    accessible-label: root.text;
+
+    surface := NoticeSurface {
+        VerticalLayout {
+            padding-left: 20px;
+            padding-right: 20px;
+            alignment: center;
+            spacing: 7px;
+
+            label := Text {
+                text: root.text;
+                color: surface.ink;
+                font-size: TypeScale.secondary;
+                horizontal-alignment: center;
+                overflow: elide;
+                accessible-role: none;
+            }
+            LoadingSkeletonBlock {
+                height: 3px;
+                radius: self.height / 2;
+                base-color: surface.ink.transparentize(0.82);
+                highlight-color: surface.action-ink;
+            }
+        }
+    }
+}

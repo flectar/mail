@@ -1,0 +1,126 @@
+import { AccountRow } from "models.slint";
+import { AppTheme, LayoutMetrics } from "design-system.slint";
+import { TypeScale } from "typography.slint";
+import { AccountListCard } from "components/account-list-card.slint";
+import { Switch } from "components/controls.slint";
+
+// One of an account's folders the Folders dialog lists (#253).
+export struct FolderShownRow {
+    id: int,
+    // Its name, after its parents' names when a search lists it.
+    name: string,
+    // How deep it sits in the folder tree, when no search narrows the list.
+    depth: int,
+    shown: bool,
+    // The Inbox and the folders for Sent and the like always show.
+    always-shown: bool,
+    // Hidden with a folder it's in.
+    inside-hidden: bool,
+    // IMAP and JMAP accounts: this device syncs it in the background.
+    synced: bool,
+    // The Inbox, Sent, Drafts and Scheduled always sync.
+    always-synced: bool,
+    // It holds mail Flectar Mail syncs: not a container, nor All Mail.
+    syncable: bool,
+}
+
+// Folders (src/folder_visibility.rs): which of an account's folders show in
+// the sidebar and the Move to list, and for an IMAP or JMAP account which
+// ones this device syncs. A hidden folder's mail still downloads.
+export global FolderVisibility {
+    // The account whose folders `rows` lists, or -1.
+    in property <int> account-id: -1;
+    in property <bool> loading;
+    // Why the folders couldn't be read or a choice saved, or "".
+    in property <string> error;
+    in property <[FolderShownRow]> rows;
+    // How many folders match the search in all, of which `rows` lists the
+    // first.
+    in property <int> matches;
+    // How many folders the account has.
+    in property <int> total;
+    in-out property <string> query;
+    // Read an account's folders into `rows`.
+    callback load(int);
+    callback search(string);
+    // An account's folder shows, or is hidden.
+    callback set-shown(int, int, bool);
+    // An IMAP or JMAP account's folder syncs on this device, or waits until
+    // opened.
+    callback set-synced(int, int, bool);
+}
+
+export component FoldersDialog inherits AccountListCard {
+    in property <AccountRow> account;
+
+    // Protocols with per-folder sync settings.
+    private property <bool> has-sync: root.account.mail_protocol == "imap" || root.account.mail_protocol == "jmap"
+        || root.account.mail_protocol == "exchange" || root.account.mail_protocol == "graph";
+    // The list keeps the height it opens with, so the dialog doesn't jump
+    // while a search narrows it.
+    private property <int> opened-rows: 0;
+
+    function keep-height() {
+        if root.loaded && root.opened-rows == 0 {
+            root.opened-rows = FolderVisibility.rows.length;
+        }
+    }
+    init => { root.keep-height(); }
+    changed loaded => { root.keep-height(); }
+
+    title: @tr("Folders");
+    email: root.account.email;
+    about: root.has-sync
+        ? @tr("Choose which folders show in the sidebar and the Move to list, and which ones this device syncs. A hidden folder's mail still downloads, and the folders in it are hidden too. A folder that doesn't sync is checked when you open it.")
+        : @tr("Choose which folders show in the sidebar and the Move to list. A hidden folder's mail still downloads, and the folders in it are hidden too.");
+    loaded: FolderVisibility.account-id == root.account.id && !FolderVisibility.loading;
+    reading: @tr("Reading the folders…");
+    // Many folders are found by searching, as the Move to list finds them.
+    search-label: FolderVisibility.total > 12 ? @tr("Search folders") : "";
+    query <=> FolderVisibility.query;
+    columns: root.has-sync ? [@tr("Show"), @tr("Sync")] : [@tr("Show")];
+    row-count: FolderVisibility.rows.length;
+    room-for: root.opened-rows;
+    row-height: root.compact ? LayoutMetrics.touch-target : 36px;
+    empty-text: @tr("No matching folders");
+    note: FolderVisibility.matches > FolderVisibility.rows.length
+        ? @tr("Showing {} of {} folders. Type more to narrow them down.", FolderVisibility.rows.length, FolderVisibility.matches)
+        : "";
+    error: FolderVisibility.account-id == root.account.id ? FolderVisibility.error : "";
+    search(value) => { FolderVisibility.search(value); }
+
+    for row[index] in FolderVisibility.rows : Rectangle {
+        x: 0px;
+        y: index * root.row-height;
+        width: root.row-width;
+        height: root.row-height;
+
+        Text {
+            x: (FolderVisibility.query == "" ? row.depth * 18px : 0px);
+            width: max(0px, root.columns-x - self.x - 8px);
+            height: parent.height;
+            text: row.name;
+            color: row.inside-hidden ? AppTheme.muted : AppTheme.heading;
+            font-size: TypeScale.body;
+            vertical-alignment: center;
+            overflow: elide;
+            accessible-role: none;
+        }
+        Switch {
+            x: root.columns-x + (root.column-width - self.width) / 2;
+            y: (parent.height - self.height) / 2;
+            checked: row.shown && !row.inside-hidden;
+            enabled: !row.always-shown && !row.inside-hidden;
+            control-label: @tr("Show {}", row.name);
+            toggled => { FolderVisibility.set-shown(root.account.id, row.id, self.checked); }
+        }
+        if root.has-sync && row.syncable : Switch {
+            x: root.columns-x + root.column-width + (root.column-width - self.width) / 2;
+            y: (parent.height - self.height) / 2;
+            checked: row.synced;
+            enabled: !row.always-synced;
+            control-label: @tr("Sync {}", row.name);
+            toggled => { FolderVisibility.set-synced(root.account.id, row.id, self.checked); }
+        }
+    }
+}

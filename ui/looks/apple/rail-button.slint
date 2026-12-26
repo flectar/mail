@@ -1,0 +1,29 @@
+import { MotionSettings } from "../../design-system.slint";
+import { IconButton } from "../../components/controls.slint";
+import { Apple } from "apple.slint";
+
+// The button of a destination in the desktop rail in the Apple-style look
+// (docs/design-system.md, Looks): a round IconButton. The current
+// destination's is a disc in the accent with its glyph in white, drawn over
+// the button, which keeps its own fills under it.
+export component RailButton inherits IconButton {
+    border-radius: min(self.width, self.height) / 2;
+
+    Rectangle {
+        border-radius: min(self.width, self.height) / 2;
+        background: root.active ? Apple.control-accent : transparent;
+        animate background { duration: 100ms; easing: ease-out; enabled: MotionSettings.enabled; }
+
+        Image {
+            visible: root.active;
+            x: (parent.width - self.width) / 2;
+            y: (parent.height - self.height) / 2;
+            width: root.icon-size;
+            height: root.icon-size;
+            source: root.icon;
+            colorize: Apple.on-control-accent;
+            image-fit: contain;
+            accessible-role: none;
+        }
+    }
+}

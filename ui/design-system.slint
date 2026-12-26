@@ -1,0 +1,122 @@
+// The values every control and view is drawn from. A look gives the two that
+// differ from one look to the next: the sizes of things in `LayoutMetrics` and
+// the colors in `AppTheme` (docs/design-system.md, Looks). The rest is the same
+// in every look.
+export { AppTheme, AvatarTones, ControlMetrics, DialogMetrics, LayoutMetrics, MailListMetrics, MenuMetrics, RailMetrics, ReaderMetrics, SettingsMetrics, SidebarMetrics, TabStripMetrics, ToolbarMetrics, TooltipMetrics } from "@look/tokens.slint";
+import { AppTheme, ControlMetrics } from "@look/tokens.slint";
+export { ThemeUtilities } from "theme-utilities.slint";
+
+// The look the interface is drawn in (docs/design-system.md). Flectar Mail's
+// own takes its theme, corners and sidebar icons from their settings. A look
+// that follows the system sets them itself (src/look.rs), and Settings
+// leaves them out while it shows.
+export global LookSettings {
+    // "flectar", or "omarchy" for the theme Omarchy shows.
+    in property <string> name: "flectar";
+    // This system runs Omarchy, so its look can be chosen.
+    in property <bool> omarchy-available: false;
+    out property <bool> follows-system-theme: root.name == "omarchy";
+    callback choose(string);
+    // The look of the system the app runs on, which this copy carries
+    // beside its own as a second build (src/system_look.rs): "windows",
+    // "material" or "apple". "" when it carries none.
+    in property <string> system-look: "";
+    // Its name, which is the system's and stays untranslated.
+    out property <string> system-look-name: root.system-look == "windows" ? "Windows"
+        : root.system-look == "material" ? "Material"
+        : root.system-look == "apple" ? "Apple" : "";
+    // The look the app starts in: "flectar" or the system's.
+    in property <string> start-look: "flectar";
+    // The look this start is drawn in.
+    in property <string> shown-look: "flectar";
+    // This start asked for the system's look, which couldn't start.
+    in property <bool> system-look-failed: false;
+    // The last start in the system's look didn't finish, so the app went
+    // back to its own (src/system_look/guard.rs).
+    in property <bool> system-look-stopped: false;
+    callback choose-start(string);
+}
+
+// Runtime motion stays enabled by default. Deterministic renderers such as the
+// README screenshot generator can opt out so they capture the settled state
+// without changing the motion users see in the application.
+// Animations. `enabled` turns every animation off, for deterministic tests
+// and screenshots, and for the No animations choice of Reduce motion. Reduce
+// motion keeps fades and color changes but drops movement, so slides, growing
+// panels, bounce and reveals happen at once.
+export global MotionSettings {
+    in-out property <bool> enabled: root.preference != "none";
+    // The Reduce motion setting, "system", "on", "off" or "none", which is No
+    // animations.
+    in-out property <string> preference: "system";
+    // The operating system asks apps to reduce motion.
+    in-out property <bool> system-reduced: false;
+    out property <bool> reduced: root.preference == "on" || root.preference == "none"
+        || (root.preference == "system" && root.system-reduced);
+    // Whether things may move as they change.
+    out property <bool> movement: root.enabled && !root.reduced;
+    // How long a blinking text cursor shows and then hides, as the operating
+    // system has it. Zero when it isn't to blink.
+    pure callback cursor-blink-time() -> duration;
+    cursor-blink-time => { 500ms }
+    callback choose(string);
+}
+
+// Mail actions and their matching sidebar destinations share one semantic
+// icon palette. These colors stay stable across themes so the same action is
+// recognizable wherever it appears. In a contrast theme every icon has the
+// color of text, as the theme's few colors are the only ones there.
+export global MailIconPalette {
+    out property <color> inbox: ControlMetrics.contrast ? AppTheme.title : #2f9cf4;
+    out property <color> starred: ControlMetrics.contrast ? AppTheme.title : #f5b301;
+    out property <color> sent: ControlMetrics.contrast ? AppTheme.title : #00a8f3;
+    out property <color> spam: ControlMetrics.contrast ? AppTheme.title : #f59e0b;
+    out property <color> trash: ControlMetrics.contrast ? AppTheme.title : #ff5b4d;
+    out property <color> archive: ControlMetrics.contrast ? AppTheme.title : #8b5cf6;
+    out property <color> drafts: ControlMetrics.contrast ? AppTheme.title : #d946ef;
+    out property <color> folders: ControlMetrics.contrast ? AppTheme.title : #22a06b;
+    out property <color> other: ControlMetrics.contrast ? AppTheme.title : #64748b;
+    out property <color> snoozed: ControlMetrics.contrast ? AppTheme.title : #14b8a6;
+    out property <color> scheduled: ControlMetrics.contrast ? AppTheme.title : #6366f1;
+    // The key on a message's verification code.
+    out property <color> verification-code: ControlMetrics.contrast ? AppTheme.title : #f5b301;
+}
+
+// A file's type keeps one color wherever the file shows, in both themes.
+export global FileIconPalette {
+    out property <color> pdf: ControlMetrics.contrast ? AppTheme.title : #e5484d;
+    out property <color> document: ControlMetrics.contrast ? AppTheme.title : #2f81f7;
+    out property <color> spreadsheet: ControlMetrics.contrast ? AppTheme.title : #22a06b;
+    out property <color> presentation: ControlMetrics.contrast ? AppTheme.title : #ea580c;
+    out property <color> image: ControlMetrics.contrast ? AppTheme.title : #8b5cf6;
+    out property <color> video: ControlMetrics.contrast ? AppTheme.title : #db2777;
+    out property <color> audio: ControlMetrics.contrast ? AppTheme.title : #0ea5e9;
+    out property <color> archive: ControlMetrics.contrast ? AppTheme.title : #d97706;
+    out property <color> code: ControlMetrics.contrast ? AppTheme.title : #64748b;
+    out property <color> calendar: ControlMetrics.contrast ? AppTheme.title : #2f9cf4;
+    out property <color> message: ControlMetrics.contrast ? AppTheme.title : #6366f1;
+    out property <color> other: ControlMetrics.contrast ? AppTheme.title : #80817e;
+}
+
+// Settings destinations use the same preference-controlled color strategy as
+// mailbox icons: semantic colors by default, neutral colors in monochrome mode.
+export global SettingsIconPalette {
+    out property <color> general: ControlMetrics.contrast ? AppTheme.title : #64748b;
+    out property <color> accounts: ControlMetrics.contrast ? AppTheme.title : #3b82f6;
+    out property <color> notifications: ControlMetrics.contrast ? AppTheme.title : #f59e0b;
+    out property <color> rules: ControlMetrics.contrast ? AppTheme.title : #14b8a6;
+    out property <color> translation: ControlMetrics.contrast ? AppTheme.title : #f97316;
+    out property <color> ai: ControlMetrics.contrast ? AppTheme.title : AppTheme.dark ? #c084fc : #9333ea;
+    out property <color> shortcuts: ControlMetrics.contrast ? AppTheme.title : #22a06b;
+    out property <color> storage: ControlMetrics.contrast ? AppTheme.title : #a855f7;
+    out property <color> network: ControlMetrics.contrast ? AppTheme.title : #0ea5e9;
+    out property <color> services: ControlMetrics.contrast ? AppTheme.title : AppTheme.dark ? #a5b4fc : #6366f1;
+    out property <color> agents: ControlMetrics.contrast ? AppTheme.title : AppTheme.dark ? #22d3ee : #0891b2;
+    out property <color> about: ControlMetrics.contrast ? AppTheme.title : #ec4899;
+}
+
+// Hosted services keep distinct identities in both light and dark palettes.
+export global ServiceIconPalette {
+    out property <color> sync: ControlMetrics.contrast ? AppTheme.title : AppTheme.dark ? #60a5fa : #2563eb;
+    out property <color> business: ControlMetrics.contrast ? AppTheme.title : AppTheme.dark ? #2dd4bf : #0f766e;
+}

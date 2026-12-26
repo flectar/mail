@@ -1,0 +1,63 @@
+import { M3 } from "m3.slint";
+
+// What a text field looks like in the Material look (docs/design-system.md,
+// Looks): Material 3's outlined text field, a 1 px outline with extra small
+// corners that turns into 3 px of the primary color while the field has the
+// focus (OutlinedTextFieldTokens). A search field is a search bar, a filled
+// pill (SearchBarTokens), a tone deeper in an app bar over a list
+// (AppBarTokens). LineEdit, TextEdit and AddressField put their text,
+// placeholder and buttons on it.
+export component FieldFace inherits Rectangle {
+    // The variant. Outlined like a form field; or `filled`, a search bar; or
+    // neither, only what is on it until the focus or invalid input draws the
+    // outline. `flat` is no field at all, for text read like a document.
+    in property <bool> outlined;
+    in property <bool> filled;
+    in property <bool> flat;
+    // A search field in a bar that a list has gone up under.
+    in property <bool> over-content;
+    // What fills an outlined field.
+    in property <color> fill;
+    // The state.
+    in property <bool> invalid;
+    in property <bool> enabled;
+    in property <bool> focused;
+
+    // Where a field puts what is on it in this look: the room before its
+    // text and after it, and its icon, a search field's magnifying glass,
+    // before the text, in room of its own with its center this far from the
+    // field's edge. A field too narrow for 16 px on both sides, such as the
+    // reader's zoom, keeps half of it, so its few characters still fit.
+    out property <length> text-inset: root.narrow ? 8px : 16px;
+    out property <length> text-end-inset: root.narrow ? 8px : 16px;
+    out property <bool> icon-at-end: false;
+    out property <length> icon-room: 32px;
+    out property <length> icon-center: 24px;
+
+    private property <bool> search: root.filled && !root.outlined;
+    private property <bool> narrow: root.width < 100px;
+    private property <bool> edged: !root.flat && (root.outlined || root.focused || root.invalid);
+
+    // DisabledInputOpacity, for all that is on the field.
+    opacity: root.enabled ? 1 : 0.38;
+
+    // The field hands its own corners to the box above, which draws nothing:
+    // the shape is this one's.
+    Rectangle {
+        // ContainerShape: CornerExtraSmall, and a search bar's CornerFull.
+        border-radius: root.search ? self.height / 2 : M3.corner-extra-small;
+        background: root.flat ? transparent
+            : root.search ? (root.over-content ? M3.surface-container-highest : M3.surface-container-high)
+            : root.outlined ? root.fill : transparent;
+        // OutlineWidth and FocusOutlineWidth.
+        border-width: !root.edged ? 0px : root.focused ? 3px : 1px;
+        // ErrorOutlineColor, FocusOutlineColor, OutlineColor, and
+        // DisabledOutlineColor, OnSurface that comes to 12 % under the
+        // field's opacity.
+        border-color: root.invalid ? M3.error
+            : root.focused ? M3.primary
+            : root.enabled ? M3.outline : M3.on-surface.with-alpha(0.32);
+    }
+
+    @children
+}

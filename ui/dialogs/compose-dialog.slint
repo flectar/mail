@@ -1,0 +1,209 @@
+import { AppTheme, ControlMetrics, LayoutMetrics, MotionSettings } from "../design-system.slint";
+import { TypeScale } from "../typography.slint";
+import { BoundComposer, ComposerUi } from "../components/composer-ui.slint";
+import { ComposerText } from "../components/composer-fields.slint";
+import { ToolbarIconButton } from "../components/controls.slint";
+import { FocusVisibleScope } from "../components/focus-visible-scope.slint";
+import { InputShield } from "../components/input-shield.slint";
+import { DialogArea } from "../components/window-backdrop.slint";
+import { WindowChrome, WindowDragArea } from "../window-chrome.slint";
+import { Icons, PopoverSurface } from "../look.slint";
+
+// The composer inside the main window, where every message starts. On the
+// desktop it can move into a ComposerWindow of its own, fill the window, or
+// wait minimized at the bottom while the rest of the app stays usable.
+export component ComposeDialog inherits Rectangle {
+    in property <bool> compact: false;
+    in property <bool> attachment-picker-supported: true;
+    in property <string> notice;
+    // The app's Back, which closes what is open in the composer first.
+    callback back-requested();
+
+    back-requested => { composer.step-back(); }
+
+    visible: ComposerUi.open;
+    background: root.compact ? AppTheme.surface : transparent;
+    z: 9000;
+
+    // Phones always show the whole composer.
+    private property <bool> minimized: !root.compact && ComposerUi.minimized;
+    private property <bool> maximized: !root.compact && ComposerUi.maximized;
+
+    // Where the composer's own dialogs open on a phone. The window dims around
+    // it while one is open.
+    out property <DialogArea> dialog-area: {
+        open: composer.asks,
+        form: composer.form-open,
+        page: composer.page-open,
+        ground: composer.templates-page ? AppTheme.surface-raised : transparent,
+        x: root.absolute-position.x,
+        y: root.absolute-position.y,
+        width: root.width,
+        height: root.height,
+    };
+
+    // A window narrowed to a phone's layout shows the whole message, which
+    // keeps its keys again.
+    changed compact => {
+        if root.compact {
+            ComposerUi.minimized = false;
+        }
+    }
+
+    // The message opened last when this one was minimized.
+    private property <int> minimized-opening: ComposerUi.openings;
+    changed minimized => {
+        if root.minimized {
+            // Keyboard focus follows the message down to its bar.
+            root.minimized-opening = ComposerUi.openings;
+            bar-focus.focus();
+        } else if ComposerUi.openings == root.minimized-opening {
+            // The same message comes back up, ready to go on writing.
+            composer.focus-body();
+        }
+        // Otherwise a new message replaced it and took its opening focus,
+        // whichever of the two changed callbacks runs first.
+    }
+
+    // Keep the workspace visible for context. While the composer is up it
+    // is modal, on a phone too, so clicks and keyboard focus can't leak into
+    // the list behind it; minimized, the app is the user's again.
+    if !root.compact : Rectangle {
+        background: AppTheme.scrim;
+        opacity: root.minimized ? 0 : 1;
+        animate opacity { duration: 180ms; easing: ease-out; enabled: MotionSettings.enabled; }
+    }
+    if !root.minimized : InputShield { }
+    // In a narrow window it covers the band that moves the window, so its
+    // header does that.
+    if root.compact && WindowChrome.controls-visible : WindowDragArea {
+        x: 0px;
+        y: 0px;
+        width: root.width;
+        height: WindowChrome.band-height;
+    }
+
+    // The desktop panel stays below integrated window controls. With a top
+    // bar the dialog already starts under them.
+    private property <length> controls-inset: WindowChrome.controls-visible && !WindowChrome.top-bar ? WindowChrome.band-height : 0px;
+    private property <length> room-height: root.height - root.controls-inset;
+    // Its usual size, or nearly the whole window when maximized.
+    private property <length> panel-width: root.maximized ? root.width - 32px : min(820px, root.width - 64px);
+    private property <length> panel-height: root.maximized ? root.room-height - 32px : min(700px, root.room-height - 64px);
+
+    composer := BoundComposer {
+        x: root.compact ? 0px : (root.width - self.width) / 2;
+        // Minimized, it sinks below the window's edge.
+        y: root.compact ? 0px
+            : root.minimized ? root.height + 24px
+            : root.controls-inset + (root.room-height - self.height) / 2;
+        width: root.compact ? root.width : root.panel-width;
+        height: root.compact ? root.height : root.panel-height;
+        opacity: root.minimized ? 0 : 1;
+        // On a phone it keeps up with the keyboard and with the turning screen instead.
+        animate x, width, height { duration: 320ms; easing: spring(0); enabled: MotionSettings.movement && !root.compact; }
+        animate y { duration: 360ms; easing: spring(0); enabled: MotionSettings.movement && !root.compact; }
+        animate opacity { duration: 200ms; easing: ease-out; enabled: MotionSettings.enabled; }
+        compact: root.compact;
+        compact-height: root.height;
+        attachment-picker-supported: root.attachment-picker-supported;
+        notice: root.notice;
+        can-resize: !root.compact;
+        maximized: root.maximized;
+        minimize => { ComposerUi.minimized = true; }
+        toggle-maximize => { ComposerUi.maximized = !ComposerUi.maximized; }
+    }
+
+    // The minimized message: a bar in the bottom corner. A click brings the
+    // message back as it was.
+    private property <string> bar-title: ComposerUi.subject != "" ? ComposerUi.subject : ComposerText.mode-title(ComposerUi.mode);
+    private property <length> bar-height: 48px;
+    Rectangle {
+        visible: !root.compact;
+        width: min(320px, root.width - 32px);
+        height: root.bar-height;
+        x: root.width - self.width - 24px;
+        y: root.minimized ? root.height - self.height - 24px : root.height + 16px;
+        animate y { duration: 360ms; easing: spring(0.12); enabled: MotionSettings.movement; }
+
+        bar-face := PopoverSurface {
+            lit: bar-hit.has-hover;
+            edge: AppTheme.border;
+            corner: LayoutMetrics.container-radius;
+            opacity: root.minimized ? 1 : 0;
+            animate opacity { duration: 160ms; easing: ease-out; enabled: MotionSettings.enabled; }
+        }
+
+        bar-hit := TouchArea {
+            enabled: root.minimized;
+            mouse-cursor: ControlMetrics.press-cursor;
+            clicked => { ComposerUi.minimized = false; }
+        }
+
+        bar-focus := FocusVisibleScope {
+            enabled: root.minimized;
+            accessible-role: button;
+            accessible-label: root.bar-title;
+            accessible-description: @tr("Show the message");
+            accessible-action-default => { ComposerUi.minimized = false; }
+            key-pressed(event) => {
+                if event.text == Key.Return || event.text == Key.Space {
+                    ComposerUi.minimized = false;
+                    return accept;
+                }
+                reject
+            }
+
+            Rectangle {
+                visible: bar-focus.focus-visible;
+                border-radius: bar-face.border-radius;
+                border-width: 2px;
+                border-color: AppTheme.focus-ring;
+            }
+        }
+
+        Text {
+            x: 16px;
+            width: max(0px, bar-actions.x - self.x - 8px);
+            height: parent.height;
+            text: root.bar-title;
+            color: AppTheme.heading;
+            font-size: TypeScale.body;
+            font-weight: 600;
+            overflow: elide;
+            vertical-alignment: center;
+            opacity: bar-face.opacity;
+        }
+
+        bar-actions := HorizontalLayout {
+            x: parent.width - self.width - 6px;
+            y: (parent.height - self.height) / 2;
+            width: self.preferred-width;
+            height: self.preferred-height;
+            opacity: bar-face.opacity;
+            ToolbarIconButton {
+                interactive: root.minimized;
+                icon: Icons.chevron-up;
+                icon-color: AppTheme.secondary;
+                hover-background: AppTheme.muted-control-bg;
+                tooltip-text: @tr("Show the message");
+                tooltip-above: true;
+                accessible-id: "composer-restore";
+                clicked => { ComposerUi.minimized = false; }
+            }
+            ToolbarIconButton {
+                interactive: root.minimized;
+                icon: Icons.x;
+                icon-color: AppTheme.secondary;
+                hover-background: AppTheme.muted-control-bg;
+                tooltip-text: @tr("Close");
+                tooltip-above: true;
+                // Closing may ask about a draft, which the composer shows.
+                clicked => {
+                    ComposerUi.minimized = false;
+                    composer.back-requested();
+                }
+            }
+        }
+    }
+}

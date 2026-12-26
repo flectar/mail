@@ -1,0 +1,677 @@
+import { VerticalBox } from "std-widgets.slint";
+import { AppTheme, LayoutMetrics } from "../design-system.slint";
+import { TypeScale } from "../typography.slint";
+import { Button } from "button.slint";
+import { LineEdit, TextEdit } from "controls.slint";
+import { SettingsPickerRow, SettingsSelectRow, SettingsSwitchRow } from "settings-components.slint";
+import { SearchChoice } from "search-picker.slint";
+import { InputShield } from "input-shield.slint";
+import { WindowChrome, WindowDragArea } from "../window-chrome.slint";
+import { Icons } from "../look.slint";
+
+export struct SignatureChoice { id: string, name: string, text: string }
+export struct SenderIdentityChoice { email: string, label: string }
+export struct SenderIdentityRow {
+    email: string,
+    name: string,
+    reply-to: string,
+    primary: bool,
+    manual: bool,
+    pending: bool,
+    wildcard: bool,
+    // "unknown" | "confirmed" | "rejected"
+    delivery: string,
+    error: string,
+    // The copies mail from this address starts with besides the account's
+    // (#252): its own Cc and Bcc, and the Bcc its provider keeps.
+    cc: string,
+    bcc: string,
+    provider-bcc: string,
+}
+export global AccountMailPreferences {
+    in-out property <int> account-id: -1;
+    in-out property <string> account-label;
+    in-out property <[SignatureChoice]> signatures;
+    in-out property <[string]> signature-names;
+    in-out property <[string]> default-names;
+    in-out property <int> editing-index: -1;
+    in-out property <string> editing-id;
+    in-out property <string> signature-text;
+    in-out property <int> new-index: 0;
+    in-out property <int> reply-index: 0;
+    in-out property <string> fingerprint;
+    in-out property <bool> sign: false;
+    in-out property <bool> encrypt: false;
+    in-out property <string> recipient-keys;
+    in-out property <string> key-inventory;
+    in-out property <string> status;
+    in-out property <bool> busy: false;
+    in-out property <bool> desktop-supported: true;
+    in-out property <[SenderIdentityChoice]> sender-identities;
+    in-out property <[string]> sender-identity-names;
+    in-out property <int> default-sender-index: 0;
+    in-out property <string> sender-identity-status;
+    in-out property <[SenderIdentityRow]> sender-identity-rows;
+    // "any": the server judges at send time; "wildcard": only addresses inside
+    // a server *@domain identity; "never": the provider is authoritative.
+    in-out property <string> sender-identity-policy: "never";
+    // The provider is Gmail, whose settings add addresses to send from.
+    in-out property <bool> gmail-sender-identities: false;
+    in-out property <string> sender-form-email;
+    in-out property <string> sender-form-name;
+    // Shown under the name, or "" while nothing is wrong with it.
+    in-out property <string> sender-form-name-error;
+    in-out property <string> sender-form-reply-to;
+    in-out property <bool> sender-form-editing: false;
+    // The address's own copies (#252). An address the provider gives keeps
+    // its name and reply-to address, and only these change here.
+    in-out property <string> sender-form-cc;
+    in-out property <string> sender-form-bcc;
+    in-out property <bool> sender-form-provider: false;
+    // The form edits the sign-in address (#1219): the name mail from it goes
+    // out with, and its copies. An empty name uses `sender-form-default-name`,
+    // the name the provider gives it, if any.
+    in-out property <bool> sender-form-sign-in: false;
+    in-out property <string> sender-form-default-name;
+    // The copies every message written from the account starts with.
+    in-out property <string> copies-cc;
+    in-out property <string> copies-bcc;
+    callback save-copies;
+    // How the account's messages start: 0 formatted, 1 plain text, and whether replies and
+    // forwards to plain-text messages start in plain text. Each change saves at once.
+    in-out property <int> message-format-index: 0;
+    in-out property <bool> plain-text-replies: true;
+    callback save-message-format;
+    // New messages ask for a read receipt, which each message can change.
+    in-out property <bool> request-read-receipts: false;
+    callback save-read-receipt-requests;
+    // Replies start below the original they quote, which goes into the message as text.
+    in-out property <bool> reply-below-quote: false;
+    callback save-reply-below-quote;
+    // Signatures go into messages under a "-- " line. Each change saves at once.
+    in-out property <bool> signature-separator: true;
+    callback save-signature-separator;
+    callback load(int);
+    callback edit-signature(int);
+    // Opens the chosen signature, or a new one, in the composer to write.
+    callback open-signature(bool);
+    callback delete-signature;
+    callback save-defaults;
+    callback refresh-sender-identities;
+    callback save-default-sender;
+    callback save-sender-identity;
+    callback edit-sender-identity(string);
+    callback remove-sender-identity(string);
+    callback clear-sender-form;
+    callback save-security;
+    callback key-action(string);
+    callback composer-reset;
+    callback composer-account-changed(int);
+    callback composer-signature(int);
+    in-out property <[string]> composer-signature-names;
+    in-out property <int> composer-signature-index: 0;
+    // How the account protects its messages end to end:
+    // "encrypted-signed", "encrypted", "signed", or "" for neither.
+    in-out property <string> composer-security;
+    in-out property <bool> composer-preferences-ready: false;
+    in-out property <[SenderIdentityChoice]> composer-sender-identities;
+    in-out property <[string]> composer-sender-names;
+    in-out property <int> composer-sender-index: 0;
+    in-out property <string> composer-sender-email;
+    callback composer-sender(int);
+    // The composer's From among more addresses than a list shows (#252):
+    // whether the picker is open, its search, and the matches Rust lists.
+    in-out property <bool> composer-sender-picker-open: false;
+    in-out property <string> composer-sender-query;
+    in property <[SearchChoice]> composer-sender-matches;
+    in property <int> composer-sender-match-count;
+    callback composer-sender-search(string);
+    // The same for Settings' default sender.
+    in-out property <bool> default-sender-picker-open: false;
+    in-out property <string> default-sender-query;
+    in property <[SearchChoice]> default-sender-matches;
+    in property <int> default-sender-match-count;
+    callback default-sender-search(string);
+    // Settings lists the addresses matching this search, so many at most,
+    // of `sender-identity-count` in all and `sender-identity-match-count`
+    // matching.
+    in-out property <string> sender-identity-query;
+    in property <int> sender-identity-count;
+    in property <int> sender-identity-match-count;
+    callback sender-identity-search(string);
+    callback read-message;
+    callback export-message;
+    callback close-reader;
+
+    // Automatic replies (#239), as the account's server keeps them. Some
+    // servers can't send them, which the unsupported text explains.
+    in property <bool> auto-reply-supported: false;
+    in property <string> auto-reply-unsupported-text;
+    // How the server sends them, such as how often per sender.
+    in property <string> auto-reply-note;
+    // Outlook's replies have no subject of their own, and its days need an end.
+    in property <bool> auto-reply-subject-available: true;
+    in property <bool> auto-reply-needs-last-day: false;
+    // Who "only my contacts" leaves out: in a Microsoft work account, only
+    // senders outside the organization.
+    in property <string> auto-reply-contacts-note;
+    // JMAP's replies go to every sender.
+    in property <bool> auto-reply-contacts-available: true;
+    in-out property <bool> auto-reply-on: false;
+    // Days as YYYY-MM-DD, or empty for no limit.
+    in-out property <string> auto-reply-first-day;
+    in-out property <string> auto-reply-last-day;
+    in-out property <string> auto-reply-subject;
+    in-out property <string> auto-reply-text;
+    in-out property <bool> auto-reply-contacts-only: false;
+    // Workspace accounts can keep replies inside the organization.
+    in property <bool> auto-reply-domain-available: false;
+    in-out property <bool> auto-reply-domain-only: false;
+    in property <bool> auto-reply-saving: false;
+    in property <string> auto-reply-status;
+    callback save-auto-reply();
+    callback context-changed;
+    in-out property <bool> reader-open: false;
+    in-out property <string> reader-status;
+    in-out property <string> reader-text;
+}
+
+// Cc and Bcc addresses, each named beside its field (#252).
+component CopiesFields inherits GridLayout {
+    in property <bool> enabled: true;
+    in-out property <string> cc;
+    in-out property <string> bcc;
+    spacing: 8px;
+    Row {
+        Text { horizontal-stretch: 0; text: @tr("Cc"); color: AppTheme.secondary; vertical-alignment: center; }
+        LineEdit { text <=> root.cc; input-label: @tr("Cc"); placeholder-text: @tr("Addresses that get a copy (optional)"); enabled: root.enabled; }
+    }
+    Row {
+        Text { horizontal-stretch: 0; text: @tr("Bcc"); color: AppTheme.secondary; vertical-alignment: center; }
+        LineEdit { text <=> root.bcc; input-label: @tr("Bcc"); placeholder-text: @tr("Addresses that get a hidden copy (optional)"); enabled: root.enabled; }
+    }
+}
+
+// Plain content in an account's card, lined up with the switch rows around
+// it, which pad their texts by 16px.
+component Inset inherits HorizontalLayout {
+    padding-left: 16px;
+    padding-right: 8px;
+    padding-top: 6px;
+}
+
+// Select rows pad their texts by 8px on a phone, so they move in by the rest.
+component SelectInset inherits HorizontalLayout {
+    in property <bool> compact;
+    padding-left: root.compact ? 8px : 0px;
+}
+
+// A button as wide as its label on a desktop, and across the card on a
+// phone, where a long label wraps.
+component ActionButton inherits HorizontalLayout {
+    in property <bool> compact;
+    in property <string> text;
+    in property <bool> primary;
+    in property <bool> enabled: true;
+    callback clicked;
+    alignment: root.compact ? LayoutAlignment.stretch : LayoutAlignment.start;
+    Button {
+        min-width: root.compact ? 64px : max(64px, self.content-width);
+        height: root.compact ? max(LayoutMetrics.touch-target, self.label-height) : LayoutMetrics.small-control-height;
+        wrap-label: root.compact;
+        text: root.text;
+        primary: root.primary;
+        enabled: root.enabled;
+        clicked => { root.clicked(); }
+    }
+}
+
+// A part of an account's mail settings, shown in the account's card under
+// its tab: "signatures", "composing", "openpgp" or "replies". Nothing for any
+// other value, such as the card's own settings under General.
+export component AccountMailSection inherits VerticalLayout {
+    in property <string> section;
+    in property <bool> compact: false;
+    // Whether AccountMailPreferences holds the card's account yet.
+    in property <bool> loaded;
+    in property <color> title-color: AppTheme.heading;
+    in property <color> description-color: AppTheme.secondary;
+    in property <color> line-color: AppTheme.border-subtle;
+    spacing: 10px;
+    alignment: start;
+    // The copies mail from an address starts with besides the account's.
+    pure function identity-copies(identity: SenderIdentityRow) -> string {
+        let cc = identity.cc != "" ? @tr("Cc {}", identity.cc) : "";
+        let bcc = identity.bcc != "" ? @tr("Bcc {}", identity.bcc) : "";
+        let provider = identity.provider-bcc != "" ? @tr("Bcc {} from your provider", identity.provider-bcc) : "";
+        let first = cc != "" && bcc != "" ? cc + " · " + bcc : cc + bcc;
+        return first != "" && provider != "" ? first + " · " + provider : first + provider;
+    }
+    pure function identity-detail(identity: SenderIdentityRow) -> string {
+        if identity.wildcard {
+            return @tr("Server allows any address at this domain");
+        }
+        if identity.pending {
+            return @tr("Awaiting verification by the provider; cannot be selected yet");
+        }
+        if identity.delivery == "rejected" {
+            return identity.error != "" ? @tr("The server refused the last message from this address: {}", identity.error) : @tr("The server refused the last message from this address");
+        }
+        if identity.primary {
+            return identity.reply-to != "" ? @tr("Sign-in address · replies go to {}", identity.reply-to) : @tr("Sign-in address");
+        }
+        if identity.manual {
+            if identity.delivery == "confirmed" {
+                return identity.reply-to != "" ? @tr("Added by you · accepted by the server · replies go to {}", identity.reply-to) : @tr("Added by you · accepted by the server");
+            }
+            return identity.reply-to != "" ? @tr("Added by you · not used yet · replies go to {}", identity.reply-to) : @tr("Added by you · not used yet");
+        }
+        return identity.reply-to != "" ? @tr("Provided by the server · replies go to {}", identity.reply-to) : @tr("Provided by the server");
+    }
+
+    if root.section != "" && !root.loaded : Inset {
+        Text { text: @tr("Working…"); color: root.description-color; font-size: TypeScale.caption; }
+    }
+    if root.loaded && root.section == "signatures" : VerticalLayout {
+        spacing: 10px;
+        if AccountMailPreferences.sender-identity-names.length <= 10 : SelectInset {
+            compact: root.compact;
+            SettingsSelectRow {
+                compact: root.compact; title: @tr("Default sender identity"); description: @tr("Preselected for new messages. Your sign-in address is unchanged.");
+                choices: AccountMailPreferences.sender-identity-names; selected-index <=> AccountMailPreferences.default-sender-index;
+                title-color: root.title-color; description-color: root.description-color;
+                selected(index, value) => { AccountMailPreferences.default-sender-index = index; }
+            }
+        }
+        // Past ten addresses, one is found by searching (#252).
+        if AccountMailPreferences.sender-identity-names.length > 10 : SelectInset {
+            compact: root.compact;
+            SettingsPickerRow {
+                compact: root.compact;
+                title: @tr("Default sender identity");
+                description: @tr("Preselected for new messages. Your sign-in address is unchanged.");
+                value: AccountMailPreferences.sender-identity-names[AccountMailPreferences.default-sender-index];
+                title-color: root.title-color; description-color: root.description-color;
+                clicked => {
+                    AccountMailPreferences.default-sender-query = "";
+                    AccountMailPreferences.default-sender-search("");
+                    AccountMailPreferences.default-sender-picker-open = true;
+                }
+            }
+        }
+        Inset {
+            VerticalLayout {
+                spacing: 10px;
+                if !root.compact : HorizontalLayout {
+                    spacing: 8px;
+                    alignment: start;
+                    Button { min-width: max(64px, self.content-width); text: @tr("Save sender default"); primary: true; enabled: !AccountMailPreferences.busy && AccountMailPreferences.sender-identities.length > 0; clicked => { AccountMailPreferences.save-default-sender(); } }
+                    Button { min-width: max(64px, self.content-width); text: @tr("Refresh sender identities"); enabled: !AccountMailPreferences.busy; clicked => { AccountMailPreferences.refresh-sender-identities(); } }
+                }
+                // Phones stack the buttons, so no label is cut short.
+                if root.compact : VerticalLayout {
+                    spacing: 8px;
+                    Button { height: max(LayoutMetrics.touch-target, self.label-height); wrap-label: true; text: @tr("Save sender default"); primary: true; enabled: !AccountMailPreferences.busy && AccountMailPreferences.sender-identities.length > 0; clicked => { AccountMailPreferences.save-default-sender(); } }
+                    Button { height: max(LayoutMetrics.touch-target, self.label-height); wrap-label: true; text: @tr("Refresh sender identities"); enabled: !AccountMailPreferences.busy; clicked => { AccountMailPreferences.refresh-sender-identities(); } }
+                }
+                if AccountMailPreferences.sender-identity-status != "" : Text { min-height: self.preferred-height; vertical-stretch: 0; text: AccountMailPreferences.sender-identity-status; color: root.description-color; font-size: TypeScale.caption; wrap: word-wrap; }
+                if AccountMailPreferences.sender-identity-count > 10 : LineEdit {
+                    text <=> AccountMailPreferences.sender-identity-query;
+                    placeholder-text: @tr("Search sender addresses");
+                    input-label: @tr("Search sender addresses");
+                    show-leading-icon: true;
+                    leading-icon: Icons.search;
+                    leading-icon-color: AppTheme.muted;
+                    edited(value) => { AccountMailPreferences.sender-identity-search(value); }
+                }
+                for identity in AccountMailPreferences.sender-identity-rows : VerticalLayout {
+                    spacing: 4px;
+                    Text { min-height: self.preferred-height; vertical-stretch: 0; text: identity.name != "" ? identity.name + "  <" + identity.email + ">" : identity.email; color: root.title-color; font-weight: 600; overflow: elide; }
+                    Text { min-height: self.preferred-height; vertical-stretch: 0; text: root.identity-detail(identity); color: identity.delivery == "rejected" ? AppTheme.destructive-text : root.description-color; font-size: TypeScale.caption; wrap: word-wrap; }
+                    if root.identity-copies(identity) != "" : Text { min-height: self.preferred-height; vertical-stretch: 0; text: root.identity-copies(identity); color: root.description-color; font-size: TypeScale.caption; wrap: word-wrap; }
+                    if !identity.wildcard : HorizontalLayout {
+                        spacing: 8px;
+                        alignment: start;
+                        Button { min-width: max(64px, self.content-width); text: @tr("Edit"); enabled: !AccountMailPreferences.busy; clicked => { AccountMailPreferences.edit-sender-identity(identity.email); } }
+                        if identity.manual : Button { min-width: max(64px, self.content-width); text: @tr("Remove"); destructive: true; enabled: !AccountMailPreferences.busy; clicked => { AccountMailPreferences.remove-sender-identity(identity.email); } }
+                    }
+                }
+                if AccountMailPreferences.sender-identity-match-count > AccountMailPreferences.sender-identity-rows.length : Text {
+                    min-height: self.preferred-height; vertical-stretch: 0; color: root.description-color; font-size: TypeScale.caption; wrap: word-wrap;
+                    text: @tr("Showing {} of {} addresses. Search to find the others.", AccountMailPreferences.sender-identity-rows.length, AccountMailPreferences.sender-identity-match-count);
+                }
+                if AccountMailPreferences.sender-identity-count > 10 && AccountMailPreferences.sender-identity-match-count == 0 : Text {
+                    min-height: self.preferred-height; vertical-stretch: 0; color: root.description-color; font-size: TypeScale.caption; wrap: word-wrap;
+                    text: @tr("No matching addresses");
+                }
+                if AccountMailPreferences.gmail-sender-identities && !AccountMailPreferences.sender-form-provider && !AccountMailPreferences.sender-form-sign-in : Text { min-height: self.preferred-height; vertical-stretch: 0; text: @tr("Gmail decides which addresses you can send from. Add an address in Gmail settings under Accounts › Send mail as, then refresh sender identities."); color: root.description-color; font-size: TypeScale.caption; wrap: word-wrap; }
+                if AccountMailPreferences.sender-identity-policy != "never" || AccountMailPreferences.sender-form-provider || AccountMailPreferences.sender-form-sign-in : VerticalLayout {
+                    spacing: 8px;
+                    Text {
+                        min-height: self.preferred-height; vertical-stretch: 0; color: root.title-color; font-weight: 600; wrap: word-wrap;
+                        text: AccountMailPreferences.sender-form-provider ? @tr("Copies of mail from {}", AccountMailPreferences.sender-form-email)
+                            : AccountMailPreferences.sender-form-editing ? @tr("Edit sender address") : @tr("Add a sender address");
+                    }
+                    Text {
+                        min-height: self.preferred-height; vertical-stretch: 0; color: root.description-color; font-size: TypeScale.caption; wrap: word-wrap;
+                        text: AccountMailPreferences.sender-form-sign-in
+                            ? (AccountMailPreferences.sender-form-default-name != ""
+                                ? @tr("Recipients see this name next to your sign-in address. Leave it empty to use “{}”.", AccountMailPreferences.sender-form-default-name)
+                                : @tr("Recipients see this name next to your sign-in address. Leave it empty to send with the address alone."))
+                            : AccountMailPreferences.sender-form-provider
+                            ? @tr("Your provider sets this address's name and reply-to address. Mail you write from it starts with these copies too.")
+                            : AccountMailPreferences.sender-identity-policy == "wildcard"
+                            ? @tr("Your server lets you send from any address at the domains shown as wildcards. Add the addresses you want to choose from.")
+                            : @tr("Add an alias or another address your mail server lets you send from. The server decides when you send; Flectar Mail shows whether it accepted the last message.");
+                    }
+                    if !AccountMailPreferences.sender-form-provider : LineEdit { text <=> AccountMailPreferences.sender-form-email; input-label: @tr("Email address"); placeholder-text: @tr("alias@example.com"); read-only: AccountMailPreferences.sender-form-editing; enabled: !AccountMailPreferences.busy; }
+                    if !AccountMailPreferences.sender-form-provider : LineEdit {
+                        text <=> AccountMailPreferences.sender-form-name;
+                        input-label: @tr("Sender name");
+                        // The sign-in address shows the name it goes out with when this is empty.
+                        placeholder-text: AccountMailPreferences.sender-form-sign-in && AccountMailPreferences.sender-form-default-name != ""
+                            ? AccountMailPreferences.sender-form-default-name : @tr("Name shown to recipients (optional)");
+                        enabled: !AccountMailPreferences.busy;
+                        invalid: AccountMailPreferences.sender-form-name-error != "";
+                        input-description: AccountMailPreferences.sender-form-name-error;
+                        edited => { AccountMailPreferences.sender-form-name-error = ""; }
+                    }
+                    if !AccountMailPreferences.sender-form-provider && AccountMailPreferences.sender-form-name-error != "" : Text {
+                        min-height: self.preferred-height; vertical-stretch: 0;
+                        text: AccountMailPreferences.sender-form-name-error;
+                        color: AppTheme.destructive-text;
+                        font-size: TypeScale.caption;
+                        wrap: word-wrap;
+                        accessible-live-region: polite;
+                    }
+                    if !AccountMailPreferences.sender-form-provider && !AccountMailPreferences.sender-form-sign-in : LineEdit { text <=> AccountMailPreferences.sender-form-reply-to; input-label: @tr("Reply-to address"); placeholder-text: @tr("Where replies should go (optional)"); enabled: !AccountMailPreferences.busy; }
+                    CopiesFields { cc <=> AccountMailPreferences.sender-form-cc; bcc <=> AccountMailPreferences.sender-form-bcc; enabled: !AccountMailPreferences.busy; }
+                    HorizontalLayout {
+                        spacing: 8px;
+                        alignment: start;
+                        Button {
+                            min-width: max(64px, self.content-width);
+                            text: AccountMailPreferences.sender-form-provider ? @tr("Save copies")
+                                : AccountMailPreferences.sender-form-editing ? @tr("Save sender address") : @tr("Add sender address");
+                            primary: true;
+                            enabled: !AccountMailPreferences.busy && AccountMailPreferences.sender-form-email != "";
+                            clicked => { AccountMailPreferences.save-sender-identity(); }
+                        }
+                        if AccountMailPreferences.sender-form-editing : Button { min-width: max(64px, self.content-width); text: @tr("Cancel"); enabled: !AccountMailPreferences.busy; clicked => { AccountMailPreferences.clear-sender-form(); } }
+                    }
+                }
+                Rectangle { height: 1px; background: root.line-color; }
+                // Copies of every message written from the account (#252).
+                VerticalLayout {
+                    spacing: 8px;
+                    Text { min-height: self.preferred-height; vertical-stretch: 0; text: @tr("Automatic Cc and Bcc"); color: root.title-color; font-weight: 600; }
+                    Text { min-height: self.preferred-height; vertical-stretch: 0; text: @tr("Every message you write from this account starts with these copies, and shows them so you can take them out. Each sender address can add its own."); color: root.description-color; font-size: TypeScale.caption; wrap: word-wrap; }
+                    CopiesFields { cc <=> AccountMailPreferences.copies-cc; bcc <=> AccountMailPreferences.copies-bcc; enabled: !AccountMailPreferences.busy; }
+                    ActionButton { compact: root.compact; text: @tr("Save copies"); primary: true; enabled: !AccountMailPreferences.busy; clicked => { AccountMailPreferences.save-copies(); } }
+                }
+                Rectangle { height: 1px; background: root.line-color; }
+            }
+        }
+        SelectInset {
+            compact: root.compact;
+            SettingsSelectRow {
+                compact: root.compact; title: @tr("Signature"); description: @tr("Saved separately for each account.");
+                choices: AccountMailPreferences.signature-names; selected-index <=> AccountMailPreferences.editing-index;
+                title-color: root.title-color; description-color: root.description-color;
+                selected(index, value) => { AccountMailPreferences.edit-signature(index); }
+            }
+        }
+        Inset {
+            VerticalLayout {
+                spacing: 10px;
+                if AccountMailPreferences.editing-id != "" : Rectangle {
+                    min-height: signature-preview.preferred-height + 20px;
+                    border-radius: LayoutMetrics.corner-radius;
+                    border-width: 1px;
+                    border-color: AppTheme.input-border;
+                    signature-preview := Text {
+                        x: 12px;
+                        width: parent.width - 24px;
+                        text: AccountMailPreferences.signature-text;
+                        color: AppTheme.body;
+                        wrap: word-wrap;
+                        accessible-label: @tr("Signature preview");
+                    }
+                }
+                Text { min-height: self.preferred-height; vertical-stretch: 0; text: @tr("Signatures can have formatting and pictures. They open in the composer to write."); color: root.description-color; font-size: TypeScale.caption; wrap: word-wrap; }
+                if !root.compact : HorizontalLayout {
+                    spacing: 8px;
+                    alignment: start;
+                    Button { min-width: max(64px, self.content-width); text: @tr("Edit signature"); primary: true; enabled: !AccountMailPreferences.busy && AccountMailPreferences.editing-id != ""; clicked => { AccountMailPreferences.open-signature(false); } }
+                    Button { min-width: max(64px, self.content-width); text: @tr("New signature"); enabled: !AccountMailPreferences.busy; clicked => { AccountMailPreferences.open-signature(true); } }
+                    Button { min-width: max(64px, self.content-width); text: @tr("Delete"); enabled: !AccountMailPreferences.busy && AccountMailPreferences.editing-id != ""; clicked => { AccountMailPreferences.delete-signature(); } }
+                }
+                if root.compact : VerticalLayout {
+                    spacing: 8px;
+                    Button { height: max(LayoutMetrics.touch-target, self.label-height); wrap-label: true; text: @tr("Edit signature"); primary: true; enabled: !AccountMailPreferences.busy && AccountMailPreferences.editing-id != ""; clicked => { AccountMailPreferences.open-signature(false); } }
+                    Button { height: max(LayoutMetrics.touch-target, self.label-height); wrap-label: true; text: @tr("New signature"); enabled: !AccountMailPreferences.busy; clicked => { AccountMailPreferences.open-signature(true); } }
+                    Button { height: max(LayoutMetrics.touch-target, self.label-height); wrap-label: true; text: @tr("Delete"); enabled: !AccountMailPreferences.busy && AccountMailPreferences.editing-id != ""; clicked => { AccountMailPreferences.delete-signature(); } }
+                }
+            }
+        }
+        SelectInset {
+            compact: root.compact;
+            SettingsSelectRow {
+                compact: root.compact; title: @tr("New messages"); description: @tr("Signature inserted when you start a message.");
+                choices: AccountMailPreferences.default-names; selected-index <=> AccountMailPreferences.new-index;
+                title-color: root.title-color; description-color: root.description-color;
+                selected(index, value) => { AccountMailPreferences.new-index = index; }
+            }
+        }
+        SelectInset {
+            compact: root.compact;
+            SettingsSelectRow {
+                compact: root.compact; title: @tr("Replies & forwards"); description: @tr("Placed above the quoted message.");
+                choices: AccountMailPreferences.default-names; selected-index <=> AccountMailPreferences.reply-index;
+                title-color: root.title-color; description-color: root.description-color;
+                selected(index, value) => { AccountMailPreferences.reply-index = index; }
+            }
+        }
+        Inset {
+            ActionButton { compact: root.compact; text: @tr("Save signature defaults"); enabled: !AccountMailPreferences.busy; clicked => { AccountMailPreferences.save-defaults(); } }
+        }
+        SettingsSwitchRow {
+            compact: root.compact; title: @tr("Separator line above signature");
+            // Keep “-- ” as it is. Mail apps look for two hyphens and a space.
+            description: @tr("Adds the standard “-- ” line, which lets mail apps leave your signature out when they quote your message.");
+            checked <=> AccountMailPreferences.signature-separator;
+            enabled: !AccountMailPreferences.busy;
+            title-color: root.title-color; description-color: root.description-color;
+            toggled(on) => { AccountMailPreferences.save-signature-separator(); }
+        }
+    }
+    if root.loaded && root.section == "composing" : VerticalLayout {
+        spacing: 10px;
+        SelectInset {
+            compact: root.compact;
+            SettingsSelectRow {
+                compact: root.compact; title: @tr("Message format"); description: @tr("How new messages start. Each message can change it.");
+                choices: [@tr("message format" => "Formatted text"), @tr("message format" => "Plain text")];
+                selected-index <=> AccountMailPreferences.message-format-index;
+                title-color: root.title-color; description-color: root.description-color;
+                selected(index, value) => {
+                    AccountMailPreferences.message-format-index = index;
+                    AccountMailPreferences.save-message-format();
+                }
+            }
+        }
+        if AccountMailPreferences.message-format-index == 0 : SettingsSwitchRow {
+            compact: root.compact; title: @tr("Plain text in replies to plain text"); description: @tr("Replies and forwards to plain-text messages start as plain text.");
+            checked <=> AccountMailPreferences.plain-text-replies;
+            enabled: !AccountMailPreferences.busy;
+            title-color: root.title-color; description-color: root.description-color;
+            toggled(on) => { AccountMailPreferences.save-message-format(); }
+        }
+        SettingsSwitchRow {
+            compact: root.compact; title: @tr("Start replies below the quote"); description: @tr("The message you answer goes into your reply as text, to answer between its lines, and you write below it.");
+            checked <=> AccountMailPreferences.reply-below-quote;
+            enabled: !AccountMailPreferences.busy;
+            title-color: root.title-color; description-color: root.description-color;
+            toggled(on) => { AccountMailPreferences.save-reply-below-quote(); }
+        }
+        SettingsSwitchRow {
+            compact: root.compact; title: @tr("Request read receipts"); description: @tr("New messages ask to be told when they're read. Each message can change it under More options.");
+            checked <=> AccountMailPreferences.request-read-receipts;
+            enabled: !AccountMailPreferences.busy;
+            title-color: root.title-color; description-color: root.description-color;
+            toggled(on) => { AccountMailPreferences.save-read-receipt-requests(); }
+        }
+    }
+    if root.loaded && root.section == "replies" && !AccountMailPreferences.auto-reply-supported : Inset {
+        Text {
+            min-height: self.preferred-height; vertical-stretch: 0;
+            text: AccountMailPreferences.auto-reply-unsupported-text;
+            color: root.description-color; font-size: TypeScale.caption; wrap: word-wrap;
+        }
+    }
+    if root.loaded && root.section == "replies" && AccountMailPreferences.auto-reply-supported : VerticalLayout {
+        spacing: 10px;
+        SettingsSwitchRow {
+            compact: root.compact; title: @tr("Send automatic replies"); description: AccountMailPreferences.auto-reply-note;
+            checked <=> AccountMailPreferences.auto-reply-on;
+            enabled: !AccountMailPreferences.auto-reply-saving;
+            title-color: root.title-color; description-color: root.description-color;
+        }
+        Inset {
+            VerticalLayout {
+                spacing: 10px;
+                HorizontalLayout {
+                    spacing: 10px;
+                    VerticalLayout {
+                        spacing: 4px;
+                        Text { text: @tr("FIRST DAY (OPTIONAL)"); color: root.description-color; font-size: TypeScale.caption; font-weight: 700; overflow: elide; }
+                        LineEdit { text <=> AccountMailPreferences.auto-reply-first-day; input-label: @tr("First day"); placeholder-text: @tr("YYYY-MM-DD"); enabled: !AccountMailPreferences.auto-reply-saving; }
+                    }
+                    VerticalLayout {
+                        spacing: 4px;
+                        Text { text: @tr("LAST DAY (OPTIONAL)"); color: root.description-color; font-size: TypeScale.caption; font-weight: 700; overflow: elide; }
+                        LineEdit { text <=> AccountMailPreferences.auto-reply-last-day; input-label: @tr("Last day"); placeholder-text: @tr("YYYY-MM-DD"); enabled: !AccountMailPreferences.auto-reply-saving; }
+                    }
+                }
+                if AccountMailPreferences.auto-reply-subject-available : VerticalLayout {
+                    spacing: 4px;
+                    Text { text: @tr("SUBJECT"); color: root.description-color; font-size: TypeScale.caption; font-weight: 700; overflow: elide; }
+                    LineEdit { text <=> AccountMailPreferences.auto-reply-subject; input-label: @tr("Subject"); placeholder-text: @tr("Such as Out of office"); enabled: !AccountMailPreferences.auto-reply-saving; }
+                }
+                VerticalLayout {
+                    spacing: 4px;
+                    Text { text: @tr("MESSAGE"); color: root.description-color; font-size: TypeScale.caption; font-weight: 700; overflow: elide; }
+                    TextEdit {
+                        min-height: 120px; vertical-stretch: 0;
+                        text <=> AccountMailPreferences.auto-reply-text;
+                        placeholder-text: @tr("Message, such as I'm away until Monday and will answer when I'm back.");
+                        enabled: !AccountMailPreferences.auto-reply-saving;
+                    }
+                }
+            }
+        }
+        if AccountMailPreferences.auto-reply-contacts-available : SettingsSwitchRow {
+            compact: root.compact; title: @tr("Only reply to my contacts"); description: AccountMailPreferences.auto-reply-contacts-note;
+            checked <=> AccountMailPreferences.auto-reply-contacts-only;
+            enabled: !AccountMailPreferences.auto-reply-saving;
+            title-color: root.title-color; description-color: root.description-color;
+        }
+        if AccountMailPreferences.auto-reply-domain-available : SettingsSwitchRow {
+            compact: root.compact; title: @tr("Only reply inside my organization"); description: @tr("Senders from other domains get no reply.");
+            checked <=> AccountMailPreferences.auto-reply-domain-only;
+            enabled: !AccountMailPreferences.auto-reply-saving;
+            title-color: root.title-color; description-color: root.description-color;
+        }
+        Inset {
+            HorizontalLayout {
+                spacing: 12px;
+                Text {
+                    horizontal-stretch: 1; vertical-alignment: center; wrap: word-wrap;
+                    text: AccountMailPreferences.auto-reply-status;
+                    color: root.description-color;
+                    font-size: TypeScale.caption;
+                }
+                Button {
+                    horizontal-stretch: 0;
+                    width: max(120px, self.content-width);
+                    text: AccountMailPreferences.auto-reply-saving ? @tr("Saving…") : @tr("Save");
+                    primary: true;
+                    enabled: !AccountMailPreferences.auto-reply-saving;
+                    clicked => { AccountMailPreferences.save-auto-reply(); }
+                }
+            }
+        }
+    }
+    if root.loaded && root.section == "openpgp" : VerticalLayout {
+        spacing: 10px;
+        Inset {
+            VerticalLayout {
+                spacing: 10px;
+                Text { min-height: self.preferred-height; vertical-stretch: 0; text: @tr("OpenPGP protects message bodies and attachments. Digital signatures let recipients check who signed a message."); color: root.description-color; font-size: TypeScale.caption; wrap: word-wrap; }
+                Text { min-height: self.preferred-height; vertical-stretch: 0; text: AccountMailPreferences.desktop-supported ? @tr("Uses installed GnuPG 2.x and its secure key storage. Passphrases are entered in GnuPG's unlock dialog.") : @tr("OpenPGP is unavailable on this mobile build. Protected accounts cannot send without a supported encryption engine."); color: root.description-color; font-size: TypeScale.caption; wrap: word-wrap; }
+                ActionButton { compact: root.compact; text: @tr("Create a new key"); enabled: !AccountMailPreferences.busy && AccountMailPreferences.desktop-supported; clicked => { AccountMailPreferences.key-action("generate"); } }
+                Text { min-height: self.preferred-height; vertical-stretch: 0; text: @tr("New keys expire in two years. GnuPG asks you to protect the private key with a passphrase."); color: root.description-color; font-size: TypeScale.caption; wrap: word-wrap; }
+                LineEdit { text <=> AccountMailPreferences.fingerprint; input-label: @tr("Your full OpenPGP fingerprint"); placeholder-text: @tr("Your full OpenPGP key fingerprint"); enabled: !AccountMailPreferences.busy && AccountMailPreferences.desktop-supported; }
+            }
+        }
+        SettingsSwitchRow {
+            title: @tr("Digitally sign messages"); description: @tr("Proves possession of your private key; does not encrypt the message.");
+            compact: root.compact; checked <=> AccountMailPreferences.sign; enabled: !AccountMailPreferences.busy && AccountMailPreferences.desktop-supported; toggled(value) => { AccountMailPreferences.sign = value; }
+            title-color: root.title-color; description-color: root.description-color;
+        }
+        SettingsSwitchRow {
+            title: @tr("Require encryption"); description: @tr("Blocks sending unless every recipient has a verified, usable key.");
+            compact: root.compact; checked <=> AccountMailPreferences.encrypt; enabled: !AccountMailPreferences.busy && AccountMailPreferences.desktop-supported; toggled(value) => { AccountMailPreferences.encrypt = value; }
+            title-color: root.title-color; description-color: root.description-color;
+        }
+        Inset {
+            VerticalLayout {
+                spacing: 10px;
+                Text { min-height: self.preferred-height; vertical-stretch: 0; text: @tr("Verified recipient keys"); color: root.title-color; font-weight: 600; }
+                Text { min-height: self.preferred-height; vertical-stretch: 0; text: @tr("Compare fingerprints with recipients through a separate trusted channel, then enter one email=fingerprint per line. Importing a key alone does not verify it."); color: root.description-color; font-size: TypeScale.caption; wrap: word-wrap; }
+                TextEdit { height: 130px; text <=> AccountMailPreferences.recipient-keys; input-label: @tr("Verified recipient keys"); placeholder-text: @tr("person@example.org=FULL_FINGERPRINT"); enabled: !AccountMailPreferences.busy; }
+                ActionButton { compact: root.compact; text: @tr("Save OpenPGP settings"); primary: true; enabled: !AccountMailPreferences.busy; clicked => { AccountMailPreferences.save-security(); } }
+                if !root.compact : HorizontalLayout {
+                    spacing: 8px;
+                    alignment: start;
+                    Button { min-width: max(64px, self.content-width); text: @tr("Import key"); enabled: !AccountMailPreferences.busy && AccountMailPreferences.desktop-supported; clicked => { AccountMailPreferences.key-action("import"); } }
+                    Button { min-width: max(64px, self.content-width); text: @tr("Export public key"); enabled: !AccountMailPreferences.busy && AccountMailPreferences.desktop-supported; clicked => { AccountMailPreferences.key-action("export"); } }
+                    Button { min-width: max(64px, self.content-width); text: @tr("Show keys"); enabled: !AccountMailPreferences.busy && AccountMailPreferences.desktop-supported; clicked => { AccountMailPreferences.key-action("list"); } }
+                }
+                if root.compact : VerticalLayout {
+                    spacing: 8px;
+                    Button { height: max(LayoutMetrics.touch-target, self.label-height); wrap-label: true; text: @tr("Import key"); enabled: !AccountMailPreferences.busy && AccountMailPreferences.desktop-supported; clicked => { AccountMailPreferences.key-action("import"); } }
+                    Button { height: max(LayoutMetrics.touch-target, self.label-height); wrap-label: true; text: @tr("Export public key"); enabled: !AccountMailPreferences.busy && AccountMailPreferences.desktop-supported; clicked => { AccountMailPreferences.key-action("export"); } }
+                    Button { height: max(LayoutMetrics.touch-target, self.label-height); wrap-label: true; text: @tr("Show keys"); enabled: !AccountMailPreferences.busy && AccountMailPreferences.desktop-supported; clicked => { AccountMailPreferences.key-action("list"); } }
+                }
+                ActionButton { compact: root.compact; text: @tr("Open message file (.eml)"); enabled: !AccountMailPreferences.busy && AccountMailPreferences.desktop-supported; clicked => { AccountMailPreferences.key-action("open"); } }
+                if AccountMailPreferences.key-inventory != "" : TextEdit { height: 150px; read-only: true; text: AccountMailPreferences.key-inventory; }
+                Text { min-height: self.preferred-height; vertical-stretch: 0; text: @tr("Manage expiry, revocation and private-key backups in GnuPG. Only public keys are exported here."); color: root.description-color; font-size: TypeScale.caption; wrap: word-wrap; }
+                Text { min-height: self.preferred-height; vertical-stretch: 0; text: @tr("Subjects and addresses remain visible. Protected drafts stay on this device. Existing server drafts are not retroactively protected. S/MIME certificates are not supported."); color: root.description-color; font-size: TypeScale.caption; wrap: word-wrap; }
+            }
+        }
+    }
+    if root.loaded && root.section != "" && (AccountMailPreferences.busy || AccountMailPreferences.status != "") : Inset {
+        Text {
+            min-height: self.preferred-height; vertical-stretch: 0;
+            text: AccountMailPreferences.busy ? @tr("Working…") : AccountMailPreferences.status;
+            color: root.description-color; font-size: TypeScale.caption; wrap: word-wrap;
+        }
+    }
+}
+
+export component OpenPgpReader inherits Rectangle {
+    visible: AccountMailPreferences.reader-open;
+    background: AppTheme.surface;
+    InputShield { }
+    if WindowChrome.controls-visible : WindowDragArea { y: 0px; width: parent.width; height: WindowChrome.band-height; }
+    VerticalBox {
+        padding: 24px; spacing: 12px;
+        Text { min-height: self.preferred-height; vertical-stretch: 0; text: @tr("OpenPGP message"); color: AppTheme.heading; font-size: TypeScale.subtitle; font-weight: 700; }
+        Text { min-height: self.preferred-height; vertical-stretch: 0; text: AccountMailPreferences.reader-status; color: AppTheme.secondary; wrap: word-wrap; }
+        TextEdit { vertical-stretch: 1; read-only: true; flat: true; input-label: @tr("OpenPGP message"); text: AccountMailPreferences.reader-text; }
+        Text { min-height: self.preferred-height; vertical-stretch: 0; text: @tr("Decrypted content is shown as text, without remote content. It is not added to search or saved to the mail database."); color: AppTheme.secondary; wrap: word-wrap; }
+        Button { text: @tr("Export decrypted message"); enabled: AccountMailPreferences.reader-text != ""; clicked => { AccountMailPreferences.export-message(); } }
+        Button { text: @tr("Close"); clicked => { AccountMailPreferences.close-reader(); AccountMailPreferences.reader-open = false; AccountMailPreferences.reader-text = ""; AccountMailPreferences.reader-status = ""; } }
+    }
+}

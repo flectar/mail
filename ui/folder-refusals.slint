@@ -1,0 +1,89 @@
+// A folder whose sync the server turned down (#979), told over the mail list
+// while the list shows it, with what the server said. The folder's row in the
+// sidebar is marked as well.
+import { AppTheme, LayoutMetrics } from "design-system.slint";
+import { TypeScale } from "typography.slint";
+import { Button } from "components/button.slint";
+import { Icons } from "look.slint";
+
+export global FolderRefusals {
+    // What the server said when it last turned down the sync of the folder
+    // the list shows. Empty while that folder syncs, and when the list
+    // doesn't show one folder.
+    in property <string> reply;
+    // That folder.
+    in property <int> folder-id: -1;
+    // Tries a folder again at once.
+    callback check(int);
+}
+
+// Shown while there is a reply. Try again checks the folder at once rather
+// than with the account's next check.
+export component FolderRefusalActivity inherits Rectangle {
+    in property <bool> compact: false;
+    in property <bool> can-check-mail: true;
+    // Invoked when the keyboard moves to its button.
+    callback keyboard-entered();
+    private property <string> title: @tr("Couldn't check this folder");
+
+    background: AppTheme.accent-pale;
+    accessible-role: text;
+    accessible-label: root.title + ". " + FolderRefusals.reply;
+
+    Rectangle {
+        y: parent.height - self.height;
+        height: 1px;
+        background: AppTheme.border-subtle;
+    }
+
+    HorizontalLayout {
+        min-height: 52px;
+        padding-left: root.compact ? 16px : 20px;
+        padding-right: root.compact ? 8px : 12px;
+        padding-top: 8px;
+        padding-bottom: 8px;
+        spacing: 10px;
+        Image {
+            width: 16px;
+            source: Icons.alert-circle;
+            colorize: AppTheme.destructive;
+            image-fit: contain;
+            accessible-role: none;
+        }
+        VerticalLayout {
+            horizontal-stretch: 1;
+            alignment: center;
+            spacing: 2px;
+            Text {
+                text: root.title;
+                color: AppTheme.body;
+                font-size: TypeScale.secondary;
+                font-weight: 600;
+                overflow: elide;
+            }
+            // The server's own words, whole.
+            Text {
+                text: FolderRefusals.reply;
+                color: AppTheme.secondary;
+                font-size: TypeScale.caption;
+                wrap: word-wrap;
+            }
+        }
+        VerticalLayout {
+            horizontal-stretch: 0;
+            alignment: center;
+            Button {
+                height: root.compact ? LayoutMetrics.touch-target : LayoutMetrics.small-control-height;
+                width: max(64px, self.content-width);
+                text: @tr("Try again");
+                enabled: root.can-check-mail;
+                clicked => { FolderRefusals.check(FolderRefusals.folder-id); }
+                changed focus-visible => {
+                    if self.focus-visible {
+                        root.keyboard-entered();
+                    }
+                }
+            }
+        }
+    }
+}

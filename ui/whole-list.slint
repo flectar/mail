@@ -1,0 +1,29 @@
+// Selecting all of a mail list, the rows it hasn't loaded yet included
+// (#710). Select all, the box above the list or Ctrl+A, takes in the whole
+// list, as it does in lists on the desktop. An action that reaches past the
+// loaded rows asks first and says how much mail it takes
+// (src/whole_list.rs).
+export global WholeListUi {
+    // Every row of the list is selected.
+    in property <bool> all;
+    // The selection reaches past the loaded rows. Actions that take loaded
+    // mail only aren't offered then.
+    in property <bool> past-loaded;
+    // The list shows conversations, not single messages.
+    in property <bool> conversations: true;
+    // A search or a filter narrows the list, which the question then calls
+    // "this list" rather than naming its mailbox.
+    in property <bool> narrowed;
+
+    // An action on the selection waits for the user's answer: its id, as
+    // the bulk toolbar names it, or "move", "copy" or "label", how many
+    // conversations or messages it acts on, the folder or label it takes
+    // them to, and whether Undo takes it back.
+    in-out property <bool> asking;
+    in property <string> action;
+    in property <int> asked-count;
+    in property <string> destination;
+    in property <bool> undoable;
+    callback confirm();
+    callback cancel();
+}

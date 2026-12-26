@@ -1,0 +1,69 @@
+import { MotionSettings } from "../../design-system.slint";
+import { TypeScale } from "../../typography.slint";
+import { FocusRing } from "focus-ring.slint";
+import { Icons } from "icons.slint";
+import { M3 } from "m3.slint";
+import { Ripple } from "ripple.slint";
+
+// What a TextLink looks like in the Material look (docs/design-system.md,
+// Looks): Material 3's text button, a label in the primary color ending in
+// the external link icon, on a full shape that only shows its state layer
+// (TextButtonTokens).
+export component TextLinkFace inherits Rectangle {
+    // The content.
+    in property <string> text;
+    // The state.
+    in property <bool> hovered;
+    in property <bool> pressed;
+    // Where the pointer last went down.
+    in property <length> press-x;
+    in property <length> press-y;
+    in property <bool> focus-visible;
+
+    // The size that shows the whole link.
+    public pure function content-width() -> length { content.preferred-width }
+    public pure function content-height() -> length { content.preferred-height }
+
+    border-radius: self.height / 2;
+    background: M3.layer(M3.primary, root.hovered, root.focus-visible);
+    animate background { duration: 100ms; enabled: MotionSettings.enabled; }
+
+    Ripple {
+        border-radius: root.border-radius;
+        ink: M3.primary;
+        pressed: root.pressed;
+        press-x: root.press-x;
+        press-y: root.press-y;
+    }
+
+    content := HorizontalLayout {
+        padding-left: 8px;
+        padding-right: 8px;
+        padding-top: 4px;
+        padding-bottom: 4px;
+        spacing: 4px;
+        Text {
+            text: root.text;
+            color: M3.primary;
+            font-size: TypeScale.caption;
+            font-weight: 500;
+            letter-spacing: 0.1px;
+            vertical-alignment: center;
+            accessible-role: none;
+        }
+        Image {
+            width: 12px;
+            height: 12px;
+            source: Icons.external-link;
+            colorize: M3.primary;
+            image-fit: contain;
+            accessible-role: none;
+        }
+    }
+
+    if root.focus-visible : FocusRing {
+        radius: root.height / 2;
+        around-width: root.width;
+        around-height: root.height;
+    }
+}

@@ -1,0 +1,65 @@
+import { MotionSettings } from "../../design-system.slint";
+import { TypeScale } from "../../typography.slint";
+import { Apple } from "apple.slint";
+
+// What a destination looks like in the navigation at the bottom of a phone in
+// the Apple-style look (docs/design-system.md, Looks): a tab of a tab bar,
+// its glyph over its name. Every glyph is the filled one, as iOS draws a tab
+// bar's. The open one has the accent and lies on a capsule of its own inside
+// the bar's; the others are the color of the text.
+export component CompactNavItemFace inherits Rectangle {
+    // The content.
+    in property <string> label;
+    in property <image> outline-icon;
+    in property <image> filled-icon;
+    // The colors the window gives the bar.
+    in property <color> accent-color;
+    in property <color> active-background;
+    in property <color> muted-color;
+    // The state.
+    in property <bool> active: false;
+    in property <bool> hovered;
+    in property <bool> pressed;
+    // Where the pointer last went down.
+    in property <length> press-x;
+    in property <length> press-y;
+
+    private property <color> ink: root.active ? root.accent-color : Apple.label;
+
+    min-width: 52px;
+
+    Rectangle {
+        border-radius: self.height / 2;
+        background: root.active ? Apple.fill : root.hovered ? Apple.tertiary-fill : transparent;
+        animate background { duration: 140ms; easing: ease-out; enabled: MotionSettings.enabled; }
+    }
+
+    Image {
+        x: (parent.width - self.width) / 2;
+        y: 6px;
+        width: 22px;
+        height: 22px;
+        source: root.filled-icon;
+        colorize: root.ink;
+        animate colorize { duration: 140ms; easing: ease-out; enabled: MotionSettings.enabled; }
+        image-fit: contain;
+        accessible-role: none;
+    }
+
+    // The name may take what is left of the tab's height as the platform
+    // font grows.
+    Text {
+        x: 0px;
+        y: 29px;
+        width: parent.width;
+        height: min(parent.height - self.y, max(14px, self.preferred-height));
+        text: root.label;
+        color: root.ink;
+        font-size: TypeScale.micro;
+        font-weight: root.active ? 600 : 500;
+        animate color { duration: 140ms; easing: ease-out; enabled: MotionSettings.enabled; }
+        horizontal-alignment: center;
+        vertical-alignment: center;
+        overflow: elide;
+    }
+}

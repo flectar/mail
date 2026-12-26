@@ -1,0 +1,1566 @@
+//! Canonical baseline for the standalone calendar SQLite database.
+
+use crate::error::{CoreError, Result};
+use rusqlite::Connection;
+
+/// How one schema step is applied.
+enum Migration {
+    /// Runs in a single transaction with foreign keys enforced.
+    Plain(&'static str),
+    /// Rebuilds a table that other tables reference; see
+    /// [`super::migrations::rebuild_tables`].
+    TableRebuild(&'static str),
+    /// Rewrites stored rows the way the code reads them now, in a single
+    /// transaction with foreign keys enforced.
+    Rows(fn(&Connection) -> Result<()>),
+}
+
+const MIGRATIONS: &[Migration] = &[
+    Migration::Plain(
+        r#"
+CREATE TABLE calendars (
+  id INTEGER PRIMARY KEY,
+  account_id INTEGER NOT NULL,
+  url TEXT NOT NULL,
+  display_name TEXT,
+  color TEXT,
+  ctag TEXT,
+  sync_token TEXT,
+  read_only INTEGER NOT NULL DEFAULT 0 CHECK (read_only IN (0, 1)),
+  enabled INTEGER NOT NULL DEFAULT 1 CHECK (enabled IN (0, 1)),
+  is_default INTEGER NOT NULL DEFAULT 0 CHECK (is_default IN (0, 1)),
+  last_synced_at INTEGER,
+  UNIQUE(account_id, url)
+);
+CREATE UNIQUE INDEX idx_calendars_one_default
+  ON calendars(account_id) WHERE is_default = 1;
+
+CREATE TABLE calendar_events (
+  id INTEGER PRIMARY KEY,
+  account_id INTEGER NOT NULL,
+  message_id INTEGER,
+  ical_uid TEXT NOT NULL,
+  method TEXT,
+  summary TEXT,
+  location TEXT,
+  organizer TEXT,
+  starts_at INTEGER NOT NULL,
+  ends_at INTEGER,
+  all_day INTEGER NOT NULL DEFAULT 0 CHECK (all_day IN (0, 1)),
+  status TEXT,
+  description TEXT,
+  attendees_json TEXT,
+  join_url TEXT,
+  rsvp_status TEXT,
+  is_local INTEGER NOT NULL DEFAULT 0 CHECK (is_local IN (0, 1)),
+  sequence INTEGER NOT NULL DEFAULT 0,
+  calendar_id INTEGER REFERENCES calendars(id) ON DELETE SET NULL,
+  caldav_href TEXT,
+  etag TEXT,
+  ical_raw TEXT,
+  rrule TEXT,
+  tzid TEXT,
+  dirty INTEGER NOT NULL DEFAULT 0 CHECK (dirty IN (0, 1)),
+  deleted INTEGER NOT NULL DEFAULT 0 CHECK (deleted IN (0, 1)),
+  notified_at INTEGER,
+  series_master_id TEXT
+);
+CREATE INDEX idx_calendar_starts ON calendar_events(starts_at);
+CREATE UNIQUE INDEX idx_events_caldav
+  ON calendar_events(calendar_id, caldav_href)
+  WHERE calendar_id IS NOT NULL AND caldav_href IS NOT NULL;
+-- A UID identifies one resource inside a provider collection, but the same
+-- event may legitimately be copied into multiple calendars. Graph recurrence
+-- instances use their unique Graph ids as local UIDs before reaching here.
+CREATE UNIQUE INDEX idx_events_calendar_uid
+  ON calendar_events(calendar_id, ical_uid) WHERE calendar_id IS NOT NULL;
+-- One event row owns the mail-invite link. Provider disconnect may detach
+-- several same-UID copies, so calendar_id IS NULL cannot itself be unique.
+CREATE UNIQUE INDEX idx_events_mail_uid
+  ON calendar_events(account_id, ical_uid) WHERE message_id IS NOT NULL;
+CREATE INDEX idx_events_dirty ON calendar_events(dirty, deleted)
+  WHERE dirty = 1 OR deleted = 1;
+CREATE INDEX idx_events_series_master ON calendar_events(calendar_id, series_master_id);
+CREATE INDEX idx_events_message ON calendar_events(message_id);
+
+-- calendar_id is a local foreign key while account_id identifies the owner in
+-- the separate mail store. Keep those two pieces of identity consistent.
+CREATE TRIGGER calendar_event_account_insert
+BEFORE INSERT ON calendar_events
+WHEN NEW.calendar_id IS NOT NULL AND NOT EXISTS (
+  SELECT 1 FROM calendars
+  WHERE id = NEW.calendar_id AND account_id = NEW.account_id
+)
+BEGIN
+  SELECT RAISE(ABORT, 'calendar event account mismatch');
+END;
+CREATE TRIGGER calendar_event_account_update
+BEFORE UPDATE OF calendar_id, account_id ON calendar_events
+WHEN NEW.calendar_id IS NOT NULL AND NOT EXISTS (
+  SELECT 1 FROM calendars
+  WHERE id = NEW.calendar_id AND account_id = NEW.account_id
+)
+BEGIN
+  SELECT RAISE(ABORT, 'calendar event account mismatch');
+END;
+CREATE TRIGGER calendar_owner_immutable
+BEFORE UPDATE OF account_id ON calendars
+WHEN NEW.account_id != OLD.account_id AND EXISTS (
+  SELECT 1 FROM calendar_events WHERE calendar_id = OLD.id
+)
+BEGIN
+  SELECT RAISE(ABORT, 'calendar owner has events');
+END;
+
+CREATE TABLE caldav_config (
+  account_id INTEGER PRIMARY KEY,
+  kind TEXT NOT NULL CHECK (kind IN ('google','generic','microsoft')),
+  base_url TEXT NOT NULL,
+  username TEXT,
+  principal_url TEXT,
+  home_set_url TEXT,
+  enabled INTEGER NOT NULL DEFAULT 1 CHECK (enabled IN (0, 1)),
+  last_error TEXT
+);
+
+CREATE TABLE pending_actions (
+  id INTEGER PRIMARY KEY,
+  account_id INTEGER NOT NULL,
+  kind TEXT NOT NULL,
+  message_id INTEGER,
+  thread_id INTEGER,
+  payload TEXT NOT NULL DEFAULT '{}',
+  state TEXT NOT NULL DEFAULT 'pending'
+    CHECK (state IN ('pending','inflight','done','failed','cancelled')),
+  attempts INTEGER NOT NULL DEFAULT 0,
+  not_before INTEGER,
+  created_at INTEGER NOT NULL,
+  finished_at INTEGER,
+  last_error TEXT
+);
+CREATE INDEX idx_calendar_actions_due
+  ON pending_actions(account_id, state, not_before, created_at);
+"#,
+    ),
+    Migration::TableRebuild(include_str!("migrations/calendar_002_connections.sql")),
+    Migration::Plain(include_str!(
+        "migrations/calendar_003_invitation_dtstamp.sql"
+    )),
+    Migration::Plain(include_str!("migrations/calendar_004_scheduling.sql")),
+    Migration::Plain(include_str!("migrations/calendar_005_series_uid.sql")),
+    Migration::Plain(include_str!(
+        "migrations/calendar_006_message_calendars.sql"
+    )),
+    Migration::Plain(include_str!("migrations/calendar_007_event_url.sql")),
+    Migration::Rows(super::repo::calendar::reread_links),
+    Migration::Plain(include_str!("migrations/calendar_008_event_reminders.sql")),
+    Migration::Plain(include_str!("migrations/calendar_009_chosen_reminders.sql")),
+    Migration::Plain(include_str!(
+        "migrations/calendar_010_outlook_event_data.sql"
+    )),
+    Migration::Plain(include_str!("migrations/calendar_011_handed_reminders.sql")),
+    Migration::Plain(include_str!("migrations/calendar_012_shared_calendars.sql")),
+    Migration::Plain(include_str!("migrations/calendar_013_server_copies.sql")),
+    Migration::Plain(include_str!("migrations/calendar_014_editor_metadata.sql")),
+    Migration::Plain(include_str!("migrations/calendar_015_reads_by_index.sql")),
+    Migration::TableRebuild(include_str!("migrations/calendar_016_jmap_calendars.sql")),
+    Migration::Plain(include_str!("migrations/calendar_017_event_uid_lookup.sql")),
+    Migration::Rows(super::repo::calendar::reread_descriptions),
+    Migration::Plain(include_str!(
+        "migrations/calendar_018_server_scheduling.sql"
+    )),
+    Migration::Plain(include_str!(
+        "migrations/calendar_019_jmap_calendar_switch.sql"
+    )),
+    Migration::Rows(super::repo::calendar::reread_plain_descriptions),
+    Migration::TableRebuild(include_str!(
+        "migrations/calendar_020_exchange_calendars.sql"
+    )),
+    Migration::Rows(super::repo::calendar::reread_escaped_line_ends),
+];
+pub const LATEST_VERSION: i64 = MIGRATIONS.len() as i64;
+
+pub fn run(conn: &mut Connection) -> Result<()> {
+    upgrade_to(conn, LATEST_VERSION)
+}
+
+fn upgrade_to(conn: &mut Connection, latest: i64) -> Result<()> {
+    let version: i64 = conn.query_row("PRAGMA user_version", [], |row| row.get(0))?;
+    if version > LATEST_VERSION {
+        return Err(CoreError::Other(format!(
+            "calendar database schema {version} requires a newer application; open this profile with a compatible version. Existing data has not been changed."
+        )));
+    }
+
+    for (index, migration) in MIGRATIONS
+        .iter()
+        .enumerate()
+        .take(latest as usize)
+        .skip(version as usize)
+    {
+        let target = (index + 1) as i64;
+        match migration {
+            Migration::Plain(sql) => {
+                let tx = conn.transaction()?;
+                tx.execute_batch(sql)?;
+                tx.pragma_update(None, "user_version", target)?;
+                tx.commit()?;
+            }
+            Migration::TableRebuild(sql) => {
+                super::migrations::rebuild_tables(conn, "calendar", target, |tx| {
+                    Ok(tx.execute_batch(sql)?)
+                })?;
+            }
+            Migration::Rows(rewrite) => {
+                let tx = conn.transaction()?;
+                rewrite(&tx)?;
+                tx.pragma_update(None, "user_version", target)?;
+                tx.commit()?;
+            }
+        }
+        tracing::info!(version = target, "applied calendar db migration");
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::collections::BTreeSet;
+
+    fn fresh() -> Connection {
+        let mut conn = Connection::open_in_memory().unwrap();
+        conn.pragma_update(None, "foreign_keys", "ON").unwrap();
+        run(&mut conn).unwrap();
+        conn
+    }
+
+    /// A profile left at `version` by an older build.
+    fn staged(version: i64) -> Connection {
+        let mut conn = Connection::open_in_memory().unwrap();
+        conn.pragma_update(None, "foreign_keys", "ON").unwrap();
+        upgrade_to(&mut conn, version).unwrap();
+        conn
+    }
+
+    fn foreign_key_violations(conn: &Connection) -> bool {
+        conn.prepare("PRAGMA foreign_key_check")
+            .unwrap()
+            .query([])
+            .unwrap()
+            .next()
+            .unwrap()
+            .is_some()
+    }
+
+    #[test]
+    fn editor_refresh_preserves_events_and_pending_changes() {
+        let mut conn = staged(14);
+        conn.execute_batch(
+            "INSERT INTO calendar_connections (id,account_id,kind,base_url)
+             VALUES (1,7,'microsoft','https://graph.test/'), (2,7,'generic','https://dav.test/');
+             INSERT INTO calendars (id,account_id,connection_id,url,sync_token)
+             VALUES (1,7,1,'graph','old-delta'), (2,7,2,'dav','keep-token');
+             INSERT INTO calendar_events
+               (id,account_id,calendar_id,ical_uid,starts_at,ical_raw,dirty,edited_fields)
+             VALUES (1,7,1,'pending',1000,'local-rich-copy',1,63);
+             INSERT INTO pending_actions (account_id,kind,payload,created_at)
+             VALUES (7,'cal_put','{\"eventId\":1}',1000);",
+        )
+        .unwrap();
+        run(&mut conn).unwrap();
+        let tokens: Vec<Option<String>> = conn
+            .prepare("SELECT sync_token FROM calendars ORDER BY id")
+            .unwrap()
+            .query_map([], |row| row.get(0))
+            .unwrap()
+            .collect::<rusqlite::Result<_>>()
+            .unwrap();
+        assert_eq!(tokens, vec![None, Some("keep-token".into())]);
+        let event: (String, i64, i64) = conn
+            .query_row(
+                "SELECT ical_raw, dirty, edited_fields FROM calendar_events WHERE id=1",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+            )
+            .unwrap();
+        assert_eq!(event, ("local-rich-copy".into(), 1, 63));
+        let state: String = conn
+            .query_row("SELECT state FROM pending_actions", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(state, "pending");
+        assert!(!foreign_key_violations(&conn));
+    }
+
+    #[test]
+    fn a_calendar_keeps_its_events_when_its_reads_get_their_indexes() {
+        let mut conn = staged(15);
+        // A series, an occurrence of it that the server lists by itself,
+        // another that was removed here, and an invitation from a mail.
+        conn.execute_batch(
+            "INSERT INTO calendar_connections (id, account_id, kind, base_url)
+             VALUES (1, 7, 'microsoft', 'https://graph.test/');
+             INSERT INTO calendars (id, account_id, connection_id, url)
+             VALUES (1, 7, 1, 'graph');
+             INSERT INTO calendar_events
+               (id, account_id, calendar_id, message_id, ical_uid, caldav_href,
+                starts_at, ends_at, rrule, series_master_id, deleted)
+             VALUES (1, 7, 1, NULL, 'series', 'series-href', 1000, 2000, 'FREQ=DAILY', NULL, 0),
+                    (2, 7, 1, NULL, 'listed', 'listed-href', 3000, NULL, NULL, 'series-href', 0),
+                    (3, 7, 1, NULL, 'removed', 'removed-href', 5000, 6000, NULL, 'series-href', 1),
+                    (4, 7, NULL, 40, 'invited', NULL, 7000, 8000, NULL, NULL, 0);
+             INSERT INTO message_calendars (message_id, account_id, calendar)
+             VALUES (40, 7, 'BEGIN:VCALENDAR');",
+        )
+        .unwrap();
+
+        run(&mut conn).unwrap();
+
+        let indexes: BTreeSet<String> = conn
+            .prepare(
+                "SELECT name FROM sqlite_master WHERE type = 'index'
+                   AND tbl_name IN ('calendar_events', 'message_calendars')",
+            )
+            .unwrap()
+            .query_map([], |row| row.get(0))
+            .unwrap()
+            .collect::<rusqlite::Result<_>>()
+            .unwrap();
+        for index in [
+            "idx_events_account",
+            "idx_message_calendars_account",
+            "idx_events_span",
+            "idx_events_repeating",
+            "idx_events_series_occurrences",
+        ] {
+            assert!(indexes.contains(index), "{index} is not in {indexes:?}");
+        }
+        // The index of the starts alone would be chosen over the one that
+        // holds both ends.
+        assert!(!indexes.contains("idx_calendar_starts"), "{indexes:?}");
+
+        let events: Vec<(i64, i64, Option<i64>)> = conn
+            .prepare("SELECT id, starts_at, ends_at FROM calendar_events ORDER BY id")
+            .unwrap()
+            .query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))
+            .unwrap()
+            .collect::<rusqlite::Result<_>>()
+            .unwrap();
+        assert_eq!(
+            events,
+            [
+                (1, 1000, Some(2000)),
+                (2, 3000, None),
+                (3, 5000, Some(6000)),
+                (4, 7000, Some(8000)),
+            ]
+        );
+        // Every index holds an entry for each of the rows that it covers.
+        let integrity: String = conn
+            .query_row("PRAGMA integrity_check", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(integrity, "ok");
+        assert!(!foreign_key_violations(&conn));
+    }
+
+    #[test]
+    fn events_keep_their_rows_when_their_uids_get_an_index() {
+        let mut conn = staged(17);
+        // The same event in two calendars, its invitation from a mail, and
+        // a copy left behind by a calendar removed.
+        conn.execute_batch(
+            "INSERT INTO calendar_connections (id, account_id, kind, base_url)
+             VALUES (1, 7, 'generic', 'https://dav.test/');
+             INSERT INTO calendars (id, account_id, connection_id, url)
+             VALUES (1, 7, 1, 'a'), (2, 7, 1, 'b');
+             INSERT INTO calendar_events (id, account_id, calendar_id, message_id, ical_uid, starts_at)
+             VALUES (1, 7, 1, NULL, 'shared', 1000),
+                    (2, 7, 2, NULL, 'shared', 1000),
+                    (3, 7, NULL, 40, 'shared', 1000),
+                    (4, 7, NULL, NULL, 'shared', 1000);",
+        )
+        .unwrap();
+
+        run(&mut conn).unwrap();
+
+        let index: String = conn
+            .query_row(
+                "SELECT sql FROM sqlite_master WHERE name = 'idx_events_account_uid'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert!(index.contains("(account_id, ical_uid)"), "{index}");
+        let found: Vec<i64> = conn
+            .prepare(
+                "SELECT id FROM calendar_events INDEXED BY idx_events_account_uid
+                 WHERE account_id = 7 AND ical_uid = 'shared' ORDER BY id",
+            )
+            .unwrap()
+            .query_map([], |row| row.get(0))
+            .unwrap()
+            .collect::<rusqlite::Result<_>>()
+            .unwrap();
+        assert_eq!(found, [1, 2, 3, 4]);
+        let integrity: String = conn
+            .query_row("PRAGMA integrity_check", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(integrity, "ok");
+    }
+
+    #[test]
+    fn fresh_schema_has_the_canonical_calendar_contract() {
+        let conn = fresh();
+
+        let tables: BTreeSet<String> = conn
+            .prepare(
+                "SELECT name FROM sqlite_master
+                 WHERE type = 'table' AND name NOT LIKE 'sqlite_%'
+                 ORDER BY name",
+            )
+            .unwrap()
+            .query_map([], |row| row.get(0))
+            .unwrap()
+            .collect::<rusqlite::Result<_>>()
+            .unwrap();
+        let expected = [
+            "calendar_connections",
+            "calendar_events",
+            "calendar_handed_reminders",
+            "calendar_reminders",
+            "calendar_secret_moves",
+            "calendars",
+            "jmap_calendar_events",
+            "jmap_calendar_offers",
+            "jmap_calendars",
+            "message_calendars",
+            "pending_actions",
+        ]
+        .into_iter()
+        .map(str::to_owned)
+        .collect();
+        assert_eq!(tables, expected);
+        assert_eq!(
+            conn.pragma_query_value(None, "user_version", |row| row.get::<_, i64>(0))
+                .unwrap(),
+            LATEST_VERSION
+        );
+        assert!(!foreign_key_violations(&conn));
+        let integrity: String = conn
+            .query_row("PRAGMA integrity_check", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(integrity, "ok");
+    }
+
+    #[test]
+    fn identity_constraints_preserve_distinct_calendar_copies() {
+        let conn = fresh();
+        conn.execute(
+            "INSERT INTO calendar_connections (id, account_id, kind, base_url)
+             VALUES (1, 7, 'generic', 'https://cal.test/'),
+                    (2, 7, 'generic', 'https://shared.cal.test/')",
+            [],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO calendars (id, account_id, connection_id, url, display_name)
+             VALUES (1, 7, 1, 'https://cal.test/a/', 'A'),
+                    (2, 7, 2, 'https://shared.cal.test/b/', 'B')",
+            [],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO calendar_events
+                (account_id, calendar_id, caldav_href, ical_uid, starts_at)
+             VALUES (7, 1, '/a/event.ics', 'shared@test', 1000),
+                    (7, 2, '/b/event.ics', 'shared@test', 1000)",
+            [],
+        )
+        .unwrap();
+
+        assert!(
+            conn.execute(
+                "INSERT INTO calendar_events
+                    (account_id, calendar_id, caldav_href, ical_uid, starts_at)
+                 VALUES (7, 1, '/a/duplicate.ics', 'shared@test', 1000)",
+                [],
+            )
+            .is_err()
+        );
+        assert!(
+            conn.execute(
+                "INSERT INTO calendar_events
+                    (account_id, calendar_id, caldav_href, ical_uid, starts_at)
+                 VALUES (8, 1, '/a/wrong-account.ics', 'wrong@test', 1000)",
+                [],
+            )
+            .is_err()
+        );
+
+        conn.execute(
+            "UPDATE calendar_events SET message_id = 10
+             WHERE calendar_id = 1 AND ical_uid = 'shared@test'",
+            [],
+        )
+        .unwrap();
+        assert!(
+            conn.execute(
+                "UPDATE calendar_events SET message_id = 11
+                 WHERE calendar_id = 2 AND ical_uid = 'shared@test'",
+                [],
+            )
+            .is_err()
+        );
+
+        // Disconnecting a provider detaches every copy. This must remain
+        // valid even though the detached rows share an iCalendar UID.
+        conn.execute(
+            "UPDATE calendar_events
+             SET calendar_id = NULL, caldav_href = NULL, etag = NULL",
+            [],
+        )
+        .unwrap();
+        let copies: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM calendar_events WHERE ical_uid = 'shared@test'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(copies, 2);
+    }
+
+    #[test]
+    fn collections_belong_to_their_connections_account() {
+        let conn = fresh();
+        conn.execute(
+            "INSERT INTO calendar_connections (id, account_id, kind, base_url)
+             VALUES (1, 7, 'google', 'https://google.test/'),
+                    (2, 8, 'generic', 'https://dav.test/')",
+            [],
+        )
+        .unwrap();
+        // A provider calendar exists once per account.
+        assert!(
+            conn.execute(
+                "INSERT INTO calendar_connections (account_id, kind, base_url)
+                 VALUES (7, 'google', 'https://google.test/')",
+                [],
+            )
+            .is_err()
+        );
+        conn.execute(
+            "INSERT INTO calendar_connections (account_id, kind, base_url)
+             VALUES (8, 'generic', 'https://other.dav.test/')",
+            [],
+        )
+        .unwrap();
+        assert!(
+            conn.execute(
+                "INSERT INTO calendars (account_id, connection_id, url)
+                 VALUES (7, 2, 'https://dav.test/cal/')",
+                [],
+            )
+            .is_err()
+        );
+        conn.execute(
+            "INSERT INTO calendars (id, account_id, connection_id, url)
+             VALUES (5, 8, 2, 'https://dav.test/cal/')",
+            [],
+        )
+        .unwrap();
+        assert!(
+            conn.execute("UPDATE calendars SET connection_id = 1 WHERE id = 5", [])
+                .is_err()
+        );
+        assert!(
+            conn.execute(
+                "UPDATE calendar_connections SET account_id = 9 WHERE id = 2",
+                [],
+            )
+            .is_err()
+        );
+        // Removing a connection must forget its collections first.
+        assert!(
+            conn.execute("DELETE FROM calendar_connections WHERE id = 2", [])
+                .is_err()
+        );
+        conn.execute("DELETE FROM calendars WHERE id = 5", [])
+            .unwrap();
+        conn.execute("DELETE FROM calendar_connections WHERE id = 2", [])
+            .unwrap();
+    }
+
+    #[test]
+    fn stored_events_learn_their_web_page_and_meeting_link() {
+        let mut conn = staged(6);
+        conn.execute(
+            "INSERT INTO calendar_events (account_id, ical_uid, starts_at, join_url, ical_raw)
+             VALUES (1, 'page@test', 1000, 'https://example.com/launch', ?1)",
+            ["BEGIN:VCALENDAR\r\nBEGIN:VEVENT\r\nUID:page@test\r\n\
+              DTSTART:19700101T000001Z\r\nURL:https://example.com/launch\r\n\
+              LOCATION:https://telemost.yandex.ru/j/1\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n"],
+        )
+        .unwrap();
+
+        run(&mut conn).unwrap();
+
+        let links: (Option<String>, Option<String>) = conn
+            .query_row("SELECT url, join_url FROM calendar_events", [], |row| {
+                Ok((row.get(0)?, row.get(1)?))
+            })
+            .unwrap();
+        assert_eq!(
+            links,
+            (
+                Some("https://example.com/launch".into()),
+                Some("https://telemost.yandex.ru/j/1".into())
+            )
+        );
+    }
+
+    /// The copy of an event a server has, with line ends it escaped wrongly,
+    /// one of them folded in the middle.
+    const ESCAPED_LINE_ENDS: &str = "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VEVENT\r\n\
+        UID:teams@test\r\nDTSTAMP:20261101T080000Z\r\nDTSTART:20261102T100000Z\r\n\
+        DTEND:20261102T110000Z\r\nSUMMARY:Planning\\r\\n\r\n\
+        LOCATION:Room 2\\r\\nSecond floor\r\n\
+        DESCRIPTION:Join: https://teams.microsoft.com/meet/123456789?p=AbCdEf\\r\r\n \\n\\r\\nPasscode: Xy12Zw\\r\\n\r\n\
+        X-ALT-DESC;FMTTYPE=text/html:<p>Join the <b>meeting</b></p>\r\n\
+        END:VEVENT\r\nEND:VCALENDAR\r\n";
+
+    #[test]
+    fn stored_events_lose_the_stray_r_and_keep_edits() {
+        use super::super::repo::calendar;
+        type Texts = [Option<String>; 4];
+        let own = |texts: [&str; 4]| texts.map(|text| Some(text.to_owned()));
+        let link = "https://teams.microsoft.com/meet/123456789?p=AbCdEf";
+        let was = own([
+            "Planningr\n",
+            &format!("Join: {link}r\nr\nPasscode: Xy12Zwr\n"),
+            "Room 2r\nSecond floor",
+            &format!("{link}r"),
+        ]);
+        let now = own([
+            "Planning\n",
+            &format!("Join: {link}\n\nPasscode: Xy12Zw\n"),
+            "Room 2\nSecond floor",
+            link,
+        ]);
+        // Edited here and not sent yet: the title, then the description.
+        let mut renamed = was.clone();
+        renamed[0] = Some("Renamed here".into());
+        let mut renamed_after = now.clone();
+        renamed_after[0] = renamed[0].clone();
+        let mut described = was.clone();
+        described[1] = Some("My own wordsr\nhere".into());
+        let mut described_after = now.clone();
+        described_after[1] = described[1].clone();
+
+        let mut conn = staged(23);
+        let insert = |conn: &Connection, uid: &str, texts: &Texts, dirty: bool, raw: &str| {
+            conn.execute(
+                "INSERT INTO calendar_events
+                   (account_id, ical_uid, starts_at, ends_at, summary, description, location,
+                    join_url, dirty, ical_raw)
+                 VALUES (1, ?1, 1793613600000, 1793617200000, ?2, ?3, ?4, ?5, ?6, ?7)",
+                rusqlite::params![uid, texts[0], texts[1], texts[2], texts[3], dirty, raw],
+            )
+            .unwrap();
+            conn.last_insert_rowid()
+        };
+        let copy = ESCAPED_LINE_ENDS;
+        let of = |uid: &str| copy.replace("teams@test", uid);
+        let read: Vec<i64> = (0..250)
+            .map(|n| format!("{n}@test"))
+            .map(|uid| insert(&conn, &uid, &was, false, &of(&uid)))
+            .collect();
+        let renamed = insert(&conn, "teams@test", &renamed, true, copy);
+        let described = insert(
+            &conn,
+            "described@test",
+            &described,
+            true,
+            &of("described@test"),
+        );
+        // Text that ends its lines in "r" itself.
+        let plain = own(["Tea", "For\nfour", "Bar\n", link]);
+        let plain_copy = "BEGIN:VCALENDAR\r\nBEGIN:VEVENT\r\nUID:tea@test\r\n\
+            DTSTART:20261102T100000Z\r\nSUMMARY:Tea\r\nDESCRIPTION:For\\nfour\r\n\
+            LOCATION:Bar\\n\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n";
+        let plain_id = insert(&conn, "tea@test", &plain, false, plain_copy);
+
+        // Without the step, moving the event writes the stray letters into
+        // the server's description and drops its formatted copy.
+        let moved = |conn: &Connection, id: i64| {
+            conn.execute(
+                "UPDATE calendar_events SET starts_at = starts_at + 3600000,
+                   ends_at = ends_at + 3600000, ical_uid = 'teams@test', dirty = 1
+                 WHERE id = ?1",
+                [id],
+            )
+            .unwrap();
+            let row = calendar::sync_row_for(conn, id).unwrap().unwrap();
+            crate::caldav::push::build_put_body(&row, None)
+        };
+        assert!(!moved(&conn, renamed).contains("X-ALT-DESC"));
+
+        run(&mut conn).unwrap();
+
+        let stored = |id: i64| -> Texts {
+            conn.query_row(
+                "SELECT summary, description, location, join_url FROM calendar_events WHERE id = ?1",
+                [id],
+                |row| Ok([row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?]),
+            )
+            .unwrap()
+        };
+        for id in &read {
+            assert_eq!(stored(*id), now);
+        }
+        assert_eq!(stored(renamed), renamed_after);
+        assert_eq!(stored(described), described_after);
+        assert_eq!(stored(plain_id), plain);
+
+        let body = moved(&conn, renamed).replace("\r\n ", "");
+        let sent = copy.replace("\r\n ", "");
+        for name in ["DESCRIPTION:", "LOCATION:", "X-ALT-DESC;"] {
+            let line = sent.lines().find(|line| line.starts_with(name)).unwrap();
+            assert!(
+                body.lines().any(|written| written == line),
+                "{name} in {body}"
+            );
+        }
+        assert!(body.contains("SUMMARY:Renamed here"), "{body}");
+        assert!(body.contains("DTSTART:20261102T120000Z"), "{body}");
+    }
+
+    #[test]
+    fn events_stored_by_beta_1_lose_the_stray_r() {
+        let link = "https://teams.microsoft.com/meet/123456789?p=AbCdEf";
+        let google = "-//Google Inc//Google Calendar 70.9054//EN";
+        let other = "-//Example Corp//Calendar//EN";
+        // (who wrote the copy, its description, as beta 1 read it, as it is)
+        let events = [
+            (
+                other,
+                format!("Join <{link}>\\r\\n\\r\\nPasscode: Xy12Zw\\r\\n"),
+                format!("Join <{link}>r\nr\nPasscode: Xy12Zwr\n"),
+                format!("Join <{link}>\n\nPasscode: Xy12Zw\n"),
+            ),
+            // Text that looks like HTML, and HTML.
+            (
+                other,
+                format!("The <b>literal</b> tag\\r\\n{link}\\r\\nBye"),
+                format!("The <b>literal</b> tagr\n{link}r\nBye"),
+                format!("The <b>literal</b> tag\n{link}\nBye"),
+            ),
+            (
+                google,
+                format!("The <b>bold</b> word\\r\\n{link}\\r\\nBye"),
+                format!("The <b>bold</b> wordr\n{link}r\nBye"),
+                format!("The bold word\n{link}\nBye"),
+            ),
+            // Lines that end in "r" themselves, with and without the fault.
+            (
+                other,
+                format!("Four\\r\\nor her\\nfor beer\\r\\n{link}"),
+                format!("Fourr\nor her\nfor beerr\n{link}"),
+                format!("Four\nor her\nfor beer\n{link}"),
+            ),
+            (
+                other,
+                format!("Four\\nor her\\nfor beer\\n{link}"),
+                format!("Four\nor her\nfor beer\n{link}"),
+                format!("Four\nor her\nfor beer\n{link}"),
+            ),
+        ];
+        let mut conn = staged(6);
+        for (writer, written, was, _) in &events {
+            let link_was = if was.contains(&format!("{link}r")) {
+                format!("{link}r")
+            } else {
+                link.to_owned()
+            };
+            conn.execute(
+                "INSERT INTO calendar_events
+                   (account_id, ical_uid, starts_at, description, join_url, ical_raw)
+                 VALUES (1, 'a@test', 1793613600000, ?1, ?2, ?3)",
+                rusqlite::params![
+                    was,
+                    link_was,
+                    format!(
+                        "BEGIN:VCALENDAR\r\nPRODID:{writer}\r\nBEGIN:VEVENT\r\nUID:a@test\r\n\
+                         DTSTART:20261102T100000Z\r\nDESCRIPTION:{written}\r\n\
+                         END:VEVENT\r\nEND:VCALENDAR\r\n"
+                    )
+                ],
+            )
+            .unwrap();
+        }
+
+        run(&mut conn).unwrap();
+
+        let stored: Vec<(String, String)> = conn
+            .prepare("SELECT description, join_url FROM calendar_events ORDER BY id")
+            .unwrap()
+            .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
+            .unwrap()
+            .collect::<rusqlite::Result<_>>()
+            .unwrap();
+        let expected: Vec<(String, String)> = events
+            .into_iter()
+            .map(|(_, _, _, now)| (now, link.to_owned()))
+            .collect();
+        assert_eq!(stored, expected);
+    }
+
+    /// The description, location and meeting link of the event `uid`.
+    fn texts_of(conn: &Connection, uid: &str) -> [Option<String>; 3] {
+        conn.query_row(
+            "SELECT description, location, join_url FROM calendar_events WHERE ical_uid = ?1",
+            [uid],
+            |row| Ok([row.get(0)?, row.get(1)?, row.get(2)?]),
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn stored_events_are_read_again_once() {
+        let mut conn = staged(23);
+        conn.execute(
+            "INSERT INTO calendar_events (account_id, ical_uid, starts_at, location, ical_raw)
+             VALUES (1, 'teams@test', 1793613600000, ?1, ?2)",
+            ["Room 2r\nSecond floor", ESCAPED_LINE_ENDS],
+        )
+        .unwrap();
+        run(&mut conn).unwrap();
+        let location = |conn: &Connection| texts_of(conn, "teams@test")[1].clone().unwrap();
+        assert_eq!(location(&conn), "Room 2\nSecond floor");
+        // The next start leaves the stored text alone.
+        conn.execute(
+            "UPDATE calendar_events SET location = ?1",
+            ["Room 2r\nSecond floor"],
+        )
+        .unwrap();
+        run(&mut conn).unwrap();
+        assert_eq!(location(&conn), "Room 2r\nSecond floor");
+    }
+
+    #[test]
+    fn every_event_of_a_file_loses_the_stray_r() {
+        let mut conn = staged(23);
+        let event = |uid: &str, day: u32, more: &str| {
+            format!(
+                "BEGIN:VEVENT\r\nUID:{uid}\r\nDTSTART:202611{day:02}T100000Z\r\n{more}\r\nEND:VEVENT\r\n"
+            )
+        };
+        let file = format!(
+            "BEGIN:VCALENDAR\r\nVERSION:2.0\r\n{}{}{}{}{}END:VCALENDAR\r\n",
+            event("a", 2, "DESCRIPTION:First\\r\\none"),
+            event("b", 3, "DESCRIPTION:Second\\r\\ntwo"),
+            // A whole event after a changed occurrence of it.
+            event(
+                "c",
+                5,
+                "RECURRENCE-ID:20261104T100000Z\r\nDESCRIPTION:Moved\\r\\nday"
+            ),
+            event("c", 4, "RRULE:FREQ=WEEKLY\r\nDESCRIPTION:Every\\r\\nweek"),
+            // An occurrence without its series, the second one kept.
+            event(
+                "d",
+                7,
+                "RECURRENCE-ID:20261107T100000Z\r\nDESCRIPTION:Other\\r\\nday"
+            ),
+        )
+        .replace(
+            "END:VCALENDAR",
+            &format!(
+                "{}END:VCALENDAR",
+                event(
+                    "d",
+                    6,
+                    "RECURRENCE-ID:20261106T100000Z\r\nDESCRIPTION:This\\r\\nday"
+                )
+            ),
+        );
+        let day = 86_400_000;
+        let second = 1_793_613_600_000_i64;
+        for (uid, starts_at, was) in [
+            ("a", second, "Firstr\none"),
+            ("b", second + day, "Secondr\ntwo"),
+            ("c", second + 2 * day, "Everyr\nweek"),
+            // Moved here since.
+            ("d", second + 9 * day, "Thisr\nday"),
+        ] {
+            conn.execute(
+                "INSERT INTO calendar_events
+                   (account_id, ical_uid, starts_at, description, ical_raw)
+                 VALUES (1, ?1, ?2, ?3, ?4)",
+                rusqlite::params![uid, starts_at, was, file],
+            )
+            .unwrap();
+        }
+        run(&mut conn).unwrap();
+        for (uid, now) in [
+            ("a", "First\none"),
+            ("b", "Second\ntwo"),
+            ("c", "Every\nweek"),
+            ("d", "This\nday"),
+        ] {
+            assert_eq!(texts_of(&conn, uid)[0].as_deref(), Some(now), "{uid}");
+        }
+    }
+
+    #[test]
+    fn a_place_with_a_folded_line_end_loses_the_stray_r() {
+        let mut conn = staged(23);
+        for (uid, name) in [("place", "LOCATION"), ("title", "SUMMARY")] {
+            conn.execute(
+                &format!(
+                    "INSERT INTO calendar_events (account_id, ical_uid, starts_at, {name}, ical_raw)
+                     VALUES (1, ?1, 1793613600000, ?2, ?3)"
+                ),
+                [
+                    uid,
+                    "Room 2r\nSecond floor",
+                    &format!(
+                        "BEGIN:VCALENDAR\r\nBEGIN:VEVENT\r\nUID:{uid}\r\n\
+                         DTSTART:20261102T100000Z\r\n{name}:Room 2\\r\r\n \\nSecond floor\r\n\
+                         END:VEVENT\r\nEND:VCALENDAR\r\n"
+                    ),
+                ],
+            )
+            .unwrap();
+        }
+        run(&mut conn).unwrap();
+        let texts: Vec<String> = conn
+            .prepare("SELECT COALESCE(location, summary) FROM calendar_events")
+            .unwrap()
+            .query_map([], |row| row.get(0))
+            .unwrap()
+            .collect::<rusqlite::Result<_>>()
+            .unwrap();
+        assert_eq!(texts, ["Room 2\nSecond floor", "Room 2\nSecond floor"]);
+    }
+
+    /// A calendar of the event `uid` with the property lines `lines`.
+    fn calendar_of(uid: &str, lines: &str) -> String {
+        format!(
+            "BEGIN:VCALENDAR\r\nBEGIN:VEVENT\r\nUID:{uid}\r\nDTSTART:20261102T100000Z\r\n\
+             {lines}\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n"
+        )
+    }
+
+    #[test]
+    fn an_invitations_text_over_a_servers_copy_loses_the_stray_r() {
+        let link = "https://teams.microsoft.com/meet/123456789?p=AbCdEf";
+        let was = format!("Bring fourr\nor her\nJoin: {link}r\nBye");
+        let now = format!("Bring four\nor her\nJoin: {link}\nBye");
+        let mail = format!("DESCRIPTION:Bring four\\r\\nor her\\nJoin: {link}\\r\\nBye");
+        let clean = "DESCRIPTION:The server says\\nsomething else";
+        let mut conn = staged(23);
+        // (its copy, whether its message is still here, its text after)
+        let rows = [
+            ("a", Some(clean), true, &now),
+            ("no-copy", None, true, &now),
+            ("no-message", Some(clean), false, &was),
+        ];
+        for (n, (uid, copy, mailed, _)) in (1_i64..).zip(&rows) {
+            conn.execute(
+                "INSERT INTO calendar_events
+                   (account_id, message_id, ical_uid, starts_at, description, join_url, ical_raw)
+                 VALUES (1, ?1, ?2, 1793613600000, ?3, ?4, ?5)",
+                rusqlite::params![
+                    n,
+                    uid,
+                    was,
+                    format!("{link}r"),
+                    copy.map(|copy| calendar_of(uid, copy))
+                ],
+            )
+            .unwrap();
+            if *mailed {
+                conn.execute(
+                    "INSERT INTO message_calendars (message_id, account_id, calendar)
+                     VALUES (?1, 1, ?2)",
+                    rusqlite::params![n, calendar_of(uid, &mail)],
+                )
+                .unwrap();
+            }
+        }
+        run(&mut conn).unwrap();
+        for (uid, _, mailed, text) in rows {
+            let link = if mailed {
+                link.to_owned()
+            } else {
+                format!("{link}r")
+            };
+            assert_eq!(
+                texts_of(&conn, uid),
+                [Some(text.clone()), None, Some(link)],
+                "{uid}"
+            );
+        }
+    }
+
+    #[test]
+    fn right_text_that_ends_its_lines_in_r_stays() {
+        let link = "https://teams.microsoft.com/meet/123456789?p=AbCdEf";
+        let mut conn = staged(23);
+        let insert =
+            |conn: &Connection, uid: &str, description: &str, join_url: &str, raw: &str| {
+                conn.execute(
+                    "INSERT INTO calendar_events
+                   (account_id, message_id, ical_uid, starts_at, description, join_url, dirty,
+                    edited_fields, ical_raw)
+                 VALUES (1, 7, ?1, 1793613600000, ?2, ?3, 1, ?4, ?5)",
+                    rusqlite::params![
+                        uid,
+                        description,
+                        join_url,
+                        (super::super::repo::calendar::EditedFields::DESCRIPTION
+                            | super::super::repo::calendar::EditedFields::JOIN_URL)
+                            .bits(),
+                        raw
+                    ],
+                )
+                .unwrap();
+            };
+        // Both corrected here and not sent yet, over a copy and a message
+        // with right line ends.
+        let clean = calendar_of(
+            "edited",
+            &format!("DESCRIPTION:Bring you\\nlaptop\r\nCONFERENCE;VALUE=URI:{link}"),
+        );
+        insert(
+            &conn,
+            "edited",
+            "Bring your\nlaptop",
+            &format!("{link}r"),
+            &clean,
+        );
+        conn.execute(
+            "INSERT INTO message_calendars (message_id, account_id, calendar) VALUES (7, 1, ?1)",
+            [&clean],
+        )
+        .unwrap();
+        // An occurrence on its own, beside another that lacks the letter
+        // and, in the second file, has the wrong line end.
+        for (uid, line_end) in [("clean", "\\n"), ("wrong", "\\r\\n")] {
+            let file = format!(
+                "BEGIN:VCALENDAR\r\n\
+                 BEGIN:VEVENT\r\nUID:{uid}\r\nRECURRENCE-ID:20261101T100000Z\r\n\
+                 DTSTART:20261101T100000Z\r\nDESCRIPTION:Bring you{line_end}laptop\r\nEND:VEVENT\r\n\
+                 BEGIN:VEVENT\r\nUID:{uid}\r\nRECURRENCE-ID:20261102T100000Z\r\n\
+                 DTSTART:20261102T100000Z\r\nDESCRIPTION:Bring your\\nlaptop\r\nEND:VEVENT\r\n\
+                 END:VCALENDAR\r\n"
+            );
+            insert(&conn, uid, "Bring your\nlaptop", link, &file);
+        }
+        run(&mut conn).unwrap();
+        for (uid, join_url) in [
+            ("edited", format!("{link}r")),
+            ("clean", link.to_owned()),
+            ("wrong", link.to_owned()),
+        ] {
+            assert_eq!(
+                texts_of(&conn, uid),
+                [Some("Bring your\nlaptop".to_owned()), None, Some(join_url)],
+                "{uid}"
+            );
+        }
+    }
+
+    #[test]
+    fn outlook_calendars_sync_again_to_learn_their_reminders() {
+        let mut conn = staged(8);
+        conn.execute_batch(
+            "INSERT INTO calendar_connections (id, account_id, kind, base_url)
+             VALUES (1, 7, 'microsoft', 'https://graph.test/'),
+                    (2, 7, 'generic', 'https://dav.test/');
+             INSERT INTO calendars (id, account_id, connection_id, url, sync_token)
+             VALUES (1, 7, 1, 'graph-calendar', 'https://graph.test/delta?token=1'),
+                    (2, 7, 2, 'https://dav.test/cal/', 'dav-token');
+             INSERT INTO calendar_events (account_id, calendar_id, ical_uid, starts_at, notified_at)
+             VALUES (7, 1, 'graph-1', 1000, 900);",
+        )
+        .unwrap();
+
+        run(&mut conn).unwrap();
+
+        let tokens: Vec<Option<String>> = conn
+            .prepare("SELECT sync_token FROM calendars ORDER BY id")
+            .unwrap()
+            .query_map([], |row| row.get(0))
+            .unwrap()
+            .collect::<rusqlite::Result<_>>()
+            .unwrap();
+        assert_eq!(tokens, [None, Some("dav-token".to_owned())]);
+        let reminder: Option<i64> = conn
+            .query_row(
+                "SELECT reminder_minutes FROM calendar_events WHERE ical_uid = 'graph-1'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(reminder, None);
+        assert!(
+            conn.prepare("SELECT notified_at FROM calendar_events")
+                .is_err()
+        );
+        assert!(!foreign_key_violations(&conn));
+    }
+
+    #[test]
+    fn outlook_events_come_down_again_and_waiting_edits_send_every_field() {
+        let mut conn = staged(10);
+        conn.execute_batch(
+            "INSERT INTO calendar_connections (id, account_id, kind, base_url)
+             VALUES (1, 7, 'microsoft', 'https://graph.test/'),
+                    (2, 7, 'generic', 'https://dav.test/');
+             INSERT INTO calendars (id, account_id, connection_id, url, sync_token)
+             VALUES (1, 7, 1, 'graph-calendar', 'https://graph.test/delta?token=1'),
+                    (2, 7, 2, 'https://dav.test/cal/', 'dav-token');
+             INSERT INTO calendar_events (id, account_id, ical_uid, starts_at, dirty, deleted)
+             VALUES (1, 7, 'edited', 1000, 1, 0),
+                    (2, 7, 'synced', 1000, 0, 0),
+                    (3, 7, 'removed', 1000, 1, 1);",
+        )
+        .unwrap();
+
+        run(&mut conn).unwrap();
+
+        let tokens: Vec<Option<String>> = conn
+            .prepare("SELECT sync_token FROM calendars ORDER BY id")
+            .unwrap()
+            .query_map([], |row| row.get(0))
+            .unwrap()
+            .collect::<rusqlite::Result<_>>()
+            .unwrap();
+        assert_eq!(tokens, [None, Some("dav-token".to_owned())]);
+
+        let edited: Vec<i64> = conn
+            .prepare("SELECT edited_fields FROM calendar_events ORDER BY id")
+            .unwrap()
+            .query_map([], |row| row.get(0))
+            .unwrap()
+            .collect::<rusqlite::Result<_>>()
+            .unwrap();
+        // This historical migration marks the six fields its editor knew.
+        // Newly supported metadata must not be sent as an explicit empty edit.
+        assert_eq!(edited, [(1 << 6) - 1, 0, 0]);
+    }
+
+    #[test]
+    fn single_server_profiles_become_connections() {
+        let mut conn = staged(1);
+        conn.execute_batch(
+            "INSERT INTO caldav_config (account_id, kind, base_url, username, home_set_url, enabled, last_error)
+             VALUES (1, 'generic', 'https://dav.test/', 'me', 'https://dav.test/cal/', 0, 'offline'),
+                    (2, 'google', 'https://google.test/me/events', NULL, NULL, 1, NULL);
+             INSERT INTO calendars (id, account_id, url, display_name, ctag, sync_token, is_default)
+             VALUES (10, 1, 'https://dav.test/cal/work/', 'Work', 'c1', 't1', 1),
+                    (11, 2, 'https://google.test/me/events', 'Me', NULL, NULL, 1),
+                    (12, 3, 'https://gone.test/cal/', 'Gone', NULL, NULL, 0);
+             INSERT INTO calendar_events
+                (id, account_id, ical_uid, starts_at, calendar_id, caldav_href, etag, dirty)
+             VALUES (100, 1, 'kept@test', 1000, 10, '/cal/work/kept.ics', 'e1', 0),
+                    (101, 3, 'orphan@test', 1000, 12, '/cal/orphan.ics', 'e2', 1);",
+        )
+        .unwrap();
+
+        run(&mut conn).unwrap();
+
+        let connections: Vec<(i64, i64, String, String, bool, Option<String>)> = conn
+            .prepare(
+                "SELECT id, account_id, kind, username, enabled, last_error
+                 FROM calendar_connections ORDER BY account_id",
+            )
+            .unwrap()
+            .query_map([], |row| {
+                Ok((
+                    row.get(0)?,
+                    row.get(1)?,
+                    row.get(2)?,
+                    row.get(3)?,
+                    row.get::<_, i64>(4)? != 0,
+                    row.get(5)?,
+                ))
+            })
+            .unwrap()
+            .collect::<rusqlite::Result<_>>()
+            .unwrap();
+        assert_eq!(
+            connections,
+            vec![
+                (
+                    1,
+                    1,
+                    "generic".into(),
+                    "me".into(),
+                    false,
+                    Some("offline".into())
+                ),
+                (2, 2, "google".into(), String::new(), true, None),
+            ]
+        );
+        // Only the generic server's password still lives under its account.
+        let moves: Vec<i64> = conn
+            .prepare("SELECT connection_id FROM calendar_secret_moves")
+            .unwrap()
+            .query_map([], |row| row.get(0))
+            .unwrap()
+            .collect::<rusqlite::Result<_>>()
+            .unwrap();
+        assert_eq!(moves, vec![1]);
+
+        // (id, connection, ctag, sync token, default)
+        type CalendarState = (i64, i64, Option<String>, Option<String>, bool);
+        let calendars: Vec<CalendarState> = conn
+            .prepare(
+                "SELECT id, connection_id, ctag, sync_token, is_default
+                 FROM calendars ORDER BY id",
+            )
+            .unwrap()
+            .query_map([], |row| {
+                Ok((
+                    row.get(0)?,
+                    row.get(1)?,
+                    row.get(2)?,
+                    row.get(3)?,
+                    row.get::<_, i64>(4)? != 0,
+                ))
+            })
+            .unwrap()
+            .collect::<rusqlite::Result<_>>()
+            .unwrap();
+        assert_eq!(
+            calendars,
+            vec![
+                (10, 1, Some("c1".into()), Some("t1".into()), true),
+                (11, 2, None, None, true),
+            ]
+        );
+
+        let events: Vec<(i64, Option<i64>, Option<String>, bool)> = conn
+            .prepare("SELECT id, calendar_id, caldav_href, dirty FROM calendar_events ORDER BY id")
+            .unwrap()
+            .query_map([], |row| {
+                Ok((
+                    row.get(0)?,
+                    row.get(1)?,
+                    row.get(2)?,
+                    row.get::<_, i64>(3)? != 0,
+                ))
+            })
+            .unwrap()
+            .collect::<rusqlite::Result<_>>()
+            .unwrap();
+        assert_eq!(
+            events,
+            vec![
+                (100, Some(10), Some("/cal/work/kept.ics".into()), false),
+                (101, None, None, false),
+            ]
+        );
+        assert!(!foreign_key_violations(&conn));
+        assert!(
+            conn.pragma_query_value(None, "foreign_keys", |row| row.get::<_, bool>(0))
+                .unwrap()
+        );
+        // The recreated event triggers still guard collection ownership.
+        assert!(
+            conn.execute(
+                "INSERT INTO calendar_events (account_id, ical_uid, starts_at, calendar_id)
+                 VALUES (2, 'moved@test', 1000, 10)",
+                [],
+            )
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn connections_take_jmap_servers_and_keep_what_they_had() {
+        let mut conn = staged(16);
+        let schema = |conn: &Connection| -> BTreeSet<(String, String)> {
+            conn.prepare(
+                "SELECT type, name FROM sqlite_master
+                 WHERE type IN ('index', 'trigger') AND name NOT LIKE 'sqlite_%'",
+            )
+            .unwrap()
+            .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
+            .unwrap()
+            .collect::<rusqlite::Result<_>>()
+            .unwrap()
+        };
+        let mut expected_schema = schema(&conn);
+        conn.execute_batch(
+            "INSERT INTO calendar_connections
+               (id, account_id, kind, base_url, username, principal_url, home_set_url,
+                enabled, last_error, auto_schedule, schedule_addresses, schedule_checked_at)
+             VALUES (1, 7, 'generic', 'https://dav.test/', 'me', 'https://dav.test/p/',
+                     'https://dav.test/h/', 0, 'offline', 1, '[\"me@test\"]', 500),
+                    (2, 7, 'microsoft', 'https://graph.test/', '', NULL, NULL, 1, NULL,
+                     NULL, NULL, NULL);
+             INSERT INTO calendar_secret_moves (connection_id) VALUES (1);
+             INSERT INTO calendars (id, account_id, connection_id, url)
+             VALUES (10, 7, 1, 'https://dav.test/h/a/');
+             INSERT INTO calendar_events (id, account_id, calendar_id, caldav_href, ical_uid, starts_at)
+             VALUES (100, 7, 10, '/h/a/e.ics', 'e@test', 1000);",
+        )
+        .unwrap();
+
+        upgrade_to(&mut conn, 17).unwrap();
+
+        let connections: Vec<serde_json::Value> = conn
+            .prepare(
+                "SELECT json_array(id, account_id, kind, base_url, username, principal_url,
+                          home_set_url, enabled, last_error, auto_schedule, schedule_addresses,
+                          schedule_checked_at, remote_account_id, calendar_state, event_state)
+                 FROM calendar_connections ORDER BY id",
+            )
+            .unwrap()
+            .query_map([], |row| row.get::<_, String>(0))
+            .unwrap()
+            .map(|row| serde_json::from_str(&row.unwrap()).unwrap())
+            .collect();
+        assert_eq!(
+            connections,
+            [
+                serde_json::json!([
+                    1,
+                    7,
+                    "generic",
+                    "https://dav.test/",
+                    "me",
+                    "https://dav.test/p/",
+                    "https://dav.test/h/",
+                    0,
+                    "offline",
+                    1,
+                    "[\"me@test\"]",
+                    500,
+                    null,
+                    null,
+                    null
+                ]),
+                serde_json::json!([
+                    2,
+                    7,
+                    "microsoft",
+                    "https://graph.test/",
+                    "",
+                    null,
+                    null,
+                    1,
+                    null,
+                    null,
+                    null,
+                    null,
+                    null,
+                    null,
+                    null
+                ]),
+            ]
+        );
+        let kept: (i64, i64, i64) = conn
+            .query_row(
+                "SELECT (SELECT connection_id FROM calendars WHERE id = 10),
+                        (SELECT calendar_id FROM calendar_events WHERE id = 100),
+                        (SELECT connection_id FROM calendar_secret_moves)",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+            )
+            .unwrap();
+        assert_eq!(kept, (1, 10, 1));
+
+        // A JMAP server, and only it, has a remote account, once per account
+        // like the other providers.
+        conn.execute(
+            "INSERT INTO calendar_connections (id, account_id, kind, base_url, remote_account_id)
+             VALUES (3, 7, 'jmap', 'https://jmap.test/', 'u1')",
+            [],
+        )
+        .unwrap();
+        for refused in [
+            "INSERT INTO calendar_connections (account_id, kind, base_url)
+             VALUES (8, 'jmap', 'https://jmap.test/')",
+            "INSERT INTO calendar_connections (account_id, kind, base_url, remote_account_id)
+             VALUES (8, 'generic', 'https://dav.test/', 'u1')",
+            "INSERT INTO calendar_connections (account_id, kind, base_url, remote_account_id)
+             VALUES (7, 'jmap', 'https://other.test/', 'u2')",
+            "INSERT INTO calendar_connections (account_id, kind, base_url)
+             VALUES (8, 'ews', 'https://ews.test/')",
+        ] {
+            assert!(conn.execute(refused, []).is_err(), "{refused}");
+        }
+        // The recreated triggers still keep collections with their
+        // connection's account.
+        assert!(
+            conn.execute(
+                "INSERT INTO calendars (account_id, connection_id, url) VALUES (8, 3, 'c1')",
+                [],
+            )
+            .is_err()
+        );
+        assert!(
+            conn.execute(
+                "UPDATE calendar_connections SET account_id = 9 WHERE id = 1",
+                [],
+            )
+            .is_err()
+        );
+
+        // A connection takes its server's objects and its waiting secret
+        // move along when it goes.
+        conn.execute_batch(
+            "INSERT INTO jmap_calendars (connection_id, remote_id, object)
+             VALUES (3, 'c1', '{}');
+             INSERT INTO jmap_calendar_events (connection_id, remote_id, uid, calendar_ids, object)
+             VALUES (3, 'e1', 'e@test', '[\"c1\"]', '{}');
+             DELETE FROM calendars;
+             DELETE FROM calendar_connections;",
+        )
+        .unwrap();
+        let left: i64 = conn
+            .query_row(
+                "SELECT (SELECT COUNT(*) FROM jmap_calendars)
+                      + (SELECT COUNT(*) FROM jmap_calendar_events)
+                      + (SELECT COUNT(*) FROM calendar_secret_moves)",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(left, 0);
+
+        expected_schema.insert(("index".into(), "idx_jmap_calendar_events_uid".into()));
+        assert_eq!(schema(&conn), expected_schema);
+        assert!(!foreign_key_violations(&conn));
+        assert!(
+            conn.pragma_query_value(None, "foreign_keys", |row| row.get::<_, bool>(0))
+                .unwrap()
+        );
+    }
+
+    #[test]
+    fn connections_take_exchange_mailboxes_and_keep_what_they_had() {
+        let mut conn = staged(22);
+        // A CalDAV server whose password has yet to move, and a JMAP server
+        // with its objects and an event that the switch to it left.
+        conn.execute_batch(
+            "INSERT INTO calendar_connections
+               (id, account_id, kind, base_url, username, principal_url, home_set_url,
+                enabled, last_error, auto_schedule, schedule_addresses, schedule_checked_at,
+                remote_account_id, calendar_state, event_state)
+             VALUES (1, 7, 'generic', 'https://dav.test/', 'me', 'https://dav.test/p/',
+                     'https://dav.test/h/', 0, 'offline', 1, '[\"me@test\"]', 500,
+                     NULL, NULL, NULL),
+                    (2, 7, 'jmap', 'https://jmap.test/', '', NULL, NULL, 1, NULL,
+                     NULL, NULL, NULL, 'u1', 'calendars-1', 'events-1');
+             INSERT INTO calendar_secret_moves (connection_id) VALUES (1);
+             INSERT INTO calendars (id, account_id, connection_id, url, sync_token)
+             VALUES (10, 7, 1, 'https://dav.test/h/a/', 't1'), (20, 7, 2, 'c1', NULL);
+             INSERT INTO calendar_events
+               (id, account_id, calendar_id, caldav_href, ical_uid, starts_at, switched_to)
+             VALUES (100, 7, 10, '/h/a/e.ics', 'e@test', 1000, NULL),
+                    (101, 7, NULL, NULL, 'left@test', 1000, 2);
+             INSERT INTO jmap_calendars (connection_id, remote_id, object)
+             VALUES (2, 'c1', '{}');
+             INSERT INTO jmap_calendar_events (connection_id, remote_id, uid, calendar_ids, object)
+             VALUES (2, 'e1', 'f@test', '[\"c1\"]', '{}');",
+        )
+        .unwrap();
+        let contents = |conn: &Connection| -> Vec<String> {
+            [
+                "SELECT name || ' ' || sql FROM sqlite_master
+                 WHERE type IN ('index', 'trigger') AND sql IS NOT NULL ORDER BY name",
+                "SELECT json_array(name, type, \"notnull\", dflt_value, pk)
+                 FROM pragma_table_info('calendar_connections') ORDER BY cid",
+                "SELECT json_array(id, account_id, kind, base_url, username, principal_url,
+                                   home_set_url, enabled, last_error, auto_schedule,
+                                   schedule_addresses, schedule_checked_at,
+                                   remote_account_id, calendar_state, event_state)
+                 FROM calendar_connections ORDER BY id",
+                "SELECT json_array(id, connection_id, url, sync_token) FROM calendars ORDER BY id",
+                "SELECT json_array(id, calendar_id, ical_uid, switched_to)
+                 FROM calendar_events ORDER BY id",
+                "SELECT json_array(connection_id, remote_id) FROM jmap_calendars",
+                "SELECT json_array(connection_id, remote_id) FROM jmap_calendar_events",
+                "SELECT json_array(connection_id) FROM calendar_secret_moves",
+            ]
+            .into_iter()
+            .flat_map(|sql| {
+                conn.prepare(sql)
+                    .unwrap()
+                    .query_map([], |row| row.get::<_, String>(0))
+                    .unwrap()
+                    .collect::<rusqlite::Result<Vec<_>>>()
+                    .unwrap()
+            })
+            .collect()
+        };
+        let before = contents(&conn);
+
+        upgrade_to(&mut conn, 23).unwrap();
+
+        assert_eq!(contents(&conn), before);
+
+        // An Exchange mailbox has no remote account, and comes once per
+        // account like the other providers. The rules for the others stay.
+        conn.execute(
+            "INSERT INTO calendar_connections (id, account_id, kind, base_url)
+             VALUES (3, 7, 'exchange', 'https://mail.test/EWS/Exchange.asmx')",
+            [],
+        )
+        .unwrap();
+        for refused in [
+            "INSERT INTO calendar_connections (account_id, kind, base_url)
+             VALUES (7, 'exchange', 'https://other.test/EWS/Exchange.asmx')",
+            "INSERT INTO calendar_connections (account_id, kind, base_url, remote_account_id)
+             VALUES (8, 'exchange', 'https://mail.test/EWS/Exchange.asmx', 'u1')",
+            "INSERT INTO calendar_connections (account_id, kind, base_url)
+             VALUES (8, 'jmap', 'https://jmap.test/')",
+            "INSERT INTO calendars (account_id, connection_id, url) VALUES (8, 3, 'folder')",
+            "UPDATE calendar_connections SET account_id = 9 WHERE id = 1",
+        ] {
+            assert!(conn.execute(refused, []).is_err(), "{refused}");
+        }
+
+        // The JMAP server still takes what is its own along when it goes.
+        conn.execute_batch(
+            "DELETE FROM calendars WHERE connection_id = 2;
+             DELETE FROM calendar_connections WHERE id = 2;",
+        )
+        .unwrap();
+        let left: i64 = conn
+            .query_row(
+                "SELECT (SELECT COUNT(*) FROM jmap_calendars)
+                      + (SELECT COUNT(*) FROM jmap_calendar_events)
+                      + (SELECT COUNT(*) FROM calendar_events WHERE switched_to IS NOT NULL)",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(left, 0);
+        assert!(!foreign_key_violations(&conn));
+        assert!(
+            conn.pragma_query_value(None, "foreign_keys", |row| row.get::<_, bool>(0))
+                .unwrap()
+        );
+    }
+
+    #[test]
+    fn newer_profiles_are_rejected_without_mutation() {
+        let mut conn = Connection::open_in_memory().unwrap();
+        conn.pragma_update(None, "user_version", LATEST_VERSION + 1)
+            .unwrap();
+        let error = run(&mut conn).unwrap_err().to_string();
+        assert!(error.contains("requires a newer application"));
+        assert_eq!(
+            conn.pragma_query_value(None, "user_version", |row| row.get::<_, i64>(0))
+                .unwrap(),
+            LATEST_VERSION + 1
+        );
+    }
+}

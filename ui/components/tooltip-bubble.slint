@@ -1,0 +1,278 @@
+import { TooltipFace } from "../look.slint";
+import { TooltipMetrics } from "../design-system.slint";
+
+// The action help of one window. A control reports its text and where it is
+// through an `ActionTooltipSource`, and the window's `ActionTooltipLayer`
+// draws it above every pane, so no neighbouring pane or later sibling
+// covers it. It stays in the main scene: native Tooltip uses a popup surface,
+// which is not consistently presented by every AppImage/Wayland compositor
+// combination.
+export global ActionTooltip {
+    // Help follows the keyboard focus instead of the pointer. A key pressed
+    // anywhere in the window turns this on, as the window's event filter
+    // reports every key, and pointing at a control turns it off again. Help
+    // for the control under the pointer hides meanwhile, as a native tooltip
+    // does on a key press, so it never stays over what a shortcut opened.
+    in-out property <bool> keyboard;
+    out property <string> text;
+    // The source whose help shows, by the id `new-id` gave it.
+    out property <int> owner;
+    // The source is in a popup, whose own layer draws the help.
+    out property <bool> in-popup;
+    // What the help stands next to, in window coordinates: the control, or
+    // the pointer, with the distance the help keeps from it.
+    out property <length> anchor-x;
+    out property <length> anchor-y;
+    out property <length> anchor-width;
+    out property <length> anchor-height;
+    // Above it instead of below it.
+    out property <bool> above;
+    // Along its leading edge instead of centred on it.
+    out property <bool> align-left;
+    // To its right.
+    out property <bool> beside;
+    // Counts reports, so the layer can tell that the control is still there.
+    out property <int> reports;
+    out property <int> checked-reports;
+
+    private property <int> last-id;
+    // When help last went, on the clock of the animations.
+    private property <duration> gone-at;
+
+    // A source asks for its id once, when it is created. Ids start at 1; 0
+    // is nobody.
+    public function new-id() -> int {
+        self.last-id += 1;
+        return self.last-id;
+    }
+
+    // How long a control that waits `wait` before its help shows waits now. In
+    // a look that says so it is less where other help shows or just went.
+    public function rest(wait: duration) -> duration {
+        return TooltipMetrics.next-within > 0ms
+            && (self.owner != 0 || animation-tick() - self.gone-at < TooltipMetrics.next-within)
+            ? min(wait, TooltipMetrics.next-wait) : wait;
+    }
+
+    public function show(owner: int, text: string, x: length, y: length, width: length, height: length, above: bool, align-left: bool, beside: bool, in-popup: bool) {
+        self.owner = owner;
+        self.in-popup = in-popup;
+        self.anchor-x = x;
+        self.anchor-y = y;
+        self.anchor-width = width;
+        self.anchor-height = height;
+        self.above = above;
+        self.align-left = align-left;
+        self.beside = beside;
+        self.text = text;
+        self.reports += 1;
+    }
+
+    // The control whose help shows is still where it was.
+    public function keep(owner: int, text: string) {
+        if self.owner == owner {
+            self.text = text;
+            self.reports += 1;
+        }
+    }
+
+    // Hide the help of `owner`, unless another control has replaced it since.
+    public function hide(owner: int) {
+        if self.owner == owner {
+            self.owner = 0;
+            self.text = "";
+            self.gone-at = animation-tick();
+        }
+    }
+
+    // A popup opens. Help up in one until now has gone with it.
+    public function popup-opened() {
+        if self.in-popup {
+            self.hide(self.owner);
+        }
+    }
+
+    // A control that goes away reports nothing more, so help that was not
+    // reported since the last check goes too.
+    public function check() {
+        if self.reports == self.checked-reports {
+            self.text = "";
+        }
+        self.checked-reports = self.reports;
+    }
+}
+
+// Reports a control's help to the window. It covers the control, or the part
+// the help points at, and takes no input.
+//
+// After `hide()`, for example when the control was clicked, the help stays
+// hidden until `shown` goes false and true again, so a control that is still
+// pointed at does not bring it back over what the click opened. The same
+// holds for a control that moved from where it reported: the help would stand
+// next to nothing. Help that follows the keyboard focus moves with its
+// control instead while it settles in, as when Slint scrolls a control that
+// just took the focus into view.
+export component ActionTooltipSource inherits Rectangle {
+    in property <bool> shown;
+    in property <string> text;
+    in property <bool> above;
+    in property <bool> align-left;
+    // The help stands this far to the right of the control, where it is more
+    // than 0.
+    in property <length> beside;
+    // The control is in a popup, which is above the window's layer and has one
+    // of its own.
+    in property <bool> in-popup;
+    // The help is shown for the keyboard focus rather than the pointer.
+    in property <bool> follows-focus;
+    // Where the pointer is on the control. A look can have the help there.
+    in property <length> pointer-x;
+    in property <length> pointer-y;
+    // How long the pointer or the focus rests on the control before its help
+    // shows.
+    in property <duration> wait: TooltipMetrics.wait;
+    // Whether the help is wanted right now.
+    out property <bool> active: root.shown && root.text != "" && !root.dismissed
+        && (root.wait == 0ms || root.rested);
+
+    private property <int> id;
+    private property <bool> dismissed;
+    private property <bool> rested;
+    private property <duration> rest: root.wait;
+    private property <length> reported-x;
+    private property <length> reported-y;
+    // The control has stayed where it reported for a whole interval.
+    private property <bool> settled;
+
+    accessible-role: none;
+    init => { root.id = ActionTooltip.new-id(); }
+    changed shown => {
+        root.start-over();
+        root.refresh();
+    }
+    changed text => { root.refresh(); }
+    changed active => { root.refresh(); }
+
+    // Reports the help, or takes it back, to match `active`.
+    public function refresh() {
+        if !root.active {
+            ActionTooltip.hide(root.id);
+            return;
+        }
+        root.settled = false;
+        root.reported-x = root.absolute-position.x;
+        root.reported-y = root.absolute-position.y;
+        if TooltipMetrics.at-pointer && !root.follows-focus {
+            ActionTooltip.show(root.id, root.text,
+                root.reported-x + root.pointer-x, root.reported-y + root.pointer-y - TooltipMetrics.pointer-gap,
+                0px, 2 * TooltipMetrics.pointer-gap,
+                TooltipMetrics.above, TooltipMetrics.starts-at-pointer, false, root.in-popup);
+        } else {
+            ActionTooltip.show(root.id, root.text,
+                root.reported-x, root.reported-y - TooltipMetrics.gap,
+                root.width + root.beside, root.height + 2 * TooltipMetrics.gap,
+                TooltipMetrics.above || root.above, root.align-left, root.beside > 0px, root.in-popup);
+        }
+    }
+
+    // Shows the help at once, also after `hide()`.
+    public function show-now() {
+        root.dismissed = false;
+        root.rested = true;
+        root.refresh();
+    }
+
+    // Takes the help back and keeps it away until `shown` cycles.
+    public function hide() {
+        if root.shown {
+            root.dismissed = true;
+        }
+        ActionTooltip.hide(root.id);
+    }
+
+    // The help waits again, as for a pointer that has just come. Something
+    // else took the control's place under it.
+    public function start-over() {
+        root.dismissed = false;
+        root.rested = false;
+        root.rest = ActionTooltip.rest(root.wait);
+    }
+
+    // Until the help shows, this counts the time before it. While it shows,
+    // this keeps it. When the control moves, keyboard help that has not
+    // settled yet moves with it, and any other help is given up.
+    // The window drops help that nobody reported for `ActionTooltipLayer`'s
+    // longer interval, so this one stays well below half of it. Only the
+    // source whose help shows keeps it, so a control whose help another one
+    // took over does not keep waking the window.
+    Timer {
+        interval: root.active ? 400ms : root.rest;
+        running: root.active ? ActionTooltip.owner == root.id
+            : root.shown && root.text != "" && !root.dismissed;
+        triggered => {
+            if !root.active {
+                root.rested = true;
+            } else if root.absolute-position.x == root.reported-x && root.absolute-position.y == root.reported-y {
+                root.settled = true;
+                ActionTooltip.keep(root.id, root.text);
+            } else if root.follows-focus && !root.settled {
+                root.refresh();
+            } else {
+                root.dismissed = true;
+                ActionTooltip.hide(root.id);
+            }
+        }
+    }
+}
+
+// Draws the action help. It fills the window, above its panes and dialogs, and
+// takes no input. A popup with help on its controls has one of its own, last in
+// it (`popup`).
+export component ActionTooltipLayer inherits Rectangle {
+    in property <bool> popup: false;
+
+    accessible-role: none;
+    init => {
+        if root.popup {
+            ActionTooltip.popup-opened();
+        }
+    }
+
+    // More than twice the sources' interval, so a showing control always
+    // reports in between. Help whose control went away goes within two of
+    // these checks, and a window with help up wakes about three times a
+    // second, for this and its control's reports. The window checks for its
+    // popups too, which can close with their help up.
+    Timer {
+        interval: 1000ms;
+        running: !root.popup && ActionTooltip.text != "";
+        triggered => { ActionTooltip.check(); }
+    }
+
+    if ActionTooltip.text != "" && ActionTooltip.in-popup == root.popup : TooltipFace {
+        // What the help stands next to, from this layer's corner.
+        private property <length> anchor-x: ActionTooltip.anchor-x - root.absolute-position.x;
+        private property <length> anchor-y: ActionTooltip.anchor-y - root.absolute-position.y;
+        text: ActionTooltip.text;
+        caret-side: ActionTooltip.beside ? "left" : ActionTooltip.above ? "bottom" : "top";
+        // A look that has help above or below everywhere turns it to the
+        // other side where the window has no room for it.
+        private property <bool> over: !TooltipMetrics.finds-room ? ActionTooltip.above
+            : ActionTooltip.above ? self.anchor-y >= self.height
+            : self.anchor-y + ActionTooltip.anchor-height + self.height > root.height;
+        // Centred on the control, or along its left edge, and kept inside the
+        // layer. The caret keeps pointing at the control's centre.
+        private property <length> preferred-x: ActionTooltip.beside
+            ? self.anchor-x + ActionTooltip.anchor-width
+            : ActionTooltip.align-left
+                ? self.anchor-x
+                : self.anchor-x + (ActionTooltip.anchor-width - self.width) / 2;
+        x: max(8px, min(self.preferred-x, root.width - self.width - 8px));
+        y: ActionTooltip.beside
+            ? self.anchor-y + (ActionTooltip.anchor-height - self.height) / 2
+            : self.over
+                ? self.anchor-y - self.height
+                : self.anchor-y + ActionTooltip.anchor-height;
+        caret-at: self.anchor-x + ActionTooltip.anchor-width / 2 - self.x;
+    }
+}

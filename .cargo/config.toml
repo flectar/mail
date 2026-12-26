@@ -1,0 +1,45 @@
+# Keep every Cargo workspace and supported Rust target in this repository on
+# one disposable build tree. Cargo resolves this relative path to <repo>/target.
+[build]
+target-dir = "target"
+# Compiling Slint's generated library and test harness together can exhaust
+# memory on a 16 GiB development host, including editor background checks.
+# Larger builders can opt into more parallelism with Cargo's -j option.
+jobs = 1
+
+# Bundled SQLite otherwise allocates 20 cache pages in one block on a
+# connection's first read. Releasing the cache frees the block, but the
+# scheduler's regular reads allocate it again. Chromium builds its
+# SQLite the same way. Chromium also turns off the lookaside pool, but that
+# made SQLite's speedtest1 lookups by rowid about 50% slower here.
+#
+# The bundled build also keeps samples of column values (STAT4) and plans
+# around them and the values a statement binds. They are taken when a table is
+# analyzed and go stale as mail arrives: mail newer than the newest sample
+# looks like no mail at all, and the planner reads a table once for each row
+# of another. SQLite's own default build leaves them out.
+#
+# SQLite also counts the memory it uses. Nothing here asks for the count, and
+# for each allocation all connections take turns at one lock, so its manual
+# recommends to leave it out. Reading a message by its id took about 17% less
+# time without it.
+[env]
+LIBSQLITE3_FLAGS = "-DSQLITE_DEFAULT_PCACHE_INITSZ=0 -USQLITE_ENABLE_STAT4 -DSQLITE_DEFAULT_MEMSTATUS=0"
+
+# Slint's desktop guide recommends matching Linux's larger main-thread stack on
+# Windows. This prevents stack overflows in debug builds with deep UI trees.
+[target.x86_64-pc-windows-msvc]
+rustflags = ["-C", "link-arg=/STACK:8000000"]
+
+[target.aarch64-pc-windows-msvc]
+rustflags = ["-C", "link-arg=/STACK:8000000"]
+
+# NDK r27 and newer devices must agree on 16 KiB ELF load alignment. This also
+# remains compatible with 4 KiB Android devices and matches bundled PDFium.
+# `-z defs` turns a symbol the libraries lack into a link error. Without it,
+# the app links and then fails to load at startup.
+[target.aarch64-linux-android]
+rustflags = ["-C", "link-arg=-Wl,-z,max-page-size=16384", "-C", "link-arg=-Wl,-z,defs"]
+
+[target.x86_64-linux-android]
+rustflags = ["-C", "link-arg=-Wl,-z,max-page-size=16384", "-C", "link-arg=-Wl,-z,defs"]

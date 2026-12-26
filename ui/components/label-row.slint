@@ -1,0 +1,103 @@
+import { IconButton } from "controls.slint";
+import { MailLabelRow } from "../models.slint";
+import { MailboxWords } from "../mailbox-words.slint";
+import { AppTheme, ControlMetrics, LayoutMetrics } from "../design-system.slint";
+import { TypeScale } from "../typography.slint";
+import { Icons, PressSurface } from "../look.slint";
+import { PickerRowArea } from "picker-card.slint";
+
+// A label the open mail can have, in the reader's popover and on a phone's
+// page. A click puts it on the mail or takes it off, and the pencil edits the
+// label.
+export component LabelRow inherits PressSurface {
+    in property <MailLabelRow> label;
+    in property <int> index;
+    // The account has labels, not folders.
+    in property <bool> tags: true;
+    // On a phone's page, with room for a finger.
+    in property <bool> compact: false;
+    // The row has its fill, from whoever shows it, and its small text by then.
+    in property <bool> lit: hit.has-hover;
+    in property <color> lit-muted: AppTheme.muted;
+    // A mouse came to it.
+    callback pointed-at <=> hit.pointed-at;
+    callback toggled();
+    callback edit();
+
+    private property <length> text-x: root.compact ? 38px : 30px;
+    private property <length> text-width: root.width - self.text-x - (root.compact ? 24px + LayoutMetrics.touch-target : 58px);
+    // The fill is the highlight color in high contrast.
+    private property <bool> inverse: ControlMetrics.contrast && root.lit;
+
+    pressed: hit.pressed;
+    press-x: hit.pressed-x;
+    press-y: hit.pressed-y;
+    height: name.height + detail.height + 6px;
+
+    Image {
+        x: (root.compact ? 19px : 15px) - self.width / 2;
+        y: (parent.height - self.height) / 2;
+        width: LayoutMetrics.icon-size;
+        height: LayoutMetrics.icon-size;
+        source: root.tags ? Icons.tag-filled : Icons.file-directory-filled;
+        colorize: root.label.color;
+        image-fit: contain;
+        accessible-role: none;
+    }
+    name := Text {
+        x: root.text-x;
+        y: (parent.height - self.height - (detail.text == "" ? 0px : detail.height)) / 2;
+        width: root.text-width;
+        height: max(20px, self.preferred-height);
+        text: MailboxWords.label-name(root.label);
+        color: root.inverse ? ControlMetrics.contrast-ink : AppTheme.heading;
+        font-size: TypeScale.body;
+        font-weight: root.label.applied ? 600 : 500;
+        overflow: elide;
+        vertical-alignment: center;
+    }
+    detail := Text {
+        x: root.text-x;
+        y: name.y + name.height - 1px;
+        width: root.text-width;
+        height: max(16px, self.preferred-height);
+        text: root.label.is_auto ? @tr("Smart category") : root.label.account_name;
+        color: root.inverse ? ControlMetrics.contrast-ink : root.lit ? root.lit-muted : AppTheme.muted;
+        font-size: TypeScale.caption;
+        overflow: elide;
+        vertical-alignment: center;
+    }
+    Image {
+        x: root.text-x + root.text-width;
+        y: (parent.height - self.height) / 2;
+        width: 22px;
+        height: 22px;
+        visible: root.label.applied;
+        source: Icons.check;
+        colorize: root.inverse ? ControlMetrics.contrast-ink : AppTheme.accent;
+        accessible-role: none;
+    }
+    hit := PickerRowArea {
+        accessible-role: checkbox;
+        accessible-checkable: true;
+        accessible-label: MailboxWords.label-name(root.label) + (root.label.account_name == "" ? "" : ", " + root.label.account_name);
+        accessible-checked: root.label.applied;
+        accessible-item-index: root.index;
+        accessible-action-default => { root.toggled(); }
+        clicked => { root.toggled(); }
+    }
+    IconButton {
+        x: parent.width - (root.compact ? self.width : 34px);
+        y: (parent.height - self.height) / 2;
+        width: root.compact ? LayoutMetrics.touch-target : 28px;
+        height: self.width;
+        icon-size: 15px;
+        icon: Icons.pencil;
+        icon-color: root.inverse ? ControlMetrics.contrast-ink : AppTheme.muted;
+        ghost: true;
+        hover-background: AppTheme.muted-control-bg;
+        tooltip-text: @tr("Edit label");
+        tooltip-in-popup: !root.compact;
+        clicked => { root.edit(); }
+    }
+}

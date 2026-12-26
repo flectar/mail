@@ -1,0 +1,58 @@
+import { AppTheme } from "../../design-system.slint";
+import { TypeScale } from "../../typography.slint";
+import { Apple } from "apple.slint";
+
+// What a RadioButton looks like in the Apple-style look
+// (docs/design-system.md, Looks): AppKit's radio button. A 16 px disc, gray
+// while clear and the accent around a white dot for the chosen option, and
+// its label.
+export component RadioButtonFace {
+    // The content.
+    in property <string> text;
+    // The state.
+    in property <bool> checked;
+    in property <bool> hovered;
+    in property <bool> pressed;
+    // Where the pointer last went down.
+    in property <length> press-x;
+    in property <length> press-y;
+
+    // Filling the control by percentage is what makes Slint build the face
+    // into its control.
+    width: 100%;
+    height: 100%;
+
+    // The width that shows the disc and the whole label.
+    out property <length> content-width: label.preferred-width + 22px;
+    // The height of a radio button's row in this look.
+    out property <length> natural-height: 24px;
+
+    Rectangle {
+        x: 0px;
+        y: (parent.height - 16px) / 2;
+        width: 16px;
+        height: 16px;
+        border-radius: self.width / 2;
+        background: root.checked ? (root.pressed ? Apple.control-accent-pressed : Apple.control-accent)
+            : root.pressed ? Apple.gray3 : Apple.track;
+
+        Rectangle {
+            width: 6px;
+            height: 6px;
+            x: (parent.width - self.width) / 2;
+            y: (parent.height - self.height) / 2;
+            border-radius: self.width / 2;
+            background: root.checked ? Apple.on-control-accent : transparent;
+        }
+    }
+
+    label := Text {
+        x: 22px;
+        width: parent.width - 22px;
+        height: parent.height;
+        text: root.text;
+        color: AppTheme.body;
+        font-size: TypeScale.body;
+        vertical-alignment: center;
+    }
+}

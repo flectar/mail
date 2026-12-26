@@ -1,0 +1,56 @@
+import { MotionSettings } from "../../design-system.slint";
+import { M3 } from "m3.slint";
+
+// A bar of a scroll view as Material 3 draws it (InteractiveScrollbarDefaults):
+// a round thumb over the content, with nothing under it. It is there while the
+// content moves or a mouse is over it, and fades away.
+export component ScrollBarFace inherits Rectangle {
+    in property <bool> horizontal;
+    in property <bool> enabled;
+    in property <bool> shown;
+    in property <bool> fixed;
+    in property <bool> hovered;
+    in property <bool> thumb-hovered;
+    in property <bool> pressed;
+    in property <bool> used;
+    // The bar's button under the pointer and the one that is held, -1 at the
+    // bar's start and 1 at its end.
+    in property <int> button;
+    in property <int> button-pressed;
+    in property <length> thumb-start;
+    in property <length> thumb-length;
+    // MainAxisTrackInset, ThumbMinLength, ThumbMaxLengthFraction and
+    // ThumbFadeDelayMillis.
+    out property <length> end-inset: 2px;
+    out property <length> least-thumb: 24px;
+    out property <float> most-thumb: 0.9;
+    out property <duration> linger: 400ms;
+    out property <bool> greets: false;
+    out property <bool> wakes: true;
+    out property <bool> jumps: true;
+    out property <bool> fingers: true;
+    out property <bool> follows-pointer: false;
+    out property <length> steps: 0px;
+    out property <duration> step-delay: 250ms;
+
+    // Thickness and CrossAxisTrackInset.
+    private property <length> across: 8px;
+    private property <length> edge: 2px;
+
+    // ThumbFadeDurationMillis.
+    opacity: root.shown ? 1 : 0;
+    animate opacity {
+        duration: root.shown || !MotionSettings.enabled ? 0ms : 250ms;
+        easing: cubic-bezier(0.4, 0, 0.2, 1);
+    }
+
+    Rectangle {
+        x: root.horizontal ? root.thumb-start : parent.width - root.edge - root.across;
+        y: root.horizontal ? parent.height - root.edge - root.across : root.thumb-start;
+        width: root.horizontal ? root.thumb-length : root.across;
+        height: root.horizontal ? root.across : root.thumb-length;
+        border-radius: root.across / 2;
+        // PressedThumbOpacity, HoveredThumbOpacity and ThumbOpacity.
+        background: M3.outline.with-alpha(root.pressed ? 0.95 : root.thumb-hovered ? 0.8 : 0.7);
+    }
+}

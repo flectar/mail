@@ -1,0 +1,1161 @@
+import { InfiniteScrollController } from "../components/infinite-scroll-controller.slint";
+import { HorizontalBox, VerticalBox } from "std-widgets.slint";
+import { ListView, ScrollView } from "../scroll-view.slint";
+import { ContactSidebarRow, ContactSidebarRowKind, ContactRow, ContactSyncState, ContactValueRow } from "../models.slint";
+import { Avatar } from "../components/avatar.slint";
+import { Button } from "../components/button.slint";
+import { DetailEmptyState } from "../components/detail-empty-state.slint";
+import { FloatingActionButton, LineEdit, TextEdit, ToolbarIconButton } from "../components/controls.slint";
+import { SidebarGroupLabel, SidebarItem, SidebarSectionHeader } from "../components/sidebar-controls.slint";
+import { SidebarStyle } from "../components/sidebar-row.slint";
+import { TypeScale } from "../typography.slint";
+import { AppTheme, ControlMetrics, LayoutMetrics, MailIconPalette, MailListMetrics, RailMetrics, ReaderMetrics, SettingsIconPalette, SidebarMetrics, TabStripMetrics, ToolbarMetrics } from "../design-system.slint";
+import { ContactImport } from "../contact-import.slint";
+import { ContactEditor, ContactNameForm } from "../contact-editor.slint";
+import { UnsavedChanges, UnsavedForm } from "../unsaved-changes.slint";
+import { CompanyDirectory } from "../company-directory.slint";
+import { ScrollFade } from "../components/scroll-fade.slint";
+import { CollapsibleWorkspaceSidebar, WorkspacePaneResizeHandle, WorkspaceSearchToolbar } from "../components/workspace-layout.slint";
+import { WorkspaceListLoadingRow } from "../components/workspace-list.slint";
+import { WindowChrome, WindowControlsClearance } from "../window-chrome.slint";
+import { PopupMenu } from "../components/popup-menu.slint";
+import { HideOnScroll, ListScrollbar, SlidingBars } from "../components/hide-on-scroll.slint";
+import { PullRefresh, PullToRefresh } from "../components/pull-to-refresh.slint";
+import { Icons, PressSurface } from "../look.slint";
+
+component FieldLabel inherits Text {
+    in property <string> label;
+    text: root.label;
+    height: max(18px, self.preferred-height);
+    color: AppTheme.secondary;
+    font-size: TypeScale.caption;
+    font-weight: 700;
+    vertical-alignment: bottom;
+}
+
+// One part of the contact's name.
+component NameField inherits VerticalBox {
+    in property <string> label;
+    // Its name in ContactNameForm.to-focus.
+    in property <string> shown-as;
+    in property <bool> enabled;
+    in-out property <string> text;
+    padding: 0px;
+    spacing: 7px;
+    preferred-width: 0px;
+    horizontal-stretch: 1;
+    forward-focus: edit;
+    init => {
+        if root.shown-as != "" && ContactNameForm.to-focus == root.shown-as {
+            ContactNameForm.to-focus = "";
+            edit.focus();
+        }
+    }
+    // The fields of a row stay level when one label takes two lines.
+    FieldLabel { label: root.label; wrap: word-wrap; vertical-stretch: 1; }
+    edit := LineEdit {
+        input-label: root.label;
+        enabled: root.enabled;
+        text <=> root.text;
+        edited => { ContactNameForm.part-edited(); }
+    }
+}
+
+// Contacts deliberately follows the mail workspace's three-column rhythm:
+// scope navigation, searchable rows, and a focused detail/editor surface.
+export component ContactsView inherits Rectangle {
+    callback add-account;
+    in property <bool> active: true;
+    in property <bool> compact: false;
+    in property <length> available-width: 0px;
+    private property <length> sidebar-scroll-y: 0px;
+    callback toggle-section(string, bool);
+    in property <string> layout-mode: "default";
+    in-out property <length> list-pane-width: LayoutMetrics.list-pane-width;
+    callback list-pane-width-committed(length);
+    in property <bool> dark-mode: false;
+    in property <[ContactRow]> contacts: [];
+    in property <[ContactSidebarRow]> sidebar-rows: [];
+    in-out property <string> query: "";
+    in-out property <string> filter: "all";
+    in property <string> selected-scope: "All contacts";
+    in property <string> status: "";
+    in property <bool> can-load-more: false;
+    in property <bool> loading-more: false;
+    in property <int> content-revision: 0;
+    in property <int> total-count: 0;
+    in property <int> favorite-count: 0;
+    in property <int> suggestion-count: 0;
+    in property <bool> has-selected: false;
+    in-out property <int> selected-id: 0;
+    in-out property <string> edit-name: "";
+    in-out property <string> edit-company: "";
+    in-out property <string> edit-job-title: "";
+    in-out property <string> edit-website: "";
+    in-out property <string> edit-birthday: "";
+    in-out property <string> edit-postal-address: "";
+    in-out property <string> edit-notes: "";
+    in-out property <string> edit-tags: "";
+    in-out property <bool> edit-favorite: false;
+    in property <bool> is-suggested: false;
+    in-out property <[ContactValueRow]> email-values;
+    in-out property <[ContactValueRow]> phone-values;
+    callback add-value(string);
+    callback prefer-value(string,int);
+    callback remove-value(string,int);
+    in property <bool> read-only;
+    in property <ContactSyncState> sync;
+    in property <string> sync-detail;
+    // Empty for a contact stored only on this device.
+    in property <string> source-name;
+    property <bool> conflict: root.sync == ContactSyncState.conflict;
+    private property <bool> name-editable: !root.read-only && !root.conflict;
+    in property <image> photo;
+    in property <bool> has-photo;
+    callback resolve-conflict(bool);
+    in property <string> edit-initials: "?";
+    // The open contact's avatar color, as in the list; -1 for a new contact.
+    in property <int> contact-avatar-tone: -1;
+    in property <string> interaction-label: "";
+    private property <bool> delete-confirming: false;
+    in-out property <bool> detail-page-visible: false;
+    in-out property <bool> sidebar-collapsed: false;
+    private property <bool> single-surface: root.compact || root.layout-mode == "minimal";
+    private property <length> list-pane-maximum-width: max(
+        LayoutMetrics.list-pane-width,
+        root.available-width - workspace-sidebar.current-width - LayoutMetrics.divider-width - LayoutMetrics.detail-pane-min-width
+    );
+    private property <length> effective-list-pane-width: root.list-pane-width.clamp(
+        LayoutMetrics.list-pane-width,
+        root.list-pane-maximum-width
+    );
+    private property <bool> list-visible: !root.single-surface || !root.detail-page-visible;
+    private property <bool> detail-visible: !root.single-surface || root.detail-page-visible;
+    private property <bool> list-loading: root.loading-more && root.contacts.length == 0;
+    // A phone's navigation along the bottom of the window covers the bottom
+    // of the list, which keeps room for it below its last row.
+    in property <length> navigation-height: 0px;
+    // How much of the list's bottom the navigation covers now, as it slides.
+    // The edge fade goes down to it.
+    in property <length> navigation-cover: 0px;
+    // The new contact button and the scrollbar also stay above the system's
+    // own bar, which the list runs on under.
+    private property <length> end-cover: max(root.navigation-cover, WindowChrome.end-inset);
+    // Reloading the contacts and checking the address books, after a pull.
+    in property <bool> refreshing: false;
+    // The bars above the list have slid away, and the window's navigation
+    // follows them.
+    out property <bool> bars-hidden: bars-scroll.hidden;
+
+    in property <color> accent;
+    in property <color> accent-soft;
+    in property <color> avatar-bg;
+    in property <color> body-text;
+    in property <color> border;
+    in property <color> border-subtle;
+    in property <color> control-bg;
+    in property <color> heading;
+    in property <color> muted-control-bg;
+    in property <color> muted-text;
+    in property <color> secondary-text;
+    in property <color> selected-row;
+    in property <color> sidebar-bg;
+    in property <color> surface;
+    in property <color> surface-raised;
+    in property <color> title-color;
+
+    callback search(string);
+    // These leave the contact in the form, so the app asks first where it has
+    // unsaved changes, and then shows the list or the form.
+    callback select-filter(string);
+    callback select-contact(int);
+    callback close-contact;
+    callback refresh;
+    callback load-more;
+    callback new-contact;
+    callback save-contact;
+    callback delete-contact(int);
+    callback compose-to-contact(string);
+    pure callback usable-email(string) -> bool;
+
+    pagination := InfiniteScrollController {
+        active: root.active;
+        can-load-more: root.can-load-more; loading: root.loading-more;
+        row-count: root.contacts.length; revision: root.content-revision;
+        content-height: contact-list.content-height;
+        content-y: contact-list.content-y; visible-height: contact-list.visible-height;
+        prefetch-distance: 246px;
+        load-more => { root.load-more(); }
+    }
+    function reset-pagination() {
+        root.scroll-to-top();
+        pagination.reset();
+    }
+
+    // Phones reload contacts by pulling the list down.
+    private property <bool> pull-refreshes: root.compact && PullRefresh.native;
+    // On phones the bars above the list slide away while the user scrolls it
+    // down and come back as soon as they scroll it up. The list keeps room
+    // for them above its first row and shows from below them, so the rows
+    // don't move.
+    private property <bool> bars-overlay: root.compact;
+    private property <length> bars-height: bars-layout.preferred-height;
+    private property <length> bars-room: root.bars-overlay ? root.bars-height : 0px;
+    bars-scroll := HideOnScroll {
+        // Not while the user types a search.
+        enabled: root.bars-overlay && !search-toolbar.search-focused;
+        bars-height: root.bars-height;
+        content-y: contact-list.content-y;
+        keep-near-top: root.bars-room;
+    }
+    // How much of the list's scroll the bars cover. None on desktops, where
+    // the list starts below them.
+    private property <length> list-top-cover: bars-scroll.bars-cover - root.bars-height + root.bars-room;
+
+    function list-scrolled() {
+        pagination.user-scrolled();
+        bars-scroll.user-scrolled();
+    }
+    // On phones the list seeks its first row itself. Moved there by its
+    // offset alone, it would put that row where its estimate for the rows
+    // above says, which leaves out the room above it.
+    function scroll-to-top() {
+        if root.bars-overlay && root.contacts.length > 0 {
+            contact-list.ensure-row-visible(0, ScrollBehavior.instant);
+        } else {
+            contact-list.content-y = 0px;
+        }
+    }
+    changed selected-id => { root.delete-confirming = false; }
+    changed detail-page-visible => { root.delete-confirming = false; }
+    changed query => {
+        root.reset-pagination();
+    }
+    changed filter => {
+        root.reset-pagination();
+    }
+    changed selected-scope => {
+        root.reset-pagination();
+    }
+    changed layout-mode => {
+        if (root.layout-mode == "minimal") {
+            root.detail-page-visible = ContactEditor.unsaved();
+        }
+    }
+
+    HorizontalBox {
+        padding: 0px;
+        spacing: 0px;
+
+        workspace-sidebar := CollapsibleWorkspaceSidebar {
+            visible: !root.compact;
+            collapsed: root.compact || root.sidebar-collapsed;
+            surface-color: root.sidebar-bg;
+            divider-color: root.border;
+
+            if root.active && !root.compact && !root.sidebar-collapsed: VerticalBox {
+                padding-top: LayoutMetrics.sidebar-action-top;
+                padding-right: SidebarMetrics.action-inset;
+                padding-bottom: 0px;
+                padding-left: SidebarMetrics.action-inset;
+                spacing: 8px;
+
+                Button {
+                    height: LayoutMetrics.sidebar-action-height;
+                    text: @tr("New contact");
+                    primary: true;
+                    has-icon: true;
+                    icon: Icons.person-add-filled;
+                    clicked => { root.new-contact(); }
+                }
+
+                Rectangle {
+                    vertical-stretch: 1;
+                    background: transparent;
+
+                    // Account and hint rows grow with the platform font.
+                    account-name-line := Text { visible: false; text: "Ag"; font-size: SidebarStyle.label-size; font-weight: SidebarStyle.selected-weight; }
+                    account-detail-line := Text { visible: false; text: "Ag"; font-size: TypeScale.caption; }
+
+                    contact-nav-scroll := ListView {
+                        // Keep a direct ListView repeater; Slint does not
+                        // virtualize through a wrapper or inherited ListView.
+                        // It reaches into the sidebar's margins, where a finger
+                        // beside the rows scrolls them too and the scroll bar goes.
+                        x: -SidebarMetrics.action-inset;
+                        width: parent.width + 2 * SidebarMetrics.action-inset;
+                        content-width: self.visible-width;
+                        horizontal-scrollbar-policy: always-off;
+
+                        content-y <=> root.sidebar-scroll-y;
+                        for entry[index] in root.sidebar-rows: Rectangle {
+                            // At the sidebar's inset, whatever the button's.
+                            x: LayoutMetrics.sidebar-inset;
+                            width: max(0px, contact-nav-scroll.visible-width - self.x - LayoutMetrics.sidebar-scrollbar-gutter);
+                            // The same rows, labels and gaps as Mail's sidebar, and the
+                            // last one keeps clear of the system's bar as there.
+                            height: (entry.kind == ContactSidebarRowKind.unified-heading ? SidebarStyle.group-label-height
+                                : entry.kind == ContactSidebarRowKind.accounts-heading ? SidebarStyle.group-gap + SidebarStyle.group-label-height
+                                : entry.kind == ContactSidebarRowKind.account && entry.account.email != ""
+                                    ? 7px + max(20px, account-name-line.preferred-height) + max(15px, account-detail-line.preferred-height) + SidebarStyle.row-gap
+                                : SidebarStyle.row-height + SidebarStyle.row-gap)
+                                + (index < root.sidebar-rows.length - 1 ? 0px : WindowChrome.end-inset);
+
+                            if entry.kind == ContactSidebarRowKind.unified-heading || entry.kind == ContactSidebarRowKind.accounts-heading: SidebarGroupLabel {
+                                x: 0px;
+                                y: 0px;
+                                width: parent.width;
+                                first: entry.kind == ContactSidebarRowKind.unified-heading;
+                                label: entry.kind == ContactSidebarRowKind.unified-heading
+                                    ? (SidebarMetrics.group-labels-in-capitals ? @tr("ALL ACCOUNTS") : @tr("All accounts"))
+                                    : (SidebarMetrics.group-labels-in-capitals ? @tr("ACCOUNTS") : @tr("Accounts"));
+                                has-action: entry.kind == ContactSidebarRowKind.accounts-heading;
+                                action-tooltip: @tr("Add account");
+                                action => { root.add-account(); }
+                            }
+                            if entry.kind == ContactSidebarRowKind.account: SidebarSectionHeader {
+                                x: 0px;
+                                y: 0px;
+                                width: parent.width;
+                                label: entry.account.name;
+                                detail: entry.account.email;
+                                avatar: entry.account.initials;
+                                avatar-image: entry.account.avatar;
+                                has-avatar-image: entry.account.has-avatar;
+                                has-avatar: true;
+                                avatar-tone: entry.account.avatar-tone;
+                                icon: Icons.people-filled;
+                                sidebar-background: root.sidebar-bg;
+                                body-color: root.body-text;
+                                muted-color: root.muted-text;
+                                hover-background: root.muted-control-bg;
+                                icon-color: root.secondary-text;
+                                open: entry.open;
+                                toggled(open) => { root.toggle-section(entry.key, open); }
+                            }
+                            if entry.kind == ContactSidebarRowKind.all || entry.kind == ContactSidebarRowKind.favorites || entry.kind == ContactSidebarRowKind.suggestions || entry.kind == ContactSidebarRowKind.contacts: SidebarItem {
+                                x: 0px;
+                                y: 0px;
+                                width: parent.width;
+                                label: entry.kind == ContactSidebarRowKind.all ? @tr("All contacts")
+                                    : entry.kind == ContactSidebarRowKind.favorites ? @tr("Favorites")
+                                    : entry.kind == ContactSidebarRowKind.suggestions ? @tr("Suggested") : @tr("Contacts");
+                                count: entry.kind == ContactSidebarRowKind.all ? (root.total-count > 0 ? root.total-count : "")
+                                    : entry.kind == ContactSidebarRowKind.favorites ? (root.favorite-count > 0 ? root.favorite-count : "")
+                                    : entry.kind == ContactSidebarRowKind.suggestions ? (root.suggestion-count > 0 ? root.suggestion-count : "") : entry.account.count;
+                                scope: entry.kind == ContactSidebarRowKind.all ? "all"
+                                    : entry.kind == ContactSidebarRowKind.favorites ? "favorites"
+                                    : entry.kind == ContactSidebarRowKind.suggestions ? "suggestions" : "Account:" + entry.account.id;
+                                icon: entry.kind == ContactSidebarRowKind.favorites ? (SidebarMetrics.plain-icons ? Icons.star : Icons.star-filled)
+                                    : entry.kind == ContactSidebarRowKind.suggestions ? Icons.history
+                                    : Icons.people-filled;
+                                selected: entry.kind == ContactSidebarRowKind.all ? root.selected-scope == "All contacts"
+                                    : entry.kind == ContactSidebarRowKind.favorites ? root.selected-scope == "Favorites"
+                                    : entry.kind == ContactSidebarRowKind.suggestions ? root.selected-scope == "Suggestions" : entry.account.selected;
+                                sidebar-background: root.sidebar-bg;
+                                selection-background: root.accent-soft;
+                                accent-color: root.accent;
+                                body-color: root.body-text;
+                                muted-color: root.muted-text;
+                                icon-color: SidebarStyle.icon-color(
+                                    entry.kind == ContactSidebarRowKind.favorites ? MailIconPalette.starred
+                                        : entry.kind == ContactSidebarRowKind.suggestions ? MailIconPalette.other
+                                        : SettingsIconPalette.accounts,
+                                    self.selected);
+                                clicked(scope) => { root.select-filter(scope); }
+                            }
+                        }
+                    }
+
+                    ScrollFade {
+                        x: contact-nav-scroll.x + LayoutMetrics.sidebar-inset;
+                        y: contact-nav-scroll.y;
+                        width: contact-nav-scroll.visible-width - LayoutMetrics.sidebar-inset;
+                        height: contact-nav-scroll.visible-height;
+                        surface-color: root.sidebar-bg;
+                        content-y: contact-nav-scroll.content-y;
+                        content-height: contact-nav-scroll.content-height;
+                        visible-height: contact-nav-scroll.visible-height;
+                    }
+                }
+            }
+        }
+
+        list-column := Rectangle {
+            visible: root.list-visible;
+            min-width: root.single-surface ? 0px : root.effective-list-pane-width;
+            preferred-width: root.single-surface ? 0px : root.effective-list-pane-width;
+            max-width: !root.list-visible ? 0px : root.single-surface ? root.available-width : root.effective-list-pane-width;
+            horizontal-stretch: root.list-visible && root.single-surface ? 1 : 0;
+            // Under the bars a look's own layer may show (TabStripMetrics.layered).
+            // The list has its ground below them either way.
+            background: TabStripMetrics.layered ? transparent : root.surface;
+
+            // Ahead of the list, so that they're read first.
+            SlidingBars {
+                x: 0px;
+                y: 0px;
+                width: parent.width;
+                height: root.bars-height;
+                bars-cover: bars-scroll.bars-cover;
+                bars-opacity: bars-scroll.bars-opacity;
+                over-content: bars-scroll.over-content;
+                background: TabStripMetrics.layered ? transparent : root.surface;
+
+            bars-layout := VerticalLayout {
+                Rectangle {
+                    height: root.compact ? LayoutMetrics.compact-header-height : LayoutMetrics.desktop-mail-toolbar-height;
+                    search-toolbar := WorkspaceSearchToolbar {
+                        x: root.compact ? LayoutMetrics.compact-inset : LayoutMetrics.content-inset;
+                        y: (parent.height - self.height) / 2;
+                        width: parent.width - 2 * self.x;
+                        over-content: bars-scroll.over-content;
+                        show-leading: !root.compact;
+                        grouped: !root.compact;
+                        refresh-joined: !root.compact;
+                        leading-icon: root.sidebar-collapsed
+                            ? Icons.sidebar-expand
+                            : Icons.sidebar-collapse;
+                        leading-tooltip: root.sidebar-collapsed ? @tr("Show contact groups") : @tr("Hide contact groups");
+                        leading-accessible-id: "contacts-sidebar-button";
+                        text <=> root.query;
+                        placeholder-text: @tr("Search contacts");
+                        filters: [
+                            { id: "all", title: @tr("All contacts"), checkable: true, checked: root.filter == "all" },
+                            { id: "favorites", title: @tr("Favorites"), checkable: true, checked: root.filter == "favorites" },
+                            { id: "suggestions", title: @tr("Suggested"), checkable: true, checked: root.filter == "suggestions" },
+                        ];
+                        filter-active: root.filter != "all";
+                        filter-tooltip: @tr("Filter contacts");
+                        filter-accessible-id: "contacts-filter-button";
+                        clear-accessible-id: "contacts-clear-search-button";
+                        show-refresh: !root.pull-refreshes;
+                        refresh-tooltip: @tr("Reload contacts");
+                        refresh-accessible-id: "contacts-refresh-button";
+                        leading-clicked => { root.sidebar-collapsed = !root.sidebar-collapsed; }
+                        edited(value) => { root.search(value); }
+                        filter-selected(value) => { root.select-filter(value); }
+                        refresh => { root.refresh(); }
+                        keyboard-entered => { bars-scroll.show(); }
+
+                        Rectangle {
+                            width: LayoutMetrics.desktop-icon-button-size;
+                            height: LayoutMetrics.control-height;
+
+                            ToolbarIconButton {
+                                grouped: !root.compact;
+                                joined-after: !root.pull-refreshes;
+                                group-spacing: ToolbarMetrics.spacing;
+                                icon: Icons.kebab-horizontal;
+                                icon-color: AppTheme.secondary;
+                                hover-background: AppTheme.muted-control-bg;
+                                tooltip-text: @tr("More contact actions");
+                                accessible-id: "contacts-more-button";
+                                opens-menu: true;
+                                clicked => { contacts-more-menu.open-below(self.absolute-position.x, self.absolute-position.y, self.width, self.height, self.focus-visible); }
+                                changed focus-visible => {
+                                    if self.focus-visible {
+                                        bars-scroll.show();
+                                    }
+                                }
+                            }
+
+                            contacts-more-menu := PopupMenu {
+                                label: @tr("More contact actions");
+                                entries: CompanyDirectory.accounts.length > 0 ? [
+                                    { id: "directory", title: @tr("Company directory…"), icon: Icons.building-filled },
+                                    { id: "import", title: @tr("Import contacts…") },
+                                    { id: "export", title: @tr("Export contacts…") },
+                                ] : [
+                                    { id: "import", title: @tr("Import contacts…") },
+                                    { id: "export", title: @tr("Export contacts…") },
+                                ];
+                                activated(id, index) => {
+                                    if id == "directory" {
+                                        CompanyDirectory.open-for(0);
+                                    } else if id == "import" {
+                                        ContactImport.choose-file();
+                                    } else {
+                                        ContactImport.export();
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // What the Suggested list holds, over it.
+                if root.filter == "suggestions" : HorizontalLayout {
+                    padding-left: LayoutMetrics.list-row-inset + 14px;
+                    padding-right: LayoutMetrics.list-row-inset + 14px;
+                    padding-top: 2px;
+                    padding-bottom: 8px;
+                    Text {
+                        text: @tr("Suggested people stay local and separate until you save them as contacts.");
+                        color: root.secondary-text;
+                        font-size: TypeScale.caption;
+                        wrap: word-wrap;
+                    }
+                }
+
+            }
+            }
+
+            // The list shows from below the bars. On phones its scroll keeps
+            // its place and size while they slide over it, so the rows don't
+            // move.
+            Rectangle {
+                y: bars-scroll.bars-cover;
+                width: parent.width;
+                height: max(0px, parent.height - bars-scroll.bars-cover);
+                clip: true;
+
+                PullToRefresh {
+                    y: root.bars-height - root.bars-room - bars-scroll.bars-cover;
+                    width: parent.width;
+                    height: max(0px, list-column.height - root.bars-height + root.bars-room);
+                    // The spinner comes down from under the bars.
+                    top-inset: root.bars-room;
+                    // The list's ground, or the look's content layer on its
+                    // own layer under the bars (TabStripMetrics.layered).
+                    background: TabStripMetrics.layered ? TabStripMetrics.content : root.surface;
+                    // On phones, pulling the list down from its top reloads
+                    // the contacts and checks the address books.
+                    enabled: root.bars-overlay && !root.list-loading;
+                    at-top: contact-list.content-y >= -1px;
+                    refreshing: root.refreshing;
+                    refresh => { root.refresh(); }
+
+                    contact-list := ListView {
+                        x: 0px;
+                        y: 0px;
+                        width: parent.width;
+                        height: parent.height;
+                        visible: !root.list-loading;
+                        horizontal-scrollbar-policy: always-off;
+                        vertical-scrollbar-policy: root.bars-overlay ? always-off : as-needed;
+                        mouse-drag-pan-enabled: root.compact;
+                        scrolled => { root.list-scrolled(); }
+
+                            // Room for the bars above the first row, and for
+                            // the navigation below the last.
+                            for contact[index] in root.contacts : Rectangle {
+                                height: (index == 0 ? root.bars-room : 0px) + contact-row.height
+                                    + (index == root.contacts.length - 1 ? root.navigation-height : 0px);
+
+                            contact-row := PressSurface {
+                                pressed: row-hit.pressed;
+                                press-x: row-hit.pressed-x;
+                                press-y: row-hit.pressed-y;
+                                x: LayoutMetrics.list-row-inset;
+                                y: index == 0 ? root.bars-room : 0px;
+                                width: max(0px, contact-list.visible-width - 2 * LayoutMetrics.list-row-inset);
+                                height: contact-lines.y + contact-lines.height + 9px;
+                                border-radius: MailListMetrics.round-rows ? LayoutMetrics.container-radius : LayoutMetrics.small-radius;
+                                // The chosen row is the mail list's, with the inks a look gives
+                                // what stands on it.
+                                background: (MailListMetrics.opened-row-stays || !root.compact) && contact.selected
+                                        ? (MailListMetrics.accent-selection && !root.compact ? MailListMetrics.selected-fill : root.selected-row)
+                                    : TabStripMetrics.layered ? transparent : root.surface;
+
+                                Avatar {
+                                    x: 14px;
+                                    y: 14px;
+                                    size: 38px;
+                                    fallback: contact.initials;
+                                    source: contact.avatar;
+                                    has-source: contact.has-avatar;
+                                    // A person keeps their color while their row is selected.
+                                    color-tone: contact.avatar-tone;
+                                    background-color: root.avatar-bg;
+                                    foreground-color: root.secondary-text;
+                                }
+
+                                contact-lines := Rectangle {
+                                    x: 64px;
+                                    y: 9px;
+                                    width: max(0px, parent.width - 78px);
+                                    height: contact-detail.y + contact-detail.height + 3px;
+                                    contact-name := Text {
+                                        x: 0px;
+                                        y: 0px;
+                                        width: max(0px, parent.width - 28px);
+                                        height: max(22px, self.preferred-height);
+                                        text: contact.name == "" ? contact.email : contact.name;
+                                        color: MailListMetrics.accent-selection && !root.compact && contact.selected ? MailListMetrics.selected-ink : root.heading;
+                                        font-size: TypeScale.body-large;
+                                        font-weight: (MailListMetrics.opened-row-stays || !root.compact) && contact.selected ? 700 : 500;
+                                        overflow: elide;
+                                        vertical-alignment: center;
+                                    }
+                                    Image {
+                                        visible: contact.favorite;
+                                        x: parent.width - 18px;
+                                        y: 3px;
+                                        width: 15px;
+                                        height: 15px;
+                                        source: Icons.star-filled;
+                                        colorize: MailListMetrics.accent-selection && !root.compact && contact.selected ? MailListMetrics.selected-ink : root.accent;
+                                        image-fit: contain;
+                                        accessible-role: none;
+                                    }
+                                    contact-email := Text {
+                                        x: 0px;
+                                        y: contact-name.y + contact-name.height;
+                                        width: parent.width;
+                                        height: max(20px, self.preferred-height);
+                                        text: contact.email != "" ? contact.email : contact.source != "" ? contact.source : @tr("Local contacts");
+                                        color: MailListMetrics.accent-selection && !root.compact && contact.selected ? MailListMetrics.selected-ink : root.body-text;
+                                        font-size: TypeScale.secondary;
+                                        overflow: elide;
+                                        vertical-alignment: center;
+                                    }
+                                    contact-detail := Text {
+                                        x: 0px;
+                                        y: contact-email.y + contact-email.height + 1px;
+                                        width: parent.width;
+                                        height: max(18px, self.preferred-height);
+                                        text: contact.suggested ? @tr("Suggested from mail")
+                                            : contact.detail != "" ? contact.detail : contact.last_contacted;
+                                        color: MailListMetrics.accent-selection && !root.compact && contact.selected ? MailListMetrics.selected-soft-ink : root.muted-text;
+                                        font-size: TypeScale.caption;
+                                        overflow: elide;
+                                        vertical-alignment: center;
+                                    }
+                                }
+
+                                row-hit := TouchArea {
+                                    accessible-role: button;
+                                    accessible-label: @tr("Open {}", contact.name == "" ? contact.email : contact.name);
+                                    accessible-id: "contact-row-" + contact.id;
+                                    clicked => { root.select-contact(contact.id); }
+                                    mouse-cursor: ControlMetrics.press-cursor;
+                                }
+                            }
+                            }
+                        }
+
+                    // The list's scrollbar, from below the bars while they
+                    // show.
+                    ListScrollbar {
+                        visible: root.bars-overlay;
+                        x: contact-list.x + contact-list.width - self.width;
+                        y: contact-list.y + root.list-top-cover;
+                        height: max(0px, contact-list.visible-height - root.list-top-cover - root.end-cover);
+                        list-content-height: contact-list.content-height;
+                        list-visible-height: contact-list.visible-height;
+                        content-y <=> contact-list.content-y;
+                        scrolled => { root.list-scrolled(); }
+                    }
+
+                    if root.list-loading : Rectangle {
+                        x: LayoutMetrics.list-row-inset;
+                        y: root.bars-room;
+                        width: max(0px, parent.width - 2 * LayoutMetrics.list-row-inset);
+                        height: max(0px, parent.height - root.bars-room);
+                        background: TabStripMetrics.layered ? transparent : root.surface;
+                        clip: true;
+
+                        for index in 8 : WorkspaceListLoadingRow {
+                            x: 0px;
+                            y: index * self.height;
+                            width: parent.width;
+                            row-height: 82px;
+                            leading-size: 38px;
+                            line-count: 3;
+                            show-trailing: mod(index, 3) == 0;
+                            base-color: root.control-bg;
+                            highlight-color: root.surface;
+                        }
+                    }
+
+                    if root.contacts.length == 0 && !root.list-loading : Text {
+                        x: 20px;
+                        y: root.bars-room;
+                        width: parent.width - 40px;
+                        height: min(max(0px, parent.height - root.bars-room), 130px);
+                        text: root.query != "" ? @tr("No contacts match this search.")
+                            : root.selected-scope == "Suggestions" ? @tr("No suggested people yet. People you email can appear here for faster addressing.")
+                            : @tr("No contacts yet. Create one or connect an address book.");
+                        color: root.muted-text;
+                        font-size: TypeScale.secondary;
+                        wrap: word-wrap;
+                        horizontal-alignment: center;
+                        vertical-alignment: center;
+                    }
+
+                    // From below the bars and above the navigation.
+                    ScrollFade {
+                        x: contact-list.x;
+                        y: contact-list.y + root.list-top-cover;
+                        width: contact-list.visible-width;
+                        // To the window's edge under a navigation that floats.
+                        height: RailMetrics.compact-bar-floats ? max(0px, contact-list.visible-height - root.list-top-cover)
+                            : max(0px, contact-list.visible-height - root.list-top-cover - root.navigation-cover);
+                        under-controls: RailMetrics.compact-bar-floats && root.compact;
+                        pane-width: parent.width;
+                        surface-color: root.surface;
+                        content-y: contact-list.content-y;
+                        content-height: contact-list.content-height;
+                        visible-height: contact-list.visible-height;
+                    }
+
+                    FloatingActionButton {
+                        // Mirrors the sidebar's New contact action when the
+                        // contact groups are collapsed or unavailable.
+                        visible: root.compact || root.sidebar-collapsed;
+                        x: parent.width - self.width - 16px;
+                        // Above the navigation, riding along as it slides, or
+                        // at the end of one that floats.
+                        y: parent.height - self.height - 16px
+                            - (RailMetrics.compact-bar-floats && root.compact ? root.navigation-height - LayoutMetrics.compact-navigation-height : root.end-cover);
+                        icon: Icons.person-add-filled;
+                        tooltip-text: @tr("New contact");
+                        accessible-id: "contacts-new-button";
+                        z: 100;
+                        clicked => {
+                            root.new-contact();
+                        }
+                    }
+                }
+            }
+        }
+
+        if !root.single-surface && root.list-visible && root.detail-visible : WorkspacePaneResizeHandle {
+            leading-width: root.effective-list-pane-width;
+            maximum-leading-width: root.list-pane-maximum-width;
+            divider-color: root.border;
+            active-color: root.accent;
+            accessibility-label: @tr("Contact list width");
+            resizing(width) => { root.list-pane-width = width; }
+            resize-finished(width) => {
+                root.list-pane-width = width;
+                root.list-pane-width-committed(width);
+            }
+        }
+
+        Rectangle {
+            visible: root.detail-visible;
+            min-width: 0px;
+            preferred-width: 0px;
+            max-width: root.detail-visible ? root.available-width : 0px;
+            horizontal-stretch: root.detail-visible ? 1 : 0;
+            // The raised canvas frames a contact; under the tab strip an empty
+            // detail shares the list's surface instead, and so does any detail
+            // in a look whose toolbars float over a plain canvas.
+            // A look's own layer shows in the whole of it.
+            background: TabStripMetrics.layered ? transparent
+                : (ReaderMetrics.plain-canvas && !root.compact) || (WindowChrome.top-bar && !root.has-selected) ? root.surface : root.surface-raised;
+
+            if root.has-selected : pane := VerticalBox {
+                // Too narrow for two name fields and their labels side by side,
+                // which the size of the text decides too.
+                private property <bool> stack-names: detail-scroll.visible-width < 40 * TypeScale.caption;
+                private property <int> middle-row: self.stack-names ? 2 : 1;
+                private property <int> prefix-row: self.middle-row
+                    + (self.stack-names ? (ContactNameForm.has-middle ? 1 : 0) + (ContactNameForm.has-second-surname ? 1 : 0)
+                        : ContactNameForm.has-middle || ContactNameForm.has-second-surname ? 1 : 0);
+                // The choice between two versions is at the top of the form.
+                private property <bool> choosing: root.conflict;
+                changed choosing => { if self.choosing { detail-scroll.content-y = 0px; } }
+                // The question about the form's changes takes the focus with it as
+                // it closes. Tab goes on from the top of the form.
+                private property <bool> asked: UnsavedChanges.asking;
+                changed asked => {
+                    if !self.asked && UnsavedChanges.form == UnsavedForm.contact && ContactEditor.unsaved() { form-start.focus(); }
+                }
+                width: parent.width;
+                height: parent.height;
+                // The toolbar spans the pane, on the list's centerline.
+                padding: 0px;
+                spacing: 0px;
+
+                    Rectangle {
+                    height: root.compact ? LayoutMetrics.compact-header-height : LayoutMetrics.desktop-mail-toolbar-height;
+                    // Under the tab strip the toolbar shares the list's
+                    // surface, so the band below the tabs is one color.
+                    background: TabStripMetrics.layered ? transparent : WindowChrome.top-bar ? root.surface : transparent;
+                    detail-clearance := WindowControlsClearance { width: parent.width; height: parent.height; }
+                    HorizontalBox {
+                        padding-top: 0px;
+                        padding-left: max(root.compact ? 8px : root.single-surface ? 14px : 28px, detail-clearance.leading);
+                        padding-right: max(root.compact ? 8px : 14px, detail-clearance.trailing);
+                        padding-bottom: 0px;
+                        spacing: ToolbarMetrics.capsules && !root.compact ? ToolbarMetrics.spacing : 6px;
+                        cross-axis-alignment: center;
+                        if root.single-surface : ToolbarIconButton {
+                            compact: root.compact;
+                            grouped: !root.compact;
+                            icon: root.compact
+                                ? Icons.arrow-left
+                                : Icons.x;
+                            icon-color: root.secondary-text;
+                            hover-background: root.muted-control-bg;
+                            tooltip-text: @tr("Back to contacts");
+                            accessible-id: "contact-back-button";
+                            clicked => { root.close-contact(); }
+                        }
+                        Text {
+                            text: root.is-suggested ? @tr("Suggested person")
+                                : root.selected-id != 0 ? @tr("Contact details") : @tr("New contact");
+                            color: root.secondary-text;
+                            font-size: TypeScale.caption;
+                            font-weight: 700;
+                            vertical-alignment: center;
+                        }
+                        Rectangle { horizontal-stretch: 1; }
+                        ToolbarIconButton {
+                            visible: !root.is-suggested;
+                            compact: root.compact;
+                            grouped: !root.compact;
+                            joined-after: root.selected-id != 0 && !root.delete-confirming;
+                            group-spacing: ToolbarMetrics.spacing;
+                            icon: root.edit-favorite ? Icons.star-filled : Icons.star;
+                            icon-color: root.edit-favorite ? root.accent : root.secondary-text;
+                            hover-background: root.muted-control-bg;
+                            active-background: root.accent-soft;
+                            active: root.edit-favorite;
+                            tooltip-text: root.edit-favorite ? @tr("Remove from favorites") : @tr("Add to favorites");
+                            clicked => { root.edit-favorite = !root.edit-favorite; }
+                        }
+                        if root.delete-confirming : Text {
+                            text: root.is-suggested ? @tr("Remove this suggestion?") : @tr("Delete this contact?");
+                            color: root.body-text;
+                            font-size: TypeScale.caption;
+                            font-weight: 700;
+                            vertical-alignment: center;
+                        }
+                        if root.delete-confirming : Button {
+                            text: @tr("Cancel");
+                            clicked => { root.delete-confirming = false; }
+                        }
+                        if root.delete-confirming : Button {
+                            text: root.is-suggested ? @tr("Remove") : @tr("Delete");
+                            clicked => {
+                                root.delete-confirming = false;
+                                root.delete-contact(root.selected-id);
+                            }
+                        }
+                        if !root.delete-confirming : ToolbarIconButton {
+                            visible: root.selected-id != 0;
+                            interactive: !root.read-only && !root.conflict;
+                            compact: root.compact;
+                            grouped: !root.compact;
+                            joined-before: !root.is-suggested;
+                            group-spacing: ToolbarMetrics.spacing;
+                            icon: Icons.trash;
+                            icon-color: root.secondary-text;
+                            hover-background: root.muted-control-bg;
+                            tooltip-text: root.is-suggested ? @tr("Remove suggestion") : @tr("Delete contact");
+                            clicked => { root.delete-confirming = true; }
+                        }
+                    }
+                }
+
+                Rectangle { height: ToolbarMetrics.line-width; background: root.border; }
+
+                detail-scroll := ScrollView {
+                    vertical-stretch: 1;
+                    content-width: self.visible-width;
+                    horizontal-scrollbar-policy: always-off;
+                    mouse-drag-pan-enabled: root.compact;
+
+                    VerticalBox {
+                        width: detail-scroll.visible-width;
+                        height: self.preferred-height;
+                        padding-top: 22px;
+                        padding-right: root.compact ? 16px : 28px;
+                        padding-bottom: 28px + WindowChrome.end-inset;
+                        padding-left: root.compact ? 16px : 28px;
+                        spacing: 7px;
+
+                        HorizontalBox {
+                            height: 6px + detail-name.height + detail-interactions.height;
+                            padding-left: 0px;
+                            padding-right: 0px;
+                            spacing: 14px;
+                            Avatar {
+                                size: 52px;
+                                fallback: root.edit-initials;
+                                source: root.photo;
+                                has-source: root.has-photo;
+                                // The same color as in the list; a new contact has none yet.
+                                color-tone: root.contact-avatar-tone;
+                                background-color: root.accent-soft;
+                                foreground-color: root.accent;
+                            }
+                            VerticalBox {
+                                spacing: 0px;
+                                detail-name := Text {
+                                    height: max(30px, self.preferred-height);
+                                    text: root.edit-name != "" ? root.edit-name : root.email-values.length > 0 && root.email-values[0].value != "" ? root.email-values[0].value : @tr("New contact");
+                                    color: root.title-color;
+                                    font-size: TypeScale.display;
+                                    font-weight: 700;
+                                    overflow: elide;
+                                    vertical-alignment: center;
+                                }
+                                detail-interactions := Text {
+                                    height: max(22px, self.preferred-height);
+                                    text: root.interaction-label;
+                                    color: root.muted-text;
+                                    font-size: TypeScale.caption;
+                                    wrap: word-wrap;
+                                    vertical-alignment: center;
+                                }
+                            }
+                        }
+
+                        Rectangle {
+                            height: 8px;
+                            form-start := FocusScope {
+                                focus-on-click: false;
+                                focus-on-tab-navigation: false;
+                            }
+                        }
+                        if root.is-suggested : Rectangle {
+                            height: max(root.compact ? 66px : 52px, suggested-note.preferred-height + 24px);
+                            background: root.accent-soft;
+                            border-radius: LayoutMetrics.corner-radius;
+                            HorizontalBox {
+                                padding: 12px;
+                                spacing: 10px;
+                                Image {
+                                    width: 18px;
+                                    height: 18px;
+                                    source: Icons.history;
+                                    colorize: root.accent;
+                                    image-fit: contain;
+                                    accessible-role: none;
+                                }
+                                suggested-note := Text {
+                                    text: @tr("Learned from mail. Save this person to add them to your address book.");
+                                    color: root.body-text;
+                                    font-size: TypeScale.secondary;
+                                    wrap: word-wrap;
+                                    vertical-alignment: center;
+                                }
+                            }
+                        }
+                        Text {
+                            text: (root.source-name == "" ? @tr("Local contacts") : root.source-name) + (root.read-only ? " · " + @tr("Read-only") : "");
+                            color: root.secondary-text;
+                            font-size: TypeScale.caption;
+                            wrap: word-wrap;
+                        }
+                        if root.sync != ContactSyncState.local : Text {
+                            text: root.sync == ContactSyncState.synced ? @tr("Synced")
+                                : root.sync == ContactSyncState.pending ? @tr("Saved locally; waiting to sync")
+                                : root.sync == ContactSyncState.conflict ? @tr("Conflicting server changes")
+                                : root.sync == ContactSyncState.unavailable ? @tr("Address book unavailable; changes are kept on this device")
+                                : root.sync == ContactSyncState.detached ? @tr("Address book removed before these changes synced; they are kept on this device")
+                                : @tr("Could not sync: {}", root.sync-detail);
+                            color: root.secondary-text;
+                            font-size: TypeScale.caption;
+                            wrap: word-wrap;
+                        }
+                        if root.conflict : VerticalLayout {
+                            spacing: 8px;
+                            Text { text: @tr("This contact changed on the server. Choose which complete version to keep."); wrap: word-wrap; color: root.body-text; }
+                            VerticalLayout {
+                                spacing: 8px;
+                                Button { text: @tr("Keep my version"); enabled: !root.read-only; clicked => { root.resolve-conflict(true); } }
+                                Button { text: @tr("Keep server version"); clicked => { root.resolve-conflict(false); } }
+                            }
+                        }
+                        // Two fields share a row where their labels fit side by
+                        // side, and a field without a neighbor has it all.
+                        GridLayout {
+                            padding: 0px;
+                            spacing-horizontal: 10px;
+                            spacing-vertical: 7px;
+                            if ContactNameForm.surname-first : NameField { row: 0; col: 0; label: @tr("LAST NAME"); enabled: root.name-editable; text <=> ContactNameForm.surname; }
+                            NameField {
+                                row: pane.stack-names && ContactNameForm.surname-first ? 1 : 0;
+                                col: !pane.stack-names && ContactNameForm.surname-first ? 1 : 0;
+                                label: @tr("FIRST NAME");
+                                enabled: root.name-editable;
+                                text <=> ContactNameForm.given;
+                            }
+                            if !ContactNameForm.surname-first : NameField {
+                                row: pane.stack-names ? 1 : 0;
+                                col: pane.stack-names ? 0 : 1;
+                                label: @tr("LAST NAME");
+                                enabled: root.name-editable;
+                                text <=> ContactNameForm.surname;
+                            }
+                            if ContactNameForm.has-middle : NameField {
+                                row: pane.middle-row;
+                                col: 0;
+                                colspan: !pane.stack-names && !ContactNameForm.has-second-surname ? 2 : 1;
+                                shown-as: "middle";
+                                label: @tr("MIDDLE NAME");
+                                enabled: root.name-editable;
+                                text <=> ContactNameForm.middle;
+                            }
+                            if ContactNameForm.has-second-surname : NameField {
+                                row: pane.stack-names && ContactNameForm.has-middle ? pane.middle-row + 1 : pane.middle-row;
+                                col: !pane.stack-names && ContactNameForm.has-middle ? 1 : 0;
+                                colspan: !pane.stack-names && !ContactNameForm.has-middle ? 2 : 1;
+                                label: @tr("SECOND LAST NAME");
+                                enabled: root.name-editable;
+                                text <=> ContactNameForm.second-surname;
+                            }
+                            if ContactNameForm.has-prefix : NameField {
+                                row: pane.prefix-row;
+                                col: 0;
+                                colspan: !pane.stack-names && !ContactNameForm.has-suffix ? 2 : 1;
+                                shown-as: "prefix";
+                                // What comes before a person's name, such as "Dr."
+                                label: @tr("PREFIX");
+                                enabled: root.name-editable;
+                                text <=> ContactNameForm.prefix;
+                            }
+                            if ContactNameForm.has-suffix : NameField {
+                                row: pane.stack-names && ContactNameForm.has-prefix ? pane.prefix-row + 1 : pane.prefix-row;
+                                col: !pane.stack-names && ContactNameForm.has-prefix ? 1 : 0;
+                                colspan: !pane.stack-names && !ContactNameForm.has-prefix ? 2 : 1;
+                                shown-as: "suffix";
+                                // What comes after a person's name, such as "Jr."
+                                label: @tr("SUFFIX");
+                                enabled: root.name-editable;
+                                text <=> ContactNameForm.suffix;
+                            }
+                        }
+                        if ContactNameForm.has-full : FieldLabel { label: @tr("NAME"); }
+                        if ContactNameForm.has-full : LineEdit {
+                            init => {
+                                if ContactNameForm.to-focus == "full" {
+                                    ContactNameForm.to-focus = "";
+                                    self.focus();
+                                }
+                            }
+                            input-label: self.placeholder-text;
+                            enabled: root.name-editable;
+                            text <=> root.edit-name;
+                            placeholder-text: @tr("Full name");
+                            edited => { ContactNameForm.full-edited(); }
+                        }
+                        if root.name-editable && !(ContactNameForm.has-prefix && ContactNameForm.has-middle && ContactNameForm.has-suffix && ContactNameForm.has-full) : Button {
+                            max-width: ControlMetrics.form-answer == LayoutAlignment.stretch ? 100000px : self.content-width;
+                            text: @tr("More name fields");
+                            clicked => { ContactNameForm.show-all(); }
+                        }
+                        FieldLabel { label: @tr("EMAIL"); }
+                        for field[index] in root.email-values : VerticalBox {
+                            padding: 0px;
+                            spacing: 4px;
+                            LineEdit { enabled: !root.read-only && !root.conflict; text <=> field.value; placeholder-text: @tr("Email address"); }
+                            HorizontalBox {
+                                padding: 0px;
+                                spacing: 6px;
+                                LineEdit { enabled: !root.read-only && !root.conflict; text <=> field.label; placeholder-text: @tr("Label"); horizontal-stretch: 1; }
+                                ToolbarIconButton {
+                                    interactive: !root.read-only && !root.conflict;
+                                    compact: root.compact;
+                                    icon: field.preference == 1 ? Icons.star-filled : Icons.star;
+                                    icon-color: field.preference == 1 ? root.accent : root.secondary-text;
+                                    tooltip-text: @tr("Preferred email");
+                                    clicked => { root.prefer-value("email",index); }
+                                }
+                                if root.usable-email(field.value) : ToolbarIconButton {
+                                    compact: root.compact;
+                                    icon: Icons.paper-airplane;
+                                    icon-color: root.secondary-text;
+                                    tooltip-text: @tr("Send email");
+                                    clicked => { root.compose-to-contact(field.value); }
+                                }
+                                ToolbarIconButton {
+                                    interactive: !root.read-only && !root.conflict;
+                                    compact: root.compact;
+                                    icon: Icons.trash;
+                                    icon-color: root.secondary-text;
+                                    tooltip-text: @tr("Remove email");
+                                    clicked => { root.remove-value("email",index); }
+                                }
+                            }
+                        }
+                        Button { max-width: ControlMetrics.form-answer == LayoutAlignment.stretch ? 100000px : self.content-width; text: @tr("Add email"); enabled: !root.read-only && !root.conflict; clicked => { root.add-value("email"); } }
+                        FieldLabel { label: @tr("PHONE"); }
+                        for field[index] in root.phone-values : VerticalBox {
+                            padding: 0px;
+                            spacing: 4px;
+                            LineEdit { enabled: !root.read-only && !root.conflict; text <=> field.value; placeholder-text: @tr("Phone number"); }
+                            HorizontalBox {
+                                padding: 0px;
+                                spacing: 6px;
+                                LineEdit { enabled: !root.read-only && !root.conflict; text <=> field.label; placeholder-text: @tr("Label"); horizontal-stretch: 1; }
+                                ToolbarIconButton {
+                                    interactive: !root.read-only && !root.conflict;
+                                    compact: root.compact;
+                                    icon: Icons.trash;
+                                    icon-color: root.secondary-text;
+                                    tooltip-text: @tr("Remove phone");
+                                    clicked => { root.remove-value("phone",index); }
+                                }
+                            }
+                        }
+                        Button { max-width: ControlMetrics.form-answer == LayoutAlignment.stretch ? 100000px : self.content-width; text: @tr("Add phone"); enabled: !root.read-only && !root.conflict; clicked => { root.add-value("phone"); } }
+                        FieldLabel { label: @tr("BIRTHDAY"); }
+                        LineEdit { enabled: !root.read-only && !root.conflict; text <=> root.edit-birthday; placeholder-text: @tr("YYYY-MM-DD"); }
+
+                        HorizontalBox {
+                            padding: 0px;
+                            spacing: 10px;
+                            VerticalBox {
+                                padding: 0px;
+                                spacing: 7px;
+                                FieldLabel { label: @tr("COMPANY"); }
+                                LineEdit { enabled: !root.read-only && !root.conflict; text <=> root.edit-company; placeholder-text: @tr("Company"); }
+                            }
+                            VerticalBox {
+                                padding: 0px;
+                                spacing: 7px;
+                                FieldLabel { label: @tr("JOB TITLE"); }
+                                LineEdit { enabled: !root.read-only && !root.conflict; text <=> root.edit-job-title; placeholder-text: @tr("Role"); }
+                            }
+                        }
+
+                        FieldLabel { label: @tr("WEBSITE"); }
+                        LineEdit { enabled: !root.read-only && !root.conflict; text <=> root.edit-website; placeholder-text: @tr("https://example.com"); }
+                        FieldLabel { label: @tr("ADDRESS"); }
+                        TextEdit { enabled: !root.read-only && !root.conflict; height: 72px; text <=> root.edit-postal-address; placeholder-text: @tr("Postal address"); }
+                        FieldLabel { label: @tr("TAGS"); }
+                        LineEdit { enabled: !root.read-only && !root.conflict; text <=> root.edit-tags; placeholder-text: @tr("customer, design, london"); }
+                        FieldLabel { label: @tr("NOTES"); }
+                        TextEdit { enabled: !root.read-only && !root.conflict; height: 110px; text <=> root.edit-notes; placeholder-text: @tr("Notes about this contact"); }
+
+                        Rectangle { height: 8px; }
+                        if root.status != "" : Text {
+                            text: root.status;
+                            color: root.muted-text;
+                            font-size: TypeScale.caption;
+                            wrap: word-wrap;
+                        }
+                        HorizontalLayout {
+                            alignment: ControlMetrics.form-answer;
+                            Button {
+                                text: root.is-suggested ? @tr("Save to contacts") : @tr("Save contact");
+                                primary: true;
+                                clicked => {
+                                    root.save-contact();
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            if !root.has-selected : DetailEmptyState {
+                width: parent.width;
+                height: parent.height;
+                icon: Icons.people;
+                title: @tr("Select a contact");
+                description: @tr("View and edit contact details here.");
+                action-label: @tr("New contact");
+                action-icon: Icons.person-add-filled;
+                action => { root.new-contact(); }
+            }
+        }
+    }
+}

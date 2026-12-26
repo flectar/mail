@@ -1,0 +1,1011 @@
+import { ScrollView } from "../scroll-view.slint";
+import { AppTheme, ControlMetrics, MenuMetrics } from "../design-system.slint";
+import { TypeScale } from "../typography.slint";
+import { Icons, MenuLine, MenuRowFace, PopoverSurface, SystemMenu } from "../look.slint";
+import { MenuPlace, PopupMenuEntry } from "menu-entry.slint";
+export { PopupMenuEntry }
+
+// The window's size, which each window keeps here, so that a menu with no
+// room below its button opens above it, as a native menu does, a message's
+// details fit the window, and a phone's date picker centers on the screen.
+// Slint shows a component nothing else of the window's size.
+export global PopupMenuSpace {
+    in-out property <length> window-width: 0px;
+    in-out property <length> window-height: 0px;
+    // What the system's own bars cover at the window's edges on a phone or a
+    // tablet. They take the presses there, so what opens over a page stays
+    // clear of them, as Android's own menus do.
+    in-out property <length> covered-top: 0px;
+    in-out property <length> covered-bottom: 0px;
+    in-out property <length> covered-left: 0px;
+    in-out property <length> covered-right: 0px;
+    // Where the room between them ends, which starts at `covered-left` and
+    // `covered-top`.
+    out property <length> right: root.window-width - root.covered-right;
+    out property <length> bottom: root.window-height - root.covered-bottom;
+
+    // Where a popup goes in that room that would open at `place` of what is at
+    // `origin` in the window, with `edge` left at the room's ends if it can be.
+    // Without bars Slint would move it there itself.
+    public pure function clear-x(place: length, width: length, origin: length, edge: length) -> length {
+        return root.window-width <= 0px ? place
+            : root.within(origin + place, width, root.covered-left, root.right, edge) - origin;
+    }
+    public pure function clear-y(place: length, height: length, origin: length, edge: length) -> length {
+        return root.window-height <= 0px ? place
+            : root.within(origin + place, height, root.covered-top, root.bottom, edge) - origin;
+    }
+    // The height of a popup that would be `height` high.
+    public pure function clear-height(height: length) -> length {
+        return root.window-height <= 0px ? height : min(height, root.bottom - root.covered-top);
+    }
+    pure function within(place: length, size: length, start: length, end: length, edge: length) -> length {
+        return max(start, min(end - size, max(start + edge, min(end - edge - size, place))));
+    }
+
+    // On a phone or a tablet every menu and every list has rows for a finger,
+    // whatever the window's size.
+    in property <bool> touch: Platform.os == OperatingSystemType.android || Platform.os == OperatingSystemType.ios;
+}
+
+// A row of the menu: a line above it when it starts another group, then the
+// entry. A hidden entry takes no room.
+component PopupMenuRow {
+    in property <PopupMenuEntry> entry;
+    // On the page in view and not hidden.
+    in property <bool> shown;
+    in property <bool> highlighted;
+    in property <bool> line-above;
+    in property <bool> compact;
+    in property <bool> inset;
+    in property <bool> check-column;
+    // The row that leads back from a submenu, whose arrow every look shows.
+    in property <bool> back;
+    // What screen readers call the row, its title and its detail unless it
+    // says otherwise.
+    in property <string> accessible-name: root.entry.detail == "" ? root.entry.title
+        : root.entry.title + ", " + root.entry.detail;
+    // The first and the last entry of a group, which some looks round.
+    in property <bool> first;
+    in property <bool> last;
+    // The menu is a right click's.
+    in property <bool> context;
+    // The entry's own menu is open beside this one.
+    in property <bool> opened;
+    // The room above the entry, for the line of a new group.
+    out property <length> above: root.line-room;
+    callback hovered(bool);
+    callback chosen();
+
+    private property <length> row-height: root.compact || PopupMenuSpace.touch ? MenuMetrics.compact-row-height : MenuMetrics.row-height;
+    private property <length> line-room: root.line-above ? MenuMetrics.line-room : 0px;
+    // A look can leave the icons out of a pointer layout's menus.
+    private property <bool> has-icon: (MenuMetrics.icons || root.compact || PopupMenuSpace.touch || root.back) && root.entry.icon.width > 0;
+    private property <bool> has-dot: root.entry.dot.alpha > 0;
+    // Checks and icons sit in a column before the titles, as shadcn's
+    // DropdownMenu has them, and `inset` lines plain titles up with them.
+    private property <bool> leading: root.inset || root.entry.checkable || root.has-icon || root.has-dot;
+    // With `check-column` the checks keep that column and the icons and dots
+    // have the next one, so an entry shows its check beside its icon or dot.
+    private property <length> mark-x: root.check-column ? MenuMetrics.second-mark-x : MenuMetrics.mark-x;
+    private property <bool> shows-mark: root.check-column || !root.entry.checkable;
+    private property <length> title-x: root.check-column ? MenuMetrics.title-x-twice-marked
+        : root.leading ? MenuMetrics.title-x-marked : MenuMetrics.title-x;
+    // A look can fill the highlighted row with the accent, and a checked one
+    // with a color of its own. What stands on the row then takes that look's
+    // ink.
+    private property <bool> lit: MenuMetrics.accent-highlight && root.highlighted;
+    private property <bool> filled: MenuMetrics.fills-checked && root.entry.checkable && root.entry.checked;
+    private property <bool> red: root.entry.destructive && (MenuMetrics.red || (MenuMetrics.compact-red && (root.compact || PopupMenuSpace.touch)));
+    private property <color> foreground: root.lit ? MenuMetrics.highlight-ink
+        : ControlMetrics.contrast && root.entry.disabled ? ControlMetrics.contrast-disabled
+        : ControlMetrics.contrast && root.opened ? ControlMetrics.contrast-fill
+        : (MenuMetrics.fills-checked && root.filled ? MenuMetrics.checked-ink
+                : root.red ? AppTheme.destructive-text : AppTheme.title)
+            .with-alpha(root.entry.disabled ? MenuMetrics.off-strength : 1);
+
+    // The ink of what goes with the title.
+    pure function quiet(ink: color) -> color {
+        return root.lit ? MenuMetrics.highlight-ink
+            : ControlMetrics.contrast && (root.entry.disabled || root.opened) ? root.foreground
+            : MenuMetrics.fills-checked && root.filled ? root.foreground
+            : root.entry.disabled ? (MenuMetrics.off-in-one-ink ? AppTheme.title : ink).with-alpha(MenuMetrics.off-strength)
+            : ink;
+    }
+
+    height: !root.shown ? 0px : root.row-height + root.line-room + 2 * MenuMetrics.row-margin;
+    preferred-width: root.shown ? content.preferred-width : 0px;
+
+    // Across the whole menu, through its padding, or from where the titles
+    // start.
+    if root.line-above && root.shown : MenuLine {
+        x: MenuMetrics.line-from-title ? root.title-x : -MenuMetrics.side;
+        y: MenuMetrics.line-y;
+        width: root.width - self.x - MenuMetrics.line-end;
+    }
+
+    face := MenuRowFace {
+        pressed: entry-hit.pressed;
+        press-x: entry-hit.pressed-x;
+        press-y: entry-hit.pressed-y;
+        highlighted: root.highlighted || (MenuMetrics.second-beside && root.opened && !ControlMetrics.contrast);
+        checked: root.filled;
+        first: root.first;
+        last: root.last;
+        y: root.line-room + MenuMetrics.row-margin;
+        width: root.width;
+        height: root.row-height;
+        visible: root.shown;
+
+        content := HorizontalLayout {
+            padding-left: root.title-x;
+            padding-right: MenuMetrics.end-inset;
+            spacing: MenuMetrics.gap;
+
+            Text {
+                horizontal-stretch: 1;
+                text: root.entry.title;
+                color: root.foreground;
+                font-size: TypeScale.body;
+                font-weight: MenuMetrics.title-weight;
+                vertical-alignment: center;
+                overflow: elide;
+                accessible-role: none;
+            }
+
+            if root.entry.detail != "" : Text {
+                text: root.entry.detail;
+                color: root.quiet(AppTheme.secondary);
+                font-size: TypeScale.caption;
+                vertical-alignment: center;
+                accessible-role: none;
+            }
+
+            if root.entry.submenu != "" : Image {
+                y: (parent.height - self.height) / 2;
+                width: 16px;
+                height: 16px;
+                source: Icons.chevron-right;
+                colorize: root.quiet(MenuMetrics.chevron-ink);
+                image-fit: contain;
+                accessible-role: none;
+            }
+
+            if root.entry.shortcut != "" && !root.compact && (MenuMetrics.context-keys || !root.context) : Text {
+                text: root.entry.shortcut;
+                color: root.quiet(MenuMetrics.key-ink);
+                font-size: MenuMetrics.key-size;
+                letter-spacing: MenuMetrics.key-tracking;
+                vertical-alignment: center;
+                accessible-role: none;
+            }
+        }
+
+        if root.entry.checkable && root.entry.checked : Image {
+            x: MenuMetrics.mark-x;
+            y: (parent.height - self.height) / 2;
+            width: MenuMetrics.mark-size;
+            height: MenuMetrics.mark-size;
+            source: Icons.check;
+            colorize: root.foreground;
+            image-fit: contain;
+            accessible-role: none;
+        }
+
+        if root.has-icon && root.shows-mark : Image {
+            x: root.mark-x;
+            y: (parent.height - self.height) / 2;
+            width: MenuMetrics.mark-size;
+            height: MenuMetrics.mark-size;
+            source: root.entry.icon;
+            colorize: root.red ? root.foreground : root.quiet(AppTheme.secondary);
+            image-fit: contain;
+            accessible-role: none;
+        }
+
+        if root.has-dot && root.shows-mark : Rectangle {
+            x: root.mark-x + (MenuMetrics.mark-size - 10px) / 2;
+            y: (parent.height - self.height) / 2;
+            width: 10px;
+            height: 10px;
+            border-radius: self.height / 2;
+            background: root.entry.dot.with-alpha(root.entry.disabled ? 0.5 : 1);
+            accessible-role: none;
+        }
+
+        entry-hit := TouchArea {
+            enabled: !root.entry.disabled;
+            accessible-role: button;
+            accessible-label: root.accessible-name;
+            accessible-enabled: !root.entry.disabled;
+            accessible-checkable: root.entry.checkable;
+            accessible-checked: root.entry.checked;
+            accessible-expandable: MenuMetrics.second-beside && root.entry.submenu != "";
+            accessible-expanded: MenuMetrics.second-beside && root.opened;
+            accessible-action-default => { root.chosen(); }
+            changed has-hover => { root.hovered(self.has-hover); }
+            clicked => { root.chosen(); }
+        }
+    }
+}
+
+// The entries of one page of a menu, as a list that scrolls and has the keys. A
+// look that opens a second menu beside the first has one list for each.
+component PopupMenuList inherits FocusScope {
+    // As PopupMenu has them.
+    in property <[PopupMenuEntry]> entries;
+    in property <[PopupMenuEntry]> model;
+    in property <[string]> model-titles;
+    in property <[PopupMenuEntry]> trailing;
+    in property <bool> model-disabled;
+    in property <bool> model-titles-disabled;
+    in property <string> model-page;
+    in property <string> model-titles-page;
+    in property <bool> inset;
+    in property <bool> check-column;
+    in property <bool> compact;
+    in property <string> label;
+    in property <string> header;
+    in property <length> max-menu-width;
+    // The menu is a right click's.
+    in property <bool> context;
+    // The page this list shows, and whether its first row leads back from it.
+    in property <string> page;
+    in property <bool> leads-back;
+    in property <string> back-title;
+    // Opened from the keyboard, the first entry is highlighted.
+    in property <bool> from-keyboard;
+    // The entry whose own menu is open beside this one, or -1.
+    in property <int> opened: -1;
+    in-out property <int> highlighted: -1;
+    // The highlight moved by key, which scrolls it into view. The pointer
+    // never scrolls the menu.
+    in-out property <bool> keyboard-moved: root.from-keyboard;
+    // Where the highlighted entry starts.
+    out property <length> lit-top: root.lit-y + scroll.content-y;
+    private property <length> lit-y: MenuMetrics.ends;
+    out property <length> full-width: rows.preferred-width;
+    out property <length> full-height: rows.preferred-height;
+    // An entry that can be chosen, by its place in all the lists.
+    callback chosen(entry: PopupMenuEntry, index: int, keyboard: bool);
+    // The page before, where there is one.
+    callback back(keyboard: bool);
+    // A key closes the menu.
+    callback left();
+    // The pointer is on an entry, which starts at `top`, or the keys moved the
+    // highlight, which has the index -1.
+    callback pointed(entry: PopupMenuEntry, index: int, top: length);
+
+    private property <int> entries-end: root.entries.length;
+    private property <int> titles-start: root.entries-end + root.model.length;
+    private property <int> model-end: root.titles-start + root.model-titles.length;
+    private property <int> count: root.model-end + root.trailing.length;
+
+    init => { root.show-page(root.from-keyboard); }
+
+    // Begins at the top of the page in view.
+    public function show-page(keyboard: bool) {
+        scroll.content-y = 0px;
+        root.highlighted = keyboard ? root.first() : -1;
+    }
+
+    // The lists as one, by index.
+    pure function entry-at(i: int) -> PopupMenuEntry {
+        return i < root.entries-end ? root.entries[i]
+            : i < root.titles-start ? root.from-model(root.model[i - root.entries-end])
+            : i < root.model-end ? root.from-titles(root.model-titles[i - root.titles-start])
+            : root.trailing[i - root.model-end];
+    }
+
+    pure function from-model(entry: PopupMenuEntry) -> PopupMenuEntry {
+        return {
+            id: entry.id,
+            title: entry.title,
+            icon: entry.icon,
+            dot: entry.dot,
+            detail: entry.detail,
+            shortcut: entry.shortcut,
+            group: entry.group,
+            hidden: entry.hidden,
+            disabled: entry.disabled || root.model-disabled,
+            destructive: entry.destructive,
+            checkable: entry.checkable,
+            checked: entry.checked,
+            submenu: entry.submenu,
+            parent: root.model-page,
+        };
+    }
+
+    pure function from-titles(title: string) -> PopupMenuEntry {
+        return { title: title, disabled: root.model-titles-disabled, parent: root.model-titles-page };
+    }
+
+    // What can't be chosen now, but for the commands that are expected in a
+    // right click's menu and for what a menu only says.
+    pure function unavailable(entry: PopupMenuEntry) -> bool {
+        return entry.disabled && (entry.id != "" || entry.submenu != "")
+            && entry.id != "cut" && entry.id != "copy" && entry.id != "copy-selection" && entry.id != "paste"
+            && !(MenuMetrics.context-keeps-rename && (entry.id == "rename-folder" || entry.id == "delete-folder"));
+    }
+
+    pure function shown(i: int) -> bool {
+        return !(MenuMetrics.context-leaves-out && root.context && root.unavailable(root.entry-at(i)))
+            && i >= 0 && i < root.count && !root.entry-at(i).hidden && root.entry-at(i).parent == root.page;
+    }
+
+    // The nearest shown entry before `i`, or -1. Slint functions can't loop,
+    // so this looks back 64 entries in steps of four.
+    pure function before4(i: int) -> int {
+        return root.shown(i - 1) ? i - 1 : root.shown(i - 2) ? i - 2 : root.shown(i - 3) ? i - 3 : root.shown(i - 4) ? i - 4 : -1;
+    }
+
+    pure function before16(i: int) -> int {
+        let a = root.before4(i);
+        if a >= 0 { return a; }
+        let b = root.before4(i - 4);
+        if b >= 0 { return b; }
+        let c = root.before4(i - 8);
+        if c >= 0 { return c; }
+        return root.before4(i - 12);
+    }
+
+    pure function before(i: int) -> int {
+        let a = root.before16(i);
+        if a >= 0 { return a; }
+        let b = root.before16(i - 16);
+        if b >= 0 { return b; }
+        let c = root.before16(i - 32);
+        if c >= 0 { return c; }
+        return root.before16(i - 48);
+    }
+
+    // The nearest shown entry after `i`, or -1.
+    pure function after4(i: int) -> int {
+        return root.shown(i + 1) ? i + 1 : root.shown(i + 2) ? i + 2 : root.shown(i + 3) ? i + 3 : root.shown(i + 4) ? i + 4 : -1;
+    }
+
+    pure function after16(i: int) -> int {
+        let a = root.after4(i);
+        if a >= 0 { return a; }
+        let b = root.after4(i + 4);
+        if b >= 0 { return b; }
+        let c = root.after4(i + 8);
+        if c >= 0 { return c; }
+        return root.after4(i + 12);
+    }
+
+    pure function after(i: int) -> int {
+        let a = root.after16(i);
+        if a >= 0 { return a; }
+        let b = root.after16(i + 16);
+        if b >= 0 { return b; }
+        let c = root.after16(i + 32);
+        if c >= 0 { return c; }
+        return root.after16(i + 48);
+    }
+
+    pure function first() -> int {
+        return root.shown(0) ? 0 : root.after(0);
+    }
+
+    pure function last() -> int {
+        return root.shown(root.count - 1) ? root.count - 1 : root.before(root.count - 1);
+    }
+
+    // A line separates an entry from the shown one before it, when that one
+    // is in another group, and a page's entries from its Back row.
+    pure function line-above(i: int) -> bool {
+        let previous = root.before(i);
+        return previous >= 0 ? root.entry-at(previous).group != root.entry-at(i).group : root.leads-back;
+    }
+
+    pure function starts-group(i: int) -> bool {
+        return root.before(i) < 0 || root.line-above(i);
+    }
+
+    pure function ends-group(i: int) -> bool {
+        let next = root.after(i);
+        return next < 0 || root.entry-at(next).group != root.entry-at(i).group;
+    }
+
+    // Whether an entry has a check, an icon or a dot, from `i` on. A look can
+    // line up the titles of the whole menu when one has. As above, this looks
+    // at 64 entries in steps of four.
+    pure function marked(i: int) -> bool {
+        return root.shown(i) && (root.entry-at(i).checkable || root.entry-at(i).dot.alpha > 0
+            || ((MenuMetrics.icons || root.compact || PopupMenuSpace.touch) && root.entry-at(i).icon.width > 0));
+    }
+
+    pure function marked4(i: int) -> bool {
+        return root.marked(i) || root.marked(i + 1) || root.marked(i + 2) || root.marked(i + 3);
+    }
+
+    pure function marked16(i: int) -> bool {
+        return root.marked4(i) || root.marked4(i + 4) || root.marked4(i + 8) || root.marked4(i + 12);
+    }
+
+    private property <bool> lines-up: root.inset || (MenuMetrics.titles-line-up
+        && (root.marked16(0) || root.marked16(16) || root.marked16(32) || root.marked16(48)));
+
+    // The arrow keys wrap around. Disabled entries can be highlighted but not
+    // chosen, as the WAI-ARIA menu pattern has it.
+    function move-highlight(down: bool) {
+        if down {
+            let next = root.highlighted < 0 ? -1 : root.after(root.highlighted);
+            root.highlighted = next >= 0 ? next : root.first();
+        } else {
+            let previous = root.highlighted < 0 ? -1 : root.before(root.highlighted);
+            root.highlighted = previous >= 0 ? previous : root.last();
+        }
+    }
+
+    function choose(i: int, keyboard: bool) {
+        if root.shown(i) && !root.entry-at(i).disabled {
+            root.chosen(root.entry-at(i), i, keyboard);
+        }
+    }
+
+    function point(i: int, on: bool, top: length) {
+        root.keyboard-moved = false;
+        if on {
+            root.highlighted = i;
+            if MenuMetrics.second-beside {
+                root.pointed(root.entry-at(i), i, top + scroll.content-y);
+            }
+        } else if root.highlighted == i {
+            root.highlighted = -1;
+        }
+    }
+
+    // A key moved the highlight, so a second menu beside this one closes.
+    function moved() {
+        if MenuMetrics.second-beside {
+            root.pointed({}, -1, 0px);
+        }
+    }
+
+    // Keeps the highlighted row in view as the arrow keys move it.
+    function reveal(top: length, height: length, visible: length) {
+        if MenuMetrics.second-beside {
+            root.lit-y = top + height - MenuMetrics.row-height - 2 * MenuMetrics.row-margin;
+        }
+        if !root.keyboard-moved || visible <= 0px {
+            return;
+        }
+        if top - MenuMetrics.ends + scroll.content-y < 0px {
+            scroll.content-y = MenuMetrics.ends - top;
+        } else if top + height + MenuMetrics.ends + scroll.content-y > visible {
+            scroll.content-y = visible - top - height - MenuMetrics.ends;
+        }
+    }
+
+    capture-key-pressed(event) => {
+        root.keyboard-moved = true;
+        if event.text == Key.DownArrow || event.text == Key.UpArrow {
+            root.move-highlight(event.text == Key.DownArrow);
+            root.moved();
+            return accept;
+        }
+        if event.text == Key.Home || event.text == Key.End {
+            root.highlighted = event.text == Key.Home ? root.first() : root.last();
+            root.moved();
+            return accept;
+        }
+        if event.text == Key.Return || event.text == Key.Space {
+            root.choose(root.highlighted, true);
+            return accept;
+        }
+        if event.text == Key.RightArrow && root.shown(root.highlighted) && root.entry-at(root.highlighted).submenu != "" {
+            root.choose(root.highlighted, true);
+            return accept;
+        }
+        if root.page != "" && (event.text == Key.LeftArrow || event.text == Key.Escape) {
+            root.back(true);
+            return accept;
+        }
+        if event.text == Key.Escape || event.text == Key.Tab {
+            root.left();
+            return accept;
+        }
+        reject
+    }
+
+    scroll := ScrollView {
+        x: 1px;
+        y: 1px;
+        width: parent.width - 2px;
+        height: parent.height - 2px;
+        accessible-role: list;
+        accessible-label: root.label;
+        content-height: rows.preferred-height;
+        horizontal-scrollbar-policy: always-off;
+
+        rows := VerticalLayout {
+            width: parent.width;
+            padding-left: MenuMetrics.side;
+            padding-right: MenuMetrics.side;
+            padding-top: MenuMetrics.ends;
+            padding-bottom: MenuMetrics.ends;
+            alignment: start;
+
+            if root.header != "" && root.page == "" : Rectangle {
+                // As wide as the header on one line, so the menu
+                // widens to its widest, inside its edge and
+                // padding, before the header wraps.
+                preferred-width: min(header-width.preferred-width + 2 * MenuMetrics.title-x,
+                    root.max-menu-width - 2 * MenuMetrics.side - 2px);
+                height: header-text.height + 12px + MenuMetrics.line-room;
+                // Placed, so that its width on one line
+                // doesn't become the row's least width.
+                header-width := Text {
+                    x: 0px;
+                    y: 0px;
+                    visible: false;
+                    text: root.header;
+                    font-size: TypeScale.caption;
+                }
+                header-text := Text {
+                    x: MenuMetrics.title-x;
+                    y: 6px;
+                    width: parent.width - 2 * MenuMetrics.title-x;
+                    height: self.preferred-height;
+                    text: root.header;
+                    color: AppTheme.secondary;
+                    font-size: TypeScale.caption;
+                    wrap: char-wrap;
+                    overflow: elide;
+                    max-lines: 3;
+                }
+                // Across the whole menu, through its padding, as
+                // between groups.
+                MenuLine {
+                    x: MenuMetrics.line-from-title ? MenuMetrics.title-x : -MenuMetrics.side;
+                    y: parent.height - MenuMetrics.line-room + MenuMetrics.line-y;
+                    width: parent.width - self.x - MenuMetrics.line-end;
+                }
+            }
+            if root.leads-back : PopupMenuRow {
+                entry: { title: root.back-title, icon: Icons.chevron-left };
+                back: true;
+                shown: true;
+                compact: root.compact;
+                check-column: root.check-column;
+                first: true;
+                last: true;
+                accessible-name: @tr("Back");
+                chosen => { root.back(false); }
+            }
+            for entry[i] in root.entries : PopupMenuRow {
+                entry: entry;
+                shown: root.shown(i);
+                compact: root.compact;
+                inset: root.lines-up;
+                check-column: root.check-column;
+                highlighted: root.highlighted == i;
+                opened: MenuMetrics.second-beside && root.opened == i;
+                line-above: root.line-above(i);
+                first: root.starts-group(i);
+                last: root.ends-group(i);
+                context: root.context;
+                changed highlighted => { if self.highlighted { root.reveal(self.y, self.height, scroll.visible-height); } }
+                hovered(on) => { root.point(i, on, self.y + self.above); }
+                chosen => { root.choose(i, false); }
+            }
+            for entry[i] in root.model : PopupMenuRow {
+                entry: root.from-model(entry);
+                shown: root.shown(root.entries-end + i);
+                compact: root.compact;
+                inset: root.lines-up;
+                check-column: root.check-column;
+                highlighted: root.highlighted == root.entries-end + i;
+                opened: MenuMetrics.second-beside && root.opened == root.entries-end + i;
+                line-above: root.line-above(root.entries-end + i);
+                first: root.starts-group(root.entries-end + i);
+                last: root.ends-group(root.entries-end + i);
+                context: root.context;
+                changed highlighted => { if self.highlighted { root.reveal(self.y, self.height, scroll.visible-height); } }
+                hovered(on) => { root.point(root.entries-end + i, on, self.y + self.above); }
+                chosen => { root.choose(root.entries-end + i, false); }
+            }
+            for title[i] in root.model-titles : PopupMenuRow {
+                entry: root.from-titles(title);
+                shown: root.shown(root.titles-start + i);
+                compact: root.compact;
+                inset: root.lines-up;
+                check-column: root.check-column;
+                highlighted: root.highlighted == root.titles-start + i;
+                opened: MenuMetrics.second-beside && root.opened == root.titles-start + i;
+                line-above: root.line-above(root.titles-start + i);
+                first: root.starts-group(root.titles-start + i);
+                last: root.ends-group(root.titles-start + i);
+                context: root.context;
+                changed highlighted => { if self.highlighted { root.reveal(self.y, self.height, scroll.visible-height); } }
+                hovered(on) => { root.point(root.titles-start + i, on, self.y + self.above); }
+                chosen => { root.choose(root.titles-start + i, false); }
+            }
+            for entry[i] in root.trailing : PopupMenuRow {
+                entry: entry;
+                shown: root.shown(root.model-end + i);
+                compact: root.compact;
+                inset: root.lines-up;
+                check-column: root.check-column;
+                highlighted: root.highlighted == root.model-end + i;
+                opened: MenuMetrics.second-beside && root.opened == root.model-end + i;
+                line-above: root.line-above(root.model-end + i);
+                first: root.starts-group(root.model-end + i);
+                last: root.ends-group(root.model-end + i);
+                context: root.context;
+                changed highlighted => { if self.highlighted { root.reveal(self.y, self.height, scroll.visible-height); } }
+                hovered(on) => { root.point(root.model-end + i, on, self.y + self.above); }
+                chosen => { root.choose(root.model-end + i, false); }
+            }
+        }
+    }
+}
+
+// The app's one menu. Put it anywhere outside a layout, and open it from its
+// button with `open-below`, or at a point with `open-at`. Its entries are
+// data, so an entry that only applies sometimes is `hidden`, and `model` or
+// `model-titles` add entries from a model after the fixed ones. The app draws
+// it, and a look can show the system's own menu with the same entries in its
+// place (docs/design-system.md, Menus).
+export component PopupMenu inherits SystemMenu {
+    in property <[PopupMenuEntry]> entries;
+    // Entries from a model after `entries`.
+    in property <[PopupMenuEntry]> model;
+    // Plain entries from a list of titles after `model`, such as saved
+    // prompts or spelling suggestions.
+    in property <[string]> model-titles;
+    // Disables the `model-titles` entries, such as while a request runs.
+    in property <bool> model-titles-disabled;
+    // Disables the `model` entries.
+    in property <bool> model-disabled;
+    // The pages `model` and `model-titles` are on, as `parent` is for an
+    // entry.
+    in property <string> model-page;
+    in property <string> model-titles-page;
+    // Entries after the ones from a model.
+    in property <[PopupMenuEntry]> trailing;
+    // Lines plain titles up with the checks and icons of other entries.
+    in property <bool> inset;
+    // Gives the checks a column of their own before the icons and dots, for
+    // a menu whose checkable entries have an icon or a dot too, as WinUI's
+    // and AppKit's menus do. Every title then starts after both columns.
+    in property <bool> check-column;
+    in property <bool> compact;
+    // Lines the menu up with the end of its button rather than its start,
+    // for a button at the end of a toolbar.
+    in property <bool> align-end;
+    // The menu's name for screen readers, such as its button's tooltip.
+    in property <string> label;
+    // A line above the first page's entries saying what the menu is for,
+    // such as the address of a link pressed on a phone, in three lines at
+    // most, as shadcn's DropdownMenuLabel heads a menu.
+    in property <string> header;
+    in property <length> min-menu-width: 128px;
+    in property <length> max-menu-width: 360px;
+    in property <length> max-menu-height: 600px;
+    out property <bool> is-open: popup.is-open || root.system-menu-open;
+    // `index` counts within `model` and then `model-titles` for their
+    // entries, and is -1 for the others.
+    callback activated(id: string, index: int);
+
+    // A pointer layout has room for a second menu beside this one. Each use
+    // asks the look first, so nothing of it is left in a look without them.
+    private property <bool> has-room: !root.compact
+        && PopupMenuSpace.window-width > 0px && PopupMenuSpace.window-height > 0px;
+    // The page in view, or the open second menu's, its title, and the entry
+    // that opened it.
+    private property <string> page;
+    private property <string> page-title;
+    private property <int> page-opener: -1;
+    // Where that entry starts in the menu, and whether a key opened its menu.
+    private property <length> opener-top;
+    private property <bool> second-from-keyboard: false;
+    // The entry the pointer came to, whose menu opens once it has rested, or -1
+    // for one without a menu.
+    private property <int> wanted: -1;
+    private property <PopupMenuEntry> wanted-entry;
+    private property <length> wanted-top;
+    private property <bool> from-keyboard: false;
+    private property <length> anchor-start: 0px;
+    private property <length> anchor-end: 0px;
+    // Where the menu's top goes when it opens below, and its bottom when it
+    // opens above.
+    private property <length> anchor-top: 0px;
+    private property <length> anchor-bottom: 0px;
+    private property <bool> prefer-above: false;
+    private property <bool> context: false;
+
+    width: 0px;
+    height: 0px;
+
+    // Opens under a button, from its window position (`absolute-position`)
+    // and size, or over it when there's no room under it. Opened from the
+    // keyboard, the first entry is highlighted.
+    public function open-below(x: length, y: length, width: length, height: length, keyboard: bool) {
+        root.open-popup(MenuPlace.below, x, y, width, height, keyboard);
+    }
+
+    // Opens over a button at the bottom of the window, such as a phone's
+    // floating button, or under it when there's no room over it.
+    public function open-above(x: length, y: length, width: length, height: length, keyboard: bool) {
+        root.open-popup(MenuPlace.above, x, y, width, height, keyboard);
+    }
+
+    // Opens at a point in window coordinates, such as where a right click
+    // landed, and grows up from it when there's no room under it.
+    public function open-at(x: length, y: length, keyboard: bool) {
+        root.open-popup(MenuPlace.at, x, y, 0px, 0px, keyboard);
+    }
+
+    public function close() {
+        popup.close();
+        root.close-system-menu();
+    }
+
+    system-menu-chosen(id, index) => { root.activated(id, index); }
+
+    function open-popup(place: MenuPlace, x: length, y: length, width: length, height: length, keyboard: bool) {
+        if root.system-menus {
+            root.show-system-menu({
+                entries: root.entries,
+                model: root.model,
+                model-titles: root.model-titles,
+                trailing: root.trailing,
+                model-page: root.model-page,
+                model-titles-page: root.model-titles-page,
+                model-disabled: root.model-disabled,
+                model-titles-disabled: root.model-titles-disabled,
+                header: root.header,
+                label: root.label,
+                place: place,
+                x: x,
+                y: y,
+                width: width,
+                height: height,
+                align-end: root.align-end,
+            });
+            return;
+        }
+        // 4 px from its button, or right at a point.
+        let distance = place == MenuPlace.at ? 0px : 4px;
+        root.anchor-start = x - root.absolute-position.x;
+        root.anchor-end = root.anchor-start + width;
+        root.anchor-top = y + height + distance - root.absolute-position.y;
+        root.anchor-bottom = y - distance - root.absolute-position.y;
+        root.prefer-above = place == MenuPlace.above;
+        root.context = place == MenuPlace.at;
+        root.page = "";
+        root.page-opener = -1;
+        root.wanted = -1;
+        root.from-keyboard = keyboard;
+        popup.show();
+    }
+
+    pure function fits-below(height: length) -> bool {
+        return PopupMenuSpace.window-height <= 0px
+            || root.absolute-position.y + root.anchor-top + height <= PopupMenuSpace.bottom - MenuMetrics.edge-room-y;
+    }
+
+    pure function fits-above(height: length) -> bool {
+        return root.absolute-position.y + root.anchor-bottom - height >= PopupMenuSpace.covered-top + MenuMetrics.edge-room-y;
+    }
+
+    pure function opens-above(height: length) -> bool {
+        return root.prefer-above
+            ? root.fits-above(height) || !root.fits-below(height)
+            : !root.fits-below(height) && root.fits-above(height);
+    }
+
+    // Moves what doesn't fit into the window, as Slint does with a popup.
+    pure function fit(place: length, size: length, room: length) -> length {
+        return max(0px, min(place, room - size));
+    }
+
+    // Whether a menu that starts at `x` keeps a look's room to the window's
+    // sides.
+    pure function fits-beside(x: length, width: length) -> bool {
+        return root.absolute-position.x + x >= PopupMenuSpace.covered-left + MenuMetrics.edge-room-x
+            && root.absolute-position.x + x + width <= PopupMenuSpace.right - MenuMetrics.edge-room-x;
+    }
+
+    // With room to keep at the window's sides, a menu that has none on one side
+    // of its button lines up with the button's other side.
+    pure function menu-x(width: length) -> length {
+        let x = root.align-end ? root.anchor-end - width : root.anchor-start;
+        if MenuMetrics.edge-room-x > 0px && PopupMenuSpace.window-width > 0px && !root.fits-beside(x, width) {
+            let other = root.align-end ? root.anchor-start : root.anchor-end - width;
+            if root.fits-beside(other, width) { return other; }
+        }
+        return PopupMenuSpace.clear-x(x, width, root.absolute-position.x, MenuMetrics.edge-room-x);
+    }
+
+    pure function menu-y(height: length) -> length {
+        let y = root.opens-above(height) ? root.anchor-bottom - height : root.anchor-top;
+        return PopupMenuSpace.clear-y(y, height, root.absolute-position.y, MenuMetrics.edge-room-y);
+    }
+
+    // Opens the menu of the entry the pointer last came to beside this one, or
+    // closes the open one when that entry has none.
+    function settle(keyboard: bool) {
+        root.page-opener = root.wanted;
+        root.opener-top = root.wanted-top;
+        root.second-from-keyboard = keyboard;
+        root.page-title = root.wanted-entry.title;
+        root.page = root.wanted >= 0 ? root.wanted-entry.submenu : "";
+    }
+
+    popup := PopupWindow {
+        // With a second menu beside the first the popup covers the window, and
+        // the menus have their places in it. Of two popups Slint tells only the
+        // last one about the pointer, which has to go from one to the other.
+        x: MenuMetrics.second-beside && root.has-room ? -root.absolute-position.x : root.menu-x(self.width);
+        y: MenuMetrics.second-beside && root.has-room ? -root.absolute-position.y : root.menu-y(self.height);
+        width: MenuMetrics.second-beside && root.has-room ? PopupMenuSpace.window-width : clamp(list.full-width + 2px, root.min-menu-width, root.max-menu-width);
+        height: MenuMetrics.second-beside && root.has-room ? PopupMenuSpace.window-height
+            : PopupMenuSpace.clear-height(min(list.full-height + 2px, root.max-menu-height));
+        close-policy: close-on-click-outside;
+        forward-focus: list;
+
+        // Beside the menus. A press there closes them, as one beside a popup
+        // does, and a second menu closes once the pointer has rested there.
+        if MenuMetrics.second-beside && root.has-room : TouchArea {
+            private property <int> wanted: root.wanted;
+            changed wanted => { if root.wanted != root.page-opener { rest.restart(); } }
+            changed has-hover => { if self.has-hover { root.wanted = -1; } }
+            pointer-event(event) => { if event.kind == PointerEventKind.down { popup.close(); } }
+
+            rest := Timer {
+                interval: MenuMetrics.second-after;
+                running: root.wanted != root.page-opener;
+                triggered => { root.settle(false); }
+            }
+        }
+
+        menu := PopoverSurface {
+            x: MenuMetrics.second-beside && root.has-room ? root.fit(root.absolute-position.x + root.menu-x(self.width), self.width, PopupMenuSpace.window-width) : 0px;
+            y: MenuMetrics.second-beside && root.has-room ? root.fit(root.absolute-position.y + root.menu-y(self.height), self.height, PopupMenuSpace.window-height) : 0px;
+            width: MenuMetrics.second-beside && root.has-room ? clamp(list.full-width + 2px, root.min-menu-width, root.max-menu-width) : parent.width;
+            height: MenuMetrics.second-beside && root.has-room ? min(list.full-height + 2px, min(root.max-menu-height, PopupMenuSpace.window-height)) : parent.height;
+            clip: true;
+
+            // The room around its entries.
+            if MenuMetrics.second-beside && root.has-room : TouchArea {
+                changed has-hover => { if self.has-hover { root.wanted = -1; } }
+            }
+
+            list := PopupMenuList {
+                entries: root.entries;
+                model: root.model;
+                model-titles: root.model-titles;
+                trailing: root.trailing;
+                model-disabled: root.model-disabled;
+                model-titles-disabled: root.model-titles-disabled;
+                model-page: root.model-page;
+                model-titles-page: root.model-titles-page;
+                inset: root.inset;
+                check-column: root.check-column;
+                compact: root.compact;
+                context: root.context;
+                max-menu-width: root.max-menu-width;
+                label: root.label;
+                header: root.header;
+                from-keyboard: root.from-keyboard;
+                page: MenuMetrics.second-beside && root.has-room ? "" : root.page;
+                leads-back: !(MenuMetrics.second-beside && root.has-room) && root.page != "";
+                back-title: root.page-title;
+                opened: MenuMetrics.second-beside && root.has-room ? root.page-opener : -1;
+                pointed(entry, index, top) => {
+                    if MenuMetrics.second-beside && root.has-room {
+                        root.wanted = index >= 0 && entry.submenu != "" && !entry.disabled ? index : -1;
+                        root.wanted-entry = entry;
+                        root.wanted-top = top;
+                        root.second-from-keyboard = false;
+                        if index < 0 {
+                            root.settle(false);
+                        } else {
+                            self.focus();
+                        }
+                    }
+                }
+                chosen(entry, index, keyboard) => {
+                    if entry.submenu == "" {
+                        root.finish(entry, index);
+                    } else if MenuMetrics.second-beside && root.has-room {
+                        root.wanted = index;
+                        root.wanted-entry = entry;
+                        root.wanted-top = self.lit-top;
+                        root.settle(keyboard);
+                    } else {
+                        root.page-opener = index;
+                        root.page-title = entry.title;
+                        root.page = entry.submenu;
+                        self.show-page(keyboard);
+                    }
+                }
+                back(keyboard) => {
+                    root.page = "";
+                    self.show-page(false);
+                    self.highlighted = keyboard ? root.page-opener : -1;
+                }
+                left => { popup.close(); }
+            }
+        }
+
+        // An entry's own menu starts beside the entry and 4 px over it. Where
+        // it has no room it goes to the entry's other side, and up from the
+        // entry's end (WinUI's CascadingMenuHelper).
+        if MenuMetrics.second-beside && root.has-room && root.page != "" : PopoverSurface {
+            private property <length> row-y: menu.y + 1px + root.opener-top;
+            private property <length> row-height: MenuMetrics.row-height + 2 * MenuMetrics.row-margin;
+            width: clamp(second.full-width + 2px, root.min-menu-width, root.max-menu-width);
+            height: min(second.full-height + 2px, min(root.max-menu-height, PopupMenuSpace.window-height));
+            x: self.width <= PopupMenuSpace.window-width - (menu.x + menu.width - 1px) ? menu.x + menu.width - 5px
+                : self.width < menu.x + 1px ? menu.x + 5px - self.width
+                : max(0px, PopupMenuSpace.window-width - self.width);
+            y: self.row-y + self.height <= PopupMenuSpace.window-height ? self.row-y
+                : max(0px, self.row-y + self.row-height - self.height);
+            clip: true;
+
+            TouchArea {
+                changed has-hover => { if self.has-hover { root.wanted = root.page-opener; } }
+            }
+
+            second := PopupMenuList {
+                entries: root.entries;
+                model: root.model;
+                model-titles: root.model-titles;
+                trailing: root.trailing;
+                model-disabled: root.model-disabled;
+                model-titles-disabled: root.model-titles-disabled;
+                model-page: root.model-page;
+                model-titles-page: root.model-titles-page;
+                inset: root.inset;
+                check-column: root.check-column;
+                compact: root.compact;
+                context: root.context;
+                max-menu-width: root.max-menu-width;
+                label: root.page-title;
+                from-keyboard: root.second-from-keyboard;
+                page: root.page;
+                init => { self.enter(); }
+                // Not as it closes, when the keys go back to the first menu.
+                changed page => { if self.page != "" { self.enter(); } }
+                changed from-keyboard => { if self.from-keyboard { self.enter(); } }
+                pointed(entry, index, top) => {
+                    // The pointer came over to it, so it stays.
+                    root.wanted = root.page-opener;
+                    if index >= 0 {
+                        self.focus();
+                    }
+                }
+                chosen(entry, index, keyboard) => { root.finish(entry, index); }
+
+                // The keys go to it however it was opened, as in WinUI, so the
+                // left arrow and Escape close this one first.
+                function enter() {
+                    self.show-page(self.from-keyboard);
+                    self.focus();
+                }
+
+                back(keyboard) => {
+                    let opener = root.page-opener;
+                    root.wanted = -1;
+                    root.settle(false);
+                    list.focus();
+                    list.keyboard-moved = true;
+                    list.highlighted = opener;
+                }
+                left => { popup.close(); }
+            }
+        }
+    }
+
+    function finish(entry: PopupMenuEntry, i: int) {
+        let model-start = root.entries.length;
+        let model-end = model-start + root.model.length + root.model-titles.length;
+        popup.close();
+        root.activated(entry.id, i >= model-start && i < model-end ? i - model-start : -1);
+    }
+}
