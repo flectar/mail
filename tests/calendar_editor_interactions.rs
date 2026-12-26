@@ -416,7 +416,7 @@ fn a_finger_scrolls_past_the_description_or_places_its_cursor() {
     let heard = Rc::new(RefCell::new(Vec::new()));
     let told = heard.clone();
     ui.global::<CalendarDescription>()
-        .on_pointer(move |_, _, kind, _| told.borrow_mut().push(kind.to_string()));
+        .on_pointer(move |_, _, kind, _, _| told.borrow_mut().push(kind.to_string()));
     let top = || {
         let item = labelled(&ui, DESCRIPTION).expect("the description shows");
         item.map_to_window(item.geometry().origin).y
