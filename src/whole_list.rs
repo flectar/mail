@@ -53,7 +53,9 @@ impl ListedRow {
     /// what the list calls its mailbox, and `account` names the account.
     fn message(&self, folder: &str, account: &str) -> MailMessage {
         let (thread_id, message_id) = match self.target {
-            MailTarget::Thread(thread_id) | MailTarget::Drafts(thread_id) => (thread_id, None),
+            MailTarget::Thread(thread_id)
+            | MailTarget::Drafts(thread_id)
+            | MailTarget::Scheduled(thread_id) => (thread_id, None),
             MailTarget::Message { id, thread_id } => (thread_id, Some(id)),
         };
         let of_drafts = matches!(self.target, MailTarget::Drafts(_))
@@ -67,6 +69,7 @@ impl ListedRow {
             account: account.to_owned(),
             folder: folder.to_owned(),
             label: label.to_owned(),
+            in_scheduled: matches!(self.target, MailTarget::Scheduled(_)),
             unread: self.unread,
             starred: self.starred,
             labels: self.labels.to_vec(),
@@ -1027,6 +1030,16 @@ mod tests {
         let back = listed.message("Drafts", "Work");
         assert_eq!(MailTarget::of(&back), Some(MailTarget::Drafts(70)));
         assert!(back.rights.unsent);
+        let acts_on = |action| acting(vec![&listed], action, None).unwrap().1.len();
+        assert_eq!(["archive", "spam", "trash"].map(acts_on), [0, 0, 1]);
+        // Nor does one in Scheduled on more than what waits there.
+        let mut scheduled = row(7);
+        scheduled.in_scheduled = true;
+        scheduled.rights = RowRights::ALL.for_drafts(false);
+        let listed = ListedRow::of(&scheduled).unwrap();
+        assert_eq!(listed.target, MailTarget::Scheduled(70));
+        let back = listed.message("Scheduled", "Work");
+        assert_eq!(MailTarget::of(&back), Some(MailTarget::Scheduled(70)));
         let acts_on = |action| acting(vec![&listed], action, None).unwrap().1.len();
         assert_eq!(["archive", "spam", "trash"].map(acts_on), [0, 0, 1]);
         // A row the core doesn't list can't be acted on.

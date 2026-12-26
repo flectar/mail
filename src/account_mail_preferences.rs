@@ -1283,7 +1283,8 @@ fn register_keys_and_reader(app: &AppWindow, state: &Rc<RefCell<InboxState>>, ta
                 let message_id = match target {
                     crate::mail::MailTarget::Message { id, .. } => id,
                     crate::mail::MailTarget::Thread(thread_id)
-                    | crate::mail::MailTarget::Drafts(thread_id) => {
+                    | crate::mail::MailTarget::Drafts(thread_id)
+                    | crate::mail::MailTarget::Scheduled(thread_id) => {
                         core.get_latest_thread_body(thread_id)
                             .await
                             .map_err(|e| e.to_string())?
@@ -1493,7 +1494,8 @@ pub(super) fn attach_reader(
                 let message_id = match target {
                     crate::mail::MailTarget::Message { id, .. } => id,
                     crate::mail::MailTarget::Thread(thread_id)
-                    | crate::mail::MailTarget::Drafts(thread_id) => {
+                    | crate::mail::MailTarget::Drafts(thread_id)
+                    | crate::mail::MailTarget::Scheduled(thread_id) => {
                         core.get_latest_thread_body(thread_id)
                             .await
                             .map_err(|e| e.to_string())?

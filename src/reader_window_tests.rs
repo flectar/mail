@@ -1342,28 +1342,7 @@ fn a_search_saved_in_drafts_looks_there_again() {
 fn delete_in_drafts_leaves_the_mail_a_draft_answers() {
     let (inbox, events) = inbox_with_events();
     add_two_drafts(&inbox);
-    write(
-        &inbox,
-        "INSERT INTO folders (id,account_id,path,role) VALUES (4,1,'Trash','trash')",
-    );
-    crate::undo::install(
-        &inbox.app,
-        &inbox.state,
-        inbox.runtime.handle(),
-        ExternalUrlOpener::new(|_| Ok(())),
-    );
-    let homes = || {
-        inbox
-            .runtime
-            .block_on(inbox.core.file_core().db.read(|conn| {
-                let mut homes =
-                    conn.prepare("SELECT folder_id FROM messages WHERE thread_id = 1 ORDER BY id")?;
-                Ok(homes
-                    .query_map([], |row| row.get::<_, i64>(0))?
-                    .collect::<Result<Vec<_>, _>>()?)
-            }))
-            .unwrap()
-    };
+    add_trash_and_undo(&inbox);
     let drafts = Scope::Unified(StandardMailbox::Drafts);
     let notice = inbox.app.global::<Notice>();
     let undone = || {
@@ -1373,9 +1352,9 @@ fn delete_in_drafts_leaves_the_mail_a_draft_answers() {
         let message = notice.get_message();
         assert_eq!(message.key, "{} messages moved to Trash.");
         assert_eq!(message.argument, "2");
-        assert_eq!(homes(), [1, 4, 4]);
+        assert_eq!(homes(&inbox), [1, 4, 4]);
         notice.invoke_act();
-        until(&inbox, &events, || homes() == [1, 3, 3]);
+        until(&inbox, &events, || homes(&inbox) == [1, 3, 3]);
         until(&inbox, &events, || !notice.get_shown());
     };
 
@@ -1394,6 +1373,183 @@ fn delete_in_drafts_leaves_the_mail_a_draft_answers() {
     assert_eq!(MailTarget::of(&own), Some(MailTarget::Drafts(1)));
     window(1).invoke_message_action("trash".into());
     undone();
+}
+
+/// Delete in Scheduled takes the scheduled message of a conversation, after
+/// the question for one message, and leaves the mail and the drafts beside it,
+/// from the list and from a window of its own. Undo brings it back.
+#[test]
+fn delete_in_scheduled_leaves_the_rest_of_the_conversation() {
+    let (inbox, events) = inbox_with_events();
+    add_two_drafts(&inbox);
+    add_trash_and_undo(&inbox);
+    let notice = inbox.app.global::<Notice>();
+    let deleted = || {
+        until(&inbox, &events, || inbox.app.get_send_trash_open());
+        assert_eq!(inbox.app.get_send_trash_kind(), "message");
+        assert_eq!(homes(&inbox), [1, 3, 3]);
+        inbox.app.set_send_trash_open(false);
+        inbox.app.invoke_send_trash_confirmed();
+        until(&inbox, &events, || {
+            notice.get_shown() && notice.get_action() == "undo"
+        });
+        let message = notice.get_message();
+        assert_eq!(message.key, "{} messages moved to Trash.");
+        assert_eq!(message.argument, "1");
+        assert_eq!(homes(&inbox), [1, 4, 3]);
+        notice.invoke_act();
+        until(&inbox, &events, || homes(&inbox) == [1, 3, 3]);
+        until(&inbox, &events, || !notice.get_shown());
+    };
+
+    schedule(&inbox, 3, 2);
+    let row = list(&inbox, Scope::Scheduled);
+    let handle = inbox.runtime.handle();
+    perform_mail_list_action(&inbox.app, &inbox.state, handle, row.id, "trash", false).unwrap();
+    deleted();
+
+    // The window stays with Scheduled while the main window shows the Inbox.
+    schedule(&inbox, 3, 2);
+    let row = list(&inbox, Scope::Scheduled);
+    inbox.app.global::<ReaderWindows>().invoke_open(row.id);
+    let inbox_row = list(&inbox, Scope::UNIFIED_INBOX);
+    assert_eq!(MailTarget::of(&inbox_row), Some(MailTarget::Thread(1)));
+    reader_window::list_changed();
+    let own = || MailTarget::of(&reader_window::row(1).unwrap());
+    assert_eq!(own(), Some(MailTarget::Scheduled(1)));
+    reader_window::load_now(1, &inbox.runtime);
+    assert_eq!(own(), Some(MailTarget::Scheduled(1)));
+    window(1).invoke_message_action("trash".into());
+    deleted();
+}
+
+/// Trash, and Undo in the notice.
+fn add_trash_and_undo(inbox: &Inbox) {
+    write(
+        inbox,
+        "INSERT INTO folders (id,account_id,path,role) VALUES (4,1,'Trash','trash')",
+    );
+    crate::undo::install(
+        &inbox.app,
+        &inbox.state,
+        inbox.runtime.handle(),
+        ExternalUrlOpener::new(|_| Ok(())),
+    );
+}
+
+/// The folder of each message of conversation 1.
+fn homes(inbox: &Inbox) -> Vec<i64> {
+    inbox
+        .runtime
+        .block_on(inbox.core.file_core().db.read(|conn| {
+            let mut homes =
+                conn.prepare("SELECT folder_id FROM messages WHERE thread_id = 1 ORDER BY id")?;
+            Ok(homes
+                .query_map([], |row| row.get::<_, i64>(0))?
+                .collect::<Result<Vec<_>, _>>()?)
+        }))
+        .unwrap()
+}
+
+/// A row in Scheduled stands for each scheduled message of its conversation,
+/// and the question says how many there are.
+#[test]
+fn delete_in_scheduled_takes_each_scheduled_message() {
+    let (inbox, events) = inbox_with_events();
+    add_two_drafts(&inbox);
+    add_trash_and_undo(&inbox);
+    schedule(&inbox, 3, 2);
+    schedule(&inbox, 4, 5);
+    let row = list(&inbox, Scope::Scheduled);
+    let handle = inbox.runtime.handle();
+    perform_mail_list_action(&inbox.app, &inbox.state, handle, row.id, "trash", false).unwrap();
+    until(&inbox, &events, || inbox.app.get_send_trash_open());
+    assert_eq!(inbox.app.get_send_trash_kind(), "several");
+    assert_eq!(inbox.app.get_send_trash_count(), 2);
+    inbox.app.invoke_send_trash_confirmed();
+    let notice = inbox.app.global::<Notice>();
+    until(&inbox, &events, || notice.get_shown());
+    assert_eq!(notice.get_message().argument, "2");
+    assert_eq!(homes(&inbox), [1, 4, 4]);
+}
+
+/// Scheduled offers neither Archive nor Spam, and in Gmail no other folder.
+/// The keys for them do nothing there. Marks are the conversation's.
+#[test]
+fn scheduled_offers_only_where_a_draft_can_go() {
+    let inbox = inbox();
+    add_two_drafts(&inbox);
+    write(
+        &inbox,
+        "INSERT INTO folders (id,account_id,path,role)
+         VALUES (4,1,'Archive','archive'), (5,1,'Trash','trash'), (6,1,'Spam','spam')",
+    );
+    schedule(&inbox, 3, 2);
+    for grouping in [MailGrouping::Conversations, MailGrouping::Messages] {
+        inbox.core.set_grouping(grouping);
+        inbox.state.borrow_mut().grouping = grouping;
+        let row = list(&inbox, Scope::Scheduled);
+        let limits = crate::mail_limits::of(&row);
+        assert!(limits.no_archive && limits.no_spam, "{grouping:?}");
+        assert!(!limits.no_moving && !limits.no_trash && !limits.no_starring);
+        for action in ["archive", "spam"] {
+            let handle = inbox.runtime.handle();
+            perform_mail_list_action(&inbox.app, &inbox.state, handle, row.id, action, false)
+                .unwrap();
+        }
+        assert!(!inbox.app.global::<Notice>().get_shown());
+    }
+    inbox.core.set_grouping(MailGrouping::Conversations);
+    inbox.state.borrow_mut().grouping = MailGrouping::Conversations;
+
+    let row = list(&inbox, Scope::Scheduled);
+    let read = inbox.runtime.block_on(inbox.core.perform_on_each(
+        ActionKind::MarkRead,
+        vec![MailTarget::of(&row).unwrap()],
+        None,
+    ));
+    assert!(matches!(read[..], [Ok(Acted::Done { .. })]), "{read:?}");
+    assert!(!list(&inbox, Scope::UNIFIED_INBOX).unread);
+
+    write(
+        &inbox,
+        "UPDATE accounts SET mail_protocol='gmail', provider='gmail'",
+    );
+    let limits = crate::mail_limits::of(&list(&inbox, Scope::Scheduled));
+    assert!(limits.no_moving && !limits.no_trash);
+}
+
+/// A search begun in Scheduled finds mail of every folder, so its rows are
+/// whole conversations.
+#[test]
+fn a_search_from_scheduled_lists_whole_conversations() {
+    let inbox = inbox();
+    add_two_drafts(&inbox);
+    schedule(&inbox, 3, 2);
+    let target = || MailTarget::of(&list(&inbox, Scope::Scheduled));
+    assert_eq!(target(), Some(MailTarget::Scheduled(1)));
+    inbox.state.borrow_mut().query = "plan".into();
+    assert_eq!(target(), Some(MailTarget::Thread(1)));
+}
+
+/// A window from Scheduled stands for the whole conversation once nothing of
+/// it waits there.
+#[test]
+fn a_window_from_scheduled_goes_on_with_the_conversation() {
+    let inbox = inbox();
+    add_two_drafts(&inbox);
+    schedule(&inbox, 3, 2);
+    let row = list(&inbox, Scope::Scheduled);
+    inbox.app.global::<ReaderWindows>().invoke_open(row.id);
+    let own = || {
+        reader_window::load_now(1, &inbox.runtime);
+        let row = reader_window::row(1).unwrap();
+        (MailTarget::of(&row).unwrap(), row.rights.archive)
+    };
+    assert_eq!(own(), (MailTarget::Scheduled(1), false));
+    let cancelled = inbox.core.cancel_scheduled_send(3);
+    inbox.runtime.block_on(cancelled).unwrap();
+    assert_eq!(own(), (MailTarget::Thread(1), true));
 }
 
 /// A read that began for the Inbox isn't the one Drafts waits for, as it opens

@@ -3142,6 +3142,7 @@ mod tests {
             can_unsubscribe: false,
             can_block: false,
             in_drafts: false,
+            in_scheduled: false,
             in_shared_mailbox: false,
             sender_blocked: false,
             invitation: None,

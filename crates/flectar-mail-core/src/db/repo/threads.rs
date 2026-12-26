@@ -590,6 +590,25 @@ pub fn drafts_of(conn: &Connection, thread_id: i64) -> Result<Vec<i64>> {
     Ok(drafts)
 }
 
+/// The messages that conversation `thread_id` has in Scheduled, as that lists
+/// them.
+pub fn scheduled_of(conn: &Connection, thread_id: i64) -> Result<Vec<i64>> {
+    let mut statement = conn.prepare_cached(&format!(
+        "SELECT m.id FROM messages m
+         WHERE m.thread_id = ?1
+           AND (m.is_draft = 1
+                AND EXISTS (SELECT 1 FROM pending_actions pa
+                            WHERE pa.message_id = m.id AND {SCHEDULED_SEND})
+                OR EXISTS (SELECT 1 FROM folders home
+                           WHERE home.id = m.folder_id AND home.role = ?2))
+         ORDER BY m.id"
+    ))?;
+    let scheduled = statement
+        .query_map(params![thread_id, roles::SCHEDULED], |row| row.get(0))?
+        .collect::<rusqlite::Result<_>>()?;
+    Ok(scheduled)
+}
+
 /// Message `m` is in one of `folders` as their lists show mail: a folder of
 /// its own or, in a Gmail or JMAP account, another folder or label. `folders`
 /// completes a comparison with a folder's id, `= ?2` or `IN (SELECT ...)`.
@@ -2622,6 +2641,46 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// The scheduled messages of the conversations are those Scheduled lists
+    /// without conversations: drafts whose send waits, and mail in a server's
+    /// Scheduled mailbox.
+    #[test]
+    fn a_conversations_scheduled_messages_are_those_scheduled_lists() {
+        let conn = crate::db::repo::counts::tests::varied_mailbox();
+        conn.execute_batch(
+            "INSERT INTO pending_actions (account_id, kind, message_id, payload, created_at)
+             SELECT account_id, 'send', id, json_object('scheduled', id % 3 > 0), 1
+             FROM messages WHERE is_draft = 1;
+             INSERT INTO folders (id, account_id, path, role) VALUES (18, 1, 'Later', 'scheduled');
+             UPDATE messages SET folder_id = 18 WHERE account_id = 1 AND id % 13 = 0;",
+        )
+        .unwrap();
+        let everything = ListArgs {
+            limit: 100_000,
+            ..scope(View::Scheduled)
+        };
+        let page = messages_sql(&everything, None, ALONG_THE_TIMELINE);
+        let mut listed = listed_in_steps(&conn, page).0;
+        listed.sort_unstable();
+        let threads = conn
+            .prepare("SELECT id FROM threads")
+            .unwrap()
+            .query_map([], |row| row.get(0))
+            .unwrap()
+            .collect::<rusqlite::Result<Vec<i64>>>()
+            .unwrap();
+        let mut found = Vec::new();
+        for thread in threads {
+            found.extend(scheduled_of(&conn, thread).unwrap());
+        }
+        found.sort_unstable();
+        assert_eq!(found, listed);
+        let drafts = "SELECT COUNT(*) FROM messages WHERE id = ?1 AND is_draft = 1";
+        let is_draft = |id: &&i64| conn.query_row(drafts, [**id], |row| row.get(0)).unwrap();
+        let drafts = listed.iter().filter(is_draft).count();
+        assert!(0 < drafts && drafts < listed.len());
     }
 
     /// Every kind of list that something holds the mail of.

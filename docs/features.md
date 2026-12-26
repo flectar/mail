@@ -1578,9 +1578,11 @@ shows while it holds one unless you
 [choose otherwise](#mailboxes-in-the-sidebar).
 Open one to send it now, pick another time, or **Cancel send**, which makes it
 a draft again. Moving a scheduled message, or a conversation with one, to
-Trash cancels the send, so Flectar Mail asks first. **Undo** brings the mail
-back, but not the schedule. Other moves of a conversation leave its scheduled
-message where it is, and a scheduled message on its own moves only to Trash.
+Trash cancels the send, so Flectar Mail asks first. In Scheduled, only the
+scheduled message goes there, and the rest of its conversation stays where it
+is. **Undo** brings the mail back, but not the schedule. Other moves of a
+conversation leave its scheduled message where it is, and a scheduled message
+on its own moves only to Trash.
 Deleting a scheduled message for good, also by emptying Trash, cancels its
 send. A message that is being sent can't be deleted until it has gone out.
 

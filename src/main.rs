@@ -7851,9 +7851,11 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
                         .find(|message| message.id == id)
                         .and_then(MailTarget::of)
                     {
-                        Some(MailTarget::Thread(thread) | MailTarget::Drafts(thread)) => {
-                            threads.push(thread)
-                        }
+                        Some(
+                            MailTarget::Thread(thread)
+                            | MailTarget::Drafts(thread)
+                            | MailTarget::Scheduled(thread),
+                        ) => threads.push(thread),
                         Some(MailTarget::Message { id, .. }) => messages.push(id),
                         None => {}
                     }
