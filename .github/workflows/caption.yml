@@ -1,0 +1,32 @@
+name: Windows caption
+# Temporary, on a throwaway branch: asks Windows about a plain window's title bar. It needs no secret.
+on:
+  push:
+    branches: [tmp/probe-windows-caption]
+permissions:
+  contents: read
+jobs:
+  ask:
+    name: Ask ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-2025, windows-2022]
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+      - shell: pwsh
+        run: |
+          python -m pip install --quiet pillow
+          New-Item -ItemType Directory out | Out-Null
+          cd out
+          python ../caption.py
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: always()
+        with:
+          name: caption-${{ matrix.os }}
+          path: out
+          retention-days: 4
