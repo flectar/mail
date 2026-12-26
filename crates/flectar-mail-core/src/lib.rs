@@ -14109,9 +14109,11 @@ impl Core {
             .await
         {
             Ok(t) => Ok(t),
-            // Scope not yet consented (or refresh token stale): widen consent
-            // in the browser, then mint the Graph token again.
-            Err(CoreError::NeedsReauth) => {
+            // Scope not yet consented (or the refresh token stale or lost):
+            // widen consent in the browser, then mint the Graph token again.
+            Err(error)
+                if matches!(error, CoreError::NeedsReauth) || credentials::is_missing(&error) =>
+            {
                 self.grant_graph_feature(&account, scopes, open_url).await?;
                 self.tokens
                     .access_token_for_scope(account_id, Provider::Microsoft, &scope)

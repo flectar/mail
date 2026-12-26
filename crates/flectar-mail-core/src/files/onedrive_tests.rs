@@ -7,7 +7,7 @@ use super::{
     CollisionPolicy, ConnectionSettings, DriveContents, FileClient, FileNode, store, sync,
 };
 use crate::Core;
-use crate::accounts::credentials::DevelopmentFileCredentialStore;
+use crate::accounts::credentials::{DevelopmentFileCredentialStore, Slot};
 use crate::config::Paths;
 use crate::graph::test_server::grant;
 use crate::models::{AuthKind, MailProtocol, Provider};
@@ -1667,6 +1667,50 @@ async fn a_cancelled_sign_in_connects_nothing() {
         .unwrap();
     assert_eq!(settings, ConnectionSettings::default());
     assert!(drive.lock().unwrap().requests.is_empty());
+}
+
+#[tokio::test]
+async fn a_lost_sign_in_leads_to_a_new_one() {
+    let drive = drive(|_| {}).await;
+    let profile = profile(&drive).await;
+    let mut files = profile.connected().await;
+    profile
+        .core
+        .credentials
+        .delete(profile.account, Slot::OAuthBundle)
+        .unwrap();
+    profile
+        .core
+        .tokens
+        .forget_graph_files(profile.account)
+        .await;
+    // The view offers to connect it again.
+    let error = profile
+        .run(&mut files, "refresh", "", "")
+        .await
+        .unwrap_err();
+    assert_eq!(error, super::onedrive::RECONNECT);
+    assert!(files.client.is_none());
+
+    let _registration = crate::oauth::providers::TestRegistration::new();
+    let opened = Arc::new(Mutex::new(false));
+    let (core, page) = (profile.core.clone(), opened.clone());
+    let error = profile
+        .core
+        .authorize_onedrive_files(profile.account, move |_| {
+            *page.lock().unwrap() = true;
+            tokio::spawn(async move {
+                // Once the app waits for the browser.
+                tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+                core.cancel_oauth();
+            });
+            Ok(())
+        })
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(error.ends_with("sign-in cancelled"), "{error}");
+    assert!(*opened.lock().unwrap());
 }
 
 #[tokio::test]
