@@ -1,5 +1,6 @@
 use super::super::parse_message;
 use super::*;
+use crate::models::SenderVerification;
 
 /// What `results` in the server's field say of mail from hello@mail.shop.example.
 fn doubt(results: &str) -> Option<SenderDoubt> {
@@ -80,6 +81,90 @@ fn a_bounce_or_mail_another_system_received_first_has_no_line() {
              dmarc=none action=none header.from=mail.shop.example; compauth=none reason=405"
         ),
         UNCONFIRMED
+    );
+}
+
+/// What a field without a server's name says of mail from
+/// hello@mail.shop.example, and who it confirms.
+fn unnamed(field: &str) -> (Option<DoubtReason>, SenderVerification) {
+    let raw = format!(
+        "Authentication-Results: {field}\r\n\
+         From: Shop <hello@mail.shop.example>\r\nSubject: hi\r\n\r\nbody"
+    );
+    let headers = parse_message(raw.as_bytes()).unwrap().headers;
+    let reason = headers.sender_doubt.map(|doubt| doubt.reason);
+    (reason, headers.sender_verification)
+}
+
+/// The five examples of
+/// https://learn.microsoft.com/en-us/defender-office-365/email-authentication-about
+/// with other domains.
+#[test]
+fn microsofts_examples_with_a_domain_between_the_results_are_read() {
+    let another = "spf=none (sender IP is 192.0.2.8)\r\n  \
+         smtp.mailfrom=example.org; mail.shop.example; dkim=pass\r\n  \
+         (signature was verified) header.d=example.org;\r\n  \
+         mail.shop.example; dmarc=none action=none header.from=mail.shop.example;\r\n  \
+         compauth=fail reason=001";
+    let no_records = "spf=none (sender IP is 192.0.2.4)\r\n  \
+         smtp.mailfrom=mail.shop.example; example.net; dkim=none\r\n  \
+         (message not signed) header.d=none; example.net; dmarc=none\r\n  \
+         action=none header.from=mail.shop.example; compauth=fail reason=001";
+    let own_spf = "spf=pass (sender IP is 192.0.2.4)\r\n  \
+         smtp.mailfrom=mail.shop.example; example.net; dkim=none\r\n  \
+         (message not signed) header.d=none; example.net; dmarc=bestguesspass\r\n  \
+         action=none header.from=mail.shop.example; compauth=pass reason=109";
+    let own_signature = "spf=none (sender IP is 192.0.2.4)\r\n  \
+         smtp.mailfrom=mail.shop.example; example.net; dkim=pass\r\n  \
+         (signature was verified) header.d=outbound.mail.shop.example;\r\n  \
+         example.net; dmarc=bestguesspass action=none\r\n  \
+         header.from=mail.shop.example; compauth=pass reason=109";
+    for (field, expected) in [
+        (another, through("example.org")),
+        (no_records, UNCONFIRMED),
+        (own_spf, None),
+        (own_signature, None),
+        // The page has the first one again at its end.
+        (another, through("example.org")),
+    ] {
+        assert_eq!(unnamed(field).0, expected, "{field}");
+    }
+}
+
+#[test]
+fn a_domain_between_the_results_confirms_nobody_and_adds_no_line() {
+    for field in [
+        "spf=pass smtp.mailfrom=shop.example; Example.net; dkim=pass header.d=shop.example; \
+         example.net; dmarc=pass action=none header.from=mail.shop.example; compauth=pass reason=100",
+        // Microsoft's own check passed, whatever the others say.
+        "spf=fail smtp.mailfrom=lists.example.org; example.net; dkim=fail header.d=shop.example; \
+         example.net; dmarc=fail action=oreject header.from=mail.shop.example; \
+         compauth=pass reason=130",
+    ] {
+        assert_eq!(unnamed(field), (None, SenderVerification::None), "{field}");
+    }
+}
+
+#[test]
+fn only_one_plain_domain_may_stand_between_the_results() {
+    for word in [
+        "example.net; dkim=none; example.com",
+        "a@example.net",
+        "example.net (a)",
+        "example.net a",
+        "example",
+        "\"example.net\"",
+    ] {
+        let field = format!(
+            "spf=pass smtp.mailfrom=mail.shop.example; {word}; \
+             dmarc=none action=none header.from=mail.shop.example"
+        );
+        assert_eq!(unnamed(&field).0, UNCLEAR, "{word}");
+    }
+    // A server that names itself writes none.
+    all(
+        UNCLEAR,
+        &["spf=pass smtp.mailfrom=mail.shop.example; example.net; dkim=none"],
     );
 }
 
@@ -227,8 +312,24 @@ fn a_check_that_could_not_run_is_unclear() {
         &[
             "spf=temperror smtp.mailfrom=shop.example; dkim=none",
             "spf=none; dkim=temperror header.d=shop.example",
+            "spf=temperror smtp.mailfrom=bounce.shop.example; dkim=none",
+            "spf=fail smtp.mailfrom=shop.example; dmarc=temperror action=none \
+             header.from=mail.shop.example",
+            "spf=fail smtp.mailfrom=shop.example; dmarc=none action=temperror \
+             header.from=mail.shop.example",
             // Something passed, and the server doesn't say for whom.
             "spf=pass; dkim=none",
+        ],
+    );
+}
+
+#[test]
+fn a_check_of_another_domain_that_could_not_run_does_not_count() {
+    all(
+        UNCONFIRMED,
+        &[
+            "spf=fail smtp.mailfrom=shop.example; dkim=temperror header.d=example.org",
+            "spf=temperror smtp.mailfrom=lists.example.org; dkim=none",
         ],
     );
 }

@@ -163,6 +163,13 @@ fn an_older_message_has_its_header_read_once() {
     assert_eq!(header_to_read(&conn, id).unwrap(), None);
     assert_eq!(detail(&conn, id), Some(unconfirmed()));
 
+    // Nor is the file of a message whose header arrived with it.
+    conn.execute("DELETE FROM sender_doubts", []).unwrap();
+    let passed = "Authentication-Results: mx.google.com; spf=pass smtp.mailfrom=shop.example\r\n";
+    note(&conn, id, &headers(passed)).unwrap();
+    assert_eq!(header_to_read(&conn, id).unwrap(), None);
+    assert_eq!(detail(&conn, id), None);
+
     // It goes with the message.
     super::super::messages::delete(&conn, id).unwrap();
     let left: i64 = conn

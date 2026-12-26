@@ -1968,7 +1968,7 @@ your server finds something wrong, a line above the message says so:
 **Details** names the checks that failed. In a Microsoft account, the server's
 own combined result counts more than any single check. The line never moves or
 hides the message, and shows in Spam too, but not in Sent, for drafts or for
-mail kept on this device.
+mail kept on this device. A printed message has the line under its sender.
 
 As with [remote images](#remote-images), Flectar Mail reads these results only
 in Gmail and Microsoft accounts, whose servers put their own at the top of each

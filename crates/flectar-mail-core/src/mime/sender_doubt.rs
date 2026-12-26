@@ -8,26 +8,33 @@
 //! through another domain gets that domain's name.
 
 use super::authentication::{AuthenticationResult, AuthenticationResults};
-use super::{dkim_domain, domain_of, domains_aligned};
-use crate::models::{DoubtReason, FailedChecks, SenderDoubt, SenderVerification};
+use super::{dkim_domain, domain_of, domains_aligned, sender_verification};
+use crate::models::{Address, DoubtReason, FailedChecks, SenderDoubt};
 
-/// What `field`, which reads as `read`, says against `from_domain`, the domain
-/// of the From address. None when nothing does, or the sender is `confirmed`.
+/// What `field`, which reads as `read`, says against the domain of `from`. None
+/// when nothing does, or the field confirms the sender.
 pub(super) fn sender_doubt(
     field: &str,
     read: Option<&AuthenticationResults>,
-    from_domain: &str,
-    confirmed: SenderVerification,
+    from: Option<&Address>,
 ) -> Option<SenderDoubt> {
-    if field.trim().is_empty() || from_domain.is_empty() || confirmed.is_verified() {
+    let from_domain = from.map_or("", |from| domain_of(&from.email));
+    if field.trim().is_empty() || from_domain.is_empty() {
         return None;
     }
-    let Some(read) = read else {
+    let past_receiver = match read {
+        Some(_) => None,
+        None => AuthenticationResults::read_past_receiver(field),
+    };
+    let Some(read) = read.or(past_receiver.as_ref()) else {
         return Some(SenderDoubt {
             reason: DoubtReason::Unclear,
             failed: FailedChecks::default(),
         });
     };
+    if sender_verification(&read.results, from).is_verified() {
+        return None;
+    }
     let reason = reason(&read.results, from_domain)?;
     let failed = |method| {
         read.results
@@ -108,8 +115,20 @@ fn reason(results: &[AuthenticationResult], from_domain: &str) -> Option<DoubtRe
     if own || gave("compauth", "softpass") {
         return None;
     }
-    let undecided = |method| gave(method, "temperror");
-    if !passed.is_empty() || ["spf", "dkim", "dmarc"].into_iter().any(undecided) {
+    // A check that couldn't run leaves it open when it was the sender's own.
+    // Microsoft gives DMARC's error as "action" too.
+    let own_domain = |domain: Option<String>| {
+        domain.is_some_and(|domain| same_organization(&domain, from_domain))
+    };
+    let undecided = results.iter().any(|result| {
+        result.gave("dmarc", "temperror")
+            || result.gave("spf", "temperror") && own_domain(spf_domain(result))
+            || result.gave("dkim", "temperror")
+                && own_domain(dkim_domain(result).and_then(host_name))
+    }) || dmarc
+        .and_then(|dmarc| dmarc.property("action"))
+        .is_some_and(|action| action.eq_ignore_ascii_case("temperror"));
+    if !passed.is_empty() || undecided {
         return Some(DoubtReason::Unclear);
     }
     // Every message from outside has an SPF result. Without one the server
@@ -124,6 +143,8 @@ fn reason(results: &[AuthenticationResult], from_domain: &str) -> Option<DoubtRe
 /// did as "action", where "oreject" is a rejection it overrode. "pct.reject"
 /// asks for quarantine, as the domain spared this message the rejection, and
 /// "pct.quarantine" for nothing (RFC 7489 section 6.6.4).
+/// Gmail doesn't say whether "p" or "sp", the policy for subdomains, applied. So
+/// a subdomain that "sp=NONE" leaves alone counts as strict when "p" is.
 fn asks_for_strictness(dmarc: &AuthenticationResult) -> bool {
     if !dmarc.gave("dmarc", "fail") {
         return false;
@@ -159,9 +180,11 @@ fn host_name(value: &str) -> Option<String> {
     (domain.len() <= 253 && domain.contains('.') && domain.chars().all(plain)).then_some(domain)
 }
 
-/// Whether two domains belong to one organization, as relaxed alignment asks
-/// (RFC 9989): mail.example.com and bounce.example.com do. This only keeps a
-/// line away. Who counts as confirmed goes by the stricter `domains_aligned`.
+/// Whether two domains belong to one organization: mail.example.com and
+/// bounce.example.com do. This is close to relaxed alignment, which finds the
+/// organization with DNS queries (RFC 9989 section 4.10). The public suffix
+/// list stands in for them, as in RFC 7489 section 3.2. This only keeps a line
+/// away. Who counts as confirmed goes by the stricter `domains_aligned`.
 fn same_organization(a: &str, b: &str) -> bool {
     let registered = |domain: &str| {
         let domain = domain.trim().trim_end_matches('.').to_lowercase();

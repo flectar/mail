@@ -1,5 +1,5 @@
-//! The page a message prints as: its subject, sender, recipients and date, and then the message
-//! with the pictures that its reader shows.
+//! The page a message prints as: its subject, sender, recipients and date, what the line above it
+//! says of the sender, and then the message with the pictures that its reader shows.
 
 use crate::email_document::{Pictures, PrintedPage, append_escaped, print_html};
 use crate::mail::MailMessage;
@@ -26,6 +26,7 @@ pub(crate) fn of(app: &AppWindow, message: &MailMessage, pictures: Pictures) -> 
         &ui_language::selected_language(language).replace('_', "-"),
         &subject,
         &crate::mail_render_projection::message_details(message),
+        crate::sender_warning::sentence(app, message).as_deref(),
         [
             line(UiMessage::detail("From: {}", HEADER_VALUE)),
             line(UiMessage::detail("To: {}", HEADER_VALUE)),
@@ -44,8 +45,14 @@ pub(crate) fn of(app: &AppWindow, message: &MailMessage, pictures: Pictures) -> 
 /// The lines above the message: who it is from, to and copied to, and when it was sent. `lines`
 /// says them as a forwarded message's header does, with [`HEADER_VALUE`] where the value goes.
 /// They follow the direction of the app's `language`, and the subject, each person and the date
-/// their own.
-fn head(language: &str, subject: &str, details: &MessageDetails, lines: [String; 4]) -> String {
+/// their own. `doubt` is what the account's server says against the sender, under their line.
+fn head(
+    language: &str,
+    subject: &str,
+    details: &MessageDetails,
+    doubt: Option<&str>,
+    lines: [String; 4],
+) -> String {
     let values = [
         vec![details.from.clone()],
         details.to.iter().collect(),
@@ -68,7 +75,12 @@ fn head(language: &str, subject: &str, details: &MessageDetails, lines: [String;
         "margin:0 0 6pt;font-size:15pt;font-weight:bold;unicode-bidi:plaintext;text-align:{side}"
     );
     element(&mut head, "div", &subject_style, subject);
-    for (line, values) in lines.iter().zip(&values) {
+    for (row, (line, values)) in lines.iter().zip(&values).enumerate() {
+        if row == 1
+            && let Some(doubt) = doubt
+        {
+            element(&mut head, "div", "margin:0 0 2pt", doubt);
+        }
         if values.iter().all(|value| value.is_empty()) {
             continue;
         }
@@ -130,7 +142,7 @@ mod tests {
 
     #[test]
     fn the_head_names_who_wrote_to_whom_and_when() {
-        let head = head("en", "Plans & \"more\"", &details(), english());
+        let head = head("en", "Plans & \"more\"", &details(), None, english());
         assert_eq!(
             lines(&head),
             [
@@ -146,9 +158,23 @@ mod tests {
     }
 
     #[test]
+    fn what_the_server_says_of_the_sender_stands_under_them() {
+        let doubt = "It's unclear whether <ada@example.com> sent this message.";
+        let head = head("en", "Plans", &details(), Some(doubt), english());
+        assert_eq!(
+            lines(&head)[1..4],
+            [
+                "From: Ada <b>Bold</b> <ada@example.com>",
+                doubt,
+                "To: Bo <bo@example.com>, cy@example.com",
+            ]
+        );
+    }
+
+    #[test]
     fn the_head_follows_the_direction_of_the_apps_language() {
         let arabic = ["من", "إلى", "نسخة", "التاريخ"];
-        let head = head("ar", "Plans", &details(), arabic.map(line));
+        let head = head("ar", "Plans", &details(), None, arabic.map(line));
         assert!(head.contains("text-align:right"));
         assert!(head.contains("direction:rtl") && !head.contains("direction:ltr"));
         assert!(lines(&head)[1].starts_with("من: Ada"));
@@ -161,7 +187,7 @@ mod tests {
             to: ModelRc::new(VecModel::from(people.map(Into::into).to_vec())),
             ..details()
         };
-        let head = head("en", "Plans", &details, english());
+        let head = head("en", "Plans", &details, None, english());
         let document = blitz_html::HtmlDocument::from_html(&head, Default::default());
         let spans = document.query_selector_all("#printed-head span").unwrap();
         let text = |&node| document.get_node(node).unwrap().text_content();

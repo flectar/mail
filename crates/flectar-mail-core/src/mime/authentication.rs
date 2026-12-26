@@ -81,6 +81,19 @@ pub(super) fn opening(field: &str) -> Option<Option<String>> {
 impl<'a> AuthenticationResults<'a> {
     /// The field's results, or None when any of it doesn't read.
     pub(super) fn read(field: &'a str) -> Option<Self> {
+        Self::read_clauses(field, false)
+    }
+
+    /// The same for a field without a server's name that has the domain the
+    /// message came to between its results, as in Microsoft's examples:
+    /// "spf=none smtp.mailfrom=fabrikam.com; contoso.com; dkim=none".
+    /// https://learn.microsoft.com/en-us/defender-office-365/email-authentication-about
+    /// Not for who counts as confirmed, where such a word stops the reading.
+    pub(super) fn read_past_receiver(field: &'a str) -> Option<Self> {
+        Self::read_clauses(field, true)
+    }
+
+    fn read_clauses(field: &'a str, past_receiver: bool) -> Option<Self> {
         if field.len() > MAX_FIELD_BYTES {
             return None;
         }
@@ -100,9 +113,17 @@ impl<'a> AuthenticationResults<'a> {
                 reader.version()?;
             }
         }
+        let past_receiver = past_receiver && read.authserv_id.is_none();
+        let mut receiver = None;
         while !reader.rest.is_empty() {
             if !reader.take(';') {
                 return None;
+            }
+            if past_receiver && let Some(host) = reader.lone_host() {
+                if !receiver.get_or_insert(host).eq_ignore_ascii_case(host) {
+                    return None;
+                }
+                continue;
             }
             reader.skip_space()?;
             // Many servers end the field with a semicolon.
@@ -141,6 +162,19 @@ impl<'a> Reader<'a> {
 
     fn at_clause_end(&self) -> bool {
         self.rest.is_empty() || self.rest.starts_with(';')
+    }
+
+    /// Take the clause ahead when it is a host name and nothing else.
+    fn lone_host(&mut self) -> Option<&'a str> {
+        let end = self.rest.find(';').unwrap_or(self.rest.len());
+        let (clause, rest) = self.rest.split_at(end);
+        let host = clause.trim_matches([' ', '\t', '\r', '\n']);
+        let plain = |byte: u8| byte.is_ascii_alphanumeric() || b"-.".contains(&byte);
+        if !host.contains('.') || !host.bytes().all(plain) {
+            return None;
+        }
+        self.rest = rest;
+        Some(host)
     }
 
     /// Skip whitespace and comments (RFC 5322 section 3.2.2). Only ASCII

@@ -19,6 +19,15 @@ export global SenderWarning {
     in property <bool> dkim;
     in property <bool> dmarc;
     in-out property <bool> details-open;
+
+    // The line's sentence. A printed message has it too (src/print_page.rs).
+    public pure function sentence(kind: string, address: string, through: string, domain: string) -> string {
+        return kind == "through"
+            ? @tr("This message was sent through {0}, not {1}.", through, domain)
+            : kind == "unclear"
+            ? @tr("It's unclear whether {} sent this message.", address)
+            : @tr("The mail server couldn't confirm that {} sent this message.", address);
+    }
 }
 
 component DetailLine inherits Text {
@@ -34,11 +43,7 @@ export component SenderWarningBar {
     in property <bool> compact;
     private property <bool> warns: SenderWarning.kind == "unconfirmed";
     private property <brush> color: root.warns ? AppTheme.destructive-text : AppTheme.body;
-    private property <string> message: SenderWarning.kind == "through"
-        ? @tr("This message was sent through {0}, not {1}.", SenderWarning.through, SenderWarning.domain)
-        : SenderWarning.kind == "unclear"
-        ? @tr("It's unclear whether {} sent this message.", SenderWarning.address)
-        : @tr("The mail server couldn't confirm that {} sent this message.", SenderWarning.address);
+    private property <string> message: SenderWarning.sentence(SenderWarning.kind, SenderWarning.address, SenderWarning.through, SenderWarning.domain);
     private property <length> button-height: root.compact ? 36px : 26px;
     private property <length> text-left: LayoutMetrics.icon-size + 8px;
     // One line with the button beside it where it fits, as on a desktop;

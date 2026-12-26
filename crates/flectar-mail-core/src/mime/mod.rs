@@ -4492,9 +4492,7 @@ fn parse_headers(msg: &mail_parser::Message) -> ParsedHeaders {
     let authentication_stamp = authentication_stamp(msg, &field, read.as_ref());
     let results = read.as_ref().map_or(&[][..], |read| &read.results[..]);
     let sender_verification = sender_verification(results, from.as_ref());
-    let from_domain = from.as_ref().map_or("", |from| domain_of(&from.email));
-    let sender_doubt =
-        sender_doubt::sender_doubt(&field, read.as_ref(), from_domain, sender_verification);
+    let sender_doubt = sender_doubt::sender_doubt(&field, read.as_ref(), from.as_ref());
     let (receipt_to, receipt_confirm) = receipt_request(msg);
 
     // multipart/report is the DSN/MDN envelope: bounces and read receipts.
