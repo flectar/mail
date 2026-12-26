@@ -1341,9 +1341,7 @@ mod tests {
         let entries = std::rc::Rc::new(slint::VecModel::from(
             (1..=60).map(entry).collect::<Vec<_>>(),
         ));
-        app.set_emails(slint::ModelRc::new(slint::VecModel::from(
-            (1..=60).map(|id| entry(id).email).collect::<Vec<_>>(),
-        )));
+        app.set_email_count(60);
         app.set_mail_list_entries(entries.clone().into());
         let ui = app.global::<crate::TabsUi>();
         ui.set_list_restore_view(

@@ -314,7 +314,6 @@ fn much_new_mail_keeps_the_open_conversation() {
     state.core = Some(core.clone());
     state.using_core = true;
     state.scope = inbox;
-    app.set_emails(ModelRc::from(state.email_rows.clone()));
     app.set_mail_list_entries(ModelRc::from(state.mail_list_entries.clone()));
     let state = Rc::new(RefCell::new(state));
     mail_work::register(&app, &state, runtime.handle());
@@ -655,7 +654,6 @@ fn new_mail_leaves_a_list_at_its_top_as_long_as_it_was_scrolled() {
     state.core = Some(core.clone());
     state.using_core = true;
     state.scope = inbox;
-    app.set_emails(ModelRc::from(state.email_rows.clone()));
     app.set_mail_list_entries(ModelRc::from(state.mail_list_entries.clone()));
     let state = Rc::new(RefCell::new(state));
     mail_work::register(&app, &state, runtime.handle());
@@ -857,7 +855,6 @@ impl Mailbox {
         );
         state.core = Some(core.clone());
         state.using_core = true;
-        app.set_emails(ModelRc::from(state.email_rows.clone()));
         app.set_mail_list_entries(ModelRc::from(state.mail_list_entries.clone()));
         let state = Rc::new(RefCell::new(state));
         mail_work::register(&app, &state, runtime.handle());
@@ -951,7 +948,12 @@ impl Mailbox {
         let reader = self.app.global::<EmailReader>();
         (
             self.app.get_selected_scope().to_string(),
-            self.app.get_emails().iter().map(|row| row.id).collect(),
+            self.app
+                .get_mail_list_entries()
+                .iter()
+                .filter(|entry| !entry.is_header)
+                .map(|entry| entry.email.id)
+                .collect(),
             self.app
                 .get_has_selected()
                 .then(|| (reader.get_message_id(), reader.get_body_pending())),

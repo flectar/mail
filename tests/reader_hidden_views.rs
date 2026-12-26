@@ -35,7 +35,7 @@ slint::slint! {
             mail_sidebar_collapsed: true;
             show-avatars: false;
             has_selected: true;
-            emails: [{ id: 1, sender: "Sender", subject: "Hello", selected: true }];
+            email_count: 1;
             list_entries: [
                 { email_index: 0, email: { id: 1, sender: "Sender", subject: "Hello", selected: true } },
             ];
