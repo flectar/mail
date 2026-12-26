@@ -24,7 +24,6 @@ pub(super) fn fixture_mailboxes(messages: &[MailMessage]) -> Vec<MailboxEntry> {
         entries.push(MailboxEntry {
             account_id,
             folder_id: -1,
-            path: String::new(),
             parent_folder_id: -1,
             depth: 0,
             has_children: false,
@@ -54,7 +53,6 @@ pub(super) fn fixture_mailboxes(messages: &[MailMessage]) -> Vec<MailboxEntry> {
             entries.push(MailboxEntry {
                 account_id,
                 folder_id: -1,
-                path: String::new(),
                 parent_folder_id: -1,
                 depth: 0,
                 has_children: false,

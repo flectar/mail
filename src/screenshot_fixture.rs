@@ -167,7 +167,6 @@ fixture_row!(MailLabelRow {
 fixture_row!(MailboxRow {
     account_id,
     folder_id,
-    path,
     parent_folder_id,
     depth,
     has_children,
@@ -189,8 +188,7 @@ fixture_row!(MailboxRow {
     is_account,
     count,
     color,
-    has_custom_color,
-    favorite
+    has_custom_color
 });
 fixture_row!(TabRow {
     id,

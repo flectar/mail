@@ -33,6 +33,10 @@ export global MailDragApi {
     // dropped or not.
     callback drag-started();
     callback drag-finished(bool);
+    // Mail, or a folder of the sidebar, is being dragged. Escape gives the
+    // drag up.
+    in-out property <bool> dragging;
+    callback cancel-drag();
     pure callback can-drop-on-mailbox(data-transfer, string, int, int) -> bool;
     callback drop-on-mailbox(data-transfer, string, int, int) -> bool;
 }
@@ -89,9 +93,6 @@ export struct MailboxTitle {
 export struct MailboxRow {
     account_id: int,
     folder_id: int,
-    // The folder's path, for matching Favorites (#1486). Empty when the
-    // row has no folder.
-    path: string,
     parent_folder_id: int,
     depth: int,
     has_children: bool,
@@ -131,7 +132,7 @@ export struct MailboxRow {
     // Account rows only: a work or school Outlook account or a JMAP account,
     // whose menu adds shared mailboxes.
     opens_shared_mailboxes: bool,
-    // The folder is in Favorites (#1486).
+    // The folder is one of the favorites.
     favorite: bool,
 }
 
@@ -187,11 +188,11 @@ export struct SidebarViewChoice {
 
 // One visible navigation entry per list row; stable keys also identify sections.
 export enum SidebarRowKind {
-    favorites-heading, favorite,
     unified-heading, unified-section, unified-inbox, unified-mailbox,
     categories-section, important, other, category, snoozed, scheduled,
     global-labels-section, global-label,
     saved-searches-section, saved-search,
+    favorites-section, favorite,
     accounts-heading, account, folder, account-labels-section, account-label,
     // Shows a Gmail account's labels that its label list hides, or hides
     // them again.

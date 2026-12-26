@@ -410,7 +410,6 @@ mod tests {
                     MailboxEntry {
                         account_id: *account_id,
                         folder_id: account_id * 10,
-                        path: String::new(),
                         has_children: true,
                         ..folder.clone()
                     },

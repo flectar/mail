@@ -141,6 +141,7 @@ export { FindInText } from "components/composer-find.slint";
 import { DeleteQuestion } from "dialogs/delete-question.slint";
 import { FolderDialog } from "dialogs/folder-dialog.slint";
 import { SavedSearchDialog } from "dialogs/saved-search-dialog.slint";
+import { FavoritesUi } from "favorites.slint";
 import { SavedSearchUi } from "saved-searches.slint";
 import { MailboxWords } from "mailbox-words.slint";
 export { MailboxWords }
@@ -157,6 +158,7 @@ import { AccountImport, ImportDialog } from "dialogs/import-dialog.slint";
 export { LocalMailUi } from "local-mail.slint";
 export { MailLimits, MailLimitsUi } from "mail-limits.slint";
 export { SyncUi, SyncDeviceRow } from "device-sync.slint";
+export { FavoritesUi } from "favorites.slint";
 export { SavedSearchUi } from "saved-searches.slint";
 export { SidebarViewsUi } from "sidebar-views.slint";
 export { ServerSearchUi } from "server-search.slint";
@@ -622,7 +624,6 @@ export global I18n {
         if (key == "Message list preference saved.") { return @tr("Message list preference saved."); }
         if (key == "Could not save message list preference: {}") { return @tr("Could not save message list preference: {}", argument); }
         if (key == "Could not save the order of this list: {}") { return @tr("Could not save the order of this list: {}", argument); }
-        if (key == "Could not save Favorites: {}") { return @tr("Could not save Favorites: {}", argument); }
         if (key == "Profile changes require local mail data.") { return @tr("Profile changes require local mail data."); }
         if (key == "Profile saved.") { return @tr("Profile saved."); }
         if (key == "Could not save profile: {}") { return @tr("Could not save profile: {}", argument); }
@@ -1485,8 +1486,6 @@ export component AppWindow inherits Window {
     pure callback folder_on_device(int) -> bool;
     // Hide a folder from the sidebar and the Move to list (#253).
     callback hide_folder(int);
-    callback set_folder_favorite(int, bool);
-    callback move_favorite_folder(int, int);
     // Show a Gmail label in Gmail's label list, or move it under More (#253).
     callback set_label_listed(int, bool);
     callback load_more();
@@ -3094,8 +3093,6 @@ export component AppWindow inherits Window {
             request_folder_rename(id, name) => { root.open-folder-rename(id, name); }
             request_folder_delete(id, name) => { root.open-folder-delete(id, name); }
             request_folder_hide(id) => { root.hide_folder(id); }
-            request_folder_favorite(id, favorite) => { root.set_folder_favorite(id, favorite); }
-            request_favorite_move(id, delta) => { root.move_favorite_folder(id, delta); }
             request_label_listed(id, listed) => { root.set_label_listed(id, listed); }
             request_label_rename(id, name, color, account, global) => { root.open-label-rename(id, name, color, account, global); }
             request_label_delete(id, name, account, global, has-descendants) => {

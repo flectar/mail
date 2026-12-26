@@ -1,4 +1,4 @@
-import { EmailLink, EmailRow, EmailTile, EmailReader, MailboxRole, MailProfileRow, SidebarRow, MailLabelRow, MailListEntry, MessageDetails, ThreadMessageRow } from "../models.slint";
+import { EmailLink, EmailRow, EmailTile, EmailReader, MailboxRole, MailDragApi, MailProfileRow, SidebarRow, MailLabelRow, MailListEntry, MessageDetails, ThreadMessageRow } from "../models.slint";
 import { LayoutMetrics, MotionSettings, TabStripMetrics } from "../design-system.slint";
 import { InputShield } from "../components/input-shield.slint";
 import { MailSidebar } from "../components/sidebar.slint";
@@ -172,8 +172,6 @@ export component MailView inherits FocusScope {
     callback request_folder_rename(int, string);
     callback request_folder_delete(int, string);
     callback request_folder_hide(int);
-    callback request_folder_favorite(int, bool);
-    callback request_favorite_move(int, int);
     // Gmail's label list shows a Gmail label, or not (#253).
     callback request_label_listed(int, bool);
     callback request_label_rename(int, string, color, string, bool);
@@ -348,6 +346,10 @@ export component MailView inherits FocusScope {
     }
     capture-key-pressed(event) => {
         if event.modifiers.control || event.modifiers.meta || event.modifiers.alt { return reject; }
+        if event.text == Key.Escape && MailDragApi.dragging {
+            MailDragApi.cancel-drag();
+            return accept;
+        }
         if event.text == Key.Escape && root.single-pane && root.compact-page == "message"
             && !EmailReader.find-open && !ReaderUi.has_selection && !EmailReader.caret-mode && !reading-pane.dialog-open {
             root.compact-page = "list";
@@ -457,8 +459,6 @@ export component MailView inherits FocusScope {
                 request-rename-folder(id, name) => { root.request_folder_rename(id, name); }
                 request-delete-folder(id, name) => { root.request_folder_delete(id, name); }
                 request-hide-folder(id) => { root.request_folder_hide(id); }
-                request-set-favorite(id, favorite) => { root.request_folder_favorite(id, favorite); }
-                request-move-favorite(id, delta) => { root.request_favorite_move(id, delta); }
                 request-set-label-listed(id, listed) => { root.request_label_listed(id, listed); }
                 request-empty-trash(account-id) => { root.request_empty_trash(account-id); }
                 request-rename-label(id, name, color, account, global) => { root.request_label_rename(id, name, color, account, global); }
@@ -725,8 +725,6 @@ export component MailView inherits FocusScope {
                 request-rename-folder(id, name) => { root.request_folder_rename(id, name); }
                 request-delete-folder(id, name) => { root.request_folder_delete(id, name); }
                 request-hide-folder(id) => { root.request_folder_hide(id); }
-                request-set-favorite(id, favorite) => { root.request_folder_favorite(id, favorite); }
-                request-move-favorite(id, delta) => { root.request_favorite_move(id, delta); }
                 request-set-label-listed(id, listed) => { root.request_label_listed(id, listed); }
                 request-empty-trash(account-id) => { root.request_empty_trash(account-id); }
                 request-rename-label(id, name, color, account, global) => { root.request_label_rename(id, name, color, account, global); }

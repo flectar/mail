@@ -2692,7 +2692,6 @@ pub(super) fn make_mailbox_rows(
             MailboxRow {
                 account_id: i32::try_from(mailbox.account_id).unwrap_or(-1),
                 folder_id: i32::try_from(mailbox.folder_id).unwrap_or(-1),
-                path: mailbox.path.clone().into(),
                 parent_folder_id: i32::try_from(mailbox.parent_folder_id).unwrap_or(-1),
                 depth: i32::try_from(mailbox.depth).unwrap_or(i32::MAX),
                 has_children: mailbox.has_children,
@@ -3952,7 +3951,6 @@ mod tests {
         let mailboxes = vec![MailboxEntry {
             account_id: 1,
             folder_id: 7,
-            path: String::new(),
             parent_folder_id: -1,
             depth: 0,
             has_children: false,
@@ -3997,7 +3995,6 @@ mod tests {
         MailboxEntry {
             account_id: 3,
             folder_id: -1,
-            path: String::new(),
             parent_folder_id: -1,
             depth: 0,
             has_children: false,
@@ -4277,7 +4274,6 @@ mod tests {
         let folder = |folder_id, parent_folder_id, depth, has_children, label: &str| MailboxEntry {
             account_id: 1,
             folder_id,
-            path: String::new(),
             parent_folder_id,
             depth,
             has_children,
@@ -4324,7 +4320,6 @@ mod tests {
         let entry = |folder_id, parent_folder_id, has_children, scope, count| MailboxEntry {
             account_id: 1,
             folder_id,
-            path: String::new(),
             parent_folder_id,
             depth: usize::from(parent_folder_id >= 0),
             has_children,

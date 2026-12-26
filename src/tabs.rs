@@ -3246,7 +3246,6 @@ mod tests {
         MailboxEntry {
             account_id,
             folder_id,
-            path: String::new(),
             parent_folder_id: -1,
             depth: 0,
             has_children: false,

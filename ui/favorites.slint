@@ -1,0 +1,13 @@
+// Folders kept at the top of the sidebar (src/favorite_folders.rs).
+export global FavoritesUi {
+    // Add a folder below the other favorites, or take it off.
+    callback set-favorite(int, bool);
+    // Move a favorite one place up (-1) or down (1).
+    callback move(int, int);
+    // A sidebar folder being dragged with the mouse, to be dropped among the
+    // favorites.
+    pure callback make-transfer(int) -> data-transfer;
+    pure callback carries-folder(data-transfer) -> bool;
+    // The folder lands above or below a favorite, or first of all with -1.
+    callback drop(data-transfer, int, bool) -> bool;
+}

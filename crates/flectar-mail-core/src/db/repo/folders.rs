@@ -1,5 +1,5 @@
-use crate::error::{CoreError, Result};
-use crate::models::{FolderInfo, LOCAL_MAIL_FAVORITE_KEY, MailProtocol, MailRights, now_ms, roles};
+use crate::error::Result;
+use crate::models::{FolderInfo, MailProtocol, MailRights, now_ms, roles};
 use rusqlite::{Connection, OptionalExtension, Row, named_params, params};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
@@ -253,16 +253,12 @@ pub fn rename_tree(
             .map(|path| renamed_path(&path, old_prefix, new_prefix, delimiter).unwrap_or(path))
             .collect();
     })?;
-    // A favorite follows the folder too (#1486).
-    update_favorite_folders(conn, account_id, |favorites, account| {
-        for favorite in favorites.iter_mut() {
-            if favorite.account == account
-                && let Some(renamed) =
-                    renamed_path(&favorite.path, old_prefix, new_prefix, delimiter)
-            {
-                favorite.path = renamed;
-            }
-        }
+    // So does a favorite.
+    super::favorite_folders::rename(conn, account_id, |path| {
+        Some(
+            renamed_path(path, old_prefix, new_prefix, delimiter)
+                .unwrap_or_else(|| path.to_owned()),
+        )
     })
 }
 
@@ -335,96 +331,6 @@ pub fn trash_and_spam(conn: &Connection) -> Result<Vec<i64>> {
 pub(super) fn id_list(ids: &[i64]) -> String {
     let ids = ids.iter().map(i64::to_string).collect::<Vec<_>>();
     ids.join(", ")
-}
-
-/// The key Favorites keep for `account_id`: its address, or the key of mail
-/// kept on this device (#1486).
-pub fn favorite_account_key(conn: &Connection, account_id: i64) -> Result<String> {
-    if super::accounts::protocol(conn, account_id)? == Some(MailProtocol::Local) {
-        return Ok(LOCAL_MAIL_FAVORITE_KEY.to_owned());
-    }
-    let config = super::accounts::get_config(conn, account_id)?
-        .ok_or_else(|| CoreError::NotFound(format!("account {account_id}")))?;
-    Ok(crate::accounts::mailbox_key(&config.email))
-}
-
-/// The keys of the accounts this device still has, for Favorites (#1486).
-pub fn favorite_account_keys(conn: &Connection) -> Result<HashSet<String>> {
-    let mut keys = super::accounts::list(conn)?
-        .into_iter()
-        .map(|account| crate::accounts::mailbox_key(&account.email))
-        .collect::<HashSet<_>>();
-    // Accounts still signing in are left out of that list, and Favorites
-    // keep their folders.
-    let mut stmt = conn.prepare("SELECT email FROM accounts WHERE mail_protocol <> 'local'")?;
-    for email in stmt.query_map([], |row| row.get::<_, String>(0))? {
-        keys.insert(crate::accounts::mailbox_key(&email?));
-    }
-    if super::local::id(conn)?.is_some() {
-        keys.insert(LOCAL_MAIL_FAVORITE_KEY.to_owned());
-    }
-    Ok(keys)
-}
-
-/// Change the account's favorite folders as `change` says (#1486).
-fn update_favorite_folders(
-    conn: &Connection,
-    account_id: i64,
-    change: impl FnOnce(&mut Vec<crate::models::FavoriteFolder>, &str),
-) -> Result<()> {
-    let account = favorite_account_key(conn, account_id)?;
-    let mut settings = super::settings::get(conn)?;
-    let before = settings.favorite_folders.clone();
-    change(&mut settings.favorite_folders, &account);
-    if settings.favorite_folders == before {
-        return Ok(());
-    }
-    super::settings::set(conn, &settings)
-}
-
-/// The ids and paths of `account_id`'s folders, to follow Favorites after
-/// they change (#1486).
-pub fn folder_paths(conn: &Connection, account_id: i64) -> Result<Vec<(i64, String)>> {
-    let mut stmt = conn.prepare("SELECT id, path FROM folders WHERE account_id = ?1")?;
-    Ok(stmt
-        .query_map(params![account_id], |row| {
-            Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?))
-        })?
-        .collect::<rusqlite::Result<Vec<_>>>()?)
-}
-
-/// Favorites of `account_id` follow folders that changed path since
-/// `before`, and leave folders that are gone (#1486). A remote rename that
-/// never goes through [`rename_tree`] uses this.
-pub fn favorites_follow_paths(
-    conn: &Connection,
-    account_id: i64,
-    before: &[(i64, String)],
-) -> Result<()> {
-    let now = folder_paths(conn, account_id)?
-        .into_iter()
-        .collect::<HashMap<_, _>>();
-    let by_path = before
-        .iter()
-        .map(|(id, path)| (path.as_str(), *id))
-        .collect::<HashMap<_, _>>();
-    update_favorite_folders(conn, account_id, |favorites, account| {
-        favorites.retain_mut(|favorite| {
-            if favorite.account != account {
-                return true;
-            }
-            let Some(&folder_id) = by_path.get(favorite.path.as_str()) else {
-                return now.values().any(|path| path == &favorite.path);
-            };
-            match now.get(&folder_id) {
-                Some(path) => {
-                    favorite.path = path.clone();
-                    true
-                }
-                None => false,
-            }
-        });
-    })
 }
 
 /// Change the paths of the account's hidden folders, and of those it
@@ -682,12 +588,17 @@ pub fn delete_tree(
     update_folder_choices(conn, account_id, |paths| {
         paths.retain(|path| !in_tree(path, prefix, delimiter));
     })?;
-    // A deleted folder leaves Favorites (#1486).
-    update_favorite_folders(conn, account_id, |favorites, account| {
-        favorites.retain(|favorite| {
-            favorite.account != account || !in_tree(&favorite.path, prefix, delimiter)
-        });
+    super::favorite_folders::rename(conn, account_id, |path| {
+        (!in_tree(path, prefix, delimiter)).then(|| path.to_owned())
     })
+}
+
+/// The id of the account's folder at `path`.
+pub(super) fn id_at(conn: &Connection, account_id: i64, path: &str) -> Result<Option<i64>> {
+    Ok(conn
+        .prepare_cached("SELECT id FROM folders WHERE account_id = ?1 AND path = ?2")?
+        .query_row(params![account_id, path], |row| row.get(0))
+        .optional()?)
 }
 
 pub fn path_exists(conn: &Connection, account_id: i64, path: &str) -> Result<bool> {
@@ -973,19 +884,6 @@ pub fn upsert_jmap(
     name: &str,
     role: Option<&str>,
 ) -> Result<i64> {
-    let before = folder_paths(conn, account_id)?;
-    let folder_id = upsert_jmap_row(conn, account_id, jmap_id, name, role)?;
-    favorites_follow_paths(conn, account_id, &before)?;
-    Ok(folder_id)
-}
-
-fn upsert_jmap_row(
-    conn: &Connection,
-    account_id: i64,
-    jmap_id: &str,
-    name: &str,
-    role: Option<&str>,
-) -> Result<i64> {
     if let Some(folder) = by_jmap_id(conn, account_id, jmap_id)? {
         if let Some(conflict_id) = conn
             .query_row(
@@ -1003,6 +901,12 @@ fn upsert_jmap_row(
             )?;
         }
         let name = unique_jmap_name(conn, account_id, name, jmap_id, Some(folder.id))?;
+        // Renamed on the server, so a favorite takes the new name.
+        let favorites = if name == folder.path {
+            Vec::new()
+        } else {
+            super::favorite_folders::of_account(conn, account_id)?
+        };
         conn.execute(
             "UPDATE folders
              SET path=?2, role=?3, selectable=1,
@@ -1010,6 +914,7 @@ fn upsert_jmap_row(
              WHERE id=?1",
             params![folder.id, name, role],
         )?;
+        super::favorite_folders::follow(conn, account_id, &favorites)?;
         return Ok(folder.id);
     }
     let name = unique_jmap_name(conn, account_id, name, jmap_id, None)?;
@@ -1036,14 +941,12 @@ fn upsert_jmap_row(
 /// device holds, first moves to the account's folder for the same purpose.
 /// Returns the threads of mail that moved.
 pub fn drop_jmap_leftovers(conn: &Connection, account_id: i64) -> Result<Vec<i64>> {
-    let before = folder_paths(conn, account_id)?;
     let moved = super::messages::rehome_mail(conn, account_id, "f.jmap_id IS NULL")?;
     conn.execute(
         "DELETE FROM folders WHERE account_id = ?1 AND jmap_id IS NULL
            AND NOT EXISTS (SELECT 1 FROM messages WHERE messages.folder_id = folders.id)",
         params![account_id],
     )?;
-    favorites_follow_paths(conn, account_id, &before)?;
     Ok(moved)
 }
 

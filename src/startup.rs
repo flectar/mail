@@ -221,8 +221,6 @@ pub(crate) struct WarmStartMailbox {
     pub(crate) account_id: i64,
     #[serde(default = "missing_folder_id")]
     pub(crate) folder_id: i64,
-    #[serde(default)]
-    pub(crate) path: String,
     #[serde(default = "missing_folder_id")]
     pub(crate) parent_folder_id: i64,
     #[serde(default)]
@@ -269,7 +267,6 @@ impl From<&mail::MailboxEntry> for WarmStartMailbox {
         Self {
             account_id: mailbox.account_id,
             folder_id: mailbox.folder_id,
-            path: mailbox.path.clone(),
             parent_folder_id: mailbox.parent_folder_id,
             depth: mailbox.depth,
             has_children: mailbox.has_children,
@@ -297,7 +294,6 @@ impl From<WarmStartMailbox> for mail::MailboxEntry {
         Self {
             account_id: mailbox.account_id,
             folder_id: mailbox.folder_id,
-            path: mailbox.path,
             parent_folder_id: mailbox.parent_folder_id,
             depth: mailbox.depth,
             has_children: mailbox.has_children,
@@ -371,6 +367,9 @@ pub(crate) struct WarmStartSnapshot {
     /// they hold mail at once (#665).
     #[serde(default)]
     pub(crate) non_empty_views: Vec<(i64, String)>,
+    /// The folders kept at the top of the sidebar, by id, in their order.
+    #[serde(default)]
+    pub(crate) favorite_folders: Vec<i64>,
 }
 
 pub(crate) struct WarmStartProjection<'a> {
@@ -385,6 +384,7 @@ pub(crate) struct WarmStartProjection<'a> {
     pub(crate) mailboxes: &'a [mail::MailboxEntry],
     pub(crate) unified_mailboxes: &'a [mail::MailboxEntry],
     pub(crate) non_empty_views: &'a crate::sidebar_views::NonEmptyViews,
+    pub(crate) favorite_folders: &'a [i64],
 }
 
 impl WarmStartSnapshot {
@@ -440,6 +440,12 @@ impl WarmStartSnapshot {
                 .filter(|(account_id, _)| connected(*account_id))
                 .take(MAX_WARM_START_NON_EMPTY)
                 .collect(),
+            favorite_folders: projection
+                .favorite_folders
+                .iter()
+                .copied()
+                .take(MAX_WARM_START_MAILBOXES)
+                .collect(),
         }
     }
 
@@ -451,6 +457,7 @@ impl WarmStartSnapshot {
             && self.mailboxes.len() <= MAX_WARM_START_MAILBOXES
             && self.unified_mailboxes.len() <= MAX_WARM_START_MAILBOXES
             && self.non_empty_views.len() <= MAX_WARM_START_NON_EMPTY
+            && self.favorite_folders.len() <= MAX_WARM_START_MAILBOXES
     }
 }
 
@@ -519,6 +526,7 @@ pub(crate) fn apply_warm_start_snapshot(
             .collect();
         state.non_empty_views =
             crate::sidebar_views::NonEmptyViews::from_saved(&snapshot.non_empty_views);
+        state.favorite_folders = snapshot.favorite_folders;
         state.preview_closed = true;
     }
     // The mailbox is a conditional element keyed on Slint's account model.
@@ -1406,7 +1414,6 @@ pub(crate) fn apply_settings(
         &settings.sidebar_views,
         settings.exclude_spam_trash_from_account_unread,
     );
-    crate::favorite_folders::apply(state, settings.favorite_folders.clone());
     state.borrow_mut().mark_read = settings.mark_read;
     if regroup_by_date {
         state.borrow_mut().mail_groups.clear();
@@ -1731,7 +1738,6 @@ mod warm_start_tests {
                     mailbox: mailbox_kind,
                 }),
                 folder_id: index as i64 + 1,
-                path: String::new(),
                 count: if index == 0 { 3 } else { 0 },
                 ..mailbox()
             });
@@ -1748,6 +1754,7 @@ mod warm_start_tests {
             mailboxes: &mailboxes,
             unified_mailboxes: &[],
             non_empty_views: &Default::default(),
+            favorite_folders: &[],
         })
     }
 
@@ -2151,7 +2158,6 @@ mod warm_start_tests {
         mail::MailboxEntry {
             account_id: 7,
             folder_id: 1,
-            path: String::new(),
             parent_folder_id: -1,
             depth: 0,
             has_children: false,
@@ -2195,6 +2201,7 @@ mod warm_start_tests {
             mailboxes: &mailboxes,
             unified_mailboxes: &[],
             non_empty_views: &Default::default(),
+            favorite_folders: &[],
         });
 
         write_warm_start_snapshot(&path, &snapshot).await.unwrap();
@@ -2276,6 +2283,7 @@ mod warm_start_tests {
             mailboxes: &mailboxes,
             unified_mailboxes: &[],
             non_empty_views: &Default::default(),
+            favorite_folders: &[],
         });
 
         assert_eq!(snapshot.messages.len(), MAX_WARM_START_MESSAGES);

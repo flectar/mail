@@ -17,7 +17,6 @@ fn mailbox(scope: Scope, folder_id: i64, label: &str) -> MailboxEntry {
     MailboxEntry {
         account_id: 1,
         folder_id,
-        path: String::new(),
         parent_folder_id: -1,
         depth: 0,
         has_children: false,

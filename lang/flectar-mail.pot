@@ -1823,10 +1823,6 @@ msgid "Could not save the order of this list: {}"
 msgstr ""
 
 #: ui/app.slint
-msgid "Could not save Favorites: {}"
-msgstr ""
-
-#: ui/app.slint
 msgid "Profile changes require local mail data."
 msgstr ""
 
@@ -8519,6 +8515,7 @@ msgstr ""
 #. A screen reader hears which file it is for.
 #: ui/components/label-row.slint
 #: ui/components/settings-components.slint
+#: ui/components/sidebar.slint
 #: ui/views/mail-list-pane.slint
 #: ui/views/transfers-page.slint
 msgid "{}, {}"
@@ -9448,10 +9445,6 @@ msgstr ""
 #: ui/components/sidebar.slint
 #: ui/views/contacts-view.slint
 msgid "Favorites"
-msgstr ""
-
-#: ui/components/sidebar.slint
-msgid "{} in {}"
 msgstr ""
 
 #: ui/components/sidebar.slint

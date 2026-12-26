@@ -1,8 +1,6 @@
 mod account_controller;
 mod account_discovery;
 mod account_mail_preferences;
-#[cfg(test)]
-mod account_removal_tests;
 mod account_status;
 mod address_books;
 #[cfg(any(desktop, http_agents))]
@@ -11,6 +9,8 @@ mod ai_features;
 #[cfg(any(test, all(glibc, target_arch = "aarch64")))]
 pub mod allocator_restart;
 mod app_icon;
+#[cfg(test)]
+mod account_removal_tests;
 mod app_runtime;
 mod archive_by_date;
 mod attachment_controller;
@@ -66,6 +66,7 @@ mod event_from_message;
 mod event_reminder_choice;
 mod exchange_setup;
 pub mod favicon;
+mod favorite_folders;
 mod file_kinds;
 mod files_controller;
 #[cfg(all(linux_desktop, feature = "flatpak"))]
@@ -162,6 +163,7 @@ pub use qr_scanner::{
 mod quick_reply;
 mod read_marking;
 mod read_receipts;
+mod remote_images;
 mod reader_clipboard;
 mod reader_host;
 #[cfg(test)]
@@ -172,16 +174,20 @@ mod reader_window;
 mod reader_window_tests;
 mod recipient_chips;
 mod recipient_field;
-mod remote_images;
 #[cfg(test)]
 mod screenshot_email;
 #[cfg(test)]
-mod screenshot_fixture;
-#[cfg(test)]
 mod screenshot_frameless;
+#[cfg(test)]
+mod screenshot_fixture;
 #[cfg(test)]
 mod test_support;
 // A look's pictures are taken where its font and icons are.
+#[cfg(all(
+    test,
+    any(all(linux_desktop, look_flectar), feature = "look-material")
+))]
+mod screenshot_looks;
 mod remote;
 mod renderer;
 mod renderer_input_controller;
@@ -191,8 +197,6 @@ mod repeated_ends;
 mod retained_model;
 mod rich_compose;
 mod saved_searches;
-#[cfg(all(test, any(all(linux_desktop, look_flectar), feature = "look-material")))]
-mod screenshot_looks;
 mod sender_contact;
 mod sender_name;
 mod sender_picker;
@@ -206,7 +210,6 @@ pub mod spelling;
 pub use composer::{drag_files_hovered, files_drop_failed, files_dropped};
 pub use mailto_links::{Shared, open_external_links, open_shared};
 pub use spelling::{SpellingHost, SpellingSession};
-mod favorite_folders;
 mod sidebar_drag;
 mod sidebar_model;
 mod sidebar_state;
@@ -275,6 +278,8 @@ use favicon::{
     physical_pixel_side,
 };
 use flectar_mail_core::config::Paths;
+#[cfg(test)]
+use flectar_mail_core::models::{ContactRecord, ThreadCursor};
 use flectar_mail_core::models::{
     Account, AccountConfig, AddPasswordAccountArgs, CalendarConnection, CardDavConnection,
     CheckInterval, ConnectionSecurity, ContactRecordCursor, ContactRecordPage, CreateEventArgs,
@@ -282,8 +287,6 @@ use flectar_mail_core::models::{
     MailConnectionSettings, MailGrouping, MailProfile, MailProtocol, Provider, RowRights, Settings,
     Snippet, UpdateEventArgs,
 };
-#[cfg(test)]
-use flectar_mail_core::models::{ContactRecord, ThreadCursor};
 #[cfg(test)]
 use mail::fixture_messages;
 use mail::{
@@ -853,8 +856,8 @@ struct InboxState {
     folder_refusals: HashMap<i64, String>,
     /// The searches the sidebar keeps, with their unread mail.
     saved_searches: Vec<mail::SavedSearchEntry>,
-    /// Folders kept at the top of the sidebar, in the order they show (#1486).
-    favorite_folders: Vec<flectar_mail_core::models::FavoriteFolder>,
+    /// The folders kept at the top of the sidebar, by id, in their order.
+    favorite_folders: Vec<i64>,
     /// The search of the servers for the list's search.
     server_search: server_search::ServerSearch,
     mail_work: Option<mail_work::MailWork>,
@@ -2183,6 +2186,7 @@ impl InboxState {
                 mailboxes: &self.mailboxes,
                 unified_mailboxes: &self.unified_mailboxes,
                 non_empty_views: &self.non_empty_views,
+                favorite_folders: &self.favorite_folders,
             }));
     }
 }
@@ -2751,11 +2755,6 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
     // The first frame shows the saved look, language and mail list. Slint
     // runs the changed handlers this sets off, such as the color scheme's,
     // before it draws.
-    let startup_favorites = startup_presentation
-        .settings
-        .as_ref()
-        .map(|settings| settings.favorite_folders.clone())
-        .unwrap_or_default();
     if let Some(settings) = startup_presentation.settings.take() {
         startup::apply_presentation(&app, &settings, SettingsChange::Startup);
     } else {
@@ -2908,9 +2907,6 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
     // The first sidebar, and the cached one, show the mailboxes where they
     // were chosen.
     initial_state.sidebar_views = startup_presentation.sidebar_views.clone();
-    // The first sidebar, and the cached one, show Favorites before settings
-    // load again (#1486).
-    initial_state.favorite_folders = startup_favorites;
     initial_state.exclude_spam_trash_from_account_unread =
         !app.global::<SidebarViewsUi>().get_include_spam_trash();
     let kept_resource_wake = resource_wake.clone();
@@ -3243,6 +3239,18 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
     let state_for_drag_start = Rc::clone(&state);
     app.global::<MailDragApi>().on_drag_started(move || {
         state_for_drag_start.borrow_mut().drag_opened_rows.start();
+    });
+    let app_for_drag_cancel = app.as_weak();
+    app.global::<MailDragApi>().on_cancel_drag(move || {
+        let app = app_for_drag_cancel.clone();
+        // Once the key press is through: the pointer leaving the window ends
+        // a drag without a drop.
+        Timer::single_shot(Duration::ZERO, move || {
+            if let Some(app) = app.upgrade() {
+                app.window()
+                    .dispatch_event(slint::platform::WindowEvent::PointerExited);
+            }
+        });
     });
     let app_for_drag_end = app.as_weak();
     let state_for_drag_end = Rc::clone(&state);
@@ -7666,7 +7674,9 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
         let updates = ui_task_tx_for_sent_copy_policy.clone();
         runtime_for_sent_copy_policy.spawn(async move {
             let message = match core.set_account_sent_copy_policy(account_id, &value).await {
-                Ok(_) => UiMessage::plain("Sent copy settings updated."),
+                Ok(_) => {
+                    UiMessage::plain("Sent copy settings updated.")
+                }
                 Err(error) => UiMessage::detail("Could not update Sent copy settings: {}", error),
             };
             // Reload on both success and failure so the selector always shows
