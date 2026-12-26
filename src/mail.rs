@@ -1,4 +1,5 @@
 use crate::favicon::domain_from_address;
+use crate::list_columns::Columns;
 use crate::mail_scope::{LabelKind, Scope, StandardMailbox};
 use crate::recipient_field::{parse_address, recipient_entries};
 pub(crate) use flectar_mail_core::mime::own_html;
@@ -73,6 +74,20 @@ pub struct EmailFixture {
 pub struct ReceiptAsk {
     pub message_id: i64,
     pub request: flectar_mail_core::models::ReceiptRequest,
+}
+
+/// What only the columns of a list show of a row. A conversation has the
+/// recipients and the folder of its latest message, and the size of all its
+/// messages together.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct RowDetails {
+    /// Named as the sender of a row is.
+    pub recipients: String,
+    pub size: Option<u64>,
+    pub folder: String,
+    /// The folder is the account's own Inbox, Sent and so on, which the
+    /// window names in its language.
+    pub standard_folder: bool,
 }
 
 /// Owned view data used by the Slint shell.
@@ -190,6 +205,8 @@ pub struct MailMessage {
     /// list; `attachments` holds the open message's files.
     pub first_attachment: Option<flectar_mail_core::models::AttachmentMeta>,
     pub attachment_total: i64,
+    /// Read only for a list with columns that show them.
+    pub details: Option<RowDetails>,
     /// The reader's conversation, listed on its own after rows that are not
     /// loaded: mail that arrived since pushed it further down than a refresh
     /// reads. Only the list's last row is ever this.
@@ -261,6 +278,7 @@ impl MailMessage {
             archive_list: ArchiveList::Inbox,
             first_attachment: None,
             attachment_total: 0,
+            details: None,
             detached: false,
         }
     }
@@ -710,6 +728,9 @@ struct ListRead<'a> {
     query: &'a str,
     accounts: &'a [Account],
     sends: &'a [ScheduledSend],
+    /// The folders that the rows' details name, for a list with columns that
+    /// show them.
+    details: Option<&'a [FolderInfo]>,
 }
 
 /// Whether the mail view shows `account_id`: every account does unless a
@@ -802,6 +823,15 @@ pub struct CoreMailSource {
     /// The lists shown oldest first; every other list is newest first.
     oldest_first: Arc<std::sync::Mutex<std::collections::HashSet<Scope>>>,
     pub(crate) repeated_ends: Arc<crate::repeated_ends::RepeatedEnds>,
+    list_columns: Arc<std::sync::Mutex<ListColumns>>,
+}
+
+/// The columns of every mail list.
+#[derive(Default)]
+struct ListColumns {
+    own: std::collections::HashMap<Scope, Columns>,
+    /// Those of a list without its own.
+    rest: Columns,
 }
 
 /// Accounts changed outside the window, such as on another device through
@@ -919,14 +949,70 @@ impl CoreMailSource {
         true
     }
 
-    /// Every list is newest first again, as after deleting all local data.
-    pub fn forget_orders(&self) {
+    /// Every list is newest first again and without columns, as after deleting
+    /// all local data.
+    pub fn forget_list_choices(&self) {
         self.oldest_first
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .clear();
+        *self.list_columns() = ListColumns::default();
         self.account_revision
             .fetch_add(1, std::sync::atomic::Ordering::AcqRel);
+    }
+
+    fn list_columns(&self) -> std::sync::MutexGuard<'_, ListColumns> {
+        self.list_columns
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// The columns `scope` shows its mail with.
+    pub(crate) fn columns(&self, scope: Scope) -> Columns {
+        let columns = self.list_columns();
+        columns.own.get(&scope).unwrap_or(&columns.rest).clone()
+    }
+
+    /// Show `scope` with `columns` from now on. Returns whether they show
+    /// details that its rows were loaded without; those rows are then out of
+    /// date. `save_columns` keeps them for later sessions.
+    pub(crate) fn set_columns(&self, scope: Scope, columns: Columns) -> bool {
+        let lacks_details = columns.show_details() && !self.columns(scope).show_details();
+        self.list_columns().own.insert(scope, columns);
+        if lacks_details {
+            // After the new columns are in place: a load that reads the new
+            // revision also reads them.
+            self.account_revision
+                .fetch_add(1, std::sync::atomic::Ordering::AcqRel);
+        }
+        lacks_details
+    }
+
+    /// Show every list with the columns of `scope`, also one without any.
+    pub(crate) fn show_columns_everywhere(&self, scope: Scope) {
+        let rest = self.columns(scope);
+        *self.list_columns() = ListColumns {
+            rest,
+            ..ListColumns::default()
+        };
+    }
+
+    /// Keep the columns `scope` has by now for later sessions. Fails for a
+    /// list whose folder, label or account is gone.
+    pub(crate) async fn save_columns(&self, scope: Scope) -> Result<(), String> {
+        let columns = self.columns(scope).to_string();
+        self.core
+            .set_list_columns(scope.to_string(), list_owner(scope), columns)
+            .await
+            .map_err(|error| error.to_string())
+    }
+
+    /// Keep the columns of `scope` as those of every list.
+    pub(crate) async fn save_columns_everywhere(&self, scope: Scope) -> Result<(), String> {
+        self.core
+            .set_every_list_columns(self.columns(scope).to_string())
+            .await
+            .map_err(|error| error.to_string())
     }
 
     /// Keep `scope` in `order` for later sessions. Fails for a list whose
@@ -1021,6 +1107,11 @@ impl CoreMailSource {
                 tracing::warn!(%error, "mail list orders could not be read");
                 Vec::new()
             }));
+        // Without its saved columns a list shows its mail as rows of text.
+        let list_columns = saved_columns(core.list_columns().await.unwrap_or_else(|error| {
+            tracing::warn!(%error, "mail list columns could not be read");
+            Vec::new()
+        }));
         Ok(Self {
             core: Arc::new(core),
             account_revision: Arc::default(),
@@ -1028,6 +1119,7 @@ impl CoreMailSource {
             grouping: Arc::default(),
             oldest_first: Arc::new(std::sync::Mutex::new(oldest_first)),
             repeated_ends: Arc::default(),
+            list_columns: Arc::new(std::sync::Mutex::new(list_columns)),
         })
     }
 
@@ -1524,6 +1616,7 @@ impl CoreMailSource {
             query,
             accounts,
             sends: &sends,
+            details: self.columns(scope).show_details().then_some(folders),
         };
         let (mut messages, next_cursor) = self.list_rows(list, cursor, limit, read_order).await?;
         if backward {
@@ -1571,6 +1664,7 @@ impl CoreMailSource {
             query,
             accounts,
             sends,
+            details: _,
         } = list;
         let title = resolved.title.as_str();
         let (rows, next_cursor): (Vec<MailMessage>, _) = match grouping {
@@ -1606,15 +1700,40 @@ impl CoreMailSource {
         };
         let from_trash = shows_only_trash(query, resolved.view);
         let archive_list = ArchiveList::of(query, resolved);
-        let rows = rows
+        let mut rows = rows
             .into_iter()
             .map(|message| MailMessage {
                 from_trash,
                 archive_list,
                 ..shown_times(message, resolved.view, sends)
             })
-            .collect();
+            .collect::<Vec<_>>();
+        self.read_details(list, &mut rows).await?;
         Ok((rows, next_cursor))
+    }
+
+    /// Fills in what only the list's columns show of `rows`, which one query
+    /// reads for them all.
+    async fn read_details(
+        &self,
+        list: ListRead<'_>,
+        rows: &mut [MailMessage],
+    ) -> Result<(), String> {
+        let Some(folders) = list.details.filter(|_| !rows.is_empty()) else {
+            return Ok(());
+        };
+        let ids = rows.iter().map(|row| i64::from(row.id)).collect();
+        let details = self
+            .core
+            .row_details(list.grouping, ids)
+            .await
+            .map_err(|error| error.to_string())?;
+        for row in rows {
+            row.details = details
+                .get(&i64::from(row.id))
+                .map(|details| shown_details(details, folders));
+        }
+        Ok(())
     }
 
     /// The reader's conversation `id` as [`Self::listed_row`] finds it.
@@ -1699,11 +1818,13 @@ impl CoreMailSource {
                 .and_then(|message| message_summary_to_message(message, list.accounts, title)),
         };
         let from_trash = shows_only_trash(list.query, list.resolved.view);
-        Ok(row.map(|message| MailMessage {
+        let mut row = row.map(|message| MailMessage {
             from_trash,
             archive_list: ArchiveList::of(list.query, list.resolved),
             ..shown_times(message, list.resolved.view, list.sends)
-        }))
+        });
+        self.read_details(list, row.as_mut_slice()).await?;
+        Ok(row)
     }
 
     /// One page of the mailbox or search as conversations.
@@ -5646,7 +5767,22 @@ fn oldest_first_scopes(keys: Vec<String>) -> std::collections::HashSet<Scope> {
         .collect()
 }
 
-/// What `scope` belongs to, which its saved order goes with.
+/// The columns the store has for each list's key, and for every other list
+/// under an empty one. A key the app no longer knows is left out.
+fn saved_columns(saved: Vec<(String, String)>) -> ListColumns {
+    let mut columns = ListColumns::default();
+    for (key, shown) in saved {
+        let shown = Columns::parse(&shown);
+        if key.is_empty() {
+            columns.rest = shown;
+        } else if let Ok(scope) = key.parse() {
+            columns.own.insert(scope, shown);
+        }
+    }
+    columns
+}
+
+/// What `scope` belongs to, which its saved order and columns go with.
 fn list_owner(scope: Scope) -> ListOwner {
     match scope {
         Scope::Unified(_) | Scope::Important | Scope::Other | Scope::Snoozed | Scope::Scheduled => {
@@ -5896,6 +6032,7 @@ fn summary_to_message(
         archive_list: ArchiveList::Inbox,
         first_attachment: thread.first_attachment,
         attachment_total: thread.attachment_total,
+        details: None,
         detached: false,
     })
 }
@@ -6033,6 +6170,7 @@ fn message_summary_to_message(
         archive_list: ArchiveList::Inbox,
         first_attachment: message.first_attachment,
         attachment_total: message.attachment_total,
+        details: None,
         detached: false,
     })
 }
@@ -6231,6 +6369,7 @@ fn detail_to_message(
         archive_list: row.archive_list,
         first_attachment: row.first_attachment.clone(),
         attachment_total: row.attachment_total,
+        details: row.details.clone(),
         detached: false,
     };
     with_send(shown, send)
@@ -6302,6 +6441,23 @@ fn folder_label(folder: &FolderInfo) -> String {
             .and_then(|delimiter| folder.display_name.rsplit_once(delimiter))
             .map(|(_, leaf)| leaf.trim().to_owned())
             .unwrap_or_else(|| folder.display_name.clone()),
+    }
+}
+
+/// The details of a row as its list shows them.
+fn shown_details(
+    details: &flectar_mail_core::models::RowDetails,
+    folders: &[FolderInfo],
+) -> RowDetails {
+    let recipients = details.to.iter().collect::<Vec<_>>();
+    let folder = folders
+        .iter()
+        .find(|folder| details.folder_id == Some(folder.id));
+    RowDetails {
+        recipients: display_people(&recipients).0,
+        size: details.size.and_then(|size| u64::try_from(size).ok()),
+        folder: folder.map(folder_label).unwrap_or_default(),
+        standard_folder: folder.is_some_and(|folder| folder.role.is_some()),
     }
 }
 
@@ -8107,6 +8263,74 @@ mod search_pagination_adapter_tests {
             .await
             .unwrap();
         assert!(source.core.oldest_first_lists().await.unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn lists_keep_their_columns_and_read_details_only_for_those_that_show_them() {
+        let dir = tempfile::tempdir().unwrap();
+        let source = source_with_27_threads(dir.path()).await;
+        source
+            .core
+            .db
+            .write(|conn| {
+                Ok(conn.execute(
+                    "UPDATE messages SET size = 3000,
+                       to_json = '[{\"name\":\"Ada Moss\",\"email\":\"ada@example.test\"}]'
+                     WHERE id = 27",
+                    [],
+                )?)
+            })
+            .await
+            .unwrap();
+        let (inbox, folder) = (Scope::UNIFIED_INBOX, Scope::Folder(1));
+        let revision = source.account_revision();
+        let details = async |scope: Scope, query: &str| {
+            let page = source.load_page(scope, query, None, 3, false).await;
+            page.unwrap().messages.remove(0).details
+        };
+
+        // Columns every row has the values of cost a page nothing.
+        assert!(!source.set_columns(inbox, Columns::parse("sender,subject,date")));
+        assert_eq!(source.account_revision(), revision);
+        assert_eq!(details(inbox, "").await, None);
+
+        assert!(source.set_columns(inbox, Columns::parse("subject,recipient,size,folder")));
+        assert_ne!(
+            source.account_revision(),
+            revision,
+            "the loaded rows have no details"
+        );
+        let shown = RowDetails {
+            recipients: "Ada Moss".into(),
+            size: Some(3000),
+            folder: "Inbox".into(),
+            standard_folder: true,
+        };
+        assert_eq!(details(inbox, "").await, Some(shown.clone()));
+        assert_eq!(details(inbox, "needle").await, Some(shown.clone()));
+        assert_eq!(
+            details(folder, "").await,
+            None,
+            "each list has columns of its own"
+        );
+
+        // The next session starts with the saved columns.
+        source.save_columns(inbox).await.unwrap();
+        let saved = saved_columns(source.core.list_columns().await.unwrap());
+        assert_eq!(saved.own[&inbox], source.columns(inbox));
+        assert_eq!(saved.rest, Columns::default());
+        assert!(
+            source.save_columns(Scope::Folder(404)).await.is_err(),
+            "a folder that is gone can't keep any"
+        );
+
+        source.set_columns(folder, Columns::parse("subject,date"));
+        source.show_columns_everywhere(inbox);
+        source.save_columns_everywhere(inbox).await.unwrap();
+        assert_eq!(details(folder, "").await, Some(shown));
+        let saved = saved_columns(source.core.list_columns().await.unwrap());
+        assert!(saved.own.is_empty());
+        assert_eq!(saved.rest, source.columns(folder));
     }
 
     #[tokio::test]

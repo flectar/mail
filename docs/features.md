@@ -162,6 +162,23 @@ field. Each mailbox, folder and label keeps the order you chose for it, and
 search results stay newest first. A notification about new mail opens such a
 list at that message when it is far down, with **Show earlier mail** above it.
 
+The same button turns a list into a table with **Show as table**, where the
+list has room for one: in the minimal layout, or once you drag the message list
+wider. Phones and narrow windows keep the list as it is. **Columns** chooses
+from star, importance, attachments, sender, recipient, date, size, account,
+folder and labels. The subject always shows and takes the room that is left.
+
+Drag the line beside a column's head to resize it, or right-click the head to
+move, resize or hide the column. With the keyboard, press **Tab** until a head
+is outlined and go to another with the arrow keys. **Ctrl+Left/Right**
+(**⌘←/→** on a Mac) moves the column, **Shift+Left/Right** resizes it, and
+**Enter** opens its menu. The heads don't sort the list.
+
+Each mailbox, folder and label keeps its own columns. **Show every folder like
+this** gives all of them the view of the list you are in. For a conversation,
+the recipient and the folder are those of its latest message, and the size is
+that of all its messages together.
+
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="../resources/screenshots/desktop-thread-dark.png">
   <source media="(prefers-color-scheme: light)" srcset="../resources/screenshots/desktop-thread-light.png">

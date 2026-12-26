@@ -1408,6 +1408,13 @@ impl Tabs {
             // Rows in the order the list had before it was turned around
             // load again.
             let rows = rows.filter(|rows| rows.order == state.list_order_for_view());
+            // So do those read before a column of the list showed more.
+            let lacks_details = |rows: &CachedRows| {
+                let shows = |core: &CoreMailSource| core.columns(state.scope).show_details();
+                state.core.as_ref().is_some_and(shows)
+                    && rows.messages.iter().any(|row| row.details.is_none())
+            };
+            let rows = rows.filter(|rows| !lacks_details(rows));
             state.mail_groups.clear();
             state.page = 1;
             state.clear_checks();

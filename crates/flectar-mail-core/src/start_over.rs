@@ -60,6 +60,7 @@ const CARRIED: &[&str] = &[
     "jmap_contact_accounts",
     "labels",
     "link_services",
+    "list_columns",
     "mail_rules",
     "oldest_first_lists",
     // What was being written becomes a draft at the launch after, and names the

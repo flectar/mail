@@ -54,8 +54,10 @@ async fn hundred_k_messages_stay_instant() {
         {
             let mut ins_msg = tx.prepare(
                 "INSERT INTO messages (id, account_id, thread_id, folder_id, uid, message_id,
-                     subject, from_name, from_addr, date, is_read, is_automated, snippet, body_state)
-                 VALUES (?1, 1, ?2, 1, ?1, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, 'cached')",
+                     subject, from_name, from_addr, date, is_read, is_automated, snippet, body_state,
+                     to_json, size)
+                 VALUES (?1, 1, ?2, 1, ?1, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, 'cached',
+                         '[{\"name\":\"Perf\",\"email\":\"perf@example.com\"}]', 2000 + ?1 % 5000)",
             )?;
             let mut ins_body = tx.prepare(
                 "INSERT INTO message_bodies (message_id, text_body) VALUES (?1, ?2)",
@@ -150,8 +152,29 @@ async fn hundred_k_messages_stay_instant() {
         })
         .await
         .unwrap();
-    let list_ms = t0.elapsed().as_millis();
+    let list = t0.elapsed();
+    let list_ms = list.as_millis();
     assert_eq!(page.threads.len(), 50);
+
+    // What the columns of the page show besides, in one query more.
+    let ids = page
+        .threads
+        .iter()
+        .map(|thread| thread.id)
+        .collect::<Vec<_>>();
+    let t0 = Instant::now();
+    let details = db
+        .read(move |conn| {
+            repo::threads::row_details(
+                conn,
+                flectar_mail_core::models::MailGrouping::Conversations,
+                &ids,
+            )
+        })
+        .await
+        .unwrap();
+    let columns = t0.elapsed();
+    assert_eq!(details.len(), 50);
 
     // 2. Exact sidebar total without materializing every thread summary.
     let t0 = Instant::now();
@@ -273,9 +296,14 @@ async fn hundred_k_messages_stay_instant() {
     assert!(!hits3.is_empty());
 
     eprintln!(
-        "perf: inbox page {list_ms}ms · inbox count {count_ms}ms · live badges {badge_ms}ms · deep page {deep_ms}ms · fts {search_ms}ms · chronological fts {chronological_ms}ms · fts+operator {op_ms}ms · hybrid {hybrid_ms}ms"
+        "perf: inbox page {list:?} · its columns {columns:?} · inbox count {count_ms}ms · live badges {badge_ms}ms · deep page {deep_ms}ms · fts {search_ms}ms · chronological fts {chronological_ms}ms · fts+operator {op_ms}ms · hybrid {hybrid_ms}ms"
     );
     assert!(list_ms < 50, "inbox page took {list_ms}ms (budget 50ms)");
+    let column_ms = columns.as_millis();
+    assert!(
+        column_ms < 10,
+        "the page's columns took {column_ms}ms (budget 10ms)"
+    );
     assert!(
         count_ms < 100,
         "inbox count took {count_ms}ms (budget 100ms)"

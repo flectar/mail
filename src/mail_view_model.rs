@@ -920,6 +920,7 @@ pub(super) fn render_current(
     app.global::<SwipeSettings>()
         .set_own_folder(matches!(scope, Scope::Folder(_)));
     app.set_mail_oldest_first(state.borrow().list_order == ListOrder::OldestFirst);
+    crate::list_columns::show(app, &state.borrow());
     app.set_selected_scope(scope.into());
     // New mail starts from the account the view shows (#571).
     crate::account_controller::prefer_shown_compose_account(app, &state.borrow());
@@ -1885,6 +1886,10 @@ pub(super) fn same_email_row(a: &EmailRow, b: &EmailRow) -> bool {
         && a.subject == b.subject
         && a.preview == b.preview
         && a.time == b.time
+        && a.recipient == b.recipient
+        && a.size == b.size
+        && a.mailbox == b.mailbox
+        && a.mailbox_role == b.mailbox_role
         && a.unread == b.unread
         && a.starred == b.starred
         && a.has_attachments == b.has_attachments
@@ -1920,6 +1925,8 @@ pub(super) fn make_rows<M: std::borrow::Borrow<MailMessage>>(
             let favicon = favicons.map(|icons| slint_image(&icons.regular));
             let favicon_small = favicons.map(|icons| slint_image(&icons.small));
             let profile = account_presentation.profile(email.account_id);
+            let details = email.details.as_ref();
+            let mailbox = details.map(|details| details.folder.as_str());
             EmailRow {
                 id: email.id,
                 account_id: i32::try_from(email.account_id).unwrap_or(-1),
@@ -1947,6 +1954,20 @@ pub(super) fn make_rows<M: std::borrow::Borrow<MailMessage>>(
                     None => mail_list_time(email.date_ms, &now),
                 }
                 .into(),
+                recipient: details
+                    .map(|details| details.recipients.as_str())
+                    .unwrap_or_default()
+                    .into(),
+                size: details
+                    .and_then(|details| details.size)
+                    .map(crate::number_format::bytes)
+                    .unwrap_or_default()
+                    .into(),
+                mailbox: mailbox.unwrap_or_default().into(),
+                mailbox_role: mailbox
+                    .filter(|_| details.is_some_and(|details| details.standard_folder))
+                    .and_then(StandardMailbox::from_label)
+                    .map_or(MailboxRole::None, StandardMailbox::role),
                 unread: email.unread,
                 starred: email.starred,
                 has_attachments: email.has_attachments,
@@ -2379,6 +2400,7 @@ pub(super) fn refresh_list_metadata(app: &AppWindow, state: &Rc<RefCell<InboxSta
     app.global::<SwipeSettings>()
         .set_own_folder(matches!(scope, Scope::Folder(_)));
     app.set_mail_oldest_first(state.borrow().list_order == ListOrder::OldestFirst);
+    crate::list_columns::show(app, &state.borrow());
     app.set_selected_scope(scope.into());
     // New mail starts from the account the view shows (#571).
     crate::account_controller::prefer_shown_compose_account(app, &state.borrow());
@@ -3154,6 +3176,7 @@ mod tests {
             account_uses_labels: false,
             first_attachment: None,
             attachment_total: 0,
+            details: None,
             detached: false,
             rights: Default::default(),
             in_trash: Default::default(),

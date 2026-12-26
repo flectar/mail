@@ -18,11 +18,11 @@ use flectar_mail::{
     CalendarEventRow, CalendarSourceRow, CalendarTimedBlock, CalendarWeekDay, ComposerUi,
     ContactAccountRow, ContactNameForm, ContactRow, ContactSidebarRow, ContactSidebarRowKind,
     ContactSyncState, ContactValueRow, EmailRow, ImportAccountRow, ImportFailureRow,
-    ImportFindingRow, ImportProfileRow, LocalizedMessage, MailAttachment, MailAttachments,
-    MailLabelRow, MailListEntry, MailProfileRow, MailboxRole, MailboxRow, MessageDetails,
-    MessagePerson, MotionSettings, ProfileEditor, ProfileMemberRow, ProfileMenu, ReaderUi,
-    SidebarRow, SidebarRowKind, SidebarViewChoice, SidebarViewsUi, SidebarVisibility,
-    StorageUsageRow, SyncDeviceRow, SyncUi, TabsUi, ThreadMessageRow,
+    ImportFindingRow, ImportProfileRow, ListColumn, ListColumnsUi, LocalizedMessage,
+    MailAttachment, MailAttachments, MailLabelRow, MailListEntry, MailProfileRow, MailboxRole,
+    MailboxRow, MessageDetails, MessagePerson, MotionSettings, ProfileEditor, ProfileMemberRow,
+    ProfileMenu, ReaderUi, SidebarRow, SidebarRowKind, SidebarViewChoice, SidebarViewsUi,
+    SidebarVisibility, StorageUsageRow, SyncDeviceRow, SyncUi, TabsUi, ThreadMessageRow,
 };
 use i_slint_core::accessibility::{
     AccessibilityAction, AccessibleStringProperty, SupportedAccessibilityAction,
@@ -218,6 +218,10 @@ fn emails() -> Vec<EmailRow> {
         subject: subject.into(),
         preview: preview.into(),
         time: time.into(),
+        recipient: "Alex Morgan, Jamie Rivera +2".into(),
+        size: "24.6 KB".into(),
+        mailbox: "Inbox".into(),
+        mailbox_role: MailboxRole::Inbox,
         unread: id % 2 == 0,
         starred: id == 1,
         has_attachments: id == 2,
@@ -257,6 +261,33 @@ fn emails() -> Vec<EmailRow> {
             "Sep 12",
         ),
     ]
+}
+
+/// Every column a list can have, at its first width.
+fn list_columns() -> Vec<ListColumn> {
+    let column = |(key, width): (&str, f32), trailing| ListColumn {
+        key: key.into(),
+        width,
+        trailing,
+    };
+    let leading = [
+        ("starred", 32.0),
+        ("importance", 32.0),
+        ("attachments", 32.0),
+        ("sender", 200.0),
+        ("recipient", 200.0),
+        ("subject", 0.0),
+    ];
+    let trailing = [
+        ("date", 120.0),
+        ("size", 80.0),
+        ("account", 140.0),
+        ("folder", 140.0),
+        ("labels", 140.0),
+    ];
+    let leading = leading.into_iter().map(|shown| column(shown, false));
+    let trailing = trailing.into_iter().map(|shown| column(shown, true));
+    leading.chain(trailing).collect()
 }
 
 fn mail_entries(grouped: bool) -> Vec<MailListEntry> {
@@ -798,6 +829,7 @@ fn reset(app: &AppWindow) {
     }
     app.set_startup_ready(true);
     app.set_workspace_layout("default".into());
+    app.global::<ListColumnsUi>().set_columns(model(Vec::new()));
     app.set_mail_list_entries(model(mail_entries(false)));
     app.set_active_view("mail".into());
     app.set_mail_sidebar_collapsed(false);
@@ -1038,6 +1070,24 @@ fn states() -> Vec<State> {
         state("mail minimal", |app| {
             app.set_workspace_layout("minimal".into())
         }),
+        State {
+            desktop_only: true,
+            ..state("mail table", |app| {
+                app.set_workspace_layout("minimal".into());
+                app.global::<ListColumnsUi>()
+                    .set_columns(model(list_columns()));
+                let mut entries = mail_entries(false);
+                entries[1].email.high_importance = true;
+                entries[2].email.labels = model(vec![MailLabelRow {
+                    id: 1,
+                    name: "Travel".into(),
+                    color: slint::Color::from_rgb_u8(0x4a, 0x86, 0xe8),
+                    applied: true,
+                    ..Default::default()
+                }]);
+                app.set_mail_list_entries(model(entries));
+            })
+        },
         state("mail attachments", |app| {
             app.global::<MailAttachments>().set_rows(model(
                 [

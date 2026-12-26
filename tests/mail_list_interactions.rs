@@ -22,6 +22,7 @@ slint::slint! {
     import { EmailRow, ListAttachment, MailLabelRow, MailListEntry } from "../ui/models.slint";
     export { MailAttachments, MailListNavigation, MailNavigationTarget } from "../ui/models.slint";
     export { MailLimits } from "../ui/mail-limits.slint";
+    export { ListColumn, ListColumnsUi } from "../ui/list-columns.slint";
     export { TabsUi } from "../ui/components/workspace-navigation.slint";
     import { MailListPane } from "../ui/views/mail-list-pane.slint";
     import { MotionSettings } from "../ui/design-system.slint";
@@ -1817,5 +1818,258 @@ fn a_dense_subject_takes_the_room_it_needs() {
         (preview_x - (subject_x + subject_width + 12.0)).abs() < 0.5,
         "the preview starts at {preview_x}, the subject ends at {}",
         subject_x + subject_width
+    );
+}
+
+/// A wide list with columns, each 120px wide, and what they ask for.
+fn table() -> (DesktopList, Rc<RefCell<Vec<String>>>) {
+    let list = desktop_list(EmailRow {
+        id: 7,
+        account: "Work".into(),
+        sender: "Ada Moss".into(),
+        subject: "Plans".into(),
+        time: "10:24".into(),
+        size: "3 KB".into(),
+        mailbox: "Projects".into(),
+        unread: true,
+        starred: true,
+        message_count: 3,
+        ignored: true,
+        ..Default::default()
+    });
+    let keys = ["starred", "sender", "subject", "date", "size", "folder"];
+    let columns = keys.iter().enumerate().map(|(index, key)| ListColumn {
+        key: (*key).into(),
+        width: 120.0,
+        trailing: index > 2,
+    });
+    let asked = Rc::new(RefCell::new(Vec::new()));
+    let ui = list.ui.global::<ListColumnsUi>();
+    ui.set_columns(ModelRc::new(columns.collect::<VecModel<_>>()));
+    let log = asked.clone();
+    ui.on_show_table(move |shown| log.borrow_mut().push(format!("table {shown}")));
+    let log = asked.clone();
+    ui.on_show_everywhere(move || log.borrow_mut().push("everywhere".into()));
+    let log = asked.clone();
+    ui.on_toggle(move |key| log.borrow_mut().push(format!("toggle {key}")));
+    let log = asked.clone();
+    ui.on_move(move |key, by| log.borrow_mut().push(format!("move {key} {by}")));
+    let log = asked.clone();
+    ui.on_resize(move |key, width| {
+        log.borrow_mut()
+            .push(format!("resize {key} {}", width.round()));
+    });
+    let log = asked.clone();
+    ui.on_resized(move || log.borrow_mut().push("resized".into()));
+    list.ui
+        .window()
+        .set_size(slint::PhysicalSize::new(900, 640));
+    settle(&list.window, Duration::ZERO);
+    (list, asked)
+}
+
+fn head(window: &slint::Window, column: &str) -> Option<ItemRc> {
+    let label = format!("{column} column");
+    labelled(window, &label, Some(AccessibleRole::Button))
+}
+
+fn row_label(window: &slint::Window) -> String {
+    let row = with_id(window, "mail-row-7").expect("the row");
+    row.accessible_string_property(AccessibleStringProperty::Label)
+        .expect("the row says what it shows")
+        .into()
+}
+
+/// The entry of an open menu that begins with `title`.
+fn menu_entry(window: &slint::Window, title: &str) -> Option<ItemRc> {
+    let popups = WindowInner::from_pub(window).active_popups();
+    popups.iter().find_map(|popup| {
+        let root = ItemRc::new_root(popup.component.clone());
+        root.visit_descendants(|item| {
+            let label = item.accessible_string_property(AccessibleStringProperty::Label);
+            if item.is_visible() && label.is_some_and(|label| label.starts_with(title)) {
+                ControlFlow::Break(item.clone())
+            } else {
+                ControlFlow::Continue(())
+            }
+        })
+    })
+}
+
+fn choose(list: &DesktopList, title: &str) {
+    let entry = menu_entry(list.ui.window(), title);
+    let entry = entry.unwrap_or_else(|| panic!("{title} is offered"));
+    // A menu is a popup, with a place of its own in the window.
+    let middle = entry.map_to_native_window(entry.geometry().center());
+    click(list.ui.window(), middle.x, middle.y);
+    settle(&list.window, Duration::ZERO);
+}
+
+/// Presses a key, with `modifier` held.
+fn press(list: &DesktopList, modifier: Option<slint::platform::Key>, text: slint::platform::Key) {
+    let window = list.ui.window();
+    let held = modifier.map(slint::SharedString::from);
+    if let Some(text) = held.clone() {
+        window.dispatch_event(WindowEvent::KeyPressed { text });
+    }
+    window.dispatch_event(WindowEvent::KeyPressed { text: text.into() });
+    window.dispatch_event(WindowEvent::KeyReleased { text: text.into() });
+    if let Some(text) = held {
+        window.dispatch_event(WindowEvent::KeyReleased { text });
+    }
+    settle(&list.window, Duration::ZERO);
+}
+
+fn drag(list: &DesktopList, x: f32, y: f32, by: f32) {
+    let window = list.ui.window();
+    let button = PointerEventButton::Left;
+    let position = slint::LogicalPosition::new(x, y);
+    window.dispatch_event(WindowEvent::PointerMoved { position });
+    window.dispatch_event(WindowEvent::PointerPressed { position, button });
+    let position = slint::LogicalPosition::new(x + by, y);
+    window.dispatch_event(WindowEvent::PointerMoved { position });
+    window.dispatch_event(WindowEvent::PointerReleased { position, button });
+    settle(&list.window, Duration::ZERO);
+}
+
+#[test]
+fn a_wide_list_shows_its_columns_and_names_them_to_a_screen_reader() {
+    let (list, _) = table();
+    let window = list.ui.window();
+    assert_eq!(
+        row_label(window),
+        "Unread, Starred, Sender: Ada Moss, Subject: Plans, Date: 10:24, \
+         Size: 3 KB, Folder: Projects, Work, 3 messages, Ignored"
+    );
+    for (column, value) in [
+        ("Sender", "Ada Moss"),
+        ("Subject", "Plans"),
+        ("Date", "10:24"),
+        ("Size", "3 KB"),
+        ("Folder", "Projects"),
+    ] {
+        let (head_x, _, head_width, _) = bounds(&head(window, column).expect("the column's head"));
+        let shown = shown_text(window, value).unwrap_or_else(|| panic!("{value} shows"));
+        let (x, _, width, _) = bounds(&shown);
+        assert!(
+            (x - head_x).abs() < 0.5 && width <= head_width + 0.5,
+            "{value} is {width}px from {x}, under a head {head_width}px from {head_x}"
+        );
+    }
+
+    // Too narrow for columns, the list is what it is without them.
+    list.ui
+        .window()
+        .set_size(slint::PhysicalSize::new(500, 640));
+    settle(&list.window, Duration::ZERO);
+    assert!(head(window, "Sender").is_none());
+    assert_eq!(
+        row_label(window),
+        "Unread, Ada Moss, Plans, Work, 3 messages, Ignored"
+    );
+}
+
+#[test]
+fn a_rows_actions_work_in_a_table() {
+    let (list, _) = table();
+    let window = list.ui.window();
+    let row = with_id(window, "mail-row-7").expect("the row");
+    let (x, y, width, height) = bounds(&row);
+    hover(window, x + width / 2.0, y + height / 2.0);
+    settle(&list.window, Duration::ZERO);
+    let (button_x, button_y) = button_center(window, "Archive");
+    assert!((button_y - (y + height / 2.0)).abs() < 1.0);
+    click(window, button_x, button_y);
+    settle(&list.window, Duration::ZERO);
+    assert_eq!(
+        *list.row_actions.borrow(),
+        [(7, "archive".to_string())],
+        "the button acts on its row"
+    );
+    assert_eq!(list.opened.get(), -1);
+    click(window, x + width / 2.0, y + height / 2.0);
+    assert_eq!(list.opened.get(), 7, "a click on a cell opens the message");
+}
+
+#[test]
+fn columns_move_resize_and_hide_from_their_heads() {
+    use slint::platform::Key;
+    let (list, asked) = table();
+    let window = list.ui.window();
+    let took = || std::mem::take(&mut *asked.borrow_mut());
+    let (x, y, width, height) = bounds(&head(window, "Sender").expect("the sender's head"));
+    let middle = y + height / 2.0;
+    click(window, x + 20.0, middle);
+    settle(&list.window, Duration::ZERO);
+    assert_eq!(took(), [""; 0], "a click changes nothing by itself");
+
+    // The arrow keys go from the head that was clicked.
+    press(&list, Some(Key::Control), Key::RightArrow);
+    assert_eq!(took(), ["move sender 1"]);
+    press(&list, None, Key::RightArrow);
+    press(&list, Some(Key::Shift), Key::RightArrow);
+    assert_eq!(took(), ["resize date 136", "resized"]);
+    press(&list, Some(Key::Shift), Key::F10);
+    choose(&list, "Hide column");
+    assert_eq!(took(), ["toggle date"]);
+
+    press(&list, None, Key::LeftArrow);
+    press(&list, None, Key::Return);
+    let hide = menu_entry(window, "Hide column").expect("the subject's menu");
+    let enabled = hide.accessible_string_property(AccessibleStringProperty::Enabled);
+    assert_eq!(enabled.as_deref(), Some("false"), "the subject stays");
+    press(&list, None, Key::Escape);
+
+    // A column's line is on the side of the subject.
+    drag(&list, x + width + 4.0, middle, 30.0);
+    assert_eq!(took(), ["resize sender 150", "resized"]);
+    let (x, ..) = bounds(&head(window, "Date").expect("the date's head"));
+    drag(&list, x - 4.0, middle, -20.0);
+    assert_eq!(took(), ["resize date 140", "resized"]);
+}
+
+#[test]
+fn the_filter_menu_offers_columns_where_they_fit() {
+    let (list, asked) = table();
+    let window = list.ui.window();
+    let took = || std::mem::take(&mut *asked.borrow_mut());
+    let open = || {
+        let (x, y) = button_center(window, "Filter and sort mail");
+        click(window, x, y);
+        settle(&list.window, Duration::ZERO);
+    };
+    let says = |title: &str, property| {
+        menu_entry(window, title)
+            .unwrap_or_else(|| panic!("{title} is offered"))
+            .accessible_string_property(property)
+            .map(String::from)
+    };
+    open();
+    assert_eq!(
+        says("Show as table", AccessibleStringProperty::Checked).as_deref(),
+        Some("true")
+    );
+    choose(&list, "Columns");
+    for (column, shown) in [("Size", "true"), ("Labels", "false")] {
+        assert_eq!(
+            says(column, AccessibleStringProperty::Checked).as_deref(),
+            Some(shown),
+            "{column}"
+        );
+    }
+    choose(&list, "Labels");
+    assert_eq!(took(), ["toggle labels"]);
+    open();
+    choose(&list, "Show every folder like this");
+    open();
+    choose(&list, "Show as table");
+    assert_eq!(took(), ["everywhere", "table false"]);
+
+    window.set_size(slint::PhysicalSize::new(500, 640));
+    settle(&list.window, Duration::ZERO);
+    open();
+    assert_eq!(
+        says("Show as table", AccessibleStringProperty::Enabled).as_deref(),
+        Some("false")
     );
 }

@@ -1705,8 +1705,8 @@ pub(super) fn register_data_management_callbacks(
                         state.rendered_id = None;
                         state.using_core = true;
                         if let Some(core) = &state.core {
-                            core.forget_orders();
                             core.repeated_ends.forget_messages();
+                            core.forget_list_choices();
                         }
                         state.list_order = state.list_order_for_view();
                     }

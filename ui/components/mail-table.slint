@@ -1,0 +1,332 @@
+import { FocusVisibleScope } from "focus-visible-scope.slint";
+import { LabelChip } from "label-chip.slint";
+import { PopupMenu } from "popup-menu.slint";
+import { AppTheme, LayoutMetrics, MailIconPalette, MailListMetrics } from "../design-system.slint";
+import { ListColumn, ListColumnsUi } from "../list-columns.slint";
+import { Icons } from "../look.slint";
+import { MailboxWords } from "../mailbox-words.slint";
+import { EmailRow } from "../models.slint";
+import { TypeScale } from "../typography.slint";
+
+// The mail list as a table (#1270): its head, and the cells of a row, which
+// the list shows in place of the row's lines.
+
+// The place of a column. The head and the rows lay the same columns out in the
+// same width, so they line up.
+component ColumnCell inherits Rectangle {
+    in property <ListColumn> column;
+    out property <bool> subject: root.column.key == "subject";
+
+    min-width: root.subject ? 96px : 32px;
+    preferred-width: root.subject ? 240px : max(32px, root.column.width);
+    max-width: root.subject ? 100000px : root.preferred-width;
+    horizontal-stretch: root.subject ? 1 : 0;
+}
+
+component HeadCell inherits ColumnCell {
+    in property <bool> focused;
+    in property <bool> menu-open;
+    callback chosen();
+    callback menu-requested(/* in the window */ length, length);
+
+    // A column of marks has no room for its name.
+    private property <image> mark: root.column.key == "starred" ? Icons.star : Icons.paperclip;
+    private property <bool> marked: root.column.key == "starred" || root.column.key == "attachments";
+
+    accessible-role: button;
+    accessible-label: @tr("the head of a column in the mail list" => "{} column", ListColumnsUi.name(root.column.key));
+    accessible-expandable: true;
+    accessible-expanded: root.menu-open;
+    accessible-action-default => { root.menu-requested(root.absolute-position.x, root.absolute-position.y + root.height); }
+
+    // A click does nothing by itself: the list has the order its menu gives
+    // it. A right click, or a finger that rests here, opens the column's menu.
+    area := TouchArea {
+        private property <bool> finger-rests;
+        pointer-event(event) => {
+            self.finger-rests = event.kind != PointerEventKind.up && event.kind != PointerEventKind.cancel
+                && event.touch-finger-id != 0;
+            if event.kind == PointerEventKind.down {
+                root.chosen();
+                if event.button == PointerEventButton.right {
+                    root.menu-requested(self.absolute-position.x + self.mouse-x, self.absolute-position.y + self.mouse-y);
+                }
+            }
+        }
+        Timer {
+            interval: 1s;
+            running: area.finger-rests;
+            triggered => {
+                area.finger-rests = false;
+                root.menu-requested(area.absolute-position.x + area.mouse-x, area.absolute-position.y + area.mouse-y);
+            }
+        }
+    }
+    if root.marked : Image {
+        x: 1px;
+        width: 14px;
+        height: 14px;
+        source: root.mark;
+        colorize: AppTheme.secondary;
+        image-fit: contain;
+        accessible-role: none;
+    }
+    if !root.marked : Text {
+        width: parent.width;
+        height: parent.height;
+        text: root.column.key == "importance" ? "!" : ListColumnsUi.name(root.column.key);
+        color: AppTheme.secondary;
+        font-size: TypeScale.caption;
+        font-weight: 600;
+        overflow: elide;
+        vertical-alignment: center;
+        accessible-role: none;
+    }
+    Rectangle {
+        x: -4px;
+        y: 2px;
+        width: parent.width + 8px;
+        height: parent.height - 4px;
+        border-width: root.focused ? 2px : 0px;
+        border-color: AppTheme.accent;
+        border-radius: LayoutMetrics.small-radius;
+        accessible-role: none;
+    }
+
+    // The line to drag stands in the gap beside the column, on the side of the
+    // subject, which gives the column its room.
+    if !root.subject : Rectangle {
+        x: root.column.trailing ? -8px : root.width;
+        width: 8px;
+        height: parent.height;
+
+        Rectangle {
+            width: LayoutMetrics.divider-width;
+            height: parent.height - 12px;
+            background: edge.has-hover || edge.pressed ? AppTheme.accent : AppTheme.border;
+        }
+        edge := TouchArea {
+            private property <length> pointer: self.absolute-position.x + self.mouse-x;
+            private property <length> first-pointer;
+            private property <length> first-width;
+            mouse-cursor: col-resize;
+            pointer-event(event) => {
+                if event.kind == PointerEventKind.down {
+                    self.first-pointer = self.pointer;
+                    self.first-width = root.width;
+                } else if event.kind == PointerEventKind.move && self.pressed {
+                    let moved = self.pointer - self.first-pointer;
+                    ListColumnsUi.resize(root.column.key, self.first-width + (root.column.trailing ? -moved : moved));
+                } else if event.kind == PointerEventKind.up || event.kind == PointerEventKind.cancel {
+                    ListColumnsUi.resized();
+                }
+            }
+        }
+    }
+}
+
+// The head of the table. Tab comes to it once, the arrow keys go from column
+// to column, and with Ctrl or Shift they move or resize the one they are on.
+export component MailTableHead inherits FocusVisibleScope {
+    private property <int> last: ListColumnsUi.columns.length - 1;
+    private property <int> chosen;
+    private property <int> current: min(root.chosen, root.last);
+    private property <ListColumn> column: ListColumnsUi.columns[root.current];
+    // Where the focused column is in the window, for its menu.
+    private property <length> column-x;
+
+    focus-on-click: false;
+    accessible-role: groupbox;
+    accessible-label: @tr("Columns");
+    accessible-delegate-focus: root.has-focus ? root.current : -1;
+
+    function shift(by: int) {
+        let to = clamp(root.current + by, 0, root.last);
+        if to != root.current {
+            ListColumnsUi.move(root.column.key, by);
+            root.chosen = to;
+        }
+    }
+
+    function resize(by: length) {
+        ListColumnsUi.resize(root.column.key, root.column.width + by);
+        ListColumnsUi.resized();
+    }
+
+    key-pressed(event) => {
+        let by = event.text == Key.LeftArrow ? -1 : event.text == Key.RightArrow ? 1 : 0;
+        if by != 0 {
+            if event.modifiers.control {
+                root.shift(by);
+            } else if event.modifiers.shift {
+                root.resize(by * LayoutMetrics.pane-resize-keyboard-step);
+            } else {
+                root.chosen = clamp(root.current + by, 0, root.last);
+            }
+            return accept;
+        }
+        if event.text == Key.Home { root.chosen = 0; return accept; }
+        if event.text == Key.End { root.chosen = root.last; return accept; }
+        if event.text == Key.Return || event.text == Key.Space || event.text == Key.Menu
+                || (event.modifiers.shift && event.text == Key.F10) {
+            menu.open-at(root.column-x, root.absolute-position.y + root.height, true);
+            return accept;
+        }
+        reject
+    }
+
+    HorizontalLayout {
+        spacing: 8px;
+
+        for entry[index] in ListColumnsUi.columns : HeadCell {
+            private property <bool> under-focus: index == root.current;
+            private property <length> menu-x: self.under-focus ? self.absolute-position.x : -1px;
+            accessible-item-index: index;
+            column: entry;
+            focused: root.focus-visible && self.under-focus;
+            menu-open: menu.is-open && self.under-focus;
+            chosen => {
+                root.focus();
+                root.pointer-activated();
+                root.chosen = index;
+            }
+            menu-requested(x, y) => {
+                root.chosen = index;
+                menu.open-at(x, y, false);
+            }
+            init => { if self.under-focus { root.column-x = self.menu-x; } }
+            changed menu-x => { if self.under-focus { root.column-x = self.menu-x; } }
+        }
+    }
+
+    menu := PopupMenu {
+        label: ListColumnsUi.name(root.column.key);
+        entries: [
+            { id: "left", title: @tr("Move left"), disabled: root.current == 0 },
+            { id: "right", title: @tr("Move right"), disabled: root.current == root.last },
+            { id: "wider", title: @tr("Wider"), group: 1, disabled: root.column.key == "subject" },
+            { id: "narrower", title: @tr("Narrower"), group: 1, disabled: root.column.key == "subject" },
+            { id: "hide", title: @tr("Hide column"), group: 2, disabled: root.column.key == "subject" },
+        ];
+        activated(id) => {
+            if id == "left" { root.shift(-1); }
+            else if id == "right" { root.shift(1); }
+            else if id == "wider" { root.resize(LayoutMetrics.pane-resize-keyboard-step); }
+            else if id == "narrower" { root.resize(-LayoutMetrics.pane-resize-keyboard-step); }
+            else { ListColumnsUi.toggle(root.column.key); }
+        }
+    }
+}
+
+// A message in the table. The row it is in says all of it to a screen reader
+// (ListColumnsUi.spoken).
+export component MailTableRow inherits HorizontalLayout {
+    in property <EmailRow> mail;
+    in property <string> account;
+    // The look fills the row with the accent.
+    in property <bool> on-accent;
+
+    spacing: 8px;
+
+    private property <color> ink: root.on-accent ? MailListMetrics.selected-ink : AppTheme.title;
+    private property <color> soft-ink: root.on-accent ? MailListMetrics.selected-soft-ink : AppTheme.secondary;
+
+    for entry in ListColumnsUi.columns : cell := ColumnCell {
+        private property <bool> main: self.subject || entry.key == "sender";
+        // Marks that no column has stand at the end of the subject.
+        private property <length> marks-room: self.subject && marks.preferred-width > 0px ? marks.preferred-width + 8px : 0px;
+        column: entry;
+        clip: true;
+
+        Text {
+            x: 0px;
+            width: max(0px, cell.width - cell.marks-room);
+            height: parent.height;
+            text: entry.key == "importance" ? (root.mail.high_importance ? "!" : "")
+                : ListColumnsUi.text(entry.key, root.mail, root.account);
+            color: entry.key == "importance" ? (root.on-accent ? root.ink : AppTheme.destructive-text)
+                : cell.subject && root.mail.unread && MailListMetrics.unread-subject-in-accent && !root.on-accent ? AppTheme.accent-text
+                : cell.main ? root.ink : root.soft-ink;
+            font-size: TypeScale.body;
+            font-weight: entry.key == "importance" ? 800
+                : !root.mail.unread || !cell.main ? 400
+                : cell.subject ? MailListMetrics.unread-subject-weight : MailListMetrics.unread-weight;
+            overflow: elide;
+            vertical-alignment: center;
+            accessible-role: none;
+        }
+        if (entry.key == "starred" && root.mail.starred) || (entry.key == "attachments" && root.mail.has_attachments) : Image {
+            x: 0px;
+            width: 16px;
+            height: 16px;
+            source: entry.key == "starred" ? Icons.star-filled : Icons.paperclip;
+            colorize: root.on-accent ? root.ink : entry.key != "starred" ? root.soft-ink
+                : MailListMetrics.accent-star ? AppTheme.accent : MailIconPalette.starred;
+            image-fit: contain;
+            accessible-role: none;
+        }
+        if entry.key == "labels" : HorizontalLayout {
+            spacing: 4px;
+            alignment: start;
+            cross-axis-alignment: center;
+
+            for label in root.mail.labels : LabelChip {
+                compact: true;
+                min-width: self.least-width;
+                name: MailboxWords.label-name(label);
+                name-has-emoji: label.name_has_emoji;
+                use-label-icon: root.mail.account_uses_labels;
+                label-color: root.on-accent ? root.ink : label.color;
+                text-color: root.ink;
+                chip-border-color: AppTheme.border;
+            }
+        }
+        marks := HorizontalLayout {
+            x: parent.width - self.width;
+            width: self.preferred-width;
+            height: parent.height;
+            spacing: 6px;
+            cross-axis-alignment: center;
+
+            if cell.subject && root.mail.ignored : Image {
+                width: 12px;
+                height: 12px;
+                source: Icons.eye-off;
+                colorize: root.on-accent ? root.ink : AppTheme.accent;
+                image-fit: contain;
+                accessible-role: none;
+            }
+            if cell.subject && root.mail.reply_due : Image {
+                width: 12px;
+                height: 12px;
+                source: Icons.bell-filled;
+                colorize: root.on-accent ? root.ink : AppTheme.accent;
+                image-fit: contain;
+                accessible-role: none;
+            }
+            if cell.subject && root.mail.has_replied && root.mail.message_count <= 1 : Image {
+                width: 14px;
+                height: 14px;
+                source: Icons.reply;
+                colorize: root.soft-ink;
+                image-fit: contain;
+                accessible-role: none;
+            }
+            if cell.subject && root.mail.message_count > 1 : Rectangle {
+                width: max(24px, count.preferred-width + 12px);
+                height: max(20px, count.preferred-height + 2px);
+                border-radius: LayoutMetrics.corner-base * 1.1;
+                background: root.on-accent ? MailListMetrics.selected-chip-fill : AppTheme.accent-soft;
+                accessible-role: none;
+
+                count := Text {
+                    text: root.mail.message_count;
+                    color: root.on-accent ? root.ink : AppTheme.accent-text;
+                    font-size: TypeScale.caption;
+                    font-weight: 700;
+                    accessible-role: none;
+                }
+            }
+        }
+    }
+}
