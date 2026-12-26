@@ -1247,6 +1247,129 @@ async fn a_scheduled_draft_replaced_and_sent_elsewhere_is_asked_about() {
     }
 }
 
+/// The answer to the save of a scheduled draft is lost, and another app sends the
+/// version that it made, or replaces that. The text here is a newer one by then,
+/// so what went out isn't taken for it.
+#[tokio::test]
+async fn a_version_of_an_interrupted_save_sent_elsewhere_is_asked_about() {
+    let sent = json!({"mailboxIds": {"sent-remote": true}, "keywords": {"$seen": true}});
+    for known in [true, false] {
+        for replaced in [false, true] {
+            for synced in [true, false] {
+                let case = format!("known: {known}, replaced: {replaced}, synced: {synced}");
+                let out = if replaced { "E3" } else { "E-uploaded-1" };
+                let change = json!({"created": [out], "updated": [], "destroyed": []});
+                let (_dir, ctx, config, mock, draft) = with_draft(MockJmap {
+                    emails: vec![plans_draft("E1"), plans_draft("E3")],
+                    places: draft_e1(),
+                    changes: Some(change),
+                    imported: Some(Arc::default()),
+                    lose_import: Arc::new(AtomicBool::new(true)),
+                    ..MockJmap::default()
+                })
+                .await;
+                put(&mock, "E3", Value::Null);
+                if !known {
+                    put(&mock, "E1", Value::Null);
+                    let never = "UPDATE messages SET jmap_id = NULL WHERE id = ?1";
+                    run_sql(&ctx, never, draft).await;
+                }
+                written_since(&ctx, draft).await;
+                let send = send_of(&ctx, draft, json!({"scheduled": true})).await;
+                let later = "UPDATE pending_actions SET not_before = 99999999999999 WHERE id = ?1";
+                run_sql(&ctx, later, send).await;
+                let saves = save(&ctx, draft).await;
+                run_due(&ctx, &config, &mock).await;
+                assert_eq!(action(&ctx, saves).await.0, "pending", "{case}");
+
+                let now = "UPDATE pending_actions SET not_before = 0 WHERE id = ?1";
+                run_sql(&ctx, now, saves).await;
+                if replaced {
+                    put(&mock, "E-uploaded-1", Value::Null);
+                    put(&mock, "E3", draft_in("drafts-remote"));
+                } else {
+                    put(&mock, "E-uploaded-1", sent.clone());
+                }
+                run_due(&ctx, &config, &mock).await;
+                assert_eq!(action(&ctx, saves).await.0, "done", "{case}");
+                if replaced {
+                    // That one goes out only now.
+                    assert_eq!(action(&ctx, send).await.0, "pending", "{case}");
+                    assert!(in_doubt(&ctx, draft).await, "{case}");
+                    put(&mock, "E3", sent.clone());
+                    if synced {
+                        sync_again(&ctx, &config, &mock).await;
+                        let ended = ctx
+                            .db
+                            .write(move |conn| repo::sent_drafts::end_if_sent(conn, draft));
+                        assert_eq!(ended.await.unwrap(), Some(send), "{case}");
+                    } else {
+                        let checks = "UPDATE pending_actions
+                                      SET payload = json_set(payload, '$.checkFirst', json('true')),
+                                          not_before = 0
+                                      WHERE id = ?1";
+                        run_sql(&ctx, checks, send).await;
+                    }
+                    run_due(&ctx, &config, &mock).await;
+                } else if synced {
+                    sync_again(&ctx, &config, &mock).await;
+                }
+                let (state, _, payload) = action(&ctx, send).await;
+                assert_eq!(
+                    (state.as_str(), &payload["uncertain"]),
+                    ("failed", &json!(true)),
+                    "{case}"
+                );
+                assert!(submitted(&mock).is_empty(), "{case}");
+                assert!(is_draft(&ctx, draft).await, "{case}");
+                let id = message_id_of(&ctx, draft).await;
+                assert_ne!(id.as_deref(), Some("plans@mail.example"), "{case}");
+
+                // The text here goes out as a message of its own, and no older
+                // draft is left.
+                let again = send_of(&ctx, draft, json!({})).await;
+                run_due(&ctx, &config, &mock).await;
+                assert_eq!(action(&ctx, again).await.0, "done", "{case}");
+                let ours = submitted(&mock);
+                assert_eq!(ours.len(), 1, "{case}: {ours:?}");
+                let mut left = vec![ours[0].as_str().unwrap().to_owned(), out.to_owned()];
+                left.sort();
+                assert_eq!(there(&mock), left, "{case}");
+                mock.task.abort();
+            }
+        }
+    }
+}
+
+/// Most uploads whose answer is lost never arrived. The save that is due again
+/// leaves no doubt then, so what another device sends is the text here.
+#[tokio::test]
+async fn a_save_that_never_arrived_leaves_no_doubt() {
+    for no_header_search in [false, true] {
+        let (_dir, ctx, config, mock, draft, saves) = with_save(MockJmap {
+            lose_import: Arc::new(AtomicBool::new(true)),
+            no_header_search,
+            ..MockJmap::default()
+        })
+        .await;
+        written_since(&ctx, draft).await;
+        let send = send_of(&ctx, draft, json!({"scheduled": true})).await;
+        let later = "UPDATE pending_actions SET not_before = 99999999999999 WHERE id = ?1";
+        run_sql(&ctx, later, send).await;
+        run_due(&ctx, &config, &mock).await;
+        assert_eq!(action(&ctx, saves).await.0, "pending", "{no_header_search}");
+        put(&mock, "E-uploaded-1", Value::Null);
+        let now = "UPDATE pending_actions SET not_before = 0 WHERE id = ?1";
+        run_sql(&ctx, now, saves).await;
+        run_due(&ctx, &config, &mock).await;
+        assert_eq!(action(&ctx, saves).await.0, "done", "{no_header_search}");
+        assert_eq!(action(&ctx, send).await.0, "pending", "{no_header_search}");
+        assert!(!in_doubt(&ctx, draft).await, "{no_header_search}");
+        assert_eq!(there(&mock), ["E-uploaded-2"], "{no_header_search}");
+        mock.task.abort();
+    }
+}
+
 /// Another app replaces the Email of a draft and sends that while the draft is
 /// saved here. No send waits, so the draft gets a Message-ID of its own.
 #[tokio::test]
