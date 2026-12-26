@@ -1,0 +1,13 @@
+# How the app stores for Omarchy that read GitHub list Flectar Mail, which are
+# OmaStore (https://github.com/KitsuneForgering/OmaStore) and Oma Apps
+# (https://github.com/davidkodar/oma-apps).
+name = "Flectar Mail"
+summary = "Fast, light email client with calendar and contacts that can follow your Omarchy theme"
+categories = ["Office", "Email"]
+icon = "resources/app-icon/flectar-mail-masked-512.png"
+screenshots = [
+    "resources/screenshots/looks/omarchy-dark.png",
+    "resources/screenshots/looks/omarchy-light.png",
+]
+# Only Oma Apps reads this. OmaStore installs the AppImage of the latest release.
+install = "yay -S flectar-mail-bin"
