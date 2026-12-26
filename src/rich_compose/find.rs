@@ -2,38 +2,54 @@
 //! regard to upper and lower case.
 
 use super::*;
+use crate::text_search::{self, Sought};
 
-/// The places in `text` that say `sought`.
+/// The places in `text` that say `sought`, but for what the composer itself puts before a
+/// line: its indent, its list marker and its quote bar.
 fn places_of(text: &str, sought: &str) -> Vec<Range<usize>> {
-    let sought: Vec<char> = sought.chars().flat_map(char::to_lowercase).collect();
+    let sought = Sought::new(sought);
     let mut places = Vec::new();
-    // A placeholder stands for a picture, and no two are the same.
-    if sought.is_empty() || sought.contains(&OBJECT_PLACEHOLDER) {
-        return places;
-    }
-    let mut from = 0;
-    for (at, _) in text.char_indices() {
-        if at >= from
-            && let Some(length) = length_said(&text[at..], &sought)
-        {
-            from = at + length;
-            places.push(at..from);
-        }
+    for (line, _) in paragraph::lines(text) {
+        let start = line.start + line_prefix_len(&text[line.clone()]);
+        let says = &text[start..line.end];
+        // A placeholder stands for a picture, and no two are the same.
+        places.extend(
+            text_search::places(says, says.char_indices(), &sought, false)
+                .map(|place| start + place.start..start + place.end)
+                .filter(|place| !text[place.clone()].contains(OBJECT_PLACEHOLDER)),
+        );
     }
     places
 }
 
-/// How much of the start of `text` says `sought`, if it starts with it.
-fn length_said(text: &str, mut sought: &[char]) -> Option<usize> {
-    for (at, character) in text.char_indices() {
-        if sought.is_empty() {
-            return Some(at);
+/// What others wrote in `text`: quoted lines with the line above the first of them, which says
+/// who wrote them, and all of a forwarded message.
+fn words_of_others(text: &str) -> Vec<Range<usize>> {
+    let mut others = Vec::new();
+    // Each line above the one looked at, with whether it starts a paragraph.
+    let mut above: Option<(Range<usize>, bool)> = None;
+    for (line, _) in paragraph::lines(text) {
+        let words = &text[line.clone()];
+        let starts = above
+            .as_ref()
+            .is_none_or(|(above, _)| text[above.clone()].trim().is_empty());
+        if starts && words.starts_with("---------- ") {
+            others.push(line.start..text.len());
+            break;
         }
-        for lower in character.to_lowercase() {
-            sought = sought.strip_prefix(&[lower])?;
+        let is_quoted = words.starts_with('>')
+            || block_prefix_text(words).is_some_and(|(kind, _)| kind == BlockKind::Quote);
+        if is_quoted {
+            if others.is_empty()
+                && let Some((introduction, true)) = above
+            {
+                others.push(introduction);
+            }
+            others.push(line.clone());
         }
+        above = Some((line, starts && !words.trim().is_empty()));
     }
-    sought.is_empty().then_some(text.len())
+    others
 }
 
 impl RichComposeDocument {
@@ -66,32 +82,52 @@ impl RichComposeDocument {
     /// goes on to the next place, as [`Self::find`] does.
     pub(crate) fn replace_found(&mut self, sought: &str, with: &str) -> Option<(usize, usize)> {
         let selection = self.selected_range();
-        let places = places_of(&self.text[selection.clone()], sought);
-        if places
-            .first()
-            .is_some_and(|place| *place == (0..selection.len()))
-        {
-            self.replace_places(vec![selection], with);
+        let is_place = places_of(&self.text, sought).contains(&selection);
+        if is_place && self.replace_places(vec![selection], with) == 0 {
+            return self.find(sought, 1);
         }
         self.find(sought, 0)
     }
 
-    /// Puts `with` in every place that says `sought`, as one undoable edit.
-    pub(crate) fn replace_all(&mut self, sought: &str, with: &str) {
-        self.replace_places(places_of(&self.text, sought), with);
+    /// Puts `with` in every place that says `sought`, as one undoable edit, and gives how many
+    /// of them changed. What others wrote stays as they wrote it, and so does the `signature`.
+    pub(crate) fn replace_all(
+        &mut self,
+        sought: &str,
+        with: &str,
+        signature: Option<Range<usize>>,
+    ) -> usize {
+        let mut places = places_of(&self.text, sought);
+        for kept in words_of_others(&self.text).into_iter().chain(signature) {
+            let first = places.partition_point(|place| place.end <= kept.start);
+            let end = places.partition_point(|place| place.start < kept.end);
+            places.drain(first..end.max(first));
+        }
+        self.replace_places(places, with)
     }
 
-    fn replace_places(&mut self, places: Vec<Range<usize>>, with: &str) {
-        let (Some(first), Some(last)) = (places.first(), places.last()) else {
-            return;
-        };
-        let range = first.start..last.end;
+    /// The selected words, to look for more of them.
+    pub(crate) fn selected_words(&self) -> Option<&str> {
+        let words = &self.text[self.selected_range()];
+        let is_one_line = !words.contains(|c| paragraph::is_break(c) || c == OBJECT_PLACEHOLDER);
+        (!words.trim().is_empty() && is_one_line).then_some(words)
+    }
+
+    /// Gives how many changed. One that reads like `with` as it is stays out of the undo history.
+    fn replace_places(&mut self, mut places: Vec<Range<usize>>, with: &str) -> usize {
         let with = with_lf_line_breaks(with).replace(OBJECT_PLACEHOLDER, "");
+        places.retain(|place| self.text[place.clone()] != with);
+        let (Some(first), Some(last)) = (places.first(), places.last()) else {
+            return 0;
+        };
+        let count = places.len();
+        let range = first.start..last.end;
         let pieces = places
             .into_iter()
             .map(|place| (place, with.clone()))
             .collect();
         self.replace_pieces(range, pieces, false);
+        count
     }
 
     pub(super) fn selected_range(&self) -> Range<usize> {
@@ -137,7 +173,7 @@ mod tests {
         let text = "Ann, ann and Anna";
         let mut document = written(text);
         document.format("bold", text, 0, 3);
-        document.replace_all("ann", "Eve$1");
+        assert_eq!(document.replace_all("ann", "Eve$1", None), 3);
         assert_eq!(document.text(), "Eve$1, Eve$1 and Eve$1a");
         document.update_selection(0, 5);
         assert!(
@@ -163,10 +199,171 @@ mod tests {
     }
 
     #[test]
+    fn a_place_that_reads_like_the_new_text_is_no_edit() {
+        let mut document = RichComposeDocument::default();
+        document.load("Ann, ann, Ann", 0, 0);
+        document.synchronize("Ann, ann, Ann!", 14, 14);
+        document.history("undo").unwrap();
+        assert_eq!(document.text(), "Ann, ann, Ann");
+        let revision = document.revision();
+        document.find("ann", 0);
+        assert_eq!(document.replace_found("ann", "Ann"), Some((2, 3)));
+        assert_eq!(document.revision(), revision);
+        document.history("redo").expect("the redo is still there");
+        assert_eq!(document.text(), "Ann, ann, Ann!");
+
+        assert_eq!(document.replace_all("ann", "Ann", None), 1);
+        assert_eq!(document.text(), "Ann, Ann, Ann!");
+        assert_eq!(document.replace_all("ann", "Ann", None), 0);
+        document.history("undo").unwrap();
+        assert_eq!(document.text(), "Ann, ann, Ann!");
+    }
+
+    /// The new text has the look of the first letter it replaces.
+    #[test]
+    fn new_text_takes_one_look() {
+        for (bold, is_bold) in [((0, 2), true), ((2, 4), false)] {
+            let mut document = written("cats");
+            document.format("bold", "cats", bold.0, bold.1);
+            assert_eq!(document.replace_all("cats", "dogs", None), 1);
+            document.update_selection(0, 4);
+            assert_eq!(document.active_marks().bold, is_bold, "all of it");
+            assert_eq!(document.style_runs().len(), 1);
+        }
+    }
+
+    #[test]
+    fn a_link_keeps_its_target_as_its_words_are_replaced() {
+        const TARGET: &str = "https://example.org/";
+        let link_at = |document: &mut RichComposeDocument, start, end| {
+            document.update_selection(start, end);
+            document.active_link().map(str::to_owned)
+        };
+        let linked = |start, end| {
+            let mut document = written("our old page");
+            document.set_link(TARGET, "our old page", start, end);
+            document
+        };
+        let mut document = linked(0, 12);
+        document.replace_all("old", "newest", None);
+        assert_eq!(document.text(), "our newest page");
+        assert_eq!(link_at(&mut document, 0, 15).as_deref(), Some(TARGET));
+
+        // Only its beginning is in the link, which has all of the new text then.
+        let mut document = linked(0, 7);
+        document.replace_all("old page", "site", None);
+        assert_eq!(document.text(), "our site");
+        assert_eq!(link_at(&mut document, 0, 8).as_deref(), Some(TARGET));
+
+        // Only its end is, and the link keeps the rest.
+        let mut document = linked(4, 12);
+        document.replace_all("our old", "a", None);
+        assert_eq!(document.text(), "a page");
+        assert_eq!(link_at(&mut document, 0, 1), None);
+        assert_eq!(link_at(&mut document, 1, 6).as_deref(), Some(TARGET));
+
+        // An address that was made a link by itself leads where it says.
+        let mut document = written("see https://old.example/a now");
+        document.replace_all("old.example", "new.example", None);
+        assert_eq!(document.text(), "see https://new.example/a now");
+        assert_eq!(
+            link_at(&mut document, 4, 25).as_deref(),
+            Some("https://new.example/a")
+        );
+    }
+
+    #[test]
     fn a_picture_is_never_found() {
         let mut document = written("a\u{fffc}b");
         assert_eq!(document.find("\u{fffc}", 0), None);
-        document.replace_all("a", "\u{fffc}c");
+        document.replace_all("a", "\u{fffc}c", None);
         assert_eq!(document.text(), "c\u{fffc}b");
+    }
+
+    #[test]
+    fn replace_all_leaves_what_others_wrote() {
+        let reply = "Ann, see below.\n\nOn Friday Ann wrote:\n│ Ask Ann\nAnn did.\n│ Ann\n\nAnn";
+        let mut document = written(reply);
+        assert_eq!(document.replace_all("ann", "Eve", None), 3);
+        assert_eq!(
+            document.text(),
+            "Eve, see below.\n\nOn Friday Ann wrote:\n│ Ask Ann\nEve did.\n│ Ann\n\nEve"
+        );
+        let place = document.text().find("Ask Ann").unwrap() + "Ask ".len();
+        document.update_selection(to_i32(place), to_i32(place + 3));
+        document.replace_found("ann", "Eve");
+        assert!(document.text().contains("│ Ask Eve\n"), "one is replaced");
+
+        let forward = "Ann\n\n---------- Forwarded message ---------\nFrom: Ann\n\nAnn";
+        let mut document = written(forward);
+        assert_eq!(document.replace_all("ann", "Eve", None), 1);
+        assert_eq!(document.text(), forward.replacen("Ann", "Eve", 1));
+
+        let mut document = written("On Friday Ann wrote:\n│ Ann\n\nHi Ann");
+        assert_eq!(document.replace_all("ann", "Eve", None), 1);
+        assert_eq!(document.text(), "On Friday Ann wrote:\n│ Ann\n\nHi Eve");
+    }
+
+    #[test]
+    fn the_marker_of_a_line_is_never_found() {
+        let text = "1. In 1. place\n\t2. b\n• a • b\n│ c│";
+        let mut document = written(text);
+        assert_eq!(document.find("1", 0), Some((1, 1)));
+        assert_eq!(document.selection().start, 6);
+        assert_eq!(document.find("2", 0), None);
+        assert_eq!(document.find("\t", 0), None);
+        assert_eq!(document.find("• ", 0), Some((1, 1)));
+        assert_eq!(document.find("│", 0), Some((1, 1)));
+        assert_eq!(document.replace_all("1. ", "", None), 1);
+        assert_eq!(document.text(), "1. In place\n\t2. b\n• a • b\n│ c│");
+    }
+
+    #[test]
+    fn an_accent_of_its_own_stays_with_its_letter() {
+        let mut document = written("cafe\u{301} here");
+        assert_eq!(document.replace_all("e", "a", None), 2);
+        assert_eq!(document.text(), "cafe\u{301} hara");
+    }
+
+    /// The whole text is gone over once, however many places there are.
+    #[test]
+    fn thousands_of_places_change_with_their_formatting() {
+        const PLACES: usize = 5_000;
+        let line = "A cat and more words here\n";
+        let text = line.repeat(PLACES);
+        let mut document = written(&text);
+        document.styles.clear();
+        for index in 0..PLACES {
+            let start = index * line.len();
+            for (range, marks) in [
+                (0..2, 0),
+                (2..5, BOLD * u8::from(index % 2 == 0)),
+                (5..line.len(), 0),
+            ] {
+                let range = start + range.start..start + range.end;
+                let style = CharacterStyle {
+                    marks,
+                    ..CharacterStyle::default()
+                };
+                push_style_run(&mut document.styles, range, style);
+            }
+        }
+        let runs = document.style_runs().len();
+        let started = std::time::Instant::now();
+        assert_eq!(document.replace_all("CAT", "lion", None), PLACES);
+        let took = started.elapsed();
+        println!("{PLACES} places among {runs} runs: {took:?}");
+        // A pass for each place takes far longer.
+        assert!(took < std::time::Duration::from_secs(10), "{took:?}");
+        assert_eq!(document.text(), text.replace("cat", "lion"));
+        assert_eq!(document.style_runs().len(), runs);
+        for (index, bold) in [(0, true), (1, false), (PLACES - 2, true)] {
+            let start = to_i32(index * (line.len() + 1) + 2);
+            document.update_selection(start, start + 4);
+            assert_eq!(selected(&document), "lion");
+            assert_eq!(document.active_marks().bold, bold);
+        }
+        document.history("undo").unwrap();
+        assert_eq!(document.text(), text);
     }
 }

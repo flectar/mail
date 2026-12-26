@@ -848,6 +848,7 @@ fn reset(app: &AppWindow) {
     app.set_settings_general_tab(0);
     app.global::<ComposerUi>().set_open(false);
     app.global::<FindInText>().set_open(false);
+    app.global::<FindInText>().set_replaced(0);
     app.set_calendar_editor_open(false);
     app.global::<CalendarFiles>().set_stage("".into());
     show_agenda(app, &calendar_events());
@@ -1382,7 +1383,10 @@ fn states() -> Vec<State> {
             composer.set_to("jamie.rivera@example.com".into());
             composer.set_subject("Re: Quarterly planning notes".into());
             composer.set_open(true);
-            app.global::<FindInText>().set_open(true);
+            let find = app.global::<FindInText>();
+            find.set_query("the quarterly budget".into());
+            find.set_replaced(5_000);
+            find.set_open(true);
         }),
         state("rendering info", |app| {
             app.global::<ReaderUi>().set_rendering_info_open(true)

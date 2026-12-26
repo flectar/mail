@@ -2332,7 +2332,7 @@ impl ComposeSession {
         self.reset_send_checks();
         self.opened_subject.borrow_mut().clear();
         *self.opened_draft.borrow_mut() = None;
-        host.global::<crate::FindInText>().set_open(false);
+        Self::reset_find(host);
         ui.set_send_check_open(false);
         ui.set_editor_tiles(ModelRc::default());
         apply_compose_files(&ui, &[]);
@@ -6291,12 +6291,21 @@ mod tests {
     use slint::platform::software_renderer::{MinimalSoftwareWindow, RepaintBufferType};
     use slint::platform::{Platform, WindowAdapter, WindowEvent};
 
+    thread_local! {
+        /// What a paste finds on the clipboard.
+        pub(super) static CLIPBOARD: RefCell<Option<String>> = const { RefCell::new(None) };
+    }
+
     /// A native window for every component, as the desktop backend gives.
     #[derive(Default)]
     struct Windows(Option<std::sync::mpsc::Sender<Event>>);
     impl Platform for Windows {
         fn create_window_adapter(&self) -> Result<Rc<dyn WindowAdapter>, slint::PlatformError> {
             Ok(MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer))
+        }
+
+        fn clipboard_text(&self, _: slint::platform::Clipboard) -> Option<String> {
+            CLIPBOARD.with_borrow(Clone::clone)
         }
 
         fn cursor_flash_cycle(&self) -> Duration {

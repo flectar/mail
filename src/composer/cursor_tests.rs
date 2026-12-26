@@ -10,15 +10,15 @@ use i_slint_core::{
 use slint::platform::{Key, WindowEvent};
 
 /// A message in a window of its own, with the cursor at the end of its text.
-struct Writing {
-    session: Rc<ComposeSession>,
-    host: HostRef,
+pub(super) struct Writing {
+    pub(super) session: Rc<ComposeSession>,
+    pub(super) host: HostRef,
     field: ItemRc,
     _setup: Setup,
 }
 
 impl Writing {
-    fn new(text: &str) -> Self {
+    pub(super) fn new(text: &str) -> Self {
         let setup = setup();
         setup.app.set_compose_in_window(true);
         setup.app.invoke_open_compose("first@example.com".into());
@@ -34,35 +34,39 @@ impl Writing {
                 .is_some_and(|input| input.as_pin_ref().text() == text)
         })
         .expect("the message's text input");
-        WindowInner::from_pub(host.window()).set_focus_item(
-            &field,
-            true,
-            FocusReason::PointerClick,
-        );
         let writing = Self {
             session,
             host,
             field,
             _setup: setup,
         };
+        writing.focus_text();
         writing.control(Key::End);
         assert_eq!(writing.cursor(), (end, end));
         writing
     }
 
-    fn settle(&self) {
+    pub(super) fn focus_text(&self) {
+        WindowInner::from_pub(self.host.window()).set_focus_item(
+            &self.field,
+            true,
+            FocusReason::PointerClick,
+        );
+    }
+
+    pub(super) fn settle(&self) {
         for _ in 0..3 {
             slint::platform::update_timers_and_animations();
             self.host.window().take_snapshot().unwrap();
         }
     }
 
-    fn key(&self, key: impl Into<slint::SharedString>) {
+    pub(super) fn key(&self, key: impl Into<slint::SharedString>) {
         press_key(self.host.window(), key);
         self.settle();
     }
 
-    fn held(&self, modifier: Key, key: impl Into<slint::SharedString>) {
+    pub(super) fn held(&self, modifier: Key, key: impl Into<slint::SharedString>) {
         let window = self.host.window();
         window.dispatch_event(WindowEvent::KeyPressed {
             text: modifier.into(),
@@ -74,11 +78,11 @@ impl Writing {
         self.settle();
     }
 
-    fn control(&self, key: impl Into<slint::SharedString>) {
+    pub(super) fn control(&self, key: impl Into<slint::SharedString>) {
         self.held(Key::Control, key);
     }
 
-    fn body(&self) -> String {
+    pub(super) fn body(&self) -> String {
         let body = self.host.ui().get_body().to_string();
         assert_eq!(self.session.document.borrow().text(), body);
         body
@@ -126,7 +130,7 @@ impl Writing {
     }
 
     /// An input method is at `word`, which isn't in the text yet.
-    fn compose(&self, word: &str) {
+    pub(super) fn compose(&self, word: &str) {
         self.host
             .window()
             .dispatch_event(WindowEvent::internal(InternalKeyEvent {

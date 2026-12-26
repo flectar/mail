@@ -1445,25 +1445,34 @@ impl RichComposeDocument {
         pieces: Vec<(Range<usize>, String)>,
         select: bool,
     ) -> ComposeSelection {
-        let styled: Vec<_> = pieces
-            .into_iter()
-            .map(|(range, text)| {
-                let style = self.revised_style(range.clone());
-                (range, text, style)
-            })
-            .collect();
-        let mut text = self.text.clone();
-        let mut styles = self.styles.clone();
-        let mut end = range.end;
-        for (range, inserted, style) in styled.iter().rev() {
-            let run = ComposeStyleRun {
-                range: 0..inserted.len(),
-                style: style.clone(),
-            };
-            styles = replaced_style_runs(&styles, range.start, range.end, &[run]);
-            text.replace_range(range.clone(), inserted);
-            end = end - range.len() + inserted.len();
+        // From start to end in one go, as thousands of places can change at once.
+        let mut text = String::with_capacity(self.text.len());
+        let mut styles = Vec::with_capacity(self.styles.len());
+        let keep = |text: &mut String, styles: &mut Vec<_>, kept: Range<usize>| {
+            let at = text.len();
+            text.push_str(&self.text[kept.clone()]);
+            let first = self
+                .styles
+                .partition_point(|run| run.range.end <= kept.start);
+            for run in &self.styles[first..] {
+                if run.range.start >= kept.end {
+                    break;
+                }
+                let start = at + run.range.start.max(kept.start) - kept.start;
+                let end = at + run.range.end.min(kept.end) - kept.start;
+                push_style_run(styles, start..end, run.style.clone());
+            }
+        };
+        let mut from = 0;
+        for (piece, inserted) in pieces {
+            keep(&mut text, &mut styles, from..piece.start);
+            from = piece.end;
+            let at = text.len();
+            text.push_str(&inserted);
+            push_style_run(&mut styles, at..text.len(), self.revised_style(piece));
         }
+        let end = text.len() + range.end - from;
+        keep(&mut text, &mut styles, from..self.text.len());
         let before = self.take_snapshot();
         self.typing_override = None;
         self.styles = styles;
