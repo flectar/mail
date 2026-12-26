@@ -235,30 +235,55 @@ pub fn draft_reply_headers(
     })
 }
 
+/// Finds the newest draft that answers message `?1`. Those written here say
+/// which message they answer. One from another device or app says so in its
+/// headers, where the message it answers comes last (RFC 5322 section 3.6.4).
+/// The joins keep their order, so that only the few drafts written here are
+/// gone through.
+const DRAFT_ANSWERING: &str = "
+    WITH found (id, by_number) AS (
+      SELECT d.message_id, d.in_reply_to_message_id IS NOT NULL
+        FROM messages answered
+       CROSS JOIN drafts_meta d
+       WHERE answered.id = ?1
+         AND d.mode IN ('reply', 'reply_all')
+         AND (d.in_reply_to_message_id = answered.id
+              OR d.in_reply_to_message_id IS NULL
+                 AND d.in_reply_to_header = answered.message_id)
+      UNION ALL
+      SELECT r.message_id, 0
+        FROM messages answered
+       CROSS JOIN message_refs r ON r.ref_message_id = answered.message_id
+       WHERE answered.id = ?1
+         AND r.position IS NOT NULL
+         AND NOT EXISTS (SELECT 1 FROM message_refs later
+                          WHERE later.message_id = r.message_id
+                            AND later.position > r.position)
+         AND NOT EXISTS (SELECT 1 FROM drafts_meta d
+                          WHERE d.message_id = r.message_id
+                            AND COALESCE(d.in_reply_to_message_id, d.in_reply_to_header) IS NOT NULL)
+    )
+    SELECT m.id, m.snippet
+      FROM messages answered
+     CROSS JOIN found
+     CROSS JOIN messages m ON m.id = found.id
+     WHERE answered.id = ?1
+       AND m.is_draft = 1
+       AND (found.by_number OR m.account_id = answered.account_id)
+       AND NOT EXISTS (SELECT 1 FROM folders f
+                        WHERE f.id = m.folder_id AND f.role IN ('trash', 'spam'))
+       AND NOT EXISTS (SELECT 1 FROM pending_actions pa
+                        WHERE pa.message_id = m.id AND pa.kind = 'send'
+                          AND pa.state IN ('pending', 'inflight'))
+     ORDER BY m.date DESC, m.id DESC
+     LIMIT 1";
+
 /// The newest draft that answers stored message `id`, and how its text starts:
 /// one that is neither in Trash nor waiting to be sent.
 pub fn draft_answering(conn: &Connection, id: i64) -> Result<Option<(i64, String)>> {
     Ok(conn
-        .query_row(
-            "SELECT m.id, m.snippet
-               FROM drafts_meta d
-               JOIN messages m ON m.id = d.message_id AND m.is_draft = 1
-               JOIN messages answered ON answered.id = ?1
-              WHERE d.mode IN ('reply', 'reply_all')
-                AND (d.in_reply_to_message_id = answered.id
-                     OR d.in_reply_to_message_id IS NULL
-                        AND m.account_id = answered.account_id
-                        AND d.in_reply_to_header = answered.message_id)
-                AND NOT EXISTS (SELECT 1 FROM folders f
-                                 WHERE f.id = m.folder_id AND f.role IN ('trash', 'spam'))
-                AND NOT EXISTS (SELECT 1 FROM pending_actions pa
-                                 WHERE pa.message_id = m.id AND pa.kind = 'send'
-                                   AND pa.state IN ('pending', 'inflight'))
-              ORDER BY m.date DESC, m.id DESC
-              LIMIT 1",
-            params![id],
-            |row| Ok((row.get(0)?, row.get(1)?)),
-        )
+        .prepare_cached(DRAFT_ANSWERING)?
+        .query_row(params![id], |row| Ok((row.get(0)?, row.get(1)?)))
         .optional()?)
 }
 
@@ -3075,6 +3100,80 @@ mod tests {
             .unwrap();
         assert_eq!(answer(), Some((97, "On its way".into())));
         assert_eq!(draft_answering(&conn, 93).unwrap(), None);
+    }
+
+    /// A reply left in Drafts on another device comes with its headers alone.
+    #[test]
+    fn a_draft_from_the_server_answers_the_message_its_references_end_with() {
+        let conn = testutil::conn();
+        testutil::seed_account(&conn);
+        conn.execute_batch(
+            "INSERT INTO accounts (id,email,provider,auth_kind,username,incoming_host,incoming_port,smtp_host,smtp_port,created_at,mail_protocol,settings_json)
+             SELECT 2,'two@test.dev',provider,auth_kind,'two',incoming_host,incoming_port,smtp_host,smtp_port,created_at,mail_protocol,settings_json
+               FROM accounts WHERE id = 1;
+             INSERT INTO folders (id,account_id,path,role)
+             VALUES (91,1,'My drafts','drafts'), (92,2,'Drafts','drafts');
+             INSERT INTO threads (id,account_id,subject_norm) VALUES (9,1,'plan'), (8,2,'plan');
+             INSERT INTO messages (id,account_id,thread_id,folder_id,uid,message_id,subject,from_addr,date,is_draft,snippet)
+             VALUES (90,1,9,91,90,'plan@mail.test','Plan','a@mail.test',1,0,''),
+                    (91,1,9,91,91,'later@mail.test','Re: Plan','b@mail.test',2,0,''),
+                    (93,1,9,91,93,'one@mail.test','Re: Plan','me@test.dev',3,1,'From the phone'),
+                    (94,1,9,91,94,'two@mail.test','Re: Plan','me@test.dev',4,1,'To the later one'),
+                    (95,2,8,92,95,'three@mail.test','Re: Plan','two@test.dev',5,1,'Of another account'),
+                    (96,1,9,91,96,'four@mail.test','Re: Plan','a@mail.test',6,0,'No draft');",
+        )
+        .unwrap();
+        let refer = |id: i64, references: &[&str]| {
+            let references: Vec<_> = references
+                .iter()
+                .map(|id| format!("{id}@mail.test"))
+                .collect();
+            insert_references(&conn, id, &references).unwrap();
+        };
+        refer(93, &["root", "plan"]);
+        refer(94, &["plan", "later"]);
+        refer(95, &["plan"]);
+        refer(96, &["plan"]);
+        let answer = |id| draft_answering(&conn, id).unwrap().map(|(draft, _)| draft);
+        assert_eq!(answer(90), Some(93));
+        assert_eq!(answer(91), Some(94));
+        // Changed here, it still answers the same message.
+        conn.execute(
+            "INSERT INTO drafts_meta (message_id,mode) VALUES (93,'draft')",
+            [],
+        )
+        .unwrap();
+        assert_eq!(answer(90), Some(93));
+        // What was noted here counts before the headers.
+        conn.execute(
+            "UPDATE drafts_meta SET mode = 'reply', in_reply_to_message_id = 91 WHERE message_id = 93",
+            [],
+        )
+        .unwrap();
+        assert_eq!(answer(90), None);
+    }
+
+    /// It is asked for every message that opens.
+    #[test]
+    fn looking_for_a_messages_draft_goes_through_no_mail() {
+        let conn = testutil::conn();
+        let plan = conn
+            .prepare(&format!("EXPLAIN QUERY PLAN {DRAFT_ANSWERING}"))
+            .unwrap()
+            .query_map(params![1], |row| row.get::<_, String>(3))
+            .unwrap()
+            .collect::<rusqlite::Result<Vec<_>>>()
+            .unwrap();
+        let scans: Vec<_> = plan
+            .iter()
+            .filter(|step| step.starts_with("SCAN"))
+            .collect();
+        // The drafts written here, and what was found.
+        assert_eq!(scans, ["SCAN d", "SCAN found"], "{plan:?}");
+        assert!(
+            plan.iter().any(|step| step.contains("idx_refs_lookup")),
+            "{plan:?}"
+        );
     }
 
     #[test]

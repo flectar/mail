@@ -532,6 +532,9 @@ fn close(id: u64) {
     let Some(windows) = registry() else {
         return;
     };
+    if let (Some(app), Some(reader)) = (windows.app.upgrade(), find(id)) {
+        crate::quick_reply::window_closes(&reader.reader(&app));
+    }
     let reader = {
         let mut open = windows.open.borrow_mut();
         let Some(index) = open.iter().position(|reader| reader.id == id) else {

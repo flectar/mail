@@ -7684,6 +7684,7 @@ msgstr ""
 
 #: ui/components/composer-fields.slint
 #: ui/dialogs/unsubscribe-dialog.slint
+#: ui/quick-reply.slint
 #: ui/views/mail-reading-pane.slint
 msgid "From"
 msgstr ""
@@ -7702,6 +7703,7 @@ msgstr ""
 
 #: ui/components/composer-fields.slint
 #: ui/dialogs/unsubscribe-dialog.slint
+#: ui/quick-reply.slint
 #: ui/views/mail-reading-pane.slint
 msgid "To"
 msgstr ""

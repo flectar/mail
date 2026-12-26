@@ -1567,13 +1567,16 @@ quotes the original, gets the signature, and makes the usual checks when you
 press **Send** or Ctrl+Return (Cmd+Return on a Mac). The composer opens when
 something keeps the reply from going out, and for **Schedule send**. Choose
 **Reply all** above the field to answer everyone, or the button beside it to go
-on in the composer with what you wrote. Escape leaves the field and keeps the
-text.
+on in the composer with what you wrote. Above the field you see who the reply
+goes to, and the address it comes from when the message didn't reach that one.
+Escape leaves the field and keeps the text.
 
 What you write there is kept like a message in the composer. When you open
-another message, close the window or quit, it goes to Drafts, and **Continue
-editing** under the message opens it again. Windows that show the same message
-show the same reply.
+another message, close the conversation's window or quit, it goes to Drafts,
+and **Continue editing** under the message opens it again, on another computer
+too once your drafts have synced. While the app keeps running with its main
+window closed, your reply stays under its message until the window is back.
+Windows that show the same message show the same reply.
 
 A reply quotes the original without its signature, the lines after `-- `, and
 each quote level takes one more `>`. **Start replies below the quote**, in the

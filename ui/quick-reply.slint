@@ -13,6 +13,16 @@ export global QuickReply {
     // The message it answers is known.
     in property <bool> ready;
     in-out property <string> written;
+    // Who it goes to, by name and in full, and the address it comes from when
+    // the message didn't reach that one.
+    in property <string> to;
+    in property <string> everyone;
+    in property <string> from;
+    // The cursor is in the field.
+    in-out property <bool> focused;
+    callback entered();
+    // Counts the messages that went away while the cursor was in their field.
+    in-out property <int> message-left;
     callback edited();
     // 0 answers the sender, 1 everyone.
     in-out property <int> recipients;
@@ -28,6 +38,30 @@ export global QuickReply {
     // A composer has the reply, or a saved draft, that starts with `draft`.
     in property <bool> continues;
     in property <string> draft;
+}
+
+component AddressLabel inherits Text {
+    horizontal-stretch: 0;
+    color: AppTheme.secondary;
+    font-size: TypeScale.caption;
+    font-weight: 600;
+    vertical-alignment: center;
+    accessible-role: none;
+}
+
+// Addresses in one line, which a screen reader reads in full.
+component AddressText inherits Text {
+    in property <string> label;
+    in property <string> full;
+
+    horizontal-stretch: 1;
+    min-width: 0px;
+    color: AppTheme.heading;
+    font-size: TypeScale.caption;
+    vertical-alignment: center;
+    overflow: elide;
+    accessible-role: text;
+    accessible-label: root.label + ": " + root.full;
 }
 
 export component QuickReplyCard inherits Rectangle {
@@ -100,7 +134,7 @@ export component QuickReplyCard inherits Rectangle {
                 HorizontalLayout {
                     spacing: 8px;
 
-                    Text {
+                    if QuickReply.to == "" : Text {
                         horizontal-stretch: 1;
                         text: @tr("Your reply");
                         color: AppTheme.secondary;
@@ -110,13 +144,30 @@ export component QuickReplyCard inherits Rectangle {
                         overflow: elide;
                         accessible-role: none;
                     }
+                    if QuickReply.to != "" : HorizontalLayout {
+                        horizontal-stretch: 1;
+                        spacing: 6px;
+
+                        AddressLabel { text: @tr("To"); }
+                        AddressText {
+                            label: @tr("To");
+                            text: QuickReply.to;
+                            full: QuickReply.everyone;
+                        }
+                        if QuickReply.from != "" : AddressLabel { text: @tr("From"); }
+                        if QuickReply.from != "" : AddressText {
+                            label: @tr("From");
+                            text: QuickReply.from;
+                            full: QuickReply.from;
+                        }
+                    }
                     Select {
                         horizontal-stretch: 0;
                         width: self.content-width;
                         height: LayoutMetrics.small-control-height;
                         measures: true;
                         enabled: QuickReply.ready && !QuickReply.sending;
-                        accessible-label: @tr("Your reply");
+                        accessible-label: @tr("To");
                         model: [@tr("Reply"), @tr("Reply all")];
                         current-index <=> QuickReply.recipients;
                         selected => { QuickReply.choose-recipients(); }

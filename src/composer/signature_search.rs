@@ -432,7 +432,7 @@ mod tests {
                 .unwrap();
             let session = setup
                 .composers
-                .open_from_message(&setup.app, ReaderKey::Main, "edit_as_new", false)
+                .open_from_message(&setup.app, ReaderKey::Main, "edit_as_new", None)
                 .unwrap();
             preferences_arrive(&session, 1, true);
             assert_eq!(shown(&session), index);

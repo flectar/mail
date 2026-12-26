@@ -682,6 +682,16 @@ pub struct ComposeSource {
     pub header_id: Option<String>,
 }
 
+/// A message to reply to, as this device has it stored.
+#[derive(Clone, Debug)]
+pub struct StoredSource {
+    pub source: ComposeSource,
+    /// Its body is here, and not only its preview.
+    pub read: bool,
+    /// Its HTML lacks images that can still be fetched.
+    pub lacks_images: bool,
+}
+
 #[derive(Clone, Debug)]
 pub struct MailPage {
     pub account_revision: u64,
@@ -2509,8 +2519,7 @@ impl CoreMailSource {
             .find(|message| Some(message.id) == message_id)
             .or_else(|| thread.messages.last())
             .ok_or_else(|| "thread has no messages".to_owned())?;
-        let (account, sender_identities, default_sender_email) =
-            self.answering_account(message).await?;
+        let answering = self.answering_account(message).await?;
         // The original's own images come inline, fetched now if they weren't
         // yet: the thread leaves those still downloading as cid: links, which
         // a reply or forward could not carry. Its body is as it was written,
@@ -2521,67 +2530,25 @@ impl CoreMailSource {
             self.core.get_body_for_compose(message.id),
         )
         .await;
-        let kept = match &for_compose {
-            Ok(Ok(detail)) => detail,
-            _ => message,
-        };
-        let reply_list = list_to_reply_to(kept, |email| {
-            flectar_mail_core::sender_identities::is_own_address(&sender_identities, email)
-        });
-        let (text_body, html_body, attachments, shows_messages, reply_to) = match for_compose {
-            Ok(Ok(detail))
-                if detail.body_state == "cached"
-                    || detail.html_body.is_some()
-                    || detail.text_body.is_some() =>
+        let mut answered = message.clone();
+        let mut shows_messages = false;
+        if let Ok(Ok(detail)) = for_compose {
+            // Read from the original for mail stored without them.
+            answered.reply_to = detail.reply_to;
+            answered.list_post = detail.list_post;
+            if detail.body_state == "cached"
+                || detail.html_body.is_some()
+                || detail.text_body.is_some()
             {
                 // The text written differs from the reader's when the
                 // reader shows messages below it.
-                let shows_messages = detail.text_body != message.text_body;
-                (
-                    detail.text_body,
-                    detail.html_body,
-                    detail.attachments,
-                    shows_messages,
-                    // Read from the original for mail stored without it.
-                    detail.reply_to,
-                )
+                shows_messages = detail.text_body != message.text_body;
+                answered.text_body = detail.text_body;
+                answered.html_body = detail.html_body;
+                answered.attachments = detail.attachments;
             }
-            _ => (
-                message.text_body.clone(),
-                message.html_body.clone(),
-                message.attachments.clone(),
-                false,
-                message.reply_to.clone(),
-            ),
-        };
-        let html_body = html_body.filter(|html| !html.trim().is_empty());
-        let attachments = files_to_carry(attachments, html_body.is_some());
-
-        Ok(ComposeSource {
-            message_id: message.id,
-            account_id: account.id,
-            account_email: account.email,
-            sender_identities,
-            default_sender_email,
-            from: message.from.clone(),
-            to: message.to.clone(),
-            cc: message.cc.clone(),
-            reply_to,
-            reply_list,
-            subject: message.subject.clone(),
-            date: message.date,
-            // A message not read yet is answered with its preview, but not
-            // one whose text is all the messages it carries.
-            text_body: text_body
-                .filter(|body| !body.trim().is_empty())
-                .or_else(|| (!shows_messages).then(|| message.snippet.clone()))
-                .unwrap_or_default(),
-            html_body,
-            attachments,
-            shows_messages,
-            from_file: false,
-            header_id: None,
-        })
+        }
+        Ok(compose_source(answered, shows_messages, answering))
     }
 
     /// Read the message in the file at `path`, to show it in a window of its
@@ -2647,6 +2614,45 @@ impl CoreMailSource {
             from_file: true,
             header_id: message.message_id.clone(),
         })
+    }
+
+    /// Message `message_id` to reply to as this device has it, without waiting
+    /// for the server.
+    pub async fn stored_compose_source(&self, message_id: i64) -> Result<StoredSource, String> {
+        if let Some(message) = self.core.saved_message(message_id) {
+            return Ok(StoredSource {
+                source: self.compose_source_of_file(&message).await?,
+                read: true,
+                lacks_images: false,
+            });
+        }
+        let stored = self
+            .core
+            .get_stored_body_for_compose(message_id)
+            .await
+            .map_err(|error| error.to_string())?;
+        let answering = self.answering_account(&stored.detail).await?;
+        Ok(StoredSource {
+            read: stored.detail.body_state == "cached",
+            lacks_images: stored.lacks_images,
+            source: compose_source(stored.detail, stored.shows_messages, answering),
+        })
+    }
+
+    /// The HTML of message `message_id` for a reply to quote, with its images
+    /// fetched as [`Self::load_compose_source`] fetches them. `None` when that
+    /// takes too long or fails.
+    pub async fn html_with_images(&self, message_id: i64) -> Option<String> {
+        let fetched = tokio::time::timeout(
+            COMPOSE_IMAGES_WAIT,
+            self.core.get_body_for_compose(message_id),
+        );
+        fetched
+            .await
+            .ok()?
+            .ok()?
+            .html_body
+            .filter(|html| !html.trim().is_empty())
     }
 
     /// The messages of `target` to forward as attachments, with their subjects.
@@ -5426,7 +5432,7 @@ fn parse_recipients(value: &str) -> Result<Vec<Address>, String> {
 }
 
 /// The addresses in a recipient field, and its entries that are none yet.
-fn split_recipients(value: &str) -> (Vec<Address>, Vec<String>) {
+pub(crate) fn split_recipients(value: &str) -> (Vec<Address>, Vec<String>) {
     let (mut addresses, mut unfinished) = (Vec::new(), Vec::new());
     for entry in recipient_entries(value) {
         match parse_address(entry) {
@@ -6865,6 +6871,46 @@ pub(crate) fn text_to_html_in(text: &str, right_to_left: bool) -> String {
             ..crate::plain_text_view::look()
         },
     )
+}
+
+/// `message` to reply to, forward or edit as new, from `account`, which has
+/// `sender_identities` and sends from `default_sender_email` by default.
+fn compose_source(
+    message: MessageDetail,
+    shows_messages: bool,
+    (account, sender_identities, default_sender_email): (Account, Vec<SenderIdentity>, String),
+) -> ComposeSource {
+    let reply_list = list_to_reply_to(&message, |email| {
+        flectar_mail_core::sender_identities::is_own_address(&sender_identities, email)
+    });
+    let html_body = message.html_body.filter(|html| !html.trim().is_empty());
+    let attachments = files_to_carry(message.attachments, html_body.is_some());
+    ComposeSource {
+        message_id: message.id,
+        account_id: account.id,
+        account_email: account.email,
+        sender_identities,
+        default_sender_email,
+        from: message.from,
+        to: message.to,
+        cc: message.cc,
+        reply_to: message.reply_to,
+        reply_list,
+        subject: message.subject,
+        date: message.date,
+        // A message not read yet is answered with its preview, but not
+        // one whose text is all the messages it carries.
+        text_body: message
+            .text_body
+            .filter(|body| !body.trim().is_empty())
+            .or_else(|| (!shows_messages).then_some(message.snippet))
+            .unwrap_or_default(),
+        html_body,
+        attachments,
+        shows_messages,
+        from_file: false,
+        header_id: None,
+    }
 }
 
 /// The files of a message that a forward, or a copy edited as new, carries:
@@ -8386,6 +8432,11 @@ mod search_pagination_adapter_tests {
             row.message_id = Some(detail.id);
             let reply = source.load_compose_source(&row, None).await.unwrap();
             assert_eq!(sender.0.id, reply.account_id);
+            // So is a reply written under it.
+            let under = source.stored_compose_source(detail.id).await.unwrap();
+            assert!(under.read && !under.lacks_images && under.source.from_file);
+            assert_eq!(under.source.account_id, reply.account_id);
+            assert_eq!(under.source.header_id, reply.header_id);
             reply
         };
         let (first, second, other) = (
