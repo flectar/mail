@@ -1,12 +1,13 @@
 //! Exact sidebar badges, sharing the predicate shapes of `threads::list`.
 //! Kept out of threads.rs so the two evolve independently.
 
-use super::threads::{SCHEDULED_SEND, in_drafts, in_sent, not_in_trash_or_spam};
+use super::folders::id_list;
+use super::threads::{SCHEDULED_SEND, in_any, in_drafts, not_in_trash_or_spam, outside};
 use crate::error::Result;
 use crate::models::{MailGrouping, MailboxBadgeCounts, NonEmptyMailboxes, Settings, roles};
 use rusqlite::Connection;
 use rusqlite::types::ValueRef;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 /// Every unread conversation's messages, one conversation after another
 /// (`CROSS JOIN` keeps the conversations the outer loop), with the extra
@@ -112,6 +113,28 @@ pub fn badge_query_plan(conn: &Connection, grouping: MailGrouping) -> Result<Vec
         .collect::<rusqlite::Result<Vec<_>>>()?)
 }
 
+/// Whether conversation `?1` has unread mail outside the folders `away`. This
+/// and [`in_sent_sql`] run once for each conversation that needs them, so they
+/// have the ids written in rather than the query for them.
+fn unread_outside_sql(away: &[i64]) -> String {
+    format!(
+        "SELECT EXISTS (SELECT 1 FROM messages m INDEXED BY idx_messages_thread
+         WHERE m.thread_id = ?1 AND m.is_read = 0 AND m.is_draft = 0 AND {})",
+        outside(&id_list(away))
+    )
+}
+
+/// Whether conversation `?1` has a message in the folders `sent` that isn't in
+/// those in `away` as well.
+fn in_sent_sql(sent: &[i64], away: &[i64]) -> String {
+    format!(
+        "SELECT EXISTS (SELECT 1 FROM messages m INDEXED BY idx_messages_thread
+         WHERE m.thread_id = ?1 AND {} AND {})",
+        in_any(&id_list(sent)),
+        outside(&id_list(away))
+    )
+}
+
 /// The standard mailboxes a folder's role lists its mail in. Drafts counts
 /// every draft and Starred is a flag, so neither is a role here.
 #[derive(Clone, Copy)]
@@ -190,6 +213,9 @@ struct Tally<'db> {
     /// The account of the previous item, since items come account by account.
     last_account: Option<(i64, usize)>,
     roles: HashMap<i64, Mailbox>,
+    /// The folders inside Spam and Trash, which count as those where an
+    /// account leaves them out.
+    inside_away: HashSet<i64>,
     /// Only conversations spanning Spam or Trash and another folder need
     /// their individual read flags checked. Keep the main pass index-only.
     unread_outside: rusqlite::CachedStatement<'db>,
@@ -235,7 +261,20 @@ impl<'db> Tally<'db> {
                 };
                 Ok((row.get(0)?, mailbox))
             })?
-            .collect::<rusqlite::Result<_>>()?;
+            .collect::<rusqlite::Result<HashMap<_, _>>>()?;
+        let away = super::folders::ids_with_role(conn, &[roles::TRASH, roles::SPAM])?;
+        let mut sent = roles
+            .iter()
+            .filter(|(_, mailbox)| matches!(mailbox, Mailbox::Sent))
+            .map(|(id, _)| *id)
+            .collect::<Vec<_>>();
+        sent.sort_unstable();
+        let unread_outside = conn.prepare_cached(&unread_outside_sql(&away))?;
+        let in_sent = conn.prepare_cached(&in_sent_sql(&sent, &away))?;
+        let inside_away = away
+            .into_iter()
+            .filter(|id| !roles.contains_key(id))
+            .collect();
         Ok(Self {
             messages,
             folders: vec![HashMap::new(); counts.len()],
@@ -244,16 +283,9 @@ impl<'db> Tally<'db> {
             positions,
             last_account: None,
             roles,
-            unread_outside: conn.prepare_cached(&format!(
-                "SELECT EXISTS (SELECT 1 FROM messages m INDEXED BY idx_messages_thread
-                 WHERE m.thread_id = ?1 AND m.is_read = 0 AND m.is_draft = 0 AND {})",
-                not_in_trash_or_spam()
-            ))?,
-            in_sent: conn.prepare_cached(&format!(
-                "SELECT EXISTS (SELECT 1 FROM messages m INDEXED BY idx_messages_thread
-                 WHERE m.thread_id = ?1 AND {})",
-                in_sent()
-            ))?,
+            inside_away,
+            unread_outside,
+            in_sent,
             unrouted: Vec::new(),
         })
     }
@@ -274,7 +306,7 @@ impl<'db> Tally<'db> {
         item.folders.dedup();
         let (mut inbox, mut sent, mut archive, mut spam, mut trash) =
             (false, false, false, false, false);
-        let mut other_folder = false;
+        let (mut inside_away, mut other_folder) = (false, false);
         let roles = &self.roles;
         for folder in &item.folders {
             let (count, mailbox) = self.folders[index]
@@ -287,11 +319,13 @@ impl<'db> Tally<'db> {
                 Some(Mailbox::Archive) => archive = true,
                 Some(Mailbox::Spam) => spam = true,
                 Some(Mailbox::Trash) => trash = true,
+                None if self.inside_away.contains(folder) => inside_away = true,
                 None => other_folder = true,
             }
         }
+        let away = spam || trash || inside_away;
         // Sent leaves out mail in Trash and Spam too.
-        if sent && (spam || trash) {
+        if sent && away {
             sent = !self.messages
                 && self
                     .in_sent
@@ -300,7 +334,7 @@ impl<'db> Tally<'db> {
         let counts = &mut self.counts[index];
         // Starred leaves out mail in Trash and Spam. A starred conversation
         // was checked message by message, a message is by its own folders.
-        counts.starred += i64::from(item.starred && !(self.messages && (spam || trash)));
+        counts.starred += i64::from(item.starred && !(self.messages && away));
         // Archive leaves out what is also in the inbox.
         let archive = archive && !inbox;
         let inbox = inbox && !item.snoozed;
@@ -309,11 +343,24 @@ impl<'db> Tally<'db> {
         counts.spam += i64::from(spam);
         counts.trash += i64::from(trash);
 
+        // The rows of folders inside Spam and Trash go with those.
+        if inside_away {
+            for folder in &item.folders {
+                if self.inside_away.contains(folder) {
+                    *counts
+                        .spam_trash_overlap
+                        .folders
+                        .entry(*folder)
+                        .or_default() += 1;
+                }
+            }
+        }
+
         // A read reply in the Inbox can share a conversation with an
         // unread message in Trash. Leave that conversation out of the
         // filtered account total unless it has unread mail elsewhere too.
         // A single message can itself have both labels on Gmail.
-        if (spam || trash)
+        if away
             && (inbox || sent || archive || other_folder)
             && (self.messages
                 || !self
@@ -325,7 +372,7 @@ impl<'db> Tally<'db> {
             overlap.sent += i64::from(sent);
             overlap.archive += i64::from(archive);
             for folder in &item.folders {
-                if !roles.contains_key(folder) {
+                if !roles.contains_key(folder) && !self.inside_away.contains(folder) {
                     *overlap.folders.entry(*folder).or_default() += 1;
                 }
             }
@@ -906,6 +953,68 @@ pub(super) mod tests {
             2
         );
         assert_eq!(badges(MailGrouping::Messages).spam_trash_overlap.inbox, 1);
+    }
+
+    /// An account's count without Spam and Trash also leaves out the folders
+    /// inside them (#1622), each of which keeps its own count.
+    #[test]
+    fn folders_inside_trash_and_spam_are_left_out_with_them() {
+        let conn = test_db();
+        crate::db::testutil::seed_folders_inside_trash(&conn);
+        // Conversations unread in: a folder inside Trash, the same and the
+        // Inbox, and Projects. One is read in Projects and unread in Trash's.
+        conn.execute_batch(
+            "INSERT INTO threads (id, account_id, unread_count, starred_count) VALUES
+             (1,1,1,1), (2,1,2,1), (3,1,1,1), (4,1,1,1);
+             INSERT INTO messages (thread_id, account_id, folder_id, date, is_read, is_starred)
+             VALUES (1,1,4,1,0,1), (2,1,3,2,0,1), (2,1,1,3,0,0), (3,1,9,4,0,1),
+                    (4,1,6,5,0,1), (4,1,9,6,1,0);",
+        )
+        .unwrap();
+        for (grouping, projects, overlap) in [
+            (
+                MailGrouping::Conversations,
+                2,
+                vec![(3, 1), (4, 1), (6, 1), (9, 1)],
+            ),
+            (MailGrouping::Messages, 1, vec![(3, 1), (4, 1), (6, 1)]),
+        ] {
+            let badges = mailbox_badge_counts(&conn, grouping).unwrap().remove(0);
+            assert_eq!(badges.starred, 1, "{grouping:?}");
+            assert_eq!((badges.inbox, badges.trash, badges.spam), (1, 0, 0));
+            assert_eq!(
+                badges.folders,
+                [(1, 1), (3, 1), (4, 1), (6, 1), (9, projects)]
+            );
+            assert_eq!(badges.spam_trash_overlap.inbox, 0, "{grouping:?}");
+            assert_eq!(
+                badges.spam_trash_overlap.folders,
+                HashMap::from_iter(overlap),
+                "{grouping:?}"
+            );
+        }
+    }
+
+    /// These run once for each conversation, so they don't look for the
+    /// folders inside Trash and Spam each time.
+    #[test]
+    fn a_look_at_one_conversation_does_not_look_for_folders() {
+        let conn = test_db();
+        crate::db::testutil::seed_folders_inside_trash(&conn);
+        let tally = Tally::new(&conn, false).unwrap();
+        for statement in [&tally.unread_outside, &tally.in_sent] {
+            let sql = statement.expanded_sql().unwrap();
+            let plan = conn
+                .prepare(&format!("EXPLAIN QUERY PLAN {sql}"))
+                .unwrap()
+                .query_map([], |row| row.get::<_, String>(3))
+                .unwrap()
+                .collect::<rusqlite::Result<Vec<_>>>()
+                .unwrap();
+            assert!(plan.iter().any(|step| step.contains("idx_messages_thread")));
+            let looks = |step: &String| step.contains(" f ") || step.contains("tree");
+            assert!(!plan.iter().any(looks), "{plan:#?}");
+        }
     }
 
     #[test]
