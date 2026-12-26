@@ -118,7 +118,7 @@ export component AgentAccessPage inherits VerticalLayout {
         SettingsSwitchRow {
             compact: root.compact;
             title: @tr("Let AI agents read your mail");
-            description: @tr("Agents can read the accounts and folders you choose, your contacts and your calendars, and nothing more unless you allow it below.");
+            description: @tr("Agents can read the accounts and folders you choose, their rules, your contacts and your calendars, and nothing more unless you allow it below.");
             checked <=> AgentAccess.enabled;
             title-color: root.body-text;
             description-color: root.faint-text;
@@ -276,8 +276,8 @@ export component AgentAccessPage inherits VerticalLayout {
                 description-color: root.faint-text;
                 toggled(checked) => { AgentAccess.set-can-label(checked); }
             }
-            if AgentAccess.ask-to-send : Rectangle { height: 1px; background: root.card-border-color; }
-            if AgentAccess.ask-to-send : SettingsSwitchRow {
+            if AgentAccess.opens-reviews : Rectangle { height: 1px; background: root.card-border-color; }
+            if AgentAccess.opens-reviews : SettingsSwitchRow {
                 compact: root.compact;
                 title: @tr("Ask to send");
                 description: @tr("Agents can ask to send a draft. It opens for you to check, and only you can send it.");
@@ -285,6 +285,16 @@ export component AgentAccessPage inherits VerticalLayout {
                 title-color: root.body-text;
                 description-color: root.faint-text;
                 toggled(checked) => { AgentAccess.set-can-send(checked); }
+            }
+            if AgentAccess.opens-reviews : Rectangle { height: 1px; background: root.card-border-color; }
+            if AgentAccess.opens-reviews : SettingsSwitchRow {
+                compact: root.compact;
+                title: @tr("Write rules");
+                description: @tr("Agents can write new rules and changes to your rules. Each one opens for you to check, and it runs only after you save it.");
+                checked <=> AgentAccess.can-write-rules;
+                title-color: root.body-text;
+                description-color: root.faint-text;
+                toggled(checked) => { AgentAccess.set-can-write-rules(checked); }
             }
         }
 

@@ -39,6 +39,7 @@ pub(crate) const CALENDAR: &[&str] = &[
     "calendar_events",
     "message_calendars",
     "jmap_calendar_offers",
+    "calendars_out_of_view",
     "calendars",
     "calendar_connections",
 ];

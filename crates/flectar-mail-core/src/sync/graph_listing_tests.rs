@@ -796,7 +796,7 @@ async fn before_the_listing_brings_mail_only_what_came_since_is_new() {
 async fn an_account_is_up_to_date_while_older_mail_still_comes() {
     let (_server, f) = Server::start(100 * PAGE).await;
     let mut events = f.ctx.bus.subscribe();
-    let worker = Worker::start(&f);
+    let worker = Worker::start(&f).await;
     let states = async |events: &mut broadcast::Receiver<CoreEvent>, passes: usize| {
         let mut states = Vec::new();
         let mut ended = 0;
@@ -843,13 +843,42 @@ async fn an_account_is_up_to_date_while_older_mail_still_comes() {
     tokio::time::timeout(A_LONG_TIME, shown).await.unwrap();
 }
 
+/// The Inbox's newest mail is here while many changes to older mail still come,
+/// so the account shows no check. Agents count on `caught_up_at`, which waits
+/// for the changes.
+#[tokio::test]
+async fn an_account_has_caught_up_once_all_its_changes_are_here() {
+    let mail = 3 * PAGES_PER_PASS * PAGE;
+    let (server, mut f) = Server::start(mail).await;
+    f.until_the_end().await;
+    f.until_the_end().await;
+    for n in 0..mail {
+        server.read(&format!("old-{n}"));
+    }
+    // Two passes, and the third stands still.
+    server.with(|state| state.answered_pages = Some(2 * PAGES_PER_PASS + 1));
+    let worker = Worker::start(&f).await;
+    let stuck = tokio::time::timeout(A_LONG_TIME, server.stuck());
+    stuck.await.unwrap();
+    let account_id = f.config.id;
+    let caught_up = f
+        .ctx
+        .db
+        .read(move |conn| Ok(repo::accounts::get(conn, account_id)?.unwrap().caught_up_at));
+    assert_eq!(caught_up.await.unwrap(), None, "changes are still to come");
+    drop(worker);
+    server.with(|state| state.answered_pages = None);
+    let pass = f.pass().await;
+    assert!(!pass.more && pass.inbox_complete, "{pass:?}");
+}
+
 /// The clock stands still but for the one step.
 #[tokio::test]
 async fn between_passes_of_older_mail_texts_and_changes_have_their_turn() {
     let (server, f) = Server::start(100 * PAGE).await;
     let mut events = f.ctx.bus.subscribe();
     tokio::time::pause();
-    let worker = Worker::start(&f);
+    let worker = at_this_moment(Worker::start(&f)).await;
     at_this_moment(a_pass(&mut events, true)).await;
     let until = async |done: fn(&State) -> bool| {
         while !server.with(|state| done(state)) {

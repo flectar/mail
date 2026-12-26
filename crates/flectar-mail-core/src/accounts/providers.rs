@@ -32,6 +32,15 @@ pub const GMAIL: ProviderServers = ProviderServers {
     smtp_security: ConnectionSecurity::Tls,
 };
 
+/// Gmail's IMAP and POP3 servers, also under their older names, for accounts
+/// that sign in with an app password.
+pub const GMAIL_INCOMING_HOSTS: [&str; 4] = [
+    "imap.gmail.com",
+    "imap.googlemail.com",
+    "pop.gmail.com",
+    "pop.googlemail.com",
+];
+
 /// No IMAP or SMTP fallback for a Graph sign-in. Endpoints are fixed by
 /// the Graph client and never taken from an account or backup.
 pub const GRAPH: ProviderServers = ProviderServers {

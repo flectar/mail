@@ -87,6 +87,18 @@ pub(crate) mod system_symbols;
 #[cfg(any(test, target_os = "android"))]
 mod android_fonts;
 
+/// The languages chosen in the system's settings, best first, as locales.
+#[cfg(not(target_env = "ohos"))]
+pub(crate) fn system_languages() -> Vec<String> {
+    sys_locale::get_locales().collect()
+}
+
+/// The first of [`system_languages`].
+#[cfg(not(target_env = "ohos"))]
+pub(crate) fn system_language() -> Option<String> {
+    sys_locale::get_locale()
+}
+
 /// The operating system's proxy settings.
 mod system_proxy;
 // Whether the connection is metered (#253).

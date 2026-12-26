@@ -12,6 +12,7 @@
 use super::*;
 use flectar_mail_core::mailto::{self, Extras, Mailbox, Mailto};
 use std::collections::VecDeque;
+use std::sync::{Mutex, PoisonError};
 
 #[cfg(target_os = "macos")]
 mod macos;
@@ -79,13 +80,63 @@ pub struct Shared {
     pub files: Vec<String>,
 }
 
+/// The links this process was handed and hasn't opened yet, for a process that
+/// replaces it. Apart from `LINKS`, which only the UI thread can read: that one
+/// may be stuck in the graphics driver.
+static UNOPENED: Mutex<Vec<String>> = Mutex::new(Vec::new());
+
+/// Links came in, on any thread. `open_noted` opens them.
+pub(crate) fn note<S: AsRef<str>>(uris: impl IntoIterator<Item = S>) {
+    UNOPENED
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .extend(uris.into_iter().map(|uri| uri.as_ref().to_owned()));
+}
+
+/// The link opened, or never will.
+fn dealt_with(uri: &str) {
+    let mut unopened = UNOPENED.lock().unwrap_or_else(PoisonError::into_inner);
+    if let Some(index) = unopened.iter().position(|unopened| unopened == uri) {
+        unopened.remove(index);
+    }
+}
+
+/// The links a process that replaces this one has to open, in the order they
+/// came in.
+#[cfg(desktop)]
+pub(crate) fn unopened() -> Vec<String> {
+    UNOPENED
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .iter()
+        .map(|uri| uri.trim().to_owned())
+        .collect()
+}
+
+/// Whether an argument of this process is a link it was started with.
+#[cfg(desktop)]
+pub(crate) fn link_argument(argument: &std::ffi::OsStr) -> bool {
+    argument.to_str().is_some_and(mailto::is_mailto)
+}
+
 /// A message waiting to open.
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct Waiting {
+    /// The link that asks for it, as it came in.
+    link: Option<String>,
     message: Mailto,
     files: Vec<String>,
     /// Whether another app shared it, rather than a link asking for it.
     shared: bool,
+}
+
+impl Waiting {
+    /// The message opened, or never will.
+    fn dealt_with(&self) {
+        if let Some(link) = &self.link {
+            dealt_with(link);
+        }
+    }
 }
 
 #[derive(Default)]
@@ -106,8 +157,14 @@ fn queue_links<S: AsRef<str>>(
     queue_messages(
         links,
         uris.into_iter().map(|uri| {
+            let uri = uri.as_ref();
+            let Some(message) = mailto::parse(uri) else {
+                dealt_with(uri);
+                return None;
+            };
             Some(Waiting {
-                message: mailto::parse(uri.as_ref())?,
+                link: Some(uri.to_owned()),
+                message,
                 files: Vec::new(),
                 shared: false,
             })
@@ -126,7 +183,10 @@ fn queue_messages(
                 links.pending.push_back(message);
                 queued += 1;
             }
-            Some(_) => dropped += 1,
+            Some(message) => {
+                message.dealt_with();
+                dropped += 1;
+            }
             None => unreadable += 1,
         }
     }
@@ -143,6 +203,7 @@ fn shared_message(shared: Shared) -> Option<Waiting> {
     };
     message.fill_in(&shared.extras);
     Some(Waiting {
+        link: None,
         message,
         shared: link.is_none(),
         files: if link.is_none() {
@@ -198,6 +259,17 @@ pub(super) fn receive_from_macos(app: &AppWindow) {
 /// says how they arrived ("message", "launch", "forwarded", "apple-event",
 /// "host" or "share") for the diagnostic line.
 pub(super) fn open<S: AsRef<str>>(
+    app: &AppWindow,
+    source: &'static str,
+    uris: impl IntoIterator<Item = S>,
+) {
+    let uris = uris.into_iter().collect::<Vec<_>>();
+    note(&uris);
+    open_noted(app, source, uris);
+}
+
+/// `open` for links that were noted as they came in.
+pub(super) fn open_noted<S: AsRef<str>>(
     app: &AppWindow,
     source: &'static str,
     uris: impl IntoIterator<Item = S>,
@@ -278,10 +350,19 @@ fn open_pending(app: &AppWindow) {
         if !app.get_startup_ready() {
             return;
         }
+        // Nobody sees a message before the window's first frame, and one that
+        // just opened isn't kept yet if the graphics driver ends the start.
+        // `gpu_start::presented` is followed by another try.
+        #[cfg(desktop)]
+        if crate::gpu_start::under_way() {
+            return;
+        }
         if !composers.can_send() {
             // Without an account to send from, a link is dropped, as
             // Thunderbird does, rather than opening much later.
-            LINKS.with(|links| links.borrow_mut().pending.clear());
+            for waiting in LINKS.with(|links| std::mem::take(&mut links.borrow_mut().pending)) {
+                waiting.dealt_with();
+            }
             crate::undo::warn(app, UiMessage::plain("Add an account to send mail."));
             return;
         }
@@ -299,7 +380,9 @@ fn open_pending(app: &AppWindow) {
         if !compose(app, &composers, waiting, saved_previous) {
             return;
         }
-        LINKS.with(|links| links.borrow_mut().pending.pop_front());
+        if let Some(opened) = LINKS.with(|links| links.borrow_mut().pending.pop_front()) {
+            opened.dealt_with();
+        }
     }
 }
 
@@ -551,6 +634,41 @@ mod tests {
         }
         let many = vec!["mailto:a@example.com"; MAX_LAUNCH_LINKS + 1];
         assert_eq!(links(&many).unwrap().len(), MAX_LAUNCH_LINKS);
+    }
+
+    #[cfg(desktop)]
+    #[test]
+    fn only_links_that_are_not_dealt_with_go_to_a_replacing_process() {
+        let mut links = Links::default();
+        note(["mailto:first@example.com", "mailto:same@example.com"]);
+        note(["mailto:same@example.com", "mailto://"]);
+        // One that is still on its way to the UI thread counts as well.
+        assert_eq!(unopened().len(), 4);
+
+        let long = format!("mailto:?body={}", "x".repeat(mailto::MAX_URI_BYTES));
+        note([&long]);
+        queue_links(&mut links, [&long]);
+        assert_eq!(unopened().len(), 4, "an unreadable link never opens");
+
+        queue_links(
+            &mut links,
+            ["mailto:first@example.com", "mailto:same@example.com"],
+        );
+        assert_eq!(unopened().len(), 4, "a waiting link hasn't opened");
+        for waiting in links.pending.drain(..) {
+            waiting.dealt_with();
+        }
+        assert_eq!(unopened(), ["mailto:same@example.com", "mailto://"]);
+
+        // Links too many to wait never open either.
+        dealt_with("mailto:same@example.com");
+        dealt_with("mailto://");
+        let uris = (0..MAX_PENDING_LINKS + 1)
+            .map(|index| format!("mailto:user{index}@example.com"))
+            .collect::<Vec<_>>();
+        note(&uris);
+        queue_links(&mut links, &uris);
+        assert_eq!(unopened(), uris[..MAX_PENDING_LINKS]);
     }
 
     #[test]
