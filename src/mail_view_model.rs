@@ -1076,6 +1076,7 @@ pub(super) fn render_current(
         crate::attachment_controller::clear(&ReaderRef::main(app));
         crate::translation::clear(&ReaderRef::main(app));
         crate::ai_features::clear(&ReaderRef::main(app));
+        crate::quick_reply::clear(&ReaderRef::main(app));
         app.global::<EmailReader>().set_message_id(-1);
         app.global::<EmailReader>().set_authored_text("".into());
         app.global::<EmailReader>().set_notice("".into());
@@ -1939,6 +1940,7 @@ pub(super) fn same_email_row(a: &EmailRow, b: &EmailRow) -> bool {
         && a.has_attachments == b.has_attachments
         && a.has_replied == b.has_replied
         && a.message_count == b.message_count
+        && a.counts_unsent == b.counts_unsent
         && a.label_summary == b.label_summary
         && a.label_categories.iter().eq(b.label_categories.iter())
         && a.account_uses_labels == b.account_uses_labels
@@ -2006,6 +2008,7 @@ pub(super) fn make_rows<M: std::borrow::Borrow<MailMessage>>(
                 message_count: i32::try_from(email.message_count)
                     .unwrap_or(i32::MAX)
                     .max(1),
+                counts_unsent: email.in_drafts || email.in_scheduled,
                 label_summary: label_summary(&email.labels, labels).into(),
                 label_categories: ModelRc::new(VecModel::from(label_categories(
                     &email.labels,
@@ -3195,6 +3198,7 @@ mod tests {
             can_block: false,
             reply_list: None,
             in_drafts: false,
+            in_scheduled: false,
             in_shared_mailbox: false,
             sender_blocked: false,
             text_repair: Default::default(),

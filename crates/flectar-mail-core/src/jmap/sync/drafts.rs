@@ -100,7 +100,7 @@ pub(super) async fn store_sent(
     config: &AccountConfig,
     emails: Vec<Email>,
 ) -> Result<()> {
-    persist_emails(ctx, config, emails, false, None, i64::MAX, None).await?;
+    persist_emails(ctx, config, emails.into(), false, None, i64::MAX, None).await?;
     Ok(())
 }
 
@@ -444,7 +444,7 @@ pub(super) async fn take_users(
             persist_remote_draft(ctx, draft_id, theirs, replaces, Vec::new()).await?;
         }
         if !emails.is_empty() {
-            persist_emails(ctx, config, emails, false, None, i64::MAX, None).await?;
+            persist_emails(ctx, config, emails.into(), false, None, i64::MAX, None).await?;
             return Ok::<(), CoreError>(());
         }
         let account_id = config.id;

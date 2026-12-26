@@ -505,7 +505,7 @@ pub(crate) fn system_languages(installed: &[Language]) -> Vec<String> {
         .lock()
         .unwrap_or_else(PoisonError::into_inner)
         .clone();
-    let locales = default_locales(display.as_deref(), sys_locale::get_locales().collect());
+    let locales = default_locales(display.as_deref(), crate::platform::system_languages());
     default_languages(installed, &locales)
 }
 

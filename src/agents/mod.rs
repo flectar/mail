@@ -125,7 +125,7 @@ fn offered() -> bool {
     if !crate::platform::serves_agents() {
         return false;
     }
-    true
+    flectar_mail_core::ai::offered()
 }
 
 /// Starts answering agents once the core is ready, if access is on.

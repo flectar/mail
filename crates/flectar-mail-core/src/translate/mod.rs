@@ -220,7 +220,11 @@ fn offer_for(
         .chain(std::iter::once(&target))
         .any(|tag| detect::primary(tag) == language);
     let listed = |list: &[String]| list.iter().any(|tag| detect::primary(tag) == language);
-    let set_up = !settings.service.is_empty();
+    let set_up = match settings.service.as_str() {
+        "" => false,
+        MODEL => crate::ai::offered(),
+        _ => true,
+    };
     TranslationOffer {
         language: Some(language.to_owned()),
         offer: set_up && settings.offer && !reads && !listed(&settings.never),

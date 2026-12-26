@@ -1446,6 +1446,17 @@ the keyboard, Ctrl+Shift+L, Ctrl+Shift+E and Ctrl+Shift+R align paragraphs
 left, center and right, and Ctrl+\\ removes formatting (Command instead of
 Ctrl on a Mac).
 
+**Find and replace…** in the composer's **⋯** menu, or Ctrl+F while writing
+(Command-F on a Mac), finds text in the message, whatever its case, and
+replaces the match it shows or all of them. The new text looks like the text it
+replaces, and one undo brings all of it back. It starts with the words that are
+selected. Return goes to the next match and Shift+Return to the one before.
+**Replace all** leaves quoted lines, a forwarded message and the signature as they
+are. **Replace** changes a match there as well. An original that shows folded below
+the message isn't searched, also while it is open, until **Edit as text** makes it
+part of the message. Words in a table or another layout that is kept as it came
+aren't searched.
+
 **Paragraph style** in the toolbar makes a paragraph a heading in one of three
 sizes, or body text again, and so do Ctrl+Alt+1, 2, 3 and 0. Enter at the end
 of a heading goes on in body text. **Increase indent** and **Decrease indent**
@@ -1544,6 +1555,24 @@ or when you leave the app on a phone whose connection isn't metered. A new
 message or reply you haven't written in isn't kept, and one you discard is gone
 from both places. A forward saved before its files have arrived fetches them
 when you open it again, and can't be sent without them unless you remove them.
+
+With **Reply under the open message** on in Settings → General → Composing,
+**Your reply** under the message takes a short answer without opening the
+composer first, in a window with room for it. It is a reply like any other: it
+quotes the original, gets the signature, and makes the usual checks when you
+press **Send** or Ctrl+Return (Cmd+Return on a Mac). The composer opens when
+something keeps the reply from going out, and for **Schedule send**. Choose
+**Reply all** above the field to answer everyone, or the button beside it to go
+on in the composer with what you wrote. Above the field you see who the reply
+goes to, and the address it comes from when the message didn't reach that one.
+Escape leaves the field and keeps the text.
+
+What you write there is kept like a message in the composer. When you open
+another message, close the conversation's window or quit, it goes to Drafts,
+and **Continue editing** under the message opens it again, on another computer
+too once your drafts have synced. While the app keeps running with its main
+window closed, your reply stays under its message until the window is back.
+Windows that show the same message show the same reply.
 
 A reply quotes the original without its signature, the lines after `-- `, and
 each quote level takes one more `>`. **Start replies below the quote**, in the
@@ -1735,9 +1764,11 @@ shows while it holds one unless you
 [choose otherwise](#mailboxes-in-the-sidebar).
 Open one to send it now, pick another time, or **Cancel send**, which makes it
 a draft again. Moving a scheduled message, or a conversation with one, to
-Trash cancels the send, so Flectar Mail asks first. **Undo** brings the mail
-back, but not the schedule. Other moves of a conversation leave its scheduled
-message where it is, and a scheduled message on its own moves only to Trash.
+Trash cancels the send, so Flectar Mail asks first. In Scheduled, only the
+scheduled message goes there, and the rest of its conversation stays where it
+is. **Undo** brings the mail back, but not the schedule. Other moves of a
+conversation leave its scheduled message where it is, and a scheduled message
+on its own moves only to Trash.
 Deleting a scheduled message for good, also by emptying Trash, cancels its
 send. A message that is being sent can't be deleted until it has gone out.
 
@@ -2156,6 +2187,27 @@ mail is where hostile instructions are most likely to hide. A message stays
 out when any folder or label it's in is hidden from agents, even if it's also
 in one they can read, such as Gmail's All Mail. Encrypted messages are
 withheld, and passwords, sign-in tokens and keys never reach an agent.
+
+Agents read only the mail that Flectar Mail stored, so each list of accounts,
+list of messages and search also tells them how far sync got for each account
+it covers: up to date, catching up, not synced on this device, needs sign-in,
+offline, or waiting because the server asked Flectar Mail to wait. An account
+is up to date only after a complete sync of its Inbox since Flectar Mail
+started and since you last changed its mail history setting, edited its server
+or turned on sync for one of its folders. That sync must have started in the
+last 15 minutes, or in the last two of the account's intervals between checks
+if that is longer, so an account isn't up to date right after your computer
+slept. An account that checks only when you ask keeps its state, and the answer
+always says when it last synced. Each other folder in the list must also have
+the mail of the mail history setting. New mail in these folders can come a
+little later than in the Inbox. Folders that this device leaves out, or that
+the server refuses to sync, don't hold the account back, and the answer names
+them. Each answer also gives the date from which the account downloads mail,
+as older mail can be only on the server. A list of a folder gives the number
+of its unread messages that are only on the server, when a sync could tell.
+When mail can be missing, the answer says so in a sentence too. An agent's
+request never starts a sync, and the words of a server's error never reach an
+agent.
 
 With Save attachments on, an agent can save an attachment of a message it can
 read as a new file on your computer, for example to file invoices. It gives the

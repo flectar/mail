@@ -35,12 +35,13 @@ pub(super) struct Plan {
 }
 
 /// Plans the changes at the front of the queue, up to an action of another
-/// kind, which keeps its place among them.
+/// kind, which keeps its place among them. Sends go out beside them (see
+/// [`super::sends`]).
 pub(super) fn plan(conn: &Connection, account_id: i64) -> Result<Plan> {
     let mut plan = Plan::default();
     let (mut changed, mut deleted) = (Vec::<Changed>::new(), Vec::<Changed>::new());
     let mut place_of = HashMap::new();
-    let due = repo::actions::due(conn, account_id, now_ms(), PLANNED_MOST)?;
+    let due = repo::actions::due_except_send(conn, account_id, now_ms(), PLANNED_MOST)?;
     for action in crate::archive_by_date::without_waiting(due) {
         let deletes = action.kind == "delete_permanently";
         if !(deletes || marks_mail(&action.kind) || files_mail(&action.kind)) {
@@ -126,7 +127,7 @@ pub(super) async fn send(
     };
     let mut went_on = false;
     for mail in parts(std::mem::take(&mut plan.changed)) {
-        let mail = claim(ctx, mail).await?;
+        let mail = linked_now(ctx, claim(ctx, mail).await?).await?;
         went_on |= !mail.is_empty();
         change(ctx, account_id, c, mail, ends).await?;
         if Instant::now() >= ends {
@@ -139,7 +140,7 @@ pub(super) async fn send(
         // Deletions put off make room for what comes next, as those that ran
         // do.
         went_on |= mail.len() < planned;
-        let mail = claim(ctx, mail).await?;
+        let mail = linked_now(ctx, claim(ctx, mail).await?).await?;
         went_on |= !mail.is_empty();
         delete(ctx, account_id, c, mail, ends).await?;
         if Instant::now() >= ends {
@@ -147,6 +148,28 @@ pub(super) async fn send(
         }
     }
     Ok(went_on)
+}
+
+/// The claimed `mail` with the Emails that its messages are by now: a draft
+/// that went out since the plan was made is another one (#1704). They stay
+/// so, as no send of the message starts while a change to it is claimed.
+async fn linked_now(ctx: &SyncCtx, mail: Vec<Changed>) -> Result<Vec<Changed>> {
+    ctx.db
+        .read(move |conn| {
+            let mut linked = conn.prepare_cached("SELECT jmap_id FROM messages WHERE id = ?1")?;
+            let mut now = Vec::with_capacity(mail.len());
+            for Changed { id, actions } in mail {
+                let message_id = actions.first().and_then(|action| action.message_id);
+                let email = linked
+                    .query_row(params![message_id], |row| row.get::<_, Option<String>>(0))
+                    .optional()?
+                    .flatten();
+                let id = email.unwrap_or(id);
+                now.push(Changed { id, actions });
+            }
+            Ok(now)
+        })
+        .await
 }
 
 /// How what was sent to the server went.

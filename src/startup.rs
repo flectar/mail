@@ -96,6 +96,8 @@ pub(crate) struct WarmStartMessage {
     pub(crate) archivable: Archivable,
     #[serde(default)]
     pub(crate) archive_list: mail::ArchiveList,
+    #[serde(default)]
+    pub(crate) in_scheduled: bool,
     // Verification codes come from message bodies, which stay out of this
     // file, and file chips act on attachment ids that a stored body can
     // replace; the list shows both once the mail store answers.
@@ -133,6 +135,7 @@ impl From<&mail::MailMessage> for WarmStartMessage {
             in_drafts: message.in_drafts,
             archivable: message.archivable,
             archive_list: message.archive_list,
+            in_scheduled: message.in_scheduled,
         }
     }
 }
@@ -188,6 +191,7 @@ impl From<WarmStartMessage> for mail::MailMessage {
             can_block: false,
             reply_list: None,
             in_drafts: message.in_drafts,
+            in_scheduled: message.in_scheduled,
             in_shared_mailbox: false,
             sender_blocked: false,
             text_repair: Default::default(),
@@ -1368,6 +1372,7 @@ pub(crate) fn apply_settings(
     app.set_undo_send_seconds(i32::try_from(settings.undo_send_seconds.clamp(0, 30)).unwrap_or(10));
     app.set_compose_font(settings.compose_font.as_str().into());
     app.set_compose_in_window(settings.compose_in_window);
+    crate::quick_reply::offer(app, settings.reply_under_message);
     app.set_compose_text_size(settings.compose_text_size.as_str().into());
     app.set_mark_read(settings.mark_read.as_str().into());
     app.global::<crate::ReadReceipts>()
@@ -2099,6 +2104,7 @@ mod warm_start_tests {
             can_block: false,
             reply_list: None,
             in_drafts: false,
+            in_scheduled: false,
             in_shared_mailbox: false,
             sender_blocked: false,
             text_repair: Default::default(),

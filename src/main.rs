@@ -61,6 +61,7 @@ mod default_email_app;
 mod document_preview;
 pub mod documents;
 mod email_document;
+mod emoji_font;
 mod event_from_message;
 mod event_reminder_choice;
 mod exchange_setup;
@@ -153,10 +154,12 @@ mod plain_text_view;
 pub mod platform;
 mod popup_back;
 mod preview_controls;
+mod print_page;
 pub mod qr_scanner;
 pub use qr_scanner::{
     QrScannerHost, ScanError, ScanFuture, ScanResult, ScanTexts, is_pairing_code,
 };
+mod quick_reply;
 mod read_marking;
 mod read_receipts;
 mod remote_images;
@@ -224,6 +227,7 @@ mod tabs;
 mod tall_surface_tests;
 mod text_encoding;
 mod text_links;
+mod text_search;
 mod text_size;
 mod theme;
 mod tile_rows;
@@ -1092,7 +1096,11 @@ fn action_targets(
             .filter(|message| takes(message))
             .and_then(MailTarget::of)
         {
-            Some(MailTarget::Thread(thread) | MailTarget::Drafts(thread)) => threads.push(thread),
+            Some(
+                MailTarget::Thread(thread)
+                | MailTarget::Drafts(thread)
+                | MailTarget::Scheduled(thread),
+            ) => threads.push(thread),
             Some(MailTarget::Message { id, .. }) => messages.push(id),
             None => {}
         }
@@ -2444,6 +2452,12 @@ fn spawn_startup_load(
             let result = load_startup_mail_metadata(&metadata_core, scope).await;
             let _ = metadata_tx.send(StartupUpdate::MailMetadata(result)).await;
         });
+        // Once the mail is there, so that nothing waits for it.
+        if cfg!(desktop) {
+            tokio::task::spawn_blocking(|| {
+                account_controller::delete_left_temporary_html(&std::env::temp_dir());
+            });
+        }
     });
 }
 
@@ -2494,11 +2508,12 @@ pub fn run_desktop(platform: PlatformContext) -> Result<(), Box<dyn std::error::
     result
 }
 
-/// The version Settings → About shows: the package's, and the commit the
-/// build came from when build.rs found one, so two builds of one version
-/// can be told apart.
+/// The version Settings → About shows: the package's, or the name a store has
+/// for it, and the commit the build came from when build.rs found one, so two
+/// builds of one version can be told apart.
 fn app_version() -> String {
-    version_with_commit(env!("CARGO_PKG_VERSION"), env!("FLECTAR_MAIL_COMMIT"))
+    let version = option_env!("FLECTAR_VERSION_NAME").unwrap_or(env!("CARGO_PKG_VERSION"));
+    version_with_commit(version, env!("FLECTAR_MAIL_COMMIT"))
 }
 
 fn version_with_commit(version: &str, commit: &str) -> String {
@@ -2544,22 +2559,32 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
     let runtime = app_runtime.handle().clone();
     #[cfg(desktop)]
     let launch_links = mailto_links::launch_links(std::env::args_os().skip(1));
+    #[cfg(desktop)]
+    mailto_links::note(launch_links.iter().flatten());
     // A mail link launch always shows the window, whatever else it says.
     #[cfg(desktop)]
     let background_launch = launch_links.is_none() && autostart::launched_in_background();
     #[cfg(desktop)]
-    let mut instance = {
+    let launch_token = window_chrome::launch_activation_token();
+    #[cfg(desktop)]
+    let launches = std::sync::Arc::new(single_instance::Launches::default());
+    #[cfg(desktop)]
+    let instance = {
         use single_instance::{Acquired, Activation, Request};
         let request = if background_launch {
             Request::Nothing
         } else {
             Request::Show(Activation {
-                activation_token: window_chrome::launch_activation_token(),
+                activation_token: launch_token.clone(),
                 links: launch_links.clone().unwrap_or_default(),
             })
         };
         match single_instance::acquire(&runtime, &platform.paths.data_dir, request) {
-            Ok(Acquired::Primary(primary)) => Some(primary),
+            Ok(Acquired::Primary(mut primary)) => {
+                let launches = std::sync::Arc::clone(&launches);
+                primary.serve(&runtime, move |activation| launches.take(activation));
+                Some(primary)
+            }
             Ok(Acquired::Forwarded) => return Ok(()),
             Ok(Acquired::Unresponsive(error)) => {
                 return Err(
@@ -2665,7 +2690,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
 
     // Register the deterministic emoji face and the Han fallback before any
     // initial text is measured.
-    configure_emoji_font_fallback()?;
+    emoji_font::use_for_emoji()?;
     let mut fonts = slint::fontique_012::shared_collection();
     han_fallback::install_ui(&mut fonts);
     renderer::share_system_fonts(&fonts);
@@ -2724,6 +2749,10 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
     // before it draws.
     if let Some(settings) = startup_presentation.settings.take() {
         startup::apply_presentation(&app, &settings, SettingsChange::Startup);
+    } else {
+        // A first start has none, and settings may be unreadable. Slint's own
+        // choice of language knows nothing of OpenHarmony's.
+        apply_language(&app, "system");
     }
     // Nobody hears of the saved light or dark yet. The main window isn't made
     // either, and gets its frame right as it is.
@@ -2772,18 +2801,19 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
     // the system picker on mobile. The document entry points (compose
     // attachments, account backups, database snapshots) stay available.
     app.set_document_apis_supported(true);
-    // Accept a second launch before deciding whether the window can stay
-    // hidden. A forwarded launch runs on the UI thread once the loop starts.
+    // From here the window takes the launches handed to this process, also
+    // those that came in before it existed. They run on the UI thread once
+    // the loop starts, and show a window that started hidden.
     #[cfg(desktop)]
-    if let Some(instance) = instance.as_mut() {
+    launches.window_exists({
         let app = app.as_weak();
-        instance.serve(&runtime, move |activation| {
+        move |activation| {
             let _ = app.upgrade_in_event_loop(move |app| {
                 window_controller::activate(&app, activation.activation_token);
-                mailto_links::open(&app, "forwarded", activation.links);
+                mailto_links::open_noted(&app, "forwarded", activation.links);
             });
-        });
-    }
+        }
+    });
     #[cfg(desktop)]
     let instance = instance.map(Rc::new);
     // Seed the switches before the tray is created, even if the full settings
@@ -2913,11 +2943,11 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
     )?;
     // They open once the mail store is ready and the composer connected.
     #[cfg(desktop)]
-    mailto_links::open(&app, "launch", launch_links.unwrap_or_default());
+    mailto_links::open_noted(&app, "launch", launch_links.unwrap_or_default());
     // The launcher's token was meant for this window: it lets the desktop
     // focus it (Wayland) and ends the launch feedback (X11).
     #[cfg(desktop)]
-    if !start_hidden && let Some(token) = window_chrome::launch_activation_token() {
+    if !start_hidden && let Some(token) = launch_token {
         let weak = app.as_weak();
         window_controller::when_first_shown(&app, move || {
             if let Some(app) = weak.upgrade() {
@@ -2956,7 +2986,14 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
                 #[cfg(desktop)]
                 if gpu_start::frame() {
                     // Runs once this frame is presented.
-                    Timer::single_shot(Duration::ZERO, gpu_start::presented);
+                    let app = app_weak_for_notifier.clone();
+                    Timer::single_shot(Duration::ZERO, move || {
+                        gpu_start::presented();
+                        window_chrome::launch_shown();
+                        if let Some(app) = app.upgrade() {
+                            mailto_links::open_pending_soon(&app);
+                        }
+                    });
                 }
                 if !reported_device {
                     // A layer (a rounded clip, for example) must not ask the
@@ -8351,11 +8388,9 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
         let Some(app) = app_weak.upgrade() else {
             return;
         };
-        match print_shown_message(&state_for_print, ReaderKey::Main) {
+        match print_shown_message(&app, &state_for_print, ReaderKey::Main) {
             Ok(()) => app.set_render_status(UiMessage::plain("Opened the system print view.")),
-            Err(error) => {
-                app.set_render_status(UiMessage::detail("Could not print message: {}", error))
-            }
+            Err(error) => undo::tell(&app, error),
         }
     });
 
@@ -8436,6 +8471,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
     label_keys::register(&app, &state);
     label_keys::attach(&ReaderRef::main(&app), &state);
     text_encoding::install(&app, &state, &runtime);
+    quick_reply::install(&app, &state, &runtime);
     remote_images::install(
         &app,
         &state,
@@ -10231,7 +10267,8 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
     let closing_state = Rc::downgrade(&state);
     let closing_runtime = runtime.clone();
     let closing_notifications = platform.notifications.clone();
-    closing::prepare(move |send_limit| {
+    closing::prepare(move |limit| {
+        let began = std::time::Instant::now();
         // An app that ends before its first frame started well enough.
         #[cfg(desktop)]
         gpu_start::abandoned();
@@ -10247,9 +10284,9 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
         // And which sidebar folders and sections were open.
         sidebar_state::flush();
         // So are the messages still being written.
-        composer::save_open_messages();
+        composer::save_open_messages(limit.longest());
         // Messages sent with an undo delay leave now, not at the next start.
-        undo::send_before_exit(&closing_runtime, send_limit);
+        undo::send_before_exit(&closing_runtime, limit.for_sends(began.elapsed()));
         // Agents can't reach a closing app, and its endpoint goes with it.
         #[cfg(any(desktop, http_agents))]
         agents::shutdown();
@@ -10320,31 +10357,6 @@ async fn send_contact_connections(core: &CoreMailSource, updates: &UiSender<Star
             })
             .await;
     }
-}
-
-/// The bundled outline emoji font, for the UI and a phone's composer.
-static NOTO_EMOJI: &[u8] = include_bytes!(concat!(
-    env!("CARGO_MANIFEST_DIR"),
-    "/resources/fonts/noto-emoji/NotoEmoji[wght].ttf"
-));
-
-/// Put the bundled outline emoji face in Parley's dedicated emoji slot.
-///
-/// Slint's software renderer does not reliably rasterize the color emoji fonts
-/// supplied by every platform. Parley already detects emoji clusters while
-/// shaping mixed text, so configuring its generic family keeps the normal UI
-/// font and emoji font separate without rewriting folder names into image runs.
-fn configure_emoji_font_fallback() -> Result<(), Box<dyn std::error::Error>> {
-    use slint::fontique_012::fontique::{Blob, GenericFamily};
-
-    let mut fonts = slint::fontique_012::shared_collection();
-    let noto_emoji = fonts
-        .register_fonts(Blob::new(Arc::new(NOTO_EMOJI)), None)
-        .first()
-        .map(|(family, _)| *family)
-        .ok_or_else(|| std::io::Error::other("bundled Noto Emoji font is invalid"))?;
-    fonts.set_generic_families(GenericFamily::Emoji, std::iter::once(noto_emoji));
-    Ok(())
 }
 
 /// Failed loads leave the editor closed and use a persistent main-window

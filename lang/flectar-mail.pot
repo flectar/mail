@@ -1224,6 +1224,10 @@ msgid "Link preference saved."
 msgstr ""
 
 #: ui/app.slint
+msgid "Reply preference saved."
+msgstr ""
+
+#: ui/app.slint
 msgid "Shortcut preference saved."
 msgstr ""
 
@@ -1488,6 +1492,10 @@ msgstr ""
 
 #: ui/app.slint
 msgid "Could not save the link preference: {}"
+msgstr ""
+
+#: ui/app.slint
+msgid "Could not save the reply preference: {}"
 msgstr ""
 
 #: ui/app.slint
@@ -2885,6 +2893,11 @@ msgid "The AI server found nothing to change."
 msgstr ""
 
 #: ui/app.slint
+msgid ""
+"Translated into {}. Check it before you send it. Undo restores your text."
+msgstr ""
+
+#: ui/app.slint
 msgid "System language"
 msgstr ""
 
@@ -3682,6 +3695,15 @@ msgstr ""
 
 #: ui/app.slint
 msgid "Could not print message: {}"
+msgstr ""
+
+#: ui/app.slint
+msgid "This message is still loading. Print it again in a moment."
+msgstr ""
+
+#: ui/app.slint
+#: ui/views/mail-reading-pane.slint
+msgid "This message couldn't be downloaded."
 msgstr ""
 
 #: ui/app.slint
@@ -7351,17 +7373,20 @@ msgid "Save signature"
 msgstr ""
 
 #: ui/components/composer-actions.slint
+#: ui/quick-reply.slint
 msgid "Sending…"
 msgstr ""
 
 #: ui/components/composer-actions.slint
 #: ui/dialogs/calendar-event-dialog.slint
 #: ui/menu-bar.slint
+#: ui/quick-reply.slint
 msgid "Send"
 msgstr ""
 
 #: ui/components/composer-actions.slint
 #: ui/dialogs/when-dialog.slint
+#: ui/quick-reply.slint
 msgid "Schedule send"
 msgstr ""
 
@@ -7393,6 +7418,10 @@ msgstr ""
 #: ui/components/composer-actions.slint
 #: ui/views/mail-reading-pane.slint
 msgid "Remind me if no reply…"
+msgstr ""
+
+#: ui/components/composer-actions.slint
+msgid "Find and replace…"
 msgstr ""
 
 #: ui/components/composer-actions.slint
@@ -7544,6 +7573,7 @@ msgstr ""
 
 #: ui/components/composer-fields.slint
 #: ui/menu-bar.slint
+#: ui/quick-reply.slint
 #: ui/shortcuts.slint
 #: ui/views/mail-reading-pane.slint
 msgid "Reply"
@@ -7551,6 +7581,7 @@ msgstr ""
 
 #: ui/components/composer-fields.slint
 #: ui/menu-bar.slint
+#: ui/quick-reply.slint
 #: ui/shortcuts.slint
 #: ui/views/mail-reading-pane.slint
 msgid "Reply all"
@@ -7590,6 +7621,7 @@ msgstr ""
 
 #: ui/components/composer-fields.slint
 #: ui/dialogs/settings-dialog.slint
+#: ui/quick-reply.slint
 msgid "Open in a new window"
 msgstr ""
 
@@ -7603,6 +7635,7 @@ msgstr ""
 
 #: ui/components/composer-fields.slint
 #: ui/dialogs/unsubscribe-dialog.slint
+#: ui/quick-reply.slint
 #: ui/views/mail-reading-pane.slint
 msgid "From"
 msgstr ""
@@ -7621,6 +7654,7 @@ msgstr ""
 
 #: ui/components/composer-fields.slint
 #: ui/dialogs/unsubscribe-dialog.slint
+#: ui/quick-reply.slint
 #: ui/views/mail-reading-pane.slint
 msgid "To"
 msgstr ""
@@ -7650,6 +7684,54 @@ msgstr ""
 
 #: ui/components/composer-fields.slint
 msgid "What is this email about?"
+msgstr ""
+
+#: ui/components/composer-find.slint
+msgid "One match replaced"
+msgid_plural "{n} matches replaced"
+msgstr[0] ""
+msgstr[1] ""
+
+#: ui/components/composer-find.slint
+msgid "No matches"
+msgstr ""
+
+#: ui/components/composer-find.slint
+msgid "Find and replace"
+msgstr ""
+
+#: ui/components/composer-find.slint
+#: ui/menu-bar.slint
+#: ui/shortcuts.slint
+#: ui/views/mail-reading-pane.slint
+msgid "Find in message"
+msgstr ""
+
+#: ui/components/composer-find.slint
+#: ui/views/mail-reading-pane.slint
+msgid "Previous match"
+msgstr ""
+
+#: ui/components/composer-find.slint
+#: ui/views/mail-reading-pane.slint
+msgid "Next match"
+msgstr ""
+
+#: ui/components/composer-find.slint
+#: ui/views/mail-reading-pane.slint
+msgid "Close find"
+msgstr ""
+
+#: ui/components/composer-find.slint
+msgid "Replace with"
+msgstr ""
+
+#: ui/components/composer-find.slint
+msgid "Replace"
+msgstr ""
+
+#: ui/components/composer-find.slint
+msgid "Replace all"
 msgstr ""
 
 #: ui/components/confirmation-dialog.slint
@@ -12526,6 +12608,10 @@ msgid "Write in a new window"
 msgstr ""
 
 #: ui/dialogs/settings-dialog.slint
+msgid "Reply under the open message"
+msgstr ""
+
+#: ui/dialogs/settings-dialog.slint
 msgid "spelling spell check dictionary misspelled words"
 msgstr ""
 
@@ -13047,6 +13133,10 @@ msgstr ""
 msgid ""
 "New messages, replies, forwards and drafts open in a window of their own, so "
 "your mail stays in view."
+msgstr ""
+
+#: ui/dialogs/settings-dialog.slint
+msgid "A field below the message takes a short reply and sends it."
 msgstr ""
 
 #: ui/dialogs/settings-dialog.slint
@@ -14157,6 +14247,10 @@ msgstr ""
 
 #: ui/dialogs/settings-dialog.slint
 msgid "Company website"
+msgstr ""
+
+#: ui/dialogs/settings-dialog.slint
+msgid "Contact us"
 msgstr ""
 
 #: ui/dialogs/settings-dialog.slint
@@ -15791,12 +15885,6 @@ msgstr ""
 
 #: ui/menu-bar.slint
 #: ui/shortcuts.slint
-#: ui/views/mail-reading-pane.slint
-msgid "Find in message"
-msgstr ""
-
-#: ui/menu-bar.slint
-#: ui/shortcuts.slint
 #: ui/views/mail-list-pane.slint
 msgid "Search mail"
 msgstr ""
@@ -16132,6 +16220,19 @@ msgid ""
 "These servers support only older encryption (DHE key exchange), which you "
 "allowed for them. Connections stay encrypted, without some protections of "
 "current encryption."
+msgstr ""
+
+#: ui/quick-reply.slint
+msgid "Your reply"
+msgstr ""
+
+#: ui/quick-reply.slint
+#: ui/views/mail-reading-pane.slint
+msgid "Continue editing"
+msgstr ""
+
+#: ui/quick-reply.slint
+msgid "Write a reply"
 msgstr ""
 
 #: ui/read-receipts.slint
@@ -17575,10 +17676,6 @@ msgid "Reminds you {}"
 msgstr ""
 
 #: ui/views/mail-reading-pane.slint
-msgid "Continue editing"
-msgstr ""
-
-#: ui/views/mail-reading-pane.slint
 msgid "Manage labels"
 msgstr ""
 
@@ -17703,18 +17800,6 @@ msgid "Create label…"
 msgstr ""
 
 #: ui/views/mail-reading-pane.slint
-msgid "Previous match"
-msgstr ""
-
-#: ui/views/mail-reading-pane.slint
-msgid "Next match"
-msgstr ""
-
-#: ui/views/mail-reading-pane.slint
-msgid "Close find"
-msgstr ""
-
-#: ui/views/mail-reading-pane.slint
 msgid "Some images could not be loaded."
 msgstr ""
 
@@ -17728,6 +17813,10 @@ msgstr ""
 
 #: ui/views/mail-reading-pane.slint
 msgid "Reload message"
+msgstr ""
+
+#: ui/views/mail-reading-pane.slint
+msgid "This message couldn't be downloaded. Check the connection and try again."
 msgstr ""
 
 #: ui/views/mail-reading-pane.slint
