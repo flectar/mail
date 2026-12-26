@@ -189,9 +189,9 @@ impl Phone {
         (item, start)
     }
 
-    /// Presses Tab and gives the names of what has the focus then, and of what is around it.
-    fn tab(&self) -> Vec<String> {
-        let text: slint::SharedString = Key::Tab.into();
+    /// Presses a key and gives the names of what has the focus then, and of what is around it.
+    fn key(&self, key: Key) -> Vec<String> {
+        let text: slint::SharedString = key.into();
         self.window
             .dispatch_event(WindowEvent::KeyPressed { text: text.clone() });
         self.window
@@ -383,10 +383,10 @@ fn the_menu_comes_after_the_filter() {
             let order = ["Today", FILTER, MORE];
             assert_eq!(phone.read(&order), order, "{what}");
             let has = |names: &[String], name: &str| names.iter().any(|one| one == name);
-            let mut before = phone.tab();
+            let mut before = phone.key(Key::Tab);
             let mut stops = 1;
             loop {
-                let names = phone.tab();
+                let names = phone.key(Key::Tab);
                 if has(&names, FILTER) && has(&before, "Today") {
                     break;
                 }
@@ -397,8 +397,18 @@ fn the_menu_comes_after_the_filter() {
                     "Tab doesn't go from Today to the filter, {what}"
                 );
             }
-            let next = phone.tab();
+            let next = phone.key(Key::Tab);
             assert!(has(&next, MORE), "{what}: {next:?}");
+
+            // It opens the menu, and Escape goes back to it.
+            phone
+                .find(MORE)
+                .0
+                .accessible_action(&AccessibilityAction::Default);
+            phone.advance(500);
+            phone.find("Import events…");
+            let back = phone.key(Key::Escape);
+            assert!(has(&back, MORE), "{what}: {back:?}");
         }
         assert_eq!(places[0], places[1], "{width} x {height}");
     }

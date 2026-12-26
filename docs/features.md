@@ -1182,7 +1182,7 @@ which calendars every view shows. The button stays marked while any are hidden.
 The choice is kept for the next start and holds on this device alone. Hidden
 calendars still sync and remind you, unlike those you switch off in the
 calendar's sidebar. An event you save in a hidden calendar says so, and **Show**
-brings that calendar back.
+brings that calendar back. Importing events into one shows it again.
 
 **Import events…** in the calendar's **⋯** menu takes in the events of a
 calendar file (`.ics`), as other calendars export them, up to 32 MB. Before
