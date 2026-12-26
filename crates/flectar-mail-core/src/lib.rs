@@ -19906,12 +19906,21 @@ pub(crate) fn apply_thread_action_in(
             }
             if !on_server {
                 payload["onDevice"] = serde_json::Value::Bool(true);
-            } else if !add && mail_protocol == MailProtocol::Gmail && !one_by_one {
-                // It goes from all of the conversation, and Undo gives it back
-                // to all of it but these.
-                payload["lacked"] = repo::labels::lacking(tx, thread_id, label_id)?.into();
             }
+            // It goes from all of a Gmail conversation, and Undo gives it back
+            // to all of it but these.
+            let mut lacked = None;
+            if on_server && !add && mail_protocol == MailProtocol::Gmail && !one_by_one {
+                lacked = Some(repo::labels::lacking(tx, thread_id, label_id)?);
+            }
+            let last = changing.last().copied();
             for id in changing {
+                // Undo takes it off these once, after it gave it back.
+                if last == Some(id)
+                    && let Some(lacked) = lacked.take()
+                {
+                    payload["lacked"] = lacked.into();
+                }
                 if add {
                     repo::labels::add_to_message(tx, id, label_id)?;
                 } else {

@@ -417,10 +417,11 @@ pub fn is_on_message(conn: &Connection, message_id: i64, label_id: i64) -> Resul
         .query_row(params![message_id, label_id], |row| row.get(0))?)
 }
 
-/// The messages of a conversation that don't have the label, drafts too.
+/// The messages of a conversation that don't have the label, without drafts, as
+/// Gmail takes no change of labels on these.
 pub fn lacking(conn: &Connection, thread_id: i64, label_id: i64) -> Result<Vec<i64>> {
     let mut stmt = conn.prepare_cached(
-        "SELECT id FROM messages m WHERE thread_id = ?1 AND NOT EXISTS (
+        "SELECT id FROM messages m WHERE thread_id = ?1 AND m.is_draft = 0 AND NOT EXISTS (
              SELECT 1 FROM message_labels WHERE message_id = m.id AND label_id = ?2)
          ORDER BY id",
     )?;
