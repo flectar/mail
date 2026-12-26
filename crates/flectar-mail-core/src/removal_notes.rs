@@ -599,16 +599,9 @@ mod tests {
         let paths = Paths::for_tests(directory.path());
         let keyring = Keyring::new(directory.path());
         let core = start(&paths, &keyring).await;
-        core.db
-            .write(|conn| {
-                testutil::seed_account(conn);
-                conn.execute("UPDATE accounts SET mail_protocol = 'local'", [])?;
-                Ok(())
-            })
-            .await
-            .unwrap();
+        let account_id = core.ensure_local_mail().await.unwrap();
         keyring.lock(true);
-        core.remove_account(1).await.unwrap();
+        core.remove_account(account_id).await.unwrap();
         assert_eq!(core.local_mail_account().await.unwrap(), None);
         assert_eq!(keyring.asked(), 0);
         assert_eq!(waiting(&core).await, nothing());
