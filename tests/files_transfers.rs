@@ -128,6 +128,30 @@ impl Stage {
         self.draw();
     }
 
+    fn click(&self, label: &str) {
+        let button = self.item(label).unwrap();
+        let place = button.geometry();
+        let corner = button.map_to_window(place.origin);
+        let position = slint::LogicalPosition::new(
+            corner.x + place.width() / 2.,
+            corner.y + place.height() / 2.,
+        );
+        let window = self.app.window();
+        let button = slint::platform::PointerEventButton::Left;
+        window.dispatch_event(WindowEvent::PointerMoved { position });
+        window.dispatch_event(WindowEvent::PointerPressed { position, button });
+        window.dispatch_event(WindowEvent::PointerReleased { position, button });
+        window.dispatch_event(WindowEvent::PointerExited);
+        self.draw();
+    }
+
+    /// Whether what has the focus shows it. Any key makes it do so.
+    fn shows_focus(&self) -> bool {
+        let before = self.draw();
+        self.key(Key::Shift);
+        self.draw() == before
+    }
+
     /// The label of what has the focus.
     fn focused(&self) -> String {
         let window = WindowInner::from_pub(self.app.window());
@@ -281,6 +305,20 @@ fn transfers_keep_the_keyboard_and_say_what_waits() {
             "Dismiss, bill.pdf"
         };
         assert_eq!(stage.focused(), next);
+        assert!(stage.shows_focus());
+
+        // After a click nothing is outlined until a key is pressed.
+        show(vec![first("queued", ""), second("uncertain"), done()]);
+        stage.draw();
+        stage.click("Dismiss, plan.ods");
+        assert_eq!(sent.take(), ["cancel-operation 3"]);
+        work();
+        back(
+            vec![first("cancelled", ""), second("uncertain"), done()],
+            "2",
+        );
+        assert_eq!(stage.focused(), next);
+        assert!(!stage.shows_focus());
 
         // After the last one the page has it, and Escape closes the page.
         stage.press("Dismiss, bill.pdf");

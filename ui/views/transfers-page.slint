@@ -39,14 +39,23 @@ component ActionButton inherits Button {
     // The file or folder the change is about.
     in property <string> name;
     in property <bool> takes-focus;
+    // The focus comes from a click, which leaves no ring.
+    in property <bool> quietly;
     callback focus-taken;
+    callback picked(by-pointer: bool);
     text: root.action.label;
     // A screen reader hears which file it is for.
     accessible-label: root.name == "" ? root.action.label : @tr("{}, {}", root.action.label, root.name);
     // A new list replaces the buttons, maybe only after the old one here has
     // taken the focus. So only a new one says that it has it.
-    init => { if root.takes-focus { root.focus(); root.focus-taken(); } }
-    changed takes-focus => { if root.takes-focus { root.focus(); } }
+    init => { if root.takes-focus { root.take-focus(); root.focus-taken(); } }
+    changed takes-focus => { if root.takes-focus { root.take-focus(); } }
+    clicked => { root.picked(root.has-focus && !root.focus-visible); }
+
+    function take-focus() {
+        root.focus();
+        if root.quietly { root.pointer-activated(); }
+    }
 }
 
 // A change's buttons at the end of its text, each as wide as its label.
@@ -56,7 +65,8 @@ component ActionsBeside inherits HorizontalLayout {
     // The focus comes to the button for `focus-command`, or else to the first.
     in property <bool> takes-focus;
     in property <string> focus-command;
-    callback chosen(command: string);
+    in property <bool> quietly;
+    callback chosen(command: string, by-pointer: bool);
     callback focus-taken;
 
     spacing: 8px;
@@ -67,7 +77,8 @@ component ActionsBeside inherits HorizontalLayout {
         enabled: root.enabled || action.command == "cancel";
         takes-focus: root.takes-focus && (root.focus-command == "" ? index == 0 : action.command == root.focus-command);
         focus-taken => { root.focus-taken(); }
-        clicked => { root.chosen(action.command); }
+        quietly: root.quietly;
+        picked(by-pointer) => { root.chosen(action.command, by-pointer); }
     }
 }
 
@@ -79,7 +90,8 @@ component ActionsBelow inherits Rectangle {
     in property <bool> enabled;
     in property <bool> takes-focus;
     in property <string> focus-command;
-    callback chosen(command: string);
+    in property <bool> quietly;
+    callback chosen(command: string, by-pointer: bool);
     callback focus-taken;
 
     private property <[TransferAction]> actions: TransferActions.of(root.operation.state);
@@ -102,7 +114,8 @@ component ActionsBelow inherits Rectangle {
             enabled: root.enabled || action.command == "cancel";
             takes-focus: root.takes-focus && (root.focus-command == "" ? index == 0 : action.command == root.focus-command);
             focus-taken => { root.focus-taken(); }
-            clicked => { root.chosen(action.command); }
+            quietly: root.quietly;
+            picked(by-pointer) => { root.chosen(action.command, by-pointer); }
         }
     }
     if root.stacked : VerticalLayout {
@@ -115,7 +128,8 @@ component ActionsBelow inherits Rectangle {
             enabled: root.enabled || self.action.command == "cancel";
             takes-focus: root.takes-focus && (root.focus-command == "" ? place == 0 : self.action.command == root.focus-command);
             focus-taken => { root.focus-taken(); }
-            clicked => { root.chosen(self.action.command); }
+            quietly: root.quietly;
+            picked(by-pointer) => { root.chosen(self.action.command, by-pointer); }
         }
     }
 }
@@ -144,6 +158,7 @@ export component TransfersPage inherits Rectangle {
     // The button that was pressed last.
     private property <string> pressed-command;
     private property <string> pressed-id;
+    private property <bool> pressed-by-pointer;
 
     // The ground a page of Settings has behind its cards.
     background: SettingsMetrics.boxed-cards ? AppTheme.surface : AppTheme.surface-raised;
@@ -265,8 +280,9 @@ export component TransfersPage inherits Rectangle {
                                                 enabled: !root.busy;
                                                 takes-focus: !root.busy && root.wanted == operation.id;
                                                 focus-command: root.pressed-again(operation);
+                                                quietly: root.pressed-by-pointer;
                                                 focus-taken => { root.wanted = ""; }
-                                                chosen(command) => { root.choose(command, operation.id); }
+                                                chosen(command, by-pointer) => { root.choose(command, operation.id, by-pointer); }
                                             }
                                         }
                                     }
@@ -277,8 +293,9 @@ export component TransfersPage inherits Rectangle {
                                             enabled: !root.busy;
                                             takes-focus: !root.busy && root.wanted == operation.id;
                                             focus-command: root.pressed-again(operation);
+                                            quietly: root.pressed-by-pointer;
                                             focus-taken => { root.wanted = ""; }
-                                            chosen(command) => { root.choose(command, operation.id); }
+                                            chosen(command, by-pointer) => { root.choose(command, operation.id, by-pointer); }
                                         }
                                     }
                                 }
@@ -298,9 +315,10 @@ export component TransfersPage inherits Rectangle {
 
     // The button goes away with what it does, so the page has the focus until
     // the list is back.
-    function choose(command: string, id: string) {
+    function choose(command: string, id: string, by-pointer: bool) {
         root.pressed-command = command;
         root.pressed-id = id;
+        root.pressed-by-pointer = by-pointer;
         root.wanted = "";
         page.focus();
         root.command(command, id);
