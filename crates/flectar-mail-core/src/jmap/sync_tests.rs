@@ -40,6 +40,12 @@ fn open_context(dir: &std::path::Path) -> SyncCtx {
 async fn fixture() -> (tempfile::TempDir, SyncCtx, AccountConfig) {
     let dir = tempfile::tempdir().unwrap();
     let ctx = open_context(dir.path());
+    let config = jmap_account(&ctx).await;
+    (dir, ctx, config)
+}
+
+/// Adds the account of [`fixture`].
+async fn jmap_account(ctx: &SyncCtx) -> AccountConfig {
     let mut config = ctx
         .db
         .write(|conn| {
@@ -51,7 +57,7 @@ async fn fixture() -> (tempfile::TempDir, SyncCtx, AccountConfig) {
         .await
         .unwrap();
     config.settings.mail_history = MailHistory::All;
-    (dir, ctx, config)
+    config
 }
 
 async fn seed_snoozed_thread(ctx: &SyncCtx, wake_at: i64) -> i64 {
@@ -125,6 +131,15 @@ struct MockJmap {
     max_objects_in_get: usize,
     /// The most changes a /set call takes, 500 when not given.
     max_objects_in_set: Option<usize>,
+    /// The `maxConcurrentRequests` it says it takes.
+    takes_at_once: usize,
+    /// It refuses a request while it answers another one, whatever it says it
+    /// takes.
+    one_at_a_time: bool,
+    /// It refuses the first request after one that cancels a submission.
+    full_after_cancel: AtomicBool,
+    /// The requests it is answering.
+    answering: Arc<AtomicUsize>,
     /// How long to hold back the answer to a method call.
     delay: Option<fn(&str, &Value) -> Option<Duration>>,
     /// The longest the server holds a submission, in seconds.
@@ -295,6 +310,10 @@ impl Default for MockJmap {
             // One Email/get object per page.
             max_objects_in_get: 1,
             max_objects_in_set: None,
+            takes_at_once: 4,
+            one_at_a_time: false,
+            full_after_cancel: AtomicBool::new(false),
+            answering: Arc::default(),
             delay: None,
             max_delayed_send: 0,
             submissions: Arc::new(std::sync::Mutex::new(Vec::new())),
@@ -382,7 +401,7 @@ impl MockJmap {
         let origin = format!("http://{}", listener.local_addr().unwrap());
         let core = json!({
             "maxSizeUpload": 50_000_000, "maxConcurrentUpload": 4,
-            "maxSizeRequest": 10_000_000, "maxConcurrentRequests": 4,
+            "maxSizeRequest": 10_000_000, "maxConcurrentRequests": self.takes_at_once,
             "maxCallsInRequest": 16, "maxObjectsInGet": self.max_objects_in_get,
             "maxObjectsInSet": self.max_objects_in_set.unwrap_or(500),
             "collationAlgorithms": []
@@ -559,7 +578,23 @@ impl MockJmap {
             }
             let mut status = "200 OK";
             let mut hold = Duration::ZERO;
-            let response = if download {
+            let request = !get && !upload;
+            let beside = request && self.answering.fetch_add(1, Ordering::SeqCst) > 0;
+            let cancelled = calls.lock().unwrap().last().is_some_and(|(method, args)| {
+                method == "EmailSubmission/set" && !args["update"].is_null()
+            });
+            let full = request && cancelled && self.full_after_cancel.swap(false, Ordering::SeqCst);
+            let refused = full || (beside && self.one_at_a_time);
+            let response = if refused {
+                let refused = ("refused request".to_owned(), Value::Null);
+                calls.lock().unwrap().push(refused);
+                status = "400 Bad Request";
+                json!({
+                    "type": "urn:ietf:params:jmap:error:limit", "status": 400,
+                    "limit": "maxConcurrentRequests"
+                })
+                .to_string()
+            } else if download {
                 downloads.lock().unwrap().push(blob.clone());
                 let original = self.originals.lock().unwrap().get(&blob).cloned();
                 let listed = self.blobs.iter().find(|(id, _)| *id == blob);
@@ -669,6 +704,8 @@ impl MockJmap {
             };
             let content_type = if download {
                 "message/rfc822"
+            } else if refused {
+                "application/problem+json"
             } else {
                 "application/json"
             };
@@ -678,6 +715,9 @@ impl MockJmap {
                 response
             );
             tokio::time::sleep(hold).await;
+            if request {
+                self.answering.fetch_sub(1, Ordering::SeqCst);
+            }
             if let Some(whole) = self.slow_downloads.filter(|_| download) {
                 // Its headers come at once.
                 let (headers, content) = http.as_bytes().split_at(http.len() - response.len());
@@ -4224,6 +4264,12 @@ fn waiting() -> Value {
 /// to Alice that is the server's Email `E1`.
 async fn with_draft(server: MockJmap) -> (tempfile::TempDir, SyncCtx, AccountConfig, Mock, i64) {
     let (dir, ctx, config) = fixture().await;
+    let (mock, draft) = add_draft(server, &ctx, &config).await;
+    (dir, ctx, config, mock, draft)
+}
+
+/// Starts the `server` of [`with_draft`] for the account, and adds the draft.
+async fn add_draft(server: MockJmap, ctx: &SyncCtx, config: &AccountConfig) -> (Mock, i64) {
     let mock = MockJmap {
         mailboxes: vec![
             mailbox("inbox-remote", "Inbox", Some("inbox")),
@@ -4236,10 +4282,10 @@ async fn with_draft(server: MockJmap) -> (tempfile::TempDir, SyncCtx, AccountCon
     }
     .start()
     .await;
-    persist_session(&ctx, config.id, &mock.connected)
+    persist_session(ctx, config.id, &mock.connected)
         .await
         .unwrap();
-    sync_mailboxes(&ctx, config.id, &mock.connected)
+    sync_mailboxes(ctx, config.id, &mock.connected)
         .await
         .unwrap();
     let draft = ctx
@@ -4265,7 +4311,7 @@ async fn with_draft(server: MockJmap) -> (tempfile::TempDir, SyncCtx, AccountCon
         })
         .await
         .unwrap();
-    (dir, ctx, config, mock, draft)
+    (mock, draft)
 }
 
 async fn scheduled_on_server(ctx: &SyncCtx, draft: i64, send_at: i64) -> i64 {
@@ -9040,10 +9086,13 @@ async fn a_long_queue_goes_out_without_waiting_for_another_check() {
         rx,
         settings,
         FolderChecks::default(),
-        ContactRequests {
-            rx: contacts_rx,
-            waiting: Vec::new(),
-        },
+        (
+            ContactRequests {
+                rx: contacts_rx,
+                waiting: Vec::new(),
+            },
+            mpsc::channel::<()>(1).1,
+        ),
     ));
     first_pass.await.unwrap().unwrap();
 
@@ -9107,10 +9156,13 @@ async fn a_jmap_account_is_back_soon_after_its_server() {
         rx,
         settings,
         FolderChecks::default(),
-        ContactRequests {
-            rx: contacts_rx,
-            waiting: Vec::new(),
-        },
+        (
+            ContactRequests {
+                rx: contacts_rx,
+                waiting: Vec::new(),
+            },
+            mpsc::channel::<()>(1).1,
+        ),
     ));
     server
         .passes(&ctx.db, || commands.try_send(SyncCmd::RunActions).unwrap())
@@ -9141,10 +9193,13 @@ async fn a_jmap_account_tries_once_the_network_is_back() {
         rx,
         settings,
         FolderChecks::default(),
-        ContactRequests {
-            rx: contacts_rx,
-            waiting: Vec::new(),
-        },
+        (
+            ContactRequests {
+                rx: contacts_rx,
+                waiting: Vec::new(),
+            },
+            mpsc::channel::<()>(1).1,
+        ),
     ));
     server
         .is_tried_once_the_network_is_back(&ctx.db, || {
@@ -12247,6 +12302,8 @@ mod mail_live_tests;
 mod mute_tests;
 #[path = "rights_tests.rs"]
 mod rights_tests;
+#[path = "sends_tests.rs"]
+mod sends_tests;
 #[path = "shared_mailbox_tests.rs"]
 mod shared_mailbox_tests;
 #[path = "shares_tests.rs"]
