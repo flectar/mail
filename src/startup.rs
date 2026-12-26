@@ -715,6 +715,8 @@ pub(crate) enum StartupUpdate {
         calendar: Vec<CalendarConnection>,
         contacts: Vec<CardDavConnection>,
         jmap_contacts: Vec<JmapContacts>,
+        /// The user chose something in Settings that these answer.
+        answers_choice: bool,
     },
 }
 
