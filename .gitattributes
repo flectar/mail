@@ -13,6 +13,7 @@ crates/vello/** linguist-vendored -whitespace
 crates/jmap-client/** linguist-vendored -whitespace
 crates/web_atoms/** linguist-vendored -whitespace
 crates/winit/** linguist-vendored -whitespace
+crates/softbuffer/** linguist-vendored -whitespace
 # Made by scripts/link-in-order.py.
 packaging/linux/used-functions.txt linguist-generated
 # The bundled spelling dictionaries and their terms, byte for byte as upstream

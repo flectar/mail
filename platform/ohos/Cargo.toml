@@ -43,6 +43,9 @@ i-slint-backend-winit = { path = "../../crates/i-slint-backend-winit" }
 # patches/winit/README.md.
 winit = { path = "../../crates/winit" }
 smithay-clipboard = { path = "../../crates/smithay-clipboard" }
+# softbuffer keeps two pictures of a window on Wayland while it rests; see
+# patches/softbuffer/README.md.
+softbuffer = { path = "../../crates/softbuffer" }
 # Slint 1.19's software renderer cuts the edges of scaled pictures; see
 # patches/slint-renderer-software/README.md.
 i-slint-renderer-software = { path = "../../crates/i-slint-renderer-software" }
