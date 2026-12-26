@@ -850,29 +850,51 @@ async fn microsoft_targets(base: &str) -> Result<Vec<Target>, TranslationError> 
 
 // ---- Google Cloud Translation ---------------------------------------------
 
+/// Google refuses a key it doesn't know with 400, and with 403 one that may
+/// not be used here, a project without the API or billing, and more than the
+/// project's limits allow. The reason tells them apart, in the newer form
+/// (github.com/googleapis/googleapis/blob/master/google/api/error_reason.proto)
+/// or the older one. For the limits the message tells whether it was the
+/// day's (docs.cloud.google.com/translate/quotas).
 fn google_error(status: u16, body: &str) -> TranslationError {
     let value: Value = serde_json::from_str(body).unwrap_or_default();
-    let invalid_key = value["error"]["details"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .any(|detail| detail["reason"].as_str() == Some("API_KEY_INVALID"));
-    if status == 400 && invalid_key {
+    let error = &value["error"];
+    let message = error["message"].as_str().unwrap_or_default().to_lowercase();
+    let listed = |list: &str| error[list].as_array().cloned().unwrap_or_default();
+    let reasons: Vec<Value> = [listed("details"), listed("errors")].concat();
+    let any = |test: fn(&str) -> bool| {
+        let mut reasons = reasons.iter().filter_map(|item| item["reason"].as_str());
+        reasons.any(test)
+    };
+    // Google's words about a suspended key hold the key itself.
+    if any(|reason| {
+        reason.starts_with("API_KEY_")
+            || matches!(reason, "CONSUMER_SUSPENDED" | "CONSUMER_INVALID")
+    }) || message.contains("api_key:")
+    {
         return TranslationError::KeyRefused;
     }
-    if status == 403 {
-        let reason = value["error"]["errors"]
-            .as_array()
-            .and_then(|errors| errors.first())
-            .and_then(|first| first["reason"].as_str())
-            .unwrap_or_default();
-        return match reason {
-            "dailyLimitExceeded" | "quotaExceeded" => TranslationError::QuotaUsed,
-            "userRateLimitExceeded" | "rateLimitExceeded" => TranslationError::TooMany,
-            _ => TranslationError::KeyRefused,
-        };
+    if !matches!(status, 403 | 429) {
+        return status_error(status, body);
     }
-    status_error(status, body)
+    let limit = status == 429
+        || any(|reason| {
+            matches!(
+                reason,
+                "RATE_LIMIT_EXCEEDED" | "rateLimitExceeded" | "userRateLimitExceeded"
+            )
+        });
+    let daily = any(|reason| matches!(reason, "dailyLimitExceeded" | "quotaExceeded"))
+        || message.contains("daily limit")
+        || (limit && message.contains("per day"));
+    if daily {
+        TranslationError::QuotaUsed
+    } else if limit || message.contains("rate limit") {
+        TranslationError::TooMany
+    } else {
+        // Google says which API to turn on, or that billing is off.
+        said(status, body)
+    }
 }
 
 async fn google_translate(

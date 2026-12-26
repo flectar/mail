@@ -1614,72 +1614,119 @@ async fn google_gets_every_tag_closed_and_may_give_them_a_style() {
     assert_eq!(sent, text.replace("<x2/>", "<x2></x2>"));
 }
 
-#[tokio::test]
-async fn google_errors_say_what_happened() {
-    for (status, body, error) in [
+#[test]
+fn google_errors_say_what_happened() {
+    let service_said = |said: &str| TranslationError::Service(said.into());
+    let off = "Cloud Translation API has not been used in project 123 before or it is disabled.";
+    let per_day = "Quota exceeded for quota metric 'Characters' and limit 'Characters per day'.";
+    let per_minute =
+        "Quota exceeded for quota metric 'Characters' and limit 'Characters per minute'.";
+    let suspended = "Permission denied: Consumer 'api_key:secret' has been suspended.";
+    for (status, message, older, newer, error) in [
         (
             400,
-            json!({
-                "error": {
-                    "code": 400,
-                    "message": "API key not valid. Please pass a valid API key.",
-                    "details": [{"reason": "API_KEY_INVALID"}]
-                }
-            }),
+            "API key not valid.",
+            "badRequest",
+            "API_KEY_INVALID",
             TranslationError::KeyRefused,
         ),
         (
             403,
-            json!({
-                "error": {
-                    "code": 403,
-                    "message": "Daily Limit Exceeded",
-                    "errors": [{"reason": "dailyLimitExceeded"}]
-                }
-            }),
+            "Requests to this API are blocked.",
+            "forbidden",
+            "API_KEY_SERVICE_BLOCKED",
+            TranslationError::KeyRefused,
+        ),
+        (
+            403,
+            "Requests from this IP are blocked.",
+            "forbidden",
+            "API_KEY_IP_ADDRESS_BLOCKED",
+            TranslationError::KeyRefused,
+        ),
+        (
+            403,
+            suspended,
+            "forbidden",
+            "CONSUMER_SUSPENDED",
+            TranslationError::KeyRefused,
+        ),
+        (
+            403,
+            suspended,
+            "forbidden",
+            "",
+            TranslationError::KeyRefused,
+        ),
+        (
+            403,
+            off,
+            "accessNotConfigured",
+            "SERVICE_DISABLED",
+            service_said(off),
+        ),
+        (
+            403,
+            "This API method requires billing.",
+            "forbidden",
+            "BILLING_DISABLED",
+            service_said("This API method requires billing."),
+        ),
+        (
+            403,
+            "Daily Limit Exceeded",
+            "dailyLimitExceeded",
+            "",
             TranslationError::QuotaUsed,
         ),
         (
             403,
-            json!({
-                "error": {
-                    "code": 403,
-                    "message": "User Rate Limit Exceeded",
-                    "errors": [{"reason": "userRateLimitExceeded"}]
-                }
-            }),
-            TranslationError::TooMany,
+            per_day,
+            "rateLimitExceeded",
+            "RATE_LIMIT_EXCEEDED",
+            TranslationError::QuotaUsed,
         ),
         (
             403,
-            json!({
-                "error": {
-                    "code": 403,
-                    "message": "Cloud Translation API has not been used in project"
-                }
-            }),
-            TranslationError::KeyRefused,
+            per_minute,
+            "rateLimitExceeded",
+            "RATE_LIMIT_EXCEEDED",
+            TranslationError::TooMany,
+        ),
+        (429, per_day, "", "", TranslationError::QuotaUsed),
+        (429, "Slow down.", "", "", TranslationError::TooMany),
+        (
+            403,
+            "User Rate Limit Exceeded",
+            "userRateLimitExceeded",
+            "",
+            TranslationError::TooMany,
         ),
         (
             400,
-            json!({
-                "error": {
-                    "code": 400,
-                    "message": "Invalid Value"
-                }
-            }),
-            TranslationError::Service("Invalid Value".into()),
+            "Invalid Value",
+            "invalid",
+            "",
+            service_said("Invalid Value"),
+        ),
+        (
+            413,
+            "Request payload size exceeds the limit.",
+            "",
+            "",
+            TranslationError::TooLong,
         ),
     ] {
-        let (origin, _) = server(move |_, _| (status, Vec::new(), body.to_string())).await;
-        let service = Service::Google {
-            key: "k".into(),
-            base: origin,
-        };
-        let got = service
-            .translate(&pieces(&["Hallo"]), "en", "English", "")
-            .await;
-        assert_eq!(got.unwrap_err(), error);
+        let body = json!({ "error": {
+            "code": status,
+            "message": message,
+            "errors": [{ "message": message, "reason": older }],
+            "details": [{
+                "@type": "type.googleapis.com/google.rpc.ErrorInfo",
+                "reason": newer,
+            }],
+        }});
+        assert_eq!(google_error(status, &body.to_string()), error, "{message}");
     }
 }
 
