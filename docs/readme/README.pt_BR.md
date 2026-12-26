@@ -428,6 +428,7 @@ O Flectar Mail está em desenvolvimento e ainda não é estável. As versões de
 
 <p>
   <a href="https://play.google.com/store/apps/details?id=com.flectar.mail"><img src="../../resources/badges/google-play-pt-br.svg" height="56" alt="Disponível no Google Play"></a>
+  <a href="https://snapcraft.io/flectar-mail"><img src="../../resources/badges/snap-store-pt-br.svg" height="56" alt="Disponível na Snap Store"></a>
 </p>
 
 > [!WARNING]
@@ -435,7 +436,7 @@ O Flectar Mail está em desenvolvimento e ainda não é estável. As versões de
 
 | Plataforma | Download | Observações |
 | --- | --- | --- |
-| Linux x64 e arm64 | AppImage, `.deb` para Debian/Ubuntu, `.rpm` para Fedora/openSUSE/RHEL 10 ou pacote Flatpak | Requer um chaveiro compatível com o Secret Service. O Flatpak é uma versão de teste para instalação manual e ainda não está no Flathub. |
+| Linux x64 e arm64 | AppImage, `.deb` para Debian/Ubuntu, `.rpm` para Fedora/openSUSE/RHEL 10, pacote Flatpak ou o [snap](https://snapcraft.io/flectar-mail) | Requer um chaveiro compatível com o Secret Service. O Flatpak é uma versão de teste para instalação manual e ainda não está no Flathub. |
 | Windows x64 e arm64 | Instalador `.exe` ou ZIP | Versões de teste não assinadas |
 | macOS 14+ (Apple silicon ou Intel) | DMG ou ZIP do aplicativo | Assinado com Developer ID e notarizado pela Apple |
 | Android 8.0+ (arm64) | [Google Play](https://play.google.com/store/apps/details?id=com.flectar.mail) ou APK assinado | Versões de teste, versões estáveis e o Google Play compartilham uma identidade de aplicativo. |
