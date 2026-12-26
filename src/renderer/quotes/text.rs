@@ -1,6 +1,7 @@
 //! The words of a message with where each node's begin and end in them, and
 //! the nodes that hold its end.
 
+use super::super::lines;
 use blitz_dom::{BaseDocument, LocalName, Node, NodeId, local_name};
 use flectar_mail_core::repeated_text::{ComparedText, is_embedded, is_hidden, is_inline};
 use std::collections::{HashMap, HashSet};
@@ -154,14 +155,27 @@ impl MessageText {
         let place = self.nodes.len();
         if let Some(text) = node.text_data() {
             self.add(id);
+            let paragraphs = lines::hold(document, node);
             for line in text.content.split_inclusive('\n') {
                 let word = self.text.push_text(line);
                 if let Some(at) = word {
                     self.begin(at, line);
                 }
                 visit.text(place, node, line, word);
+                if paragraphs {
+                    if word.is_some()
+                        && let Some((_, header)) = self.lines.last_mut()
+                    {
+                        *header |= line.contains([':', '：']);
+                    }
+                    if line.ends_with('\n') {
+                        self.text.end_line();
+                        self.new_line = true;
+                    }
+                }
             }
-            if self.nodes[place].from != usize::MAX
+            if !paragraphs
+                && self.nodes[place].from != usize::MAX
                 && let Some((_, header)) = self.lines.last_mut()
             {
                 *header |= text.content.contains([':', '：']);

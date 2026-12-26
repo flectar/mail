@@ -1,4 +1,5 @@
 //! Map between logical message text and the visual clusters in a Blitz line.
+use super::lines;
 use crate::text_search::{self, Sought};
 use blitz_dom::{
     BaseDocument, NodeId,
@@ -103,15 +104,34 @@ pub(super) fn cursor_at(
     Some((id, Cursor::from_point(layout, x, y), inline))
 }
 
-pub(super) fn unit_at(inline: &TextLayout, cursor: Cursor, paragraph: bool) -> Range<usize> {
+pub(super) fn unit_at(
+    doc: &BaseDocument,
+    id: NodeId,
+    inline: &TextLayout,
+    cursor: Cursor,
+    paragraph: bool,
+) -> Range<usize> {
+    let line = lines::paragraph_at(doc, id, inline, cursor.index());
     if paragraph {
-        return 0..inline.text.len();
+        // Of an empty line, its line end.
+        let last = if line.is_empty() {
+            line.end + 1
+        } else {
+            line.end
+        };
+        return line.start..last.min(inline.text.len());
     }
     // A hit on the trailing half of the last letter still belongs to this
     // word. Split the document text so generated isolates cannot join it.
     let offset = cursor
         .index()
         .saturating_sub(usize::from(cursor.affinity() == Affinity::Upstream));
+    // Beside the end of a line is its last word, not the line end after it.
+    let offset = if offset == line.end && offset < inline.text.len() && !line.is_empty() {
+        offset - 1
+    } else {
+        offset
+    };
     let visible = inline.document_text(0..inline.text.len()).unwrap();
     let at = if visible.len() == inline.text.len() {
         offset
@@ -236,6 +256,7 @@ pub(super) fn move_cursor(
         NamedKey::PageDown => selection.move_lines(layout, 20, false).focus(),
         _ => return None,
     };
+    let next = lines::stop(doc, id, text, cursor, next);
     if next != cursor {
         return Some((id, next));
     }

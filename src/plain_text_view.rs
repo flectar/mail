@@ -9,13 +9,16 @@ use std::rc::Rc;
 
 use flectar_mail_core::mime::flowed::quote_marks;
 use flectar_mail_core::models::MessageView;
+use flectar_mail_core::repeated_text::ComparedText;
 use parley::BaseDirection;
 use slint::ComponentHandle;
-use unicode_bidi::{Direction, get_base_direction};
+use unicode_bidi::{BidiClass, Direction, bidi_class, get_base_direction};
+use unicode_script::{Script, UnicodeScript};
 
 use crate::email_document::{LineDirections, append_escaped, close_quotes, quote_directions};
 use crate::mail::MailMessage;
 use crate::reader_host::ReaderRef;
+use crate::renderer::lines::LINES_ATTRIBUTE;
 use crate::{AppWindow, InboxState};
 
 /// The Usenet signature separator. The lines after it are the signature.
@@ -24,13 +27,12 @@ const SIGNATURE_SEPARATOR: &str = "-- ";
 /// the last.
 const LEVEL_COLORS: [&str; 5] = ["#729fcf", "#ad7fa8", "#8ae234", "#fcaf3e", "#e9b96e"];
 /// Text in the font the message reads in, or in the fixed-width one, at the
-/// same size: a plain `monospace` would make it smaller, as in browsers. Each
-/// line is a block of its own, so that an empty one keeps its height in any
-/// engine, where a newline at the edge of a `pre` would not.
+/// same size: a plain `monospace` would make it smaller, as in browsers.
 const STYLE: &str = "body{margin:0;padding:32px;line-height:1.6;color:#303348;\
 font-family:Arial,sans-serif;white-space:pre-wrap;overflow-wrap:anywhere}\
 body.fixed{font-family:monospace,monospace}\
 blockquote{margin:.4em 0;padding-inline-start:1ex;border-inline-start:2px solid}";
+const EMPTY_LINE: &str = "<div><br></div>";
 /// Sets the signature back.
 const SIGNATURE_STYLE: &str = ".signature{opacity:.6}";
 
@@ -41,11 +43,31 @@ pub(crate) struct Look {
     pub(crate) direction: BaseDirection,
 }
 
-/// `text` as an HTML document for the reader. Each line is a `div` that wraps
-/// with the window, and an empty one holds a `br`. A run of quoted lines goes
-/// in a `blockquote` for each level, without its quote marks. Web and email
-/// addresses link.
+/// The most lines in one `div`, and the most bytes. A `div` is laid out at
+/// once, and painted whole where any of it shows.
+const MOST_LINES: usize = 32;
+const MOST_BYTES: usize = 4096;
+
+/// Which lines share a `div`.
+#[derive(Clone, Copy)]
+enum Lines<'a> {
+    /// None do.
+    Apart,
+    /// Those that the engine lays out alike together and apart. A new one
+    /// begins with the end that the message repeats, which the reader folds.
+    Together { repeated: Option<&'a str> },
+}
+
+/// `text` as an HTML document for the reader. Its lines are in `div`s, where
+/// they wrap with the window. An empty one at the edge of a `div` would have
+/// no height in some engines, so it is a `div` of its own that holds a `br`.
+/// A run of quoted lines goes in a `blockquote` for each level, without its
+/// quote marks. Web and email addresses link.
 pub(crate) fn document(text: &str, look: Look) -> String {
+    write(text, look, Lines::Together { repeated: None })
+}
+
+fn write(text: &str, look: Look, lines: Lines) -> String {
     let mut html = String::with_capacity(text.len() + text.len() / 4 + 1024);
     html.push_str("<html><head><style>");
     html.push_str(STYLE);
@@ -89,8 +111,18 @@ pub(crate) fn document(text: &str, look: Look) -> String {
     let mut directions = LineDirections::default();
     let mut depth = 0;
     let mut in_signature = false;
-    for line in text.lines() {
+    let (joins, repeated) = match lines {
+        // Next to text from right to left, signs go to either side by the
+        // lines around them.
+        Lines::Together { repeated } if look.direction != BaseDirection::Rtl => {
+            (true, repeated.and_then(|end| first_line_of(text, end)))
+        }
+        _ => (false, None),
+    };
+    let mut open = Joined::default();
+    for (number, line) in text.lines().enumerate() {
         if !in_signature && line == SIGNATURE_SEPARATOR {
+            open.close(&mut html);
             close_quotes(&mut html, &mut depth, 0);
             html.push_str("<div class=\"signature\">");
             in_signature = true;
@@ -100,6 +132,9 @@ pub(crate) fn document(text: &str, look: Look) -> String {
         } else {
             quote_marks(line)
         };
+        if level != depth || repeated == Some(number) {
+            open.close(&mut html);
+        }
         close_quotes(&mut html, &mut depth, level);
         while depth < level {
             html.push_str(match quotes.next() {
@@ -111,6 +146,14 @@ pub(crate) fn document(text: &str, look: Look) -> String {
         }
         let rtl = directions.next_is_rtl(level, content);
         let own = get_base_direction(content) == Direction::Rtl;
+        if joins
+            && !rtl
+            && let Some(scripts) = LineScripts::of(content)
+        {
+            open.add(&mut html, content, scripts);
+            continue;
+        }
+        open.close(&mut html);
         html.push_str(match (automatic && rtl != own, rtl) {
             (false, _) => "<div>",
             (true, true) => "<div dir=\"rtl\">",
@@ -123,6 +166,7 @@ pub(crate) fn document(text: &str, look: Look) -> String {
         }
         html.push_str("</div>");
     }
+    open.close(&mut html);
     close_quotes(&mut html, &mut depth, 0);
     if in_signature {
         html.push_str("</div>");
@@ -134,7 +178,138 @@ pub(crate) fn document(text: &str, look: Look) -> String {
 /// `text` as the reader shows it, but for the signature being set back, which
 /// is our own doing and doesn't happen to a quoted one.
 pub(crate) fn compared_document(text: &str) -> String {
-    document(text, Look::default()).replacen(SIGNATURE_STYLE, "", 1)
+    write(text, Look::default(), Lines::Apart).replacen(SIGNATURE_STYLE, "", 1)
+}
+
+/// The same with a `div` for each line, to compare with.
+#[cfg(test)]
+pub(crate) fn document_apart(text: &str, look: Look) -> String {
+    write(text, look, Lines::Apart)
+}
+
+/// The line of `text` that `end` begins with, the end of the message as the
+/// core compares it. The reader finds it in the document the same way.
+fn first_line_of(text: &str, end: &str) -> Option<usize> {
+    let mut words = ComparedText::default();
+    let mut starts = Vec::new();
+    let mut in_signature = false;
+    for (number, line) in text.lines().enumerate() {
+        in_signature |= line == SIGNATURE_SEPARATOR;
+        let content = if in_signature {
+            line
+        } else {
+            quote_marks(line).1
+        };
+        words.end_line();
+        starts.extend(words.push_text(content).map(|at| (at, number)));
+    }
+    let start = words.as_str().strip_suffix(end)?.len();
+    let found = starts.binary_search_by_key(&start, |&(at, _)| at).ok()?;
+    Some(starts[found].1)
+}
+
+/// The scripts of a line, by which the engine chooses its fonts. A sign or a
+/// digit has none of its own and goes by the letter before it, or by the first
+/// one of the text. A line end doesn't change that.
+struct LineScripts {
+    /// It begins with a letter.
+    with_letter: bool,
+    /// Those of its first and its last letter.
+    letters: Option<(Script, Script)>,
+}
+
+impl LineScripts {
+    /// Those of `line`, or none where the lines around it could change its
+    /// order: the engine works out the directions of a `div` as those of one
+    /// line, and text from right to left acts on the signs near it.
+    fn of(line: &str) -> Option<Self> {
+        let mut scripts = Self {
+            with_letter: false,
+            letters: None,
+        };
+        for (at, c) in line.char_indices() {
+            let known = match c {
+                '\t' | ' '..='~' => true,
+                _ => matches!(
+                    bidi_class(c),
+                    BidiClass::L
+                        | BidiClass::EN
+                        | BidiClass::ES
+                        | BidiClass::ET
+                        | BidiClass::CS
+                        | BidiClass::NSM
+                        | BidiClass::BN
+                        | BidiClass::WS
+                        | BidiClass::ON
+                ),
+            };
+            // The parser reads a carriage return as a line end.
+            if !known || c == '\r' {
+                return None;
+            }
+            let script = c.script();
+            if !matches!(script, Script::Common | Script::Inherited | Script::Unknown) {
+                scripts.with_letter |= at == 0;
+                let (first, _) = scripts.letters.unwrap_or((script, script));
+                scripts.letters = Some((first, script));
+            }
+        }
+        Some(scripts)
+    }
+}
+
+/// The lines for the next `div`.
+#[derive(Default)]
+struct Joined<'a> {
+    lines: Vec<&'a str>,
+    bytes: usize,
+    /// The script of the last letter, or none before the first one.
+    script: Option<Script>,
+}
+
+impl<'a> Joined<'a> {
+    fn add(&mut self, html: &mut String, line: &'a str, scripts: LineScripts) {
+        // Without a letter all signs go by Latin.
+        let before = self.script.unwrap_or(Script::Latin);
+        let first = scripts.letters.map_or(Script::Latin, |(first, _)| first);
+        // Signs at the start of this line go by the lines before it, and in
+        // lines without a letter by this one.
+        let alike = first == before || scripts.with_letter && self.script.is_some();
+        if self.lines.len() == MOST_LINES || self.bytes + line.len() > MOST_BYTES || !alike {
+            self.close(html);
+        }
+        if line.is_empty() && self.lines.is_empty() {
+            html.push_str(EMPTY_LINE);
+            return;
+        }
+        self.lines.push(line);
+        self.bytes += line.len();
+        self.script = scripts.letters.map(|(_, last)| last).or(self.script);
+    }
+
+    fn close(&mut self, html: &mut String) {
+        let full = self.lines.iter().rposition(|line| !line.is_empty());
+        let full = full.map_or(0, |last| last + 1);
+        for (number, line) in self.lines[..full].iter().enumerate() {
+            match number {
+                0 if full == 1 => html.push_str("<div>"),
+                0 => {
+                    html.push_str("<div ");
+                    html.push_str(LINES_ATTRIBUTE);
+                    html.push('>');
+                }
+                _ => html.push('\n'),
+            }
+            push_linked(html, line);
+        }
+        if full > 0 {
+            html.push_str("</div>");
+        }
+        for _ in full..self.lines.len() {
+            html.push_str(EMPTY_LINE);
+        }
+        *self = Self::default();
+    }
 }
 
 /// `text`, escaped, with each web address and email address a link. An
@@ -253,7 +428,8 @@ fn switch(message_id: i32) {
 
 /// The document `message` shows when it shows as plain text: the text its
 /// sender wrote, or else the text of its HTML. None while its body loads.
-pub(crate) fn shown_html(message: &MailMessage) -> Option<String> {
+/// `repeated` is the end of it that the reader may fold.
+pub(crate) fn shown_html(message: &MailMessage, repeated: Option<&str>) -> Option<String> {
     if !shows_plain(message) {
         return None;
     }
@@ -264,12 +440,13 @@ pub(crate) fn shown_html(message: &MailMessage) -> Option<String> {
             .filter(|text| !text.trim().is_empty()),
         message.html.as_deref().filter(|_| message.html_part),
     )?;
-    Some(document(&text, look()))
+    Some(write(&text, look(), Lines::Together { repeated }))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::email_document::{Pictures, PrintedPage, export_html, print_html};
 
     fn body(html: &str) -> &str {
         let start = html.find("<body").unwrap();
@@ -282,7 +459,7 @@ mod tests {
         let html = document("Hi <team>,\n\n  a & b\n", Look::default());
         assert_eq!(
             body(&html),
-            "<div>Hi &lt;team&gt;,</div><div><br></div><div>  a &amp; b</div>"
+            "<div data-lines>Hi &lt;team&gt;,\n\n  a &amp; b</div>"
         );
         assert!(html.contains("<body class=\"plain\">"));
     }
@@ -297,7 +474,7 @@ mod tests {
             body(&html),
             "<div>On Monday, Pat wrote:</div>\
              <blockquote dir=\"ltr\"><div>Hi</div>\
-             <blockquote dir=\"ltr\"><div>Earlier</div><div>Still earlier</div></blockquote>\
+             <blockquote dir=\"ltr\"><div data-lines>Earlier\nStill earlier</div></blockquote>\
              <div>Back</div></blockquote>\
              <div>Mine</div>"
         );
@@ -340,8 +517,8 @@ mod tests {
         assert_eq!(
             body(&document(&text, Look::default())),
             format!(
-                "<div>{hebrew}</div><div dir=\"rtl\">Outlook 2026</div><div>2026.</div><div>Ada</div>\
-                 <div><br></div><div>{english}</div><div dir=\"ltr\">שלום</div>\
+                "<div>{hebrew}</div><div dir=\"rtl\">Outlook 2026</div>\
+                 <div data-lines>2026.\nAda\n\n{english}</div><div dir=\"ltr\">שלום</div>\
                  <blockquote dir=\"rtl\"><div>{hebrew}</div><div dir=\"rtl\">12:30</div></blockquote>\
                  <div>12:30</div>"
             )
@@ -357,16 +534,62 @@ mod tests {
     }
 
     #[test]
+    fn lines_join_only_where_that_changes_nothing() {
+        let joined = |text: &str| body(&document(text, Look::default())).to_owned();
+        // An empty line at an edge is a block of its own.
+        assert_eq!(
+            joined("\n\nA\n\nB\n\n"),
+            "<div><br></div><div><br></div><div data-lines>A\n\nB</div><div><br></div>"
+        );
+        // Signs go by the letters before them, which choose their font.
+        assert_eq!(
+            joined("漢字\n漢\n- 2\n- 漢\nA\n- 3"),
+            "<div data-lines>漢字\n漢</div><div>- 2</div>\
+             <div data-lines>- 漢\nA\n- 3</div>"
+        );
+        // Text from right to left turns the signs near it.
+        assert_eq!(
+            joined("A\nHello שלום\n12 - 3\nB"),
+            "<div>A</div><div>Hello שלום</div><div data-lines>12 - 3\nB</div>"
+        );
+        let rtl = Look {
+            direction: BaseDirection::Rtl,
+            ..Look::default()
+        };
+        assert_eq!(body(&document("A\n- B", rtl)), "<div>A</div><div>- B</div>");
+        // Neither too many lines nor too long ones.
+        let text = "a\n".repeat(MOST_LINES * 2 + 1);
+        assert_eq!(joined(&text).matches("<div data-lines>").count(), 2);
+        let long = format!("{}\n", "a".repeat(MOST_BYTES / 2 + 1)).repeat(3);
+        assert!(!joined(&long).contains("data-lines"));
+        assert!(!body(&compared_document("A\nB")).contains("data-lines"));
+    }
+
+    #[test]
+    fn a_repeated_end_begins_a_block() {
+        let text = "Yes\nfine\n> Hi\nPat: hello\n“there”\nyou";
+        let shown = |end| write(text, Look::default(), Lines::Together { repeated: end });
+        assert_eq!(first_line_of(text, "hello \"there\" you"), None);
+        assert_eq!(first_line_of(text, "\"there\" you"), Some(4));
+        assert_eq!(first_line_of(text, "other"), None);
+        assert_eq!(
+            body(&shown(Some("\"there\" you"))),
+            "<div data-lines>Yes\nfine</div><blockquote dir=\"ltr\"><div>Hi</div></blockquote>\
+             <div>Pat: hello</div><div data-lines>“there”\nyou</div>"
+        );
+    }
+
+    #[test]
     fn switching_to_plain_text_keeps_the_original_html() {
         let mut message = crate::mail::fixture_messages().remove(0);
         message.html = Some("<p dir=\"ltr\">مرحباً</p>".into());
         message.text = Some("مرحباً".into());
-        assert!(shown_html(&message).is_none());
+        assert!(shown_html(&message, None).is_none());
         switch(message.id);
-        let plain = shown_html(&message).unwrap();
+        let plain = shown_html(&message, None).unwrap();
         switch(message.id);
         assert_eq!(plain, document("مرحباً", Look::default()));
-        assert!(shown_html(&message).is_none());
+        assert!(shown_html(&message, None).is_none());
         assert_eq!(message.html.as_deref(), Some("<p dir=\"ltr\">مرحباً</p>"));
     }
 
@@ -375,8 +598,8 @@ mod tests {
         let html = document("Thanks\n-- \nPat\n> not a quote", Look::default());
         assert_eq!(
             body(&html),
-            "<div>Thanks</div><div class=\"signature\"><div>-- </div><div>Pat</div>\
-             <div>&gt; not a quote</div></div>"
+            "<div>Thanks</div><div class=\"signature\"><div data-lines>-- \nPat\n\
+             &gt; not a quote</div></div>"
         );
     }
 
@@ -408,5 +631,26 @@ mod tests {
         );
         assert!(html.contains("<body class=\"plain fixed\" dir=\"rtl\">"));
         assert!(html.contains("body.fixed{font-family:monospace,monospace}"));
+    }
+
+    /// The line ends in a shared `div` stay on paper and in a browser.
+    #[test]
+    fn keeps_its_lines_when_printed_and_exported() {
+        let html = document("One\n\n  <two>\nthree", Look::default());
+        let printed = print_html(
+            &html,
+            PrintedPage {
+                title: "",
+                head: "",
+                pictures: Pictures::new(),
+            },
+        );
+        for page in [printed, export_html(&html)] {
+            assert!(
+                page.contains(">One\n\n  &lt;two&gt;\nthree</div>"),
+                "{page}"
+            );
+            assert!(page.contains("white-space:pre-wrap"), "{page}");
+        }
     }
 }
