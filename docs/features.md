@@ -43,6 +43,7 @@ A closer look at what the [README](../README.md) summarizes.
 - [AI agents](#ai-agents)
 - [Flectar Mail Sync](#flectar-mail-sync)
 - [Storage and backups](#storage-and-backups)
+- [Log and diagnostics](#log-and-diagnostics)
 - [Network and proxies](#network-and-proxies)
 - [Importing accounts and mail](#importing-accounts-and-mail)
 - [HTML rendering](#html-rendering)
@@ -51,8 +52,20 @@ A closer look at what the [README](../README.md) summarizes.
 ## Conversation threads
 
 Replies stay grouped in chronological order, with the active message expanded
-inside the reading pane. To list, open and act on every message on its own, turn
-off **Conversation view** in Settings → General → Reading.
+inside the reading pane. When a reply ends with the message it answers, and that
+message is in the conversation too, the repeated part folds behind a button with
+three dots. Click it, or press **Enter** on it, to show that part. Forwarded
+messages are left open on purpose, as you may not have seen what they carry, and
+so is a quote that holds a picture or that doesn't show the message as it was
+sent, with the same words, columns, list numbers, links, colors, markings and
+quotes within it. A message you had not read yet when you opened the
+conversation is never folded away that time. One that you marked as read without
+opening it, or that was read on another device, counts as one you know.
+A message that opens together with its list, as after switching folders or a
+search, shows whole that first time and folds from the next time you open it.
+
+To list, open and act on every message on its own, turn off
+**Conversation view** in Settings → General → Reading.
 
 With **Keep messages open** in Settings → General → Reading, a message you open
 stays open when you open another one, so you can read several at once. The one
@@ -69,10 +82,20 @@ or takes its star away. **Shift+I** marks it read, **Shift+U** marks it unread
 and **Insert** stars it too. With messages checked, **M** marks them all read,
 or all unread when they're all read already, and **S** stars them all, or takes
 all their stars away when they all have one. **Ctrl+R** replies,
-**Ctrl+Shift+R** replies to everyone, and **Ctrl+L** or **Ctrl+Shift+F**
-forwards. On a Mac they're **Command-R**, **Shift-Command-R** and
-**Shift-Command-F**, **Shift-Command-U** marks mail read or unread too, and
-**Shift-Command-L** stars it in place of **Insert**.
+**Ctrl+Shift+R** replies to everyone, **Ctrl+Shift+L** replies to the mailing
+list the message came from, and **Ctrl+L** or **Ctrl+Shift+F** forwards. On a
+Mac they're **Command-R**, **Shift-Command-R** and **Shift-Command-F**,
+**Shift-Command-U** marks mail read or unread too, and **Shift-Command-L** stars
+it in place of **Insert**, so replying to the list has no key of its own there
+until you give it one.
+
+Mail from a mailing list has **Reply to** with the list's address in its menu.
+The reply goes to the list alone, not to the person who wrote. It is there when
+the message is addressed to the list, in To or Cc, and names it as the address
+for posting (List-Post). When **Reply** already goes to the list, the menu
+leaves it out, as it does for drafts and mail in Spam. Mail that was here before
+Flectar Mail read these addresses has it only when the whole message is kept on
+this device.
 
 Settings → Keyboard shortcuts lists every key, and choosing an action there
 changes its keys. **Add a shortcut** takes the keys you press next, up to four
@@ -204,9 +227,10 @@ Operators narrow a search, as in Gmail:
 - `is:unread`, `is:starred` and `has:attachment` keep those messages, and
   `filename:pdf` messages with an attachment whose name has that text.
 - `in:inbox`, `in:sent`, `in:drafts`, `in:archive`, `in:spam` and `in:trash`
-  search one kind of folder. Trash and Spam are left out unless a search names
-  them, and `in:anywhere` takes them in too. A search started in Trash or Spam
-  looks in that folder, and `in:anywhere` or another `in:` looks elsewhere.
+  search one kind of folder. Trash and Spam, with the folders inside them, are
+  left out unless a search names them, and `in:anywhere` takes them in too. A
+  search started in Trash or Spam looks in that folder, and `in:anywhere` or
+  another `in:` looks elsewhere.
 - `after:2026/01/31` and `before:2026/02/28` keep mail received from the start
   of that day, or before it, in your time zone. `newer_than:7d` and
   `older_than:1y` count back from now in days (`d`), months (`m`) or years
@@ -505,6 +529,11 @@ days, so they offer no **If not empty**. The Inbox always shows, and so does the
 mailbox you have open, below **More** when it's under it. A mailbox with folders
 in it keeps its row while it's empty.
 
+Starred, Sent and labels leave out mail in Trash and Spam, and in the folders
+inside them, such as one that was deleted as a whole. Such a folder still shows
+its mail when you open it. An archive or another mailbox inside Trash isn't left
+out, nor are the folders in it.
+
 With more than one account, the **Accounts** heading has a button beside **Add
 account** that collapses every account while any is expanded, and expands them
 all when every account is collapsed. Its tooltip reads **Collapse all accounts**
@@ -512,11 +541,12 @@ or **Expand all accounts**. Expanding brings back each account's previous labels
 and **More** rows; accounts still start expanded.
 
 A collapsed account shows the sum of its folders' unread counts, except for
-Starred and Drafts. To leave out Spam and Trash too, turn off **Include Spam
-and Trash in account unread counts** in Settings → General → Appearance →
-Sidebar. This also leaves out conversations whose only unread mail is in Spam
-or Trash. Each folder keeps its own count when you expand the account. The
-choice syncs across devices and is included in account backups.
+Starred and Drafts. To leave out Spam and Trash too, turn off **Include Spam and
+Trash in account unread counts** in Settings → General → Appearance → Sidebar.
+This also leaves out conversations whose only unread mail is in Spam or Trash.
+Folders inside Spam and Trash are left out with them. Each folder keeps its own
+count when you expand the account. The choice syncs across devices and is
+included in account backups.
 
 Mail dragged from the list to a mailbox, folder or label in the sidebar goes
 there. Held for a second over a closed row, such as **More**, an account, or a
@@ -740,6 +770,35 @@ plays a sound, once per batch. Turn it off with **Notification sounds** in
 Settings → Notifications. To keep getting notifications with the window closed,
 turn on **Keep running in the background** in Settings → General → System.
 
+**Ignore conversation**, in a message's **More** menu, in the menu of a row of
+the list and in the **More** menu for several checked messages, keeps a
+conversation you don't follow quiet. **Ignore replies to this message** does the
+same for one branch of a conversation, the mail that answers the message shown.
+The notice that follows offers **Undo**, and the same menus end it later. The
+list marks an ignored conversation **Ignored**.
+
+- New mail in it arrives read, shows no notification and doesn't count as new.
+  It stays in its folder, and that holds in every folder, also one that a filter
+  on the server sorts mail into.
+- Replies are recognized by the messages they answer, so one with a new subject
+  is ignored too. So is one that comes after you deleted the conversation for
+  good, if it names a message that was here.
+- Mail that was already there and unread stays unread.
+- In a shared mailbox, new mail in an ignored conversation is quiet but stays
+  unread, as other people read that mailbox too. It also stays unread in a
+  folder where you may not mark mail as read.
+
+Flectar Mail keeps the choice for each account on this device. With JMAP, and on
+IMAP servers that let mail programs add keywords, it also sets the keyword
+`$muted` (RFC 9979) on the conversation's mail on the server. What you ignore in
+another program that uses the keyword is then ignored here, and the other way
+round, for recent mail. Such a server may itself archive, delete or mark as read
+the mail that comes into a muted conversation. A conversation that another
+program marks as followed (`$followed`) isn't quiet while it is, except for the
+replies to a message that you ignore with **Ignore replies to this message**.
+The choice stays on this device alone with Gmail, Microsoft accounts, Exchange
+and POP3, on other IMAP servers, and for shared mailboxes.
+
 macOS asks for permission the first time Flectar Mail has a notification to
 show. If notifications are turned off for Flectar Mail in the system's settings,
 Settings → Notifications says so, and on Windows and macOS its **Open system
@@ -875,7 +934,9 @@ theme, select a built-in color palette or create a custom one, and show or hide
 sender avatars. You can also give the app icon a different color: on the
 taskbar or Dock, in the system tray, in the Linux app launcher, and on Android
 and iOS home screens. On Windows, Flectar Mail's Start menu shortcut, taskbar
-pins and desktop shortcuts change color with it.
+pins and desktop shortcuts change color with it. On macOS, the color shows in the
+Dock, the app switcher and the menu bar while Flectar Mail is running.
+Notifications and the Finder keep the default icon.
 
 The full workspace keeps your folders, message list, and selected email visible
 together. The minimal layout reduces visual noise and gives each part of your
@@ -1060,6 +1121,8 @@ pickers and the message list's **This week** and **Last week** sections. To
 start them on Monday, Sunday or Saturday instead, choose it under **First day
 of week** in Settings → General → System.
 
+In the week view, a line across today shows the current time.
+
 **Create event…** in a message's **More** menu opens the event editor with the
 message's subject as the title, the sender and the other people it went to as
 attendees, and what the sender wrote, without the messages it quotes, as the
@@ -1091,10 +1154,37 @@ calendars and default you chose. A CalDAV server signed in as someone else,
 such as a team's account, keeps syncing beside them. [Calendars over
 JMAP](jmap-calendars.md) describes how they sync.
 
+When you connect a CalDAV server rather than the address of one calendar, its
+list of calendars is followed. One you add there, or that someone shares with
+you, shows up here by itself. One that is deleted there goes here too once it
+has been missing for at least ten minutes, in case the server lost it only for a
+moment, unless it was the last one. Events you added or edited in it before the
+server heard of it stay as events on this device.
+
 The Files view browses JMAP and WebDAV storage, searches mail attachments, keeps
 files offline, and previews PDFs, images and text. Under the name of each file
 and folder in your storage it says what that is, such as **PDF document** or
 **PNG image**, and the day it last changed.
+
+An Outlook.com or Microsoft 365 account can add its OneDrive. Choose
+**OneDrive** under the account in Files, then **Connect OneDrive**, and allow
+access when Microsoft asks in the browser. Nothing is asked of OneDrive before
+that, and an organization can require its administrator's approval. You can then
+browse, search, upload, download, rename, move, copy and share its files. A file
+that changed in OneDrive since it was listed isn't overwritten or deleted, an
+upload never replaces a file that has the same name, and what you delete in your
+own OneDrive goes to its recycle bin. An upload that loses its connection goes
+on where it stopped while the app stays open. Files go up and come down to 512
+MB. A link opens the file for anyone who has it, without signing in, unless your
+organization doesn't allow such links. **Connect storage** also disconnects
+OneDrive again, which removes what the app kept of it on this device and changes
+nothing in OneDrive. The permission itself stays at Microsoft until you remove
+it in your Microsoft account, or at work in My Apps. What an administrator
+allowed, only an administrator can remove.
+
+A shortcut to a folder someone shared with you opens like your own folders with
+an Outlook.com account. With a work or school account Microsoft may refuse it,
+since the permission the app asks for covers your own files there.
 
 A file you download from a message or from the Files view gets a name that works
 on every system. The characters `< > : " / \ | ? *` become `_`, so
@@ -1164,6 +1254,15 @@ which follows the others until you type it yourself. Only what you change is
 changed, so everything else in the name stays as your other devices have it.
 When you add someone from your mail or the company directory, the form suggests
 a first and last name where it can tell them, for you to check before saving.
+
+To save the sender of a message in one step, click their name or picture above
+it and choose **Add to contacts**, or **Add sender to contacts** in the message's
+**More** menu. The line under the name opens the message's details, where a
+click on anyone in From, To or Cc has the same choice. The contact goes to the
+address book of the account the message came to, and stays on this device when
+the account has none or is a shared mailbox. Someone who is saved already, in
+any account's address book, has **Open in contacts** there instead. The same
+menus copy their address, with or without the name.
 
 Flectar Mail asks before unsaved changes are lost, when you open another
 contact, choose another list, go back on a phone, or close or quit the app. The
@@ -1355,7 +1454,9 @@ on the **Composing** tab of its card in Settings → Accounts, and replies and
 forwards to plain-text messages start as plain text unless that's turned off
 there. In plain text, quotes are written with
 `>` as they go out, and with **Plain text in a fixed-width font** the message
-is written in the font it's read in. A draft opens again as it was saved.
+is written in the font it's read in. A draft opens again as it was saved,
+once its text and files are on this device. One that wasn't downloaded yet
+doesn't open offline.
 
 A message is kept on this device while you write it, a second or two after you
 pause and every ten seconds while you type on. If the app or the computer stops
@@ -1729,6 +1830,10 @@ Loading an image from the web can tell a sender when you read their mail.
 Flectar Mail blocks these images by default. Choose **Load images** to see
 them just while that message stays open.
 
+Images that a message shows through its styles follow the same rules, such as
+a sharper logo for a high-resolution screen. Until one loads, or if it can't,
+you see what the message has in its place.
+
 **Always load…** adds the sender to your allowed senders across all your
 accounts, as the one address or as everyone at its exact domain. Allowing
 `shop.example` leaves `news.shop.example` blocked. At shared domains that
@@ -1762,6 +1867,13 @@ images, including tracking pixels, and turns on sender icons too.
 it contains email addresses. **Import…** shows the new addresses and domains
 for you to review before adding them. Restoring a backup can remove allowed
 senders but never adds new ones.
+
+A message can hold more or larger images than the reader shows. It then says
+that some images can't be shown because of their size or number, and marks the
+place of each. Right-click such a place, or press and hold it on a phone, and
+choose **Open image**. An image from the web opens in your browser, and only
+if images may load in that message. One that came with the message opens like
+any other attachment, and **Save image** keeps a copy.
 
 ## Links
 
@@ -1833,8 +1945,8 @@ The card also shows updates, cancellations, and answers to your own
 invitations. A cancelled event in a calendar you can change offers **Remove
 from calendar**, which takes it out without telling anyone. An invitation that a
 newer version has replaced says so and is answered from the newer one.
-Invitations in Spam or Trash, and from blocked senders, stay out of your
-calendar, so their card has no answers.
+Invitations in Spam or Trash, or in a folder inside them, and from blocked
+senders, stay out of your calendar, so their card has no answers.
 
 An invitation to one occurrence of a repeating event, such as one meeting of a
 weekly series moved to another day, is answered for that occurrence alone.
@@ -2090,6 +2202,39 @@ which other mail apps can import.
   <img src="../resources/screenshots/desktop-storage-light.png" alt="Flectar Mail Storage settings with local usage, mail on this device, database snapshot, and account backup controls">
 </picture>
 
+## Log and diagnostics
+
+On a computer, Flectar Mail keeps a log of what it does and what goes wrong, so
+that a report can say why an account doesn't connect. Settings → About → **Copy
+diagnostics** copies the app's version, your system and the end of the log.
+Nothing is sent anywhere, you paste it where you want it.
+
+The log is made to be shown to others. It leaves out passwords, addresses,
+subjects, the text of messages, file names, search words and what servers
+answer. Of an error it says the kind, such as a refused sign-in or a connection
+that timed out, and "other" for what it doesn't know.
+
+It is in `flectar-mail.log`, with the part before that in
+`flectar-mail.old.log`:
+
+- **Linux**: `~/.local/state/flectar-mail`, or in `$XDG_STATE_HOME` if that is
+  set, and `~/.var/app/com.flectar.mail/.local/state/flectar-mail` for the
+  Flatpak
+- **macOS**: `~/Library/Logs/Flectar Mail`
+- **Windows**: `%LOCALAPPDATA%\flectar-mail\logs`, or
+  `%LOCALAPPDATA%\Packages\<package family name>\LocalCache\Local\flectar-mail\logs`
+  for a new install from the Microsoft Store
+
+Each file holds up to 512 KB and about a week. Deleting all data in Settings →
+Storage deletes them as well. On Linux and macOS, the app shows warnings and
+errors in the terminal it is started from, too. Only the file and **Copy
+diagnostics** leave private things out, the terminal can show more. The
+`RUST_LOG` environment variable sets another level for both, such as
+`RUST_LOG=debug`.
+
+On Android and HarmonyOS, the app writes to the system's log instead, which
+leaves the same things out.
+
 ## Network and proxies
 
 Settings → Network chooses how Flectar Mail reaches its servers. By default it
@@ -2200,6 +2345,6 @@ from a menu.
 **Swipe left** and **Swipe right** in Settings → General → Reading choose what
 each does: archive, move to trash, mark as read or unread, star, move to a
 folder, snooze, move to spam, or nothing. A swipe does nothing where its action
-has no use, such as archiving in Archive or in a folder of your own, or where a
+has no use, such as archiving in Archive or in Sent, or where a
 shared folder doesn't allow it. In Trash a swipe that moves mail there deletes
 it permanently instead, after asking.

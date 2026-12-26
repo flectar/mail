@@ -292,7 +292,7 @@ impl StatisticsKeeper {
             Ok(false) => {}
             Err(error) => {
                 let error = self.damage.named(error);
-                tracing::debug!("refreshing the planner's statistics: {error}");
+                tracing::debug!(%error, "refreshing the planner's statistics failed");
             }
         }
     }
@@ -1190,6 +1190,27 @@ pub(crate) mod testutil {
         c
     }
 
+    /// Wait until a started core has sorted the conversations it found, which
+    /// it does once and then tells of. A test that listens for events and
+    /// adds mail after the start could otherwise hear of it too.
+    pub async fn sorted_after_start(core: &crate::Core) {
+        while !core
+            .db
+            .read(|conn| {
+                Ok(conn.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM route_cache
+                                   WHERE sender_domain = '__routing_backfill__')",
+                    [],
+                    |row| row.get::<_, bool>(0),
+                )?)
+            })
+            .await
+            .unwrap()
+        {
+            tokio::task::yield_now().await;
+        }
+    }
+
     /// Settings of a test account that connects with TLS.
     pub fn account_settings() -> crate::models::AccountSettings {
         use crate::models::{AccountSettings, ConnectionSecurity, MailConnectionSettings};
@@ -1211,6 +1232,27 @@ pub(crate) mod testutil {
         c.execute(
             "INSERT INTO folders (id, account_id, path, role) VALUES (1,1,'INBOX','inbox')",
             [],
+        )
+        .unwrap();
+    }
+
+    /// Folders of account 1 inside Trash and Spam, as IMAP and JMAP have them,
+    /// and others that only look like them: 2 to 4 are in Trash, 5, 6 and 11
+    /// in Spam, 7 to 10 in neither. The archive in Trash keeps the folder in
+    /// it, and 11 was a JMAP folder that the server has no more.
+    pub fn seed_folders_inside_trash(c: &Connection) {
+        c.execute_batch(
+            "INSERT INTO folders (id, account_id, path, delimiter, role, jmap_id, parent_id)
+             VALUES (2, 1, 'Trash', '/', 'trash', NULL, NULL),
+                    (3, 1, 'Trash/Old project', '/', NULL, NULL, 2),
+                    (4, 1, 'Trash/Old project/2024', '/', NULL, NULL, 3),
+                    (5, 1, 'Junk', '/', 'spam', 'junk', NULL),
+                    (6, 1, 'Junk / Offers', '/', NULL, 'offers', 5),
+                    (7, 1, 'Trash bags', '/', NULL, NULL, NULL),
+                    (8, 1, 'Trash/Archive', '/', 'archive', NULL, 2),
+                    (9, 1, 'Projects', '/', NULL, NULL, NULL),
+                    (10, 1, 'Trash/Archive/2024', '/', NULL, NULL, 8),
+                    (11, 1, 'Junk / Old', '/', NULL, NULL, 5);",
         )
         .unwrap();
     }

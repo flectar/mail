@@ -1,4 +1,4 @@
-import { FormSurface } from "../components/form-surface.slint";
+import { FormCard } from "../components/form-card.slint";
 import { LineEdit } from "../components/controls.slint";
 import { InputShield } from "../components/input-shield.slint";
 import { Select } from "../components/select.slint";
@@ -44,7 +44,7 @@ export component FolderDialog inherits Rectangle {
 
     InputShield { }
 
-    dialog-card := FormSurface {
+    dialog-card := FormCard {
         name: folder-heading.text;
         // A new one is there to be named.
         typing: root.mode == "create";
@@ -53,12 +53,13 @@ export component FolderDialog inherits Rectangle {
             if !root.busy { root.cancel(); }
         }
         width: min(420px, parent.width - 32px);
+        height: min(self.form-height, parent.height - 16px);
         // The message, the name field and why a change failed follow the
         // heading, which grows with the platform font.
-        height: folder-answers.y + folder-answers.height + folder-answers.below;
+        form-height: folder-answers.y + folder-answers.height + folder-answers.below;
+        form-foot: folder-answers.foot;
         x: (parent.width - self.width) / 2;
         y: (parent.height - self.height) / 2;
-        foot: folder-answers.foot;
         edge: root.ui-border-color;
         flat: true;
 

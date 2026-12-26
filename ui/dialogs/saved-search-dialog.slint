@@ -1,4 +1,4 @@
-import { FormSurface } from "../components/form-surface.slint";
+import { FormCard } from "../components/form-card.slint";
 import { LineEdit } from "../components/controls.slint";
 import { InputShield } from "../components/input-shield.slint";
 import { SettingsSelect } from "../components/settings-components.slint";
@@ -21,16 +21,17 @@ export component SavedSearchDialog inherits Rectangle {
 
     InputShield { }
 
-    FormSurface {
+    FormCard {
         name: root.heading;
         typing: true;
         enter => { name-field.focus(); }
         leave => { SavedSearchUi.close(); }
         width: min(440px, parent.width - 32px);
-        height: card.preferred-height;
+        height: min(self.form-height, parent.height - 16px);
+        form-height: card.preferred-height;
+        form-foot: search-answers.foot;
         x: (parent.width - self.width) / 2;
         y: (parent.height - self.height) / 2;
-        foot: search-answers.foot;
         flat: true;
 
         card := VerticalLayout {

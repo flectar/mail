@@ -4,25 +4,26 @@ use crate::db::repo::sender_identities::OwnAddresses;
 use crate::error::Result;
 use crate::models::{CalendarConnectionKind, CalendarEvent, EventAttendee, UpdateEventArgs};
 use rusqlite::{Connection, OptionalExtension, Row, params};
+use std::collections::HashSet;
 
 use super::parse_json_column;
 
 pub(crate) mod lone_occurrences;
 
 macro_rules! event_select {
-    ($tail:literal) => {
+    ($($tail:expr),+ $(,)?) => {
         concat!(
             "SELECT id, account_id, message_id, summary, location, organizer, ",
             "description, attendees_json, join_url, url, rsvp_status, is_local, ",
             "calendar_id, rrule, starts_at, ends_at, all_day, status, method ",
             "FROM calendar_events ",
-            $tail
+            $($tail),+
         )
     };
 }
 
 macro_rules! sync_event_select {
-    ($tail:literal) => {
+    ($($tail:expr),+ $(,)?) => {
         concat!(
             "SELECT id, account_id, message_id, summary, location, organizer, ",
             "description, attendees_json, join_url, url, rsvp_status, is_local, ",
@@ -32,8 +33,24 @@ macro_rules! sync_event_select {
             "(SELECT url FROM calendars WHERE calendars.id = calendar_events.calendar_id) ",
             "AS calendar_url ",
             "FROM calendar_events ",
-            $tail
+            $($tail),+
         )
+    };
+}
+
+/// The condition for an event to show beside what an Outlook calendar has.
+/// A series known from mail that Outlook holds (see [`set_series_master`])
+/// shows from there alone, as long as the account has an Outlook calendar.
+/// Once Outlook drops the series, nothing of it shows. A date the user keeps
+/// on this device always does.
+macro_rules! shows_beside_outlook {
+    () => {
+        "(calendar_id IS NOT NULL OR series_master_id IS NULL
+          OR (message_id IS NULL AND is_local = 1)
+          OR NOT EXISTS (
+              SELECT 1 FROM calendars c JOIN calendar_connections k ON k.id = c.connection_id
+              WHERE c.account_id = calendar_events.account_id AND k.kind = 'microsoft'
+          ))"
     };
 }
 
@@ -581,7 +598,8 @@ fn may_change(
 ///
 /// They have no organizer, unlike one made here, as the user didn't make
 /// them. A message about occurrences alone stays as it is, as it has no
-/// whole event for a server to keep.
+/// whole event for a server to keep. One that is on this device alone
+/// already isn't added a second time.
 pub fn keep_added(
     conn: &Connection,
     account_id: i64,
@@ -612,6 +630,10 @@ pub fn keep_added(
             || event.rsvp_status.is_some()
             || event.status.as_deref() == Some("CANCELLED")
         {
+            continue;
+        }
+        if on_device(conn, uid)?.is_some() {
+            hard_delete(conn, event.id)?;
             continue;
         }
         let raw = row.ical_raw.take().unwrap_or_default();
@@ -1009,7 +1031,8 @@ fn apply_occurrences(
 /// An attendee's answer to an event the user organizes: their status in it
 /// follows the newest answer heard from them, so an older one read later
 /// can't undo it (RFC 5546 §2.1.5). Answers to an earlier version of the
-/// event, or for single occurrences, change nothing. The answer goes up to
+/// event, or for single occurrences, change nothing. An event that outlived
+/// its calendar is no account's, and hears its answers too. The answer goes up to
 /// the event's copy on its calendar server too, unless the server takes it
 /// in itself (see [`send_answers_up`]).
 fn apply_reply(
@@ -1025,7 +1048,7 @@ fn apply_reply(
     let mut statement = conn.prepare(
         "SELECT id, sequence, attendees_json, organizer, is_local
          FROM calendar_events
-         WHERE account_id = ?1 AND ical_uid = ?2 AND deleted = 0",
+         WHERE account_id IN (?1, 0) AND ical_uid = ?2 AND deleted = 0",
     )?;
     let rows = statement
         .query_map(params![account_id, reply.uid], |row| {
@@ -1165,6 +1188,32 @@ pub fn message_link_of_remote(
         .filter(|url| crate::mid_url::message_id(url).is_some()))
 }
 
+/// Have the events `uid` that only this device has step aside for a
+/// server's copy: a change that outlived its calendar (see
+/// [`super::caldav::forget_calendar`]) becomes a conflict copy once another
+/// calendar has the event. Until then it keeps its UID, by which its guests
+/// answer. It is no account's, and an edit of it waits for no server. So the
+/// first account whose server has the event makes it a copy, even if it was
+/// another's.
+pub(super) fn set_kept_apart(conn: &Connection, account_id: i64, uid: &str) -> Result<()> {
+    let kept = conn
+        .prepare_cached(
+            "SELECT id FROM calendar_events
+             WHERE account_id IN (?1, 0) AND ical_uid = ?2 AND calendar_id IS NULL
+               AND is_local = 1 AND message_id IS NULL AND switched_to IS NULL
+               AND (dirty = 0 OR account_id = 0) AND deleted = 0",
+        )?
+        .query_map(params![account_id, uid], |row| row.get(0))?
+        .collect::<rusqlite::Result<Vec<i64>>>()?;
+    for id in kept {
+        if let Some(row) = sync_row_for(conn, id)? {
+            crate::caldav::push::keep_conflict_copy(conn, &row)?;
+            hard_delete(conn, id)?;
+        }
+    }
+    Ok(())
+}
+
 /// Upsert an event pulled from a CalDAV collection, keyed by (calendar_id,
 /// href), then by UID within that same collection (resource renames), with an
 /// unfiled UID fallback that adopts rows which arrived first as mail invites,
@@ -1172,7 +1221,8 @@ pub fn message_link_of_remote(
 /// [`super::caldav::hand_over_calendar`]).
 /// A same-UID row in a different provider calendar is deliberately distinct.
 /// Rows with local unsynced edits (dirty/deleted) are never clobbered - the
-/// push path resolves them via If-Match.
+/// push path resolves them via If-Match - and neither are events that only
+/// this device has (see [`set_kept_apart`]).
 ///
 /// Returns `true` when a brand-new row was inserted (not an update of an
 /// existing event), so the pull can surface genuinely-new events to the user.
@@ -1186,6 +1236,7 @@ pub fn upsert_remote(
     ical_raw: &str,
     ev: &IcsEvent,
 ) -> Result<bool> {
+    set_kept_apart(conn, account_id, &ev.uid)?;
     let existing: Option<(i64, i64, i64, Option<i64>, bool)> = conn
         .query_row(
             "SELECT id, dirty, deleted, calendar_id,
@@ -2025,6 +2076,184 @@ pub fn delete_by_href(conn: &Connection, calendar_id: i64, href: &str) -> Result
     Ok(())
 }
 
+/// The columns that [`Place::of`] reads.
+const PLACE: &str = "starts_at, ends_at, all_day, rrule,
+                     CASE WHEN rrule IS NOT NULL THEN ical_raw END AS raw";
+
+/// When an event takes place, as seen from a window.
+struct Place {
+    starts_at: i64,
+    ends_at: i64,
+    /// Whether a series has an occurrence in the window. None for a single
+    /// event, and for a rule that can't be followed.
+    repeats: Option<bool>,
+}
+
+impl Place {
+    fn of(row: &rusqlite::Row<'_>, from: i64, until: i64) -> rusqlite::Result<Self> {
+        let starts_at: i64 = row.get("starts_at")?;
+        let ends_at = row.get::<_, Option<i64>>("ends_at")?.unwrap_or(starts_at);
+        let all_day = row.get("all_day")?;
+        let rrule: Option<String> = row.get("rrule")?;
+        let raw: Option<String> = row.get("raw")?;
+        let repeats = rrule
+            .and_then(|rrule| {
+                crate::caldav::rrule::expand(
+                    &rrule,
+                    starts_at,
+                    ends_at - starts_at,
+                    all_day,
+                    raw.as_deref(),
+                    from,
+                    until,
+                )
+            })
+            .map(|occurrences| !occurrences.is_empty());
+        Ok(Self {
+            starts_at,
+            ends_at,
+            repeats,
+        })
+    }
+}
+
+/// Takes one event off that its server no longer has. One known from mail
+/// stays known as removed.
+fn remove_row(conn: &Connection, id: i64) -> Result<()> {
+    conn.execute(
+        "UPDATE calendar_events
+         SET deleted = 1, status = 'CANCELLED',
+             calendar_id = NULL, caldav_href = NULL, etag = NULL
+         WHERE id = ?1 AND message_id IS NOT NULL",
+        [id],
+    )?;
+    conn.execute(
+        "DELETE FROM calendar_events WHERE id = ?1 AND message_id IS NULL",
+        [id],
+    )?;
+    Ok(())
+}
+
+/// As [`delete_by_href`], for a server that can only speak for the time from
+/// `from` to `until`: what lies outside stays, each event of a series judged
+/// on its own.
+pub fn delete_by_href_between(
+    conn: &Connection,
+    calendar_id: i64,
+    href: &str,
+    from: i64,
+    until: i64,
+) -> Result<()> {
+    let gone: Vec<Option<i64>> = conn
+        .prepare(&format!(
+            "SELECT id, {PLACE} FROM calendar_events
+             WHERE calendar_id = ?1 AND (caldav_href = ?2 OR series_master_id = ?2)
+               AND dirty = 0 AND deleted = 0"
+        ))?
+        .query_map(params![calendar_id, href], |row| {
+            let place = Place::of(row, from, until)?;
+            let touches = place
+                .repeats
+                .unwrap_or(place.starts_at <= until && place.ends_at >= from);
+            touches.then(|| row.get(0)).transpose()
+        })?
+        .collect::<rusqlite::Result<_>>()?;
+    for id in gone.into_iter().flatten() {
+        remove_row(conn, id)?;
+    }
+    Ok(())
+}
+
+/// An event that its server didn't name.
+pub struct Unnamed {
+    id: i64,
+    pub href: String,
+    /// It is a series made here.
+    pub repeats: bool,
+}
+
+/// The events of a calendar between `from` and `until` that aren't among
+/// those its server `named`. One with a change that waits here, to it or its
+/// series, isn't among them, and neither are those in `sent`.
+pub fn unnamed(
+    conn: &Connection,
+    calendar_id: i64,
+    named: &HashSet<String>,
+    sent: &HashSet<i64>,
+    from: i64,
+    until: i64,
+) -> Result<Vec<Unnamed>> {
+    struct Held {
+        event: Unnamed,
+        series: Option<String>,
+        waits: bool,
+        inside: bool,
+    }
+    let account_id: i64 = conn.query_row(
+        "SELECT account_id FROM calendars WHERE id = ?1",
+        [calendar_id],
+        |row| row.get(0),
+    )?;
+    let mut waiting = super::actions::queued_calendar_events(conn, account_id)?;
+    waiting.extend(sent);
+    let held: Vec<Held> = conn
+        .prepare(&format!(
+            "SELECT id, caldav_href, series_master_id, dirty = 1 OR deleted = 1, {PLACE}
+             FROM calendar_events WHERE calendar_id = ?1 AND caldav_href IS NOT NULL"
+        ))?
+        .query_map([calendar_id], |row| {
+            let id = row.get(0)?;
+            let place = Place::of(row, from, until)?;
+            Ok(Held {
+                event: Unnamed {
+                    id,
+                    href: row.get(1)?,
+                    repeats: row.get::<_, Option<String>>("rrule")?.is_some(),
+                },
+                series: row.get(2)?,
+                waits: row.get::<_, bool>(3)? || waiting.contains(&id),
+                // A series is where it takes place.
+                inside: place
+                    .repeats
+                    .unwrap_or(place.starts_at >= from && place.ends_at <= until),
+            })
+        })?
+        .collect::<rusqlite::Result<_>>()?;
+    let waiting_series: HashSet<String> = held
+        .iter()
+        .filter(|held| held.waits)
+        .map(|held| held.event.href.clone())
+        .collect();
+    Ok(held
+        .into_iter()
+        .filter(|held| {
+            let series = held.series.as_ref();
+            held.inside
+                && !held.waits
+                && !series.is_some_and(|series| waiting_series.contains(series))
+                && !named.contains(&held.event.href)
+        })
+        .map(|held| held.event)
+        .collect())
+}
+
+/// Removes the [`unnamed`] events, as [`delete_by_href`] does. True when any
+/// went.
+pub fn remove_unnamed(
+    conn: &Connection,
+    calendar_id: i64,
+    named: &HashSet<String>,
+    sent: &HashSet<i64>,
+    from: i64,
+    until: i64,
+) -> Result<bool> {
+    let gone = unnamed(conn, calendar_id, named, sent, from, until)?;
+    for event in &gone {
+        remove_row(conn, event.id)?;
+    }
+    Ok(!gone.is_empty())
+}
+
 /// Take a server's copy of an event off its calendar here, as
 /// [`super::caldav::forget_calendar`] does with those of a calendar it
 /// stops syncing: the event is still on the server, in a calendar that
@@ -2049,8 +2278,9 @@ pub fn forget_event(conn: &Connection, event_id: i64) -> Result<()> {
 /// to, so a later series-wide deletion can find it via `delete_by_href`.
 /// Record that the occurrence `href` belongs to Exchange's series
 /// `series_master_id`, known by `series_uid`, the UID its invitation
-/// carried. An invitation to that series known from mail is then the
-/// series Exchange holds: it is answered there and shown from there.
+/// carried. An invitation to that series known from mail, also one whose
+/// message is gone, is then the series Exchange holds: it is answered there
+/// and shown from there.
 pub fn set_series_master(
     conn: &Connection,
     calendar_id: i64,
@@ -2065,7 +2295,8 @@ pub fn set_series_master(
     )?;
     conn.execute(
         "UPDATE calendar_events SET series_master_id = ?3
-         WHERE calendar_id IS NULL AND message_id IS NOT NULL AND ical_uid = ?2
+         WHERE calendar_id IS NULL AND (message_id IS NOT NULL OR is_local = 0)
+           AND ical_uid = ?2
            AND account_id = (SELECT account_id FROM calendars WHERE id = ?1)",
         params![calendar_id, series_uid, series_master_id],
     )?;
@@ -2213,12 +2444,35 @@ pub struct CalendarVersion {
     pub ical_raw: Option<String>,
 }
 
-/// The calendar's version of `uid` in the account, if it has one.
+/// The calendar's version of `uid` in the account, or on this device alone,
+/// if it has one.
 pub fn version(conn: &Connection, account_id: i64, uid: &str) -> Result<Option<CalendarVersion>> {
-    match preferred_mail_row(conn, account_id, uid)? {
-        Some(id) => version_of_row(conn, id),
-        None => Ok(None),
+    let version = match preferred_mail_row(conn, account_id, uid)? {
+        Some(id) => version_of_row(conn, id)?,
+        None => None,
+    };
+    if version.as_ref().is_none_or(|version| version.deleted)
+        && let Some(id) = on_device(conn, uid)?
+    {
+        return version_of_row(conn, id);
     }
+    Ok(version)
+}
+
+/// The event `uid` that is on this device alone, such as one that outlived
+/// its calendar (see [`super::caldav::forget_calendar`]). It is no account's
+/// and no message's any more.
+fn on_device(conn: &Connection, uid: &str) -> Result<Option<i64>> {
+    conn.query_row(
+        "SELECT id FROM calendar_events
+         WHERE account_id = 0 AND ical_uid = ?1 AND calendar_id IS NULL
+           AND is_local = 1 AND deleted = 0
+         ORDER BY id LIMIT 1",
+        [uid],
+        |row| row.get(0),
+    )
+    .optional()
+    .map_err(Into::into)
 }
 
 /// The calendar's version of what a message is about: the event `uid`, or
@@ -2259,12 +2513,14 @@ fn version_of_row(conn: &Connection, id: i64) -> Result<Option<CalendarVersion>>
     }))
 }
 
-/// The rows that are the meeting `uid` in the account: its own, and the
-/// occurrences Exchange keeps of it (see [`set_series_master`]).
+/// The rows that are the meeting `uid` in the account: its own, one on this
+/// device alone, and the occurrences Exchange keeps of it (see
+/// [`set_series_master`]).
 pub fn meeting_rows(conn: &Connection, account_id: i64, uid: &str) -> Result<Vec<i64>> {
     let mut statement = conn.prepare(
         "SELECT id FROM calendar_events
-         WHERE account_id = ?1 AND (ical_uid = ?2 OR series_uid = ?2)",
+         WHERE (account_id = ?1 AND (ical_uid = ?2 OR series_uid = ?2))
+            OR (account_id = 0 AND ical_uid = ?2)",
     )?;
     let rows = statement
         .query_map(params![account_id, uid], |row| row.get(0))?
@@ -2318,13 +2574,6 @@ pub fn message_meeting(conn: &Connection, message_id: i64) -> Result<Option<Stri
         .optional()?)
 }
 
-/// The stored iCal UID + sequence (needed to build an RSVP reply).
-pub fn uid_and_sequence(conn: &Connection, event_id: i64) -> Result<Option<(String, i64)>> {
-    let mut stmt = conn.prepare("SELECT ical_uid, sequence FROM calendar_events WHERE id = ?1")?;
-    let mut rows = stmt.query_map(params![event_id], |r| Ok((r.get(0)?, r.get(1)?)))?;
-    Ok(rows.next().transpose()?)
-}
-
 /// The events of [`list_range`]. It runs for every month shown, and passes
 /// over the events that ended before the window in an index that holds both
 /// ends of each.
@@ -2333,10 +2582,9 @@ const IN_RANGE_SQL: &str = event_select!(
        AND (calendar_id IS NULL OR EXISTS (
             SELECT 1 FROM calendars c WHERE c.id = calendar_events.calendar_id AND c.enabled = 1
        ))
-       -- An invitation known from mail whose series Exchange holds shows
-       -- from there.
-       AND (calendar_id IS NOT NULL OR message_id IS NULL OR series_master_id IS NULL)
-     ORDER BY starts_at ASC, id ASC"
+       AND ",
+    shows_beside_outlook!(),
+    " ORDER BY starts_at ASC, id ASC",
 );
 
 pub fn list_range(conn: &Connection, start_ms: i64, end_ms: i64) -> Result<Vec<CalendarEvent>> {
@@ -2354,10 +2602,9 @@ const RECURRING_MASTERS_SQL: &str = sync_event_select!(
        AND (calendar_id IS NULL OR EXISTS (
             SELECT 1 FROM calendars c WHERE c.id = calendar_events.calendar_id AND c.enabled = 1
        ))
-       -- An invitation known from mail whose series Exchange holds shows
-       -- from there.
-       AND (calendar_id IS NOT NULL OR message_id IS NULL OR series_master_id IS NULL)
-     ORDER BY starts_at ASC, id ASC"
+       AND ",
+    shows_beside_outlook!(),
+    " ORDER BY starts_at ASC, id ASC",
 );
 
 /// Recurring masters that could produce occurrences in [start, end): started
@@ -2922,6 +3169,16 @@ mod tests {
         seed_calendar_at(c, "https://cal/x/", "Main")
     }
 
+    fn seed_outlook_calendar(c: &Connection) -> i64 {
+        c.execute(
+            "INSERT INTO calendar_connections (id, account_id, kind, base_url)
+             VALUES (1, 1, 'microsoft', 'https://cal/')",
+            [],
+        )
+        .unwrap();
+        seed_calendar(c)
+    }
+
     #[test]
     fn upsert_roundtrips_details_and_preserves_rsvp() {
         let c = testutil::calendar_conn();
@@ -2943,7 +3200,7 @@ mod tests {
         let ev2 = get(&c, ev.id).unwrap().unwrap();
         assert_eq!(ev2.summary.as_deref(), Some("Sync v2"));
         assert_eq!(ev2.rsvp_status.as_deref(), Some("ACCEPTED"));
-        assert_eq!(uid_and_sequence(&c, ev.id).unwrap().unwrap().1, 1);
+        assert_eq!(sync_row_for(&c, ev.id).unwrap().unwrap().sequence, 1);
     }
 
     fn own() -> OwnAddresses {
@@ -3013,6 +3270,11 @@ mod tests {
         assert_eq!(status(&c).as_deref(), Some("ACCEPTED"));
         apply(&c, 52, &reply("TENTATIVE", "20261102T090000Z"));
         assert_eq!(status(&c).as_deref(), Some("TENTATIVE"));
+        // Kept on this device as its calendar went, it is no account's.
+        c.execute("UPDATE calendar_events SET account_id = 0", [])
+            .unwrap();
+        apply(&c, 53, &reply("ACCEPTED", "20261103T090000Z"));
+        assert_eq!(status(&c).as_deref(), Some("ACCEPTED"));
 
         let ev = get(&c, id).unwrap().unwrap();
         assert_eq!(
@@ -3604,7 +3866,7 @@ mod tests {
     #[test]
     fn a_recurring_meeting_exchange_holds_shows_from_there_alone() {
         let c = testutil::calendar_conn();
-        let calendar = seed_calendar(&c);
+        let calendar = seed_outlook_calendar(&c);
         exchange_occurrences(&c, calendar);
         apply(&c, 80, SERIES);
         let mail = for_message(&c, 80).unwrap()[0].id;
@@ -3626,7 +3888,7 @@ mod tests {
     #[test]
     fn an_invitation_read_first_joins_its_series_when_exchange_syncs() {
         let c = testutil::calendar_conn();
-        let calendar = seed_calendar(&c);
+        let calendar = seed_outlook_calendar(&c);
         apply(&c, 80, SERIES);
         let mail = for_message(&c, 80).unwrap()[0].id;
         assert!(shown(&c).contains(&mail));
@@ -3637,6 +3899,81 @@ mod tests {
             held_series(&c, mail).unwrap(),
             Some(("master-1".into(), calendar))
         );
+    }
+
+    /// A date of an Outlook series whose change never went up stays on this
+    /// device once it leaves its calendar, beside the dates Outlook has.
+    #[test]
+    fn a_date_kept_on_this_device_shows_beside_its_series() {
+        let c = testutil::calendar_conn();
+        let calendar = seed_outlook_calendar(&c);
+        exchange_occurrences(&c, calendar);
+        let dates = shown(&c);
+        c.execute(
+            "UPDATE calendar_events SET dirty = 1 WHERE id = ?1",
+            [dates[0]],
+        )
+        .unwrap();
+        forget_event(&c, dates[0]).unwrap();
+        assert_eq!(shown(&c), dates);
+    }
+
+    /// An invitation whose series Outlook holds shows again once the account
+    /// has no Outlook calendar anymore, with or without its message.
+    #[test]
+    fn an_invitation_shows_again_once_the_outlook_calendar_is_removed() {
+        for message_gone in [false, true] {
+            let c = testutil::calendar_conn();
+            let calendar = seed_outlook_calendar(&c);
+            apply(&c, 80, SERIES);
+            let mail = for_message(&c, 80).unwrap()[0].id;
+            exchange_occurrences(&c, calendar);
+            if message_gone {
+                c.execute("UPDATE calendar_events SET message_id = NULL", [])
+                    .unwrap();
+            }
+            assert_eq!(shown(&c).len(), 2, "{message_gone}");
+            assert!(!shown(&c).contains(&mail), "{message_gone}");
+            crate::db::repo::caldav::remove_connection(&c, 1).unwrap();
+            assert_eq!(shown(&c), [mail], "{message_gone}");
+            assert_eq!(recurring_masters(&c, i64::MAX / 2).unwrap().len(), 1);
+        }
+    }
+
+    /// A series deleted in Outlook is gone here too. Its invitation doesn't
+    /// bring it back, with or without its message.
+    #[test]
+    fn a_series_deleted_in_outlook_leaves_nothing_of_its_invitation() {
+        for message_gone in [false, true] {
+            let c = testutil::calendar_conn();
+            let calendar = seed_outlook_calendar(&c);
+            apply(&c, 80, SERIES);
+            exchange_occurrences(&c, calendar);
+            if message_gone {
+                c.execute("UPDATE calendar_events SET message_id = NULL", [])
+                    .unwrap();
+            }
+            delete_by_href(&c, calendar, "master-1").unwrap();
+            assert!(shown(&c).is_empty(), "{message_gone}");
+            assert!(recurring_masters(&c, i64::MAX / 2).unwrap().is_empty());
+        }
+    }
+
+    /// A calendar the user hides, or whose sync they pause, still has its
+    /// series, so the invitation doesn't show in its place.
+    #[test]
+    fn a_hidden_or_paused_outlook_calendar_keeps_its_series() {
+        let c = testutil::calendar_conn();
+        let calendar = seed_outlook_calendar(&c);
+        apply(&c, 80, SERIES);
+        exchange_occurrences(&c, calendar);
+        let dates = shown(&c);
+        c.execute("UPDATE calendar_connections SET enabled = 0", [])
+            .unwrap();
+        assert_eq!(shown(&c), dates);
+        c.execute("UPDATE calendars SET enabled = 0", []).unwrap();
+        assert!(shown(&c).is_empty());
+        assert!(recurring_masters(&c, i64::MAX / 2).unwrap().is_empty());
     }
 
     #[test]
@@ -4702,7 +5039,7 @@ mod tests {
         upsert(&c, 1, msg, &sample_ics_event()).unwrap();
         let ev = get(&c, id).unwrap().unwrap();
         assert_eq!(ev.summary.as_deref(), Some("Moved to Friday"));
-        assert_eq!(uid_and_sequence(&c, id).unwrap().unwrap().1, 5);
+        assert_eq!(sync_row_for(&c, id).unwrap().unwrap().sequence, 5);
     }
 
     #[test]

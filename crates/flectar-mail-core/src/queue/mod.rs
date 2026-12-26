@@ -6,7 +6,7 @@
 
 use crate::db::repo;
 use crate::error::{CoreError, Result};
-use crate::events::CoreEvent;
+use crate::events::{ChangeFailure, CoreEvent};
 use crate::imap::{self, Session};
 use crate::models::*;
 use crate::smtp;
@@ -17,6 +17,7 @@ use tokio::time::{Duration, Instant};
 pub(crate) mod batch;
 mod exchange_changes;
 mod imap_changes;
+mod why;
 
 pub(crate) const MAX_ATTEMPTS: i64 = 8;
 const MAX_ACTIONS_PER_SLICE: i64 = 20;
@@ -45,6 +46,8 @@ pub(crate) async fn defer_limited(ctx: &SyncCtx, ids: &[i64], error: &CoreError)
     let message = error.to_string();
     let saved = message.clone();
     note_each(ctx, ids, move |conn, id| {
+        // A limit can also come as a gateway's 5xx answer.
+        repo::actions::note_may_have_run(conn, id)?;
         repo::actions::defer_offline(conn, id, retry_at, &saved)
     })
     .await?;
@@ -81,6 +84,24 @@ pub(crate) async fn note_each(
     Ok(())
 }
 
+/// Whether the server may have made a change whose try ended with `error`. It
+/// can't have when no connection came about, nor when its answer says no to
+/// this very change. Anything else can also be a change that went through and
+/// lost its answer. `Offline` counts as that, as Gmail's timeouts read so too.
+pub(crate) fn may_have_run(error: &CoreError) -> bool {
+    !matches!(
+        error,
+        CoreError::NotConnected(_)
+            | CoreError::NeedsReauth
+            | CoreError::Auth(_)
+            | CoreError::NotFound(_)
+            | CoreError::NotAllowed(_)
+            | CoreError::ImapRefused(_)
+            | CoreError::JmapRefused(_)
+            | CoreError::ExchangeRefused(_)
+    )
+}
+
 /// Tell the UI why each Empty Trash in `ended` did not run (see
 /// [`repo::actions::end_empty_trash_for_arrival`]).
 pub(crate) fn tell_ended(bus: &crate::events::EventBus, ended: Vec<i64>) {
@@ -92,7 +113,7 @@ pub(crate) fn tell_ended(bus: &crate::events::EventBus, ended: Vec<i64>) {
         });
         bus.emit(CoreEvent::ChangeFailed {
             action_id,
-            error: repo::actions::TRASH_GREW.into(),
+            why: ChangeFailure::TrashGrew,
         });
     }
 }
@@ -129,12 +150,16 @@ pub async fn execute_due(
 
 /// Carry out the due actions of an Exchange account, but its sends, which
 /// its submission worker makes.
+///
+/// `misplaced` is set, also when this fails, if mail wasn't where it was
+/// looked for, so that only a sync of its folders shows where it is.
 pub(crate) async fn execute_due_on_exchange(
     ctx: &SyncCtx,
     config: &AccountConfig,
     client: &crate::sync::exchange::Mailbox,
+    misplaced: &mut bool,
 ) -> Result<ActionSliceResult> {
-    exchange_changes::execute(ctx, config, client).await
+    exchange_changes::execute(ctx, config, client, misplaced).await
 }
 
 /// Complete the due actions of an account whose mail exists only on this
@@ -328,7 +353,7 @@ async fn execute_actions(
                 );
                 if attempts >= MAX_ATTEMPTS || is_permanent(&e) {
                     let holds = action.kind == "send" && holds_other_sends(&target, &e);
-                    fail_action(ctx, &action, msg.clone()).await?;
+                    fail_action(ctx, &action, &e).await?;
                     if holds {
                         let until = now_ms().saturating_add(
                             i64::try_from(crate::shared_mailboxes::SEND_AS_HOLD.as_millis())
@@ -346,8 +371,12 @@ async fn execute_actions(
                     let moved = action
                         .message_id
                         .filter(|_| on_imap && is_move_kind(&action.kind));
+                    let unsure = may_have_run(&e);
                     ctx.db
                         .write(move |conn| {
+                            if unsure {
+                                repo::actions::note_may_have_run(conn, action_id)?;
+                            }
                             if let Some(message_id) = moved {
                                 repo::actions::note_server_moved(conn, message_id)?;
                             }
@@ -470,6 +499,11 @@ fn takes_away(kind: &str) -> bool {
     is_move_kind(kind) || deletes(kind)
 }
 
+/// Whether `action` takes a move back.
+fn undoes(action: &repo::actions::PendingAction) -> bool {
+    action.payload["undoes"].as_bool() == Some(true)
+}
+
 /// Whether an action of this kind changes mail in a way the user sees at once,
 /// unlike a send, which tells how it went itself, or a draft's upload.
 fn changes_mail(kind: &str) -> bool {
@@ -486,8 +520,9 @@ fn changes_mail(kind: &str) -> bool {
 pub(crate) async fn fail_action(
     ctx: &SyncCtx,
     action: &repo::actions::PendingAction,
-    message: String,
+    error: &CoreError,
 ) -> Result<()> {
+    let message = error.to_string();
     let failed = action.clone();
     let saved_message = message.clone();
     let changed_thread = ctx
@@ -503,13 +538,13 @@ pub(crate) async fn fail_action(
     ctx.bus.emit(CoreEvent::ActionState {
         action_id: action.id,
         state: "failed".into(),
-        error: Some(message.clone()),
+        error: Some(message),
     });
     let automatic = action.payload["automatic"].as_bool() == Some(true);
     if changes_mail(&action.kind) && !automatic {
         ctx.bus.emit(CoreEvent::ChangeFailed {
             action_id: action.id,
-            error: message,
+            why: why::failed(error, undoes(action)),
         });
     }
     Ok(())
@@ -718,9 +753,12 @@ async fn complete_on_device(ctx: &SyncCtx, action: &repo::actions::PendingAction
         }
         "archive" | "unarchive" | "trash" | "spam" | "not_spam" | "move" | "mark_read"
         | "mark_unread" | "mark_folder_read" | "star" | "unstar" | "add_label" | "remove_label"
-        | "snooze" | "unsnooze" | "show_in" => Ok(()),
+        | "set_keyword" | "clear_keyword" | "snooze" | "unsnooze" | "show_in" => Ok(()),
         other => {
-            tracing::warn!("action kind {other} has nothing to do on this device");
+            tracing::warn!(
+                kind = other,
+                "an action of this kind has nothing to do on this device"
+            );
             Ok(())
         }
     }
@@ -810,6 +848,8 @@ async fn execute_on_imap(
         }
         "add_label" => keyword_action(ctx, session, action, true).await,
         "remove_label" => keyword_action(ctx, session, action, false).await,
+        "set_keyword" => keyword_action(ctx, session, action, true).await,
+        "clear_keyword" => keyword_action(ctx, session, action, false).await,
         "read_receipt" => read_receipt_on_imap(ctx, config, session, action).await,
         "append_sent" => append_sent_action(ctx, config, session, action).await,
         "remove_transferred" => remove_transferred(ctx, config, session, action).await,
@@ -817,7 +857,7 @@ async fn execute_on_imap(
         // Tabs are this device's alone.
         "snooze" | "unsnooze" | "show_in" => Ok(()),
         other => {
-            tracing::warn!("unknown action kind {other}");
+            tracing::warn!(kind = other, "unknown action kind");
             Ok(())
         }
     }
@@ -918,7 +958,7 @@ async fn resolve_source(
         .await?;
     let uid = uid_by_message_id(session, row.and_then(|row| row.message_id).as_deref())
         .await?
-        .ok_or_else(|| CoreError::NotFound("message in the source mailbox".into()))?;
+        .ok_or_else(|| CoreError::NotFound(why::NOT_IN_SOURCE.into()))?;
     folder.uidvalidity = selected.uid_validity;
     Ok((folder, uid))
 }
@@ -1125,8 +1165,9 @@ async fn keyword_action(
     let Some(keyword) = action.payload["keyword"].as_str() else {
         return Ok(());
     };
-    match resolve_remote(ctx, session, action, message_id).await? {
-        Some((_folder, uid)) => imap::store_flag(session, uid, keyword, add).await,
+    match resolve_remote_selected(ctx, session, action, message_id).await? {
+        Some((_, _, selected)) if !imap_changes::takes_keyword(&selected, keyword) => Ok(()),
+        Some((_, uid, _)) => imap::store_flag(session, uid, keyword, add).await,
         None => Ok(()), // deleted remotely; label intent is moot
     }
 }
@@ -1329,7 +1370,7 @@ async fn append_sent_action(
             // there: a first APPEND goes ahead, and one interrupted before
             // stays held back below.
             Err(CoreError::ImapRefused(reply)) => {
-                tracing::warn!(account_id = config.id, "Sent copy search refused: {reply}");
+                tracing::warn!(account_id = config.id, %reply, "Sent copy search refused");
                 None
             }
             Err(error) => return Err(error),
@@ -1473,7 +1514,7 @@ async fn went_out(ctx: &SyncCtx, config: &AccountConfig, message_id: &str) -> Re
         // A server that won't search its Sent folder can't show whether it
         // went out.
         Err(CoreError::ImapRefused(reply)) => {
-            tracing::warn!(account_id, "Sent search refused: {reply}");
+            tracing::warn!(account_id, %reply, "Sent search refused");
             return Ok(None);
         }
         Err(error) => return Err(error),

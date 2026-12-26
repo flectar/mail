@@ -6,6 +6,7 @@ import { AppTheme, ControlMetrics, LayoutMetrics } from "../design-system.slint"
 import { FocusVisibleScope } from "focus-visible-scope.slint";
 import { TypeScale } from "../typography.slint";
 import { Icons } from "../look.slint";
+import { AppIcon } from "../app-icon.slint";
 
 export component OAuthBrowserHelp inherits VerticalBox {
     in property <bool> launch-failed: false;
@@ -14,6 +15,9 @@ export component OAuthBrowserHelp inherits VerticalBox {
     callback submit-redirect(string);
     in-out property <bool> expanded: false;
     private property <string> redirect-address;
+    // The browser of Android and iOS goes back to the app by itself, and the
+    // app takes no address there.
+    private property <bool> takes-address: AppIcon.platform != "android" && AppIcon.platform != "ios";
     padding: 0px;
     spacing: 8px;
 
@@ -85,31 +89,35 @@ export component OAuthBrowserHelp inherits VerticalBox {
                 if index == 0 { root.retry(); } else { root.copy-link(); }
             }
         }
-        Text {
-            text: @tr("If the final browser page says localhost can’t be reached, copy its full address and paste it below.");
-            color: AppTheme.secondary; font-size: TypeScale.caption; wrap: word-wrap; height: self.preferred-height;
-        }
-        address-field := LineEdit {
-            height: LayoutMetrics.medium-control-height;
-            input-label: @tr("Final browser address");
-            placeholder-text: @tr("Final localhost address");
-            text <=> root.redirect-address;
-            accepted(value) => {
-                if value != "" {
-                    root.redirect-address = "";
-                    root.submit-redirect(value);
+        if root.takes-address : VerticalBox {
+            padding: 0px;
+            spacing: 8px;
+            Text {
+                text: @tr("If the final browser page says localhost can’t be reached, copy its full address and paste it below.");
+                color: AppTheme.secondary; font-size: TypeScale.caption; wrap: word-wrap; height: self.preferred-height;
+            }
+            address-field := LineEdit {
+                height: LayoutMetrics.medium-control-height;
+                input-label: @tr("Final browser address");
+                placeholder-text: @tr("Final localhost address");
+                text <=> root.redirect-address;
+                accepted(value) => {
+                    if value != "" {
+                        root.redirect-address = "";
+                        root.submit-redirect(value);
+                    }
                 }
             }
-        }
-        Button {
-            height: LayoutMetrics.small-control-height;
-            text: @tr("Finish sign-in");
-            primary: address-field.has-text;
-            enabled: address-field.has-text;
-            clicked => {
-                let address = root.redirect-address;
-                root.redirect-address = "";
-                root.submit-redirect(address);
+            Button {
+                height: LayoutMetrics.small-control-height;
+                text: @tr("Finish sign-in");
+                primary: address-field.has-text;
+                enabled: address-field.has-text;
+                clicked => {
+                    let address = root.redirect-address;
+                    root.redirect-address = "";
+                    root.submit-redirect(address);
+                }
             }
         }
     }

@@ -53,6 +53,13 @@ impl PositionSimulation for FlickAnimation {
             FlickAnimation::Bounce(s) => s.remaining_velocity(now),
         }
     }
+
+    fn cut_short(&self) -> Option<Instant> {
+        match self {
+            FlickAnimation::Android(s) => s.cut_short(),
+            FlickAnimation::Bounce(s) => s.cut_short(),
+        }
+    }
 }
 
 /// Moves `pos` by the drag `delta` along one axis, rubber-banding the part outside

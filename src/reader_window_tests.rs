@@ -2,12 +2,17 @@
 //! conversation, which shows it, acts on it alone, and closes once the
 //! conversation leaves.
 use super::*;
-use crate::mail::Acted;
+use crate::email_document::ScannedHtml;
+use crate::mail::{Acted, WindowReads};
+use crate::mail_window_tests::{Event, Events};
+use crate::reader_host::ChangedMail;
 use flectar_mail_core::accounts::credentials::DevelopmentFileCredentialStore;
+use flectar_mail_core::repeated_text::RepeatedEnd;
 use slint::platform::{
     Platform, WindowAdapter,
     software_renderer::{MinimalSoftwareWindow, RepaintBufferType},
 };
+use std::sync::mpsc;
 
 /// Each window, the main one and every conversation's, has its own.
 struct Headless;
@@ -173,19 +178,42 @@ fn window(id: u64) -> ReaderWindow {
 pub(crate) struct Inbox {
     pub(crate) app: AppWindow,
     pub(crate) state: Rc<RefCell<InboxState>>,
-    core: CoreMailSource,
+    pub(crate) core: CoreMailSource,
     pub(crate) runtime: tokio::runtime::Runtime,
     _dir: tempfile::TempDir,
 }
 
+/// As `Headless`, and hands what comes back to the window's thread to the
+/// test.
+struct WithEvents(mpsc::Sender<Event>);
+impl Platform for WithEvents {
+    fn create_window_adapter(&self) -> Result<Rc<dyn WindowAdapter>, slint::PlatformError> {
+        Headless.create_window_adapter()
+    }
+    fn new_event_loop_proxy(&self) -> Option<Box<dyn slint::platform::EventLoopProxy>> {
+        Some(Box::new(Events(self.0.clone())))
+    }
+}
+
 pub(crate) fn inbox() -> Inbox {
-    slint::platform::set_platform(Box::new(Headless)).unwrap();
+    let mut runtime = tokio::runtime::Builder::new_current_thread();
+    inbox_on(Headless, &mut runtime)
+}
+
+/// The inbox, on whose windows the mail store's answers arrive as the test
+/// takes them from the channel.
+pub(crate) fn inbox_with_events() -> (Inbox, mpsc::Receiver<Event>) {
+    let (events, waiting) = mpsc::channel();
+    let mut runtime = tokio::runtime::Builder::new_multi_thread();
+    runtime.worker_threads(2);
+    (inbox_on(WithEvents(events), &mut runtime), waiting)
+}
+
+fn inbox_on(platform: impl Platform + 'static, runtime: &mut tokio::runtime::Builder) -> Inbox {
+    slint::platform::set_platform(Box::new(platform)).unwrap();
     let app = AppWindow::new().unwrap();
     app.set_startup_ready(true);
-    let runtime = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .unwrap();
+    let runtime = runtime.enable_all().build().unwrap();
     let dir = tempfile::tempdir().unwrap();
     let core = runtime
         .block_on(CoreMailSource::start(
@@ -479,6 +507,1174 @@ fn the_star_above_a_message_does_not_wait_for_the_list() {
     }
 }
 
+/// A scheduled message's window follows its send, whatever the list shows: it
+/// tells a new time, why the message hasn't gone out, that the send was
+/// cancelled, and that the message was sent (#1397). It follows labels too.
+#[test]
+fn a_scheduled_messages_window_follows_its_send() {
+    follows_its_send(MailGrouping::Messages);
+}
+
+#[test]
+fn a_scheduled_conversations_window_follows_its_send() {
+    follows_its_send(MailGrouping::Conversations);
+}
+
+fn follows_its_send(grouping: MailGrouping) {
+    use flectar_mail_core::models::QueueSendArgs;
+    let inbox = inbox();
+    let (core, runtime) = (&inbox.core, &inbox.runtime);
+    let write = |sql: &'static str| {
+        runtime
+            .block_on(core.file_core().db.write(move |conn| {
+                conn.execute_batch(sql)?;
+                Ok(())
+            }))
+            .unwrap();
+    };
+    write(
+        "INSERT INTO threads (id,account_id,subject_norm,last_message_at,message_count)
+         VALUES (3,1,'Plans',3,1);
+         INSERT INTO messages (id,account_id,thread_id,folder_id,message_id,subject,from_addr,to_json,date,is_read,is_draft,is_outgoing,body_state)
+         VALUES (3,1,3,1,'plans@example.test','Plans','fixture@example.test','[{\"name\":null,\"email\":\"ann@example.test\"}]',3,1,1,1,'cached');
+         INSERT OR REPLACE INTO sender_identities (account_id,email,is_primary,verification_status)
+         VALUES (1,'fixture@example.test',1,'accepted');
+         INSERT INTO labels (id,name,color,keyword,position,is_auto,scope,owner_account_id,origin)
+         VALUES (7,'Work','#000000','work',0,0,'account',1,'user');",
+    );
+    let schedule = |days: i64| {
+        let at = Local::now().timestamp_millis() + days * 86_400_000;
+        runtime
+            .block_on(core.file_core().queue_send(QueueSendArgs {
+                draft_id: 3,
+                send_at: Some(at),
+                remind_at: None,
+            }))
+            .unwrap();
+        at
+    };
+    let first = schedule(1);
+    core.set_grouping(grouping);
+    {
+        let mut state = inbox.state.borrow_mut();
+        state.grouping = grouping;
+        state.scope = Scope::Scheduled;
+    }
+    mail_work::refresh(&inbox.app, &inbox.state, runtime.handle(), false, &[]).unwrap();
+    settle(&inbox.app, runtime, &inbox.state);
+    let row = inbox.state.borrow().messages[0].clone();
+    assert_eq!((row.thread_id, row.send_at), (Some(3), Some(first)));
+    inbox.app.global::<ReaderWindows>().invoke_open(row.id);
+    let id = 1;
+    // What the window shows, and what its buttons act on.
+    let shown = || {
+        reader_window::load_now(id, runtime);
+        let window = window(id);
+        let send = window.global::<SendLaterUi>();
+        assert_eq!(
+            window.global::<ReaderUi>().get_selected_is_draft(),
+            reader_window::shown_message(id).unwrap().opens_as_draft()
+        );
+        (
+            reader_window::shown_message(id).unwrap().send_at,
+            send.get_open_send_time().to_string(),
+            send.get_open_send_error().to_string(),
+            window.global::<ReaderUi>().get_selected_is_draft(),
+        )
+    };
+    let time = |at| mail_view_model::upcoming_time(at, &Local::now());
+    assert_eq!(shown(), (Some(first), time(first), String::new(), true));
+
+    // The list isn't read again, as while the main window shows Settings.
+    let second = schedule(3);
+    assert_ne!(time(first), time(second));
+    assert_eq!(shown(), (Some(second), time(second), String::new(), true));
+    // A list that doesn't say when it goes out leaves the window as it is.
+    inbox.state.borrow_mut().messages[0].send_at = None;
+    reader_window::list_changed();
+    assert_eq!(
+        reader_window::shown_message(id).unwrap().send_at,
+        Some(second)
+    );
+
+    write("INSERT INTO message_labels (message_id,label_id) VALUES (3,7)");
+    shown();
+    assert_eq!(reader_window::row(id).unwrap().labels, [7]);
+
+    write("UPDATE pending_actions SET last_error='no answer', attempts=1 WHERE message_id=3");
+    assert_eq!(
+        shown(),
+        (Some(second), time(second), "no answer".into(), true)
+    );
+
+    // Cancelled, it is a draft to edit.
+    runtime
+        .block_on(core.file_core().cancel_scheduled_send(3))
+        .unwrap();
+    assert_eq!(shown(), (None, String::new(), String::new(), true));
+
+    // Sent, it isn't one.
+    let third = schedule(2);
+    assert_eq!(shown().0, Some(third));
+    write(
+        "UPDATE pending_actions SET state='done' WHERE message_id=3;
+         UPDATE messages SET is_draft=0 WHERE id=3;",
+    );
+    assert_eq!(shown(), (None, String::new(), String::new(), false));
+    reader_window::close_all();
+}
+
+/// Conversation 1 with its message, draft 3 and the newer draft 4.
+fn add_two_drafts(inbox: &Inbox) {
+    write(
+        inbox,
+        "INSERT INTO folders (id,account_id,path,role) VALUES (3,1,'Drafts','drafts');
+         INSERT INTO messages (id,account_id,thread_id,folder_id,message_id,subject,from_addr,to_json,date,is_read,is_draft,is_outgoing,body_state)
+         VALUES (3,1,1,3,'first@example.test','First','fixture@example.test','[{\"name\":null,\"email\":\"ann@example.test\"}]',3,1,1,1,'cached'),
+                (4,1,1,3,'second@example.test','Second','fixture@example.test','[{\"name\":null,\"email\":\"ann@example.test\"}]',4,1,1,1,'cached');
+         UPDATE threads SET message_count=3, last_message_at=4 WHERE id=1;
+         INSERT OR REPLACE INTO sender_identities (account_id,email,is_primary,verification_status)
+         VALUES (1,'fixture@example.test',1,'accepted');",
+    );
+}
+
+pub(crate) fn write(inbox: &Inbox, sql: &'static str) {
+    inbox
+        .runtime
+        .block_on(inbox.core.file_core().db.write(move |conn| {
+            conn.execute_batch(sql)?;
+            Ok(())
+        }))
+        .unwrap();
+}
+
+/// Schedules `draft` for that many days from now, and returns when.
+fn schedule(inbox: &Inbox, draft: i64, days: i64) -> i64 {
+    let at = Local::now().timestamp_millis() + days * 86_400_000;
+    inbox
+        .runtime
+        .block_on(
+            inbox
+                .core
+                .file_core()
+                .queue_send(flectar_mail_core::models::QueueSendArgs {
+                    draft_id: draft,
+                    send_at: Some(at),
+                    remind_at: None,
+                }),
+        )
+        .unwrap();
+    at
+}
+
+/// Shows `scope` in the main window's list, and returns the row of
+/// conversation 1.
+fn list(inbox: &Inbox, scope: Scope) -> MailMessage {
+    inbox.state.borrow_mut().scope = scope;
+    mail_work::refresh(&inbox.app, &inbox.state, inbox.runtime.handle(), false, &[]).unwrap();
+    settle(&inbox.app, &inbox.runtime, &inbox.state);
+    let state = inbox.state.borrow();
+    let row = state.messages.iter().find(|row| row.thread_id == Some(1));
+    row.cloned().expect("the conversation is listed")
+}
+
+/// Lets the runtime work and runs what it hands back, until `done`.
+pub(crate) fn until(inbox: &Inbox, events: &mpsc::Receiver<Event>, done: impl Fn() -> bool) {
+    for _ in 0..1_000 {
+        inbox
+            .runtime
+            .block_on(async { tokio::time::sleep(Duration::from_millis(5)).await });
+        while let Ok(event) = events.try_recv() {
+            event();
+        }
+        if done() {
+            return;
+        }
+    }
+    panic!("it never got there");
+}
+
+/// Reads the main window's open conversation again and shows its message
+/// `id`, as the app does.
+fn show_in_main(inbox: &Inbox, row: &MailMessage, id: i64) {
+    let loaded = inbox
+        .runtime
+        .block_on(inbox.core.load_conversation(row, Some(id)))
+        .unwrap();
+    let render = || render_current(&inbox.app, &inbox.state, inbox.runtime.handle()).unwrap();
+    {
+        let mut state = inbox.state.borrow_mut();
+        state.selected_id = Some(row.id);
+        state.preview_closed = false;
+    }
+    // Choosing a row lets the conversation shown before go.
+    render();
+    {
+        let mut state = inbox.state.borrow_mut();
+        state.conversation_owner_id = Some(row.id);
+        state.conversation_selected_index = loaded
+            .messages
+            .iter()
+            .position(|message| i64::from(message.id) == id)
+            .unwrap();
+        state.conversation_messages = loaded.messages;
+    }
+    render();
+}
+
+/// The same in conversation window 1.
+fn show_in_window(inbox: &Inbox, id: i64) {
+    reader_window::load_now(1, &inbox.runtime);
+    let index = reader_window::with_messages(1, |messages| {
+        messages
+            .iter()
+            .position(|message| i64::from(message.id) == id)
+    });
+    let index = index.flatten().unwrap();
+    window(1).invoke_select_thread_message(index as i32);
+    reader_window::load_now(1, &inbox.runtime);
+}
+
+/// The source view (#253) is of the message open in the conversation, also
+/// when that isn't the newest one, in both readers.
+#[test]
+fn the_source_is_of_the_message_open_in_the_conversation() {
+    let (inbox, events) = inbox_with_events();
+    let original = |id: i64| format!("Subject: Quarterly plan\r\n\r\nMessage {id}\r\n");
+    let kept = [1, 3].map(|id| {
+        let path = inbox._dir.path().join(format!("{id}.eml"));
+        std::fs::write(&path, original(id)).unwrap();
+        path.to_string_lossy().into_owned()
+    });
+    inbox
+        .runtime
+        .block_on(inbox.core.file_core().db.write(move |conn| {
+            conn.execute("UPDATE messages SET raw_path=?1 WHERE id=1", [&kept[0]])?;
+            conn.execute(
+                "INSERT INTO messages (id,account_id,thread_id,folder_id,uid,subject,from_addr,raw_path,date,is_read,body_state)
+                 VALUES (3,1,1,1,3,'Re: Quarterly plan','sender@example.test',?1,3,1,'cached')",
+                [&kept[1]],
+            )?;
+            conn.execute(
+                "UPDATE threads SET message_count=2, last_message_at=3 WHERE id=1",
+                [],
+            )?;
+            Ok(())
+        }))
+        .unwrap();
+    message_source::install(
+        &inbox.app,
+        &inbox.state,
+        inbox.runtime.handle(),
+        documents::default_provider(),
+    );
+    let row = list(&inbox, Scope::UNIFIED_INBOX);
+    let source = |reader: &ReaderRef| {
+        let view = reader.global::<MessageSource>();
+        view.invoke_show();
+        until(&inbox, &events, || !view.get_loading());
+        assert_eq!(view.get_error(), "");
+        view.get_text().to_string()
+    };
+
+    let main = ReaderRef::main(&inbox.app);
+    for id in [3, 1] {
+        show_in_main(&inbox, &row, id);
+        assert_eq!(source(&main), original(id));
+    }
+    inbox.app.global::<ReaderWindows>().invoke_open(row.id);
+    let window = reader_window::host(1).unwrap().upgrade().unwrap();
+    for id in [3, 1] {
+        show_in_window(&inbox, id);
+        assert_eq!(source(&window), original(id));
+    }
+    reader_window::close_all();
+}
+
+/// Keeps `mail` as the original of message `id`.
+fn keep_original(inbox: &Inbox, id: i64, mail: &str) {
+    let path = inbox._dir.path().join(format!("{id}.eml"));
+    std::fs::write(&path, mail).unwrap();
+    let path = path.to_string_lossy().into_owned();
+    inbox
+        .runtime
+        .block_on(inbox.core.file_core().db.write(move |conn| {
+            conn.execute("UPDATE messages SET raw_path=?1 WHERE id=?2", (path, id))?;
+            Ok(())
+        }))
+        .unwrap();
+}
+
+/// Conversation 1 with list mail from Ann, newer list mail from Bob, message
+/// 3, and the user's own newest message, 4. Returns its row in the inbox.
+fn mail_from_two_lists(inbox: &Inbox) -> MailMessage {
+    write(
+        inbox,
+        "INSERT INTO folders (id,account_id,path,role) VALUES (2,1,'Sent','sent');
+         UPDATE messages SET from_addr='ann@example.test',
+             list_unsubscribe='<https://one.example.test/leave>' WHERE id=1;
+         INSERT INTO messages (id,account_id,thread_id,folder_id,uid,subject,from_addr,list_unsubscribe,date,is_read,is_outgoing,body_state)
+         VALUES (3,1,1,1,3,'Re: Quarterly plan','bob@example.test','<https://two.example.test/leave>',3,1,0,'cached'),
+                (4,1,1,2,4,'Re: Quarterly plan','fixture@example.test',NULL,4,1,1,'cached');
+         UPDATE threads SET message_count=3, last_message_at=4 WHERE id=1;",
+    );
+    list(inbox, Scope::UNIFIED_INBOX)
+}
+
+/// Opens each of `ids` in conversation `row`, in the main window and then in
+/// a window of its own, and checks its reader.
+fn in_both_readers(inbox: &Inbox, row: &MailMessage, ids: &[i64], check: impl Fn(&ReaderRef, i64)) {
+    let main = ReaderRef::main(&inbox.app);
+    for id in ids {
+        show_in_main(inbox, row, *id);
+        check(&main, *id);
+    }
+    inbox.app.global::<ReaderWindows>().invoke_open(row.id);
+    let window = reader_window::host(1).unwrap().upgrade().unwrap();
+    for id in ids {
+        show_in_window(inbox, *id);
+        check(&window, *id);
+    }
+    reader_window::close_all();
+}
+
+/// "Create rule…" is for the sender of the message open in the conversation,
+/// and from the user's own message for the last one to write to them.
+#[test]
+fn a_rule_is_for_the_sender_of_the_message_open_in_the_conversation() {
+    let (inbox, events) = inbox_with_events();
+    let row = mail_from_two_lists(&inbox);
+    inbox.app.show().unwrap();
+    mail_rules::install(
+        &inbox.app,
+        &inbox.state,
+        inbox.runtime.handle(),
+        ExternalUrlOpener::new(|_| Ok(())),
+    );
+    let rules = inbox.app.global::<MailRules>();
+    in_both_readers(&inbox, &row, &[3, 1, 4], |reader, id| {
+        reader.global::<MailRules>().invoke_create_from_message();
+        until(&inbox, &events, || rules.get_editing());
+        let condition = rules.get_conditions().row_data(0).unwrap();
+        let sender = if id == 1 {
+            "ann@example.test"
+        } else {
+            "bob@example.test"
+        };
+        assert_eq!(condition.value, sender, "from message {id}");
+        rules.invoke_close();
+        // The rule opened in Settings, and mail shows in its own view alone.
+        inbox.app.invoke_close_settings();
+    });
+}
+
+/// "Unsubscribe…" leaves the list of the message open in the conversation,
+/// and is there for the messages that name a way to.
+#[test]
+fn unsubscribing_leaves_the_list_of_the_message_open_in_the_conversation() {
+    let (inbox, events) = inbox_with_events();
+    let row = mail_from_two_lists(&inbox);
+    unsubscribe::install(
+        &inbox.app,
+        &inbox.state,
+        inbox.runtime.handle(),
+        ExternalUrlOpener::new(|_| Ok(())),
+    );
+    // The reader's window attaches to it as it opens.
+    in_both_readers(&inbox, &row, &[3, 1, 4], |reader, id| {
+        let ui = reader.global::<Unsubscribe>();
+        assert_eq!(ui.get_available(), id != 4, "for message {id}");
+        if id == 4 {
+            return;
+        }
+        ui.invoke_start();
+        until(&inbox, &events, || !ui.get_stage().is_empty());
+        let host = if id == 1 {
+            "one.example.test"
+        } else {
+            "two.example.test"
+        };
+        assert_eq!(ui.get_host(), host, "for message {id}");
+        ui.invoke_close();
+    });
+}
+
+/// "Decrypt / verify OpenPGP…" reads the message open in the conversation.
+/// What it says tells the messages apart: one is encrypted in a way it doesn't
+/// know, and the original of the others isn't here.
+#[test]
+fn openpgp_reads_the_message_open_in_the_conversation() {
+    let (inbox, events) = inbox_with_events();
+    let row = mail_from_two_lists(&inbox);
+    keep_original(&inbox, 1, UNKNOWN_ENCRYPTION);
+    account_mail_preferences::register(&inbox.app, &inbox.state, inbox.runtime.handle());
+    in_both_readers(&inbox, &row, &[3, 1, 4], |reader, id| {
+        let ui = reader.preferences();
+        until(&inbox, &events, || !ui.get_busy());
+        ui.invoke_read_message();
+        until(&inbox, &events, || {
+            !ui.get_reader_status().starts_with("Opening")
+        });
+        assert!(ui.get_reader_open());
+        assert_eq!(
+            ui.get_reader_status()
+                .contains("Unsupported encrypted MIME"),
+            id == 1,
+            "message {id}: {}",
+            ui.get_reader_status()
+        );
+        ui.invoke_close_reader();
+    });
+}
+
+/// An encrypted message of a version there isn't, which no tool is asked to
+/// decrypt.
+const UNKNOWN_ENCRYPTION: &str = "Subject: Quarterly plan\r\n\
+    Content-Type: multipart/encrypted; protocol=\"application/pgp-encrypted\"; boundary=\"b\"\r\n\r\n\
+    --b\r\nContent-Type: application/pgp-encrypted\r\n\r\nVersion: 2\r\n\
+    --b\r\nContent-Type: application/octet-stream\r\n\r\nnothing\r\n--b--\r\n";
+
+/// While a conversation loads, its source and OpenPGP views are of its newest
+/// message. They go once it opens on an older one, whichever comes first, and
+/// stay when it opens on that one.
+#[test]
+fn views_asked_for_while_a_conversation_loads_go_when_it_opens_on_another_message() {
+    let (inbox, events) = inbox_with_events();
+    // The message the conversation opens on from Drafts has the number of the
+    // conversation's row.
+    write(
+        &inbox,
+        "INSERT INTO folders (id,account_id,path,role) VALUES (3,1,'Drafts','drafts');
+         UPDATE messages SET folder_id=3, is_draft=1, is_outgoing=1 WHERE id=1;",
+    );
+    add_answer(&inbox);
+    let answer = "Subject: Re: Quarterly plan\r\n\r\nThe answer\r\n";
+    keep_original(&inbox, 1, "Subject: Quarterly plan\r\n\r\nThe draft\r\n");
+    keep_original(&inbox, 5, answer);
+    let handle = inbox.runtime.handle();
+    message_source::install(
+        &inbox.app,
+        &inbox.state,
+        handle,
+        documents::default_provider(),
+    );
+    account_mail_preferences::register(&inbox.app, &inbox.state, handle);
+    let main = ReaderRef::main(&inbox.app);
+    let source = main.global::<MessageSource>();
+    let openpgp = main.preferences();
+    let ask = |reader: &ReaderRef| {
+        reader.global::<MessageSource>().invoke_show();
+        reader.preferences().invoke_read_message();
+    };
+    let answered = || !source.get_loading() && !openpgp.get_busy();
+    until(&inbox, &events, answered);
+    let choose = |row: &MailMessage| {
+        {
+            let mut state = inbox.state.borrow_mut();
+            state.selected_id = Some(row.id);
+            state.rendered_id = None;
+            state.preview_closed = false;
+        }
+        render_current(&inbox.app, &inbox.state, handle).unwrap();
+        assert_eq!(
+            reader_host::shown_conversation_message(&inbox.state, ReaderKey::Main),
+            None
+        );
+    };
+
+    let row = list(&inbox, Scope::Unified(StandardMailbox::Drafts));
+    assert_eq!(row.id, 1);
+    choose(&row);
+    ask(&main);
+    until(&inbox, &events, answered);
+    assert_eq!(source.get_text(), answer);
+    assert!(source.get_shown() && openpgp.get_reader_open());
+    open_in_main(&inbox, &row);
+    assert_eq!(opened(&inbox, &main).0, 1);
+    assert!(!source.get_shown() && !openpgp.get_reader_open());
+
+    choose(&row);
+    ask(&main);
+    open_in_main(&inbox, &row);
+    until(&inbox, &events, answered);
+    assert!(!source.get_shown() && !openpgp.get_reader_open());
+
+    inbox.app.global::<ReaderWindows>().invoke_open(row.id);
+    let window = reader_window::host(1).unwrap().upgrade().unwrap();
+    ask(&window);
+    until(&inbox, &events, || {
+        reader_host::shown_conversation_message(&inbox.state, window.key()) == Some(1)
+            && !window.global::<MessageSource>().get_loading()
+            && !window
+                .preferences()
+                .get_reader_status()
+                .starts_with("Opening")
+    });
+    assert!(!window.global::<MessageSource>().get_shown());
+    assert!(!window.preferences().get_reader_open());
+    reader_window::close_all();
+
+    let row = list(&inbox, Scope::UNIFIED_INBOX);
+    choose(&row);
+    main.global::<MessageSource>().invoke_show();
+    until(&inbox, &events, answered);
+    open_in_main(&inbox, &row);
+    assert_eq!(opened(&inbox, &main).0, 5);
+    assert!(source.get_shown());
+    assert_eq!(source.get_text(), answer);
+}
+
+/// Deleting all local data empties what the app read from the store at its
+/// start as well: the rules and the blocked senders in Settings, how the
+/// lists are ordered, the saved searches, and the servers for AI and
+/// translation. It forgets what it kept of messages by their numbers too.
+#[test]
+fn nothing_read_at_the_start_outlives_deleting_all_data() {
+    let (inbox, events) = inbox_with_events();
+    let (app, state) = (&inbox.app, &inbox.state);
+    let handle = inbox.runtime.handle();
+    mail_rules::install(app, state, handle, ExternalUrlOpener::new(|_| Ok(())));
+    block_sender::install(app, state, handle);
+    ai_features::install(app, state, handle);
+    translation::install(app, state, handle);
+    read_receipts::install(app, state, handle);
+    let (tasks, _) = bounded_ui_channel();
+    register_data_management_callbacks(
+        app,
+        &flectar_mail_core::config::Paths::for_tests(inbox._dir.path()),
+        &documents::default_provider(),
+        state,
+        handle,
+        &UiSender::new(tasks, UiWake::new(app.as_weak(), |_| {})),
+        &Rc::new(RefCell::new(contacts::ContactDirectoryState::new(
+            Vec::new(),
+            true,
+        ))),
+        &Rc::default(),
+        &Rc::default(),
+        &Rc::default(),
+        &Rc::new(RefCell::new(LocalCalendarState::new(
+            Local::now().date_naive(),
+        ))),
+    );
+
+    let core = inbox.core.file_core();
+    let scope = Scope::UNIFIED_INBOX;
+    inbox.runtime.block_on(async {
+        let rule = core.rule_from_message(1).await.unwrap();
+        let rule = flectar_mail_core::models::MailRule {
+            actions: vec![flectar_mail_core::models::RuleAction::MarkRead],
+            ..rule
+        };
+        core.save_mail_rule(rule).await.unwrap();
+        core.block_sender("spam@example.test").await.unwrap();
+        let ai = flectar_mail_core::models::AiSettings {
+            url: "http://localhost:9/v1".into(),
+            model: "a-model".into(),
+            ..Default::default()
+        };
+        core.set_ai_settings(ai).await.unwrap();
+        let translation = flectar_mail_core::models::TranslationSettings {
+            service: "libretranslate".into(),
+            libretranslate_url: "http://localhost:9".into(),
+            ..Default::default()
+        };
+        core.set_translation_settings(translation).await.unwrap();
+        inbox
+            .core
+            .save_order(scope, ListOrder::OldestFirst)
+            .await
+            .unwrap();
+    });
+    inbox.core.set_order(scope, ListOrder::OldestFirst);
+    list(&inbox, scope);
+    state
+        .borrow_mut()
+        .saved_searches
+        .push(mail::SavedSearchEntry {
+            id: 1,
+            name: "Bob".into(),
+            query: "from:bob".into(),
+            profile_id: None,
+            unread: 0,
+        });
+    mail_rules::refresh();
+    block_sender::refresh();
+    ai_features::core_ready();
+    translation::core_ready(core.clone());
+    // What it knows of messages by their numbers, which start again: a
+    // translation, a switch between plain text and HTML, and the answer to a
+    // request for a receipt.
+    let main = ReaderRef::main(app);
+    let translated = flectar_mail_core::translate::MessageTranslation {
+        html: Some("<p>Hello</p>".into()),
+        text: None,
+        source: None,
+        target: "en".into(),
+        right_to_left: false,
+    };
+    translation::shown(ReaderKey::Main, 2, Ok(translated));
+    main.email().set_message_id(2);
+    plain_text_view::switch_shown(&main);
+    let receipts = app.global::<ReadReceipts>();
+    receipts.set_policy("ask".into());
+    let asks = MailMessage {
+        id: 2,
+        html_part: true,
+        receipt: Some(mail::ReceiptAsk {
+            message_id: 2,
+            request: flectar_mail_core::models::ReceiptRequest {
+                to: Vec::new(),
+                needs_confirmation: true,
+            },
+        }),
+        ..Default::default()
+    };
+    read_receipts::project(&main, &asks);
+    assert!(receipts.get_available());
+    receipts.invoke_ignore();
+    let kept = || {
+        // The reset puts the policy back as well.
+        receipts.set_policy("ask".into());
+        read_receipts::project(&main, &asks);
+        [
+            app.global::<MailRules>().get_rows().row_count() > 0,
+            app.global::<BlockSender>().get_addresses().row_count() > 0,
+            ai_features::ready(),
+            translation::ready(),
+            app.get_mail_oldest_first(),
+            !state.borrow().saved_searches.is_empty(),
+            translation::shown_html(2).is_some(),
+            plain_text_view::shows_plain(&asks),
+            !receipts.get_available(),
+        ]
+    };
+    until(&inbox, &events, || kept() == [true; 9]);
+
+    app.invoke_delete_all_data();
+    until(&inbox, &events, || kept() == [false; 9]);
+    assert_eq!(inbox.core.order(scope), ListOrder::NewestFirst);
+    assert_eq!(state.borrow().list_order, ListOrder::NewestFirst);
+}
+
+/// `reader` tells of each draft in conversation 1 when that one goes out, and
+/// its buttons act on the draft it shows. `show` opens a message there.
+fn each_draft_has_its_own_send(
+    inbox: &Inbox,
+    events: &mpsc::Receiver<Event>,
+    reader: &ReaderRef,
+    show: &dyn Fn(i64),
+) {
+    let (core, runtime) = (&inbox.core, &inbox.runtime);
+    let accounts = runtime.block_on(core.file_core().list_accounts()).unwrap();
+    inbox.state.borrow_mut().connected_accounts = accounts;
+    let composers = crate::composer::install(
+        &inbox.app,
+        &inbox.state,
+        runtime.handle(),
+        documents::default_provider(),
+        inbox._dir.path().into(),
+        false,
+    );
+    let buttons = reader.global::<SendLaterUi>();
+    let shown = |id| {
+        show(id);
+        assert_eq!(
+            reader_host::shown_conversation_message(&inbox.state, reader.key()),
+            Some(id)
+        );
+        (
+            buttons.get_open_send_time().to_string(),
+            reader.ui().get_selected_is_draft(),
+        )
+    };
+    let time = |at| mail_view_model::upcoming_time(at, &Local::now());
+    // Each scheduled draft, and when it goes out.
+    let sends = || {
+        let sends = runtime
+            .block_on(core.file_core().scheduled_sends())
+            .unwrap();
+        let mut sends = sends
+            .iter()
+            .map(|send| (send.draft_id, send.send_at))
+            .collect::<Vec<_>>();
+        sends.sort_unstable();
+        sends
+    };
+    // The drafts whose send is due.
+    let due = || {
+        runtime
+            .block_on(core.file_core().db.read(|conn| {
+                let mut due = conn.prepare(
+                    "SELECT message_id FROM pending_actions
+                     WHERE kind='send' AND state='pending' AND not_before <= ?1",
+                )?;
+                Ok(due
+                    .query_map([Local::now().timestamp_millis()], |row| {
+                        row.get::<_, i64>(0)
+                    })?
+                    .collect::<Result<Vec<_>, _>>()?)
+            }))
+            .unwrap()
+    };
+    let changed = || until(inbox, events, || !inbox.state.borrow().changing_send);
+    // Picks another time for the shown draft: at noon, `days` from now.
+    let change_time = |days: i64| {
+        let at = (Local::now().date_naive() + ChronoDuration::days(days))
+            .and_hms_opt(12, 0, 0)
+            .unwrap();
+        let when = reader.global::<WhenUi>();
+        buttons.invoke_change_time();
+        assert!(when.get_open());
+        when.invoke_choose_custom(at.format("%Y-%m-%d").to_string().into(), 12 * 60);
+        changed();
+        Local.from_local_datetime(&at).unwrap().timestamp_millis()
+    };
+    let plain = || (String::new(), true);
+
+    // Only the older draft is scheduled. The newer one shows no time, and
+    // nothing done there reaches the older one.
+    let first = schedule(inbox, 3, 3);
+    assert_eq!(shown(4), plain());
+    buttons.invoke_send_now();
+    changed();
+    assert_eq!((sends(), due()), (vec![(3, first)], vec![]));
+    assert_eq!(shown(1), (String::new(), false));
+    assert_eq!(shown(3), (time(first), true));
+    let first = change_time(5);
+    assert_eq!(sends(), [(3, first)]);
+
+    // The newer one goes out first. Each has its own time, and its own
+    // actions.
+    let second = schedule(inbox, 4, 2);
+    assert_eq!(shown(4), (time(second), true));
+    assert_eq!(shown(3), (time(first), true));
+    let first = change_time(6);
+    assert_eq!(sends(), [(3, first), (4, second)]);
+    assert_eq!(shown(3), (time(first), true));
+    buttons.invoke_send_now();
+    changed();
+    assert_eq!(due(), [3]);
+    // Cancel send opens the draft it cancels, as Continue editing does.
+    show(3);
+    buttons.invoke_cancel();
+    changed();
+    assert_eq!(sends(), [(4, second)]);
+    assert!(composers.edits_draft(3) && !composers.edits_draft(4));
+    assert_eq!(shown(3), plain());
+    assert_eq!(shown(4), (time(second), true));
+}
+
+#[test]
+fn each_draft_in_a_conversations_window_has_its_own_send() {
+    let (inbox, events) = inbox_with_events();
+    add_two_drafts(&inbox);
+    let row = list(&inbox, Scope::UNIFIED_INBOX);
+    inbox.app.global::<ReaderWindows>().invoke_open(row.id);
+    let reader = reader_window::host(1).unwrap().upgrade().unwrap();
+    each_draft_has_its_own_send(&inbox, &events, &reader, &|id| show_in_window(&inbox, id));
+    reader_window::close_all();
+}
+
+#[test]
+fn each_draft_in_the_scheduled_view_has_its_own_send() {
+    let (inbox, events) = inbox_with_events();
+    add_two_drafts(&inbox);
+    schedule(&inbox, 3, 3);
+    let row = list(&inbox, Scope::Scheduled);
+    let reader = ReaderRef::main(&inbox.app);
+    let _picker = when_picker::attach_reader(&reader, &inbox.state, inbox.runtime.handle());
+    each_draft_has_its_own_send(&inbox, &events, &reader, &|id| {
+        settle(&inbox.app, &inbox.runtime, &inbox.state);
+        show_in_main(&inbox, &row, id);
+    });
+}
+
+/// A conversation opened from Drafts has only its drafts to edit.
+#[test]
+fn mail_beside_a_draft_opens_as_mail() {
+    let inbox = inbox();
+    add_two_drafts(&inbox);
+    let row = list(&inbox, Scope::Unified(StandardMailbox::Drafts));
+    assert!(row.opens_as_draft());
+    let loaded = inbox
+        .runtime
+        .block_on(inbox.core.load_conversation(&row, None))
+        .unwrap();
+    let drafts = loaded
+        .messages
+        .iter()
+        .map(|message| (message.id, message.opens_as_draft()))
+        .collect::<Vec<_>>();
+    assert_eq!(drafts, [(1, false), (3, true), (4, true)]);
+}
+
+/// Someone's answer in conversation 1, newer than its drafts, which a search
+/// for its subject finds.
+fn add_answer(inbox: &Inbox) {
+    write(
+        inbox,
+        "INSERT INTO messages (id,account_id,thread_id,folder_id,uid,subject,from_addr,date,is_read,body_state)
+         VALUES (5,1,1,1,5,'Re: Quarterly plan','sender@example.test',5,1,'cached');
+         UPDATE threads SET message_count=message_count+1, last_message_at=5 WHERE id=1;",
+    );
+    inbox
+        .runtime
+        .block_on(
+            inbox
+                .core
+                .file_core()
+                .db
+                .write(|conn| flectar_mail_core::db::repo::search::index_message(conn, 5)),
+        )
+        .unwrap();
+}
+
+/// Opens `row` in the main window, as a click on it does, and lets it load.
+fn open_in_main(inbox: &Inbox, row: &MailMessage) {
+    let render = || render_current(&inbox.app, &inbox.state, inbox.runtime.handle()).unwrap();
+    {
+        let mut state = inbox.state.borrow_mut();
+        state.selected_id = Some(row.id);
+        state.preview_closed = false;
+    }
+    render();
+    if inbox.state.borrow().conversation_owner_id == Some(row.id) {
+        return;
+    }
+    let loaded = inbox
+        .runtime
+        .block_on(inbox.core.load_conversation(row, None))
+        .unwrap();
+    mail_view_model::conversation_loaded(&mut inbox.state.borrow_mut(), row.id, loaded);
+    render();
+}
+
+/// The message a reader shows, whether that is a draft to edit, and when it
+/// goes out.
+fn opened(inbox: &Inbox, reader: &ReaderRef) -> (i64, bool, String) {
+    let id = reader_host::shown_conversation_message(&inbox.state, reader.key());
+    let send = reader.global::<SendLaterUi>().get_open_send_time();
+    (
+        id.unwrap(),
+        reader.ui().get_selected_is_draft(),
+        send.to_string(),
+    )
+}
+
+/// What conversation 1 opens on from `scope`: in the main window, which
+/// showed it from another list before, there again once it was read ahead,
+/// and in a window of its own.
+fn opened_from(inbox: &Inbox, scope: Scope) -> [(i64, bool, String); 3] {
+    let row = list(inbox, scope);
+    let main = ReaderRef::main(&inbox.app);
+    open_in_main(inbox, &row);
+    let loaded = opened(inbox, &main);
+
+    let ahead = inbox
+        .runtime
+        .block_on(inbox.core.load_stored_conversation(&row, Duration::ZERO))
+        .unwrap()
+        .unwrap();
+    crate::body_prefetch::put(&row, ahead);
+    inbox.state.borrow_mut().rendered_id = None;
+    render_current(&inbox.app, &inbox.state, inbox.runtime.handle()).unwrap();
+    let read_ahead = opened(inbox, &main);
+
+    inbox.app.global::<ReaderWindows>().invoke_open(row.id);
+    let key = (1..10)
+        .find(|id| reader_window::host(*id).is_some())
+        .unwrap();
+    reader_window::load_now(key, &inbox.runtime);
+    let window = reader_window::host(key).unwrap().upgrade().unwrap();
+    let own_window = opened(inbox, &window);
+    reader_window::close_all();
+    [loaded, read_ahead, own_window]
+}
+
+/// A conversation opens on the message its list is about, also when someone
+/// has answered since: on its draft from Drafts, elsewhere on its last.
+#[test]
+fn a_conversation_from_drafts_opens_on_its_draft() {
+    let inbox = inbox();
+    add_two_drafts(&inbox);
+    write(&inbox, "DELETE FROM messages WHERE id=4");
+    add_answer(&inbox);
+    let last = (5, false, String::new());
+    let draft = (3, true, String::new());
+    let drafts = Scope::Unified(StandardMailbox::Drafts);
+    assert_eq!(
+        opened_from(&inbox, Scope::UNIFIED_INBOX),
+        [last.clone(), last.clone(), last.clone()]
+    );
+    assert_eq!(
+        opened_from(&inbox, drafts),
+        [draft.clone(), draft.clone(), draft]
+    );
+    assert_eq!(
+        opened_from(&inbox, Scope::UNIFIED_INBOX),
+        [last.clone(), last.clone(), last.clone()]
+    );
+
+    // A search made in Drafts finds mail of every folder.
+    inbox.state.borrow_mut().query = "quarterly".into();
+    assert_eq!(
+        opened_from(&inbox, drafts),
+        [last.clone(), last.clone(), last.clone()]
+    );
+    inbox.state.borrow_mut().query.clear();
+
+    // What was read ahead for one list isn't opened from another.
+    let row = list(&inbox, Scope::UNIFIED_INBOX);
+    let ahead = inbox
+        .runtime
+        .block_on(inbox.core.load_stored_conversation(&row, Duration::ZERO))
+        .unwrap()
+        .unwrap();
+    let row = list(&inbox, drafts);
+    let mut from_inbox = row.clone();
+    from_inbox.label = "MAIL".into();
+    crate::body_prefetch::put(&from_inbox, ahead);
+    assert!(crate::body_prefetch::take(&row).is_none());
+
+    // A message that was asked for opens, as the one a tab had open.
+    {
+        let mut state = inbox.state.borrow_mut();
+        state.rendered_id = None;
+        state.restore_thread_message = Some((row.id, 5));
+    }
+    open_in_main(&inbox, &row);
+    assert_eq!(opened(&inbox, &ReaderRef::main(&inbox.app)), last);
+}
+
+/// The list of another mailbox takes the place of the one before in one step,
+/// with the same conversation selected. It opens anew on the other message.
+#[test]
+fn the_open_conversation_follows_the_mailbox_it_is_shown_from() {
+    let (inbox, _events) = inbox_with_events();
+    add_two_drafts(&inbox);
+    write(&inbox, "DELETE FROM messages WHERE id=4");
+    add_answer(&inbox);
+    inbox
+        .state
+        .borrow_mut()
+        .mail_work
+        .as_mut()
+        .unwrap()
+        .one_step = Duration::from_secs(20);
+    // The message is beside the list, which is read along with it.
+    inbox.app.global::<TabsUi>().set_compact(false);
+    let main = ReaderRef::main(&inbox.app);
+    for (scope, shown) in [
+        (Scope::UNIFIED_INBOX, 5),
+        (Scope::Unified(StandardMailbox::Drafts), 3),
+        (Scope::UNIFIED_INBOX, 5),
+    ] {
+        let handle = inbox.runtime.handle();
+        mail_view_model::choose_mailbox(&inbox.app, &inbox.state, handle, scope).unwrap();
+        let row = inbox.state.borrow().messages[0].clone();
+        assert_eq!(row.thread_id, Some(1));
+        assert_eq!(inbox.state.borrow().rendered_id, Some(row.id));
+        // It shows in the same step, not its row's preview first.
+        assert_eq!(inbox.state.borrow().conversation_owner_id, Some(row.id));
+        open_in_main(&inbox, &row);
+        assert_eq!(opened(&inbox, &main).0, shown);
+    }
+
+    // So it does when a search in Drafts finds it, and once that is over.
+    list(&inbox, Scope::Unified(StandardMailbox::Drafts));
+    for (query, shown) in [("", 3), ("quarterly", 5), ("", 3)] {
+        inbox.state.borrow_mut().query = query.into();
+        mail_view_model::search(&inbox.app, &inbox.state, inbox.runtime.handle()).unwrap();
+        settle(&inbox.app, &inbox.runtime, &inbox.state);
+        let row = inbox.state.borrow().messages[0].clone();
+        assert_eq!(row.thread_id, Some(1));
+        open_in_main(&inbox, &row);
+        assert_eq!(opened(&inbox, &main).0, shown);
+    }
+}
+
+/// A read that began for the Inbox isn't the one Drafts waits for, as it opens
+/// the conversation on its last message.
+#[test]
+fn a_conversation_that_still_loads_is_read_again_for_drafts() {
+    use crate::mail::ListedFor;
+    let (inbox, _events) = inbox_with_events();
+    add_two_drafts(&inbox);
+    write(&inbox, "DELETE FROM messages WHERE id=4");
+    add_answer(&inbox);
+    // No body is on the device, so nothing is read along with a list.
+    write(
+        &inbox,
+        "UPDATE messages SET body_state='none' WHERE thread_id=1",
+    );
+    inbox
+        .state
+        .borrow_mut()
+        .mail_work
+        .as_mut()
+        .unwrap()
+        .one_step = Duration::from_secs(20);
+    let (requests, asked) = tokio::sync::watch::channel(None);
+    let pending = mail_view_model::PendingBody::default();
+    let (state, generation) = (Rc::clone(&inbox.state), Cell::new(0));
+    inbox.app.global::<EmailReader>().on_ensure_body(move |id| {
+        let state = state.borrow();
+        mail_view_model::ensure_body(&state, id, &pending, &generation, &requests);
+    });
+    let choose = |mailbox| {
+        let (handle, scope) = (inbox.runtime.handle(), Scope::Unified(mailbox));
+        mail_view_model::choose_mailbox(&inbox.app, &inbox.state, handle, scope).unwrap();
+        let state = inbox.state.borrow();
+        assert_eq!(state.messages[0].thread_id, Some(1));
+        assert_eq!(state.rendered_id, Some(state.messages[0].id));
+        let (generation, (_, row, message)) = asked.borrow().clone().unwrap();
+        (generation, row.listed_for(), message)
+    };
+    assert_eq!(choose(StandardMailbox::Inbox), (1, ListedFor::Mail, None));
+    assert_eq!(choose(StandardMailbox::Inbox), (1, ListedFor::Mail, None));
+    assert_eq!(choose(StandardMailbox::Drafts), (2, ListedFor::Draft, None));
+}
+
+#[test]
+fn a_conversation_from_scheduled_opens_on_its_soonest_send() {
+    let inbox = inbox();
+    add_two_drafts(&inbox);
+    add_answer(&inbox);
+    let time = |at| mail_view_model::upcoming_time(at, &Local::now());
+    let first = schedule(&inbox, 3, 3);
+    let shown = (3, true, time(first));
+    assert_eq!(
+        opened_from(&inbox, Scope::Scheduled),
+        [shown.clone(), shown.clone(), shown]
+    );
+    let second = schedule(&inbox, 4, 2);
+    let shown = (4, true, time(second));
+    assert_eq!(
+        opened_from(&inbox, Scope::Scheduled),
+        [shown.clone(), shown.clone(), shown]
+    );
+}
+
+/// While a conversation loads, its row stands for its soonest send. Cancel
+/// send opens the draft of the send it cancels, not the newest one.
+#[test]
+fn cancel_send_opens_the_draft_it_cancels_while_the_conversation_loads() {
+    let (inbox, events) = inbox_with_events();
+    add_two_drafts(&inbox);
+    schedule(&inbox, 3, 2);
+    schedule(&inbox, 4, 5);
+    let accounts = inbox
+        .runtime
+        .block_on(inbox.core.file_core().list_accounts());
+    inbox.state.borrow_mut().connected_accounts = accounts.unwrap();
+    let composers = crate::composer::install(
+        &inbox.app,
+        &inbox.state,
+        inbox.runtime.handle(),
+        documents::default_provider(),
+        inbox._dir.path().into(),
+        false,
+    );
+    let row = list(&inbox, Scope::Scheduled);
+    {
+        let mut state = inbox.state.borrow_mut();
+        state.selected_id = Some(row.id);
+        state.preview_closed = false;
+        state.conversation_owner_id = None;
+    }
+    inbox.app.invoke_compose_message_action("edit_draft".into());
+    until(&inbox, &events, || !inbox.state.borrow().changing_send);
+    let sends = inbox
+        .runtime
+        .block_on(inbox.core.file_core().scheduled_sends())
+        .unwrap();
+    assert_eq!(sends.len(), 1);
+    assert_eq!(sends[0].draft_id, 4);
+    assert!(composers.edits_draft(3) && !composers.edits_draft(4));
+}
+
+/// A send that was tried changes no mail, yet a window that shows its draft
+/// tells how it went, and so does the main window, whichever list it shows.
+#[test]
+fn every_reader_tells_how_a_send_went() {
+    let (inbox, events) = inbox_with_events();
+    add_two_drafts(&inbox);
+    schedule(&inbox, 3, 3);
+    let row = list(&inbox, Scope::UNIFIED_INBOX);
+    assert_eq!(row.send_at, None);
+    inbox.app.global::<ReaderWindows>().invoke_open(row.id);
+    show_in_window(&inbox, 3);
+    show_in_main(&inbox, &row, 3);
+    let nothing = HashSet::new();
+    let changed = |send_tried| {
+        let changed = ChangedMail {
+            threads: &nothing,
+            all: false,
+            send_tried,
+        };
+        reader_host::mail_changed(&inbox.state, &changed)
+    };
+    assert_eq!(changed(false), (Some(1), false));
+
+    write(
+        &inbox,
+        "UPDATE pending_actions SET last_error='no answer', attempts=1 WHERE message_id=3",
+    );
+    assert_eq!(changed(true), (Some(1), true));
+    let window = window(1);
+    until(&inbox, &events, || {
+        window.global::<SendLaterUi>().get_open_send_error() == "no answer"
+    });
+
+    // A conversation in which nothing waits to go out isn't read again.
+    let other = inbox.state.borrow().messages.clone();
+    let other = other.iter().find(|row| row.thread_id == Some(2)).unwrap();
+    show_in_main(&inbox, other, 2);
+    assert_eq!(changed(true), (Some(2), false));
+    reader_window::close_all();
+}
+
+/// Showing a message takes the window's own row, which its load may have
+/// read after the list. Only a change of the list brings the list's.
+#[test]
+fn a_window_keeps_its_row_until_the_list_changes() {
+    let inbox = inbox();
+    let row = list(&inbox, Scope::UNIFIED_INBOX);
+    inbox.app.global::<ReaderWindows>().invoke_open(row.id);
+    reader_window::load_now(1, &inbox.runtime);
+    let labels = || reader_window::row(1).unwrap().labels;
+    for listed in &mut inbox.state.borrow_mut().messages {
+        listed.labels = vec![7];
+    }
+    reader_window::show_again(1);
+    assert!(labels().is_empty());
+    reader_window::list_changed();
+    assert_eq!(labels(), [7]);
+    reader_window::close_all();
+}
+
+/// Windows that load at once read the scheduled sends once.
+#[test]
+fn windows_that_load_at_once_share_what_they_read() {
+    let inbox = inbox();
+    add_two_drafts(&inbox);
+    let row = list(&inbox, Scope::UNIFIED_INBOX);
+    let first = schedule(&inbox, 3, 1);
+    let send_at = |reads: &WindowReads| {
+        let (_, loaded) = inbox
+            .runtime
+            .block_on(inbox.core.load_window(&row, Some(3), reads))
+            .unwrap();
+        loaded.messages.iter().find_map(|message| message.send_at)
+    };
+    let reads = WindowReads::default();
+    assert_eq!(send_at(&reads), Some(first));
+    let second = schedule(&inbox, 3, 2);
+    assert_eq!(send_at(&reads), Some(first));
+    assert_eq!(send_at(&WindowReads::default()), Some(second));
+}
+
 /// The rows of a mail database that starts over (#948) are other rows' in
 /// the new one, so no window names a conversation by a number from before:
 /// none opens from the rows that show before the launch has the mail open,
@@ -700,4 +1896,641 @@ fn the_reply_to_line_stays_out_without_a_reply_to_to_read() {
     );
     assert_eq!(without.reply_to_line, None);
     assert!(without.reply_to_people.is_empty());
+}
+
+/// Stores a message from Ben and what Ana sent back about it, and gives the
+/// row that opens Ana's. Each is its HTML and its text.
+fn reply_row(
+    inbox: &Inbox,
+    number: i64,
+    subject: &str,
+    [ben, ana]: [(Option<String>, Option<String>); 2],
+) -> MailMessage {
+    let (first, second) = (100 + 2 * number, 101 + 2 * number);
+    let sql = format!(
+        "INSERT INTO threads (id,account_id,subject_norm,last_message_at,message_count,unread_count)
+         VALUES ({first},1,'Plan',{second},2,0);
+         INSERT INTO messages (id,account_id,thread_id,folder_id,uid,subject,from_addr,to_json,date,is_read,body_state)
+         VALUES ({first},1,{first},1,{first},'Plan','ben@example.org','[]',{first},1,'cached'),
+                ({second},1,{first},1,{second},'{subject}','ana@example.org','[{{\"name\":null,\"email\":\"ben@example.org\"}}]',{second},1,'cached');"
+    );
+    inbox
+        .runtime
+        .block_on(inbox.core.file_core().db.write(move |conn| {
+            conn.execute_batch(&sql)?;
+            for (id, (html, text)) in [(first, ben), (second, ana)] {
+                conn.execute(
+                    "INSERT INTO message_bodies (message_id,html_body,text_body) VALUES (?1,?2,?3)",
+                    (id, html, text),
+                )?;
+            }
+            Ok(())
+        }))
+        .unwrap();
+    let mut row = inbox.state.borrow().messages[0].clone();
+    row.id = i32::try_from(second).unwrap();
+    row.thread_id = Some(first);
+    row.message_id = Some(second);
+    row
+}
+
+/// Whether the reader folds the end of Ana's message.
+fn folds(
+    inbox: &Inbox,
+    number: i64,
+    subject: &str,
+    bodies: [(Option<String>, Option<String>); 2],
+) -> bool {
+    let row = reply_row(inbox, number, subject, bodies);
+    show(inbox, &row);
+    // A busy machine takes longer than an opened message waits.
+    let message = inbox
+        .runtime
+        .block_on(
+            inbox
+                .core
+                .load_stored_conversation(&row, std::time::Duration::from_secs(20)),
+        )
+        .unwrap()
+        .unwrap()
+        .messages
+        .remove(0);
+    let html = crate::plain_text_view::shown_html(&message)
+        .or_else(|| message.html.clone())
+        .unwrap();
+    let repeated = renderer::Repeated {
+        end: kept_messages::shown_end(&message, &message.repeated_end, Default::default()),
+        open: false,
+    };
+    let mut renderer = GpuEmailRenderer::default();
+    let email = renderer
+        .prepare_scanned_html(&ScannedHtml::new(&html), false, &repeated)
+        .unwrap();
+    renderer.set_email(email);
+    // What the core finds, the reader finds as well.
+    assert_eq!(repeated.end.is_some(), renderer.quote_button().is_some());
+    renderer.quote_button().is_some()
+}
+
+/// The reader folds the message that a reply repeats, while a forward of the
+/// same message shows all of it.
+#[test]
+fn a_reply_folds_the_message_it_repeats_and_a_forward_does_not() {
+    let inbox = inbox();
+    let ben = "<p>Would Tuesday or Wednesday suit you? We meet at the station.</p>";
+    let ana = format!("<p>Tuesday!</p><blockquote>{ben}</blockquote>");
+    let html = |html: &str| (Some(html.to_owned()), None);
+    assert!(folds(&inbox, 0, "Re: Plan", [html(ben), html(&ana)]));
+    assert!(!folds(&inbox, 1, "Fwd: Plan", [html(ben), html(&ana)]));
+    assert!(!folds(
+        &inbox,
+        2,
+        "Re: Plan",
+        [html("<p>No.</p>"), html(&ana)]
+    ));
+}
+
+/// The core and the reader read the same message the same way, whatever its
+/// quote holds, so that what the one finds the other folds.
+#[test]
+fn the_reader_finds_every_end_that_the_core_finds() {
+    let inbox = inbox();
+    let html = [
+        "<p>10-12 people, 1 000 euros, \"fine\" &amp; done…</p>",
+        "<p>See <a href=\"https://example.com/?a=1&amp;b=2\">the list</a> or https://example.com/</p>",
+        "<table><tr><td>1</td><td>23</td></tr><tr><td></td><td>x</td></tr></table><p>Ben</p>",
+        "<p>Not <s>Monday</s> but <span style=\"background-color: yellow\">Tuesday</span></p>",
+        "<p>One</p><blockquote><p>Two</p><blockquote>Three</blockquote></blockquote>",
+        "<ul><li>One</li><li>Two</li></ul><pre>a  b\n&gt; c</pre>",
+        "<div dir=\"rtl\">هل يناسبك يوم الثلاثاء؟</div>",
+        "<ol start=\"3\"><li>One</li><li value=\"7\">Two</li></ol><p>a<br>b  c</p>",
+        "<p>我们星期二\n在车站见面。</p><p dir=\"auto\">x <span style=\"letter-spacing:3px\">y</span></p>",
+        "<p>a <s style=\"text-decoration:none\">b</s> <i>c</i>d</p>",
+    ]
+    .map(|ben| {
+        let ana = format!("<p>Yes!</p><blockquote>{ben}</blockquote>");
+        [(Some(ben.to_owned()), None), (Some(ana), None)]
+    });
+    let text = [
+        "Would Tuesday suit you?\n\n> 10 to 12 people & more\n\nBen\n",
+        "See www.example.com, https://example.com/?a=1&b=2 or ben@example.org\n",
+        "שלום Ana,\n\n12 - 3?\nHello שלום\n",
+    ]
+    .map(|ben| {
+        let quote: String = ben.lines().map(|line| format!("> {line}\n")).collect();
+        let ana = format!("Yes!\n\nBen wrote:\n{quote}");
+        [(None, Some(ben.to_owned())), (None, Some(ana))]
+    });
+    // An answer in HTML to a message of plain text.
+    let mixed = [
+        (None, Some("Would Tuesday\nsuit you?\n".to_owned())),
+        (
+            Some("<p>Yes!</p><blockquote>Would Tuesday<br>suit you?</blockquote>".to_owned()),
+            None,
+        ),
+    ];
+    let all = html.into_iter().chain(text).chain([mixed]);
+    for (number, bodies) in all.enumerate() {
+        let quoted = format!("{:?}", bodies[0]);
+        assert!(folds(&inbox, number as i64, "Re: Plan", bodies), "{quoted}");
+    }
+}
+
+fn meeting() -> [(Option<String>, Option<String>); 2] {
+    let ben = "<p>Would Tuesday or Wednesday suit you?</p>".to_owned();
+    let ana = format!("<p>Tuesday!</p><blockquote>{ben}</blockquote>");
+    [(Some(ben), None), (Some(ana), None)]
+}
+
+fn opened_message(inbox: &Inbox, row: &MailMessage) -> MailMessage {
+    inbox
+        .runtime
+        .block_on(inbox.core.load_conversation(row, None))
+        .unwrap()
+        .messages
+        .remove(0)
+}
+
+fn wait_until_found(inbox: &Inbox, row: &MailMessage) {
+    for _ in 0..2_000 {
+        if inbox.core.repeated_ends.found(i64::from(row.id)).is_some() {
+            return;
+        }
+        inbox
+            .runtime
+            .block_on(async { tokio::time::sleep(Duration::from_millis(5)).await });
+    }
+    panic!("the search never found it");
+}
+
+/// What the list and the reader do when a row opens: the search for the
+/// message before ends, and what was unread there is forgotten.
+fn show(inbox: &Inbox, row: &MailMessage) {
+    inbox
+        .core
+        .repeated_ends
+        .show(row.thread_id.unwrap(), None, &[], Default::default());
+}
+
+fn set_unread(inbox: &Inbox, id: i64) {
+    inbox
+        .runtime
+        .block_on(inbox.core.file_core().db.write(move |conn| {
+            conn.execute("UPDATE messages SET is_read=0 WHERE id=?1", [id])?;
+            Ok(())
+        }))
+        .unwrap();
+}
+
+fn mark_opened(inbox: &Inbox, row: &MailMessage) {
+    let target = MailTarget::Thread(row.thread_id.unwrap());
+    inbox
+        .runtime
+        .block_on(inbox.core.mark_opened(target))
+        .unwrap();
+}
+
+/// The reader shows the row's message, and all of its text.
+fn on_screen(inbox: &Inbox, row: &MailMessage) {
+    let ends = &inbox.core.repeated_ends;
+    ends.shown(i64::from(row.id), Some(&Default::default()));
+}
+
+/// Whether the newest message of a conversation repeats an earlier one, once
+/// the search for that is over.
+fn repeats(inbox: &Inbox, row: &MailMessage) -> bool {
+    let wait = Duration::from_secs(20);
+    let loaded = inbox
+        .runtime
+        .block_on(inbox.core.load_stored_conversation(row, wait))
+        .unwrap()
+        .unwrap();
+    loaded.messages.last().unwrap().repeated_end.html.is_some()
+}
+
+/// Opening a conversation marks all of it as read, often before the search
+/// begins. A message in it that nobody has read yet isn't folded away for
+/// that, until the conversation opens again.
+#[test]
+fn a_quote_of_a_message_that_was_unread_shows_whole_at_first() {
+    let inbox = inbox();
+    let other = reply_row(&inbox, 1, "Re: Plan", meeting());
+    // Marked before the search, and after it.
+    for (number, first) in [(2, true), (3, false)] {
+        let row = reply_row(&inbox, number, "Re: Plan", meeting());
+        set_unread(&inbox, row.thread_id.unwrap());
+        set_unread(&inbox, i64::from(row.id));
+        show(&inbox, &row);
+        if first {
+            mark_opened(&inbox, &row);
+        }
+        assert!(!repeats(&inbox, &row), "marked first: {first}");
+        if !first {
+            mark_opened(&inbox, &row);
+        }
+        // Loaded again, as after a sync, and chosen again in the list.
+        show(&inbox, &row);
+        assert!(!repeats(&inbox, &row), "marked first: {first}");
+
+        on_screen(&inbox, &row);
+        show(&inbox, &other);
+        show(&inbox, &row);
+        assert!(repeats(&inbox, &row), "marked first: {first}");
+    }
+}
+
+/// A conversation can open at another message than the unread one, or than the
+/// one that quotes it. Until the text of the first was on the screen, the quote
+/// of it stays open.
+#[test]
+fn a_quote_of_a_message_that_never_showed_stays_whole() {
+    let inbox = inbox();
+    let other = reply_row(&inbox, 1, "Re: Plan", meeting());
+    let visit = |row: &MailMessage| {
+        show(&inbox, &other);
+        show(&inbox, row);
+    };
+    // Then the message shows, or the answer with all of the quote.
+    for (number, shows_quote) in [(2, false), (3, true)] {
+        let row = reply_row(&inbox, number, "Re: Plan", meeting());
+        let ben = row.thread_id.unwrap();
+        set_unread(&inbox, ben);
+        show(&inbox, &row);
+        mark_opened(&inbox, &row);
+        let ends = &inbox.core.repeated_ends;
+        // Another one shows, and one whose text isn't there yet.
+        ends.shown(9_999, Some(&Default::default()));
+        ends.shown(ben, None);
+        for _ in 0..2 {
+            visit(&row);
+            assert!(!repeats(&inbox, &row), "with its quote: {shows_quote}");
+        }
+        if shows_quote {
+            on_screen(&inbox, &row);
+        } else {
+            ends.shown(ben, Some(&Default::default()));
+        }
+        assert!(!repeats(&inbox, &row), "with its quote: {shows_quote}");
+        visit(&row);
+        assert!(repeats(&inbox, &row), "with its quote: {shows_quote}");
+    }
+}
+
+/// Of the message that never showed, the answer quotes only the beginning.
+#[test]
+fn a_message_that_showed_in_part_is_not_known() {
+    let inbox = inbox();
+    let other = reply_row(&inbox, 1, "Re: Plan", meeting());
+    let [(ben, _), ana] = meeting();
+    let longer = ben.map(|ben| format!("{ben}<p>Bring the keys.</p>"));
+    let row = reply_row(&inbox, 2, "Re: Plan", [(longer, None), ana]);
+    let ben = row.thread_id.unwrap();
+    set_unread(&inbox, ben);
+    show(&inbox, &row);
+    mark_opened(&inbox, &row);
+    assert!(!repeats(&inbox, &row));
+    on_screen(&inbox, &row);
+    show(&inbox, &other);
+    show(&inbox, &row);
+    assert!(!repeats(&inbox, &row));
+    // Then all of it shows.
+    let ends = &inbox.core.repeated_ends;
+    ends.shown(ben, Some(&Default::default()));
+    show(&inbox, &other);
+    show(&inbox, &row);
+    assert!(repeats(&inbox, &row));
+}
+
+/// A body can be stored anew, as when a message downloads again.
+#[test]
+fn what_was_found_holds_for_the_bodies_that_were_compared() {
+    let inbox = inbox();
+    let changed = |html: String| html.replace("Wednesday", "Thursday");
+    for (number, of_reply) in [(1, false), (2, true)] {
+        let row = reply_row(&inbox, number, "Re: Plan", meeting());
+        show(&inbox, &row);
+        assert!(repeats(&inbox, &row));
+        let [(ben, _), (ana, _)] = meeting();
+        let (id, html) = if of_reply {
+            (i64::from(row.id), ana)
+        } else {
+            (row.thread_id.unwrap(), ben)
+        };
+        let before = opened_message(&inbox, &row);
+        let html = changed(html.unwrap());
+        inbox
+            .runtime
+            .block_on(inbox.core.file_core().db.write(move |conn| {
+                conn.execute(
+                    "UPDATE message_bodies SET html_body=?2 WHERE message_id=?1",
+                    (id, html),
+                )?;
+                Ok(())
+            }))
+            .unwrap();
+        // What is known of the reply's old body doesn't fold a new one, neither
+        // kept from before nor found for it since.
+        if of_reply {
+            let mut loaded = [opened_message(&inbox, &row)];
+            let folds = |message: &MailMessage, end: &RepeatedEnd| {
+                kept_messages::shown_end(message, end, Default::default()).is_some()
+            };
+            let end = inbox.core.repeated_ends.found(id).unwrap();
+            assert!(folds(&before, &end) && folds(&before, &before.repeated_end));
+            assert!(!folds(&loaded[0], &end));
+            let mut kept = kept_messages::KeptMessages::default();
+            kept.open.open(row.id, true);
+            kept_messages::keep_bodies(&kept, &[before], &mut loaded);
+            assert_eq!(loaded[0].repeated_end, end);
+            assert!(!folds(&loaded[0], &loaded[0].repeated_end));
+        }
+        assert!(!repeats(&inbox, &row), "of the reply: {of_reply}");
+    }
+}
+
+/// Plain text in the other font is another body.
+#[test]
+fn what_was_found_is_looked_for_again_in_the_other_font() {
+    let inbox = inbox();
+    let ben = "Would Tuesday or Wednesday suit you?\n";
+    let ana = format!("Tuesday!\n\n> {ben}");
+    let text = |text: &str| (None, Some(text.to_owned()));
+    let row = reply_row(&inbox, 0, "Re: Plan", [text(ben), text(&ana)]);
+    show(&inbox, &row);
+    let wait = Duration::from_secs(20);
+    let folds = || {
+        let loaded = inbox
+            .runtime
+            .block_on(inbox.core.load_stored_conversation(&row, wait))
+            .unwrap()
+            .unwrap();
+        let message = loaded.messages.last().unwrap();
+        kept_messages::shown_end(message, &message.repeated_end, Default::default()).is_some()
+    };
+    for fixed_width in [false, true, false] {
+        crate::plain_text_view::apply_settings(Default::default(), fixed_width);
+        assert!(folds(), "fixed width: {fixed_width}");
+    }
+}
+
+/// It would take as long the next time.
+#[test]
+fn a_comparison_that_took_too_long_is_not_made_again() {
+    let inbox = inbox();
+    let row = reply_row(&inbox, 0, "Re: Plan", meeting());
+    show(&inbox, &row);
+    assert!(repeats(&inbox, &row));
+    let (id, ends) = (i64::from(row.id), &inbox.core.repeated_ends);
+    ends.took_too_long(id);
+    assert!(ends.found(id).is_none());
+    assert!(!repeats(&inbox, &row));
+    // In other colors it is another one.
+    let mut colors = crate::message_appearance::EmailAppearance::default();
+    colors.dark = !colors.dark;
+    ends.show(row.thread_id.unwrap(), None, &[], colors);
+    assert!(repeats(&inbox, &row));
+}
+
+/// What was found in other colors doesn't fold.
+#[test]
+fn what_was_found_holds_for_the_colors_that_were_compared() {
+    let inbox = inbox();
+    let row = reply_row(&inbox, 0, "Re: Plan", meeting());
+    show(&inbox, &row);
+    assert!(repeats(&inbox, &row));
+    let message = opened_message(&inbox, &row);
+    let end = &message.repeated_end;
+    let mut colors = crate::message_appearance::EmailAppearance::default();
+    assert!(kept_messages::shown_end(&message, end, colors).is_some());
+    colors.dark = !colors.dark;
+    assert!(kept_messages::shown_end(&message, end, colors).is_none());
+    let (thread, ends) = (row.thread_id.unwrap(), &inbox.core.repeated_ends);
+    ends.show(thread, None, &[], colors);
+    assert!(ends.found(i64::from(row.id)).is_none());
+}
+
+/// One's own message is known, however the server has it.
+#[test]
+fn a_quote_of_what_one_sent_folds_unread_too() {
+    let inbox = inbox();
+    let row = reply_row(&inbox, 0, "Re: Plan", meeting());
+    let first = row.thread_id.unwrap();
+    set_unread(&inbox, first);
+    inbox
+        .runtime
+        .block_on(inbox.core.file_core().db.write(move |conn| {
+            conn.execute("UPDATE messages SET is_outgoing=1 WHERE id=?1", [first])?;
+            Ok(())
+        }))
+        .unwrap();
+    show(&inbox, &row);
+    assert!(repeats(&inbox, &row));
+}
+
+/// A conversation that opens notes by itself what is unread in it, whoever
+/// marks it as read afterwards.
+#[test]
+fn a_conversation_that_opens_notes_what_is_unread() {
+    let inbox = inbox();
+    let mut row = reply_row(&inbox, 0, "Re: Plan", meeting());
+    row.message_id = None;
+    set_unread(&inbox, row.thread_id.unwrap());
+    show(&inbox, &row);
+    inbox
+        .runtime
+        .block_on(inbox.core.load_conversation(&row, None))
+        .unwrap();
+    let target = MailTarget::Thread(row.thread_id.unwrap());
+    let read = flectar_mail_core::models::ActionKind::MarkRead;
+    let marked = inbox.core.perform_on_each(read, vec![target], None);
+    inbox.runtime.block_on(marked).remove(0).unwrap();
+    assert!(!repeats(&inbox, &row));
+}
+
+/// One in a window of its own is noted there, until that opens again.
+#[cfg(desktop)]
+#[test]
+fn what_was_unread_in_a_window_stays_noted_while_it_is_open() {
+    let inbox = inbox();
+    let row = reply_row(&inbox, 0, "Re: Plan", meeting());
+    let other = reply_row(&inbox, 1, "Re: Plan", meeting());
+    let (thread, ends) = (row.thread_id.unwrap(), &inbox.core.repeated_ends);
+    set_unread(&inbox, thread);
+    show(&inbox, &other);
+    ends.show_in_window(thread, Default::default());
+    mark_opened(&inbox, &row);
+    let main = other.thread_id.unwrap() + 100;
+    ends.show(main, None, &[thread], Default::default());
+    assert!(!repeats(&inbox, &row));
+    on_screen(&inbox, &row);
+    ends.show_in_window(thread, Default::default());
+    assert!(repeats(&inbox, &row));
+}
+
+#[test]
+fn a_quote_of_a_message_that_was_read_folds_in_an_unread_one() {
+    let inbox = inbox();
+    let row = reply_row(&inbox, 0, "Re: Plan", meeting());
+    set_unread(&inbox, i64::from(row.id));
+    show(&inbox, &row);
+    mark_opened(&inbox, &row);
+    assert!(repeats(&inbox, &row));
+}
+
+/// What was found is no longer true once the user marks the message that is
+/// repeated as unread.
+#[test]
+fn a_quote_shows_whole_again_once_its_message_is_marked_unread() {
+    let inbox = inbox();
+    let row = reply_row(&inbox, 0, "Re: Plan", meeting());
+    show(&inbox, &row);
+    assert!(repeats(&inbox, &row));
+    set_unread(&inbox, row.thread_id.unwrap());
+    assert!(!repeats(&inbox, &row));
+}
+
+/// On a slow device the search can take longer than a message waits for it.
+#[test]
+fn a_message_whose_search_was_late_folds_the_next_time_and_not_on_screen() {
+    let inbox = inbox();
+    let row = reply_row(&inbox, 0, "Re: Plan", meeting());
+    let turn = inbox.runtime.block_on(inbox.core.repeated_ends.turn.lock());
+    let first = opened_message(&inbox, &row);
+    assert!(first.repeated_end.html.is_none());
+    // The same message loads again meanwhile, and its search goes on.
+    assert!(opened_message(&inbox, &row).repeated_end.html.is_none());
+    drop(turn);
+    wait_until_found(&inbox, &row);
+    let second = opened_message(&inbox, &row);
+    assert!(second.repeated_end.html.is_some());
+
+    // Loaded again while it shows, it stays as it is.
+    let mut kept = kept_messages::KeptMessages::default();
+    kept.open.open(row.id, true);
+    let mut loaded = [second];
+    kept_messages::keep_bodies(&kept, std::slice::from_ref(&first), &mut loaded);
+    assert!(loaded[0].repeated_end.html.is_none());
+}
+
+/// The first page of the list brings the message it opens along.
+#[test]
+fn a_message_that_opens_with_the_list_is_not_searched() {
+    let inbox = inbox();
+    let row = reply_row(&inbox, 0, "Re: Plan", meeting());
+    let with_the_list = || {
+        inbox
+            .runtime
+            .block_on(inbox.core.load_stored_conversation(&row, Duration::ZERO))
+            .unwrap()
+            .unwrap()
+            .messages
+            .remove(0)
+    };
+    assert!(with_the_list().repeated_end.html.is_none());
+    inbox
+        .runtime
+        .block_on(async { tokio::time::sleep(Duration::from_millis(200)).await });
+    assert!(inbox.core.repeated_ends.found(i64::from(row.id)).is_none());
+    // What is known by then folds.
+    opened_message(&inbox, &row);
+    wait_until_found(&inbox, &row);
+    assert!(with_the_list().repeated_end.html.is_some());
+}
+
+#[test]
+fn the_search_for_a_message_ends_when_another_one_opens() {
+    let inbox = inbox();
+    let left = reply_row(&inbox, 0, "Re: Plan", meeting());
+    let next = reply_row(&inbox, 1, "Re: Plan", meeting());
+    let turn = inbox.runtime.block_on(inbox.core.repeated_ends.turn.lock());
+    opened_message(&inbox, &left);
+    opened_message(&inbox, &next);
+    drop(turn);
+    wait_until_found(&inbox, &next);
+    assert!(inbox.core.repeated_ends.found(i64::from(left.id)).is_none());
+}
+
+/// Archive takes a conversation's mail out of the folder whose list shows it,
+/// also from a window of its own, and has no use where that mail is archived.
+#[test]
+fn archive_takes_the_mail_of_the_folder_a_list_shows() {
+    use crate::mail_limits::of as limits;
+    let (inbox, events) = inbox_with_events();
+    write(
+        &inbox,
+        "INSERT INTO folders (id,account_id,path,role) VALUES (3,1,'Projects',NULL),(4,1,'Archive','archive');
+         INSERT INTO messages (id,account_id,thread_id,folder_id,uid,subject,from_addr,date,is_read,body_state)
+         VALUES (3,1,1,3,3,'Re: Quarterly plan','sender@example.test',3,1,'cached');
+         UPDATE threads SET message_count=2, last_message_at=3 WHERE id=1;",
+    );
+    let homes = || {
+        let core = inbox.core.file_core();
+        let homes = core.db.read(|conn| {
+            let mut statement =
+                conn.prepare("SELECT folder_id FROM messages WHERE thread_id = 1 ORDER BY id")?;
+            let homes = statement.query_map([], |row| row.get(0))?;
+            Ok(homes.collect::<Result<Vec<i64>, _>>()?)
+        });
+        inbox.runtime.block_on(homes).unwrap()
+    };
+    let row = list(&inbox, Scope::Folder(3));
+    assert!(!limits(&row).no_archive);
+    inbox.app.global::<ReaderWindows>().invoke_open(row.id);
+    reader_window::load_now(1, &inbox.runtime);
+    // The window stays with its list while the main one shows another.
+    list(&inbox, Scope::UNIFIED_INBOX);
+    reader_window::list_changed();
+    window(1).invoke_message_action("archive".into());
+    until(&inbox, &events, || homes() == [1, 4]);
+
+    // Sent also lists conversations with mail in the Inbox, which goes.
+    write(
+        &inbox,
+        "INSERT INTO folders (id,account_id,path,role) VALUES (5,1,'Sent','sent');
+         UPDATE messages SET folder_id = 5 WHERE id = 3;",
+    );
+    let row = list(&inbox, Scope::Unified(StandardMailbox::Sent));
+    assert!(!limits(&row).no_archive);
+    // Archive lists none of those.
+    write(
+        &inbox,
+        "UPDATE messages SET folder_id = 4 WHERE thread_id = 1",
+    );
+    let row = list(&inbox, Scope::Unified(StandardMailbox::Archive));
+    assert!(limits(&row).no_archive && limits(&row).archives_nothing);
+    reader_window::close_all();
+}
+
+/// The reader offers Reply to list for the address in To that the original
+/// kept on this device names, and the reply goes there alone.
+#[test]
+fn reply_to_list_answers_older_mail_from_its_kept_original() {
+    let inbox = inbox();
+    let original = inbox._dir.path().join("kept.eml");
+    std::fs::write(
+        &original,
+        "From: Ana <ana@example.org>\r\n\
+         To: Users@lists.example\r\n\
+         List-Post: <mailto:users@lists.example>\r\n\
+         Subject: Invoice\r\n\
+         \r\n\
+         Hello list.\r\n",
+    )
+    .unwrap();
+    let original = original.to_string_lossy().into_owned();
+    let list = "Users@lists.example";
+    let open = |id, from, to| open_message(&inbox, id, from, to, None, Some(original.clone()));
+    let listed = open(3, "ana@example.org", list);
+    assert_eq!(listed.reply_list.as_deref(), Some(list));
+    let source = inbox
+        .runtime
+        .block_on(inbox.core.load_compose_source(&listed, Some(3)))
+        .unwrap();
+    assert_eq!(source.reply_list.as_deref(), Some(list));
+
+    // A message that isn't to the list, and one's own to it, which Reply
+    // follows up with the list.
+    let own = "fixture@example.test";
+    assert_eq!(open(4, "ana@example.org", own).reply_list, None);
+    assert_eq!(open(5, own, list).reply_list, None);
 }

@@ -152,7 +152,7 @@ async fn graph_series_keeps_default_reminder_and_patches_only_the_edited_categor
             .minutes,
         vec![15]
     );
-    sync_calendar(&core.calendar_db, &mock.token, 1, 1, "calendar-1")
+    sync_calendar(&core.calendar_db, &mock.token, 1, 1, "calendar-1", &[])
         .await
         .unwrap();
     let opened = core
@@ -254,7 +254,7 @@ async fn oversized_editor_metadata_does_not_block_delta_progress() {
     let html = format!("<p>{}</p>", "long notes ".repeat(30_000));
     assert!(html.len() > 256 * 1024);
     let categories = (0..40).map(|i| format!("Category {i}")).collect::<Vec<_>>();
-    let mut large = event("large", "2026-12-07T09:00:00");
+    let mut large = event_in("large", 5);
     large["body"] = json!({"contentType": "html", "content": html});
     large["categories"] = json!(categories);
     let mut mock = MockGraph::start(vec![
@@ -273,7 +273,7 @@ async fn oversized_editor_metadata_does_not_block_delta_progress() {
         })),
     ])
     .await;
-    sync_calendar(&core.calendar_db, &mock.token, 1, 1, "calendar-1")
+    sync_calendar(&core.calendar_db, &mock.token, 1, 1, "calendar-1", &[])
         .await
         .unwrap();
     core.calendar_db
@@ -300,9 +300,10 @@ async fn oversized_editor_metadata_does_not_block_delta_progress() {
         })
         .await
         .unwrap();
-    let (_, fresh) = sync_calendar(&core.calendar_db, &mock.token, 1, 1, "calendar-1")
+    let fresh = sync_calendar(&core.calendar_db, &mock.token, 1, 1, "calendar-1", &[])
         .await
-        .unwrap();
+        .unwrap()
+        .new_events;
     assert_eq!(fresh.len(), 1, "a subsequent delta still advances");
     core.calendar_db
         .read(|conn| {
@@ -344,7 +345,7 @@ async fn failed_next_link_keeps_the_last_complete_delta_token_and_replays_safely
             repo::caldav::set_sync_state(
                 conn,
                 1,
-                None,
+                Some(&(now_ms() + WINDOW_FUTURE_MS).to_string()),
                 Some("https://graph.microsoft.com/v1.0/delta/last-complete"),
                 1234,
             )
@@ -373,7 +374,7 @@ async fn failed_next_link_keeps_the_last_complete_delta_token_and_replays_safely
         Response::json(second_page),
     ])
     .await;
-    let error = sync_calendar(&core.calendar_db, &mock.token, 1, 1, "calendar-1")
+    let error = sync_calendar(&core.calendar_db, &mock.token, 1, 1, "calendar-1", &[])
         .await
         .unwrap_err();
     assert!(matches!(error, CoreError::Network(_)));
@@ -400,7 +401,7 @@ async fn failed_next_link_keeps_the_last_complete_delta_token_and_replays_safely
         })
         .await
         .unwrap();
-    sync_calendar(&core.calendar_db, &mock.token, 1, 1, "calendar-1")
+    sync_calendar(&core.calendar_db, &mock.token, 1, 1, "calendar-1", &[])
         .await
         .unwrap();
     core.calendar_db
@@ -471,7 +472,7 @@ async fn locally_authored_graph_series_stays_editable_after_pull_and_patches_the
     ])
     .await;
     push(&core.calendar_db, &mock.token).await;
-    sync_calendar(&core.calendar_db, &mock.token, 1, 1, "calendar-1")
+    sync_calendar(&core.calendar_db, &mock.token, 1, 1, "calendar-1", &[])
         .await
         .unwrap();
     let listed = core
@@ -661,7 +662,7 @@ async fn all_day_graph_instances_keep_date_identity_without_inventing_editor_ove
     ])
     .await;
     push(&core.calendar_db, &mock.token).await;
-    sync_calendar(&core.calendar_db, &mock.token, 1, 1, "calendar-1")
+    sync_calendar(&core.calendar_db, &mock.token, 1, 1, "calendar-1", &[])
         .await
         .unwrap();
     let details = core
@@ -702,7 +703,7 @@ async fn all_day_graph_instances_keep_date_identity_without_inventing_editor_ove
         })
         .await
         .unwrap();
-    sync_calendar(&core.calendar_db, &mock.token, 1, 1, "calendar-1")
+    sync_calendar(&core.calendar_db, &mock.token, 1, 1, "calendar-1", &[])
         .await
         .unwrap();
     assert!(
@@ -1217,7 +1218,7 @@ async fn html_anchor_meeting_link_survives_pull_and_editor_round_trip() {
         "value":[remote], "@odata.deltaLink":"https://graph.microsoft.com/v1.0/delta/html",
     }))])
     .await;
-    sync_calendar(&core.calendar_db, &mock.token, 1, 1, "calendar-1")
+    sync_calendar(&core.calendar_db, &mock.token, 1, 1, "calendar-1", &[])
         .await
         .unwrap();
     core.calendar_db
@@ -1309,7 +1310,7 @@ async fn recurring_occurrences_inherit_fields_from_same_page_series_master() {
         "@odata.deltaLink": "https://graph.microsoft.com/v1.0/delta/recurring",
     }))])
     .await;
-    sync_calendar(&core.calendar_db, &mock.token, 1, 1, "calendar-1")
+    sync_calendar(&core.calendar_db, &mock.token, 1, 1, "calendar-1", &[])
         .await
         .unwrap();
     core.calendar_db
@@ -1433,7 +1434,7 @@ async fn recurring_occurrences_inherit_from_series_master_on_later_page() {
         })),
     ])
     .await;
-    sync_calendar(&core.calendar_db, &mock.token, 1, 1, "calendar-1")
+    sync_calendar(&core.calendar_db, &mock.token, 1, 1, "calendar-1", &[])
         .await
         .unwrap();
     core.calendar_db
@@ -1478,7 +1479,7 @@ async fn incremental_occurrence_without_master_in_delta_fetches_series_master() 
             repo::caldav::set_sync_state(
                 conn,
                 1,
-                None,
+                Some(&(now_ms() + WINDOW_FUTURE_MS).to_string()),
                 Some("https://graph.microsoft.com/v1.0/delta/existing"),
                 1000,
             )
@@ -1517,7 +1518,7 @@ async fn incremental_occurrence_without_master_in_delta_fetches_series_master() 
         Response::json(master),
     ])
     .await;
-    sync_calendar(&core.calendar_db, &mock.token, 1, 1, "calendar-1")
+    sync_calendar(&core.calendar_db, &mock.token, 1, 1, "calendar-1", &[])
         .await
         .unwrap();
     core.calendar_db
@@ -1545,7 +1546,7 @@ async fn incremental_master_lookup_handles_404_and_propagates_server_error() {
             repo::caldav::set_sync_state(
                 conn,
                 1,
-                None,
+                Some(&(now_ms() + WINDOW_FUTURE_MS).to_string()),
                 Some("https://graph.microsoft.com/v1.0/delta/initial"),
                 1000,
             )
@@ -1589,11 +1590,11 @@ async fn incremental_master_lookup_handles_404_and_propagates_server_error() {
     ])
     .await;
 
-    sync_calendar(&core.calendar_db, &mock.token, 1, 1, "calendar-1")
+    sync_calendar(&core.calendar_db, &mock.token, 1, 1, "calendar-1", &[])
         .await
         .unwrap();
 
-    let err = sync_calendar(&core.calendar_db, &mock.token, 1, 1, "calendar-1")
+    let err = sync_calendar(&core.calendar_db, &mock.token, 1, 1, "calendar-1", &[])
         .await
         .unwrap_err();
     assert!(matches!(err, CoreError::Network(_)));
@@ -1673,7 +1674,7 @@ async fn recurring_exception_preserves_explicitly_empty_fields() {
         "@odata.deltaLink": "https://graph.microsoft.com/v1.0/delta/first"
     }))])
     .await;
-    sync_calendar(&core.calendar_db, &mock.token, 1, 1, "calendar-1")
+    sync_calendar(&core.calendar_db, &mock.token, 1, 1, "calendar-1", &[])
         .await
         .unwrap();
     assert_eq!(mock.finish().await.len(), 1);
@@ -1725,7 +1726,7 @@ async fn recurring_exception_replay_without_master_keeps_stored_values() {
         })),
     ])
     .await;
-    sync_calendar(&core.calendar_db, &mock.token, 1, 1, "calendar-1")
+    sync_calendar(&core.calendar_db, &mock.token, 1, 1, "calendar-1", &[])
         .await
         .unwrap();
     let (first, reminder) = stored_exception(&core.calendar_db).await;
@@ -1736,9 +1737,10 @@ async fn recurring_exception_replay_without_master_keeps_stored_values() {
         Some("https://meet.google.com/abc-defg-hij")
     );
     assert_eq!(reminder, Some(15));
-    let (_, fresh) = sync_calendar(&core.calendar_db, &mock.token, 1, 1, "calendar-1")
+    let fresh = sync_calendar(&core.calendar_db, &mock.token, 1, 1, "calendar-1", &[])
         .await
-        .unwrap();
+        .unwrap()
+        .new_events;
     assert!(fresh.is_empty());
     let (replay, reminder) = stored_exception(&core.calendar_db).await;
     assert_eq!(replay.ical_raw, first.ical_raw);
@@ -1746,7 +1748,7 @@ async fn recurring_exception_replay_without_master_keeps_stored_values() {
     assert_eq!(replay.event.attendees.len(), 1);
     assert_eq!(reminder, Some(15));
 
-    sync_calendar(&core.calendar_db, &mock.token, 1, 1, "calendar-1")
+    sync_calendar(&core.calendar_db, &mock.token, 1, 1, "calendar-1", &[])
         .await
         .unwrap();
     let (updated, reminder) = stored_exception(&core.calendar_db).await;
@@ -1759,7 +1761,7 @@ async fn recurring_exception_replay_without_master_keeps_stored_values() {
     assert!(raw.contains("CATEGORIES:Work"));
     assert!(raw.contains("X-ALT-DESC"));
 
-    sync_calendar(&core.calendar_db, &mock.token, 1, 1, "calendar-1")
+    sync_calendar(&core.calendar_db, &mock.token, 1, 1, "calendar-1", &[])
         .await
         .unwrap();
     let (cleared, reminder) = stored_exception(&core.calendar_db).await;
@@ -1804,7 +1806,7 @@ async fn later_pages_can_remove_pending_instances_and_bring_a_series_back() {
         })),
     ])
     .await;
-    sync_calendar(&core.calendar_db, &mock.token, 1, 1, "calendar-1")
+    sync_calendar(&core.calendar_db, &mock.token, 1, 1, "calendar-1", &[])
         .await
         .unwrap();
     // Neither a removed occurrence nor an explicitly blank subject needs a GET.
@@ -1812,4 +1814,345 @@ async fn later_pages_can_remove_pending_instances_and_bring_a_series_back() {
     let (row, _) = stored_exception(&core.calendar_db).await;
     assert_eq!(row.caldav_href.as_deref(), Some("instance"));
     assert_eq!(row.event.summary, None);
+}
+
+/// `event` in `days` days.
+fn event_in(id: &str, days: i64) -> serde_json::Value {
+    let at = chrono::DateTime::from_timestamp_millis(now_ms() + days * DAY_MS).unwrap();
+    event(id, &at.format("%Y-%m-%dT%H:%M:%S").to_string())
+}
+
+fn round(events: Vec<serde_json::Value>, link: &str) -> Response {
+    Response::json(json!({
+        "value": events,
+        "@odata.deltaLink": format!("https://graph.microsoft.com/v1.0/delta/{link}"),
+    }))
+}
+
+/// The ids of the events here, and the days left ahead in the window.
+async fn held(db: &Db) -> (Vec<String>, Option<i64>) {
+    db.read(|conn| {
+        let ids = conn
+            .prepare(
+                "SELECT caldav_href FROM calendar_events
+                 WHERE calendar_id = 1 AND deleted = 0 ORDER BY caldav_href",
+            )?
+            .query_map([], |row| row.get(0))?
+            .collect::<rusqlite::Result<_>>()?;
+        let until = repo::caldav::sync_state(conn, 1)?.0;
+        let left = until.map(|until| (until.parse::<i64>().unwrap() - now_ms()) / DAY_MS);
+        Ok((ids, left))
+    })
+    .await
+    .unwrap()
+}
+
+/// The window has `days` days left ahead, or isn't known, as in an account
+/// from before it was noted.
+async fn window_left(db: &Db, days: Option<i64>) {
+    let until = days.map(|days| (now_ms() + days * DAY_MS).to_string());
+    db.write(move |conn| {
+        conn.execute("UPDATE calendars SET ctag = ?1", [until])?;
+        Ok(())
+    })
+    .await
+    .unwrap();
+}
+
+async fn change(db: &Db, sql: &'static str) {
+    db.write(move |conn| Ok(conn.execute_batch(sql)?))
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
+async fn the_window_moves_on_when_too_little_is_left_ahead() {
+    // The last is from a clock that was months ahead.
+    for left in [Some(364), None, Some(402)] {
+        let (_temp, core) = core().await;
+        let db = &core.calendar_db;
+        let mut mock = MockGraph::start(vec![
+            round(vec![event_in("soon", 7)], "first"),
+            round(vec![], "second"),
+            round(vec![event_in("new", 8)], "third"),
+            round(
+                vec![
+                    event_in("soon", 7),
+                    event_in("new", 8),
+                    event_in("far", 390),
+                ],
+                "fourth",
+            ),
+            round(vec![], "fifth"),
+        ])
+        .await;
+        let sync = || async {
+            sync_connection(db, &mock.token, 1, 1, &[])
+                .await
+                .unwrap()
+                .new_events
+                .into_iter()
+                .filter_map(|event| event.summary)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(sync().await, Vec::<String>::new());
+        assert_eq!(held(db).await, (vec!["soon".into()], Some(399)));
+
+        // A window that isn't due stays.
+        window_left(db, Some(366)).await;
+        sync().await;
+        assert_eq!(held(db).await, (vec!["soon".into()], Some(365)));
+
+        window_left(db, left).await;
+        // Of the new window's events, none is told of.
+        assert_eq!(sync().await, ["new"]);
+        let all = vec!["far".into(), "new".into(), "soon".into()];
+        assert_eq!(held(db).await, (all, Some(399)));
+        sync().await;
+        let requests = mock.finish().await;
+        let asked: Vec<&str> = requests
+            .iter()
+            .map(|request| request.path.as_str())
+            .collect();
+        assert!(asked[2].ends_with("/delta/second"), "{asked:?}");
+        assert!(asked[3].contains("calendarView/delta?startDateTime="));
+        assert!(asked[4].ends_with("/delta/fourth"), "{asked:?}");
+        for request in &requests {
+            let headers = &request.headers;
+            assert!(headers.contains("outlook.body-content-type=\"html\""));
+            assert!(headers.contains("odata.maxpagesize=50"));
+        }
+    }
+}
+
+/// Outlook names none of the events that were deleted while nobody asked.
+#[tokio::test]
+async fn events_that_a_whole_round_does_not_name_go() {
+    // The first ends an old window, the second a delta link that expired.
+    for expired in [false, true] {
+        let (_temp, core) = core().await;
+        let db = &core.calendar_db;
+        let names = ["edited", "gone", "answered", "mailed", "sent", "stays"];
+        let mut before: Vec<_> = names.map(|name| event_in(name, 5)).into();
+        before.push(event_in("older", -91));
+        let occurrence = |id: &str, series: &str| {
+            let mut occurrence = event_in(id, 6);
+            occurrence["type"] = "occurrence".into();
+            occurrence["seriesMasterId"] = series.into();
+            occurrence
+        };
+        let old_round = if expired {
+            Response {
+                status: 410,
+                body: json!({"error": {"code": "SyncStateNotFound"}}),
+            }
+        } else {
+            round(vec![], "second")
+        };
+        let mut mock = MockGraph::start(vec![
+            round(before, "first"),
+            old_round,
+            round(
+                vec![event_in("stays", 5), occurrence("of-series", "series")],
+                "third",
+            ),
+            // Outlook is asked for each series made here that it didn't name.
+            Response {
+                status: 404,
+                body: json!({"error": {"code": "ErrorItemNotFound"}}),
+            },
+            Response::json(event_in("kept-series", -400)),
+            Response {
+                status: 500,
+                body: json!({"error": {"code": "InternalServerError"}}),
+            },
+        ])
+        .await;
+        sync_connection(db, &mock.token, 1, 1, &[]).await.unwrap();
+        change(
+            db,
+            "UPDATE calendar_events SET dirty = 1 WHERE caldav_href = 'edited';
+             UPDATE calendar_events SET message_id = 7 WHERE caldav_href = 'mailed';
+             INSERT INTO pending_actions (account_id, kind, payload, created_at)
+             SELECT 1, 'cal_reminders', json_object('eventId', id), 0
+             FROM calendar_events WHERE caldav_href = 'answered';
+             INSERT INTO calendar_events
+                (account_id, calendar_id, ical_uid, caldav_href, starts_at, ends_at, rrule, is_local)
+             SELECT 1, 1, href, href, starts_at - 400 * 86400000, starts_at - 400 * 86400000 + 60000,
+                    'FREQ=DAILY', 1
+             FROM (SELECT 'gone-series' href UNION ALL SELECT 'kept-series'
+                   UNION ALL SELECT 'series' UNION ALL SELECT 'unsure-series'), calendar_events
+             WHERE caldav_href = 'stays';",
+        )
+        .await;
+        let sent = db
+            .read(|conn| {
+                Ok(conn.query_row(
+                    "SELECT id FROM calendar_events WHERE caldav_href = 'sent'",
+                    [],
+                    |row| row.get::<_, i64>(0),
+                )?)
+            })
+            .await
+            .unwrap();
+        window_left(db, Some(100)).await;
+        // One that went up just now, which the server's list may not have.
+        let pushes = db
+            .read(move |conn| {
+                Ok([PendingPush {
+                    row: repo::calendar::sync_row_for(conn, sent)?.unwrap(),
+                    calendar: repo::caldav::get_calendar(conn, 1)?.unwrap(),
+                    reminders: Vec::new(),
+                    answers: Vec::new(),
+                }])
+            })
+            .await
+            .unwrap();
+        sync_calendar(db, &mock.token, 1, 1, "calendar-1", &pushes)
+            .await
+            .unwrap()
+            .renewed
+            .unwrap();
+        let asked = mock.finish().await;
+        let asked: Vec<&str> = asked[3..]
+            .iter()
+            .map(|request| request.path.as_str())
+            .collect();
+        let series = ["gone-series", "kept-series", "unsure-series"];
+        assert_eq!(asked, series.map(|id| format!("/v1.0/me/events/{id}")));
+        let left = [
+            "answered",
+            "edited",
+            "kept-series",
+            "of-series",
+            "older",
+            "sent",
+            "series",
+            "stays",
+            "unsure-series",
+        ];
+        assert_eq!(held(db).await, (left.map(str::to_owned).into(), Some(399)));
+        let mailed = db
+            .read(|conn| {
+                Ok(conn.query_row(
+                    "SELECT deleted, status FROM calendar_events WHERE message_id = 7",
+                    [],
+                    |row| Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?)),
+                )?)
+            })
+            .await
+            .unwrap();
+        assert_eq!(mailed, (1, "CANCELLED".to_owned()));
+    }
+}
+
+/// Outlook also says "removed" of an event outside the window that only
+/// changed, by its own id or that of its series.
+#[tokio::test]
+async fn an_event_outside_the_window_stays_when_outlook_calls_it_removed() {
+    let ids = [
+        "before", "inside", "ahead", "series", "ended", "running", "yearly",
+    ];
+    let removed: Vec<_> = ids
+        .iter()
+        .map(|id| json!({"id": id, "@removed": {"reason": "deleted"}}))
+        .collect();
+    // An account from before the window's end was noted can't tell.
+    for known in [true, false] {
+        let (_temp, core) = core().await;
+        let db = &core.calendar_db;
+        let occurrence = |id: &str, days: i64| {
+            let mut occurrence = event_in(id, days);
+            occurrence["type"] = "occurrence".into();
+            occurrence["seriesMasterId"] = "series".into();
+            occurrence
+        };
+        let mut rounds = vec![
+            round(
+                vec![
+                    event_in("before", -100),
+                    event_in("inside", 5),
+                    event_in("ahead", 500),
+                    occurrence("series-before", -100),
+                    occurrence("series-inside", 6),
+                    occurrence("series-ahead", 500),
+                ],
+                "first",
+            ),
+            round(removed.clone(), "second"),
+        ];
+        if !known {
+            // The new window follows at once.
+            rounds.push(round(vec![], "third"));
+        }
+        let mut mock = MockGraph::start(rounds).await;
+        sync_connection(db, &mock.token, 1, 1, &[]).await.unwrap();
+        // Series made here, which Outlook names by their own id.
+        change(
+            db,
+            "INSERT INTO calendar_events
+                (account_id, calendar_id, ical_uid, caldav_href, starts_at, ends_at, rrule, is_local)
+             SELECT 1, 1, href, href, starts_at - days * 86400000,
+                    starts_at - days * 86400000 + 60000, rule, 1
+             FROM (SELECT 'ended' href, 200 days, 'FREQ=DAILY;COUNT=3' rule
+                   UNION ALL SELECT 'running', 200, 'FREQ=DAILY'
+                   UNION ALL SELECT 'yearly', -450, 'FREQ=YEARLY'), calendar_events
+             WHERE caldav_href = 'inside';",
+        )
+        .await;
+        if !known {
+            window_left(db, None).await;
+        }
+        sync_connection(db, &mock.token, 1, 1, &[]).await.unwrap();
+        let left: Vec<String> = if known {
+            [
+                "ahead",
+                "before",
+                "ended",
+                "series-ahead",
+                "series-before",
+                "yearly",
+            ]
+            .map(str::to_owned)
+            .into()
+        } else {
+            Vec::new()
+        };
+        assert_eq!(held(db).await, (left, Some(399)));
+        assert_eq!(mock.finish().await.len(), if known { 2 } else { 3 });
+    }
+}
+
+/// What the old window brought counts when the new one doesn't begin, which
+/// is tried again.
+#[tokio::test]
+async fn a_new_window_that_fails_keeps_what_the_old_one_brought() {
+    let (_temp, core) = core().await;
+    let db = &core.calendar_db;
+    let mut mock = MockGraph::start(vec![
+        round(vec![event_in("soon", 7)], "first"),
+        round(vec![event_in("new", 8)], "second"),
+        Response {
+            status: 429,
+            body: json!({"error": {"code": "TooManyRequests"}}),
+        },
+        round(vec![], "third"),
+        round(vec![event_in("new", 8)], "fourth"),
+    ])
+    .await;
+    sync_connection(db, &mock.token, 1, 1, &[]).await.unwrap();
+    window_left(db, Some(100)).await;
+    let synced = sync_connection(db, &mock.token, 1, 1, &[]).await.unwrap();
+    assert_eq!(synced.new_events.len(), 1);
+    assert!(synced.calendar_error.is_some());
+    assert!(matches!(
+        synced.stopped,
+        Some(CoreError::RateLimited { .. })
+    ));
+    assert_eq!(held(db).await.0, ["new", "soon"]);
+
+    let synced = sync_connection(db, &mock.token, 1, 1, &[]).await.unwrap();
+    assert!(synced.stopped.is_none() && synced.calendar_error.is_none());
+    assert_eq!(held(db).await, (vec!["new".into()], Some(399)));
+    mock.finish().await;
 }

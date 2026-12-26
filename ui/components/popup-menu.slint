@@ -12,9 +12,40 @@ export { PopupMenuEntry }
 export global PopupMenuSpace {
     in-out property <length> window-width: 0px;
     in-out property <length> window-height: 0px;
+    // What the system's own bars cover at the window's edges on a phone or a
+    // tablet. They take the presses there, so what opens over a page stays
+    // clear of them, as Android's own menus do.
+    in-out property <length> covered-top: 0px;
+    in-out property <length> covered-bottom: 0px;
+    in-out property <length> covered-left: 0px;
+    in-out property <length> covered-right: 0px;
+    // Where the room between them ends, which starts at `covered-left` and
+    // `covered-top`.
+    out property <length> right: root.window-width - root.covered-right;
+    out property <length> bottom: root.window-height - root.covered-bottom;
+
+    // Where a popup goes in that room that would open at `place` of what is at
+    // `origin` in the window, with `edge` left at the room's ends if it can be.
+    // Without bars Slint would move it there itself.
+    public pure function clear-x(place: length, width: length, origin: length, edge: length) -> length {
+        return root.window-width <= 0px ? place
+            : root.within(origin + place, width, root.covered-left, root.right, edge) - origin;
+    }
+    public pure function clear-y(place: length, height: length, origin: length, edge: length) -> length {
+        return root.window-height <= 0px ? place
+            : root.within(origin + place, height, root.covered-top, root.bottom, edge) - origin;
+    }
+    // The height of a popup that would be `height` high.
+    public pure function clear-height(height: length) -> length {
+        return root.window-height <= 0px ? height : min(height, root.bottom - root.covered-top);
+    }
+    pure function within(place: length, size: length, start: length, end: length, edge: length) -> length {
+        return max(start, min(end - size, max(start + edge, min(end - edge - size, place))));
+    }
+
     // On a phone or a tablet every menu and every list has rows for a finger,
     // whatever the window's size.
-    out property <bool> touch: Platform.os == OperatingSystemType.android || Platform.os == OperatingSystemType.ios;
+    in property <bool> touch: Platform.os == OperatingSystemType.android || Platform.os == OperatingSystemType.ios;
 }
 
 // A row of the menu: a line above it when it starts another group, then the
@@ -655,6 +686,10 @@ export component PopupMenu inherits SystemMenu {
     // It grows with the system's text, as its entries do.
     in property <length> max-menu-width: max(384px, 32rem);
     in property <length> max-menu-height: 600px;
+    // Where the popup this menu is in starts in the window, as positions in a
+    // popup (`absolute-position`) count from its own corner.
+    in property <length> popup-x: 0px;
+    in property <length> popup-y: 0px;
     out property <bool> is-open: popup.is-open || root.system-menu-open;
     // `index` counts within `model` and then `model-titles` for their
     // entries, and is -1 for the others.
@@ -686,6 +721,9 @@ export component PopupMenu inherits SystemMenu {
     private property <length> anchor-bottom: 0px;
     private property <bool> prefer-above: false;
     private property <bool> context: false;
+    // Where this part is in the window.
+    private property <length> window-x: root.popup-x + root.absolute-position.x;
+    private property <length> window-y: root.popup-y + root.absolute-position.y;
 
     width: 0px;
     height: 0px;
@@ -730,8 +768,8 @@ export component PopupMenu inherits SystemMenu {
                 header: root.header,
                 label: root.label,
                 place: place,
-                x: x,
-                y: y,
+                x: root.popup-x + x,
+                y: root.popup-y + y,
                 width: width,
                 height: height,
                 align-end: root.align-end,
@@ -755,11 +793,11 @@ export component PopupMenu inherits SystemMenu {
 
     pure function fits-below(height: length) -> bool {
         return PopupMenuSpace.window-height <= 0px
-            || root.absolute-position.y + root.anchor-top + height <= PopupMenuSpace.window-height - MenuMetrics.edge-room-y;
+            || root.window-y + root.anchor-top + height <= PopupMenuSpace.bottom - MenuMetrics.edge-room-y;
     }
 
     pure function fits-above(height: length) -> bool {
-        return root.absolute-position.y + root.anchor-bottom - height >= MenuMetrics.edge-room-y;
+        return root.window-y + root.anchor-bottom - height >= PopupMenuSpace.covered-top + MenuMetrics.edge-room-y;
     }
 
     pure function opens-above(height: length) -> bool {
@@ -776,14 +814,8 @@ export component PopupMenu inherits SystemMenu {
     // Whether a menu that starts at `x` keeps a look's room to the window's
     // sides.
     pure function fits-beside(x: length, width: length) -> bool {
-        return root.absolute-position.x + x >= MenuMetrics.edge-room-x
-            && root.absolute-position.x + x + width <= PopupMenuSpace.window-width - MenuMetrics.edge-room-x;
-    }
-
-    // Moves a menu to where it keeps `room` to both edges of the window, which
-    // starts at `origin`.
-    pure function inside(place: length, size: length, origin: length, window: length, room: length) -> length {
-        return max(room - origin, min(place, window - room - size - origin));
+        return root.window-x + x >= PopupMenuSpace.covered-left + MenuMetrics.edge-room-x
+            && root.window-x + x + width <= PopupMenuSpace.right - MenuMetrics.edge-room-x;
     }
 
     // With room to keep at the window's sides, a menu that has none on one side
@@ -792,16 +824,14 @@ export component PopupMenu inherits SystemMenu {
         let x = root.align-end ? root.anchor-end - width : root.anchor-start;
         if MenuMetrics.edge-room-x > 0px && PopupMenuSpace.window-width > 0px && !root.fits-beside(x, width) {
             let other = root.align-end ? root.anchor-start : root.anchor-end - width;
-            return root.fits-beside(other, width) ? other
-                : root.inside(x, width, root.absolute-position.x, PopupMenuSpace.window-width, MenuMetrics.edge-room-x);
+            if root.fits-beside(other, width) { return other; }
         }
-        return x;
+        return PopupMenuSpace.clear-x(x, width, root.window-x, MenuMetrics.edge-room-x);
     }
 
     pure function menu-y(height: length) -> length {
         let y = root.opens-above(height) ? root.anchor-bottom - height : root.anchor-top;
-        return MenuMetrics.edge-room-y > 0px && PopupMenuSpace.window-height > 0px
-            ? root.inside(y, height, root.absolute-position.y, PopupMenuSpace.window-height, MenuMetrics.edge-room-y) : y;
+        return PopupMenuSpace.clear-y(y, height, root.window-y, MenuMetrics.edge-room-y);
     }
 
     // Opens the menu of the entry the pointer last came to beside this one, or
@@ -818,10 +848,11 @@ export component PopupMenu inherits SystemMenu {
         // With a second menu beside the first the popup covers the window, and
         // the menus have their places in it. Of two popups Slint tells only the
         // last one about the pointer, which has to go from one to the other.
-        x: MenuMetrics.second-beside && root.has-room ? -root.absolute-position.x : root.menu-x(self.width);
-        y: MenuMetrics.second-beside && root.has-room ? -root.absolute-position.y : root.menu-y(self.height);
+        x: MenuMetrics.second-beside && root.has-room ? -root.window-x : root.menu-x(self.width);
+        y: MenuMetrics.second-beside && root.has-room ? -root.window-y : root.menu-y(self.height);
         width: MenuMetrics.second-beside && root.has-room ? PopupMenuSpace.window-width : clamp(list.full-width + 2px, root.min-menu-width, root.max-menu-width);
-        height: MenuMetrics.second-beside && root.has-room ? PopupMenuSpace.window-height : min(list.full-height + 2px, root.max-menu-height);
+        height: MenuMetrics.second-beside && root.has-room ? PopupMenuSpace.window-height
+            : PopupMenuSpace.clear-height(min(list.full-height + 2px, root.max-menu-height));
         close-policy: close-on-click-outside;
         forward-focus: list;
 
@@ -841,8 +872,8 @@ export component PopupMenu inherits SystemMenu {
         }
 
         menu := PopoverSurface {
-            x: MenuMetrics.second-beside && root.has-room ? root.fit(root.absolute-position.x + root.menu-x(self.width), self.width, PopupMenuSpace.window-width) : 0px;
-            y: MenuMetrics.second-beside && root.has-room ? root.fit(root.absolute-position.y + root.menu-y(self.height), self.height, PopupMenuSpace.window-height) : 0px;
+            x: MenuMetrics.second-beside && root.has-room ? root.fit(root.window-x + root.menu-x(self.width), self.width, PopupMenuSpace.window-width) : 0px;
+            y: MenuMetrics.second-beside && root.has-room ? root.fit(root.window-y + root.menu-y(self.height), self.height, PopupMenuSpace.window-height) : 0px;
             width: MenuMetrics.second-beside && root.has-room ? clamp(list.full-width + 2px, root.min-menu-width, root.max-menu-width) : parent.width;
             height: MenuMetrics.second-beside && root.has-room ? min(list.full-height + 2px, min(root.max-menu-height, PopupMenuSpace.window-height)) : parent.height;
             clip: true;

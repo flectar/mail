@@ -22,9 +22,10 @@ use flectar_mail::{
     ContactSidebarRowKind, ContactSyncState, ContactValueRow, EmailRow, FilesUi, ImportAccountRow,
     ImportFailureRow, ImportFindingRow, ImportProfileRow, LocalizedMessage, MailAttachment,
     MailAttachments, MailLabelRow, MailListEntry, MailProfileRow, MailboxRole, MailboxRow,
-    MessageDetails, MotionSettings, OperationRow, ProfileMemberRow, ProfileMenu, ReaderUi,
-    SidebarRow, SidebarRowKind, SidebarViewChoice, SidebarViewsUi, SidebarVisibility,
-    StorageUsageRow, SyncDeviceRow, SyncUi, TabsUi, ThreadMessageRow, UnsavedChanges, UnsavedForm,
+    MessageDetails, MessagePerson, MotionSettings, OperationRow, ProfileEditor, ProfileMemberRow,
+    ProfileMenu, ReaderUi, SidebarRow, SidebarRowKind, SidebarViewChoice, SidebarViewsUi,
+    SidebarVisibility, StorageUsageRow, SyncDeviceRow, SyncUi, TabsUi, ThreadMessageRow,
+    UnsavedChanges, UnsavedForm,
 };
 use i_slint_core::accessibility::{
     AccessibilityAction, AccessibleStringProperty, SupportedAccessibilityAction,
@@ -257,6 +258,7 @@ fn emails() -> Vec<EmailRow> {
         message_count: if id == 1 { 3 } else { 1 },
         label_summary: if id == 3 { "Travel".into() } else { "".into() },
         selected: id == 1,
+        ignored: id == 3,
         ..Default::default()
     };
     vec![
@@ -401,6 +403,53 @@ fn calendar_event(id: i32, title: &str, day_index: i32) -> CalendarEventRow {
     }
 }
 
+fn calendar_events() -> [CalendarEventRow; 4] {
+    [
+        calendar_event(1, "Quarterly planning review", 0),
+        calendar_event(2, "Design critique", 1),
+        calendar_event(3, "Customer call with Northwind", 3),
+        CalendarEventRow {
+            all_day: true,
+            ..calendar_event(4, "Company offsite", 2)
+        },
+    ]
+}
+
+/// Lists these events in the agenda.
+fn show_agenda(app: &AppWindow, events: &[CalendarEventRow]) {
+    app.set_calendar_agenda_rows(model(
+        events
+            .iter()
+            .enumerate()
+            .flat_map(|(index, event)| {
+                [
+                    CalendarAgendaRow {
+                        key: format!("day-{index}").into(),
+                        kind: "day".into(),
+                        iso_date: event.iso_date.clone(),
+                        date_label: "Monday, October 19".into(),
+                        is_today: index == 0,
+                        count: 1,
+                        ..Default::default()
+                    },
+                    CalendarAgendaRow {
+                        key: format!("event-{index}").into(),
+                        kind: "event".into(),
+                        iso_date: event.iso_date.clone(),
+                        time_label: "9:00 AM".into(),
+                        end_label: "10:00 AM".into(),
+                        previous_event: index as i32 - 1,
+                        next_event: index as i32 + 1,
+                        event: event.clone(),
+                        ..Default::default()
+                    },
+                ]
+            })
+            .collect(),
+    ));
+    app.set_calendar_agenda_event_count(events.len() as i32);
+}
+
 fn work_profile() -> MailProfileRow {
     MailProfileRow {
         id: "work".into(),
@@ -495,13 +544,20 @@ fn apply_fixture(app: &AppWindow) {
             .into(),
     );
     // Every row the message's details can have.
+    let person = |name: &str, address: &str| MessagePerson {
+        name: name.into(),
+        address: address.into(),
+        text: format!("{name} <{address}>").into(),
+        offered: true,
+        saved: false,
+    };
     reader.set_selected_details(MessageDetails {
-        from: "Alex Morgan <alex.morgan@example.com>".into(),
+        from: person("Alex Morgan", "alex.morgan@example.com"),
         to: model(vec![
-            "Jamie Rivera <jamie.rivera@example.com>".into(),
-            "Priya Shah <priya.shah@example.org>".into(),
+            person("Jamie Rivera", "jamie.rivera@example.com"),
+            person("Priya Shah", "priya.shah@example.org"),
         ]),
-        cc: model(vec!["Sam Okafor <sam.okafor@example.net>".into()]),
+        cc: model(vec![person("Sam Okafor", "sam.okafor@example.net")]),
         date: "Monday, October 19, 2026 at 9:41 AM".into(),
         reply_to: model(vec!["Support Team <support@example.org>".into()]),
         ..Default::default()
@@ -602,15 +658,7 @@ fn apply_fixture(app: &AppWindow) {
             })
             .collect(),
     ));
-    let events = [
-        calendar_event(1, "Quarterly planning review", 0),
-        calendar_event(2, "Design critique", 1),
-        calendar_event(3, "Customer call with Northwind", 3),
-        CalendarEventRow {
-            all_day: true,
-            ..calendar_event(4, "Company offsite", 2)
-        },
-    ];
+    let events = calendar_events();
     // Timed events by day column and start, and the offsite on Wednesday
     // and Thursday. Oct 19 starts the grid's fourth week.
     let timed = [(0, 9 * 60), (1, 11 * 60), (3, 15 * 60)];
@@ -655,37 +703,7 @@ fn apply_fixture(app: &AppWindow) {
     ));
     app.set_calendar_month_row_lanes(model(vec![0, 0, 0, 2, 0, 0]));
     app.set_calendar_selected_day_events(model(vec![events[0].clone()]));
-    app.set_calendar_agenda_rows(model(
-        events
-            .iter()
-            .enumerate()
-            .flat_map(|(index, event)| {
-                [
-                    CalendarAgendaRow {
-                        key: format!("day-{index}").into(),
-                        kind: "day".into(),
-                        iso_date: event.iso_date.clone(),
-                        date_label: "Monday, October 19".into(),
-                        is_today: index == 0,
-                        count: 1,
-                        ..Default::default()
-                    },
-                    CalendarAgendaRow {
-                        key: format!("event-{index}").into(),
-                        kind: "event".into(),
-                        iso_date: event.iso_date.clone(),
-                        time_label: "9:00 AM".into(),
-                        end_label: "10:00 AM".into(),
-                        previous_event: index as i32 - 1,
-                        next_event: index as i32 + 1,
-                        event: event.clone(),
-                        ..Default::default()
-                    },
-                ]
-            })
-            .collect(),
-    ));
-    app.set_calendar_agenda_event_count(events.len() as i32);
+    show_agenda(app, &events);
     app.set_calendar_sources(model(vec![CalendarSourceRow {
         id: 1,
         account_id: 1,
@@ -820,6 +838,8 @@ fn reset(app: &AppWindow) {
     app.set_active_mail_profile(MailProfileRow::default());
     show_profile_menu(app);
     app.invoke_close_settings();
+    // It stays open while another view shows.
+    app.global::<ProfileEditor>().invoke_close();
     app.set_settings_open_account(-1);
     app.global::<AccountMailPreferences>().set_account_id(-1);
     app.set_contact_source("Personal · jamie.rivera@example.com".into());
@@ -828,6 +848,7 @@ fn reset(app: &AppWindow) {
     app.set_settings_general_tab(0);
     app.global::<ComposerUi>().set_open(false);
     app.set_calendar_editor_open(false);
+    show_agenda(app, &calendar_events());
     app.global::<CalendarEditorForm>()
         .set_confirm_discard(false);
     app.global::<UnsavedChanges>().set_asking(false);
@@ -1190,6 +1211,16 @@ fn states() -> Vec<State> {
             desktop_only: true,
             ..state("mail labels", |app| press(app, "Manage labels"))
         },
+        State {
+            dismiss: Some("Close"),
+            phone_only: true,
+            ..state("mail labels", |app| {
+                app.global::<TabsUi>().set_shown_conversation(true);
+                app.global::<TabsUi>().set_shown(1);
+                slint::platform::update_timers_and_animations();
+                press(app, "Manage labels");
+            })
+        },
         // The tab strip with the sidebar closed, its pill before the tabs.
         State {
             desktop_only: true,
@@ -1245,6 +1276,11 @@ fn states() -> Vec<State> {
         state("calendar agenda", |app| {
             app.set_active_view("calendar".into());
             app.set_calendar_view_mode("agenda".into());
+        }),
+        state("calendar agenda without events", |app| {
+            app.set_active_view("calendar".into());
+            app.set_calendar_view_mode("agenda".into());
+            show_agenda(app, &[]);
         }),
         state("discard event question", |app| {
             app.set_active_view("calendar".into());
@@ -1353,6 +1389,17 @@ fn states() -> Vec<State> {
             app.invoke_open_settings();
             press(app, "No profile");
         }),
+        State {
+            dismiss: Some("Done"),
+            ..state("settings account color", |app| {
+                app.set_settings_tab("Accounts".into());
+                app.set_settings_open_account(2);
+                app.invoke_open_settings();
+                press(app, "No profile");
+                slint::platform::update_timers_and_animations();
+                press(app, "Custom color…");
+            })
+        },
         state("settings caldav form", |app| {
             app.set_settings_tab("Accounts".into());
             app.invoke_open_settings();

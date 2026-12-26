@@ -858,7 +858,7 @@ pub(super) fn apply_connected_account_rows(app: &AppWindow, rows: Vec<AccountRow
     crate::company_directory::accounts_changed(app);
     show_new_mail_accounts(app);
     composer::accounts_changed(app);
-    #[cfg(mobile)]
+    #[cfg(any(mobile, test))]
     crate::notifications::ui::ask_for_permission(app);
 }
 
