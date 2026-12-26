@@ -414,6 +414,8 @@ async fn send_all_to(ctx: &SyncCtx, account_id: i64, list: String, folder: i64) 
         })
         .await?;
     if let Some(settings) = synced_again {
+        // Agents wait for the sync that brings the folder's mail.
+        ctx.sync_baseline.changed(account_id);
         ctx.tell_worker(account_id, settings).await;
     }
     ctx.bus.emit(CoreEvent::MailUpdated {

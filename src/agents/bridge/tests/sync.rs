@@ -136,6 +136,7 @@ async fn agents_read_each_sync_state_of_an_account() {
     let found = host.call("search_messages", search.clone()).await.unwrap();
     assert_eq!(state(&found), "up_to_date");
     let from = found["sync"][0]["history_from"].as_str().unwrap();
+    assert_eq!(from.len(), "2026-06-26".len(), "{from}");
     assert_eq!(
         found["text"],
         format!(
@@ -143,6 +144,17 @@ async fn agents_read_each_sync_state_of_an_account() {
              {from} on, so older mail can be only on the mail server."
         )
     );
+    // The accounts have it as a field. So has a list of unread mail that
+    // counts what is only on the server.
+    let accounts = host.call("list_accounts", json!({})).await.unwrap();
+    assert_eq!(accounts["sync"][0]["history_from"], from);
+    assert!(!accounts["text"].as_str().unwrap().contains("older mail"));
+    let unread = json!({ "folder_id": inbox, "unread_only": true });
+    let unread = host.call("list_messages", unread).await.unwrap();
+    assert_eq!(unread["sync"][0]["history_from"], from);
+    assert_eq!(unread["text"], "No messages.");
+    let listed = host.call("list_messages", list(inbox)).await.unwrap();
+    assert_eq!(listed["text"], found["text"]);
     run(&db, settings("all")).await;
 
     // A folder that this device does not sync never completes.
@@ -163,9 +175,18 @@ async fn agents_read_each_sync_state_of_an_account() {
         )),
         "{text}"
     );
-    // A call that also reads a synced folder leaves it out.
+    // A call that also reads a synced folder leaves it out of the state, and
+    // names it.
     let found = host.call("search_messages", search.clone()).await.unwrap();
     assert_eq!(state(&found), "up_to_date");
+    assert_eq!(found["sync"][0]["folders_not_synced"], json!([projects]));
+    assert_eq!(
+        found["text"],
+        format!(
+            "No messages.\n\n1 folder of account {account_id} doesn't sync here, so its mail can \
+             be out of date."
+        )
+    );
     run(
         &db,
         "UPDATE accounts SET settings_json = \
@@ -307,6 +328,17 @@ async fn agents_get_no_sync_state_of_what_they_cannot_read() {
         assert!(!text.contains("sign"), "{text}");
         assert!(!text.contains(&format!("Account {hidden}")), "{text}");
     }
+    // Nor do they learn that a hidden folder doesn't sync.
+    run(
+        &db,
+        "UPDATE accounts SET settings_json = \
+         json_set(settings_json, '$.unsyncedFolders', json_array('Projects'))"
+            .into(),
+    )
+    .await;
+    let accounts = host.call("list_accounts", json!({})).await.unwrap();
+    assert_eq!(state(&accounts), "up_to_date");
+    assert_eq!(accounts["sync"][0]["folders_not_synced"], json!([]));
     let refused = host
         .call(
             "search_messages",

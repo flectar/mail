@@ -4148,7 +4148,7 @@ async fn sync_once(
 ) -> Result<Reached> {
     let account_id = config.id;
     let (base, _) = endpoints;
-    let started = now_ms();
+    let mut started = now_ms();
     let mut state = ctx
         .db
         .read(move |conn| repo::gmail::state(conn, account_id))
@@ -4260,11 +4260,17 @@ async fn sync_once(
             })
             .await?;
         hydrated?;
-        if counts && last_page {
-            sync_draft_map_at(ctx, config, api, base).await?;
-            return Ok(Reached::End);
+        if !(counts && last_page) {
+            return Ok(Reached::OlderMail);
         }
-        return Ok(Reached::OlderMail);
+        sync_draft_map_at(ctx, config, api, base).await?;
+        // Gmail's history since the download began has what changed
+        // meanwhile, which doesn't wait for the next check.
+        started = now_ms();
+        state = ctx
+            .db
+            .read(move |conn| repo::gmail::state(conn, account_id))
+            .await?;
     }
 
     catch_up_at(
@@ -9428,6 +9434,31 @@ mod catch_up_tests {
         );
     }
 
+    /// New mail that came in while the full sync read its pages is here at its
+    /// end, not at the next check. The account has all of its mail then.
+    #[tokio::test]
+    async fn a_full_sync_ends_with_the_mail_that_came_in_meanwhile() {
+        let sync = FullSync::after(&["a", "b"]).await;
+        sync.expire().await;
+        let noted = sync.ctx.db.write(|conn| {
+            conn.execute("UPDATE accounts SET caught_up_at = NULL", [])?;
+            Ok(())
+        });
+        noted.await.unwrap();
+        *sync.remote() = Remote::with(&["a", "b"]);
+        sync.remote().pages = vec![vec!["a".into()], vec!["b".into()]];
+        sync.remote().arrived = vec!["new".into()];
+        assert_eq!(sync.pass().await.unwrap(), Reached::OlderMail);
+        let caught_up = || sync.ctx.db.read(|conn| repo::accounts::caught_up(conn));
+        assert!(caught_up().await.unwrap().is_empty());
+        assert_eq!(sync.here().await, ["a", "b"]);
+
+        let before = now_ms();
+        assert_eq!(sync.pass().await.unwrap(), Reached::End);
+        assert_eq!(sync.here().await, ["a", "b", "new"]);
+        assert!(caught_up().await.unwrap()[&1] >= before);
+    }
+
     /// When the history expires while Gmail is asked for old mail, the full
     /// sync starts again and loses nothing (#1648).
     #[tokio::test]
@@ -9446,6 +9477,7 @@ mod catch_up_tests {
         let state = state.await.unwrap();
         assert_eq!((state.backfill_done, state.history_id), (false, None));
 
+        sync.remote().history_expired = false;
         assert_eq!(sync.pass().await.unwrap(), Reached::End);
         assert_eq!(sync.here().await, ["t10"]);
     }

@@ -210,6 +210,15 @@ pub fn history_threads(conn: &Connection, account_id: i64) -> Result<Vec<(String
     Ok(threads)
 }
 
+/// Whether any conversation of the history's pages is still to read.
+pub fn any_history_thread(conn: &Connection, account_id: i64) -> Result<bool> {
+    Ok(conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM gmail_history_threads WHERE account_id = ?1)",
+        params![account_id],
+        |row| row.get(0),
+    )?)
+}
+
 /// Lists the conversation of `message_id` with those the history names, so
 /// the next pass through the history reads it as Gmail has it.
 pub fn read_again(conn: &Connection, message_id: i64) -> Result<()> {

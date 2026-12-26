@@ -147,6 +147,21 @@ async fn started(mailbox: &Mailbox) -> Started {
     }
 }
 
+/// Agents read an account as up to date once its worker noted a complete sync.
+#[tokio::test]
+async fn an_account_is_up_to_date_for_agents_once_it_synced() {
+    use crate::agents::sync::AgentSyncState;
+
+    let started = started(&Mailbox::new()).await;
+    let folders = started.core.list_folders(Some(started.account_id)).await;
+    let folders = folders.unwrap().iter().map(|folder| folder.id).collect();
+    let sync = started.core.agent_sync(started.account_id, folders).await;
+    let sync = sync.unwrap();
+    assert_eq!(sync.state, AgentSyncState::UpToDate);
+    assert!(sync.last_complete_sync >= Some(started.core.sync_baseline.of(started.account_id)));
+    assert!(sync.folders_not_synced.is_empty());
+}
+
 /// A complete sync with the old server tells agents nothing of the new one.
 #[tokio::test]
 async fn an_edited_account_needs_a_new_complete_sync_for_agents() {

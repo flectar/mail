@@ -626,6 +626,8 @@ pub struct SyncCtx {
     pub body_failures: Arc<super::body_failures::BodyFailures>,
     /// The push connections of JMAP sign-ins, one for each.
     pub(crate) push_hubs: Arc<crate::jmap::push::PushHubs>,
+    /// From when a complete sync of each account counts for agents (#1025).
+    pub(crate) sync_baseline: Arc<crate::agents::sync::SyncBaseline>,
     /// The accounts' workers.
     pub(crate) workers: Weak<RwLock<HashMap<i64, AccountHandle>>>,
     /// The drafts that a composer or an agent's call has open.
@@ -682,6 +684,7 @@ impl SyncCtx {
             calendars,
             body_failures: Default::default(),
             push_hubs: Default::default(),
+            sync_baseline: Arc::new(crate::agents::sync::SyncBaseline::new()),
             workers: Default::default(),
             open_drafts: Default::default(),
             jmap_sends: Default::default(),
@@ -1007,6 +1010,11 @@ pub(crate) async fn configured_sync_interval(db: &Db) -> std::time::Duration {
         .read(|conn| Ok(repo::settings::get(conn)?.sync_interval_minutes))
         .await
         .unwrap_or(5);
+    sync_interval(minutes)
+}
+
+/// The app's interval between checks, for `minutes` of its settings.
+pub(crate) fn sync_interval(minutes: i64) -> std::time::Duration {
     let minutes = match minutes {
         1 | 5 | 15 => minutes as u64,
         _ => 5,
