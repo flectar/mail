@@ -108,6 +108,25 @@ fn select_showing(app: &AppWindow, value: &str) -> Option<ItemRc> {
     })
 }
 
+/// The shown switch labelled `label`.
+fn switch(app: &AppWindow, label: &str) -> ItemRc {
+    let inner = WindowInner::from_pub(app.window());
+    ItemRc::new_root(inner.component())
+        .visit_descendants(|item| {
+            if item.accessible_role() == AccessibleRole::Switch
+                && item
+                    .accessible_string_property(AccessibleStringProperty::Label)
+                    .as_deref()
+                    == Some(label)
+            {
+                ControlFlow::Break(item.clone())
+            } else {
+                ControlFlow::Continue(())
+            }
+        })
+        .unwrap_or_else(|| panic!("no switch {label:?}"))
+}
+
 fn checked(item: &ItemRc) -> bool {
     item.accessible_string_property(AccessibleStringProperty::Checked)
         .as_deref()
@@ -917,8 +936,8 @@ fn with_role(app: &AppWindow, role: AccessibleRole, label: &str) -> bool {
         .is_some()
 }
 
-/// The form in Settings subscribes to an address someone types or to the
-/// holidays of a country they choose, and lists what this device follows.
+/// Settings opens the dialog that subscribes to an address or to the holidays
+/// of a country, and lists what this device follows.
 #[test]
 fn settings_subscribe_to_calendars() {
     let (app, window) = window(1320, 1400);
@@ -928,9 +947,20 @@ fn settings_subscribe_to_calendars() {
             .contains(&query.trim().to_lowercase())
     });
     let ui = app.global::<CalendarSubscriptions>();
+    let weak = app.as_weak();
+    ui.on_ask(move || {
+        let app = weak.unwrap();
+        app.global::<CalendarSubscriptions>().set_open(true);
+    });
     let subscribed = Rc::new(Cell::new(0));
     let count = subscribed.clone();
     ui.on_subscribe(move || count.set(count.get() + 1));
+    let weak = app.as_weak();
+    ui.on_choose_region(move |index| {
+        let address = slint::format!("https://calendar.example.com/{index}.ics");
+        let app = weak.unwrap();
+        app.global::<CalendarSubscriptions>().set_address(address);
+    });
     let reminders = Rc::new(RefCell::new(Vec::new()));
     let log = reminders.clone();
     ui.on_set_reminders(move |id, on| log.borrow_mut().push((id, on)));
@@ -940,40 +970,60 @@ fn settings_subscribe_to_calendars() {
     draw();
     search_settings(&app, "webcal");
     draw();
-    assert!(!shown(&app, "Check the calendar subscriptions now"));
+    assert!(!shown(&app, "Check now"));
 
-    // There is nothing to subscribe to yet.
-    let subscribe = || labelled(&app, "Subscribe").accessible_action(&AccessibilityAction::Default);
-    subscribe();
+    let press =
+        |label: &str| labelled(&app, label).accessible_action(&AccessibilityAction::Default);
+    press("Subscribe to a calendar…");
+    draw();
+    // Without the holidays there is nothing to choose, and nothing to
+    // subscribe to yet.
+    assert!(!shown(&app, "Public holidays in…"));
+    rail(&app, "Subscribe").accessible_action(&AccessibilityAction::Default);
     assert_eq!(subscribed.get(), 0);
 
     // A country fills in the address of its holidays.
-    labelled(&app, "Public holidays in").accessible_action(&AccessibilityAction::Default);
+    let regions = ["Austria", "Germany"].map(slint::SharedString::from);
+    ui.set_regions(ModelRc::new(VecModel::from(regions.to_vec())));
+    draw();
+    press("Public holidays in…");
     draw();
     key(&app, Key::Return);
     draw();
-    assert_eq!(ui.get_country(), 0);
-    assert_eq!(
-        ui.get_address(),
-        "https://calendar.google.com/calendar/ical/en.czech%23holiday%40group.v.calendar.google.com/public/basic.ics"
-    );
-    subscribe();
+    assert_eq!(ui.get_holidays_in(), 0);
+    assert_eq!(ui.get_address(), "https://calendar.example.com/0.ics");
+    rail(&app, "Subscribe").accessible_action(&AccessibilityAction::Default);
     assert_eq!(subscribed.get(), 1);
 
     // Another address is not that country's any more.
-    labelled(&app, "Address of the calendar").accessible_action(&AccessibilityAction::SetValue(
+    let address = "Address, such as webcal://… or https://…";
+    labelled(&app, address).accessible_action(&AccessibilityAction::SetValue(
         "webcal://calendar.example.com/games.ics".into(),
     ));
     draw();
     assert_eq!(ui.get_address(), "webcal://calendar.example.com/games.ics");
-    assert_eq!(ui.get_country(), -1);
+    assert_eq!(ui.get_holidays_in(), -1);
 
     // While the file comes, the form waits.
     ui.set_busy(true);
     draw();
-    subscribe();
+    rail(&app, "Subscribe").accessible_action(&AccessibilityAction::Default);
     assert_eq!(subscribed.get(), 1);
     ui.set_busy(false);
+
+    // The server asks who reads it, and what is typed goes to the first of
+    // the two fields.
+    assert!(!shown(&app, "Username"));
+    ui.set_asks_login(true);
+    ui.set_form_error("asks_login".into());
+    draw();
+    assert!(shown(&app, "Username") && shown(&app, "Password"));
+    assert!(shown(&app, "Sign-in required"));
+    key(&app, "a");
+    draw();
+    assert_eq!(ui.get_username(), "a");
+    ui.set_open(false);
+    draw();
 
     ui.set_subscriptions(ModelRc::new(VecModel::from(vec![
         CalendarSubscriptionRow {
@@ -983,8 +1033,8 @@ fn settings_subscribe_to_calendars() {
         },
     ])));
     draw();
-    assert!(shown(&app, "Check the calendar subscriptions now"));
-    let switch = labelled(&app, "Show the reminders in Home games");
+    assert!(shown(&app, "Check now"));
+    let switch = switch(&app, "Show the reminders in this calendar");
     assert!(!checked(&switch));
     switch.accessible_action(&AccessibilityAction::Default);
     assert_eq!(*reminders.borrow(), [(7, true)]);

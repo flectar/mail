@@ -46,9 +46,8 @@ pub(crate) fn url_on_any_port(value: &str) -> Result<Url> {
 }
 
 /// A client for one request to `url`, as [`url()`] or [`url_on_any_port()`]
-/// gave it. It connects only
-/// to the public address checked here, keeps no cookies and follows no
-/// redirects.
+/// gave it. It connects only to the public address checked here, keeps no
+/// cookies and follows no redirects.
 pub(crate) async fn client(url: &Url) -> Result<reqwest::Client> {
     let mut client = tls::client_builder()
         .redirect(reqwest::redirect::Policy::none())
@@ -94,7 +93,7 @@ fn literal_address(url: &Url) -> Option<IpAddr> {
 }
 
 fn not_allowed() -> CoreError {
-    CoreError::Network("only a credential-free https address on port 443 is allowed".into())
+    CoreError::Network("only a credential-free https address is allowed here".into())
 }
 
 fn not_public() -> CoreError {

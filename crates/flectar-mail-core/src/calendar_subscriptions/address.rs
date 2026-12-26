@@ -125,6 +125,14 @@ impl Address {
     }
 }
 
+/// Whether `url` is a link to a calendar to subscribe to (webcal), rather
+/// than to a page.
+pub fn is_link(url: &str) -> bool {
+    url.trim().split_once("://").is_some_and(|(scheme, _)| {
+        scheme.eq_ignore_ascii_case("webcal") || scheme.eq_ignore_ascii_case("webcals")
+    })
+}
+
 /// `entered` without the name and password it may have before its server's
 /// name (RFC 3986 section 3.2.1), and those.
 pub fn without_login(entered: &str) -> (String, Option<Login>) {
@@ -186,6 +194,8 @@ mod tests {
         ] {
             assert_eq!(typed(entered).url.as_str(), opens);
         }
+        assert!(is_link("WEBCALS://league.example/a.ics"));
+        assert!(!is_link(https) && !is_link("webcal:a.ics"));
         for refused in [
             "file:///s3cret",
             "ftp://league.example/s3cret",

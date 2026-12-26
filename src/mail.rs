@@ -5,7 +5,7 @@ pub(crate) use flectar_mail_core::mime::own_html;
 use flectar_mail_core::repeated_text::RepeatedEnd;
 use flectar_mail_core::{
     Core, DraftHold, ReminderChoice,
-    calendar_subscriptions::CalendarSubscription,
+    calendar_subscriptions::{CalendarSubscription, Login},
     config::Paths,
     error::CoreError,
     events::CoreEvent,
@@ -4852,9 +4852,15 @@ impl CoreMailSource {
 
     /// Subscribe to the calendar published at `address`. An error reads as a
     /// connection's `last_error` does.
-    pub async fn subscribe_to_calendar(&self, address: String, name: String) -> Result<(), String> {
+    pub async fn subscribe_to_calendar(
+        &self,
+        address: String,
+        login: Option<Login>,
+        name: String,
+        from_link: bool,
+    ) -> Result<(), String> {
         self.core
-            .subscribe_to_calendar(&address, None, name, false)
+            .subscribe_to_calendar(&address, login, name, from_link)
             .await
             .map_err(|error| flectar_mail_core::caldav::task::error_text(&error))
     }

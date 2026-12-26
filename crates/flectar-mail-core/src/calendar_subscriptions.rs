@@ -27,7 +27,7 @@ use crate::net::{proxy, public_https, retry_after, tls};
 use crate::sync::pacing::NAMED_MOST;
 
 use address::{Address, Way};
-pub use address::{Login, without_login};
+pub use address::{Login, is_link, without_login};
 
 /// The account id of what belongs to this device.
 pub(crate) const THIS_DEVICE: i64 = 0;
@@ -77,7 +77,11 @@ impl Core {
         let published = fetch(&address, &Version::default())
             .await?
             .ok_or_else(|| CoreError::Network("the server sent no calendar".into()))?;
-        self.keep_subscription(address, name, published).await
+        // Someone may give up while the file comes. From here on it finishes.
+        let core = self.clone();
+        tokio::spawn(async move { core.keep_subscription(address, name, published).await })
+            .await
+            .map_err(|error| CoreError::Other(error.to_string()))?
     }
 
     /// Whether this device subscribes to the calendar at `address` already.

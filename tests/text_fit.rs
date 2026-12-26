@@ -738,7 +738,11 @@ fn apply_fixture(app: &AppWindow) {
         error: "not_a_calendar".into(),
         reminders: true,
     }]));
-    subscriptions.set_error("offline".into());
+    subscriptions.set_error("Reading the subscriptions failed".into());
+    subscriptions.set_regions(model(vec![
+        "Vereinigtes Königreich".into(),
+        "Vereinigte Staaten".into(),
+    ]));
     app.set_calendar_month_title("October 2026".into());
     app.set_calendar_period_title("Oct 19 – 25, 2026".into());
     app.set_calendar_week_label("Week 43".into());
@@ -880,6 +884,7 @@ fn reset(app: &AppWindow) {
     reply.set_from(Default::default());
     app.set_calendar_editor_open(false);
     app.global::<CalendarFiles>().set_stage("".into());
+    app.global::<CalendarSubscriptions>().set_open(false);
     show_agenda(app, &calendar_events());
     app.global::<CalendarEditorForm>()
         .set_confirm_discard(false);
@@ -1340,6 +1345,23 @@ fn states() -> Vec<State> {
         state("calendar agenda", |app| {
             app.set_active_view("calendar".into());
             app.set_calendar_view_mode("agenda".into());
+        }),
+        state("calendar subscription", |app| {
+            app.set_active_view("calendar".into());
+            let form = app.global::<CalendarSubscriptions>();
+            form.set_address("".into());
+            form.set_holidays_in(-1);
+            form.set_asks_login(false);
+            form.set_form_error("no_secure_connection".into());
+            form.set_open(true);
+        }),
+        state("calendar subscription with a password", |app| {
+            app.set_active_view("calendar".into());
+            let form = app.global::<CalendarSubscriptions>();
+            form.set_address("webcal://calendar.example.com/games.ics".into());
+            form.set_asks_login(true);
+            form.set_form_error("needs_reauth".into());
+            form.set_open(true);
         }),
         state("calendar import", |app| {
             app.set_active_view("calendar".into());

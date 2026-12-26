@@ -944,13 +944,17 @@ pub(crate) fn apply_agenda(
                 } else {
                     source.name.clone().into()
                 },
-                account: state
-                    .accounts
-                    .iter()
-                    .find(|account| account.id == source.account_id)
-                    .map(|account| account.email.clone())
-                    .unwrap_or_default()
-                    .into(),
+                account: if source.provider == "subscription" {
+                    app.global::<crate::CalendarSubscriptions>().get_published()
+                } else {
+                    state
+                        .accounts
+                        .iter()
+                        .find(|account| account.id == source.account_id)
+                        .map(|account| account.email.clone())
+                        .unwrap_or_default()
+                        .into()
+                },
                 color_index: calendar_color_index(&source.color, source.id),
                 checked: !state.agenda_hidden.contains(&source.id),
             }),

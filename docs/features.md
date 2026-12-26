@@ -1239,20 +1239,33 @@ moment, unless it was the last one. Events you added or edited in it before the
 server heard of it stay as events on this device.
 
 You can also subscribe to a calendar that is published on the web as a file,
-such as a team's games. Paste its `webcal://` or `https://` address under
-**Calendar subscriptions** in Settings → General → Reading → Calendar, with a
-name of your own if you like, or choose a country to get its public holidays,
-which come from Google. The calendar shows under **Subscriptions** in the
-calendar's sidebar, and its events can't be changed. Flectar Mail asks for the
-file as often as the calendar suggests, every 6 hours when it doesn't, and at
-once when you choose **Check now** or pull the calendar down on a phone. It
-downloads the file only when it has changed.
+such as a team's games. Choose **Subscribe to a calendar…** in the calendar's
+**More calendar actions** menu, or in Settings → General → Reading → Calendar,
+and paste its `webcal://` or `https://` address, with a name of your own if you
+like. A `webcal://` link in a message opens the same dialog, and nothing is
+asked of its server before you choose **Subscribe**. When the server asks for a
+username and password, the dialog has room for them.
+
+Instead of an address you can choose a country to get its public holidays, which
+come from Google, in the language of the app where Google has them. HarmonyOS
+doesn't offer them, as Google can't be reached where its devices are sold.
+
+The calendar shows under **Subscriptions** in the calendar's sidebar, and its
+events can't be changed. Flectar Mail asks for the file as often as the calendar
+suggests, every 6 hours when it doesn't, and at once when you choose **Check
+now** in Settings or pull the calendar down on a phone. It downloads the file
+only when it has changed. While the server can't be reached or refuses, the
+events stay, and Flectar Mail asks after 15 minutes at first and then less and
+less often, up to once a day.
 
 A subscription belongs to this device, so it isn't part of an account or of
-Flectar Mail Sync. Anyone who has the address of a private calendar can read it,
-so the address is kept in your system's keyring and never shows up in the log or
-in an error. Flectar Mail opens such a file over HTTPS only, from a public
-server, and up to 8 MB in size.
+Flectar Mail Sync, and another device or a restored backup needs a subscription
+of its own. Anyone who has the address of a private calendar can read it, so the
+address is kept in your system's keyring, with the username and password, and
+never shows up in the log or in an error. Flectar Mail reads such a file over
+HTTPS only, also at a `webcal://` or `http://` address, and up to 8 MB in size.
+The server may be one at home, but a link in a message leads only to one on the
+public internet.
 
 The Files view browses JMAP and WebDAV storage, searches mail attachments, keeps
 files offline, and previews PDFs, images and text. Under the name of each file
