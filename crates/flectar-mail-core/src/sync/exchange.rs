@@ -1572,7 +1572,7 @@ async fn apply_page(
                                     headers: item
                                         .transport_headers
                                         .as_deref()
-                                        .map(|block| crate::mime::header_fields(block.as_bytes())),
+                                        .map(|block| sorter.header_fields(block.as_bytes())),
                                     text: None,
                                     // The server says whether it has files.
                                     attachments_known: true,

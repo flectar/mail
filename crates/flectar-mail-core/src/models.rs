@@ -2548,6 +2548,21 @@ pub struct MessageDetail {
     /// forward sent as an attachment or the messages of a digest (#455,
     /// #257). Their senders wrote those, not its own.
     pub shows_messages_inside: bool,
+    /// What can be done about the encoding of its text (#883).
+    pub text_repair: TextRepair,
+}
+
+/// What a message's menu offers for the encoding of its text.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum TextRepair {
+    /// Nothing: its text can't be read another way.
+    #[default]
+    None,
+    /// To repair it.
+    Offered,
+    /// To take the repair back.
+    Repaired,
 }
 
 /// A read receipt a received message asks for (RFC 8098), which this client

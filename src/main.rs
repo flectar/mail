@@ -212,6 +212,7 @@ pub mod system_look;
 mod tabs;
 #[cfg(test)]
 mod tall_surface_tests;
+mod text_encoding;
 mod text_links;
 mod text_size;
 mod theme;
@@ -8309,6 +8310,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
     block_sender::install(&app, &state, &runtime);
     sender_contact::install(&app, &state, &runtime);
     ignored_mail::install(&app, &state, &runtime);
+    text_encoding::install(&app, &state, &runtime);
     remote_images::install(
         &app,
         &state,
