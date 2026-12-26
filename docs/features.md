@@ -1791,8 +1791,9 @@ own.
 
 With [Flectar Mail Sync](#flectar-mail-sync), scheduled messages show on all
 your devices, and any of them that is running sends a message when the device
-that scheduled it is off, whatever kind of account it is from. A message goes
-out once however many devices you have: a device sends only in its turn, and
+that scheduled it is off, whatever kind of account it is from. Removing an
+account from a device cancels only the messages you scheduled on that device. A
+message goes out once however many devices you have: a device sends only in its turn, and
 one that takes over a send another device may have started first makes sure
 it didn't go out already. When a mail server never confirms that it took a
 message, Flectar Mail doesn't send it again by itself, and the message shows
@@ -2347,6 +2348,10 @@ Outlook once. Every Android phone signs in to Gmail itself. App keys entered in
 Sign-in settings go to your devices of the same kind too, so you type them once
 for each kind of device. **Passwords and sign-ins** in Settings → Sync turns
 all of this on or off for every device.
+
+Removing an account from one device leaves it on the others, along with its
+signatures, snoozes and reply reminders. It no longer syncs there until you add
+it again on another device.
 
 Flectar Mail Sync is a paid service, with a free trial, that pays for the
 servers it runs on. Each contribution to Flectar Mail earns a free year of it,
