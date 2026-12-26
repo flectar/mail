@@ -344,6 +344,8 @@ fn printed_sheet(css: &str) -> String {
     fn collect(parser: &mut cssparser::Parser<'_>, list: List, changes: &mut Changes) {
         // Of the rule that is being read, if it starts with an `@`: whether it holds rules.
         let mut at_rule = None;
+        // Whether that is `@scope`, which has selectors in parentheses.
+        let mut scope = false;
         // The `:` or `.` right before, and where it is.
         let mut before = None;
         loop {
@@ -365,6 +367,7 @@ fn printed_sheet(css: &str) -> String {
                     let holds_rules = ["media", "supports", "layer", "container", "scope"];
                     let holds_rules = holds_rules.iter().any(|at| name.eq_ignore_ascii_case(at));
                     at_rule = Some(holds_rules);
+                    scope = name.eq_ignore_ascii_case("scope");
                 }
                 CssToken::Ident(name) if selector => {
                     let is = |other| name.eq_ignore_ascii_case(other);
@@ -381,7 +384,7 @@ fn printed_sheet(css: &str) -> String {
                     block = Some(if rules { List::Rules } else { List::Other });
                 }
                 CssToken::Function(_) | CssToken::ParenthesisBlock => {
-                    block = Some(if selector {
+                    block = Some(if selector || scope {
                         List::Selector
                     } else {
                         List::Other
@@ -1656,6 +1659,10 @@ mod tests {
                 "@import url(a.css);printed-body{x:y}",
             ),
             ("<!-- body{x:y} -->", "<!-- printed-body{x:y} -->"),
+            (
+                "@scope (body) to (.body){p{x:y}}",
+                "@scope (printed-body) to (.body){p{x:y}}",
+            ),
         ] {
             assert_eq!(printed_sheet(css), expected);
         }

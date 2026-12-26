@@ -1069,9 +1069,11 @@ pub(super) fn print_shown_message(
         .ok_or_else(|| failed("no message is selected".to_owned()))?;
     // Its first words alone would read as the whole message on paper.
     if message.html.is_none() && message.body_pending {
-        return Err(UiMessage::plain(
-            "This message is still loading. Print it again in a moment.",
-        ));
+        return Err(if message.body_failure.is_empty() {
+            UiMessage::plain("This message is still loading. Print it again in a moment.")
+        } else {
+            UiMessage::plain("This message couldn't be downloaded.")
+        });
     }
     let pictures = crate::reader_host::renderer(state, reader)
         .map(|renderer| renderer.borrow().pictures_from_the_web())

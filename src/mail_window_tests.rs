@@ -1272,22 +1272,24 @@ fn a_reply_quotes_the_chosen_message() {
 fn a_message_prints_once_its_body_is_here() {
     let mail = Mailbox::new(two_threads(), Duration::from_secs(60));
     mail.choose(Scope::UNIFIED_INBOX);
-    {
-        let mut state = mail.state.borrow_mut();
-        state.selected_id = Some(29);
-        state.conversation_owner_id = None;
-        let message = state.messages.iter_mut().find(|message| message.id == 29);
-        let message = message.unwrap();
-        message.html = None;
-        message.body_pending = true;
-    }
-    let printed = crate::account_controller::print_shown_message(
-        &mail.app,
-        &mail.state,
-        crate::reader_host::ReaderKey::Main,
-    );
+    let print_after = |failure: &str| {
+        {
+            let mut state = mail.state.borrow_mut();
+            state.selected_id = Some(29);
+            state.conversation_owner_id = None;
+            let message = state.messages.iter_mut().find(|message| message.id == 29);
+            let message = message.unwrap();
+            message.html = None;
+            message.body_pending = true;
+            message.body_failure = failure.into();
+        }
+        let reader = crate::reader_host::ReaderKey::Main;
+        crate::account_controller::print_shown_message(&mail.app, &mail.state, reader)
+    };
     let loading = UiMessage::plain("This message is still loading. Print it again in a moment.");
-    assert_eq!(printed, Err(loading));
+    assert_eq!(print_after(""), Err(loading));
+    let failed = UiMessage::plain("This message couldn't be downloaded.");
+    assert_eq!(print_after("unreachable"), Err(failed));
     mail.app.hide().unwrap();
 }
 
