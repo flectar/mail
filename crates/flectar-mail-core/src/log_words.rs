@@ -150,6 +150,7 @@ const PHRASES: &[&str] = &[
     "didn't let this app reach",
     "date or time is wrong",
     "came back without an answer",
+    "the sign-in page returned an error",
     // Limits and refusals.
     "too many simultaneous connections",
     "too many connections",
@@ -204,7 +205,9 @@ const PHRASES: &[&str] = &[
     "interaction_required",
     "login_required",
     "consent_required",
+    "account_selection_required",
     "admin_policy_enforced",
+    "org_internal",
     "redirect_uri_mismatch",
     "expired or revoked",
     // JMAP (RFC 8620 and RFC 8621).
@@ -627,6 +630,18 @@ mod tests {
             (
                 "auth failed: the sign-in page came back without an answer; try again",
                 "auth, came back without an answer",
+            ),
+            (
+                "auth failed: the sign-in page returned an error",
+                "auth, the sign-in page returned an error",
+            ),
+            (
+                "auth failed: oauth error: org_internal",
+                "auth, org_internal",
+            ),
+            (
+                "auth failed: oauth error: account_selection_required",
+                "auth, account_selection_required",
             ),
             ("imap error: Hallo Welt", "imap, other"),
             ("Ana's holiday plans", "other"),
