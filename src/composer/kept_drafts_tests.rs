@@ -113,8 +113,9 @@ fn a_translated_message_is_quoted_as_it_was_written() {
     let reader = app.global::<EmailReader>();
     reader.set_message_id(50);
     let translation = "Lleva el plano";
+    app.global::<ReaderUi>().set_has_plain_text(true);
     app.global::<ReaderUi>()
-        .set_selected_plain_text(translation.into());
+        .on_plain_text(move |_| translation.into());
     let shown = flectar_mail_core::translate::MessageTranslation {
         html: Some(format!("<p>{translation}</p>")),
         target: "es".into(),

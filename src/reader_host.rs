@@ -129,10 +129,42 @@ pub(crate) fn html_source(state: &RefCell<InboxState>, key: ReaderKey) -> slint:
     .unwrap_or_default()
 }
 
-/// The reader takes the source as it shows it, and doesn't keep it.
-pub(crate) fn offer_source(host: &ReaderRef, state: &Rc<RefCell<InboxState>>) {
-    let (state, key) = (Rc::clone(state), host.key());
-    host.ui().on_html_source(move || html_source(&state, key));
+/// The text of the message a reader shows.
+fn plain_text(state: &RefCell<InboxState>, key: ReaderKey) -> slint::SharedString {
+    let laid_out = renderer(state, key).and_then(|renderer| {
+        let renderer = renderer.borrow();
+        renderer.has_document().then(|| renderer.plain_text())
+    });
+    laid_out
+        .or_else(|| {
+            with_shown_message(state, key, |message| {
+                crate::email_document::fallback(&crate::kept_messages::shown_html(message))
+            })
+        })
+        .unwrap_or_default()
+        .into()
+}
+
+/// What the plain text view shows: the text the sender wrote, if there is one.
+fn text_view(state: &RefCell<InboxState>, key: ReaderKey) -> slint::SharedString {
+    with_shown_message(state, key, |message| {
+        let text = message.text.as_deref().filter(|text| !text.is_empty());
+        text.map(slint::SharedString::from)
+    })
+    .flatten()
+    .unwrap_or_else(|| plain_text(state, key))
+}
+
+/// The reader takes the source and the text of its message when something asks
+/// for them, and doesn't keep them. They can be megabytes long.
+pub(crate) fn offer_texts(host: &ReaderRef, state: &Rc<RefCell<InboxState>>) {
+    let (ui, key) = (host.ui(), host.key());
+    let shown = Rc::clone(state);
+    ui.on_html_source(move || html_source(&shown, key));
+    let shown = Rc::clone(state);
+    ui.on_plain_text(move |_| plain_text(&shown, key));
+    let shown = Rc::clone(state);
+    ui.on_text_view(move |_| text_view(&shown, key));
 }
 
 fn with_shown_message<R>(

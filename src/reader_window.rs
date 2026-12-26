@@ -994,7 +994,7 @@ fn connect(windows: &Rc<Windows>, app: &AppWindow, reader: &Rc<WindowReader>) {
     crate::quick_reply::attach(&host);
     crate::remote_images::attach(&host, &windows.state, &windows.runtime);
     crate::message_source::attach(&host);
-    crate::reader_host::offer_source(&host, &windows.state);
+    crate::reader_host::offer_texts(&host, &windows.state);
     crate::message_files::attach(&host);
     crate::mail_rules::attach(&host);
     crate::event_from_message::attach(&host);
@@ -1175,7 +1175,7 @@ fn select_message(windows: &Rc<Windows>, reader: &Rc<WindowReader>, index: usize
         reset_message_view(&reader.reader(&app));
     }
     render(windows, reader);
-    if message.body_pending || message.html.is_none() {
+    if message.body_pending || !message.has_body() {
         load(windows, reader, Some(i64::from(message.id)));
     }
 }

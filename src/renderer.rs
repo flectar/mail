@@ -191,7 +191,6 @@ pub struct PreparedEmail {
     #[cfg(any(feature = "gpu-renderer", test))]
     node_count: usize,
     pub links: Vec<EmailLink>,
-    pub plain_text: String,
     pub notice: Option<String>,
     abort: Option<blitz_traits::net::AbortController>,
     resolved_size: (u32, u32, u32, u32, u32),
@@ -664,7 +663,6 @@ impl GpuEmailRenderer {
             email.appearance.resolve(&mut email.document);
             email.links =
                 collect_email_links(&email.document, f32::from_bits(email.resolved_size.3));
-            email.plain_text = collect_plain_text(&email.document);
         }
         self.fit_viewport = None;
         self.zoom = self.opening_zoom();
@@ -2395,13 +2393,12 @@ fn resolve_email(email: &mut PreparedEmail, size: (u32, u32, u32, u32, u32)) {
     email.paint_cache.clear();
 }
 
-/// Measure a message Blitz has laid out at `size`: its links, its text and
-/// the surface it takes.
+/// Measure a message Blitz has laid out at `size`: its links and the
+/// surface it takes.
 fn measure_email(email: &mut PreparedEmail, size: (u32, u32, u32, u32, u32), zoom: f32) -> LaidOut {
     let logical_width = f32::from_bits(size.3);
     email.paint_cache.clear();
     email.links = collect_email_links(&email.document, logical_width.max(1.0));
-    email.plain_text = collect_plain_text(&email.document);
     let content_height = content_surface_height(&email.document);
     let width = content_surface_width(&email.document, logical_width) * zoom;
     LaidOut {
@@ -2962,7 +2959,6 @@ fn prepare_email_html_at_with_font_ctx(
     let mut appearance = AppearanceDocument::new(appearance);
     appearance.resolve(&mut document);
     let links = collect_email_links(&document, f32::from_bits(size.3));
-    let plain_text = collect_plain_text(&document);
 
     if let Some(started) = started {
         eprintln!(
@@ -2978,7 +2974,6 @@ fn prepare_email_html_at_with_font_ctx(
         #[cfg(any(feature = "gpu-renderer", test))]
         node_count,
         links,
-        plain_text,
         notice,
         abort: abort.0.take(),
         resolved_size: size,
@@ -3002,8 +2997,16 @@ fn count_nodes(document: &BaseDocument) -> Option<usize> {
     Some(count)
 }
 
-fn collect_plain_text(document: &HtmlDocument) -> String {
-    semantics::plain_text(document)
+impl PreparedEmail {
+    /// Its text, made anew.
+    pub fn plain_text(&self) -> String {
+        semantics::plain_text(&self.document)
+    }
+
+    /// Whether it has any, without making it.
+    pub fn has_text(&self) -> bool {
+        semantics::has_text(&self.document)
+    }
 }
 
 /// Mail is `text/html`, which browsers parse as HTML whatever its doctype.
@@ -3419,7 +3422,7 @@ mod tests {
     fn fixture_messages_prepare_as_retained_blitz_documents() {
         for email in fixtures() {
             let prepared = prepare_email_html(&email.html).expect("fixture should parse");
-            assert!(!prepared.plain_text.is_empty());
+            assert!(!prepared.plain_text().is_empty());
         }
 
         let linked = prepare_email_html(&fixtures()[1].html).expect("linked fixture should parse");
@@ -3462,7 +3465,27 @@ mod tests {
         )
         .expect("email should parse");
 
-        assert_eq!(rendered.plain_text, "Hello world");
+        assert_eq!(rendered.plain_text(), "Hello world");
+    }
+
+    #[test]
+    fn a_message_has_text_when_there_is_some_to_copy() {
+        for body in [
+            "<div><p> </p><p>Hello</p></div>",
+            "<ul><li></li></ul>",
+            "<img alt='Logo'>",
+            "<details><summary></summary>Hidden</details>",
+            "",
+            "<p> &nbsp; <br></p>",
+            "<img alt=' '><img>",
+            "<p style='display:none'>Hidden</p>",
+            "<p style='visibility:hidden'>Hidden</p>",
+            "<style>p { color: red }</style>",
+        ] {
+            let prepared = prepare_email_html(&format!("<body>{body}</body>")).unwrap();
+            let text = prepared.plain_text();
+            assert_eq!(prepared.has_text(), !text.is_empty(), "{body}: {text:?}");
+        }
     }
 
     #[test]
@@ -3497,8 +3520,8 @@ mod tests {
             .get_node(content_id)
             .expect("content node should exist");
         assert_eq!(content.absolute_position(0.0, 0.0).y, 0.0);
-        assert!(!prepared.plain_text.contains("Metadata title"));
-        assert!(prepared.plain_text.contains("Visible content"));
+        assert!(!prepared.plain_text().contains("Metadata title"));
+        assert!(prepared.plain_text().contains("Visible content"));
     }
 
     #[test]
@@ -3765,7 +3788,7 @@ mod tests {
             .count();
         assert!(blue_pixels > 5_000, "full table CTA should paint blue");
         assert!(
-            prepared.plain_text.contains("Abrir Instagram"),
+            prepared.plain_text().contains("Abrir Instagram"),
             "CTA label should remain in the document"
         );
     }

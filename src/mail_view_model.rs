@@ -691,7 +691,7 @@ pub(super) fn leave_mail(app: &AppWindow, state: &mut InboxState) {
     clear_reader_projection(&ReaderRef::main(app));
     let reader = app.global::<ReaderUi>();
     reader.set_selected_source("".into());
-    reader.set_selected_plain_text("".into());
+    reader.set_has_plain_text(false);
     // The next reader starts at the top, and tabs scroll it back.
     reader.set_email_scroll_y(0.0);
 }
@@ -1123,9 +1123,8 @@ pub(super) fn render_current(
         crate::ai_features::clear(&ReaderRef::main(app));
         crate::quick_reply::clear(&ReaderRef::main(app));
         app.global::<EmailReader>().set_message_id(-1);
-        app.global::<EmailReader>().set_authored_text("".into());
         app.global::<EmailReader>().set_notice("".into());
-        app.global::<ReaderUi>().set_selected_plain_text("".into());
+        app.global::<ReaderUi>().set_has_plain_text(false);
         app.global::<ReaderUi>().set_selected_source("".into());
         app.global::<ReaderUi>().set_selected_text("".into());
         app.global::<ReaderUi>().set_has_selection(false);

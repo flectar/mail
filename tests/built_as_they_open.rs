@@ -168,7 +168,9 @@ impl App {
         let reader = ui.global::<ReaderUi>();
         reader.set_selected_sender("Sender".into());
         reader.set_selected_subject("Hello".into());
-        reader.set_selected_plain_text(long_text("Plain text"));
+        reader.on_plain_text(|_| long_text("Plain text"));
+        reader.on_text_view(|_| long_text("Plain text"));
+        reader.set_has_plain_text(true);
         reader.on_html_source(|| long_text("<p>Source</p>"));
         ui.show().unwrap();
         ui.window()

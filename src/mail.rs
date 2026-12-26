@@ -184,6 +184,7 @@ pub struct MailContent {
     pub high_importance: bool,
     pub is_outgoing: bool,
     pub labels: Vec<i64>,
+    /// None for a message with only text, too, whose page is made when it shows.
     pub html: Option<Arc<str>>,
     pub text: Option<String>,
     /// The message has HTML of its own, beside or instead of its text. Mail
@@ -265,6 +266,11 @@ const _: () = assert!(
 );
 
 impl MailMessage {
+    /// Its body is here, or what there was of it before.
+    pub(crate) fn has_body(&self) -> bool {
+        self.html.is_some() || self.text.is_some()
+    }
+
     #[cfg(test)]
     pub fn from_fixture(email: EmailFixture) -> Self {
         Self::from(MailContent {
@@ -7112,12 +7118,13 @@ fn detail_to_message(
         .filter(|name| !name.trim().is_empty())
         .unwrap_or_else(|| message.from.email.clone());
     let html = body_loaded.then(|| {
-        readable_message_html(
+        kept_html(
             message.html_body.as_deref(),
             message.text_body.as_deref(),
             &message.snippet,
         )
     });
+    let html = html.flatten();
     let html_part = body_loaded
         && own_html(message.html_body.as_deref(), message.text_body.as_deref()).is_some();
 
@@ -7264,21 +7271,22 @@ fn detail_to_conversation_message(
     Some(projected)
 }
 
-pub(crate) fn readable_message_html(
-    html: Option<&str>,
-    text: Option<&str>,
-    snippet: &str,
-) -> Arc<str> {
-    own_html(html, text)
-        .map(Arc::from)
-        .or_else(|| {
-            text.filter(|value| !value.trim().is_empty())
-                .map(|text| text_to_html(text).into())
-        })
+/// The HTML of a message whose body is here. One with only text has none, and
+/// shows as [`text_page`].
+pub(crate) fn kept_html(html: Option<&str>, text: Option<&str>, snippet: &str) -> Option<Arc<str>> {
+    own_html(html, text).map(Arc::from).or_else(|| {
         // A newly opened message can have an allocated, but still empty,
         // body row while its MIME sections are in flight. Its preview shows
         // meanwhile.
-        .unwrap_or_else(|| text_to_html(display_preview(snippet)).into())
+        text.is_none_or(|text| text.trim().is_empty())
+            .then(|| text_page(display_preview(snippet)))
+    })
+}
+
+/// The page of a message with only text, beside how the reader shows it: to
+/// print, to open in a browser and as its source.
+pub(crate) fn text_page(text: &str) -> Arc<str> {
+    crate::plain_text_view::document(text, Default::default()).into()
 }
 
 pub(crate) fn account_label(account: &Account) -> String {
@@ -7402,10 +7410,6 @@ fn initials(name: &str) -> String {
         letters.push('?');
     }
     letters
-}
-
-fn text_to_html(text: &str) -> String {
-    crate::plain_text_view::document(text, crate::plain_text_view::look())
 }
 
 /// Translated text follows the target language, even when a paragraph
@@ -7534,9 +7538,9 @@ pub fn fixtures() -> Vec<EmailFixture> {
 mod tests {
     use super::{
         ComposeMessage, MailTarget, SidebarBadges, compose_args, detail_to_message,
-        display_thread_subject, files_to_carry, mailbox_entries, mailbox_entries_with_counts,
-        message_summary_to_message, readable_message_html, recipients_line, resolve_scope,
-        server_only_folders, shown_times, sidebar_badges, summary_to_message,
+        display_thread_subject, files_to_carry, kept_html, mailbox_entries,
+        mailbox_entries_with_counts, message_summary_to_message, recipients_line, resolve_scope,
+        server_only_folders, shown_times, sidebar_badges, summary_to_message, text_page,
         unified_mailbox_entries, validated_startup_scope, with_local_mail,
     };
     use crate::mail_scope::{LabelKind, Scope, StandardMailbox};
@@ -7954,6 +7958,14 @@ mod tests {
         }
     }
 
+    fn readable_message_html(
+        html: Option<&str>,
+        text: Option<&str>,
+        snippet: &str,
+    ) -> std::sync::Arc<str> {
+        kept_html(html, text, snippet).unwrap_or_else(|| text_page(text.unwrap()))
+    }
+
     #[test]
     fn empty_in_flight_body_falls_back_to_the_message_snippet() {
         let html = readable_message_html(Some("  \n"), Some(""), "Instagram message preview");
@@ -8006,11 +8018,8 @@ mod tests {
             "<div>Hi Tomas,</div><div><br></div><blockquote dir=\"ltr\"><div>Earlier reply</div>\
              <blockquote dir=\"ltr\"><div>Older reply</div></blockquote></blockquote>"
         ));
-        let lines: Vec<&str> = prepared
-            .plain_text
-            .lines()
-            .filter(|line| !line.is_empty())
-            .collect();
+        let shown = prepared.plain_text();
+        let lines: Vec<&str> = shown.lines().filter(|line| !line.is_empty()).collect();
         assert_eq!(lines, ["Hi Tomas,", "Earlier reply", "Older reply"]);
     }
 

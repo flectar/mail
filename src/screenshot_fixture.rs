@@ -432,8 +432,11 @@ fn apply(app: &AppWindow) {
         .set_selected_favicon(FixtureValue::read(&data["ReaderUi.selected_favicon"]));
     app.global::<ReaderUi>()
         .set_selected_has_favicon(FixtureValue::read(&data["ReaderUi.selected_has_favicon"]));
+    let text: slint::SharedString = FixtureValue::read(&data["ReaderUi.selected_plain_text"]);
     app.global::<ReaderUi>()
-        .set_selected_plain_text(FixtureValue::read(&data["ReaderUi.selected_plain_text"]));
+        .set_has_plain_text(!text.is_empty());
+    app.global::<ReaderUi>()
+        .on_plain_text(move |_| text.clone());
     app.global::<ReaderUi>()
         .set_selected_starred(FixtureValue::read(&data["ReaderUi.selected_starred"]));
     app.global::<ReaderUi>()

@@ -281,13 +281,16 @@ pub(super) fn searchable(document: &BaseDocument) -> Vec<Searchable> {
 
 /// The laid out runs of text in document order.
 pub(super) fn inline_roots(document: &BaseDocument) -> Vec<NodeId> {
-    searchable(document)
+    let mut roots: Vec<_> = searchable(document)
         .into_iter()
         .filter_map(|run| match run {
             Searchable::Shown(id) => Some(id),
             Searchable::Hidden { .. } => None,
         })
-        .collect()
+        .collect();
+    // It's collected in the room the longer runs took.
+    roots.shrink_to_fit();
+    roots
 }
 
 /// The text under `root` that a closed section hides, one string per block.

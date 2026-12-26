@@ -515,7 +515,10 @@ fn native_color_scheme_changes_refresh_reader_text_and_link_metadata() {
     assert_eq!(renderer.plain_text(), "Light version");
     renderer.set_appearance(dark());
     renderer.render_cpu_if_needed(520, 900, 1.0).unwrap();
-    assert_eq!(renderer.email.as_ref().unwrap().plain_text, "Dark version");
+    assert_eq!(
+        renderer.email.as_ref().unwrap().plain_text(),
+        "Dark version"
+    );
     assert_eq!(renderer.plain_text(), "Dark version");
     assert_eq!(
         renderer.email.as_ref().unwrap().links[0].url,
@@ -529,7 +532,10 @@ fn native_color_scheme_changes_refresh_reader_text_and_link_metadata() {
     );
     renderer.set_appearance(EmailAppearance::default());
     renderer.render_cpu_if_needed(520, 900, 1.0).unwrap();
-    assert_eq!(renderer.email.as_ref().unwrap().plain_text, "Light version");
+    assert_eq!(
+        renderer.email.as_ref().unwrap().plain_text(),
+        "Light version"
+    );
     assert!(renderer.email.as_ref().unwrap().links.is_empty());
 }
 
