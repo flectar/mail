@@ -117,6 +117,8 @@ bind_java_type! {
                 anchor_y: jint,
                 cursor_height: jint,
                 input_type: jint,
+                search: jboolean,
+                keeps_formatting: jboolean,
                 show_cursor_handles: jboolean,
                 new_client: jboolean,
                 update_editing_state: jboolean
@@ -625,6 +627,8 @@ impl JavaHelper {
                 anchor_y,
                 cursor_height,
                 input_type,
+                data.input_type == InputType::Search,
+                data.pastes_formatting,
                 show_cursor_handles,
                 new_client,
                 update_editing_state,
@@ -915,18 +919,25 @@ fn callback_popup_menu_action<'local>(
 ) -> Result<(), jni::errors::Error> {
     i_slint_core::api::invoke_from_event_loop(move || {
         if let Some(adaptor) = CURRENT_WINDOW.with_borrow(|x| x.upgrade()) {
-            if let Some(focus_item) = i_slint_core::window::WindowInner::from_pub(&adaptor.window)
+            // The application may move the focus as it takes the change.
+            let focus_item = i_slint_core::window::WindowInner::from_pub(&adaptor.window)
                 .focus_item
                 .borrow()
-                .upgrade()
-            {
+                .upgrade();
+            if let Some(focus_item) = focus_item {
                 if let Some(text_input) = focus_item.downcast::<i_slint_core::items::TextInput>() {
                     let text_input = text_input.as_pin_ref();
+                    let keeps_formatting = text_input.pastes_formatting();
                     let adaptor = adaptor.clone() as Rc<dyn WindowAdapter>;
                     match id {
+                        // The application's own keys for these copy and paste the formatting too.
+                        0 if keeps_formatting => press_with_control(&adaptor, "x", false),
+                        1 if keeps_formatting => press_with_control(&adaptor, "c", false),
+                        2 if keeps_formatting => press_with_control(&adaptor, "v", false),
+                        4 if keeps_formatting => press_with_control(&adaptor, "v", true),
                         0 if !text_input.read_only() => text_input.cut(&adaptor, &focus_item),
                         1 => text_input.copy(&adaptor),
-                        2 if !text_input.read_only() => text_input.paste(&adaptor, &focus_item),
+                        2 | 4 if !text_input.read_only() => text_input.paste(&adaptor, &focus_item),
                         3 => text_input.select_all(&adaptor, &focus_item),
                         _ => (),
                     }
@@ -936,6 +947,18 @@ fn callback_popup_menu_action<'local>(
     })
     .unwrap();
     Ok(())
+}
+
+fn press_with_control(adaptor: &Rc<dyn WindowAdapter>, letter: &str, shift: bool) {
+    let modifiers = [Some(Key::Control), shift.then_some(Key::Shift)].into_iter().flatten();
+    let keys: Vec<SharedString> =
+        modifiers.map(SharedString::from).chain([letter.into()]).collect();
+    for text in &keys {
+        adaptor.window().dispatch_event(WindowEvent::KeyPressed { text: text.clone() });
+    }
+    for text in keys.into_iter().rev() {
+        adaptor.window().dispatch_event(WindowEvent::KeyReleased { text });
+    }
 }
 
 fn callback_on_back_invoked<'local>(

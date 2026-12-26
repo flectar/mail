@@ -23,6 +23,7 @@ import { TabSwitcherButton } from "tab-overview.slint";
 import { TabsUi } from "tabs-ui.slint";
 import { DateTimeFields } from "date-time-fields.slint";
 import { HideOnScroll, ListScrollbar, SlidingBars } from "hide-on-scroll.slint";
+import { BackToTop } from "back-to-top.slint";
 import { PullToRefresh } from "pull-to-refresh.slint";
 import { Icons, PopoverSurface, PressSurface } from "../look.slint";
 
@@ -327,6 +328,10 @@ export component FunctionalCalendarSidebar inherits CollapsibleWorkspaceSidebar 
         account-name-probe := Text { visible: false; text: "Ag"; font-size: SidebarStyle.label-size; font-weight: SidebarStyle.selected-weight; }
         account-detail-probe := Text { visible: false; text: "Ag"; font-size: TypeScale.caption; }
 
+        BackToTop {
+            page: "calendar";
+            requested => { source-scroll.ensure-row-visible(0, ScrollBehavior.smooth); }
+        }
         source-scroll := ListView {
             // Keep a direct ListView repeater; Slint does not
             // virtualize through a wrapper or inherited ListView.
@@ -1004,6 +1009,10 @@ export component FunctionalCalendarView inherits Rectangle {
                 }
             }
             Rectangle { y: 47px + root.strip-height; width: parent.width; height: 1px; background: root.ui-border-color; }
+            BackToTop {
+                page: "calendar";
+                requested => { hour-scroll.scroll-to({ x: 0px, y: 0px }, ScrollBehavior.smooth); }
+            }
             hour-scroll := ScrollView {
                 x: 0px;
                 y: 48px + root.strip-height;
@@ -1254,6 +1263,15 @@ export component FunctionalCalendarView inherits Rectangle {
             height: max(0px, parent.height - self.y - (root.month-scrolls ? 0px : root.end-cover));
             clip: true;
 
+        BackToTop {
+            page: "calendar";
+            requested => {
+                bars-scroll.show();
+                month-scroll.scroll-to({ x: 0px, y: 0px }, ScrollBehavior.smooth);
+                agenda-scroll.scroll-to({ x: 0px, y: 0px }, ScrollBehavior.smooth);
+            }
+        }
+
         // Pulling the month down from its top checks the calendars.
         PullToRefresh {
             y: root.month-scrolls ? -bars-scroll.bars-cover : 0px;
@@ -1399,6 +1417,15 @@ export component FunctionalCalendarView inherits Rectangle {
         width: root.main-width;
         height: max(0px, root.height - self.y);
         clip: true;
+
+    // It has days above the one it opens on, and goes back to that one.
+    BackToTop {
+        page: "calendar";
+        requested => {
+            bars-scroll.show();
+            agenda.scroll-to-selection(ScrollBehavior.smooth);
+        }
+    }
 
     PullToRefresh {
         y: root.compact ? -bars-scroll.bars-cover : 0px;

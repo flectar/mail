@@ -233,6 +233,7 @@ component Field inherits VerticalLayout {
     LineEdit {
         height: LayoutMetrics.medium-control-height;
         text <=> root.text;
+        text-kind: verbatim;
         input-label: root.label;
         placeholder-text: root.placeholder;
         input-type: root.secret ? InputType.password : InputType.text;
