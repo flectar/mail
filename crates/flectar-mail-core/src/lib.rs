@@ -21825,24 +21825,30 @@ mod move_action_validation_tests {
             let label = repo::labels::save(conn, None, name, "#123456", 0, Some(1));
             label.unwrap().id
         };
+        let kept = save(&conn, "Work");
         let old = save(&conn, "Trip");
-        repo::labels::add_to_message(&conn, first, old).unwrap();
-        let params = ActionParams {
-            label_id: Some(old),
-            ..Default::default()
-        };
-        let kind = ActionKind::RemoveLabel;
-        let done = apply_thread_action(&mut conn, thread_id, None, kind, Some(&params)).unwrap();
+        let removed = [old, kept].map(|label| {
+            repo::labels::add_to_message(&conn, first, label).unwrap();
+            let params = ActionParams {
+                label_id: Some(label),
+                ..Default::default()
+            };
+            let kind = ActionKind::RemoveLabel;
+            let done = apply_thread_action(&mut conn, thread_id, None, kind, Some(&params));
+            done.unwrap().actions[0].0
+        });
         repo::labels::delete(&conn, old).unwrap();
         assert_eq!(save(&conn, "Taxes"), old, "it has the number");
 
-        let action = repo::actions::get(&conn, done.actions[0].0).unwrap();
-        let undone = revert_action(&mut conn, &action.unwrap());
+        // Undo tells of the deleted one and still puts the other back.
+        let undone = revert_actions(&mut conn, &removed).unwrap();
         assert!(
-            matches!(&undone, Err(CoreError::NotFound(why)) if why == repo::labels::GONE),
-            "{undone:?}"
+            matches!(&undone.failed, Some(CoreError::NotFound(why)) if why == repo::labels::GONE),
+            "{:?}",
+            undone.failed
         );
         assert!(!repo::labels::is_on_message(&conn, first, old).unwrap());
+        assert!(repo::labels::is_on_message(&conn, first, kept).unwrap());
     }
 }
 
