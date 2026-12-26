@@ -132,7 +132,7 @@ impl NotificationHost for Host {
 
 /// The session bus connection ashpd shares with the other portals, or a new
 /// one where no portal runs.
-async fn session_bus() -> Option<zbus::Connection> {
+pub(crate) async fn session_bus() -> Option<zbus::Connection> {
     let portal =
         tokio::time::timeout(CALL_TIMEOUT, ashpd::desktop::settings::Settings::new()).await;
     match portal {
