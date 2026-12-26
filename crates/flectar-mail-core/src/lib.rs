@@ -1581,6 +1581,10 @@ pub struct Core {
     /// calendar or contacts task. The removal holds `file_work_lock`, so
     /// there is one at most.
     removing_account: Arc<std::sync::Mutex<Option<i64>>>,
+    /// Held while what is left of a removed account is deleted, so that no
+    /// two do it for one number. It may be held while the keyring asks the
+    /// user, so nothing else waits for it.
+    removal_cleanup_lock: Arc<tokio::sync::Mutex<()>>,
     /// Wakes the loop that copies and moves mail to other accounts.
     transfers: Arc<tokio::sync::Notify>,
     /// Wakes the loop that downloads attachments ahead of time (#253).
@@ -1892,6 +1896,7 @@ impl Core {
             ai_router_lock: Arc::new(tokio::sync::Mutex::new(())),
             worker_swap_lock: Arc::new(tokio::sync::Mutex::new(())),
             removing_account: Arc::default(),
+            removal_cleanup_lock: Arc::default(),
             transfers: Arc::new(tokio::sync::Notify::new()),
             prefetch: Arc::new(tokio::sync::Notify::new()),
             metered,
@@ -5332,8 +5337,8 @@ impl Core {
                 continue;
             }
             // What stays of an account nobody can sign in to keeps no
-            // launch from going on: a keyring that does not answer now is
-            // asked again by the next one. No account gets the number
+            // launch from going on: a folder that can't be deleted now is
+            // tried again by the next one. No account gets the number
             // meanwhile.
             let unread = left.unread_files.clone();
             if let Err(error) = self.forget_lost_account(account_id, unread).await {
@@ -5569,14 +5574,17 @@ impl Core {
     }
 
     /// Remove what an account that a start over could not read left outside
-    /// the mail store: its sign-ins and its folders beside the store. The
+    /// the mail store: its folders beside the store, and its sign-ins once
+    /// the window is up, as the keyring may ask ([`Self::finish_removals`]). The
     /// files of its mail that did not read stay, `unread` among them, which
     /// still wait for the names they are kept under
     /// ([`start_over::forget_mail_folder`]).
     async fn forget_lost_account(&self, account_id: i64, unread: Vec<(i64, String)>) -> Result<()> {
         self.tokens.forget_account(account_id).await;
         Self::forget_account_proxy(account_id);
-        credentials::delete_all_async(self.credentials.clone(), account_id).await?;
+        self.db
+            .write(move |conn| removal_notes::note_lost(conn, account_id))
+            .await?;
         let paths = self.paths.clone();
         tokio::task::spawn_blocking(move || {
             start_over::forget_mail_folder(&paths, account_id, &unread)
@@ -6008,14 +6016,17 @@ impl Core {
         self.files_db
             .write(|conn| emptied_tables::empty(conn, emptied_tables::FILES))
             .await?;
-        self.forget_damaged_stores().await?;
+        // The stores are empty by now, so a file that can't be deleted keeps
+        // nothing else here from going.
+        let damaged = self.forget_damaged_stores().await;
         // Nothing is left that a start over was asked to keep, nor a file
         // of mail that one could not read.
-        db::start_over::forget_ask(&self.paths.db_file())?;
+        let asked = db::start_over::forget_ask(&self.paths.db_file()).map_err(CoreError::from);
         let paths = self.paths.clone();
-        tokio::task::spawn_blocking(move || start_over::forget_mail_folders(&paths))
+        let folders = tokio::task::spawn_blocking(move || start_over::forget_mail_folders(&paths))
             .await
-            .map_err(|error| CoreError::Other(error.to_string()))??;
+            .unwrap_or_else(|error| Err(CoreError::Other(error.to_string())));
+        let of_files = damaged.and(asked).and(folders).err();
         let of_accounts = self.finish_removals().await?;
         // Account id 0 owns app-level secrets such as the optional AI key.
         let of_app = credentials::delete_all_async(self.credentials.clone(), 0).await;
@@ -6025,7 +6036,7 @@ impl Core {
         let _ = tokio::fs::remove_dir_all(self.paths.models_dir()).await;
         self.bus.emit(CoreEvent::MailUpdated { thread_ids: vec![] });
         self.bus.emit(CoreEvent::CalendarUpdated { account_id: 0 });
-        Ok(of_accounts.or(of_app.err()))
+        Ok(of_files.or(of_accounts).or(of_app.err()))
     }
 
     /// Export coherent, integrity-checked copies of all three SQLite stores plus a
@@ -24868,6 +24879,8 @@ mod store_damage_tests {
         // are done.
         assert!(!read_from_a_server.exists());
         assert!(!paths.mail_dir(7).exists());
+        // Its sign-ins go once the window is up.
+        assert!(core.finish_removals().await.unwrap().is_none());
         assert!(
             credentials::load_async(core.credentials.clone(), 7, Slot::Password)
                 .await
@@ -25324,6 +25337,8 @@ mod local_data_reset_tests {
             ["00000000000000000000000000000009.pop3.eml.unreadable"]
         );
         assert!(paths.db_file().exists());
+        // The sign-ins go once the window is up.
+        assert!(core.finish_removals().await.unwrap().is_none());
         for account_id in [7, 12] {
             assert!(
                 credentials::load_async(core.credentials.clone(), account_id, Slot::Password)

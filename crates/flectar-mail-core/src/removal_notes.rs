@@ -77,13 +77,14 @@ fn note(conn: &Connection, account_id: i64, calendar_connections: BTreeSet<i64>)
          ON CONFLICT(kind, account_id) DO NOTHING",
         params![account_id, now_ms()],
     )?;
+    let protocol = repo::accounts::protocol(conn, account_id)?;
     let mut held = match InKeyring::noted(conn, account_id)? {
         Some(noted) => noted,
-        None => InKeyring {
-            sign_ins: repo::accounts::protocol(conn, account_id)? != Some(MailProtocol::Local),
-            calendar_connections: BTreeSet::new(),
-        },
+        None if protocol == Some(MailProtocol::Local) => InKeyring::NOTHING,
+        None => InKeyring::UNKNOWN,
     };
+    // What was noted may be of an earlier account with the number.
+    held.sign_ins |= protocol.is_some_and(|protocol| protocol != MailProtocol::Local);
     held.calendar_connections.extend(calendar_connections);
     held.note(conn, account_id)
 }
@@ -103,6 +104,26 @@ fn note_passwords(
     held.calendar_connections.extend(calendar_connections);
     held.note(conn, account_id)?;
     repo::accounts::numbers_taken_up_to(conn, account_id)
+}
+
+/// Note that the keyring may hold the sign-ins of an account that a start
+/// over could not read. The files under its number that didn't read stay, so
+/// this is no note of a removal.
+pub(crate) fn note_lost(conn: &Connection, account_id: i64) -> Result<()> {
+    let mut held = InKeyring::noted(conn, account_id)?.unwrap_or(InKeyring::UNKNOWN);
+    held.sign_ins = true;
+    held.note(conn, account_id)
+}
+
+/// Whether something may be left of the number, and no account has it.
+fn is_left(conn: &Connection, account_id: i64) -> Result<bool> {
+    let noted = is_noted(conn, account_id)?
+        || conn.query_row(
+            "SELECT EXISTS (SELECT 1 FROM app_settings WHERE key = ?1)",
+            [InKeyring::key(account_id)],
+            |row| row.get(0),
+        )?;
+    Ok(noted && repo::accounts::protocol(conn, account_id)?.is_none())
 }
 
 fn is_noted(conn: &Connection, account_id: i64) -> Result<bool> {
@@ -234,6 +255,12 @@ impl Core {
     /// files, and what the keyring holds of it. The note stays while
     /// something is left, and the next launch tries again.
     pub(crate) async fn finish_removal(&self, account_id: i64) -> Result<()> {
+        let _cleanup = self.removal_cleanup_lock.lock().await;
+        // Another clean-up may have been here meanwhile, and a new account
+        // may have the number since.
+        if !self.db.read(move |conn| is_left(conn, account_id)).await? {
+            return Ok(());
+        }
         // Only passwords are noted of a number that a start over left files
         // of: those that didn't read stay.
         let removed = self.db.read(move |conn| is_noted(conn, account_id)).await?;
@@ -664,6 +691,111 @@ mod tests {
         assert!(core.finish_removals().await.unwrap().is_none());
         assert!(!keyring.has(1, Slot::Password));
         assert_eq!(waiting(&core).await, nothing());
+    }
+
+    /// A clean-up that comes to a number after another one was done with it.
+    #[tokio::test]
+    async fn an_account_that_is_there_keeps_its_sign_ins() {
+        let directory = tempfile::tempdir().unwrap();
+        let paths = Paths::for_tests(directory.path());
+        let keyring = Keyring::new(directory.path());
+        let core = start(&paths, &keyring).await;
+        seed(&core, &paths, &keyring).await;
+
+        core.finish_removal(1).await.unwrap();
+        assert!(keyring.has(1, Slot::Password));
+
+        // Also while something is noted of an earlier account.
+        core.db
+            .write(|conn| InKeyring::UNKNOWN.note(conn, 1))
+            .await
+            .unwrap();
+        core.finish_removal(1).await.unwrap();
+        assert!(keyring.has(1, Slot::Password));
+        assert!(paths.mail_dir(1).exists());
+        assert_eq!(keyring.asked(), 0);
+    }
+
+    #[tokio::test]
+    async fn what_was_noted_of_an_earlier_account_hides_no_sign_in() {
+        let directory = tempfile::tempdir().unwrap();
+        let paths = Paths::for_tests(directory.path());
+        let keyring = Keyring::new(directory.path());
+        let core = start(&paths, &keyring).await;
+        seed(&core, &paths, &keyring).await;
+        core.db
+            .write(|conn| InKeyring::NOTHING.note(conn, 1))
+            .await
+            .unwrap();
+        core.remove_account(1).await.unwrap();
+        assert!(!keyring.has(1, Slot::Password));
+        assert_eq!(waiting(&core).await, nothing());
+    }
+
+    /// The launch after a start over that could not read an account.
+    #[tokio::test]
+    async fn a_lost_account_leaves_the_keyring_once_the_window_is_up() {
+        let directory = tempfile::tempdir().unwrap();
+        let paths = Paths::for_tests(directory.path());
+        let keyring = Keyring::new(directory.path());
+        let core = start(&paths, &keyring).await;
+        keyring.store(9, Slot::Password, "secret").unwrap();
+        let unread = paths.mail_dir(9).join("4.outgoing.eml.unreadable");
+        std::fs::create_dir_all(paths.mail_dir(9)).unwrap();
+        std::fs::write(&unread, b"a message").unwrap();
+        core.db
+            .write(|conn| {
+                start_over::Aftermath {
+                    lost_accounts: vec![9],
+                    ..Default::default()
+                }
+                .leave(conn)
+            })
+            .await
+            .unwrap();
+        drop(core);
+
+        keyring.lock(true);
+        let core = start(&paths, &keyring).await;
+        assert_eq!(keyring.asked(), 0, "a launch asks once its window is up");
+        let left = core
+            .db
+            .read(|conn| start_over::Aftermath::left(conn))
+            .await
+            .unwrap();
+        assert_eq!(left, None);
+        assert!(core.finish_removals().await.unwrap().is_some());
+        drop(core);
+
+        keyring.lock(false);
+        let core = start(&paths, &keyring).await;
+        assert!(core.finish_removals().await.unwrap().is_none());
+        assert!(!keyring.has(9, Slot::Password));
+        assert_eq!(waiting(&core).await, nothing());
+        assert!(unread.exists());
+    }
+
+    #[tokio::test]
+    async fn delete_all_local_data_goes_on_after_a_folder_that_stays() {
+        let directory = tempfile::tempdir().unwrap();
+        let paths = Paths::for_tests(directory.path());
+        let keyring = Keyring::new(directory.path());
+        let core = start(&paths, &keyring).await;
+        seed(&core, &paths, &keyring).await;
+        // A file in the place of the account's folder, which can't be
+        // removed as one. The other folder has the same number.
+        std::fs::remove_dir_all(paths.mail_dir(1)).unwrap();
+        std::fs::write(paths.mail_dir(1), b"not a folder").unwrap();
+        std::fs::create_dir_all(paths.mail_dir(1).with_file_name("01")).unwrap();
+        std::fs::create_dir_all(paths.mail_dir(9)).unwrap();
+
+        let left = core.delete_all_local_data().await.unwrap();
+        assert!(matches!(left, Some(CoreError::Io(_))));
+        assert_eq!(accounts(&core).await, 0);
+        assert!(!paths.mail_dir(9).exists());
+        assert!(!keyring.has(1, Slot::Password));
+        assert!(!keyring.has(1, Slot::CaldavPassword(7)));
+        assert_eq!(waiting(&core).await.0, [1]);
     }
 
     /// Nothing says that all is deleted while the keyring holds something,
