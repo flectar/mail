@@ -192,6 +192,9 @@ struct GmailApi {
     /// Headers the account's rules test (#238), fetched with new mail's
     /// metadata besides [`METADATA_HEADERS`].
     rule_headers: std::sync::Arc<std::sync::Mutex<Vec<String>>>,
+    /// Keeps a read of a whole thread and an upload of a draft apart. See
+    /// [`GmailApi::sharing_threads`].
+    threads: std::sync::Arc<tokio::sync::Mutex<()>>,
 }
 
 #[derive(Debug, Clone)]
@@ -227,7 +230,20 @@ impl GmailApi {
             ctx,
             account,
             rule_headers: Default::default(),
+            threads: Default::default(),
         })
+    }
+
+    /// Uses the lock `threads` of the account's other tasks. The reader
+    /// stores a thread as Gmail listed it, and deletes the messages that the
+    /// list does not have. If a draft of the thread gets its Gmail message
+    /// after Gmail made the list, the list does not have it, and the reader
+    /// deletes the draft. Thus the reader holds the lock from its request
+    /// until it stored the thread, and an upload of a draft holds it until
+    /// the draft has its new Gmail message.
+    fn sharing_threads(mut self, threads: std::sync::Arc<tokio::sync::Mutex<()>>) -> Self {
+        self.threads = threads;
+        self
     }
 
     /// Fetch the headers `names` with metadata too, as rules test them.
@@ -3679,6 +3695,10 @@ async fn hydrate_thread(
     api: &GmailApi,
     provider_thread_id: &str,
 ) -> Result<Vec<i64>> {
+    // No upload of a draft of the thread gives it a new Gmail message until
+    // the thread as Gmail lists it now is stored (see
+    // `GmailApi::sharing_threads`). A send of a draft does not take the lock.
+    let threads = api.threads.lock().await;
     let mut thread = api.thread(provider_thread_id, true).await?;
     let resources = thread
         .get_mut("messages")
@@ -3702,6 +3722,7 @@ async fn hydrate_thread(
     )
     .await?
     .touched_threads;
+    drop(threads);
     for resource in resources {
         let provider_message_id = required_string(&resource, "id")?.to_owned();
         let body = hydrate(ctx, config, api, &resource).await?;
@@ -5083,6 +5104,7 @@ async fn apply_action(
                 .as_i64()
                 .or(action.message_id)
                 .ok_or_else(|| CoreError::Other("draft save omitted draftId".into()))?;
+            let _threads = api.threads.lock().await;
             return save_remote_draft(ctx, config, api, draft_id).await;
         }
         "delete_draft" => {
@@ -5578,6 +5600,8 @@ pub(super) fn spawn(
     let (signed_in_tx, signed_in_rx) = watch::channel(false);
     // One waiting signal stands for every newer one.
     let (signal_tx, signal_rx) = mpsc::channel(1);
+    let threads = std::sync::Arc::<tokio::sync::Mutex<()>>::default();
+    let reader_threads = threads.clone();
     vec![
         // Bodies downloaded ahead of time, so opening mail doesn't wait.
         crate::net::timeouts::spawn(prefetch::run(
@@ -5601,9 +5625,11 @@ pub(super) fn spawn(
                 signal: signal_rx,
                 send: send_rx,
             };
-            run_actor(actor_ctx, actor_config, rx, settings_rx, wakes).await
+            run_actor(actor_ctx, actor_config, rx, settings_rx, wakes, threads).await
         }),
-        crate::net::timeouts::spawn(async move { run_reader(ctx, config, body_rx).await }),
+        crate::net::timeouts::spawn(async move {
+            run_reader(ctx, config, body_rx, reader_threads).await
+        }),
     ]
 }
 
@@ -5648,12 +5674,13 @@ async fn run_actor(
     mut rx: mpsc::Receiver<SyncCmd>,
     mut settings_rx: watch::Receiver<AccountSettings>,
     mut wakes: Wakes,
+    threads: std::sync::Arc<tokio::sync::Mutex<()>>,
 ) {
     let account_id = config.id;
     debug_assert_eq!(config.provider, Provider::Gmail);
     debug_assert_eq!(config.auth_kind, AuthKind::Oauth2);
     let api = match GmailApi::new(ctx.clone(), config.clone()) {
-        Ok(api) => api,
+        Ok(api) => api.sharing_threads(threads),
         Err(error) => {
             tracing::error!(account_id, %error, "could not create Gmail provider");
             set_state_error(&ctx, account_id, "offline", &error.to_string()).await;
@@ -5953,10 +5980,15 @@ async fn answer_reader_command(
     }
 }
 
-async fn run_reader(ctx: SyncCtx, config: AccountConfig, mut rx: mpsc::Receiver<PriorityFetchCmd>) {
+async fn run_reader(
+    ctx: SyncCtx,
+    config: AccountConfig,
+    mut rx: mpsc::Receiver<PriorityFetchCmd>,
+    threads: std::sync::Arc<tokio::sync::Mutex<()>>,
+) {
     let account_id = config.id;
     let api = match GmailApi::new(ctx.clone(), config.clone()) {
-        Ok(api) => api,
+        Ok(api) => api.sharing_threads(threads),
         Err(error) => {
             tracing::error!(account_id, %error, "could not create Gmail reader");
             return;
@@ -9273,7 +9305,7 @@ mod body_retry_tests {
             tx.send(PriorityFetchCmd::Body(*id)).await.unwrap();
         }
         drop(tx);
-        run_reader(ctx.clone(), config.clone(), rx).await;
+        run_reader(ctx.clone(), config.clone(), rx, Default::default()).await;
     }
 
     /// A body Gmail couldn't send, here for want of a sign-in, is released,
@@ -9445,7 +9477,14 @@ mod body_retry_tests {
             signal,
             send,
         };
-        let worker = tokio::spawn(run_actor(ctx.clone(), config, rx, settings, wakes));
+        let worker = tokio::spawn(run_actor(
+            ctx.clone(),
+            config,
+            rx,
+            settings,
+            wakes,
+            Default::default(),
+        ));
         server
             .passes(|| commands.try_send(SyncCmd::RunActions).unwrap())
             .await;
