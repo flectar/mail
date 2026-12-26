@@ -663,6 +663,17 @@ fn a_rule_counts_and_runs_on_the_inbox_mail_it_matches_now() {
     assert_eq!(found.message_ids, [digest]);
     assert_eq!(found.unknown, 0);
 
+    // An agent's count leaves out mail in a folder it cannot read.
+    let inbox = [1];
+    let within = |rule: &MailRule, readable: &[i64]| {
+        inbox_matches_within(&conn, rule, Some(readable), None).unwrap()
+    };
+    assert_eq!(within(&from_news, &inbox).message_ids, [digest]);
+    assert_eq!(within(&from_news, &[2]), InboxMatches::default());
+    // It ends when its time is over.
+    let late = inbox_matches_within(&conn, &from_news, Some(&inbox), Some(Instant::now()));
+    assert!(late.unwrap_err().to_string().contains("took too long"));
+
     // A rule on the body can't tell for mail whose body isn't here.
     let on_body = rule(
         vec![condition(RuleField::Body, RuleOp::Contains, "lunch")],
@@ -675,6 +686,8 @@ fn a_rule_counts_and_runs_on_the_inbox_mail_it_matches_now() {
             unknown: 2
         }
     );
+    assert_eq!(within(&on_body, &inbox).unknown, 2);
+    assert_eq!(within(&on_body, &[2]).unknown, 0);
     repo::messages::store_body(&conn, note, Some("Lunch at noon?"), None, None, false, None)
         .unwrap();
     let found = inbox_matches(&conn, &on_body).unwrap();
@@ -778,6 +791,36 @@ fn a_run_tells_what_a_folder_did_not_allow() {
     // It is marked, but stays.
     assert_eq!(run(false, true), (1, 1, 1));
     assert_eq!(run(true, true), (1, 0, 1));
+}
+
+#[test]
+fn mail_an_agent_cannot_read_takes_no_place_in_its_count() {
+    let (conn, digest) = mailbox("news@example.com", "Weekly digest");
+    // As many newer messages as a count looks at, also in a hidden folder.
+    conn.execute(
+        "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < ?1)
+         INSERT INTO messages (thread_id, account_id, folder_id, subject, from_addr, date)
+         SELECT m.thread_id, 1, 1, 'Private', 'news@example.com', m.date + n.i
+         FROM n, messages m WHERE m.id = ?2",
+        params![RUN_LIMIT, digest],
+    )
+    .unwrap();
+    conn.execute(
+        "INSERT INTO message_folders (message_id, folder_id)
+         SELECT id, 5 FROM messages WHERE id <> ?1",
+        [digest],
+    )
+    .unwrap();
+    let from_news = rule(
+        vec![condition(RuleField::From, RuleOp::EndsWith, "@example.com")],
+        vec![RuleAction::Star],
+    );
+    let found = inbox_matches_within(&conn, &from_news, Some(&[1]), None).unwrap();
+    assert_eq!(found.message_ids, [digest]);
+    // The user's own count stops at the newest ones.
+    let found = inbox_matches(&conn, &from_news).unwrap();
+    assert_eq!(found.message_ids.len() as i64, RUN_LIMIT);
+    assert!(!found.message_ids.contains(&digest));
 }
 
 #[test]

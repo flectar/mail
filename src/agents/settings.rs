@@ -62,7 +62,7 @@ pub(crate) fn register(app: &AppWindow, state: &Rc<RefCell<InboxState>>, runtime
     #[cfg(http_agents)]
     {
         ui.set_local_http(true);
-        ui.set_ask_to_send(false);
+        ui.set_opens_reviews(false);
         ui.set_shares_files(false);
         page.show_http_setup();
     }
@@ -114,6 +114,10 @@ pub(crate) fn register(app: &AppWindow, state: &Rc<RefCell<InboxState>>, runtime
     let callbacks = Rc::clone(&page);
     ui.on_set_can_send(move |allowed| {
         callbacks.change(move |access| access.can_send = allowed);
+    });
+    let callbacks = Rc::clone(&page);
+    ui.on_set_can_write_rules(move |allowed| {
+        callbacks.change(move |access| access.can_write_rules = allowed);
     });
     let callbacks = Rc::clone(&page);
     ui.on_set_account_shown(move |account_id, shown| {
@@ -301,6 +305,7 @@ impl Page {
         ui.set_can_move(access.can_move);
         ui.set_can_label(access.can_label);
         ui.set_can_send(access.can_send);
+        ui.set_can_write_rules(access.can_write_rules);
         let open = self.open_folders.borrow();
         let rows = accounts
             .iter()
@@ -496,6 +501,10 @@ fn activity_row(
         "move_messages" => UiMessage::plain("Moved messages"),
         "label_messages" => UiMessage::plain("Labeled messages"),
         "send_draft" => UiMessage::plain("Asked to send a draft"),
+        "list_rules" => UiMessage::plain("Listed rules"),
+        "preview_rule" => UiMessage::plain("Counted the mail a rule matches"),
+        "create_rule" => UiMessage::plain("Wrote a rule for you to check"),
+        "update_rule" => UiMessage::plain("Wrote a change to a rule for you to check"),
         _ => UiMessage::detail("Used {}", &entry.tool),
     };
     let mut detail = Vec::new();
@@ -513,7 +522,10 @@ fn activity_row(
     }
     match entry.outcome {
         AgentOutcome::Refused => {
-            let refused = if changes_mail(&entry.tool) || entry.tool == "save_attachment" {
+            let refused = if changes_mail(&entry.tool)
+                || entry.tool == "save_attachment"
+                || writes_rules(&entry.tool)
+            {
                 UiMessage::plain("Refused, outside what agents can do")
             } else {
                 UiMessage::plain("Refused, outside what agents can read")
@@ -528,12 +540,12 @@ fn activity_row(
                 detail.push(translated(app, &recipients).into());
             }
         }
-        AgentOutcome::Done if changes_mail(&entry.tool) => {
+        AgentOutcome::Done if changes_mail(&entry.tool) || entry.tool == "preview_rule" => {
             let messages = UiMessage::detail("{} messages", entry.items);
             detail.push(translated(app, &messages).into());
         }
-        // Like a read, it is about one message.
-        AgentOutcome::Done if entry.tool == "save_attachment" => {}
+        // Like a read, it is about one message, or one rule.
+        AgentOutcome::Done if entry.tool == "save_attachment" || writes_rules(&entry.tool) => {}
         AgentOutcome::Done if !entry.tool.starts_with("read_") => {
             let results = UiMessage::detail("{} results", entry.items);
             detail.push(translated(app, &results).into());
@@ -564,6 +576,11 @@ fn changes_mail(tool: &str) -> bool {
             | "move_messages"
             | "label_messages"
     )
+}
+
+/// Whether `tool` writes a rule for the user to check.
+fn writes_rules(tool: &str) -> bool {
+    matches!(tool, "create_rule" | "update_rule")
 }
 
 /// The time today, or the day and time before that.

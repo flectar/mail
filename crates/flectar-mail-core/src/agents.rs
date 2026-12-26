@@ -9,12 +9,17 @@ use crate::db::repo::agent_activity::{NewAgentActivity, Undo};
 use crate::error::{CoreError, Result};
 use crate::models::{
     ActionKind, ActionParams, ActionTarget, Address, AgentAccess, AgentActivity, FolderInfo,
-    MailProtocol, MessageCursor, MessageDetail, MessagePage, MessageSearchCursor,
+    MailProtocol, MailRule, MessageCursor, MessageDetail, MessagePage, MessageSearchCursor,
     MessageSearchPage, PerformActionArgs, SaveDraftArgs, now_ms, roles,
 };
+use crate::rules::{self, InboxMatches};
 use crate::search::{Filter, ParsedQuery};
 use std::collections::{BTreeMap, HashSet};
 use std::path::Path;
+use std::time::{Duration, Instant};
+
+/// How long a count for an agent may take. The app's own reads wait for it.
+const RULE_COUNT_LIMIT: Duration = Duration::from_secs(10);
 
 impl Core {
     /// Messages matching `query` in any of `folder_ids`, newest first, that
@@ -70,6 +75,24 @@ impl Core {
     pub async fn agent_folder_ids(&self, message_id: i64) -> Result<Vec<i64>> {
         self.db
             .read(move |conn| repo::messages::agent_folder_ids(conn, message_id))
+            .await
+    }
+
+    /// The Inbox mail `rule` matches now, saved or not, that an agent may
+    /// read when it may read the folders `readable`. See
+    /// [`Self::agent_folder_ids`].
+    pub async fn agent_rule_matches(
+        &self,
+        rule: MailRule,
+        readable: Vec<i64>,
+    ) -> Result<InboxMatches> {
+        // From now, so counts that queue up end together.
+        let deadline = Instant::now() + RULE_COUNT_LIMIT;
+        self.db
+            .read(move |conn| {
+                rules::check(conn, &rule)?;
+                rules::inbox_matches_within(conn, &rule, Some(&readable), Some(deadline))
+            })
             .await
     }
 
