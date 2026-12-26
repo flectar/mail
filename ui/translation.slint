@@ -105,12 +105,14 @@ export global TranslationWords {
 
 // Google's badge, which stands beside whatever Google Translate translated, as
 // Google made it (docs.cloud.google.com/translate/attribution): in color on
-// light grounds and white on dark ones. Around it stays room as wide as its G.
+// light grounds and white on dark ones, whatever the theme calls them, since a
+// custom theme picks its surface freely. Around it stays room as wide as its G.
 export component GoogleTranslateBadge inherits Image {
     out property <length> clear-space: 12px;
+    private property <bool> on-dark: AppTheme.surface.to-oklch().lightness < 0.65;
     width: 176px;
     height: 16px;
-    source: AppTheme.dark
+    source: self.on-dark
         ? @image-url("icons/brand/google-translate-white.png")
         : @image-url("icons/brand/google-translate-color.png");
     image-fit: contain;

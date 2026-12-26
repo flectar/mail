@@ -186,6 +186,19 @@ fn the_badge_stands_clear_of_the_bar_s_buttons() {
     }
 }
 
+/// In the message, where the page gives the bar its width.
+#[test]
+fn a_long_text_in_the_bar_wraps_inside_a_narrow_window() {
+    let harness = Harness::new("mail");
+    let bar = harness.ui.global::<Translation>();
+    bar.set_state("failed".into());
+    bar.set_failure("offline".into());
+    harness.resize(SIZES[1]);
+    let text = "The translation service can't be reached. Check the connection and try again.";
+    let bar = harness.find(text).expect("the bar");
+    assert!(bar.left >= 0.0 && bar.right <= 320.0, "{bar:?}");
+}
+
 #[test]
 fn the_bar_s_button_names_google_wherever_it_translates() {
     let harness = Harness::new("bar");
