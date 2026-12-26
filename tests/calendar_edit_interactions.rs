@@ -436,8 +436,8 @@ fn escape_closes_an_opened_event() {
     render(&window, "escape-closed");
     assert!(!details_shown(&ui));
 
-    // Escape on the delete question keeps the event, and a second Escape
-    // then closes the details.
+    // Escape on the delete question keeps the event. The app then gives the
+    // focus back to the details, which form_keyboard.rs checks in its window.
     ui.set_reveal(ui.get_reveal() + 1);
     render(&window, "escape-reopen");
     activate(&ui, AccessibleRole::Button, "Delete");
@@ -445,8 +445,5 @@ fn escape_closes_an_opened_event() {
     press(&ui, Key::Escape);
     render(&window, "escape-kept");
     assert!(details_shown(&ui));
-    press(&ui, Key::Escape);
-    render(&window, "escape-closed-again");
-    assert!(!details_shown(&ui));
     ui.hide().unwrap();
 }
