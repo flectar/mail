@@ -971,6 +971,8 @@ export component EmailComposer inherits Rectangle {
                 compact: root.compact;
                 // Its second row has room beside a phone's keyboard on one held upright.
                 short: root.compact && root.compact-height < 300px;
+                // So low a page is a phone's held sideways.
+                wide: !root.compact || root.short;
                 sending: root.sending;
                 text-revision: root.text-revision;
                 closed => { root.close-find(); }
