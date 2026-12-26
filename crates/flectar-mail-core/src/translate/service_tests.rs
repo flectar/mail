@@ -1698,6 +1698,7 @@ async fn google_hears_the_language_when_it_can_t_find_it() {
         let requests = requests.lock().unwrap();
         let told = requests.iter().filter(|it| it.json()["source"] == "de");
         assert_eq!(told.count(), usize::from(translated), "{seems}");
+        assert_eq!(requests.len(), 2, "{seems}");
     }
 }
 

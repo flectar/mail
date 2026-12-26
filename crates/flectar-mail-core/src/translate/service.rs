@@ -529,7 +529,8 @@ impl Auth<'_> {
 /// than the app's longest is busy. Google's limit for a minute comes as 403.
 /// A gateway that gave up on a slow model
 /// (504, or Cloudflare's 524) isn't asked again, as the model may have done
-/// the work and would only do it once more.
+/// the work and would only do it once more. Google's 500 to a text without its
+/// language goes back at once, for the caller to name it.
 async fn send(
     url: url::Url,
     auth: Auth<'_>,
@@ -592,7 +593,9 @@ async fn send(
                 && status == 403
                 && google_error(status, &text) == TranslationError::TooMany);
         let model = matches!(auth, Auth::Bearer(_));
-        if !busy || attempt >= RETRIES || (model && GAVE_UP.contains(&status)) {
+        let language_open =
+            google && status == 500 && body.is_some_and(|it| it["source"].is_null());
+        if !busy || attempt >= RETRIES || (model && GAVE_UP.contains(&status)) || language_open {
             return Ok((status, text));
         }
         if wait.is_some_and(|wait| wait > LONGEST_WAIT) {
@@ -944,8 +947,10 @@ async fn google_translate(
     // It answers 500 when it can't find the language, which short texts leave
     // open, and asks to be told then
     // (docs.cloud.google.com/translate/troubleshooting).
-    if status == 500 && !seems.is_empty() && seems != target {
-        body["source"] = json!(seems);
+    if status == 500 {
+        if !seems.is_empty() && seems != target {
+            body["source"] = json!(seems);
+        }
         (status, text) = send(url, Auth::Google(key), Some(&body), timeout).await?;
     }
     if status != 200 {
