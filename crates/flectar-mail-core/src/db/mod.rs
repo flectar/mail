@@ -78,6 +78,9 @@ const MAIL_WRITER_STATEMENTS: usize = 64;
 /// planner's statistics still describe the store. A look takes a few
 /// milliseconds on a large store, and an idle writer does not look.
 const STATISTICS_LOOK_INTERVAL: std::time::Duration = std::time::Duration::from_secs(30);
+/// How many rows a store's writer changes before it also looks once a burst of
+/// work is over. A mail check that finds nothing changes a few.
+const STATISTICS_LOOK_ROWS: u64 = 100;
 /// How long a rebuild waits for the store's reader to finish what it reads
 /// and close its connection.
 const READER_CLOSES_WITHIN: std::time::Duration = std::time::Duration::from_secs(60);
@@ -252,6 +255,8 @@ struct StatisticsKeeper {
     looked: std::time::Instant,
     /// How many rows the connection had changed by the last look.
     changes: u64,
+    /// How many rows earlier connections changed after the last look.
+    unseen: u64,
     /// A look reads each table, for no caller. Damage it runs into is the
     /// store's all the same.
     damage: std::sync::Arc<Damage>,
@@ -268,17 +273,41 @@ impl StatisticsKeeper {
             look_every,
             looked: std::time::Instant::now(),
             changes: 0,
+            unseen: 0,
             damage,
         }
+    }
+
+    /// How many rows changed since the last look.
+    fn changed(&self, conn: &Connection) -> u64 {
+        self.unseen + (conn.total_changes() - self.changes)
+    }
+
+    /// Called before `conn` closes. The next one counts its changes from 0.
+    fn closing(&mut self, conn: &Connection) {
+        self.unseen = self.changed(conn);
+        self.changes = 0;
     }
 
     /// Called between the writer's jobs, where no statement is under way.
     fn after_job(&mut self, conn: &Connection) {
         // Without a change they still hold: the calendar's connection reads too.
-        if conn.total_changes() == self.changes || self.looked.elapsed() < self.look_every {
-            return;
+        if self.changed(conn) > 0 && self.looked.elapsed() >= self.look_every {
+            self.look(conn);
         }
+    }
+
+    /// Called once a burst of work is over: queries after a first sync
+    /// shouldn't be planned for the empty store it started with.
+    fn at_rest(&mut self, conn: &Connection) {
+        if self.changed(conn) >= STATISTICS_LOOK_ROWS {
+            self.look(conn);
+        }
+    }
+
+    fn look(&mut self, conn: &Connection) {
         self.looked = std::time::Instant::now();
+        self.unseen = 0;
         let refreshed = refresh_statistics(conn);
         self.changes = conn.total_changes();
         match refreshed {
@@ -363,6 +392,9 @@ fn spawn_conn_thread(
                         // Serialized behind earlier work: never close a connection
                         // while a transaction or result is still using it.
                         if let Some(conn) = connection.take() {
+                            if let Role::Writer(statistics) = &mut role {
+                                statistics.closing(&conn);
+                            }
                             close_connection(conn, &path);
                         }
                         let _ = done.send(());
@@ -373,6 +405,9 @@ fn spawn_conn_thread(
                         // cache. It never fails on an open connection, and
                         // later reads fetch pages from the file.
                         if let Some(conn) = connection.as_ref() {
+                            if let Role::Writer(statistics) = &mut role {
+                                statistics.at_rest(conn);
+                            }
                             conn.flush_prepared_statement_cache();
                             let _ = conn.release_memory();
                         }
@@ -385,6 +420,9 @@ fn spawn_conn_thread(
                         // Serialized behind earlier work, as a release is.
                         // The next job opens the file that has the store's
                         // name by then.
+                        if let (Role::Writer(statistics), Some(conn)) = (&mut role, &connection) {
+                            statistics.closing(conn);
+                        }
                         connection.take();
                         work();
                     }
@@ -835,7 +873,8 @@ impl Db {
     /// once a burst of work is over. Connections stay open and later queries
     /// read the pages they need back from the file. A connection closed by
     /// `release_idle_connections`, or a store that was never opened, stays
-    /// closed.
+    /// closed. The writer first looks at the planner's statistics, if enough
+    /// has changed.
     pub async fn release_cache_memory(&self) -> Result<()> {
         self.on_each_connection(Command::ReleaseMemory).await
     }
@@ -1468,6 +1507,14 @@ mod connection_profile_tests {
         })
         .await
         .unwrap();
+        // So much new mail brings new statistics, for which the reader opens
+        // again. The rows change without that.
+        mail.release_cache_memory().await.unwrap();
+        mail.write(
+            |conn| Ok(conn.execute_batch("UPDATE cache_probe SET body = randomblob(3000)")?),
+        )
+        .await
+        .unwrap();
         mail.read(scan_cache_probe).await.unwrap();
         let warm = mail.cache_usage().await.unwrap();
         assert_eq!(warm.len(), 2);
@@ -1496,6 +1543,30 @@ mod connection_profile_tests {
         files.release_cache_memory().await.unwrap();
         assert!(!files.is_open());
         assert!(!temp.path().join("files.db").exists());
+    }
+
+    /// A store that was empty at the launch has the planner's statistics of
+    /// its mail once the first sync is over, and its reader plans with them.
+    #[tokio::test]
+    async fn statistics_are_taken_once_a_store_that_filled_comes_to_rest() {
+        let temp = tempfile::tempdir().unwrap();
+        let db = Db::open(&temp.path().join("mail.db")).unwrap();
+        let known = |conn: &mut Connection| Ok(rows_in_statistics(conn));
+        let grow_to = |rows| {
+            db.write(move |conn| {
+                grow(conn, rows);
+                Ok(())
+            })
+        };
+        grow_to(100).await.unwrap();
+        db.release_cache_memory().await.unwrap();
+        assert_eq!(db.read(known).await.unwrap(), Some(100));
+        // Changes made by a connection that closed before it count too.
+        grow_to(10_000).await.unwrap();
+        db.release_idle_connections().await.unwrap();
+        db.write(|_| Ok(())).await.unwrap();
+        db.release_cache_memory().await.unwrap();
+        assert_eq!(db.read(known).await.unwrap(), Some(10_000));
     }
 
     /// Storing mail runs the same statements for each message, so the writer
