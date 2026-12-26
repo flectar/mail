@@ -1964,14 +1964,19 @@ impl CoreMailSource {
             .current_row(row, accounts)
             .await?
             .unwrap_or_else(|| row.clone());
-        // Once its messages are sent or drafts again, the row stands for the
-        // whole conversation.
+        let waits = row.in_scheduled && self.waits_in_scheduled(row).await?;
         current.in_scheduled = false;
-        if row.in_scheduled && self.waits_in_scheduled(row).await? {
+        if waits {
             current.list_in_scheduled();
         }
+        // Once its sends are cancelled, the row stands for its drafts, and
+        // once they went out for the whole conversation.
+        let ended = row.in_scheduled && !waits;
+        if ended {
+            current.send_at = None;
+        }
         let mut listed = current.clone();
-        if row.in_drafts {
+        if row.in_drafts || ended && !self.scheduled_went_out(row).await? {
             listed.list_in_drafts();
         }
         let conversation = self
@@ -1985,6 +1990,17 @@ impl CoreMailSource {
             .any(|message| message.in_drafts && message.is_draft());
         let row = if has_drafts { listed } else { current };
         Ok((row, conversation))
+    }
+
+    /// Whether the scheduled message that `row` showed was sent, rather than
+    /// made a draft again.
+    #[cfg(desktop)]
+    async fn scheduled_went_out(&self, row: &MailMessage) -> Result<bool, String> {
+        match (row.message_id, row.thread_id) {
+            (Some(id), _) => Ok(self.went_out(id).await?.unwrap_or(true)),
+            (None, Some(thread_id)) => self.last_scheduled_went_out(thread_id).await,
+            (None, None) => Ok(true),
+        }
     }
 
     /// Whether what `row` shows, its message or any of its conversation, is in

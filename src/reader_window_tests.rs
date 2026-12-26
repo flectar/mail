@@ -1657,24 +1657,42 @@ fn a_search_from_scheduled_lists_whole_conversations() {
     assert_eq!(target(), Some(MailTarget::Thread(1)));
 }
 
-/// A window from Scheduled stands for the whole conversation once nothing of
-/// it waits there.
+/// A window from Scheduled stands for the drafts of the conversation once
+/// Cancel send made one of its message, and for the whole conversation once
+/// that was sent, also with another draft beside it.
 #[test]
-fn a_window_from_scheduled_goes_on_with_the_conversation() {
+fn a_window_from_scheduled_goes_on_with_what_became_of_its_message() {
     let inbox = inbox();
     add_two_drafts(&inbox);
     schedule(&inbox, 3, 2);
-    let row = list(&inbox, Scope::Scheduled);
-    inbox.app.global::<ReaderWindows>().invoke_open(row.id);
-    let own = || {
-        reader_window::load_now(1, &inbox.runtime);
-        let row = reader_window::row(1).unwrap();
+    let open = || {
+        let row = list(&inbox, Scope::Scheduled);
+        inbox.app.global::<ReaderWindows>().invoke_open(row.id);
+        let key = (1..10).find(|id| reader_window::host(*id).is_some());
+        key.unwrap()
+    };
+    let own = |window| {
+        reader_window::load_now(window, &inbox.runtime);
+        let row = reader_window::row(window).unwrap();
         (MailTarget::of(&row).unwrap(), row.rights.archive)
     };
-    assert_eq!(own(), (MailTarget::Scheduled(1), false));
+    let window = open();
+    assert_eq!(own(window), (MailTarget::Scheduled(1), false));
     let cancelled = inbox.core.cancel_scheduled_send(3);
     inbox.runtime.block_on(cancelled).unwrap();
-    assert_eq!(own(), (MailTarget::Thread(1), true));
+    assert_eq!(own(window), (MailTarget::Drafts(1), false));
+    reader_window::close_all();
+
+    schedule(&inbox, 3, 2);
+    let window = open();
+    assert_eq!(own(window), (MailTarget::Scheduled(1), false));
+    write(
+        &inbox,
+        "UPDATE pending_actions SET state='done', finished_at=9e15 WHERE message_id=3
+           AND state='pending';
+         UPDATE messages SET is_draft=0 WHERE id=3;",
+    );
+    assert_eq!(own(window), (MailTarget::Thread(1), true));
 }
 
 /// A read that began for the Inbox isn't the one Drafts waits for, as it opens
