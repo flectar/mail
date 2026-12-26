@@ -1,7 +1,7 @@
 //! Exact sidebar badges, sharing the predicate shapes of `threads::list`.
 //! Kept out of threads.rs so the two evolve independently.
 
-use super::folders::id_list;
+use super::folders::{id_list, with_ids};
 use super::threads::{SCHEDULED_SEND, in_any, in_drafts, not_in_trash_or_spam, outside};
 use crate::error::Result;
 use crate::models::{MailGrouping, MailboxBadgeCounts, NonEmptyMailboxes, Settings, roles};
@@ -251,11 +251,14 @@ impl<'db> Tally<'db> {
             .collect();
         let mut standard = HashSet::new();
         let roles = conn
-            .prepare(&format!(
-                "SELECT id, COALESCE(role, 'archive'), role IS NOT NULL FROM folders
-                 WHERE role IN ('inbox', 'sent', 'spam', 'trash') OR id IN {}",
-                super::folders::ARCHIVED
-            ))?
+            .prepare(&with_ids(
+                conn,
+                format!(
+                    "SELECT id, COALESCE(role, 'archive'), role IS NOT NULL FROM folders
+                     WHERE role IN ('inbox', 'sent', 'spam', 'trash') OR id IN {}",
+                    super::folders::ARCHIVED
+                ),
+            )?)?
             .query_map([], |row| {
                 let mailbox = match row.get_ref(1)?.as_str()? {
                     roles::INBOX => Mailbox::Inbox,
@@ -472,7 +475,7 @@ impl<'db> Tally<'db> {
 
 fn tally_conversations(conn: &Connection, tally: &mut Tally<'_>) -> Result<()> {
     let starred = conn
-        .prepare(&starred_conversations_sql())?
+        .prepare(&with_ids(conn, starred_conversations_sql())?)?
         .query_map([], |row| row.get::<_, i64>(0))?
         .collect::<rusqlite::Result<std::collections::HashSet<_>>>()?;
     let mut stmt = conn.prepare(CONVERSATION_ROWS_SQL)?;
@@ -602,6 +605,9 @@ pub fn mailbox_badge_counts(
     grouping: MailGrouping,
 ) -> Result<Vec<MailboxBadgeCounts>> {
     let messages = grouping == MailGrouping::Messages;
+    // All badges are of the same moment, also while mail is stored or a folder
+    // moves: the statements have the ids of the folders written in.
+    let conn = &conn.unchecked_transaction()?;
     let mut tally = Tally::new(conn, messages)?;
     if messages {
         tally_messages(conn, &mut tally)?;
@@ -609,7 +615,7 @@ pub fn mailbox_badge_counts(
         tally_conversations(conn, &mut tally)?;
     }
     tally.add_unrouted(conn)?;
-    tally.add_labels(conn, &labels_sql(messages))?;
+    tally.add_labels(conn, &with_ids(conn, labels_sql(messages))?)?;
 
     let mut drafts = conn.prepare(&drafts_sql(messages))?;
     for row in drafts.query_map([], |row| Ok((row.get::<_, i64>(0)?, row.get::<_, i64>(1)?)))? {
@@ -619,7 +625,7 @@ pub fn mailbox_badge_counts(
         }
     }
 
-    let mut non_empty = conn.prepare(&non_empty_sql())?;
+    let mut non_empty = conn.prepare(&with_ids(conn, non_empty_sql())?)?;
     let rows = non_empty.query_map([], |row| {
         Ok((
             row.get::<_, i64>(0)?,

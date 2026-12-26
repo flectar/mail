@@ -498,30 +498,22 @@ fn find_places<T>(
 }
 
 pub fn get_summary(conn: &Connection, thread_id: i64) -> Result<Option<ThreadSummary>> {
-    let sql = format!("{SUMMARY_SELECT} WHERE t.id = ?1");
-    let mut stmt = conn.prepare_cached(&sql)?;
-    let mut thread = stmt
-        .query_row(params![thread_id], summary_from_row)
-        .optional()?;
-    super::rights::limit_threads(conn, thread.as_mut_slice())?;
-    find_places_of_threads(conn, thread.as_mut_slice())?;
-    Ok(thread)
+    Ok(get_summaries(conn, &[thread_id])?.pop())
 }
 
 /// Summaries for many threads in one query, returned in `thread_ids` order.
-/// Ids that no longer exist are silently skipped. Plain `prepare` (not
-/// cached): the placeholder arity varies per call and would pollute the
-/// statement cache.
+/// Ids that no longer exist are silently skipped. The ids are one value, so
+/// that a page and a single conversation share a statement. Compared with
+/// `?1` itself, `t.id` had SQLite prepare it again for each conversation.
 pub fn get_summaries(conn: &Connection, thread_ids: &[i64]) -> Result<Vec<ThreadSummary>> {
     if thread_ids.is_empty() {
         return Ok(Vec::new());
     }
-    let placeholders = thread_ids.iter().map(|_| "?").collect::<Vec<_>>().join(",");
-    let sql = format!("{SUMMARY_SELECT} WHERE t.id IN ({placeholders})");
-    let mut stmt = conn.prepare(&sql)?;
+    let sql = format!("{SUMMARY_SELECT} WHERE t.id IN (SELECT value FROM json_each(?1))");
+    let mut stmt = conn.prepare_cached(&sql)?;
     let mut rows = stmt
         .query_map(
-            rusqlite::params_from_iter(thread_ids.iter()),
+            params![serde_json::to_string(thread_ids)?],
             summary_from_row,
         )?
         .collect::<rusqlite::Result<Vec<_>>>()?;
@@ -836,9 +828,10 @@ fn build_filter(
     } else {
         "t.account_id"
     };
-    if let Some(acc) = args.account_id {
-        bind.push(Box::new(acc));
-        where_clauses.push(format!("{account_column} = ?{}", bind.len()));
+    if let Some(account) = args.account_id {
+        // Written out: SQLite prepares a statement again once it is told the
+        // account, to plan by how much mail that has.
+        where_clauses.push(format!("{account_column} = {account}"));
     }
     if let Some(account) = part {
         // The parts of a page differ in nothing but this id, so it is
@@ -939,7 +932,7 @@ fn find_page(
 ) -> Result<(PageFrom, Vec<i64>)> {
     let read = |cursor, from, limit| -> Result<Vec<i64>> {
         let (sql, bind) = page_ids_sql(args, cursor, grouping, from, limit);
-        let mut stmt = conn.prepare(&sql)?;
+        let mut stmt = conn.prepare(&super::folders::with_ids(conn, sql)?)?;
         let params_ref: Vec<&dyn rusqlite::types::ToSql> =
             bind.iter().map(|b| b.as_ref()).collect();
         Ok(stmt
@@ -1124,6 +1117,7 @@ impl HeldBy {
         for held_by in Self::of(args) {
             let mut bind = Vec::new();
             let (_, ids) = held_by.ids_sql(grouping, &mut bind);
+            let ids = super::folders::with_ids(conn, ids)?;
             let params_ref: Vec<&dyn rusqlite::types::ToSql> =
                 bind.iter().map(|value| value.as_ref()).collect();
             let held: i64 = conn.query_row(
@@ -1372,10 +1366,8 @@ fn page_plan(
     grouping: MailGrouping,
 ) -> Result<Vec<String>> {
     let (from, _) = find_page(conn, args, cursor, grouping)?;
-    query_plan(
-        conn,
-        page_ids_sql(args, cursor, grouping, from, args.limit + 1),
-    )
+    let (sql, bind) = page_ids_sql(args, cursor, grouping, from, args.limit + 1);
+    query_plan(conn, (super::folders::with_ids(conn, sql)?, bind))
 }
 
 fn query_plan(
@@ -2815,6 +2807,83 @@ mod tests {
             .unwrap();
         let steps = statement.get_status(rusqlite::StatementStatus::VmStep);
         (ids, i64::from(steps))
+    }
+
+    /// A page's statement has the ids of the folders written in, not the
+    /// queries for them, and lists the same mail.
+    #[test]
+    fn a_page_with_the_folder_ids_written_in_lists_the_same() {
+        let conn = crate::db::repo::counts::tests::varied_mailbox();
+        // Folders inside Trash and Spam, and an Archive divided by date.
+        conn.execute_batch(
+            "UPDATE accounts SET settings_json = json_set(settings_json, '$.archivedByDate', 1)
+             WHERE id = 1;
+             INSERT INTO folders (id, account_id, path, parent_id, delimiter) VALUES
+             (30, 1, 'Trash/Old', 5, '/'), (31, 1, 'Trash/Old/Plans', 30, '/'),
+             (32, 1, 'Junk/Lists', 4, '/'), (33, 1, 'Archive/2024', 3, '/'),
+             (34, 1, 'Archive/2024/2024-05', 33, '/');
+             UPDATE messages SET folder_id = 30 + id % 5 WHERE account_id = 1 AND id % 3 = 0;",
+        )
+        .unwrap();
+        let mut lists = Vec::from(
+            [
+                View::All,
+                View::Inbox,
+                View::Starred,
+                View::Snoozed,
+                View::Sent,
+                View::Drafts,
+                View::Done,
+                View::Trash,
+                View::Spam,
+            ]
+            .map(scope),
+        );
+        for label in [20, 21] {
+            let mut labelled = scope(View::All);
+            labelled.tab = Some(TabFilter::ManualLabel(label));
+            lists.push(labelled);
+        }
+        for by_date in [true, false] {
+            if !by_date {
+                conn.execute_batch("UPDATE accounts SET settings_json = '{}'")
+                    .unwrap();
+            }
+            for list in &lists {
+                for grouping in [MailGrouping::Conversations, MailGrouping::Messages] {
+                    let from = PageFrom::Timeline { until: None };
+                    let mut pages = vec![from];
+                    pages.extend(HeldBy::of(list).map(PageFrom::HeldBy));
+                    for from in pages {
+                        let name = format!("{:?} {grouping:?} {from:?}", list.view);
+                        let page = || page_ids_sql(list, None, grouping, from, 1_000);
+                        let (sql, bind) = page();
+                        let sql = crate::db::repo::folders::with_ids(&conn, sql).unwrap();
+                        assert!(!sql.contains("WITH "), "{name}: {sql}");
+                        let (found, _) = listed_in_steps(&conn, (sql, bind));
+                        assert_eq!(found, listed_in_steps(&conn, page()).0, "{name}");
+                    }
+                }
+            }
+        }
+    }
+
+    /// SQLite prepares the statement for the rows of a page once, not again
+    /// for each conversation it is asked about.
+    #[test]
+    fn the_statement_for_a_conversation_is_prepared_once() {
+        let conn = crate::db::testutil::conn();
+        seed_accounts(&conn, 1);
+        seed_inbox_mail(&conn, 1, 20, 1);
+        for id in 1..=20 {
+            assert_eq!(get_summary(&conn, id).unwrap().unwrap().id, id);
+        }
+        assert_eq!(get_summary(&conn, 21).unwrap().map(|row| row.id), None);
+        let sql = format!("{SUMMARY_SELECT} WHERE t.id IN (SELECT value FROM json_each(?1))");
+        let statement = conn.prepare_cached(&sql).unwrap();
+        assert!(statement.get_status(rusqlite::StatementStatus::Run) >= 21);
+        let again = statement.get_status(rusqlite::StatementStatus::RePrepare);
+        assert_eq!(again, 0);
     }
 
     /// One conversation of one message in the inbox of `account`, with the

@@ -320,6 +320,43 @@ pub fn trash_and_spam(conn: &Connection) -> Result<Vec<i64>> {
     ids_with_role(conn, &[roles::TRASH, roles::SPAM])
 }
 
+/// The ids of the folders with archived mail (see [`ARCHIVED`]).
+fn archived_ids(conn: &Connection) -> Result<Vec<i64>> {
+    // Few divide their Archive by date, and preparing the query for that takes
+    // longer than all the rest of a list's page.
+    let by_date: bool = conn
+        .prepare_cached(
+            "SELECT EXISTS (SELECT 1 FROM accounts
+                            WHERE json_extract(settings_json, '$.archivedByDate') = 1)",
+        )?
+        .query_row([], |row| row.get(0))?;
+    let mut stmt = if by_date {
+        conn.prepare_cached(&format!(
+            "SELECT id FROM folders WHERE id IN {ARCHIVED} ORDER BY id"
+        ))?
+    } else {
+        conn.prepare_cached("SELECT id FROM folders WHERE role = 'archive' ORDER BY id")?
+    };
+    Ok(stmt
+        .query_map([], |row| row.get(0))?
+        .collect::<rusqlite::Result<_>>()?)
+}
+
+/// `sql` with the ids of the folders in Trash and Spam, and of those with
+/// archived mail, in place of the queries for them. A condition names such
+/// folders up to three times, and SQLite prepares the query each time, which
+/// took longer than reading the page of a list.
+pub(super) fn with_ids(conn: &Connection, mut sql: String) -> Result<String> {
+    let away = ids_with_role_sql(&[roles::TRASH, roles::SPAM]);
+    if sql.contains(&away) {
+        sql = sql.replace(&away, &id_list(&trash_and_spam(conn)?));
+    }
+    if sql.contains(ARCHIVED) {
+        sql = sql.replace(ARCHIVED, &format!("({})", id_list(&archived_ids(conn)?)));
+    }
+    Ok(sql)
+}
+
 /// `ids` as SQL writes a list of them.
 pub(super) fn id_list(ids: &[i64]) -> String {
     let ids = ids.iter().map(i64::to_string).collect::<Vec<_>>();
