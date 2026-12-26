@@ -173,7 +173,9 @@ async fn a_move_gives_the_id_the_message_has_in_its_new_folder() {
         )
         .await
         .unwrap();
-    let new_id = moved[0].as_ref().unwrap().clone().unwrap();
+    let ItemRef { id, change_key } = moved[0].as_ref().unwrap().clone().unwrap();
+    assert_eq!(change_key.as_deref(), Some("k2"));
+    let new_id = id;
     assert_eq!(mailbox.item(&new_id).unwrap().folder, "f-deleted");
     assert!(mailbox.item("m-1").is_none());
     assert_eq!(moved[1].as_ref().unwrap_err().code(), "ErrorItemNotFound");

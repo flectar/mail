@@ -19,6 +19,8 @@ export global ReaderUi {
     in property <MessageDetails> selected_details;
     in property <string> selected_label: "";
     in property <bool> selected_is_draft: false;
+    // The draft is in another folder than Drafts, and can move back.
+    in property <bool> selected_draft_moves: false;
     in property <string> selected_initials: "?";
     in property <int> selected_avatar_tone: 0;
     in property <image> selected_favicon;
@@ -97,6 +99,7 @@ export component BoundReadingPane inherits MailReadingPane {
     selected_starred: ReaderUi.selected_starred;
     selected_unread: ReaderUi.selected_unread;
     selected_is_draft: ReaderUi.selected_is_draft;
+    selected_draft_moves: ReaderUi.selected_draft_moves;
     selected_sender_verification: ReaderUi.selected_sender_verification;
     remote-images-blocked: ReaderUi.remote-images-blocked;
     text_mode <=> ReaderUi.text_mode;

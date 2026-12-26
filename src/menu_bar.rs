@@ -170,6 +170,8 @@ struct Target {
     unread: bool,
     starred: bool,
     draft: bool,
+    /// A draft in another folder than Drafts, which can move.
+    draft_moves: bool,
     /// Mail kept on this device, which has no archive or spam.
     local: bool,
     /// What its folders don't allow, as in a mailbox shared to be read, and
@@ -184,6 +186,9 @@ impl Target {
             unread: rows.iter().any(|row| row.unread),
             starred: rows.iter().all(|row| row.starred),
             draft: rows.iter().all(|row| is_draft(row)),
+            draft_moves: rows
+                .iter()
+                .all(|row| row.is_draft_elsewhere() && !row.rights.unsent),
             local: rows.iter().all(|row| row.account_id == i64::from(local)),
             limits,
             reader: None,
@@ -197,6 +202,7 @@ impl Target {
             unread: ui.get_selected_unread(),
             starred: ui.get_selected_starred(),
             draft: ui.get_selected_is_draft(),
+            draft_moves: ui.get_selected_draft_moves(),
             local: reader.global::<LocalMailUi>().get_selected(),
             limits: reader.global::<MailLimitsUi>().get_selected(),
             app: reader.app().clone_strong(),
@@ -210,6 +216,7 @@ impl Target {
         let can = match id {
             "trash" if limits.deletes_for_good => !limits.no_moving,
             "trash" => !limits.no_trash,
+            "move-to" if self.draft => self.draft_moves && !limits.no_moving,
             _ if self.draft => false,
             "archive" => !self.local && !limits.no_archive,
             "spam" => !self.local && !limits.no_spam,

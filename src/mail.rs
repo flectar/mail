@@ -367,6 +367,12 @@ impl MailMessage {
             ListedFor::Mail
         }
     }
+
+    /// Whether it is a draft that Move to can put back into Drafts: one in
+    /// another folder that isn't waiting to be sent.
+    pub fn is_draft_elsewhere(&self) -> bool {
+        self.is_draft() && !self.in_drafts && self.send_at.is_none()
+    }
 }
 
 /// A list, by which of a row's mail Archive takes there.
@@ -597,6 +603,8 @@ pub enum MailCursor {
 /// Why a draft doesn't open in a composer.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum DraftRefused {
+    /// Its folders don't let it go back into Drafts.
+    NotAllowed,
     /// The user has to sign in to its account again first.
     SignIn,
     /// Some of it is still on the server, which can't be reached.
@@ -609,6 +617,7 @@ pub enum DraftRefused {
 impl DraftRefused {
     fn from_core(error: CoreError) -> Self {
         match error {
+            CoreError::NotAllowed(_) => Self::NotAllowed,
             CoreError::NeedsReauth => Self::SignIn,
             CoreError::Offline | CoreError::NotConnected(_) => Self::Unreachable,
             CoreError::NotFound(what) if what == flectar_mail_core::DRAFT_TEXT => {
@@ -2717,7 +2726,8 @@ impl CoreMailSource {
     }
 
     /// The draft that `row` lists, to edit in a composer, as `draft_to_edit`
-    /// gives it.
+    /// gives it. One in Trash or Spam goes back into Drafts, and stays closed
+    /// if it can't.
     pub async fn load_draft(
         &self,
         row: &MailMessage,
@@ -2728,6 +2738,20 @@ impl CoreMailSource {
         draft
             .map(|draft| (draft, hold))
             .map_err(DraftRefused::from_core)
+    }
+
+    /// Whether the mail of `rows` is all drafts, as far as the folder beside
+    /// each has it: only drafts move into Drafts.
+    pub async fn all_drafts(&self, rows: Vec<(MailTarget, Option<i64>)>) -> bool {
+        let mail = rows
+            .into_iter()
+            .map(|(target, folder)| (target.action_target(), folder))
+            .collect();
+        self.core
+            .all_drafts(mail)
+            .await
+            .inspect_err(|error| tracing::warn!(%error, "could not tell drafts from other mail"))
+            .unwrap_or_default()
     }
 
     async fn draft_of(&self, row: &MailMessage) -> Result<i64, String> {
@@ -8086,6 +8110,61 @@ mod search_pagination_adapter_tests {
         let kept = second.messages.iter().find(|message| message.id == 27);
         assert_eq!(kept.unwrap().reply_to_line, Some(line));
         assert_eq!(kept.unwrap().reply_list, list);
+    }
+
+    /// Drafts is the folder with that role, whatever it is called. A folder or
+    /// a label that only has the name holds a draft that Move to can put back,
+    /// and other mail that is no draft.
+    #[tokio::test]
+    async fn drafts_goes_by_its_role_and_not_by_its_name() {
+        let dir = tempfile::tempdir().unwrap();
+        let source = source_with_27_threads(dir.path()).await;
+        source
+            .core
+            .db
+            .write(|conn| {
+                conn.execute_batch(
+                    "INSERT INTO folders (id,account_id,path,role)
+                     VALUES (2,1,'Unfinished','drafts'), (3,1,'Drafts',NULL);
+                     INSERT INTO labels (id,name,color,keyword,position,is_auto)
+                     VALUES (900,'Drafts','#6b7280','OwnDrafts',0,0);
+                     UPDATE messages SET is_draft = 1 WHERE id IN (1, 2);
+                     UPDATE messages SET folder_id = 2 WHERE id = 1;
+                     UPDATE messages SET folder_id = 3 WHERE id IN (2, 3);
+                     UPDATE message_folders SET folder_id = 2 WHERE message_id = 1;
+                     UPDATE message_folders SET folder_id = 3 WHERE message_id IN (2, 3);
+                     INSERT INTO message_labels (message_id,label_id) VALUES (2,900), (3,900);",
+                )?;
+                Ok(())
+            })
+            .await
+            .unwrap();
+        let label = Scope::Label {
+            kind: LabelKind::of(false, None),
+            id: 900,
+        };
+        for grouping in [MailGrouping::Messages, MailGrouping::Conversations] {
+            source.set_grouping(grouping);
+            // Each row's id, whether it is in Drafts, and whether it is
+            // listed as a draft.
+            let rows = async |scope| {
+                let page = source.load_page(scope, "", None, 25, false).await.unwrap();
+                page.messages
+                    .iter()
+                    .map(|row| (row.id, row.in_drafts, row.label == "DRAFT"))
+                    .collect::<Vec<_>>()
+            };
+            assert_eq!(rows(Scope::Folder(2)).await, [(1, true, true)]);
+            assert_eq!(
+                rows(Scope::Unified(StandardMailbox::Drafts)).await,
+                [(1, true, true)]
+            );
+            // A conversation is listed for its mail there, not for a draft.
+            let draft = grouping == MailGrouping::Messages;
+            let named = [(3, false, false), (2, false, draft)];
+            assert_eq!(rows(Scope::Folder(3)).await, named);
+            assert_eq!(rows(label).await, named);
+        }
     }
 
     #[tokio::test]
