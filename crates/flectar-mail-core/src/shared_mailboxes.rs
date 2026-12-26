@@ -531,16 +531,22 @@ impl Core {
             .await;
         if let Err(error) = withdrawn {
             // The mailbox stays for now, and so do its workers.
-            self.cal_tasks.refresh(account_id).await;
+            self.refresh_cal_task(account_id).await;
             self.restart_actor(account_id).await;
             return Err(error);
         }
-        self.remove_one_account(account_id).await?;
+        self.note_removals(vec![account_id]).await?;
+        self.remove_from_stores(account_id).await?;
+        self.bus
+            .emit(crate::events::CoreEvent::SendPermissionsChanged);
         // The calendar shows them no longer, nor do reminders of them come.
         self.bus
             .emit(crate::events::CoreEvent::CalendarUpdated { account_id });
         self.bus
             .emit(crate::events::CoreEvent::ContactsUpdated { account_id });
+        if let Err(error) = self.finish_removal(account_id).await {
+            tracing::warn!(account_id, %error, "something of an unshared mailbox stays for now");
+        }
         Ok(())
     }
 
