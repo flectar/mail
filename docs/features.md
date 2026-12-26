@@ -2034,17 +2034,20 @@ it covers: up to date, catching up, not synced on this device, needs sign-in,
 offline, or waiting because the server asked Flectar Mail to wait. An account
 is up to date only after a complete sync of its Inbox since Flectar Mail
 started and since you last changed its mail history setting, edited its server
-or turned on sync for one of its folders. After such a change, it can show as
-up to date while some of its mail is still missing. Each other folder in the
-list that this device syncs must also have the mail of the mail history
-setting, and the server must not refuse to sync it. New mail in these folders
-can come a little later than in the Inbox. Older mail, and mail in folders
-that this device does not sync, can be only on the server. Each answer gives
-the date from which the account downloads mail. A list of a folder also gives
-the number of its unread messages that are only on the server, when a sync
-could tell. When the state or the mail history setting means that mail can be
-missing, the answer says so in a sentence too. An agent's request never starts
-a sync, and the words of a server's error never reach an agent.
+or turned on sync for one of its folders. That sync must have started in the
+last 15 minutes, or in the last two of the account's intervals between checks
+if that is longer, so an account isn't up to date right after your computer
+slept. An account that checks only when you ask keeps its state, and the answer
+always says when it last synced. Each other folder in the list must also have
+the mail of the mail history setting. New mail in these folders can come a
+little later than in the Inbox. Folders that this device leaves out, or that
+the server refuses to sync, don't hold the account back, and the answer names
+them. Each answer also gives the date from which the account downloads mail,
+as older mail can be only on the server. A list of a folder gives the number
+of its unread messages that are only on the server, when a sync could tell.
+When mail can be missing, the answer says so in a sentence too. An agent's
+request never starts a sync, and the words of a server's error never reach an
+agent.
 
 With Save attachments on, an agent can save an attachment of a message it can
 read as a new file on your computer, for example to file invoices. It gives the
