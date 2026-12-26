@@ -2493,6 +2493,8 @@ pub struct MessageDetail {
     /// Raw List-Unsubscribe-Post header; "List-Unsubscribe=One-Click" marks the
     /// HTTPS URI in `list_unsubscribe` as an RFC 8058 one-click endpoint.
     pub list_unsubscribe_post: Option<String>,
+    /// The address that takes mail for the mailing list the message came from.
+    pub list_post: Option<String>,
     /// Transmitting party (Sender:, Return-Path or DKIM d=) when its domain
     /// doesn't align with `from` - mailing lists, ESPs, spoofed From:.
     /// Email address or bare domain; the UI shows it as "via <domain>".

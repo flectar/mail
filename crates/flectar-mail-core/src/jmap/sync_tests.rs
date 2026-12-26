@@ -263,6 +263,11 @@ enum Trouble {
     Refused,
     /// The server makes it, and its answer never arrives.
     AnswerLost,
+    /// Another device changes mail at that moment, so the server refuses all
+    /// of a call that has more than one change, as Stalwart does.
+    Conflict,
+    /// The same, but a change by itself comes too fast then.
+    ConflictThenBusy,
 }
 
 impl Default for MockJmap {
@@ -1114,7 +1119,15 @@ impl MockJmap {
             .iter()
             .find(|mailbox| mailbox["role"] == "scheduled")
             .and_then(|mailbox| mailbox["id"].as_str());
-        let refused = *self.trouble.lock().unwrap() == Some(Trouble::Refused);
+        let count = args["update"].as_object().map_or(0, |update| update.len())
+            + args["destroy"].as_array().map_or(0, Vec::len);
+        let trouble = *self.trouble.lock().unwrap();
+        let refused = match trouble {
+            Some(Trouble::Refused) => true,
+            Some(Trouble::Conflict | Trouble::ConflictThenBusy) => count > 1,
+            _ => false,
+        };
+        let busy = trouble == Some(Trouble::ConflictThenBusy) && count == 1;
         let mut places = self.places.lock().unwrap();
         let mut updated = serde_json::Map::new();
         let mut not_updated = serde_json::Map::new();
@@ -1136,7 +1149,7 @@ impl MockJmap {
                 );
                 continue;
             }
-            if self.updates_too_fast {
+            if self.updates_too_fast || busy {
                 not_updated.insert(id.clone(), json!({"type": "rateLimit"}));
                 continue;
             }
@@ -5758,6 +5771,7 @@ async fn bodies_download_ahead_of_time_without_their_attachments() {
     );
     letter["header:List-Unsubscribe:all"] = json!([" <https://news.example/unsubscribe>"]);
     letter["header:List-Unsubscribe-Post:all"] = json!([" List-Unsubscribe=One-Click"]);
+    letter["header:List-Post:all"] = json!([" <mailto:users@news.example>"]);
     let note = with_bodies(email("email-b", "thread-b"), "Just a note", None);
     let mock = MockJmap {
         emails: vec![letter, note],
@@ -5830,6 +5844,12 @@ async fn bodies_download_ahead_of_time_without_their_attachments() {
         Some("<https://news.example/unsubscribe>")
     );
     assert!(letter.has_attachments);
+    let detail = ctx
+        .db
+        .read(move |conn| repo::messages::detail(conn, letter.id))
+        .await
+        .unwrap();
+    assert_eq!(detail.list_post.as_deref(), Some("users@news.example"));
 
     let calls = mock.calls("Email/get").len();
     assert!(!download_once(&ctx, &config, &mock.connected).await);
@@ -8398,7 +8418,7 @@ async fn real_server_contacts_switch_from_carddav_without_copies() {
     ctx.db
         .write(move |conn| {
             let tx = conn.transaction()?;
-            repo::carddav::save_discovery(&tx, &config, &found.addressbooks)?;
+            repo::carddav::save_discovery(&tx, &config, &found.addressbooks, &[], found.is_own)?;
             tx.commit()?;
             Ok(())
         })
@@ -11727,6 +11747,8 @@ mod draft_tests;
 mod filing_tests;
 #[path = "mail_live_tests.rs"]
 mod mail_live_tests;
+#[path = "mute_tests.rs"]
+mod mute_tests;
 #[path = "rights_tests.rs"]
 mod rights_tests;
 #[path = "shared_mailbox_tests.rs"]

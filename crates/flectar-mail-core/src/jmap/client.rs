@@ -1488,6 +1488,24 @@ pub(crate) fn is_refusal(error: &jmap_client::Error) -> bool {
     }
 }
 
+/// The server's own words in an error for an object of a /set (RFC 8620
+/// section 5.3) or for the whole call (section 3.6.2): the description, which
+/// a server may leave out.
+pub(crate) fn server_words(reason: &str) -> Option<&str> {
+    let (what, error) = reason.split_once(" failed: ")?;
+    let (kind, words) = error.split_once(": ")?;
+    let object = what == "Set";
+    if !(object || what.contains('/')) || what.contains(' ') || kind.contains(' ') {
+        return None;
+    }
+    let words = match words.rsplit_once(" (properties: ") {
+        Some((words, rest)) if object && rest.ends_with(')') => words,
+        _ => words,
+    };
+    let words = words.trim();
+    (!words.is_empty()).then_some(words)
+}
+
 /// What went wrong in an HTTP exchange, in place of reqwest's generic "error
 /// sending request": no answer in time, or the innermost cause, such as a
 /// refused connection, a failed DNS lookup or an untrusted certificate. A

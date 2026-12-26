@@ -582,6 +582,58 @@ pub fn get_record(conn: &Connection, id: i64) -> Result<Option<ContactRecord>> {
     Ok(records.pop())
 }
 
+/// The saved contact that has `email` among its addresses, if any, for a
+/// message of `account_id`, whose own card is preferred. A contact
+/// deleted here and waiting to be removed from its address book no longer
+/// counts, as the directory no longer lists it.
+pub fn saved_with_email(conn: &Connection, account_id: i64, email: &str) -> Result<Option<i64>> {
+    Ok(saved_with_emails(conn, account_id, &[email.to_owned()])?
+        .into_values()
+        .next())
+}
+
+/// The saved contact of each of `emails` that has one, as `saved_with_email`
+/// finds it, by the address in lowercase.
+pub fn saved_with_emails(
+    conn: &Connection,
+    account_id: i64,
+    emails: &[String],
+) -> Result<std::collections::HashMap<String, i64>> {
+    if emails.is_empty() {
+        return Ok(std::collections::HashMap::new());
+    }
+    let emails = serde_json::to_string(
+        &emails
+            .iter()
+            .map(|email| email.trim().to_ascii_lowercase())
+            .collect::<Vec<_>>(),
+    )?;
+    // This account's card comes first, then one that is only on this device,
+    // then another account's, as Contacts lists them all together.
+    let mut statement = conn.prepare(
+        "SELECT lower(v.value),
+                COALESCE(MIN(v.contact_id) FILTER (WHERE b.account_id = ?2 OR j.account_id = ?2),
+                         MIN(v.contact_id) FILTER (WHERE o.entry_id IS NULL AND j.entry_id IS NULL),
+                         MIN(v.contact_id))
+         FROM contact_values v
+         LEFT JOIN carddav_objects o ON o.entry_id = v.contact_id
+         LEFT JOIN carddav_addressbooks b ON b.id = o.addressbook_id
+         LEFT JOIN jmap_cards j ON j.entry_id = v.contact_id
+         WHERE v.kind = 'EMAIL' AND v.value COLLATE NOCASE IN (SELECT value FROM json_each(?1))
+           AND (o.entry_id IS NULL OR o.deleted = 0
+                OR o.conflict_vcard IS NOT NULL OR o.conflict_deleted = 1)
+           AND (j.entry_id IS NULL OR j.deleted = 0
+                OR j.conflict_card IS NOT NULL OR j.conflict_deleted = 1)
+         GROUP BY lower(v.value)",
+    )?;
+    let saved = statement
+        .query_map(rusqlite::params![emails, account_id], |row| {
+            Ok((row.get(0)?, row.get(1)?))
+        })?
+        .collect::<rusqlite::Result<_>>()?;
+    Ok(saved)
+}
+
 /// Affinity score (send_count*3 + recv_count) per email, for the given
 /// lowercase addresses. Used to personalize search ranking.
 pub fn affinity_for(

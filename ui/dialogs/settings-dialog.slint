@@ -34,6 +34,7 @@ import { ReadReceipts } from "../read-receipts.slint";
 import { Avatar } from "../components/avatar.slint";
 import { CertificateExceptionList, CertificateTrust, CertificateTrustPanel } from "../certificate-trust.slint";
 import { OlderEncryption, OlderEncryptionList, OlderEncryptionPanel } from "../older-encryption.slint";
+import { AccountFormStatus, AccountFormSuccess } from "../account-form-status.slint";
 import { Button } from "../components/button.slint";
 import { ConfirmationDialog } from "../components/confirmation-dialog.slint";
 import { IconButton, LineEdit, RadioButton, Switch } from "../components/controls.slint";
@@ -79,6 +80,7 @@ import { Badge } from "../components/badge.slint";
 import { EventReminderSettings } from "../components/event-reminder-settings.slint";
 import { InputShield } from "../components/input-shield.slint";
 import { EventReminders } from "../event-reminders.slint";
+import { FormCard } from "../components/form-card.slint";
 import { CardSurface, DialogSurface, Icons } from "../look.slint";
 import { FormAnswers, SettingsSwitch, ThreeAnswers } from "../look-parts.slint";
 import { ExchangeSetup } from "../exchange-setup.slint";
@@ -730,6 +732,9 @@ export component SettingsDialog inherits Rectangle {
     // this device has none yet, as after a restore.
     private property <bool> keeps_account_password: false;
     private property <bool> show_account_status: false;
+    private property <int> certificate_imports: AccountFormStatus.imports;
+    changed certificate_imports => { root.show_account_status = true; }
+    private property <bool> shows_success: AccountFormStatus.good && !root.account_setup_in_progress;
     in-out property <bool> delete_data_confirmation: false;
     in-out property <bool> delete_account_confirmation: false;
     in-out property <int> delete_account_id: -1;
@@ -5110,7 +5115,7 @@ export component SettingsDialog inherits Rectangle {
                             // Each action's row opens the editor for its keys. The
                             // order is the one `src/shortcuts.rs` lists them in.
                             ShortcutSection { vertical-stretch: 0; title: @tr("Mail"); surface: TabStripMetrics.layered ? TabStripMetrics.content : root.surface; card-border-color: root.border-subtle; heading: root.heading;
-                                for action in ["compose", "reply", "reply-all", "forward", "edit-as-new", "message-source", "undo",
+                                for action in ["compose", "reply", "reply-all", "reply-list", "forward", "edit-as-new", "message-source", "undo",
                                     "check-mail", "check-all-mail", "search", "toggle-read", "mark-read", "mark-unread", "toggle-star",
                                     "archive", "move-to", "copy-to", "spam", "trash"] : ShortcutRow {
                                     action: action;
@@ -5679,14 +5684,16 @@ export component SettingsDialog inherits Rectangle {
 
             InputShield { clicked => { root.close-caldav-settings(); } }
 
-            caldav-panel := DialogSurface {
+            caldav-panel := FormCard {
                 x: (parent.width - self.width) / 2;
                 y: (parent.height - self.height) / 2;
                 width: min(520px, parent.width - 24px);
                 // As tall as the form; a wrapped error or the Android
                 // keyboard makes the fields scroll instead.
-                height: min(caldav-column.preferred-height, parent.height - 24px);
-                foot: caldav-answers.foot;
+                height: min(self.form-height, parent.height - 24px);
+                form-height: caldav-column.preferred-height;
+                least-height: caldav-column.min-height;
+                form-foot: caldav-answers.foot;
                 edge: root.border-subtle;
 
                 caldav-focus := FocusScope {
@@ -5732,7 +5739,8 @@ export component SettingsDialog inherits Rectangle {
                         // shrinks the window or a connection error wraps.
                         caldav-scroll := ScrollView {
                             vertical-stretch: 1;
-                            min-height: 0px;
+                            // Room for a field with its name.
+                            min-height: 72px;
                             preferred-height: caldav-fields.preferred-height;
                             content-width: self.visible-width;
                             horizontal-scrollbar-policy: always-off;
@@ -5823,14 +5831,16 @@ export component SettingsDialog inherits Rectangle {
 
             InputShield { clicked => { root.close-carddav-settings(); } }
 
-            carddav-panel := DialogSurface {
+            carddav-panel := FormCard {
                 x: (parent.width - self.width) / 2;
                 y: (parent.height - self.height) / 2;
                 width: min(520px, parent.width - 24px);
                 // As tall as the form; a wrapped error or the Android
                 // keyboard makes the fields scroll instead.
-                height: min(carddav-column.preferred-height, parent.height - 24px);
-                foot: carddav-answers.foot;
+                height: min(self.form-height, parent.height - 24px);
+                form-height: carddav-column.preferred-height;
+                least-height: carddav-column.min-height;
+                form-foot: carddav-answers.foot;
                 edge: root.border-subtle;
 
                 // Catches clicks on the card so they don't close it.
@@ -5879,7 +5889,8 @@ export component SettingsDialog inherits Rectangle {
                         // shrinks the window or a connection error wraps.
                         carddav-scroll := ScrollView {
                             vertical-stretch: 1;
-                            min-height: 0px;
+                            // Room for a field with its name.
+                            min-height: 72px;
                             preferred-height: carddav-fields.preferred-height;
                             content-width: self.visible-width;
                             horizontal-scrollbar-policy: always-off;
@@ -5968,14 +5979,16 @@ export component SettingsDialog inherits Rectangle {
 
             InputShield { clicked => { root.account_form_open = false; } }
 
-            account-panel := DialogSurface {
+            account-panel := FormCard {
                 x: (parent.width - self.width) / 2;
                 y: (parent.height - self.height) / 2;
                 width: min(640px, parent.width - 24px);
                 // As tall as the form, up to a height from which its fields
                 // scroll.
-                height: min(root.compact || root.account_has_servers ? 520px : 480px, account-content.preferred-height, parent.height - 24px);
-                foot: self.buttons-stacked ? 0px : DialogMetrics.form-foot + (root.compact ? LayoutMetrics.touch-target - LayoutMetrics.medium-control-height : 0px);
+                height: min(max(root.compact || root.account_has_servers ? 520px : 480px, self.least-height), self.form-height, parent.height - 24px);
+                form-height: account-content.preferred-height;
+                least-height: account-content.min-height;
+                form-foot: self.buttons-stacked ? 0px : DialogMetrics.form-foot + (root.compact ? LayoutMetrics.touch-target - LayoutMetrics.medium-control-height : 0px);
                 edge: root.border-subtle;
                 // Phone-width dialogs stack the buttons when a label does not
                 // fit in half the row.
@@ -6032,6 +6045,8 @@ export component SettingsDialog inherits Rectangle {
                                 self.content-y = 0px;
                             }
                             vertical-stretch: 1;
+                            // Room for a field with its name.
+                            min-height: 72px;
                             preferred-height: account-fields.preferred-height;
                             content-width: self.visible-width;
                             mouse-drag-pan-enabled: root.compact;
@@ -6166,7 +6181,10 @@ export component SettingsDialog inherits Rectangle {
                             }
                         }
 
-                        if root.show_account_status && root.sync_status != "" : Rectangle {
+                        if root.show_account_status && root.sync_status != "" && root.shows_success : AccountFormSuccess {
+                            text: root.sync_status;
+                        }
+                        if root.show_account_status && root.sync_status != "" && !root.shows_success : Rectangle {
                             height: max(36px, account-status.preferred-height + 16px);
                             background: root.account_setup_in_progress ? root.accent-soft : AppTheme.destructive.transparentize(0.9);
                             border-radius: LayoutMetrics.corner-radius;

@@ -227,6 +227,33 @@ fn message_commands_follow_the_mail_they_act_on() {
     assert!(menus.command(None, "archive").is_none());
 }
 
+/// Reply to list names the list's address, and is gray without one.
+#[test]
+fn reply_to_list_names_the_address() {
+    let (inbox, menus, front) = open_app();
+    let app = &inbox.app;
+    app.set_has_selected(true);
+    let title = || {
+        menus
+            .command(Some(&front), "reply-list")
+            .map(|command| command.title.unwrap().to_string())
+    };
+    assert_eq!(title(), None);
+    let email = app.global::<EmailReader>();
+    email.on_email_within(|address, room| {
+        crate::mail_render_projection::email_within(&address, room).into()
+    });
+    email.set_reply_list("users@lists.example".into());
+    assert_eq!(title().as_deref(), Some("Reply to users@lists.example"));
+    let long = format!("{}@lists.example", "discussion-".repeat(9));
+    email.set_reply_list(long.into());
+    let shown = title().unwrap();
+    assert!(shown.starts_with("Reply to discussion-"), "{shown}");
+    assert!(shown.ends_with("…@lists.example"), "{shown}");
+    app.global::<ReaderUi>().set_selected_is_draft(true);
+    assert_eq!(title(), None);
+}
+
 /// Mail in a mailbox someone shares to be read keeps the commands that change
 /// nothing there, as in the list and in a conversation.
 #[test]

@@ -102,6 +102,7 @@ const METADATA_HEADERS: &[&str] = &[
     "Importance",
     "In-Reply-To",
     "List-Id",
+    "List-Post",
     "List-Unsubscribe",
     "List-Unsubscribe-Post",
     "Message-ID",
@@ -1270,6 +1271,27 @@ fn network_error(error: reqwest::Error) -> CoreError {
 /// Why Gmail answers a 403 when the domain's administrator turned the app or
 /// Gmail off, which trying again doesn't change.
 const DOMAIN_POLICY: &str = "domainPolicy";
+const DOMAIN_POLICY_NOTE: &str = " (domainPolicy)";
+
+/// What stands for Gmail's words when neither it nor its status has any.
+const NO_WORDS: &str = "Gmail request failed";
+
+/// Gmail's own words in an error made here from one of its answers, or
+/// `Some(None)` when the answer had none. `None` for what is no answer.
+pub(crate) fn server_words(reason: &str) -> Option<Option<&str>> {
+    let answer = reason.strip_prefix("Gmail ")?;
+    let answer = answer.strip_prefix("batch ").unwrap_or(answer);
+    let (status, words) = answer.split_once(": ")?;
+    status.get(..3)?.parse::<u16>().ok()?;
+    let words = words
+        .strip_suffix(DOMAIN_POLICY_NOTE)
+        .unwrap_or(words)
+        .trim();
+    // Without words the status stands in for them.
+    let own =
+        words.is_empty() || words == status || status.get(4..) == Some(words) || words == NO_WORDS;
+    Some((!own).then_some(words))
+}
 
 async fn google_json(response: reqwest::Response) -> Result<Value> {
     let status = response.status();
@@ -1290,7 +1312,7 @@ async fn google_json(response: reqwest::Response) -> Result<Value> {
     let message = value
         .pointer("/error/message")
         .and_then(Value::as_str)
-        .unwrap_or_else(|| status.canonical_reason().unwrap_or("Gmail request failed"));
+        .unwrap_or_else(|| status.canonical_reason().unwrap_or(NO_WORDS));
     if let Some(limit) = google_limit(status, reason, message, named_wait) {
         return Err(limit);
     }
@@ -1311,7 +1333,7 @@ async fn google_json(response: reqwest::Response) -> Result<Value> {
     }
     if reason == DOMAIN_POLICY {
         return Err(CoreError::Other(format!(
-            "Gmail {status}: {message} ({reason})"
+            "Gmail {status}: {message}{DOMAIN_POLICY_NOTE}"
         )));
     }
     Err(CoreError::Other(format!("Gmail {status}: {message}")))
@@ -2614,7 +2636,8 @@ async fn store_resources(
                              list_unsubscribe = ?21, list_unsubscribe_post = ?22,
                              sender_addr = ?23, sender_verification = ?24,
                              gmail_sync_generation = COALESCE(?25, gmail_sync_generation),
-                             list_id = ?26, reply_to = ?27
+                             list_id = ?26, reply_to = ?27,
+                             list_post = ?28
                          WHERE id = ?1",
                     )?
                     .execute(params![
@@ -2649,6 +2672,7 @@ async fn store_resources(
                         generation,
                         resource.headers.list_id,
                         repo::messages::addresses_or_null(&resource.headers.reply_to)?,
+                        resource.headers.list_post,
                     ])?;
                     // A draft changed in another app has a new Gmail message
                     // id, thus this is still the draft as it was uploaded.
@@ -2684,6 +2708,7 @@ async fn store_resources(
                         list_unsubscribe: resource.headers.list_unsubscribe.clone(),
                         list_unsubscribe_post: resource.headers.list_unsubscribe_post.clone(),
                         list_id: resource.headers.list_id.clone(),
+                        list_post: resource.headers.list_post.clone(),
                         sender_addr: resource.headers.via.clone(),
                         sender_verification,
                         receipt_to: resource.headers.receipt_to.clone(),
@@ -2722,9 +2747,15 @@ async fn store_resources(
                             text: None,
                             // Metadata lists no parts; the body tells.
                             attachments_known: false,
+                            keywords: Vec::new(),
                         },
                     )?,
-                    _ => Default::default(),
+                    _ => {
+                        if inserted {
+                            crate::ignored_mail::found(&tx, local_message_id)?;
+                        }
+                        Default::default()
+                    }
                 };
 
                 // Only mail Gmail labels as sent says whom the user wrote to.
@@ -2789,7 +2820,7 @@ async fn store_resources(
                     crate::sync::ingest::chime_worthy(resource.headers.is_automated, &from_email)
                 };
                 if sorted.waiting {
-                    if eligible {
+                    if eligible && !sorted.ignored {
                         crate::rules::hold(&tx, local_message_id, audible())?;
                     }
                     outcome.waiting.push(resource.provider_id.clone());
@@ -5496,7 +5527,7 @@ async fn settle(
                 .write(move |conn| repo::gmail::read_again(conn, message_id))
                 .await?;
         }
-        crate::queue::fail_action(ctx, action, message.clone()).await?;
+        crate::queue::fail_action(ctx, action, &error).await?;
     }
     if let Some(first) = again.first() {
         // At one time, to go out together again.
@@ -6620,6 +6651,51 @@ mod tests {
             .await
             .unwrap();
         (dir, ctx, config)
+    }
+
+    /// The mailing list's address is asked for and kept, for mail already
+    /// here too once it is read again.
+    #[tokio::test]
+    async fn the_lists_address_is_kept() {
+        assert!(METADATA_HEADERS.contains(&"List-Post"));
+        let (_dir, ctx, config) = gmail_account().await;
+        let message = |headers: Value| {
+            json!({
+                "id": "listed", "threadId": "thread-1",
+                "labelIds": ["INBOX"], "internalDate": "1788265800000",
+                "sizeEstimate": 100, "snippet": "Hi",
+                "payload": {"headers": headers}
+            })
+        };
+        let from = json!({"name": "From", "value": "ana@example.org"});
+        let list = json!({"name": "List-Post", "value": "<mailto:users@lists.example>"});
+        for (headers, address) in [
+            (json!([from]), None),
+            (json!([from, list]), Some("users@lists.example")),
+        ] {
+            let resource = message(headers);
+            store_resources(
+                &ctx,
+                &config,
+                std::slice::from_ref(&resource),
+                None,
+                false,
+                false,
+                None,
+                Arrivals::None,
+            )
+            .await
+            .unwrap();
+            let detail = ctx
+                .db
+                .read(|conn| {
+                    let row = repo::messages::by_gm_msgid(conn, 1, "listed")?.unwrap();
+                    repo::messages::detail(conn, row.id)
+                })
+                .await
+                .unwrap();
+            assert_eq!(detail.list_post.as_deref(), address);
+        }
     }
 
     /// A draft whose save waits keeps its newest subject and recipients

@@ -48,8 +48,7 @@ const WINDOW_OPEN_TIMEOUT: Duration = Duration::from_secs(3);
 const OPENS_AT_ONCE: Duration = Duration::from_secs(1);
 
 /// How far, in logical pixels, a finger may wander from where it pressed
-/// before it drags: the editor's tap test and the reader's long press allow
-/// as much.
+/// before it drags, as after the reader's long press.
 const TOUCH_SLOP: f32 = 8.0;
 
 /// What every composer shares: the main window, the mail state and the
@@ -107,7 +106,7 @@ pub(super) struct ComposeSession {
     /// the original's files that finishes later attaches to nothing.
     generation: Cell<u64>,
     pub(super) document: RefCell<RichComposeDocument>,
-    pub(super) editor: RefCell<LazyComposeEditor>,
+    pub(super) editor: Rc<RefCell<LazyComposeEditor>>,
     /// Where a finger pressed in the editor, while it's down.
     touch_down: Cell<Option<(f32, f32)>>,
     /// Whether the system's magnifier shows the text under a finger.
@@ -1127,7 +1126,7 @@ impl Composers {
             link_timer: Timer::default(),
             generation: Cell::new(0),
             document: RefCell::default(),
-            editor: RefCell::default(),
+            editor: Rc::default(),
             touch_down: Cell::new(None),
             magnifying: Cell::new(false),
             contacts: RefCell::default(),
@@ -1516,8 +1515,13 @@ impl Composers {
             session.format_pending.set(Some(prepared.plain_original));
         }
         *session.intent.borrow_mut() = prepared.intent;
-        session.show(action, Some(prepared.sender_email));
-        if matches!(action, "reply" | "reply_all" | "forward") {
+        let mode = if action == "reply_list" {
+            "reply"
+        } else {
+            action
+        };
+        session.show(mode, Some(prepared.sender_email));
+        if matches!(mode, "reply" | "reply_all" | "forward") {
             session.record_opened(&ui);
         }
         #[cfg(desktop)]
@@ -3873,6 +3877,10 @@ impl ComposeSession {
         let view = host.view();
         apply_rich_compose_state(&view.ui, &document, selection);
         apply_compose_editor_surface(&view, &document, selection, &mut self.editor.borrow_mut());
+        crate::input_method::shows_in_field(
+            host.window(),
+            LazyComposeEditor::drawn_text(&self.editor),
+        );
     }
 
     fn history(&self, direction: &str) {
@@ -3966,7 +3974,7 @@ impl ComposeSession {
     /// A press, move or release in the editor at `x`, `y`, which is at
     /// `window` in the window, by a finger when `touch`.
     fn pointer(&self, x: f32, y: f32, kind: &str, shift: bool, touch: bool, window: (f32, f32)) {
-        if kind == "down" {
+        if matches!(kind, "down" | "cancel") {
             self.editor_pressed();
         }
         let Some(host) = self.host() else {
@@ -3989,8 +3997,10 @@ impl ComposeSession {
             });
         self.magnify(&host, kind, touch, dragged, (x, y), window);
         #[cfg(mobile)]
-        if kind == "up" {
-            crate::input_method::show_keyboard_again(host.window());
+        match kind {
+            "down" => crate::input_method::text_pressed(host.window()),
+            "up" => crate::input_method::show_keyboard_again(host.window()),
+            _ => {}
         }
     }
 

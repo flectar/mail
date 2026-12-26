@@ -3,6 +3,7 @@ import { ComposeEditorTile } from "../models.slint";
 import { AppTheme, LayoutMetrics, ThemeUtilities } from "../design-system.slint";
 import { TypeScale } from "../typography.slint";
 import { ComposerToolbar, LinkEditor } from "composer-actions.slint";
+import { TextPressArea } from "text-press-area.slint";
 
 // The same rich document and cosmic-text surface as the mail composer.
 // TextInput remains the native keyboard/IME/clipboard bridge.
@@ -234,22 +235,20 @@ export component CalendarDescriptionEditor inherits VerticalLayout {
                 x: CalendarDescription.caret-x * 1px; y: CalendarDescription.caret-y * 1px;
                 width: 1px; height: CalendarDescription.caret-height * 1px; background: AppTheme.heading;
             }
-            TouchArea {
+            TextPressArea {
                 width: scroll.visible-width;
                 height: max(scroll.visible-height,CalendarDescription.content-height * 1px);
-                mouse-cursor: text;
-                pointer-event(event) => {
-                    if event.button == PointerEventButton.left || (event.kind == PointerEventKind.move && self.pressed) || event.kind == PointerEventKind.cancel {
-                        // A press puts the word that an input method is still at into the
-                        // text, where it stands, as in the system's own text fields.
-                        if event.kind == PointerEventKind.down && input.preedit-text != "" {
-                            input.clear-focus();
-                            CalendarDescription.preedit = "";
-                        }
-                        if event.kind == PointerEventKind.down { input.focus(); }
-                        CalendarDescription.pointer(self.mouse-x / 1px,self.mouse-y / 1px,
-                            event.kind == PointerEventKind.down ? "down" : event.kind == PointerEventKind.up ? "up" : event.kind == PointerEventKind.move ? "move" : "cancel",
-                            event.modifiers.shift);
+                preedit-text: input.preedit-text;
+                commit-preedit => {
+                    input.clear-focus();
+                    CalendarDescription.preedit = "";
+                    input.focus();
+                }
+                take-focus => { input.focus(); }
+                pointed(kind,at,event) => {
+                    CalendarDescription.pointer(at.x / 1px,at.y / 1px,kind,event.modifiers.shift);
+                    // Placing the cursor would scroll back to it.
+                    if kind != "cancel" {
                         input.set-selection-offsets(CalendarDescription.anchor,CalendarDescription.cursor);
                     }
                 }

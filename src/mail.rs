@@ -24,6 +24,7 @@ use flectar_mail_core::{
         normalized_workspace_list_pane_width, roles,
     },
     open_messages::{OpenMessage, OpenSave},
+    reply_to_line::list_to_reply_to,
 };
 use std::borrow::Cow;
 use std::pin::Pin;
@@ -147,6 +148,9 @@ pub struct MailMessage {
     pub can_unsubscribe: bool,
     /// Someone else sent the message, from an address that can be blocked.
     pub can_block: bool,
+    /// The mailing list's address that Reply to list writes to, when that
+    /// is offered.
+    pub reply_list: Option<String>,
     /// It is in a mailbox that others use too, where blocking its sender
     /// does nothing.
     pub in_shared_mailbox: bool,
@@ -232,6 +236,7 @@ impl MailMessage {
             remote_image_sender: None,
             can_unsubscribe: false,
             can_block: false,
+            reply_list: None,
             in_shared_mailbox: false,
             sender_blocked: false,
             invitation: None,
@@ -462,6 +467,8 @@ pub struct ComposeSource {
     pub cc: Vec<Address>,
     /// Where the author asks replies to go, in place of `from`.
     pub reply_to: Vec<Address>,
+    /// The mailing list's address that Reply to list writes to.
+    pub reply_list: Option<String>,
     pub subject: String,
     pub date: i64,
     pub text_body: String,
@@ -899,6 +906,16 @@ impl CoreMailSource {
         self.account_revision
             .fetch_add(1, std::sync::atomic::Ordering::AcqRel);
         true
+    }
+
+    /// Every list is newest first again, as after deleting all local data.
+    pub fn forget_orders(&self) {
+        self.oldest_first
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clear();
+        self.account_revision
+            .fetch_add(1, std::sync::atomic::Ordering::AcqRel);
     }
 
     /// Keep `scope` in `order` for later sessions. Fails for a list whose
@@ -1976,12 +1993,14 @@ impl CoreMailSource {
             let Some(message) = self.reader_body(message_id, stored_only).await? else {
                 return Ok(None);
             };
+            let reply_list = self.reply_list(&message).await;
             let reply_to_line = self.reply_to_line(&message).await;
             let sends = self.sends_for(slice::from_ref(&message), sends).await?;
             let mut message = detail_to_conversation_message(row, &message, &sends, true)
                 .ok_or_else(|| "message id is out of range".to_owned())?;
             message.invitation = self.invitation_card(message_id).await;
             message.reply_to_line = reply_to_line;
+            message.reply_list = reply_list;
             let summary = self
                 .core
                 .get_message_summary(message_id)
@@ -2016,6 +2035,7 @@ impl CoreMailSource {
         let Some(selected) = self.reader_body(selected_message_id, stored_only).await? else {
             return Ok(None);
         };
+        let reply_list = self.reply_list(&selected).await;
         let reply_to_line = self.reply_to_line(&selected).await;
         if let Some(message) = thread
             .messages
@@ -2054,6 +2074,7 @@ impl CoreMailSource {
         {
             message.invitation = card;
             message.reply_to_line = reply_to_line;
+            message.reply_list = reply_list;
         }
         Ok(Some(MailConversation {
             messages,
@@ -2061,9 +2082,10 @@ impl CoreMailSource {
         }))
     }
 
-    /// The message the reader opens, with the Reply-To that Reply answers:
-    /// mail stored before Reply-To was kept has it only in the original kept
-    /// on this device, which Reply reads, so the reader reads it too. With
+    /// The message the reader opens, with the Reply-To that Reply answers and
+    /// the address of its mailing list: mail stored before they were kept has
+    /// them only in the original kept on this device, which a reply reads, so
+    /// the reader reads it too. With
     /// `stored_only`, only what is stored on this device: `None` when its
     /// body isn't (#1066).
     async fn reader_body(
@@ -2079,13 +2101,7 @@ impl CoreMailSource {
         let Some(mut message) = body.map_err(|error| error.to_string())? else {
             return Ok(None);
         };
-        if message.reply_to.is_empty() {
-            message.reply_to = self
-                .core
-                .kept_reply_to(message_id)
-                .await
-                .unwrap_or_default();
-        }
+        let _ = self.core.fill_reply_addresses(&mut message).await;
         Ok(Some(message))
     }
 
@@ -2099,16 +2115,28 @@ impl CoreMailSource {
         if message.reply_to.is_empty() {
             return None;
         }
-        // Without an account that answers, Reply can't send, and no address
-        // is one's own.
-        let identities = self
-            .answering_account(message)
-            .await
-            .map(|(_, identities, _)| identities)
-            .unwrap_or_default();
+        let identities = self.answering_identities(message).await;
         flectar_mail_core::reply_to_line::reply_to_line(message, |email| {
             flectar_mail_core::sender_identities::is_own_address(&identities, email)
         })
+    }
+
+    /// The mailing list that Reply to list writes to, when it is offered.
+    async fn reply_list(&self, message: &MessageDetail) -> Option<String> {
+        message.list_post.as_ref()?;
+        let identities = self.answering_identities(message).await;
+        list_to_reply_to(message, |email| {
+            flectar_mail_core::sender_identities::is_own_address(&identities, email)
+        })
+    }
+
+    /// The identities of the account Reply answers `message` from. Without
+    /// one, Reply can't send, and no address is one's own.
+    async fn answering_identities(&self, message: &MessageDetail) -> Vec<SenderIdentity> {
+        self.answering_account(message)
+            .await
+            .map(|(_, identities, _)| identities)
+            .unwrap_or_default()
     }
 
     pub async fn load_compose_source(
@@ -2144,6 +2172,13 @@ impl CoreMailSource {
             self.core.get_body_for_compose(message.id),
         )
         .await;
+        let kept = match &for_compose {
+            Ok(Ok(detail)) => detail,
+            _ => message,
+        };
+        let reply_list = list_to_reply_to(kept, |email| {
+            flectar_mail_core::sender_identities::is_own_address(&sender_identities, email)
+        });
         let (text_body, html_body, attachments, shows_messages, reply_to) = match for_compose {
             Ok(Ok(detail))
                 if detail.body_state == "cached"
@@ -2183,6 +2218,7 @@ impl CoreMailSource {
             to: message.to.clone(),
             cc: message.cc.clone(),
             reply_to,
+            reply_list,
             subject: message.subject.clone(),
             date: message.date,
             // A message not read yet is answered with its preview, but not
@@ -3510,6 +3546,44 @@ impl CoreMailSource {
             .map_err(|error| error.to_string())
     }
 
+    /// Save someone a message of `account_id` is from or to as a contact, or
+    /// find the contact that has their address already.
+    pub async fn add_contact_from_message(
+        &self,
+        account_id: i64,
+        name: &str,
+        address: &str,
+    ) -> Result<flectar_mail_core::models::ContactRecord, String> {
+        self.core
+            .add_contact_from_message(account_id, name, address)
+            .await
+            .map_err(|error| error.to_string())
+    }
+
+    /// The saved contact of each of `addresses` that has one, by the address
+    /// in lowercase.
+    pub async fn saved_contacts_with(
+        &self,
+        account_id: i64,
+        addresses: Vec<String>,
+    ) -> Result<std::collections::HashMap<String, i64>, String> {
+        self.core
+            .saved_contacts_with(account_id, addresses)
+            .await
+            .map_err(|error| error.to_string())
+    }
+
+    /// Contact `id`, unless it no longer exists.
+    pub async fn contact_record(
+        &self,
+        id: i64,
+    ) -> Result<Option<flectar_mail_core::models::ContactRecord>, String> {
+        self.core
+            .contact_record(id)
+            .await
+            .map_err(|error| error.to_string())
+    }
+
     pub async fn delete_contact(&self, id: i64, revision: i64) -> Result<(), String> {
         self.core
             .delete_contact(id, revision)
@@ -3741,8 +3815,9 @@ impl CoreMailSource {
             .map_err(|error| error.to_string())
     }
 
-    /// The message a row leaves its mailing list from: the message itself,
-    /// or the newest of a conversation's that names a way to.
+    /// The message to leave a mailing list from: the open one, or while its
+    /// conversation loads, the newest that names a way to. The entry is off
+    /// until then, so that is only a safety net.
     pub async fn unsubscribe_message_of(&self, target: MailTarget) -> Result<Option<i64>, String> {
         match target {
             MailTarget::Message { id, .. } => Ok(Some(id)),
@@ -3949,11 +4024,11 @@ impl CoreMailSource {
     }
 
     /// Take back the actions of one gesture. False when none could be.
-    pub async fn undo_actions(&self, action_ids: Vec<i64>) -> Result<bool, String> {
-        self.core
-            .undo_actions(action_ids)
-            .await
-            .map_err(|error| error.to_string())
+    pub async fn undo_actions(
+        &self,
+        action_ids: Vec<i64>,
+    ) -> flectar_mail_core::error::Result<bool> {
+        self.core.undo_actions(action_ids).await
     }
 
     pub async fn empty_trash(&self, account_id: Option<i64>) -> Result<Acted, String> {
@@ -4263,7 +4338,7 @@ impl CoreMailSource {
             .invitation_card(message_id)
             .await
             .unwrap_or_else(|error| {
-                eprintln!("invitation card for message {message_id} unavailable: {error}");
+                tracing::warn!(message_id, %error, "an invitation's card is unavailable");
                 None
             })
     }
@@ -5743,6 +5818,7 @@ fn summary_to_message(
         remote_image_sender: None,
         can_unsubscribe: false,
         can_block: false,
+        reply_list: None,
         in_shared_mailbox: false,
         sender_blocked: false,
         invitation: None,
@@ -5878,6 +5954,7 @@ fn message_summary_to_message(
         remote_image_sender: None,
         can_unsubscribe: false,
         can_block: false,
+        reply_list: None,
         in_shared_mailbox: false,
         sender_blocked: false,
         invitation: None,
@@ -6069,6 +6146,7 @@ fn detail_to_message(
                 flectar_mail_core::unsubscribe::plan(header, false, true).is_some()
             }),
         can_block: !message.is_draft && !message.is_outgoing && message.from.email.contains('@'),
+        reply_list: None,
         in_shared_mailbox: message.in_shared_mailbox,
         sender_blocked: message.sender_blocked,
         invitation: None,
@@ -6363,6 +6441,7 @@ mod tests {
                 attachments: Vec::new(),
                 list_unsubscribe: None,
                 list_unsubscribe_post: None,
+                list_post: None,
                 via: None,
                 sender_verification: SenderVerification::Domain,
                 send_state: None,
@@ -7760,7 +7839,22 @@ mod search_pagination_adapter_tests {
         let row = &page.messages[0];
         let mut kept = crate::kept_messages::KeptMessages::default();
         kept.open.open(27, true);
-        let first = source.load_conversation(row, Some(27)).await.unwrap();
+        let mut first = source.load_conversation(row, Some(27)).await.unwrap();
+        let line = flectar_mail_core::reply_to_line::ReplyToLine {
+            addresses: vec![Address {
+                name: None,
+                email: "desk@example.test".into(),
+            }],
+            warning: false,
+        };
+        let list = Some("users@lists.example".to_owned());
+        let open = first
+            .messages
+            .iter_mut()
+            .find(|message| message.id == 27)
+            .unwrap();
+        open.reply_to_line = Some(line.clone());
+        open.reply_list = list.clone();
         kept.open.open(28, true);
         let mut second = source.load_conversation(row, Some(28)).await.unwrap();
         crate::kept_messages::keep_bodies(&kept, &first.messages, &mut second.messages);
@@ -7772,6 +7866,9 @@ mod search_pagination_adapter_tests {
                 .collect::<Vec<_>>(),
             [(27, true, true), (28, true, true)]
         );
+        let kept = second.messages.iter().find(|message| message.id == 27);
+        assert_eq!(kept.unwrap().reply_to_line, Some(line));
+        assert_eq!(kept.unwrap().reply_list, list);
     }
 
     #[tokio::test]

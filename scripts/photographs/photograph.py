@@ -22,7 +22,8 @@ The app fetches the README's demo mailbox itself, from a small mail server on
 this machine (demo_mailbox.py and demo_server.py).
 
 What differs between systems is in one module for each, such as windows.py. SYSTEM
-is the module's name, and the machine's own when it is left out. A module has:
+is the module's name, such as iphone, and the machine's own when it is left out. A
+module has:
 
 - `PICTURES`: the looks to photograph, each with the pictures it becomes, by
   their path in resources/screenshots without the theme and `.png`.
@@ -204,10 +205,11 @@ def main():
             system.theme(theme)
             for look in system.PICTURES:
                 photograph(system, look, theme, out)
-    except BaseException:
+    except BaseException as failure:
+        say("failed:", repr(failure))
         try:
             system.screen().save(out / "screens/failed.png")
-        except Exception as error:
+        except (Exception, SystemExit) as error:
             say("no photograph of the failure:", error)
         raise
     finally:

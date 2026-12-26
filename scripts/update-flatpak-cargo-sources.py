@@ -16,6 +16,7 @@ Usage: scripts/update-flatpak-cargo-sources.py [--check]
 
 import argparse
 import copy
+import functools
 import json
 import os
 import pathlib
@@ -46,9 +47,22 @@ def checkout_name(url: str, commit: str) -> str:
     return f"{url.rsplit('/', 1)[-1]}-{commit[:7]}"
 
 
+@functools.cache
+def repository_variables() -> frozenset[str]:
+    """What a git hook sets, such as GIT_DIR, to name the caller's repository.
+    The user's other settings, such as a proxy's certificate, are kept."""
+    names = subprocess.run(
+        ["git", "rev-parse", "--local-env-vars"], check=True, capture_output=True, text=True
+    ).stdout
+    return frozenset(names.split())
+
+
 def git(*args: str, cwd: pathlib.Path) -> str:
+    environment = {
+        name: value for name, value in os.environ.items() if name not in repository_variables()
+    }
     return subprocess.run(
-        ["git", *args], cwd=cwd, check=True, capture_output=True, text=True
+        ["git", *args], cwd=cwd, env=environment, check=True, capture_output=True, text=True
     ).stdout
 
 

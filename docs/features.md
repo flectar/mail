@@ -70,10 +70,20 @@ or takes its star away. **Shift+I** marks it read, **Shift+U** marks it unread
 and **Insert** stars it too. With messages checked, **M** marks them all read,
 or all unread when they're all read already, and **S** stars them all, or takes
 all their stars away when they all have one. **Ctrl+R** replies,
-**Ctrl+Shift+R** replies to everyone, and **Ctrl+L** or **Ctrl+Shift+F**
-forwards. On a Mac they're **Command-R**, **Shift-Command-R** and
-**Shift-Command-F**, **Shift-Command-U** marks mail read or unread too, and
-**Shift-Command-L** stars it in place of **Insert**.
+**Ctrl+Shift+R** replies to everyone, **Ctrl+Shift+L** replies to the mailing
+list the message came from, and **Ctrl+L** or **Ctrl+Shift+F** forwards. On a
+Mac they're **Command-R**, **Shift-Command-R** and **Shift-Command-F**,
+**Shift-Command-U** marks mail read or unread too, and **Shift-Command-L** stars
+it in place of **Insert**, so replying to the list has no key of its own there
+until you give it one.
+
+Mail from a mailing list has **Reply to** with the list's address in its menu.
+The reply goes to the list alone, not to the person who wrote. It is there when
+the message is addressed to the list, in To or Cc, and names it as the address
+for posting (List-Post). When **Reply** already goes to the list, the menu
+leaves it out, as it does for drafts and mail in Spam. Mail that was here before
+Flectar Mail read these addresses has it only when the whole message is kept on
+this device.
 
 Settings → Keyboard shortcuts lists every key, and choosing an action there
 changes its keys. **Add a shortcut** takes the keys you press next, up to four
@@ -748,6 +758,35 @@ plays a sound, once per batch. Turn it off with **Notification sounds** in
 Settings → Notifications. To keep getting notifications with the window closed,
 turn on **Keep running in the background** in Settings → General → System.
 
+**Ignore conversation**, in a message's **More** menu, in the menu of a row of
+the list and in the **More** menu for several checked messages, keeps a
+conversation you don't follow quiet. **Ignore replies to this message** does the
+same for one branch of a conversation, the mail that answers the message shown.
+The notice that follows offers **Undo**, and the same menus end it later. The
+list marks an ignored conversation **Ignored**.
+
+- New mail in it arrives read, shows no notification and doesn't count as new.
+  It stays in its folder, and that holds in every folder, also one that a filter
+  on the server sorts mail into.
+- Replies are recognized by the messages they answer, so one with a new subject
+  is ignored too. So is one that comes after you deleted the conversation for
+  good, if it names a message that was here.
+- Mail that was already there and unread stays unread.
+- In a shared mailbox, new mail in an ignored conversation is quiet but stays
+  unread, as other people read that mailbox too. It also stays unread in a
+  folder where you may not mark mail as read.
+
+Flectar Mail keeps the choice for each account on this device. With JMAP, and on
+IMAP servers that let mail programs add keywords, it also sets the keyword
+`$muted` (RFC 9979) on the conversation's mail on the server. What you ignore in
+another program that uses the keyword is then ignored here, and the other way
+round, for recent mail. Such a server may itself archive, delete or mark as read
+the mail that comes into a muted conversation. A conversation that another
+program marks as followed (`$followed`) isn't quiet while it is, except for the
+replies to a message that you ignore with **Ignore replies to this message**.
+The choice stays on this device alone with Gmail, Microsoft accounts, Exchange
+and POP3, on other IMAP servers, and for shared mailboxes.
+
 macOS asks for permission the first time Flectar Mail has a notification to
 show. If notifications are turned off for Flectar Mail in the system's settings,
 Settings → Notifications says so, and on Windows and macOS its **Open system
@@ -1070,6 +1109,8 @@ pickers and the message list's **This week** and **Last week** sections. To
 start them on Monday, Sunday or Saturday instead, choose it under **First day
 of week** in Settings → General → System.
 
+In the week view, a line across today shows the current time.
+
 **Create event…** in a message's **More** menu opens the event editor with the
 message's subject as the title, the sender and the other people it went to as
 attendees, and what the sender wrote, without the messages it quotes, as the
@@ -1201,6 +1242,15 @@ which follows the others until you type it yourself. Only what you change is
 changed, so everything else in the name stays as your other devices have it.
 When you add someone from your mail or the company directory, the form suggests
 a first and last name where it can tell them, for you to check before saving.
+
+To save the sender of a message in one step, click their name or picture above
+it and choose **Add to contacts**, or **Add sender to contacts** in the message's
+**More** menu. The line under the name opens the message's details, where a
+click on anyone in From, To or Cc has the same choice. The contact goes to the
+address book of the account the message came to, and stays on this device when
+the account has none or is a shared mailbox. Someone who is saved already, in
+any account's address book, has **Open in contacts** there instead. The same
+menus copy their address, with or without the name.
 
 Flectar Mail asks before unsaved changes are lost, when you open another
 contact, choose another list, go back on a phone, or close or quit the app. The
@@ -1802,6 +1852,13 @@ it contains email addresses. **Import…** shows the new addresses and domains
 for you to review before adding them. Restoring a backup can remove allowed
 senders but never adds new ones.
 
+A message can hold more or larger images than the reader shows. It then says
+that some images can't be shown because of their size or number, and marks the
+place of each. Right-click such a place, or press and hold it on a phone, and
+choose **Open image**. An image from the web opens in your browser, and only
+if images may load in that message. One that came with the message opens like
+any other attachment, and **Save image** keeps a copy.
+
 ## Links
 
 Links in mail open and copy without the codes senders add to track your
@@ -2158,6 +2215,9 @@ errors in the terminal it is started from, too. Only the file and **Copy
 diagnostics** leave private things out, the terminal can show more. The
 `RUST_LOG` environment variable sets another level for both, such as
 `RUST_LOG=debug`.
+
+On Android and HarmonyOS, the app writes to the system's log instead, which
+leaves the same things out.
 
 ## Network and proxies
 

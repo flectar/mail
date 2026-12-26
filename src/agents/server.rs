@@ -2566,6 +2566,7 @@ mod tests {
             attachments: Vec::new(),
             list_unsubscribe: None,
             list_unsubscribe_post: None,
+            list_post: None,
             via: None,
             sender_verification: Default::default(),
             send_state: None,

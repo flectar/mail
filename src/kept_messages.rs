@@ -44,7 +44,7 @@ impl KeptMessage {
                 }
                 Ok(None) => false,
                 Err(error) => {
-                    eprintln!("a message kept open could not be painted: {error}");
+                    tracing::warn!(%error, "a message kept open could not be painted");
                     self.tiles.set_vec(Vec::new());
                     true
                 }
@@ -104,7 +104,7 @@ impl KeptMessages {
         if let Some(runtime) = self.runtime.as_ref()
             && let Err(error) = renderer.configure_resources(runtime.clone(), allow_remote)
         {
-            eprintln!("images of a message kept open are unavailable: {error}");
+            tracing::warn!(%error, "images of a message kept open are unavailable");
         }
         renderer
     }
@@ -250,7 +250,7 @@ pub(super) fn reconcile(app: &AppWindow, state: &mut InboxState, active: i32) {
         match kept.renderer.prepare_email_html(&html, allow_remote) {
             Ok(prepared) => kept.renderer.set_email(prepared),
             Err(error) => {
-                eprintln!("a message kept open could not be laid out: {error}");
+                tracing::warn!(%error, "a message kept open could not be laid out");
                 kept.renderer.clear();
             }
         }
@@ -318,7 +318,7 @@ pub(super) fn paint(app: &AppWindow, state: &mut InboxState) -> bool {
 }
 
 /// A conversation that loads again brings only its selected message's body,
-/// so messages still open keep the bodies they had.
+/// so messages still open keep the bodies and the reply addresses they had.
 pub(super) fn keep_bodies(
     kept: &KeptMessages,
     previous: &[MailMessage],
@@ -335,6 +335,8 @@ pub(super) fn keep_bodies(
             message.html = before.html.clone();
             message.html_part = before.html_part;
             message.text = before.text.clone();
+            message.reply_to_line = before.reply_to_line.clone();
+            message.reply_list = before.reply_list.clone();
             message.body_pending = false;
         }
     }

@@ -95,7 +95,8 @@ const PHRASES: &[&str] = &[
     "builder error",
     "proxy",
     "response limit",
-    // TLS, in rustls' words.
+    // TLS, in the words of rustls and tokio-rustls.
+    "tls handshake eof",
     "invalid peer certificate",
     "certificate expired",
     "certificate not valid yet",
@@ -120,6 +121,12 @@ const PHRASES: &[&str] = &[
     "certificate is issued for",
     "certificate changed since you trusted it",
     "offers only older encryption (DHE key exchange)",
+    "with parameters Flectar Mail can't check",
+    "now uses parameters Flectar Mail can't check",
+    // Sign-in, in the core's own words.
+    "JMAP rejected the password",
+    "only over an encrypted connection",
+    "sign-in without encryption",
     // Sign-in, in the words of mail servers.
     "invalid credentials",
     "invalid login",
@@ -310,6 +317,27 @@ const PHRASES: &[&str] = &[
     "org.freedesktop.DBus.Error.NoReply",
     "org.freedesktop.Secret.Error.IsLocked",
     "org.freedesktop.Secret.Error.NoSuchObject",
+    // Restoring a backup.
+    "larger than the 1 MB safety limit",
+    "invalid JSON",
+    "not a Flectar Mail account backup",
+    "backup version is not supported",
+    "backups containing credentials",
+    "backup has no accounts list",
+    "backup contains more than 100 accounts",
+    "invalid account data",
+    "invalid account email address",
+    "an account field is too long",
+    // Keys of OpenPGP.
+    "Install GnuPG",
+    "GnuPG could not complete the operation",
+    "GnuPG timed out",
+    "Key files must be smaller",
+    "File exceeds the size limit",
+    "Public key not found",
+    // Showing a message.
+    "exceeds rendering limits",
+    "could not be laid out",
     // Reading what a server sent.
     "invalid utf-8",
     "expected value",
@@ -318,6 +346,13 @@ const PHRASES: &[&str] = &[
     "invalid type",
     "EOF while parsing",
     "trailing characters",
+];
+
+/// Advice at the end of the core's own errors. It names what to check, which
+/// isn't what went wrong.
+const ADVICE: &[&str] = &[
+    "Check SSL/TLS versus STARTTLS for this port",
+    "Choose STARTTLS or SSL/TLS",
 ];
 
 /// The response codes of IMAP (RFC 9051 section 7.1, RFC 5530) and POP3
@@ -403,6 +438,9 @@ pub fn known(text: &str) -> String {
             continue;
         }
         reached = end;
+        if ADVICE.contains(&word.as_str()) {
+            continue;
+        }
         said_more = true;
         if words.len() < MOST_WORDS {
             push(&mut words, word);
@@ -444,6 +482,7 @@ fn phrases(text: &str) -> Vec<Found> {
     };
     let mut found: Vec<Found> = PHRASES
         .iter()
+        .chain(ADVICE)
         .filter_map(|phrase| {
             lower
                 .match_indices(&phrase.to_ascii_lowercase())
@@ -672,12 +711,89 @@ mod tests {
                 "tls, offers only older encryption (DHE key exchange)",
             ),
             (
+                encryption(KeyExchangeFailure::DheUnchecked),
+                "tls, with parameters Flectar Mail can't check",
+            ),
+            (
+                encryption(KeyExchangeFailure::DheChanged),
+                "tls, now uses parameters Flectar Mail can't check",
+            ),
+            (
                 encryption(KeyExchangeFailure::NoneInCommon),
                 "tls, received fatal alert, HandshakeFailure",
             ),
         ];
         for (error, said) in cases {
             assert_eq!(known(&error.to_string()), said, "{error}");
+        }
+    }
+
+    /// Advice names what to check, such as STARTTLS, and not what went wrong.
+    #[test]
+    fn advice_is_no_reason() {
+        let handshake = |error| {
+            let host = "mail.lopez.example";
+            crate::net::tls::handshake_error("IMAP", host, 993, &error).to_string()
+        };
+        let closed = io::Error::new(io::ErrorKind::UnexpectedEof, "tls handshake eof");
+        for (error, said) in [
+            (handshake(closed), "tls, tls handshake eof"),
+            (handshake(io::Error::other("ana")), "tls, other"),
+            (
+                "auth failed: mail.lopez.example accepts passwords only over an encrypted \
+                 connection. Choose STARTTLS or SSL/TLS."
+                    .to_owned(),
+                "auth, only over an encrypted connection",
+            ),
+            (
+                "imap error: IMAP STARTTLS was rejected: NO".to_owned(),
+                "imap, STARTTLS",
+            ),
+        ] {
+            assert_eq!(known(&error), said, "{error}");
+        }
+    }
+
+    #[test]
+    fn a_password_that_jmap_refuses_is_known() {
+        let refused = jmap_client::Error::Server("401 Unauthorized".into());
+        let refused = crate::jmap::client::map_error(refused).to_string();
+        assert_eq!(known(&refused), "auth, JMAP rejected the password");
+    }
+
+    #[test]
+    fn a_refused_backup_says_why() {
+        for (error, said) in [
+            (
+                "invalid account email address: ana.lopez",
+                "invalid account email address",
+            ),
+            (
+                "invalid account data: missing field `ana`",
+                "invalid account data, missing field",
+            ),
+            (
+                "invalid JSON: expected value at line 1 column 1",
+                "invalid JSON, expected value",
+            ),
+        ] {
+            assert_eq!(known(error), said);
+        }
+    }
+
+    #[test]
+    fn the_readers_errors_are_known() {
+        for (error, said) in [
+            (
+                "Message structure exceeds rendering limits. Use plain text.",
+                "exceeds rendering limits",
+            ),
+            (
+                "This message could not be laid out. Use the plain text view.",
+                "could not be laid out",
+            ),
+        ] {
+            assert_eq!(known(error), said);
         }
     }
 
@@ -893,14 +1009,46 @@ mod tests {
         }
     }
 
+    /// Files that only computers have, and what others print there alone.
+    const ON_COMPUTERS: &[&str] = &[
+        "/src/agents/bridge.rs",
+        "/src/default_email_app.rs",
+        "/src/gpu_start.rs",
+        "/src/single_instance.rs",
+        "/src/window_chrome/",
+        "/src/window_places.rs",
+        "GPU rendering failed",
+        "benchmark screenshot",
+        "could not coordinate with other Flectar Mail processes",
+        "could not read the sign-in entry",
+        "could not remove the GPU start guard",
+        "could not save renderer preference",
+        "could not update the launcher icon",
+        "could not update the sign-in entry",
+        "ignoring FLECTAR_PREVIEW_SIZE",
+        // The program that starts the system's look from a library, before
+        // there is a log, and the library's end.
+        "the look to start in can't be saved",
+        "the system's look didn't start",
+        "\"Error: {error}\"",
+    ];
+
     /// The log takes an event's sentence as it is, so nothing may be put into
     /// one. Values go into fields, where the log can tell what they are.
+    /// Android copies what the app prints to the system's log, past all that.
     #[test]
     fn no_sentence_of_the_log_holds_a_value() {
         let core = Path::new(env!("CARGO_MANIFEST_DIR"));
         let mut wrong = Vec::new();
+        let mut printed = Vec::new();
         let mut events = 0;
-        for sources in [core.join("src"), core.join("../../src")] {
+        let repository = core.join("../..");
+        for sources in [
+            core.join("src"),
+            repository.join("src"),
+            repository.join("platform/android/src"),
+            repository.join("platform/ohos/mail/src"),
+        ] {
             for file in rust_files(&sources) {
                 let source = std::fs::read_to_string(&file).unwrap().replace('\r', "");
                 // The log's own tests try what is wrong.
@@ -909,6 +1057,17 @@ mod tests {
                     events += 1;
                     if holds_a_value(&arguments) {
                         wrong.push(format!("{}:{line}", file.display()));
+                    }
+                }
+                for (line, arguments) in calls(source, &["print", "println", "eprint", "eprintln"])
+                {
+                    let file = file.display().to_string().replace('\\', "/");
+                    let print = format!("{file}:{line}: {}", arguments.join(", "));
+                    if holds_an_error(&arguments)
+                        && !file.ends_with("_tests.rs")
+                        && !ON_COMPUTERS.iter().any(|own| print.contains(own))
+                    {
+                        printed.push(print);
                     }
                 }
             }
@@ -924,6 +1083,13 @@ mod tests {
              The fields in `OWN_WORDS` of src/app_log.rs are written as they are, so only the \
              program's own words may go into them.",
             wrong.join("\n")
+        );
+        assert!(
+            printed.is_empty(),
+            "These print an error, which a phone's log then has in full:\n{}\n\
+             Log it with `tracing::warn!(%error, \"...\")`, or name what only computers \
+             print in `ON_COMPUTERS`.",
+            printed.join("\n")
         );
     }
 
@@ -946,6 +1112,18 @@ mod tests {
             assert_eq!(found.len(), 1, "{source}");
             assert_eq!(holds_a_value(&found[0].1), wrong, "{source}");
         }
+        for (source, wrong) in [
+            (r#"eprintln!("failed: {error}")"#, true),
+            (r#"eprintln!("failed: {error:?}")"#, true),
+            (r#"eprintln!("{}: {}", "failed", error)"#, true),
+            (r#"eprintln!("failed: {}", error.to_string())"#, true),
+            (r#"eprintln!("failed: {}", e.kind())"#, true),
+            (r#"eprintln!("drawn in {:.2} ms", error_free_time)"#, false),
+        ] {
+            let found = calls(source, &["eprintln"]);
+            assert_eq!(found.len(), 1, "{source}");
+            assert_eq!(holds_an_error(&found[0].1), wrong, "{source}");
+        }
     }
 
     fn rust_files(dir: &Path) -> Vec<PathBuf> {
@@ -963,17 +1141,23 @@ mod tests {
 
     /// The events in `source`, each with its line and its arguments.
     fn logged(source: &str) -> Vec<(usize, Vec<String>)> {
-        let mut events = Vec::new();
-        for level in ["trace!(", "debug!(", "info!(", "warn!(", "error!("] {
-            for (start, _) in source.match_indices(level) {
+        calls(source, &["trace", "debug", "info", "warn", "error"])
+    }
+
+    /// The calls of `macros` in `source`, each with its line and its arguments.
+    fn calls(source: &str, macros: &[&str]) -> Vec<(usize, Vec<String>)> {
+        let mut calls = Vec::new();
+        for name in macros {
+            let call = format!("{name}!(");
+            for (start, _) in source.match_indices(&call) {
                 let before = source[..start].chars().next_back();
                 if before.is_none_or(|c| !c.is_alphanumeric() && c != '_') {
                     let line = source[..start].matches('\n').count() + 1;
-                    events.push((line, arguments(&source[start + level.len()..])));
+                    calls.push((line, arguments(&source[start + call.len()..])));
                 }
             }
         }
-        events
+        calls
     }
 
     /// What stands between the commas up to the closing parenthesis.
@@ -1012,6 +1196,18 @@ mod tests {
             .map(|argument| argument.trim().to_owned())
             .filter(|argument| !argument.is_empty())
             .collect()
+    }
+
+    fn holds_an_error(arguments: &[String]) -> bool {
+        const NAMES: [&str; 3] = ["error", "err", "e"];
+        arguments.iter().any(|argument| {
+            NAMES.contains(&argument.as_str())
+                || NAMES.iter().any(|name| {
+                    argument.starts_with(&format!("{name}."))
+                        || argument.contains(&format!("{{{name}}}"))
+                        || argument.contains(&format!("{{{name}:"))
+                })
+        })
     }
 
     fn holds_a_value(arguments: &[String]) -> bool {

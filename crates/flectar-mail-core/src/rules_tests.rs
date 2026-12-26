@@ -224,6 +224,7 @@ fn a_rule_marks_then_files_new_inbox_mail_and_ends_the_rules() {
             read: true,
             unwanted: false,
             waiting: false,
+            ignored: false,
         }
     );
     assert!(sorted.silent());
