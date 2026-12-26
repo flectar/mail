@@ -3139,7 +3139,7 @@ mod tests {
     fn browsing_keeps_only_the_selected_body_in_memory() {
         let mut rows: Vec<_> = (0..100).map(message).collect();
         for id in 0..100 {
-            rows[id].html = Some("<p>Large cached body</p>".repeat(10_000));
+            rows[id].html = Some("<p>Large cached body</p>".repeat(10_000).into());
             rows[id].text = Some("Large cached body".repeat(10_000));
             rows[id].body_pending = false;
             release_unselected_bodies(&mut rows, Some(id as i32));
@@ -3573,7 +3573,7 @@ mod tests {
     #[test]
     fn head_refresh_merges_into_the_retained_tail() {
         let mut current = (1..=50).map(message).collect::<Vec<_>>();
-        current[49].html = Some("retained body".repeat(1_000));
+        current[49].html = Some("retained body".repeat(1_000).into());
         let retained_body_ptr = current[49].html.as_ref().unwrap().as_ptr();
         let refreshed = [101, 102]
             .into_iter()
@@ -3616,7 +3616,7 @@ mod tests {
         let mut messages = vec![message(1), message(2)];
         messages[0].folder = "Inbox".into();
         messages[1].folder = "Archive".into();
-        messages[0].html = Some("large selected body".repeat(1_000));
+        messages[0].html = Some("large selected body".repeat(1_000).into());
         let filtered = filtered_messages(&messages, Scope::UNIFIED_INBOX, "", "All mail", None);
         assert_eq!(filtered.len(), 1);
         assert!(std::ptr::eq(filtered[0], &messages[0]));
@@ -3627,7 +3627,7 @@ mod tests {
     fn selected_detail_moves_into_refreshed_head() {
         let mut old = vec![message(1), message(2)];
         old[0].body_pending = false;
-        old[0].html = Some("selected HTML".repeat(1_000));
+        old[0].html = Some("selected HTML".repeat(1_000).into());
         old[0].text = Some("selected text".repeat(1_000));
         old[0].to = "recipient@example.org".into();
         old[0].attachments = vec![flectar_mail_core::models::AttachmentMeta {

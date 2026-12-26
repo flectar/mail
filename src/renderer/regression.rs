@@ -1984,6 +1984,70 @@ fn blocked_images_keep_room_for_their_alt_text() {
 }
 
 #[test]
+fn a_picture_in_the_message_is_decoded_once_and_shows_wherever_it_is_named() {
+    use base64::Engine as _;
+
+    const SIDE: u32 = 40;
+    let picture = image::RgbImage::from_fn(SIDE, SIDE, |x, y| {
+        let noise = (x * 7919 + y * 104_729).wrapping_mul(2_654_435_761);
+        let [r, g, b, _] = noise.to_le_bytes();
+        image::Rgb([r, g, b])
+    });
+    let mut png = std::io::Cursor::new(Vec::new());
+    picture.write_to(&mut png, image::ImageFormat::Png).unwrap();
+    let data = base64::engine::general_purpose::STANDARD.encode(png.into_inner());
+    let address = format!("data:image/png;base64,{data}");
+    let size = format!("width:{SIDE}px;height:{SIDE}px");
+    let html = format!(
+        "<style>#sheet{{background:url('{address}')}}</style><body style='margin:0'>\
+         <img src='{address}' style='display:block'>\
+         <table cellspacing='0' cellpadding='0'><tr>\
+         <td background='{address}' style='{size}'></td></tr></table>\
+         <div style='{size};background:url({address})'></div>\
+         <div id='sheet' style='{size}'></div>\
+         <img src='{address}' style='display:block'></body>"
+    );
+
+    let rt = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(1)
+        .enable_all()
+        .build()
+        .unwrap();
+    let _guard = rt.enter();
+    let mut r = GpuEmailRenderer::default();
+    let provider =
+        crate::remote::email_image_provider_tracked(Arc::new(|_| {}), false, r.resources.clone())
+            .unwrap();
+    r.set_email(prepare_email_html_with_provider(&html, Some(provider)).unwrap());
+    let states = || -> Vec<_> { r.resources.lock().unwrap().values().copied().collect() };
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+    while states() != [crate::remote::ResourceState::Ready] {
+        assert!(std::time::Instant::now() < deadline, "{:?}", states());
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    r.email.as_ref().unwrap().document.visit(|_, node| {
+        let attributes = node.element_data().map(|element| element.attrs.iter());
+        for attribute in attributes.into_iter().flatten() {
+            assert!(attribute.value.len() < 1024, "the document holds a picture");
+        }
+    });
+    r.resource_poll_ticks
+        .store(1, std::sync::atomic::Ordering::Release);
+    r.poll_resources();
+    let frame = r.render_cpu_if_needed(200, 400, 1.0).unwrap().unwrap();
+    let shown = frame.picture();
+    for (x, y, color) in (0..5).flat_map(|place| {
+        picture
+            .enumerate_pixels()
+            .map(move |(x, y, color)| (x, y + place * SIDE, color.0))
+    }) {
+        let pixel = shown.as_slice()[(y * shown.width() + x) as usize];
+        assert_eq!([pixel.r, pixel.g, pixel.b], color, "at {x}, {y}");
+    }
+    assert_eq!(r.missing_image_counts(), MissingImageCounts::default());
+}
+
+#[test]
 fn limited_images_are_counted_separately_from_failed_images() {
     use crate::remote::{ResourceState, resource_key};
     use base64::Engine as _;

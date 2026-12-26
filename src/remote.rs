@@ -4,7 +4,8 @@
 //! of the message. HTTP(S) loading is a separate, feature- and consent-gated
 //! capability with strict byte/pixel budgets and public-address pinning.
 
-use blitz_traits::net::{Bytes, NetHandler, NetProvider, NetWaker, Request};
+use crate::email_document::EmbeddedPictures;
+use blitz_traits::net::{Body, Bytes, NetHandler, NetProvider, NetWaker, Request};
 use image::{ImageDecoder, ImageFormat, ImageReader, Limits, metadata::Orientation};
 #[cfg(feature = "remote-content")]
 use reqwest::redirect::Policy;
@@ -137,6 +138,45 @@ pub fn email_image_provider_prioritized(
     }))
 }
 
+/// Hands a document's requests on, those for a picture that its page holds with
+/// the address it has there as their body. Their own is short.
+struct EmbeddedImageProvider {
+    pictures: Arc<EmbeddedPictures>,
+    provider: Arc<dyn NetProvider>,
+}
+
+impl NetProvider for EmbeddedImageProvider {
+    fn fetch(&self, document_id: usize, mut request: Request, handler: Box<dyn NetHandler>) {
+        if let Some(address) = self.pictures.address(request.url.as_str()) {
+            request.body = Body::Bytes(address);
+        }
+        self.provider.fetch(document_id, request, handler);
+    }
+
+    fn is_noop(&self) -> bool {
+        self.provider.is_noop()
+    }
+}
+
+/// `provider` for a document that names `pictures` by their short addresses.
+pub(crate) fn with_embedded_pictures(
+    provider: Arc<dyn NetProvider>,
+    pictures: Option<Arc<EmbeddedPictures>>,
+) -> Arc<dyn NetProvider> {
+    match pictures {
+        Some(pictures) => Arc::new(EmbeddedImageProvider { pictures, provider }),
+        None => provider,
+    }
+}
+
+/// The `data:` address a request is for, whole.
+pub(crate) fn data_address(request: &Request) -> &str {
+    match &request.body {
+        Body::Bytes(address) => std::str::from_utf8(address).unwrap_or_default(),
+        _ => request.url.as_str(),
+    }
+}
+
 impl NetProvider for LimitedImageProvider {
     fn fetch(&self, document_id: usize, request: Request, handler: Box<dyn NetHandler>) {
         let embedded = request.url.scheme() == "data";
@@ -198,7 +238,7 @@ impl NetProvider for LimitedImageProvider {
                 // deadline. A newsletter can use all 64 request slots.
                 let bytes = tokio::time::timeout(std::time::Duration::from_secs(16), async {
                     match request.url.scheme() {
-                        "data" => load_data_image_checked(request.url.as_str()),
+                        "data" => load_data_image_checked(data_address(&request)),
                         #[cfg(feature = "remote-content")]
                         "http" | "https" => load_http_image(&request).await,
                         _ => Err(ImageRejection::Failed),

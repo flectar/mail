@@ -144,7 +144,7 @@ fn size(conversation: &MailConversation) -> usize {
         .messages
         .iter()
         .map(|message| {
-            message.html.as_ref().map_or(0, String::len)
+            message.html.as_ref().map_or(0, |html| html.len())
                 + message.text.as_ref().map_or(0, String::len)
         })
         .sum()
@@ -315,7 +315,7 @@ mod tests {
         let read_too_big = || {
             let token = start_read(&row(1)).unwrap();
             let mut message = row(1);
-            message.html = Some("a".repeat(BUDGET + 1));
+            message.html = Some("a".repeat(BUDGET + 1).into());
             let messages = vec![message];
             finish_read(
                 &row(1),
@@ -348,7 +348,7 @@ mod tests {
     #[test]
     fn a_conversation_is_measured_by_what_it_holds() {
         let mut message = row(1);
-        message.html = Some("a".repeat(10));
+        message.html = Some("a".repeat(10).into());
         message.text = Some("b".repeat(5));
         let conversation = MailConversation {
             messages: vec![message.clone(), message],

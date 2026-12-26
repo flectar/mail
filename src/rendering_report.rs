@@ -38,7 +38,7 @@ thread_local! {
     static REPORTER: RefCell<Option<Rc<Reporter>>> = const { RefCell::new(None) };
 }
 
-/// `core` returns the open mail data.
+/// `core` returns the open mail data, and `source` the HTML a reader shows.
 pub(super) fn register(
     app: &AppWindow,
     core: impl Fn() -> Option<Arc<Core>> + 'static,

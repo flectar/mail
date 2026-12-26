@@ -1134,9 +1134,7 @@ pub(super) fn open_shown_message_in_browser(
 ) -> Result<(), String> {
     let message = crate::reader_host::shown_message(state, reader)
         .ok_or_else(|| "selected message is no longer available".to_owned())?;
-    let html = message
-        .html
-        .unwrap_or_else(|| preview_document(&message.preview));
+    let html = crate::mail_render_projection::html_source(&message);
     open_temporary_html(MESSAGE_FILE, &crate::email_document::export_html(&html))
 }
 
