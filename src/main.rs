@@ -6334,6 +6334,8 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
                     .await;
             });
         } else if view == "calendar" {
+            // The line for the current time shows again with the events.
+            app.set_calendar_now_minutes(-1);
             let month = product_calendar.borrow().visible_month;
             let accounts = product_state.borrow().connected_accounts.clone();
             let updates = product_updates.clone();
@@ -9792,47 +9794,52 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
     }
 
     // A mailbox left open overnight must promote its date sections and row
-    // timestamps without waiting for a network sync or a folder change.
+    // timestamps without waiting for a network sync or a folder change. The
+    // calendar on screen shows the current time, which moves each minute and
+    // when the window is drawn again.
     let date_refresh_state = Rc::clone(&state);
     let date_refresh_runtime = runtime.clone();
     let date_refresh_app = app.as_weak();
     let date_refresh_calendar = Rc::clone(&calendar_state);
     let last_local_date = Cell::new(Local::now().date_naive());
+    let follow_clock: Rc<dyn Fn()> = Rc::new(move || {
+        // A window that comes back while these are in use waits for the
+        // next minute.
+        if date_refresh_state.try_borrow_mut().is_err()
+            || date_refresh_calendar.try_borrow_mut().is_err()
+        {
+            return;
+        }
+        let Some(app) = date_refresh_app.upgrade() else {
+            return;
+        };
+        let now = Local::now().naive_local();
+        let today = now.date();
+        if today != last_local_date.replace(today) {
+            refresh_rows_only(&app, &date_refresh_state, &date_refresh_runtime);
+            apply_calendar(&app, &date_refresh_calendar.borrow(), today);
+            date_fields_ui::set_today(&app, today);
+            #[cfg(desktop)]
+            {
+                composer::date_fields_changed(today, false);
+                reader_window::date_fields_changed(today, false);
+            }
+        } else {
+            calendar::follow_time(&app, &date_refresh_calendar.borrow(), now);
+        }
+    });
     let date_refresh_timer = Timer::default();
+    let clock_tick = Rc::clone(&follow_clock);
     date_refresh_timer.start(
         slint::TimerMode::Repeated,
         Duration::from_secs(60),
-        move || {
-            let today = Local::now().date_naive();
-            if today != last_local_date.replace(today)
-                && let Some(app) = date_refresh_app.upgrade()
-            {
-                refresh_rows_only(&app, &date_refresh_state, &date_refresh_runtime);
-                apply_calendar(&app, &date_refresh_calendar.borrow(), today);
-                date_fields_ui::set_today(&app, today);
-                #[cfg(desktop)]
-                {
-                    composer::date_fields_changed(today, false);
-                    reader_window::date_fields_changed(today, false);
-                }
-            } else if let Some(app) = date_refresh_app.upgrade()
-                && app.get_active_view() == "calendar"
-                && app.get_calendar_view_mode() == "agenda"
-                && !app.get_render_suspended()
-            {
-                calendar::apply_agenda(
-                    &app,
-                    &date_refresh_calendar.borrow(),
-                    today,
-                    Local::now().time(),
-                );
-            }
-        },
+        move || clock_tick(),
     );
 
     let visibility_app = app.as_weak();
     let visibility_renderer = email_renderer.clone();
     let visibility_state = Rc::downgrade(&state);
+    let visibility_clock = Rc::downgrade(&follow_clock);
     app.on_suspend_rendering(move |suspended| {
         let Some(app) = visibility_app.upgrade() else {
             return;
@@ -9851,6 +9858,9 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
             if !suspended && kept_messages::paint(&app, &mut state) {
                 refresh_thread_rows(&app, &state);
             }
+        }
+        if !suspended && let Some(follow_clock) = visibility_clock.upgrade() {
+            follow_clock();
         }
         composer::main_window_suspended(suspended);
         if suspended {
