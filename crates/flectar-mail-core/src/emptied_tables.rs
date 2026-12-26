@@ -29,6 +29,7 @@ pub(crate) const MAIL: &[&str] = &[
     "route_cache",
     "snippets",
     "synced_send_files_gone",
+    "text_readings_kept_from",
 ];
 
 pub(crate) const CALENDAR: &[&str] = &[

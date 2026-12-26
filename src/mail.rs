@@ -169,6 +169,8 @@ pub struct MailMessage {
     pub in_shared_mailbox: bool,
     /// Its sender is blocked: their mail goes to Spam.
     pub sender_blocked: bool,
+    /// What its menu offers for the encoding of its text (#883).
+    pub text_repair: flectar_mail_core::models::TextRepair,
     /// The calendar the message carries, as the card above it shows it
     /// (#228). Loaded with the message's body.
     pub invitation: Option<flectar_mail_core::models::InvitationCard>,
@@ -254,6 +256,7 @@ impl MailMessage {
             in_drafts: email.folder == "Drafts",
             in_shared_mailbox: false,
             sender_blocked: false,
+            text_repair: Default::default(),
             invitation: None,
             receipt: None,
             returned_receipts: Vec::new(),
@@ -6036,6 +6039,7 @@ fn summary_to_message(
         in_drafts: false,
         in_shared_mailbox: false,
         sender_blocked: false,
+        text_repair: Default::default(),
         invitation: None,
         receipt: None,
         returned_receipts: Vec::new(),
@@ -6174,6 +6178,7 @@ fn message_summary_to_message(
         in_drafts: false,
         in_shared_mailbox: false,
         sender_blocked: false,
+        text_repair: Default::default(),
         invitation: None,
         receipt: None,
         returned_receipts: Vec::new(),
@@ -6372,6 +6377,7 @@ fn detail_to_message(
         in_drafts: message.in_drafts,
         in_shared_mailbox: message.in_shared_mailbox,
         sender_blocked: message.sender_blocked,
+        text_repair: message.text_repair,
         invitation: None,
         receipt: message
             .receipt_request
@@ -6660,6 +6666,7 @@ mod tests {
                 receipt_request: None,
                 returned_receipts: Vec::new(),
                 shows_messages_inside: false,
+                text_repair: Default::default(),
             };
             change(&mut message);
             detail_to_message(&row, &message, &[], true)
