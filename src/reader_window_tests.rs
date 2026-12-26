@@ -1075,12 +1075,30 @@ fn the_open_conversation_follows_the_mailbox_it_is_shown_from() {
         assert_eq!(opened(&inbox, &main).0, shown);
     }
 
-    // So it does when a search in Drafts finds it, and once that is over.
+    // So it does when a search begun in Drafts finds it elsewhere, and once
+    // that is over. One that finds nothing in Drafts leaves the reader empty.
     list(&inbox, Scope::Unified(StandardMailbox::Drafts));
-    for (query, shown) in [("", 3), ("quarterly", 5), ("", 3)] {
+    for (query, shown) in [
+        ("", Some(3)),
+        ("quarterly", None),
+        ("", Some(3)),
+        ("in:anywhere quarterly", Some(5)),
+        ("", Some(3)),
+    ] {
         inbox.state.borrow_mut().query = query.into();
         mail_view_model::search(&inbox.app, &inbox.state, inbox.runtime.handle()).unwrap();
         settle(&inbox.app, &inbox.runtime, &inbox.state);
+        let Some(shown) = shown else {
+            let state = inbox.state.borrow();
+            assert!(state.messages.is_empty() && state.conversation_messages.is_empty());
+            assert_eq!((state.rendered_id, state.selected_id), (None, None));
+            assert!(!main.ui().get_selected_is_draft());
+            assert_eq!(
+                main.ui().get_selected_subject(),
+                "No conversations match this search"
+            );
+            continue;
+        };
         let row = inbox.state.borrow().messages[0].clone();
         assert_eq!(row.thread_id, Some(1));
         open_in_main(&inbox, &row);

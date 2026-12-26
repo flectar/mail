@@ -8289,7 +8289,9 @@ mod account_removal_snapshot_tests {
         assert!(inbox("in:drafts") && inbox("in:drafts (plan OR trip)"));
         assert!(inbox("(in:drafts plan) OR (in:drafts trip)"));
         assert!(!inbox("") && !inbox("drafts") && !inbox("-in:drafts plan"));
-        assert!(!inbox("in:drafts OR in:sent") && !inbox("in:drafts plan OR trip"));
+        // OR binds tighter than the space between parts.
+        assert!(inbox("in:drafts plan OR trip") && !inbox("(in:drafts plan) OR trip"));
+        assert!(!inbox("in:drafts OR in:sent"));
     }
 
     #[test]
