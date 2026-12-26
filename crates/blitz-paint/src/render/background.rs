@@ -631,7 +631,15 @@ impl ElementCx<'_, '_> {
             bg_size.height,
         );
         let visible = self.visible_scene();
-        if u64::from(x.count) * u64::from(y.count) > 500 {
+        let rows = match visible {
+            Some(visible) if y.count > 1 => {
+                let shown = base_transform.inverse().transform_rect_bbox(visible);
+                let repeat = |at: f64| ((at - y.translate) / y.stride).clamp(0.0, y.count.into());
+                repeat(shown.y0).floor() as u32..repeat(shown.y1).ceil() as u32
+            }
+            _ => 0..y.count,
+        };
+        if x.count as usize * rows.len() > 500 {
             return;
         }
 
@@ -645,16 +653,26 @@ impl ElementCx<'_, '_> {
             x.rect_len * f64::from(image_data.pixel_width) / image_width,
             f64::from(image_data.pixel_height),
         );
-        for row in 0..y.count {
-            let top = y.translate + f64::from(row) * y.stride;
+        let touching = matches!(
+            *repeat_y,
+            BackgroundRepeatKeyword::Repeat | BackgroundRepeatKeyword::Round
+        );
+        for row in rows {
+            let top = |row: u32| y.translate + f64::from(row) * y.stride;
+            // Both repeats at an edge get the same number, however it rounds.
+            let edge = |row: u32| {
+                (touching && row > 0 && row < y.count)
+                    .then(|| (base_transform * Point::new(0.0, top(row))).y.round())
+            };
             let style = StripPaint {
                 quality,
                 x_extend: brush_extend(*repeat_x),
                 visible,
+                edges: [edge(row), edge(row + 1)],
             };
             for column in 0..x.count {
                 let left = x.translate + f64::from(column) * x.stride;
-                let transform = base_transform * Affine::translate((left, top)) * scale;
+                let transform = base_transform * Affine::translate((left, top(row))) * scale;
                 paint_image_strips(scene, image_data, style, transform, area);
             }
         }
