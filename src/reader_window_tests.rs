@@ -678,6 +678,43 @@ fn list(inbox: &Inbox, scope: Scope) -> MailMessage {
     row.cloned().expect("the conversation is listed")
 }
 
+/// Delete in Scheduled leaves the received mail of the conversation.
+#[test]
+fn delete_in_scheduled_leaves_received_mail() {
+    let (inbox, events) = inbox_with_events();
+    add_two_drafts(&inbox);
+    write(
+        &inbox,
+        "INSERT INTO folders (id,account_id,path,role) VALUES (4,1,'Trash','trash')",
+    );
+    crate::undo::install(
+        &inbox.app,
+        &inbox.state,
+        inbox.runtime.handle(),
+        ExternalUrlOpener::new(|_| Ok(())),
+    );
+    schedule(&inbox, 3, 2);
+    let row = list(&inbox, Scope::Scheduled);
+    let handle = inbox.runtime.handle();
+    perform_mail_list_action(&inbox.app, &inbox.state, handle, row.id, "trash", false).unwrap();
+    until(&inbox, &events, || inbox.app.get_send_trash_open());
+    let kind = inbox.app.get_send_trash_kind();
+    inbox.app.invoke_send_trash_confirmed();
+    let notice = inbox.app.global::<Notice>();
+    until(&inbox, &events, || notice.get_shown());
+    let homes = inbox
+        .runtime
+        .block_on(inbox.core.file_core().db.read(|conn| {
+            let mut homes =
+                conn.prepare("SELECT folder_id FROM messages WHERE thread_id = 1 ORDER BY id")?;
+            Ok(homes
+                .query_map([], |row| row.get::<_, i64>(0))?
+                .collect::<Result<Vec<_>, _>>()?)
+        }))
+        .unwrap();
+    assert_eq!((kind.as_str(), homes), ("message", vec![1, 4, 3]));
+}
+
 /// Lets the runtime work and runs what it hands back, until `done`.
 pub(crate) fn until(inbox: &Inbox, events: &mpsc::Receiver<Event>, done: impl Fn() -> bool) {
     for _ in 0..1_000 {
