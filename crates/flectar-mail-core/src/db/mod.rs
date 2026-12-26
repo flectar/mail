@@ -33,6 +33,9 @@ enum Command {
     Release(oneshot::Sender<()>),
     /// Free the page cache but keep the connection open.
     ReleaseMemory(oneshot::Sender<()>),
+    /// Free the page cache alone if it holds more than [`READ_PAGES_KEPT`],
+    /// and say whether it did.
+    ReleasePages(oneshot::Sender<bool>),
     Inspect(oneshot::Sender<Result<Option<SqliteCacheUsage>>>),
     /// Close the connection and do this while the thread has none. The next
     /// job opens it again.
@@ -74,6 +77,10 @@ const MAIL_READER_MMAP_BYTES: i64 = 2_097_152;
 /// runs about 40 of them, and SQLite takes longer to prepare most than to run
 /// them. One takes about 6 KB, until [`Db::release_cache_memory`].
 const MAIL_WRITER_STATEMENTS: usize = 64;
+/// How many bytes of pages an idle window keeps from what it read. Opening
+/// mail and changing folders leaves less, and reading it again would slow the
+/// next click by some 2 ms. A search leaves more.
+const READ_PAGES_KEPT: i64 = 1 << 20;
 /// How long a store's writer works at most before it looks again at whether
 /// the planner's statistics still describe the store. A look takes a few
 /// milliseconds on a large store, and an idle writer does not look.
@@ -424,6 +431,14 @@ fn spawn_conn_thread(
                             let _ = conn.release_memory();
                         }
                         let _ = done.send(());
+                    }
+                    Command::ReleasePages(done) => {
+                        let large = connection.as_ref().filter(|conn| {
+                            sqlite_cache_usage(conn)
+                                .is_ok_and(|usage| usage.cache_bytes > READ_PAGES_KEPT)
+                        });
+                        let freed = large.is_some_and(|conn| conn.release_memory().is_ok());
+                        let _ = done.send(freed);
                     }
                     Command::Inspect(reply) => {
                         let _ = reply.send(connection.as_ref().map(sqlite_cache_usage).transpose());
@@ -865,14 +880,21 @@ impl Db {
     /// behind the jobs already submitted, and wait until each has run it.
     async fn on_each_connection(&self, command: fn(oneshot::Sender<()>) -> Command) -> Result<()> {
         for (_, tx) in self.connection_threads() {
-            let (done, wait) = oneshot::channel();
-            tx.send(command(done))
-                .await
-                .map_err(|_| CoreError::Other("db thread gone".into()))?;
-            wait.await
-                .map_err(|_| CoreError::Other("db thread gone".into()))?;
+            Self::on_connection(tx, command).await?;
         }
         Ok(())
+    }
+
+    async fn on_connection<T>(
+        tx: &mpsc::Sender<Command>,
+        command: impl FnOnce(oneshot::Sender<T>) -> Command,
+    ) -> Result<T> {
+        let (done, wait) = oneshot::channel();
+        tx.send(command(done))
+            .await
+            .map_err(|_| CoreError::Other("db thread gone".into()))?;
+        wait.await
+            .map_err(|_| CoreError::Other("db thread gone".into()))
     }
 
     /// Release resident connections without opening an unused product store.
@@ -889,6 +911,16 @@ impl Db {
     /// has changed.
     pub async fn release_cache_memory(&self) -> Result<()> {
         self.on_each_connection(Command::ReleaseMemory).await
+    }
+
+    /// Free the pages that reading for the window left in memory if they take
+    /// more than [`READ_PAGES_KEPT`], and say whether they did. The statements
+    /// stay prepared: preparing them takes longer than reading the pages again.
+    pub async fn release_read_pages(&self) -> Result<bool> {
+        match self.connection_threads().last() {
+            Some((_, reader)) => Self::on_connection(reader, Command::ReleasePages).await,
+            None => Ok(false),
+        }
     }
 
     /// Inspect currently live connections without opening a deferred store or
@@ -1555,6 +1587,39 @@ mod connection_profile_tests {
         files.release_cache_memory().await.unwrap();
         assert!(!files.is_open());
         assert!(!temp.path().join("files.db").exists());
+    }
+
+    #[tokio::test]
+    async fn an_idle_window_frees_many_read_pages_and_keeps_the_statements() {
+        let temp = tempfile::tempdir().unwrap();
+        let mail = Db::open(&temp.path().join("mail.db")).unwrap();
+        mail.write(|conn| {
+            Ok(conn.execute_batch(
+                "CREATE TABLE cache_probe(body BLOB);
+                 WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 1024)
+                 INSERT INTO cache_probe SELECT randomblob(3000) FROM n;",
+            )?)
+        })
+        .await
+        .unwrap();
+        // How often the statement ran since it was prepared.
+        let look_up = |conn: &mut Connection| {
+            let mut statement = conn.prepare_cached("SELECT COUNT(*) FROM messages")?;
+            let runs = statement.get_status(StatementStatus::Run);
+            statement.query_row([], |row| row.get::<_, i64>(0))?;
+            Ok(runs)
+        };
+        assert_eq!(mail.read(look_up).await.unwrap(), 0);
+        // The few pages of a click stay.
+        assert!(!mail.release_read_pages().await.unwrap());
+        mail.read(scan_cache_probe).await.unwrap();
+        assert!(mail.release_read_pages().await.unwrap());
+        assert!(!mail.release_read_pages().await.unwrap());
+        assert!(mail.read(look_up).await.unwrap() > 0);
+        // A closed connection stays closed.
+        mail.release_idle_connections().await.unwrap();
+        assert!(!mail.release_read_pages().await.unwrap());
+        assert!(mail.cache_usage().await.unwrap().is_empty());
     }
 
     /// A store that was empty at the launch has the planner's statistics of
