@@ -1516,14 +1516,17 @@ pub(super) mod tests {
             .join("\n");
         // Starred reads only the starred conversations, and Spam and Trash
         // a folder's first message. Only the small tables are read through:
-        // the accounts, their folders, and the few snoozes and actions.
+        // the accounts, their folders, and the few snoozes and actions. The
+        // tree is the folders inside Spam and Trash, looked for once and not
+        // for each conversation.
         assert!(plan.contains("idx_threads_starred"), "{plan}");
+        assert!(!plan.contains("CORRELATED LIST SUBQUERY"), "{plan}");
         for line in plan.lines() {
             let scanned = line
                 .strip_prefix("SCAN ")
                 .and_then(|scan| scan.split_whitespace().next());
             assert!(
-                scanned.is_none_or(|table| ["a", "f", "s", "pa"].contains(&table)),
+                scanned.is_none_or(|table| ["a", "f", "tree", "s", "pa"].contains(&table)),
                 "{line} in\n{plan}"
             );
         }
@@ -1599,7 +1602,8 @@ pub(super) mod tests {
             );
             // Which conversations Starred lists comes from the starred
             // conversations' own index, and a lookup into each one's mail.
-            // The folders are few, and read once.
+            // The folders are few, and read once, as is the tree of those
+            // inside Spam and Trash.
             let plan = conn
                 .prepare(&format!(
                     "EXPLAIN QUERY PLAN {}",
@@ -1612,12 +1616,13 @@ pub(super) mod tests {
                 .unwrap()
                 .join("\n");
             assert!(plan.contains("idx_threads_starred"), "{plan}");
+            assert!(!plan.contains("CORRELATED LIST SUBQUERY"), "{plan}");
             for line in plan.lines() {
                 let scanned = line
                     .strip_prefix("SCAN ")
                     .and_then(|scan| scan.split_whitespace().next());
                 assert!(
-                    scanned.is_none_or(|table| ["t", "f"].contains(&table)),
+                    scanned.is_none_or(|table| ["t", "f", "tree"].contains(&table)),
                     "{line} in\n{plan}"
                 );
             }
