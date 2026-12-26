@@ -126,6 +126,9 @@ pub struct FilesService {
     pub quota_total: Option<u64>,
     pub notification_ids: Vec<String>,
     pub notification_state: Option<String>,
+    /// The file the last action moved, as it was before and as it is now, where
+    /// the storage takes it for another one: WebDAV knows a file by its path.
+    pub moved: Option<(String, String)>,
 }
 impl FilesService {
     pub fn account_id(&self) -> Option<i64> {
@@ -440,6 +443,7 @@ impl FilesService {
         local_path: Option<PathBuf>,
         local_name: Option<&str>,
     ) -> Result<Output> {
+        self.moved = None;
         // Mail metadata reads must remain responsive during a large remote
         // tree scan. They use Mail's own SQLite queue and do not touch file
         // content or remote mutations. Other commands share the lifecycle gate.
@@ -1746,6 +1750,7 @@ async fn perform(
             } else {
                 dir.parent()
             };
+            let mut place = None;
             match dir.client.as_mut().ok_or("Storage is disconnected.")? {
                 FileClient::Jmap(c) => {
                     match action {
@@ -1777,8 +1782,8 @@ async fn perform(
                     }.map_err(|e|e.to_string())?;
                 }
                 FileClient::Dav(c) => match action {
-                    "rename" | "move" | "copy" => {
-                        c.relocate_with_policy(
+                    "rename" | "move" | "copy" => c
+                        .relocate_with_policy(
                             &node,
                             parent.as_deref().unwrap_or(&c.root),
                             a,
@@ -1786,7 +1791,7 @@ async fn perform(
                             dir.collision,
                         )
                         .await
-                    }
+                        .map(|now| place = (action != "copy").then_some(now)),
                     "delete" => c.delete(&node).await,
                     "metadata" | "remove-property" => {
                         let (namespace, name) = b
@@ -1877,6 +1882,11 @@ async fn perform(
                     }
                     _ => unreachable!(),
                 },
+            }
+            if let Some(now) = place {
+                let was = dir.identity(&Entry::Remote(node.clone()));
+                let now = dir.identity(&Entry::Remote(FileNode { id: now, ..node }));
+                dir.moved = Some((was, now));
             }
             status = Some(Status::Updated);
         }
