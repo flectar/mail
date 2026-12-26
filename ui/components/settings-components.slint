@@ -966,6 +966,8 @@ export component FormField inherits VerticalBox {
     // As in LineEdit.
     out property <bool> composing: field.composing;
     out property <bool> has-text: field.has-text;
+    // What is wrong with the text, shown under the field, or "".
+    in property <string> error;
     callback edited(string);
     forward-focus: field;
 
@@ -988,6 +990,15 @@ export component FormField inherits VerticalBox {
         placeholder-text: root.placeholder;
         input-label: root.label;
         input-type: root.input-type;
+        invalid: root.error != "";
+        input-description: root.error;
         edited(value) => { root.edited(value); }
+    }
+    if root.error != "" : Text {
+        text: root.error;
+        color: AppTheme.destructive-text;
+        font-size: TypeScale.caption;
+        wrap: word-wrap;
+        accessible-live-region: polite;
     }
 }

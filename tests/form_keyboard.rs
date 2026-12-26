@@ -1492,6 +1492,18 @@ fn return_presses_a_pickers_close_button() {
     app.app.hide().unwrap();
 }
 
+/// A new account starts with its address, the first field of its form.
+#[test]
+fn a_new_account_starts_with_its_address() {
+    let app = App::new();
+    app.settings("Accounts");
+    app.app.set_account_form_open(true);
+    app.settle();
+    assert_eq!(app.focused_label(), "Email address");
+    assert!(app.keyboard_up());
+    app.app.hide().unwrap();
+}
+
 /// A word that goes with its field doesn't count for the next one.
 #[test]
 fn a_word_goes_with_its_field() {
@@ -1583,6 +1595,47 @@ fn escape_closes_a_files_dialog_before_the_preview() {
         app.key(Key::Escape);
         assert!(!files.get_preview_open(), "the next one closes the preview");
     }
+    app.app.hide().unwrap();
+}
+
+/// The question over the storage form gives the keyboard back to it, and not
+/// to the files behind it.
+#[test]
+fn the_disconnect_question_goes_back_to_its_form() {
+    let app = App::new();
+    app.app.set_active_view("files".into());
+    let files = app.app.global::<FilesUi>();
+    files.set_account(1);
+    files.set_onedrive(true);
+    files.set_account_is_microsoft(true);
+    let dropped = Rc::new(Cell::new(false));
+    let answered = dropped.clone();
+    let weak = app.app.as_weak();
+    files.on_command(move |command, value, _| {
+        if command == "disconnect" && value == "anyway" {
+            answered.set(true);
+        } else if command == "disconnect" {
+            let app = weak.unwrap();
+            app.global::<FilesUi>().set_dialog("disconnect".into());
+        }
+    });
+    files.set_setup_open(true);
+    app.settle();
+    app.tab_to("Disconnect");
+    let opener = app.focused();
+    app.key(Key::Return);
+    assert_eq!(app.focused_form().as_deref(), Some("Disconnect OneDrive?"));
+    app.key(Key::Escape);
+    assert!(files.get_setup_open() && !dropped.get());
+    assert!(app.focused() == opener, "the question gives it back");
+
+    app.key(Key::Return);
+    app.key(Key::Tab);
+    app.key(Key::Return);
+    assert!(dropped.get());
+    assert_eq!(app.focused_form().as_deref(), Some("Connect storage"));
+    app.key(Key::Escape);
+    assert!(!files.get_setup_open());
     app.app.hide().unwrap();
 }
 

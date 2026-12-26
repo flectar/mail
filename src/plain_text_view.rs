@@ -30,8 +30,9 @@ const LEVEL_COLORS: [&str; 5] = ["#729fcf", "#ad7fa8", "#8ae234", "#fcaf3e", "#e
 const STYLE: &str = "body{margin:0;padding:32px;line-height:1.6;color:#303348;\
 font-family:Arial,sans-serif;white-space:pre-wrap;overflow-wrap:anywhere}\
 body.fixed{font-family:monospace,monospace}\
-blockquote{margin:.4em 0;padding-inline-start:1ex;border-inline-start:2px solid}\
-.signature{opacity:.6}";
+blockquote{margin:.4em 0;padding-inline-start:1ex;border-inline-start:2px solid}";
+/// Sets the signature back.
+const SIGNATURE_STYLE: &str = ".signature{opacity:.6}";
 
 /// How plain text looks.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -48,6 +49,7 @@ pub(crate) fn document(text: &str, look: Look) -> String {
     let mut html = String::with_capacity(text.len() + text.len() / 4 + 1024);
     html.push_str("<html><head><style>");
     html.push_str(STYLE);
+    html.push_str(SIGNATURE_STYLE);
     // Let the layout engine resolve each decoded line independently, but for
     // those that go on with a paragraph in another direction. This leaves the
     // container's direction (and thus the quote bar) unchanged.
@@ -127,6 +129,12 @@ pub(crate) fn document(text: &str, look: Look) -> String {
     }
     html.push_str("</body></html>");
     html
+}
+
+/// `text` as the reader shows it, but for the signature being set back, which
+/// is our own doing and doesn't happen to a quoted one.
+pub(crate) fn compared_document(text: &str) -> String {
+    document(text, Look::default()).replacen(SIGNATURE_STYLE, "", 1)
 }
 
 /// `text`, escaped, with each web address and email address a link. An
@@ -223,6 +231,11 @@ pub(crate) fn shows_plain(message: &MailMessage) -> bool {
 /// that's how messages show.
 pub(crate) fn opens_in_reader_mode(message: &MailMessage) -> bool {
     message.html_part && SETTINGS.get().0 == MessageView::Reader
+}
+
+/// Every message was deleted, and new ones get their numbers.
+pub(crate) fn forget_messages() {
+    SWITCHED.take();
 }
 
 fn switched(message_id: i32) -> bool {

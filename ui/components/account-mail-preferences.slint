@@ -57,8 +57,12 @@ export global AccountMailPreferences {
     // "any": the server judges at send time; "wildcard": only addresses inside
     // a server *@domain identity; "never": the provider is authoritative.
     in-out property <string> sender-identity-policy: "never";
+    // The provider is Gmail, whose settings add addresses to send from.
+    in-out property <bool> gmail-sender-identities: false;
     in-out property <string> sender-form-email;
     in-out property <string> sender-form-name;
+    // Shown under the name, or "" while nothing is wrong with it.
+    in-out property <string> sender-form-name-error;
     in-out property <string> sender-form-reply-to;
     in-out property <bool> sender-form-editing: false;
     // The address's own copies (#252). An address the provider gives keeps
@@ -348,7 +352,7 @@ export component AccountMailSection inherits VerticalLayout {
                     min-height: self.preferred-height; vertical-stretch: 0; color: root.description-color; font-size: TypeScale.caption; wrap: word-wrap;
                     text: @tr("No matching addresses");
                 }
-                if AccountMailPreferences.sender-identity-policy == "never" && !AccountMailPreferences.sender-form-provider && !AccountMailPreferences.sender-form-sign-in : Text { min-height: self.preferred-height; vertical-stretch: 0; text: @tr("Gmail decides which addresses you can send from. Add an address in Gmail settings under Accounts › Send mail as, then refresh sender identities."); color: root.description-color; font-size: TypeScale.caption; wrap: word-wrap; }
+                if AccountMailPreferences.gmail-sender-identities && !AccountMailPreferences.sender-form-provider && !AccountMailPreferences.sender-form-sign-in : Text { min-height: self.preferred-height; vertical-stretch: 0; text: @tr("Gmail decides which addresses you can send from. Add an address in Gmail settings under Accounts › Send mail as, then refresh sender identities."); color: root.description-color; font-size: TypeScale.caption; wrap: word-wrap; }
                 if AccountMailPreferences.sender-identity-policy != "never" || AccountMailPreferences.sender-form-provider || AccountMailPreferences.sender-form-sign-in : VerticalLayout {
                     spacing: 8px;
                     Text {
@@ -376,6 +380,17 @@ export component AccountMailSection inherits VerticalLayout {
                         placeholder-text: AccountMailPreferences.sender-form-sign-in && AccountMailPreferences.sender-form-default-name != ""
                             ? AccountMailPreferences.sender-form-default-name : @tr("Name shown to recipients (optional)");
                         enabled: !AccountMailPreferences.busy;
+                        invalid: AccountMailPreferences.sender-form-name-error != "";
+                        input-description: AccountMailPreferences.sender-form-name-error;
+                        edited => { AccountMailPreferences.sender-form-name-error = ""; }
+                    }
+                    if !AccountMailPreferences.sender-form-provider && AccountMailPreferences.sender-form-name-error != "" : Text {
+                        min-height: self.preferred-height; vertical-stretch: 0;
+                        text: AccountMailPreferences.sender-form-name-error;
+                        color: AppTheme.destructive-text;
+                        font-size: TypeScale.caption;
+                        wrap: word-wrap;
+                        accessible-live-region: polite;
                     }
                     if !AccountMailPreferences.sender-form-provider && !AccountMailPreferences.sender-form-sign-in : LineEdit { text <=> AccountMailPreferences.sender-form-reply-to; input-label: @tr("Reply-to address"); placeholder-text: @tr("Where replies should go (optional)"); enabled: !AccountMailPreferences.busy; }
                     CopiesFields { cc <=> AccountMailPreferences.sender-form-cc; bcc <=> AccountMailPreferences.sender-form-bcc; enabled: !AccountMailPreferences.busy; }
@@ -409,7 +424,7 @@ export component AccountMailSection inherits VerticalLayout {
             compact: root.compact;
             SettingsSelectRow {
                 compact: root.compact; title: @tr("Signature"); description: @tr("Saved separately for each account.");
-                choices: AccountMailPreferences.signature-names; selected-index: AccountMailPreferences.editing-index;
+                choices: AccountMailPreferences.signature-names; selected-index <=> AccountMailPreferences.editing-index;
                 title-color: root.title-color; description-color: root.description-color;
                 selected(index, value) => { AccountMailPreferences.edit-signature(index); }
             }

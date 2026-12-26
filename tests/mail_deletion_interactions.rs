@@ -1,4 +1,7 @@
 //! Delete actions in the reader must honor the checked mail selection.
+use i_slint_core::accessibility::AccessibleStringProperty;
+use i_slint_core::item_tree::ItemRc;
+use i_slint_core::window::WindowInner;
 use slint::platform::{
     Platform, PointerEventButton, WindowAdapter, WindowEvent,
     software_renderer::{MinimalSoftwareWindow, RepaintBufferType},
@@ -6,6 +9,7 @@ use slint::platform::{
 use slint::{ComponentHandle, Rgb8Pixel};
 use std::{
     cell::{Cell, RefCell},
+    ops::ControlFlow,
     rc::Rc,
     time::Duration,
 };
@@ -18,6 +22,7 @@ slint::slint! {
     export { MotionSettings } from "../ui/design-system.slint";
     import { MailView } from "../ui/views/mail-view.slint";
     import { ReaderUi } from "../ui/reader-ui.slint";
+    export { MailLimits, MailLimitsUi } from "../ui/mail-limits.slint";
 
     export component MailDeletionHarness inherits Window {
         preferred-width: 1200px;
@@ -95,6 +100,22 @@ impl Platform for Headless {
     fn duration_since_start(&self) -> Duration {
         self.clock.get()
     }
+}
+
+/// Whether an element that shows is labelled `label`.
+fn shows(ui: &MailDeletionHarness, label: &str) -> bool {
+    let window = WindowInner::from_pub(ui.window());
+    let found = ItemRc::new_root(window.component()).visit_descendants(|item| {
+        let is = item.is_visible()
+            && item.accessible_string_property(AccessibleStringProperty::Label)
+                == Some(label.into());
+        if is {
+            ControlFlow::Break(())
+        } else {
+            ControlFlow::Continue(())
+        }
+    });
+    found.is_some()
 }
 
 #[test]
@@ -177,8 +198,31 @@ fn reader_deletion_uses_checked_messages_in_every_layout() {
                 [("bulk", "trash".into())],
                 "{name}: reader trash must act on the checked messages, even when another message is open"
             );
+            // Trash is open, but the checked messages aren't in it.
             ui.set_trash_view(true);
             render();
+            delete();
+            assert_eq!(
+                actions.borrow_mut().drain(..).collect::<Vec<_>>(),
+                [("bulk", "trash".into())],
+                "{name}: the open folder doesn't decide what Delete does"
+            );
+            ui.set_trash_view(false);
+            let in_trash = MailLimits {
+                deletes_for_good: true,
+                ..Default::default()
+            };
+            let limits = ui.global::<MailLimitsUi>();
+            limits.set_selected(in_trash.clone());
+            render();
+            assert!(
+                !shows(&ui, "Delete permanently"),
+                "{name}: the button tells what happens to the checked messages"
+            );
+            limits.set_selected(MailLimits::default());
+            limits.set_checked(in_trash.clone());
+            render();
+            assert!(shows(&ui, "Delete permanently"), "{name}");
             delete();
             assert_eq!(
                 actions.borrow_mut().drain(..).collect::<Vec<_>>(),
@@ -186,6 +230,7 @@ fn reader_deletion_uses_checked_messages_in_every_layout() {
                 "{name}: permanent deletion must use the bulk confirmation path"
             );
             ui.set_checked(false);
+            limits.set_selected(in_trash);
             render();
             delete();
             assert_eq!(
@@ -193,7 +238,7 @@ fn reader_deletion_uses_checked_messages_in_every_layout() {
                 [("single", "delete_permanently".into())],
                 "{name}: clearing the checked selection restores the reader's single-message action"
             );
-            ui.set_trash_view(false);
+            limits.set_selected(MailLimits::default());
             render();
             delete();
             assert_eq!(

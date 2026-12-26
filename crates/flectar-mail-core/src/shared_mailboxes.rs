@@ -2430,6 +2430,40 @@ mod tests {
         core.remove_account(owner).await.unwrap();
     }
 
+    /// Another device moved the account that opens a mailbox to another
+    /// server. What either of them is sending may have gone out through the
+    /// old one, so neither goes on (#1443).
+    #[tokio::test]
+    async fn a_mailboxs_sends_end_when_its_opener_moves_to_another_server() {
+        use crate::device_sync::FollowUp;
+        let directory = tempfile::tempdir().unwrap();
+        let origin = sharing_server().await;
+        let (core, owner) = jmap_owner(&directory, &origin).await;
+        let mailbox = team_mailbox(&core, owner).await;
+        for id in [owner, mailbox] {
+            core.stop_actor(id).await;
+        }
+        let under_way = core.db.write(move |conn| {
+            let payload = serde_json::json!({});
+            let mut sends = Vec::new();
+            for id in [owner, mailbox] {
+                let send = repo::actions::enqueue(conn, id, "send", None, None, &payload, None)?;
+                assert!(repo::actions::try_claim(conn, send)?);
+                sends.push(send);
+            }
+            Ok(sends)
+        });
+        let sends = under_way.await.unwrap();
+        core.follow_up(FollowUp::EndSends(owner)).await;
+        for send in sends {
+            let ended = core.db.read(move |conn| repo::actions::get(conn, send));
+            let ended = ended.await.unwrap().unwrap();
+            assert_eq!(ended.state, "failed");
+            assert_eq!(ended.payload["uncertain"], true);
+        }
+        core.remove_account(owner).await.unwrap();
+    }
+
     /// The events of a mailbox that is no longer shared go with it, but for
     /// those its server never had, which stay on this device alone.
     #[tokio::test]

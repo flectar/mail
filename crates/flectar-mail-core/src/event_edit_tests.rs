@@ -2844,6 +2844,55 @@ async fn guests_hear_of_an_edit_from_the_server_or_from_here() {
     }
 }
 
+/// As of an edit: from the server or from here, never from both.
+#[tokio::test]
+async fn guests_hear_of_a_cancellation_from_the_server_or_from_here() {
+    let everyone = &["guest@calendar.example", "client@elsewhere.example"][..];
+    for (sql, told) in [
+        ("", &["client@elsewhere.example"][..]),
+        (
+            "UPDATE calendar_connections SET auto_schedule = 0",
+            everyone,
+        ),
+        (
+            "UPDATE calendar_connections SET schedule_addresses = '[\"other@calendar.example\"]'",
+            everyone,
+        ),
+        (
+            "UPDATE calendar_connections SET kind = 'jmap', remote_account_id = 'a1'",
+            &["client@elsewhere.example"],
+        ),
+        // Exchange tells them itself.
+        ("UPDATE calendar_connections SET kind = 'microsoft'", &[]),
+        // On this device alone no server does.
+        ("UPDATE calendar_events SET calendar_id = NULL", everyone),
+    ] {
+        let (_temp, core, id) = core(&meeting()).await;
+        core.calendar_db
+            .write(move |conn| {
+                conn.execute_batch("UPDATE calendar_events SET is_local = 1")?;
+                conn.execute_batch(sql)?;
+                Ok(())
+            })
+            .await
+            .unwrap();
+        core.delete_event(id, true).await.unwrap();
+        let mailed = mailed(&core).await;
+        assert_eq!(mailed.len(), usize::from(!told.is_empty()), "{sql}");
+        for (to, _, cancellation) in &mailed {
+            assert!(cancellation.contains("METHOD:CANCEL"), "{cancellation}");
+            for address in [
+                "guest@calendar.example",
+                "client@elsewhere.example",
+                "nobody@elsewhere.example",
+                "owner@calendar.example",
+            ] {
+                assert_eq!(to.contains(address), told.contains(&address), "{sql}: {to}");
+            }
+        }
+    }
+}
+
 #[tokio::test]
 async fn edits_tell_no_one_unasked_or_when_the_server_does() {
     let (_temp, core, id) = core(EVENT).await;
@@ -2990,6 +3039,52 @@ async fn guests_of_a_meeting_made_here_hear_of_its_edits() {
         invitation.contains("DTSTART:20261210T100000Z"),
         "{invitation}"
     );
+}
+
+/// A change that outlived its calendar is a copy beside the meeting the
+/// guests know, so an edit of it invites nobody to another one.
+#[tokio::test]
+async fn no_one_hears_of_an_edit_to_a_conflict_copy() {
+    let (_temp, core, _) = core_without_guests().await;
+    let event = core.create_event(planning(Some(1))).await.unwrap();
+    let copy = core
+        .calendar_db
+        .write(|conn| {
+            conn.execute_batch(
+                "INSERT INTO calendars (id, account_id, connection_id, url)
+                 VALUES (2, 1, 1, 'https://dav.calendar.example/moved/');
+                 INSERT INTO calendar_events
+                     (account_id, ical_uid, summary, starts_at, calendar_id, caldav_href)
+                 SELECT 1, ical_uid, summary, starts_at, 2, '/moved/a.ics'
+                 FROM calendar_events WHERE summary = 'Planning';",
+            )?;
+            repo::caldav::forget_calendar(conn, 1)?;
+            let id = conn.query_row(
+                "SELECT id FROM calendar_events WHERE account_id = 0",
+                [],
+                |row| row.get(0),
+            )?;
+            repo::calendar::get(conn, id)
+        })
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(copy.summary.as_deref(), Some("Planning (conflict copy)"));
+    assert_eq!(copy.attendees.len(), event.attendees.len());
+    let before = mailed(&core).await.len();
+    core.update_event(UpdateEventArgs {
+        notify: true,
+        ..edit(&copy)
+    })
+    .await
+    .unwrap();
+    assert_eq!(mailed(&core).await.len(), before);
+    let waiting = core
+        .calendar_db
+        .read(|conn| repo::calendar::dirty_rows(conn, 1))
+        .await
+        .unwrap();
+    assert!(waiting.is_empty());
 }
 
 /// A meeting made here with a guest and the organizer, who is no guest to
@@ -4286,6 +4381,7 @@ async fn mail_a_jmap_server_refused_to_send_goes_from_here() {
     }
     let (to, _, cancellation) = &sent[2];
     assert!(to.contains("guest@elsewhere.example"), "{to}");
+    assert!(!to.contains("owner@calendar.example"), "{to}");
     assert!(cancellation.contains("METHOD:CANCEL"), "{cancellation}");
     assert!(
         cancellation.contains("UID:retro@this.device"),

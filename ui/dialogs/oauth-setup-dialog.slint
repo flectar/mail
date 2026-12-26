@@ -1,4 +1,4 @@
-import { FormSurface } from "../components/form-surface.slint";
+import { FormCard } from "../components/form-card.slint";
 import { HorizontalBox, VerticalBox } from "std-widgets.slint";
 import { ScrollView } from "../scroll-view.slint";
 import { AndroidSigning } from "../android-signing.slint";
@@ -103,14 +103,16 @@ export component OAuthSetupDialog inherits Rectangle {
         }
     }
     InputShield { }
-    panel := FormSurface {
+    panel := FormCard {
         name: @tr("Sign-in settings");
         open: root.open;
         leave => { if !root.saving { root.open = false; } }
         width: min(480px, parent.width - 32px);
         // As tall as its text, up to a height from which that scrolls.
-        height: min(560px, column.preferred-height, parent.height - 32px);
-        foot: setup-answers.foot;
+        height: min(max(560px, self.least-height), self.form-height, parent.height - 32px);
+        form-height: column.preferred-height;
+        least-height: column.min-height;
+        form-foot: setup-answers.foot;
         edge: AppTheme.control-border;
         corner: LayoutMetrics.corner-base * 1.4;
         flat: true;
@@ -133,6 +135,8 @@ export component OAuthSetupDialog inherits Rectangle {
             }
             ScrollView {
                 vertical-stretch: 1;
+                // Room for a field with its name.
+                min-height: 72px;
                 preferred-height: details.preferred-height;
                 details := VerticalBox {
                     padding: 0px;

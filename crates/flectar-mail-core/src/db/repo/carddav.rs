@@ -1,7 +1,7 @@
 //! CardDAV connection, address-book, and remote-object persistence.
 
 use super::contact_entries;
-use crate::caldav::discovery::belongs_to;
+use crate::caldav::{discovery::belongs_to, lies_in};
 use crate::carddav::discovery::DiscoveredAddressBook;
 use crate::carddav::vcard::{self, Card};
 use crate::error::{CoreError, Result};
@@ -250,11 +250,13 @@ pub fn upsert_addressbook(
     .map_err(Into::into)
 }
 
-/// Mark missing collections unavailable while retaining documents and pending work.
+/// Mark missing collections unavailable while retaining documents and pending
+/// work. Those in one of the home sets `unread` stay as they are.
 pub fn retain_addressbooks(
     conn: &Connection,
     account_id: i64,
     urls: &std::collections::HashSet<String>,
+    unread: &[String],
 ) -> Result<()> {
     let mut stmt = conn.prepare("SELECT id,url FROM carddav_addressbooks WHERE account_id=?1")?;
     let books = stmt
@@ -263,17 +265,23 @@ pub fn retain_addressbooks(
         })?
         .collect::<rusqlite::Result<Vec<_>>>()?;
     for (id, url) in books {
+        let listed = urls.contains(&url);
+        if !listed && unread.iter().any(|home| lies_in(&url, home)) {
+            continue;
+        }
         conn.execute(
             "UPDATE carddav_addressbooks SET available=?2 WHERE id=?1",
-            params![id, urls.contains(&url)],
+            params![id, listed],
         )?;
     }
     Ok(())
 }
 
+/// Make `addressbook_id` the account's default when it has none that takes
+/// contacts. One that is only unavailable now stays the default.
 pub fn ensure_default(conn: &Connection, account_id: i64, addressbook_id: i64) -> Result<()> {
     let count: i64 = conn.query_row(
-        "SELECT COUNT(*) FROM carddav_addressbooks WHERE account_id=?1 AND is_default=1 AND available=1 AND read_only=0",
+        "SELECT COUNT(*) FROM carddav_addressbooks WHERE account_id=?1 AND is_default=1 AND read_only=0",
         [account_id],
         |r| r.get(0),
     )?;
@@ -292,16 +300,22 @@ pub fn ensure_default(conn: &Connection, account_id: i64, addressbook_id: i64) -
 
 /// Save an account's connection with the address books just discovered on
 /// it. Books the server no longer lists keep their contacts but stop being
-/// available, and the first discovered book becomes the default when no
-/// writable one is.
+/// available, but for those in the home sets `unread`, which didn't say what
+/// they have. The first of the user's own that takes contacts becomes the
+/// default when there is none, or when that is in the home set the
+/// connection kept before the server said which is the user's, `is_own`: the
+/// user could choose only among those there.
 pub fn save_discovery(
     conn: &Connection,
     config: &CardDavConfig,
     books: &[DiscoveredAddressBook],
+    unread: &[String],
+    is_own: bool,
 ) -> Result<()> {
     // Check inside the same transaction. A different provider may have
     // connected while discovery or a browser consent prompt was in flight.
-    if get_config(conn, config.account_id)?.is_some_and(|old| old.kind != config.kind) {
+    let before = get_config(conn, config.account_id)?;
+    if before.as_ref().is_some_and(|old| old.kind != config.kind) {
         return Err(CoreError::Other(
             "Disconnect the current contacts provider first".into(),
         ));
@@ -316,13 +330,30 @@ pub fn save_discovery(
             book.display_name.as_deref(),
             book.read_only,
         )?;
-        first.get_or_insert(id);
+        if !book.shared && !book.read_only && lies_in(&book.url, &config.home_set_url) {
+            first.get_or_insert(id);
+        }
     }
     let urls = books
         .iter()
         .map(|book| book.url.clone())
         .collect::<std::collections::HashSet<_>>();
-    retain_addressbooks(conn, config.account_id, &urls)?;
+    retain_addressbooks(conn, config.account_id, &urls, unread)?;
+    if let Some(before) = before.filter(|before| is_own || before.base_url != config.base_url) {
+        let leaves = list_addressbooks(conn, Some(config.account_id))?
+            .iter()
+            .any(|book| {
+                book.is_default
+                    && lies_in(&book.url, &before.home_set_url)
+                    && !lies_in(&book.url, &config.home_set_url)
+            });
+        if leaves {
+            conn.execute(
+                "UPDATE carddav_addressbooks SET is_default=0 WHERE account_id=?1",
+                [config.account_id],
+            )?;
+        }
+    }
     if let Some(id) = first {
         ensure_default(conn, config.account_id, id)?;
     }
@@ -716,20 +747,28 @@ pub fn forget_object(conn: &Connection, object_id: i64) -> Result<()> {
 }
 
 /// The address book a contact made on this device goes to, with its URL and
-/// its name: the account's default among those it syncs and may change.
+/// its name: the account's default among those it syncs and may change, else
+/// the first in the home set the connection keeps, the user's own.
 pub fn new_contact_book(
     conn: &Connection,
     account_id: i64,
 ) -> Result<Option<(i64, String, Option<String>)>> {
-    Ok(conn
-        .query_row(
-            "SELECT id,url,display_name FROM carddav_addressbooks
-             WHERE account_id=?1 AND enabled=1 AND available=1 AND read_only=0
-             ORDER BY is_default DESC,id LIMIT 1",
-            [account_id],
-            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
-        )
-        .optional()?)
+    let home = get_config(conn, account_id)?
+        .map(|config| config.home_set_url)
+        .filter(|home| !home.is_empty());
+    let mut statement = conn.prepare(
+        "SELECT id,url,display_name,is_default FROM carddav_addressbooks
+         WHERE account_id=?1 AND enabled=1 AND available=1 AND read_only=0
+         ORDER BY is_default DESC,id",
+    )?;
+    let mut books = statement.query([account_id])?;
+    while let Some(book) = books.next()? {
+        let url: String = book.get(1)?;
+        if book.get(3)? || home.as_ref().is_none_or(|home| lies_in(&url, home)) {
+            return Ok(Some((book.get(0)?, url, book.get(2)?)));
+        }
+    }
+    Ok(None)
 }
 
 /// Queue a local contact for upload to the account's default writable address

@@ -13,6 +13,7 @@ pub mod contact_entries;
 pub mod contacts;
 pub mod counts;
 pub mod draft_gaps;
+pub mod draft_versions;
 pub mod email_stats;
 pub mod embeddings;
 pub mod event_reminders;

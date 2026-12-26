@@ -383,6 +383,8 @@ pub(crate) struct Sorted {
     pub read: bool,
     /// It went to Trash or Junk.
     pub unwanted: bool,
+    /// The user ignores its conversation, or what it answers.
+    pub ignored: bool,
     /// A rule waits for its body: [`hold`] its notification, and fetch the
     /// body for [`resume`].
     pub waiting: bool,
@@ -390,9 +392,9 @@ pub(crate) struct Sorted {
 
 impl Sorted {
     /// Whether the message should not notify: it isn't new, unread mail in
-    /// the Inbox any more.
+    /// the Inbox any more, or the user ignores it.
     pub fn silent(&self) -> bool {
-        self.filed || self.read
+        self.filed || self.read || self.ignored
     }
 }
 
@@ -406,6 +408,8 @@ pub(crate) struct Arrival {
     /// Whether the row's attachment flag is known yet. IMAP and Gmail learn
     /// it with the body.
     pub attachments_known: bool,
+    /// The keywords the server has on it (IMAP and JMAP).
+    pub keywords: Vec<String>,
 }
 
 /// Where rules stopped for a message's body, kept on the message.
@@ -570,13 +574,21 @@ impl Sorter {
 
     /// Sort `message_id`, which sync just stored as new mail, when it is
     /// incoming mail in the Inbox. A rule that needs the body leaves it
-    /// waiting (see [`Sorted::waiting`]).
+    /// waiting (see [`Sorted::waiting`]). What the user ignores is marked
+    /// read first (see [`crate::ignored_mail`]).
     pub(crate) fn arrived(
         &self,
         tx: &Transaction,
         message_id: i64,
         arrival: Arrival,
     ) -> Result<Sorted> {
+        let ignored = crate::ignored_mail::arrived(tx, message_id, &arrival.keywords)?;
+        let mut sorted = self.sort(tx, message_id, arrival)?;
+        sorted.ignored = ignored;
+        Ok(sorted)
+    }
+
+    fn sort(&self, tx: &Transaction, message_id: i64, arrival: Arrival) -> Result<Sorted> {
         if self.rules.is_empty() {
             return Ok(Sorted::default());
         }
@@ -651,7 +663,7 @@ fn run(
             _ => 0,
         });
         for action in actions {
-            if let Some(queued) = apply(tx, thread_id, message_id, action)? {
+            if let Taken::Done(queued) = apply(tx, thread_id, message_id, action)? {
                 repo::actions::note_automatic(tx, &queued)?;
                 match action {
                     RuleAction::MarkRead => sorted.read = true,
@@ -717,18 +729,24 @@ fn inbox_facts(
         .optional()?)
 }
 
+/// What came of a rule's action on a message.
+enum Taken {
+    /// It queued these actions, none where there was nothing to change or
+    /// where the server doesn't hear of it.
+    Done(Vec<i64>),
+    /// A folder the message is in, or was to go to, doesn't allow it.
+    NotAllowed,
+    /// It can't be taken, such as a move to a folder that is gone.
+    Failed(CoreError),
+}
+
 /// Take `action` on the message, as the user would on that one message, so
-/// the server follows and Undo works: the actions it queued. None when it
-/// can't be taken, such as a move to a folder that is gone or that lets no
-/// mail in, which leaves the message where it is.
-fn apply(
-    tx: &Transaction,
-    thread_id: i64,
-    message_id: i64,
-    action: &RuleAction,
-) -> Result<Option<Vec<i64>>> {
+/// the server follows and Undo works. One that can't be taken leaves the
+/// message as it is.
+fn apply(tx: &Transaction, thread_id: i64, message_id: i64, action: &RuleAction) -> Result<Taken> {
     if let RuleAction::ShowIn { tab } = action {
-        return show_in(tx, thread_id, message_id, tab).map(|action_id| Some(vec![action_id]));
+        return show_in(tx, thread_id, message_id, tab)
+            .map(|action_id| Taken::Done(vec![action_id]));
     }
     let params = |target_folder_id, label_id| {
         Some(ActionParams {
@@ -755,15 +773,29 @@ fn apply(
                 action = kind.as_str(),
                 "a folder doesn't allow a rule's action"
             );
-            Ok(None)
+            Ok(Taken::NotAllowed)
         }
-        Ok(applied) => Ok(Some(applied.ids())),
+        Ok(applied) => Ok(Taken::Done(applied.ids())),
         Err(error @ (CoreError::Db(_) | CoreError::Io(_))) => Err(error),
         Err(error) => {
             tracing::warn!(message_id, %error, "a rule's action couldn't be taken");
-            Ok(None)
+            Ok(Taken::Failed(error))
         }
     }
+}
+
+/// Takes `action` on a message as the app does by itself: the user isn't
+/// told if it fails.
+pub(crate) fn apply_quietly(
+    tx: &Transaction,
+    thread_id: i64,
+    message_id: i64,
+    action: &RuleAction,
+) -> Result<()> {
+    if let Taken::Done(queued) = apply(tx, thread_id, message_id, action)? {
+        repo::actions::note_automatic(tx, &queued)?;
+    }
+    Ok(())
 }
 
 /// Puts the conversation of `message_id` in Inbox tab `tab` for good, and
@@ -943,10 +975,40 @@ fn header_block(path: &str) -> Option<Vec<u8>> {
     Some(start)
 }
 
+/// What running a rule on mail that is here already did.
+#[derive(Debug, Default)]
+pub struct RuleRun {
+    /// The actions it queued, for Undo.
+    pub action_ids: Vec<i64>,
+    /// How many messages it changed.
+    pub changed: usize,
+    /// How many messages a folder kept as they were, or in part.
+    pub refused: usize,
+    /// Why an action couldn't be taken, of the first that couldn't.
+    pub failure: Option<CoreError>,
+}
+
+/// Whether `action` was taken on the message before, so that it changes
+/// nothing. The others find that out themselves.
+fn is_done(tx: &Transaction, thread_id: i64, message_id: i64, action: &RuleAction) -> Result<bool> {
+    match action {
+        RuleAction::Label { label } => repo::labels::is_on_message(tx, message_id, *label),
+        RuleAction::ShowIn { tab } => {
+            let pinned: Option<String> = tx.query_row(
+                "SELECT pinned_tab FROM threads WHERE id = ?1",
+                [thread_id],
+                |row| row.get(0),
+            )?;
+            Ok(pinned.as_deref() == Some(tab))
+        }
+        _ => Ok(false),
+    }
+}
+
 /// Take `rule`'s actions on `message_ids`, as the user would, so the server
-/// follows and Undo works: the actions queued. Mail that left the Inbox
-/// since it was counted is left alone.
-pub(crate) fn run_on(tx: &Transaction, rule: &MailRule, message_ids: &[i64]) -> Result<Vec<i64>> {
+/// follows and Undo works. Mail that left the Inbox since it was counted is
+/// left alone.
+pub(crate) fn run_on(tx: &Transaction, rule: &MailRule, message_ids: &[i64]) -> Result<RuleRun> {
     let mut actions = rule.actions.iter().collect::<Vec<_>>();
     // Marks and labels, then copies, then filing away.
     actions.sort_by_key(|action| match action {
@@ -954,7 +1016,7 @@ pub(crate) fn run_on(tx: &Transaction, rule: &MailRule, message_ids: &[i64]) -> 
         action if files_away(action) => 2,
         _ => 0,
     });
-    let mut queued = Vec::new();
+    let mut run = RuleRun::default();
     for &message_id in message_ids {
         let account_id: Option<i64> = tx
             .query_row(
@@ -969,13 +1031,28 @@ pub(crate) fn run_on(tx: &Transaction, rule: &MailRule, message_ids: &[i64]) -> 
         let Some((thread_id, _, _)) = inbox_facts(tx, account_id, message_id)? else {
             continue;
         };
+        let (mut changed, mut refused) = (false, false);
         for action in &actions {
-            if let Some(ids) = apply(tx, thread_id, message_id, action)? {
-                queued.extend(ids);
+            if is_done(tx, thread_id, message_id, action)? {
+                continue;
+            }
+            match apply(tx, thread_id, message_id, action)? {
+                Taken::Done(ids) => {
+                    // Only this device has some labels, so no action is
+                    // queued for them.
+                    changed |= !ids.is_empty() || matches!(action, RuleAction::Label { .. });
+                    run.action_ids.extend(ids);
+                }
+                Taken::NotAllowed => refused = true,
+                Taken::Failed(error) => {
+                    run.failure.get_or_insert(error);
+                }
             }
         }
+        run.changed += usize::from(changed);
+        run.refused += usize::from(refused);
     }
-    Ok(queued)
+    Ok(run)
 }
 
 #[cfg(test)]
