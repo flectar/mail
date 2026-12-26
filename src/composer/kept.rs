@@ -102,6 +102,18 @@ pub(super) enum Upload {
     In(Duration),
 }
 
+/// Draft `draft_id` as it is now, to give back later.
+async fn draft_as_it_is(
+    store: &flectar_mail_core::Core,
+    draft_id: i64,
+) -> Result<OpenMessage, CoreError> {
+    Ok(OpenMessage {
+        draft: store.get_draft(draft_id).await?,
+        unfinished: store.unfinished_recipients(draft_id).await?,
+        missing_files: store.missing_files(draft_id).await?,
+    })
+}
+
 enum SavedAs {
     Draft(i64, DraftHold),
     /// Its own draft went with the last of what was written.
@@ -643,23 +655,42 @@ impl ComposeSession {
     }
 
     /// The message went into draft `draft_id` to be sent, which then couldn't be queued. The
-    /// next try goes into the same one, and discarding the message takes it back.
-    pub(super) fn not_queued(&self, core: &CoreMailSource, draft_id: i64) {
-        let own = self.own_save(draft_id);
+    /// next try goes into the same one, and discarding the message takes it back. `before` is
+    /// the draft from [`Self::draft_before`].
+    pub(super) fn not_queued(
+        &self,
+        core: &CoreMailSource,
+        draft_id: i64,
+        before: Option<OpenMessage>,
+    ) {
+        let own = self.own_save(draft_id, before);
         self.kept_as_draft();
         self.intent.borrow_mut().draft_id = Some(draft_id);
         *self.draft_hold.borrow_mut() = Some(core.file_core().hold_draft(draft_id));
         lock(&self.kept.shared).draft = own;
     }
 
+    /// The message's draft before sending the message saves over it, unless that was noted
+    /// already.
+    pub(super) fn draft_before(&self, core: &CoreMailSource) -> Option<OpenMessage> {
+        let draft_id = self.intent.borrow().draft_id?;
+        if lock(&self.kept.shared).draft.is_some() {
+            return None;
+        }
+        let store = core.file_core();
+        let before = draft_as_it_is(&store, draft_id);
+        self.composers()?.runtime.block_on(before).ok()
+    }
+
     /// What discarding the message takes back, now that sending it saved it to draft
-    /// `draft_id`.
-    pub(super) fn own_save(&self, draft_id: i64) -> Option<OwnSave> {
+    /// `draft_id`, which was `before` until then.
+    pub(super) fn own_save(&self, draft_id: i64, before: Option<OpenMessage>) -> Option<OwnSave> {
         let new = self.intent.borrow().draft_id != Some(draft_id);
         match lock(&self.kept.shared).draft.take() {
             Some(OwnSave::Changed(_, before)) => Some(OwnSave::Changed(draft_id, before)),
             Some(OwnSave::New(_)) => Some(OwnSave::New(draft_id)),
-            None => new.then_some(OwnSave::New(draft_id)),
+            None if new => Some(OwnSave::New(draft_id)),
+            None => before.map(|before| OwnSave::Changed(draft_id, Box::new(before))),
         }
     }
 
@@ -994,13 +1025,7 @@ impl Moment {
         };
         // Discarding the message gives the draft back as it is now.
         let before = match before {
-            Some(draft_id) => Some(runtime.block_on(async {
-                Ok::<_, CoreError>(OpenMessage {
-                    draft: store.get_draft(draft_id).await?,
-                    unfinished: store.unfinished_recipients(draft_id).await?,
-                    missing_files: store.missing_files(draft_id).await?,
-                })
-            })?),
+            Some(draft_id) => Some(runtime.block_on(draft_as_it_is(store, draft_id))?),
             None => None,
         };
         let quote = self.quote.as_ref().map(|(_, quote)| &**quote);

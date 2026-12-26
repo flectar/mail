@@ -4956,6 +4956,8 @@ impl ComposeSession {
             importance: Importance::from_i64(i64::from(ui.get_importance())),
         };
         let remind_at = self.remind_at.get();
+        // Discarding the message once its sending is undone gives this back.
+        let mut before = send.then(|| self.draft_before(&core)).flatten();
         if let Some(send_at) = send_at {
             match composers
                 .runtime
@@ -4975,7 +4977,7 @@ impl ComposeSession {
                 }
                 Err(NotQueued { error, draft_id }) => {
                     if let Some(draft_id) = draft_id {
-                        self.not_queued(&core, draft_id);
+                        self.not_queued(&core, draft_id, before);
                     }
                     let message = UiMessage::detail("Could not schedule the message: {}", error);
                     ui.set_notice(message.clone(), true);
@@ -5005,13 +5007,15 @@ impl ComposeSession {
                 });
             let mut own = None;
             if let Ok((queued, _)) = &queued {
-                own = self.own_save(queued.draft_id);
+                own = self.own_save(queued.draft_id, before.take());
                 self.kept_as_draft();
             }
             match queued {
                 // With one, the composer closes at once, and a notice in the
                 // main window can take the message back until it leaves.
                 Ok((queued, true)) => {
+                    // The files of the draft as it was stay until Undo holds them.
+                    let _files = core.file_core().hold_draft(queued.draft_id);
                     self.dispose();
                     crate::undo::sending(&app, queued, own);
                     mailto_links::open_pending_soon(&app);
@@ -5038,7 +5042,7 @@ impl ComposeSession {
                 }
                 Err(NotQueued { error, draft_id }) => {
                     if let Some(draft_id) = draft_id {
-                        self.not_queued(&core, draft_id);
+                        self.not_queued(&core, draft_id, before);
                     }
                     let message = UiMessage::detail("Compose failed: {}", error);
                     ui.set_notice(message.clone(), true);

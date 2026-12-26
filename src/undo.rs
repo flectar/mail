@@ -14,7 +14,7 @@ pub(super) use permission::set_permissions;
 use super::*;
 use crate::{mail_scope::label_category, mail_work::UndoableBatch};
 use flectar_mail_core::{
-    db::repo, error::CoreError, events::ChangeFailure, models::QueueSendResult,
+    DraftHold, db::repo, error::CoreError, events::ChangeFailure, models::QueueSendResult,
     unshared_drafts::MovedDrafts,
 };
 use i_slint_core::window::WindowInner;
@@ -35,6 +35,8 @@ struct Pending {
     draft_id: i64,
     /// What discarding the message takes back, once its sending is undone.
     own: Option<composer::OwnSave>,
+    /// Keeps the files of the draft that `own` gives back.
+    _files: Option<DraftHold>,
     /// Taken back: how it ended is no news.
     undone: bool,
     /// Waits for the user to let the app send for this account.
@@ -672,9 +674,11 @@ impl Undo {
         // A phone keeps the app running until the message is out.
         let awake = Awake::default();
         awake.hold();
+        let gives_back = matches!(own, Some(composer::OwnSave::Changed(..)));
         self.pending.borrow_mut().push(Pending {
             action_id,
             draft_id,
+            _files: gives_back.then(|| core.file_core().hold_draft(draft_id)),
             own,
             undone: false,
             needs_permission: None,
