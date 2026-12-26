@@ -1667,6 +1667,10 @@ struct MockContacts {
     /// A change the server makes at the next ContactCard/set, before it, as
     /// one its state doesn't tell of.
     before_set: Option<fn(&mut MockContacts)>,
+    /// The most cards ContactCard/get sends at once: it refuses more as
+    /// requestTooLarge, as a server that limits the size of its answers
+    /// does for large cards.
+    most_cards_in_get: Option<usize>,
 }
 
 impl MockContacts {
@@ -1969,6 +1973,14 @@ impl MockContacts {
             (&self.cards, &self.card_log, self.forgotten)
         };
         let state = |changes: usize| format!("s{changes}");
+        let asked = args["ids"].as_array().map(Vec::len);
+        if method == "ContactCard/get"
+            && asked
+                .zip(self.most_cards_in_get)
+                .is_some_and(|(asked, most)| asked > most)
+        {
+            return Err(json!({"type": "requestTooLarge"}));
+        }
         Ok(match method.split_once('/').unwrap().1 {
             "get" => logged_get(objects, log, args),
             "changes" => logged_changes(log, forgotten, args)?,
@@ -2063,6 +2075,10 @@ struct MockCalendars {
     may_not_create: bool,
     /// The SetError Calendar/set answers every change with.
     refuse_calendars: Option<Value>,
+    /// The most events CalendarEvent/get sends at once: it refuses more as
+    /// requestTooLarge, as a server that limits the size of its answers
+    /// does for large events.
+    most_events_in_get: Option<usize>,
 }
 
 impl MockCalendars {
@@ -2413,6 +2429,14 @@ impl MockCalendars {
                 let version = json!("version");
                 if self.no_version && properties.is_some_and(|asked| asked.contains(&version)) {
                     return Err(json!({"type": "invalidArguments", "arguments": ["properties"]}));
+                }
+                let asked = args["ids"].as_array().map(Vec::len);
+                if method == "CalendarEvent/get"
+                    && asked
+                        .zip(self.most_events_in_get)
+                        .is_some_and(|(asked, most)| asked > most)
+                {
+                    return Err(json!({"type": "requestTooLarge"}));
                 }
                 let mut answer = logged_get(objects, log, args);
                 // Only the properties asked for, and the id (RFC 8620
@@ -7448,6 +7472,47 @@ fn saved(name: &str, email: &str, books: &str) -> (String, String, Option<String
 }
 
 #[tokio::test]
+async fn contacts_too_large_to_send_come_in_smaller_parts() {
+    let (_dir, ctx, _config) = fixture().await;
+    let (mut mock, server) = contacts_server(
+        vec![address_book("personal", "Personal", true)],
+        (1..=5)
+            .map(|n| {
+                let id = format!("c{n}");
+                contact_card(&id, &id, &format!("{id}@example.test"), &["personal"])
+            })
+            .collect(),
+    );
+    mock.max_objects_in_get = 8;
+    server.lock().unwrap().most_cards_in_get = Some(2);
+    let mock = mock.start().await;
+    assert!(super::super::contacts::sync(&ctx, 1, &mock.connected).await);
+    assert_eq!(saved_contacts(&ctx).await.len(), 5);
+    assert_eq!(
+        query_pages(&mock, "ContactCard/query"),
+        [(0, 8), (0, 4), (0, 2), (2, 2), (4, 2)]
+    );
+    // Changes too: three new cards at once are too many to get.
+    {
+        let mut server = server.lock().unwrap();
+        for n in 6..=8 {
+            let id = format!("c{n}");
+            server.put_card(contact_card(
+                &id,
+                &id,
+                &format!("{id}@example.test"),
+                &["personal"],
+            ));
+        }
+    }
+    assert!(super::super::contacts::sync(&ctx, 1, &mock.connected).await);
+    assert_eq!(saved_contacts(&ctx).await.len(), 8);
+    assert_eq!(most_changes(&mock, "ContactCard/changes"), [8, 4, 2, 2]);
+    assert_eq!(mock.calls("ContactCard/query").len(), 5);
+    mock.task.abort();
+}
+
+#[tokio::test]
 async fn contacts_are_listed_then_follow_their_changes() {
     let (_dir, ctx, _config) = fixture().await;
     let (mock, server) = contacts_server(
@@ -10507,6 +10572,167 @@ async fn jmap_calendar_listings_start_over_when_events_come_or_go() {
     let synced = calendar_sync(&ctx, &mock, connection).await;
     assert!(!synced.changed);
     assert_eq!(mock.calls("CalendarEvent/query").len(), 5);
+    mock.task.abort();
+}
+
+#[tokio::test]
+async fn jmap_calendar_pages_too_large_to_send_come_in_halves() {
+    let (_dir, ctx, _config) = fixture().await;
+    let (mut server, calendars) = calendars_server(
+        vec![jmap_calendar("work", "Work", 1)],
+        (1..=7)
+            .map(|n| calendar_event(&format!("e{n}"), &["work"], &format!("Meeting {n}")))
+            .collect(),
+    );
+    server.max_objects_in_get = 8;
+    calendars.lock().unwrap().most_events_in_get = Some(3);
+    let mock = server.start().await;
+    let connection = calendars_offered(&ctx, &mock).await;
+    let synced = calendar_sync(&ctx, &mock, connection).await;
+    assert!(synced.changed);
+    // The first page of eight and then of four were too large; the pages
+    // after the one that worked keep its size.
+    let pages = query_pages(&mock, "CalendarEvent/query");
+    assert_eq!(pages, [(0, 8), (0, 4), (0, 2), (2, 2), (4, 2), (6, 2)]);
+    assert_eq!(shown_events(&ctx).await.len(), 7);
+    // The listing finished, so the next sync asks for the changes only.
+    let synced = calendar_sync(&ctx, &mock, connection).await;
+    assert!(!synced.changed);
+    assert_eq!(mock.calls("CalendarEvent/query").len(), pages.len());
+    mock.task.abort();
+}
+
+/// The (position, limit) of each CalendarEvent/query or ContactCard/query.
+fn query_pages(mock: &Mock, method: &str) -> Vec<(u64, u64)> {
+    mock.calls(method)
+        .iter()
+        .map(|query| {
+            let at = |name: &str| query[name].as_u64().unwrap();
+            (at("position"), at("limit"))
+        })
+        .collect()
+}
+
+/// The maxChanges of each call of `method`.
+fn most_changes(mock: &Mock, method: &str) -> Vec<u64> {
+    mock.calls(method)
+        .iter()
+        .map(|changes| changes["maxChanges"].as_u64().unwrap())
+        .collect()
+}
+
+#[tokio::test]
+async fn a_jmap_calendar_event_too_large_to_send_alone_fails_the_sync() {
+    let (_dir, ctx, _config) = fixture().await;
+    let (mut server, calendars) = calendars_server(
+        vec![jmap_calendar("work", "Work", 1)],
+        vec![calendar_event("e1", &["work"], "Meeting")],
+    );
+    server.max_objects_in_get = 8;
+    calendars.lock().unwrap().most_events_in_get = Some(0);
+    let mock = server.start().await;
+    let connection = calendars_offered(&ctx, &mock).await;
+    let sync = || {
+        super::super::calendars::sync(
+            &ctx.calendar_db,
+            &ctx.bus,
+            &mock.connected,
+            connection,
+            &[],
+            "me@test.dev",
+        )
+    };
+    // Smaller pages end at one event, which is the sync's error.
+    let error = sync().await.unwrap_err();
+    assert!(error.to_string().contains("requestTooLarge"), "{error}");
+    assert_eq!(
+        query_pages(&mock, "CalendarEvent/query"),
+        [(0, 8), (0, 4), (0, 2), (0, 1)]
+    );
+    // No state was kept, so the next sync lists the events again.
+    let connection_state = ctx
+        .calendar_db
+        .read(move |conn| repo::jmap_calendars::of_account(conn, 1))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(connection_state.event_state, None);
+    sync().await.unwrap_err();
+    assert_eq!(mock.calls("CalendarEvent/query").len(), 8);
+    assert!(shown_events(&ctx).await.is_empty());
+    mock.task.abort();
+}
+
+#[tokio::test]
+async fn smaller_jmap_calendar_pages_last_through_a_listing_that_starts_over() {
+    let (_dir, ctx, _config) = fixture().await;
+    let (mut server, calendars) = calendars_server(
+        vec![jmap_calendar("work", "Work", 1)],
+        (1..=9)
+            .map(|n| calendar_event(&format!("e{n}"), &["work"], &format!("Meeting {n}")))
+            .collect(),
+    );
+    server.max_objects_in_get = 4;
+    {
+        // The second page is too large, and an event goes while the
+        // smaller one is asked for.
+        let mut calendars = calendars.lock().unwrap();
+        calendars
+            .meanwhile
+            .push_back(|server| server.most_events_in_get = Some(2));
+        calendars
+            .meanwhile
+            .push_back(|server| server.destroy_event("e1"));
+    }
+    let mock = server.start().await;
+    let connection = calendars_offered(&ctx, &mock).await;
+    calendar_sync(&ctx, &mock, connection).await;
+    assert_eq!(
+        query_pages(&mock, "CalendarEvent/query"),
+        [(0, 4), (4, 4), (4, 2), (0, 2), (2, 2), (4, 2), (6, 2)]
+    );
+    assert_eq!(shown_events(&ctx).await.len(), 8);
+    mock.task.abort();
+}
+
+#[tokio::test]
+async fn jmap_calendar_changes_too_large_to_send_come_in_smaller_parts() {
+    let (_dir, ctx, _config) = fixture().await;
+    let (mut server, calendars) = calendars_server(
+        vec![jmap_calendar("work", "Work", 1)],
+        vec![
+            calendar_event("e1", &["work"], "Meeting 1"),
+            calendar_event("e2", &["work"], "Meeting 2"),
+        ],
+    );
+    server.max_objects_in_get = 8;
+    calendars.lock().unwrap().most_events_in_get = Some(3);
+    let mock = server.start().await;
+    let connection = calendars_offered(&ctx, &mock).await;
+    calendar_sync(&ctx, &mock, connection).await;
+    // Five events come at once, as from an import elsewhere.
+    {
+        let mut server = calendars.lock().unwrap();
+        for n in 3..=7 {
+            server.put_event(calendar_event(
+                &format!("e{n}"),
+                &["work"],
+                &format!("Meeting {n}"),
+            ));
+        }
+    }
+    let synced = calendar_sync(&ctx, &mock, connection).await;
+    assert_eq!(synced.new_events.len(), 5);
+    assert_eq!(shown_events(&ctx).await.len(), 7);
+    // Eight and four changes were too many to get; the pages after keep to
+    // two.
+    assert_eq!(
+        most_changes(&mock, "CalendarEvent/changes"),
+        [8, 4, 2, 2, 2]
+    );
+    // The state moved on, so the next sync has nothing to get.
+    assert!(!calendar_sync(&ctx, &mock, connection).await.changed);
+    assert_eq!(mock.calls("CalendarEvent/query").len(), 1);
     mock.task.abort();
 }
 
