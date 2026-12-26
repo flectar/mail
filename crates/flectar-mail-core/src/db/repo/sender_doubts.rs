@@ -19,17 +19,13 @@ pub(super) const SHOWN_DOUBT: &str = "
        AND NOT EXISTS (SELECT 1 FROM message_folders mf JOIN folders f ON f.id = mf.folder_id
                        WHERE mf.message_id = m.id AND f.role = 'sent'))";
 
-/// Store what `headers` of message `id` say against its sender. A header
-/// without a field of the account's own server on top changes nothing: a
-/// provider can list the field with the message and leave it out of its file.
+/// Store what `headers` of message `id` say against its sender, also that they
+/// say nothing, so that its file isn't read for it. A header without a field
+/// of the account's own server on top changes nothing: a provider can list the
+/// field with the message and leave it out of its file.
 pub fn note(conn: &Connection, id: i64, headers: &ParsedHeaders) -> Result<()> {
     match told(conn, id, headers)? {
-        Some(Some(doubt)) => store(conn, id, Some(&doubt)),
-        Some(None) => {
-            conn.prepare_cached("DELETE FROM sender_doubts WHERE message_id = ?1")?
-                .execute([id])?;
-            Ok(())
-        }
+        Some(doubt) => store(conn, id, doubt.as_ref()),
         None => Ok(()),
     }
 }
