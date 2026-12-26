@@ -10,6 +10,7 @@ use crate::models::{
     AccountSettings, ActionKind, ActionParams, AuthKind, CheckInterval, ConnectionSecurity,
     MailConnectionSettings, MailHistory, Provider,
 };
+use rusqlite::functions::FunctionFlags;
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::sync::broadcast;
@@ -329,22 +330,36 @@ impl<T> Fixture<T> {
     /// Carries out the queued work over `client`, and takes back the move in it
     /// once the worker has that in hand, before any answer comes.
     async fn undo_meanwhile(&self, client: &super::Mailbox) -> Result<bool> {
+        let (claimed, mut in_hand) = mpsc::unbounded_channel();
+        let (go_on, held) = std::sync::mpsc::channel::<()>();
+        // The database stands still as the worker claims the move, so that the
+        // worker gets no further until this has heard of it.
+        let hold = self.ctx.db.write(|conn| {
+            let flags = FunctionFlags::SQLITE_UTF8;
+            conn.create_scalar_function("hold", 0, flags, move |_| {
+                let _ = claimed.send(());
+                let _ = held.recv();
+                Ok(0)
+            })?;
+            Ok(conn.execute_batch(
+                "CREATE TEMP TRIGGER claimed AFTER UPDATE OF state ON pending_actions
+                 WHEN NEW.state = 'inflight' BEGIN SELECT hold(); END",
+            )?)
+        });
+        hold.await.unwrap();
         let work = async {
             let mut misplaced = false;
             run_actions(&self.ctx, &self.config, client, &mut misplaced).await?;
             Ok::<_, CoreError>(misplaced)
         };
         let mut work = std::pin::pin!(work);
-        loop {
-            // It only goes on while it is polled.
-            assert!(futures::poll!(work.as_mut()).is_pending());
-            // What it asked to be written until now is.
-            self.ctx.db.write(|_| Ok(())).await.unwrap();
-            let states = self.unfinished().await;
-            if states.iter().any(|(_, state, _)| state == "inflight") {
-                break;
-            }
+        tokio::select! {
+            _ = &mut work => panic!("the worker had no move in hand"),
+            _ = in_hand.recv() => {}
         }
+        // From here on nothing is held. The worker only goes on while it is
+        // polled, so Undo comes first.
+        drop(go_on);
         assert!(self.undo().await);
         work.await
     }
@@ -1356,6 +1371,30 @@ async fn an_exchange_account_is_back_soon_after_its_server() {
     );
     server
         .passes(|| commands.try_send(SyncCmd::RunActions).unwrap())
+        .await;
+    for task in tasks {
+        task.abort();
+    }
+}
+
+#[tokio::test]
+async fn an_exchange_account_tries_once_the_network_is_back() {
+    let server = crate::sync::outage::Outage::start().await;
+    let fixture = fixture(&Mailbox::new()).await;
+    let config = at_port(&fixture.config, server.port);
+    let (commands, rx) = mpsc::channel(8);
+    let (_bodies, body_rx) = mpsc::channel(8);
+    let (_settings, settings_rx) = watch::channel(config.settings.clone());
+    let tasks = spawn(
+        fixture.ctx.clone(),
+        config,
+        rx,
+        body_rx,
+        settings_rx,
+        FolderChecks::default(),
+    );
+    server
+        .is_tried_once_the_network_is_back(|| commands.try_send(SyncCmd::NetworkBack).unwrap())
         .await;
     for task in tasks {
         task.abort();

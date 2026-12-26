@@ -364,7 +364,16 @@ async fn create_folder_in(
     parent: Option<&str>,
     name: &str,
 ) -> Result<TreeFolder> {
-    let client = match Mailbox::open(ctx, config).await? {
+    make_folder(&Mailbox::open(ctx, config).await?, parent, name).await
+}
+
+/// [`create_folder`] over a connection that is open already.
+pub(crate) async fn make_folder(
+    client: &Mailbox,
+    parent: Option<&str>,
+    name: &str,
+) -> Result<TreeFolder> {
+    let client = match client {
         Mailbox::Graph(graph) => return graph.create_folder(parent, name).await,
         Mailbox::Ews(client) => client,
     };

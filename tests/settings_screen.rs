@@ -182,6 +182,7 @@ fn window(width: u32, height: u32) -> (AppWindow, Rc<MinimalSoftwareWindow>) {
     let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
     slint::platform::set_platform(Box::new(Headless(window.clone()))).unwrap();
     let app = AppWindow::new().unwrap();
+    flectar_mail::form_focus::connect(&app);
     app.global::<MotionSettings>().set_enabled(false);
     app.global::<MailListNavigation>()
         .on_target(mail_navigation::target);

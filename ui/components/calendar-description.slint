@@ -48,7 +48,7 @@ export global CalendarDescription {
     callback format(string);
     callback apply-link(string, int, int);
     callback history(string);
-    callback pointer(float, float, string, bool);
+    callback pointer(x: float, y: float, kind: string, shift: bool, touch: bool);
     callback key(string, bool, bool, bool, bool) -> bool;
     callback repaint;
 }
@@ -246,7 +246,7 @@ export component CalendarDescriptionEditor inherits VerticalLayout {
                 }
                 take-focus => { input.focus(); }
                 pointed(kind,at,event) => {
-                    CalendarDescription.pointer(at.x / 1px,at.y / 1px,kind,event.modifiers.shift);
+                    CalendarDescription.pointer(at.x / 1px,at.y / 1px,kind,event.modifiers.shift,event.touch-finger-id != 0);
                     // Placing the cursor would scroll back to it.
                     if kind != "cancel" {
                         input.set-selection-offsets(CalendarDescription.anchor,CalendarDescription.cursor);

@@ -98,4 +98,62 @@ impl Outage {
             waited += Duration::from_millis(250);
         }
     }
+
+    /// The server is away until its account waits for minutes between two
+    /// tries. Once `back` tells the worker that the network is back, it tries
+    /// at once.
+    pub(crate) async fn is_tried_once_the_network_is_back(&self, back: impl FnOnce()) {
+        tokio::time::pause();
+        self.first_try().await;
+        let mut seen = self.settle().await;
+        // Each time a try, whose wait is over a minute by the last.
+        for _ in 0..12 {
+            let before = seen;
+            while seen == before {
+                tokio::time::advance(Duration::from_secs(20)).await;
+                seen = self.settle().await;
+            }
+        }
+        // Its push may have tried last, so the next try of its sync can be
+        // close.
+        let mut quiet = false;
+        for _ in 0..10 {
+            tokio::time::advance(Duration::from_secs(20)).await;
+            let now = self.settle().await;
+            quiet = now == seen;
+            seen = now;
+            if quiet {
+                break;
+            }
+        }
+        assert!(quiet, "the worker doesn't wait");
+        back();
+        self.settle().await;
+        // A timer due now fires at the next millisecond.
+        tokio::time::advance(Duration::from_millis(2)).await;
+        assert!(
+            self.settle().await > seen,
+            "no try once the network is back"
+        );
+    }
+}
+
+/// Lets everything run that can at this moment of the paused clock.
+pub(crate) async fn settle() {
+    let since = std::time::Instant::now();
+    while since.elapsed() < Duration::from_millis(100) {
+        std::thread::sleep(Duration::from_micros(200));
+        tokio::task::yield_now().await;
+    }
+}
+
+/// Waits until `done`, while the paused clock stands still: it only goes on
+/// by itself when nothing runs.
+pub(crate) async fn until(done: impl Fn() -> bool) {
+    let started = std::time::Instant::now();
+    while !done() {
+        assert!(started.elapsed() < Duration::from_secs(60), "it never came");
+        std::thread::sleep(Duration::from_micros(200));
+        tokio::task::yield_now().await;
+    }
 }

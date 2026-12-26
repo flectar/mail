@@ -303,6 +303,57 @@ async fn mail_sent_here_is_found_in_sent_items_before_it_changes() {
     assert_eq!(waiting[0].0, 1);
 }
 
+/// A message as Outlook files it in Sent Items, which is read there.
+fn in_sent(id: &str, subject: &str, days: i64) -> Mail {
+    Mail {
+        is_read: true,
+        ..Mail::message(id, "f-sent", subject, &ago(days))
+    }
+}
+
+/// The server filed a message in Sent Items whose send ended without an
+/// answer. Its draft goes, with the copy Outlook keeps of it, and the send
+/// ends (#1621).
+#[tokio::test]
+async fn a_copy_in_sent_items_ends_a_send_that_may_be_out() {
+    let mailbox = Mailbox::new();
+    mailbox.add_item(Mail {
+        is_draft: true,
+        ..Mail::message("d-1", "f-drafts", "Plans", &ago(1))
+    });
+    let mut fixture = fixture(&mailbox).await;
+    fixture.pass().await;
+    let draft = fixture.message_id("d-1").await.unwrap();
+    let account_id = fixture.config.id;
+    mailbox.add_item(in_sent("s-1", "Plans", 0));
+    let copy_id = mailbox.item("s-1").unwrap().message_id;
+    let sent = fixture.ctx.db.write(move |conn| {
+        conn.execute(
+            "UPDATE messages SET message_id = ?2 WHERE id = ?1",
+            rusqlite::params![draft, copy_id.trim_matches(['<', '>'])],
+        )?;
+        let payload = serde_json::json!({ "draftId": draft });
+        let send =
+            repo::actions::enqueue(conn, account_id, "send", Some(draft), None, &payload, None)?;
+        repo::sent_drafts::note_started(conn, send)?;
+        repo::actions::fail_uncertain(conn, send, "no reply")?;
+        Ok(send)
+    });
+    let send = sent.await.unwrap();
+    fixture.pass().await;
+    assert_eq!(
+        fixture.messages().await,
+        [kept("Sent Items", "Plans", true, false)]
+    );
+    let state = fixture
+        .ctx
+        .db
+        .read(move |conn| repo::actions::get(conn, send));
+    assert_eq!(state.await.unwrap().unwrap().state, "done");
+    fixture.actions().await;
+    assert!(mailbox.items_in("f-drafts").is_empty());
+}
+
 #[tokio::test]
 async fn emptying_trash_keeps_its_place_among_the_changes() {
     let mailbox = full(2);

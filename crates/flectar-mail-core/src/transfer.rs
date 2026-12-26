@@ -111,6 +111,13 @@ impl crate::Core {
                     ));
                 }
                 let mut transferring = Transferring::default();
+                // What Drafts has of a conversation stays in its account.
+                if let ActionTarget::Drafts(thread_ids) = &target {
+                    for thread_id in thread_ids {
+                        let drafts = repo::threads::drafts_of(&tx, *thread_id)?;
+                        transferring.refused.extend(drafts);
+                    }
+                }
                 for mut source in transfer_sources(&tx, &target)? {
                     if source.source_account_id == folder.account_id {
                         continue;
@@ -860,6 +867,7 @@ fn forwarded_messages(conn: &Connection, target: &ActionTarget) -> Result<Vec<Fo
              WHERE id = ?1 AND is_draft = 0",
             ids,
         ),
+        ActionTarget::Drafts(_) => return Ok(Vec::new()),
     };
     let mut statement = conn.prepare_cached(sql)?;
     let mut messages = Vec::new();
@@ -895,6 +903,7 @@ fn transfer_sources(conn: &Connection, target: &ActionTarget) -> Result<Vec<NewT
              FROM messages WHERE id = ?1 AND is_draft = 0",
             ids,
         ),
+        ActionTarget::Drafts(_) => return Ok(Vec::new()),
     };
     let mut statement = conn.prepare_cached(sql)?;
     let mut sources = Vec::new();
