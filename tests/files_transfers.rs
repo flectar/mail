@@ -230,7 +230,7 @@ fn transfers_keep_the_keyboard_and_say_what_waits() {
         assert_eq!((buttons("plan.ods"), buttons("bill.pdf")), (2, 2));
         assert_eq!(buttons("old.txt"), 0);
 
-        // Refused, the change says why, and its own buttons get the focus.
+        // Refused, the change says why, and Return tries it again.
         stage.press("Resume, plan.ods");
         assert_eq!(sent.take(), ["retry-operation 3"]);
         work();
@@ -239,7 +239,21 @@ fn transfers_keep_the_keyboard_and_say_what_waits() {
             "3",
         );
         assert!(stage.says(REFUSED));
-        assert_eq!(stage.focused(), "Dismiss, plan.ods");
+        assert_eq!(stage.focused(), "Resume, plan.ods");
+        stage.key(Key::Return);
+        assert_eq!(sent.take(), ["retry-operation 3"]);
+        // What was cut off doesn't offer that any more.
+        work();
+        back(
+            vec![first("uncertain", ""), second("uncertain"), done()],
+            "3",
+        );
+        let first_button = if phone {
+            "Reviewed as completed, plan.ods"
+        } else {
+            "Dismiss, plan.ods"
+        };
+        assert_eq!(stage.focused(), first_button);
 
         // While it is sent it says how far it has come, and can be cancelled.
         show(vec![first("running", ""), second("uncertain"), done()]);
