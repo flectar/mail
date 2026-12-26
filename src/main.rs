@@ -2642,14 +2642,19 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
     // the system picker on mobile. The document entry points (compose
     // attachments, account backups, database snapshots) stay available.
     app.set_document_apis_supported(true);
+    // Taken before a second launch can put its own in the place of it.
+    #[cfg(desktop)]
+    let launch_token = window_chrome::launch_activation_token();
     // Accept a second launch before deciding whether the window can stay
     // hidden. A forwarded launch runs on the UI thread once the loop starts.
     #[cfg(desktop)]
     if let Some(instance) = instance.as_mut() {
         let app = app.as_weak();
         instance.serve(&runtime, move |activation| {
+            // Kept from here: the UI thread may be stuck in the graphics
+            // driver, and then never gets to it before the app is replaced.
+            window_chrome::launched_again(activation.activation_token.clone());
             let _ = app.upgrade_in_event_loop(move |app| {
-                window_chrome::launched_again(activation.activation_token.clone());
                 window_controller::activate(&app, activation.activation_token);
                 mailto_links::open(&app, "forwarded", activation.links);
             });
@@ -2787,7 +2792,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
     // The launcher's token was meant for this window: it lets the desktop
     // focus it (Wayland) and ends the launch feedback (X11).
     #[cfg(desktop)]
-    if !start_hidden && let Some(token) = window_chrome::launch_activation_token() {
+    if !start_hidden && let Some(token) = launch_token {
         let weak = app.as_weak();
         window_controller::when_first_shown(&app, move || {
             if let Some(app) = weak.upgrade() {
