@@ -22,6 +22,37 @@ export component Menus inherits Window {
         menu.open-below(x, y, width, height, false);
     }
 
+    // Opens a popup with a button, 20 and 30 px in, that opens a menu.
+    public function open-in-popup() {
+        popup.show();
+    }
+
+    popup := PopupWindow {
+        x: 200px;
+        y: 150px;
+        width: 300px;
+        height: 200px;
+        close-policy: no-auto-close;
+
+        button := TouchArea {
+            x: 20px;
+            y: 30px;
+            width: 60px;
+            height: 24px;
+            clicked => {
+                inner.open-below(self.absolute-position.x, self.absolute-position.y, self.width, self.height, false);
+            }
+        }
+
+        inner := PopupMenu {
+            label: "In a popup";
+            compact: root.compact;
+            popup-x: 200px;
+            popup-y: 150px;
+            entries: [{ id: "copy", title: "Copy" }];
+        }
+    }
+
     menu := PopupMenu {
         label: "Message";
         compact: root.compact;

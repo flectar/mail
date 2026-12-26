@@ -22,6 +22,11 @@ export component DialogSurface inherits Rectangle {
     in property <length> corner;
     in property <bool> picker: false;
     in property <bool> flat: false;
+    // What a row on it is filled with while it is lit: a chosen row's gray, as
+    // the cursor is in the search field and not in the list.
+    out property <color> row-fill: Apple.selection;
+    // And its small text.
+    out property <color> row-muted: Apple.secondary-label-on-selection;
 
     private property <length> radius: root.fills-window ? 0px : root.question ? Apple.alert-corner : Apple.sheet-corner;
     private property <color> ground: root.question ? Apple.alert : AppTheme.dialog-bg;

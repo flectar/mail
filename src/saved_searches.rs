@@ -104,7 +104,6 @@ fn rows(saved_searches: &[mail::SavedSearchEntry], collapsed: &HashSet<String>) 
                 id: i32::try_from(saved.id).ok()?,
                 name: saved.name.as_str().into(),
                 display_name: saved.name.as_str().into(),
-                name_has_emoji: contains_emoji(&saved.name),
                 count: if saved.unread > 0 {
                     saved.unread.to_string().into()
                 } else {
@@ -147,17 +146,19 @@ impl Controller {
         let Some(app) = self.app.upgrade() else {
             return;
         };
-        let (query, active) = {
+        let (name, query, active) = {
             let state = self.state.borrow();
             (
                 state.query.trim().to_owned(),
+                // It opens from the Inbox, so it names the folder it looked in.
+                mail::scoped_search_query_for_scope(&state.query, state.scope),
                 state.account_presentation.active_profile.clone(),
             )
         };
         if query.is_empty() {
             return;
         }
-        self.fill(&app, "save", -1, &query, &query, active.as_deref());
+        self.fill(&app, "save", -1, &name, &query, active.as_deref());
     }
 
     fn start_edit(&self, id: i64) {

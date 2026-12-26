@@ -35,9 +35,12 @@ component ScrollBar inherits Rectangle {
     // How far the content scrolls, and how much of it shows.
     in property <length> maximum;
     in property <length> page-size;
-    // Where the content is, from 0px down to -maximum.
-    in-out property <length> value;
-    callback scrolled();
+    // Where the content is, from 0px down to -maximum. The view moves it when
+    // the bar asks for that. An offset that both could set would be linked
+    // while the app runs, and Slint leaves such a one alone where the content
+    // gets shorter or its view larger.
+    in property <length> value;
+    callback move-to(value: length);
 
     // The content is larger than the view. A fraction of a pixel, which a
     // scaled layout leaves, is nothing to scroll.
@@ -76,8 +79,7 @@ component ScrollBar inherits Rectangle {
     function go(to: length) {
         let value = -clamp(to, 0px, max(0px, root.maximum));
         if value != root.value {
-            root.value = value;
-            root.scrolled();
+            root.move-to(value);
         }
     }
 
@@ -304,8 +306,11 @@ export component ScrollView {
         height: max(0px, parent.height - (horizontal-bar.needed ? horizontal-bar.height : 0px));
         maximum: flickable.content-height - flickable.height;
         page-size: flickable.height;
-        value <=> flickable.content-y;
-        scrolled => { root.scrolled(); }
+        value: flickable.content-y;
+        move-to(value) => {
+            flickable.content-y = value;
+            root.scrolled();
+        }
     }
 
     horizontal-bar := ScrollBar {
@@ -317,8 +322,11 @@ export component ScrollView {
         height: ControlMetrics.scroll-bar-size;
         maximum: flickable.content-width - flickable.width;
         page-size: flickable.width;
-        value <=> flickable.content-x;
-        scrolled => { root.scrolled(); }
+        value: flickable.content-x;
+        move-to(value) => {
+            flickable.content-x = value;
+            root.scrolled();
+        }
     }
 }
 

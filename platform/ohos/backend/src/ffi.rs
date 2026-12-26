@@ -138,6 +138,14 @@ unsafe extern "C" {
         bufsize: usize,
         result: *mut usize,
     ) -> napi_status;
+    /// The bytes of an `ArrayBuffer`, which stay the runtime's: they may only
+    /// be read during the call that got it.
+    pub fn napi_get_arraybuffer_info(
+        env: napi_env,
+        arraybuffer: napi_value,
+        data: *mut *mut c_void,
+        byte_length: *mut usize,
+    ) -> napi_status;
     /// Wrap a JS function so it can be invoked from any thread (the Slint
     /// thread opening the system browser, in this backend).
     pub fn napi_create_threadsafe_function(

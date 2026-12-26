@@ -71,6 +71,7 @@ pub enum Slot {
     /// Each service keeps its own, so switching services keeps them. A model
     /// uses the AI server's key.
     DeeplKey,
+    MicrosoftTranslateKey,
     GoogleTranslateKey,
     LibreTranslateKey,
     /// The password of a proxy (#250): the app's under account id 0, and an
@@ -103,6 +104,7 @@ impl Slot {
                 format!("link_service_password:{service_id}").into()
             }
             Slot::DeeplKey => "deepl_key".into(),
+            Slot::MicrosoftTranslateKey => "microsoft_translate_key".into(),
             Slot::GoogleTranslateKey => "google_translate_key".into(),
             Slot::LibreTranslateKey => "libretranslate_key".into(),
             Slot::ProxyPassword => "proxy_password".into(),
@@ -110,6 +112,30 @@ impl Slot {
         }
     }
 }
+
+/// The slots of an account, or of the app itself under account id 0, that
+/// `delete_all` deletes in a store that can't list its entries, as the desktops'
+/// keyrings and HarmonyOS's Asset Store. Those that are named by an id of their
+/// own are noted and deleted by [`crate::removal_notes`].
+pub const WITHOUT_ID: [Slot; 17] = [
+    Slot::Password,
+    Slot::RefreshToken,
+    Slot::AccessToken,
+    Slot::OAuthClientId,
+    Slot::OAuthClientSecret,
+    Slot::OAuthBundle,
+    Slot::AiApiKey,
+    Slot::AccountCaldavPassword,
+    Slot::CarddavPassword,
+    Slot::DeviceSync,
+    Slot::SyncTrial,
+    Slot::DeeplKey,
+    Slot::MicrosoftTranslateKey,
+    Slot::GoogleTranslateKey,
+    Slot::LibreTranslateKey,
+    Slot::ProxyPassword,
+    Slot::SmtpPassword,
+];
 
 /// Platform-owned secret persistence. Implementations must be durable across
 /// process death and must never put secret material in SQLite or logs.
@@ -119,7 +145,7 @@ pub trait CredentialStore: Send + Sync {
     fn delete(&self, account_id: i64, slot: Slot) -> Result<()>;
     /// Remove the account's secrets. A backend that cannot enumerate its
     /// entries removes the fixed slots; callers delete each
-    /// [`Slot::CaldavPassword`] with its connection first.
+    /// [`Slot::CaldavPassword`] and [`Slot::LinkServicePassword`] by its id.
     fn delete_all(&self, account_id: i64) -> Result<()>;
 
     /// The user did something that needs a credential, so a prompt they

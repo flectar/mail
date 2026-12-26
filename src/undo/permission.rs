@@ -29,6 +29,8 @@ pub(crate) fn set_permissions(app: &AppWindow, requests: Vec<SendPermissionReque
             undo.pending.borrow_mut().push(Pending {
                 action_id,
                 draft_id,
+                own: None,
+                _files: None,
                 undone: false,
                 needs_permission: None,
                 awake: Awake::default(),
@@ -93,6 +95,11 @@ impl Undo {
             self.show_consenting(app, request);
         } else if let Some(request) = self.asking.borrow().values().next().copied() {
             self.show_ask(app, request);
+        } else if let Some(moved) = self.moved.borrow().first().cloned() {
+            let message = moved_message(&moved);
+            self.show(app, Shown::Moved(moved), message, "", None);
+        } else if self.uncertain.get() {
+            self.show_uncertain(app);
         }
     }
 

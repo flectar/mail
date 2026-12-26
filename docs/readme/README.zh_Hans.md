@@ -161,6 +161,35 @@ Flectar Mail 有自己的风格，也就是上图和本页其他图片中的样�
 
 ### 与其他客户端对比
 
+上方的图表比较内存和速度。下表比较 Flectar Mail 与 Thunderbird 162、Evolution 3.62、Geary 51 和 Mailspring 2.0.3 的功能，信息截至 2026 年 12 月。这五款均为开源软件，都能在 Linux 上运行，并支持 IMAP。
+
+| 功能 | Flectar&nbsp;Mail | Thunderbird | Evolution | Geary | Mailspring |
+| --- | :-: | :-: | :-: | :-: | :-: |
+| Windows 和 macOS | ✅ | ✅ | ❌ | ❌ | ✅ |
+| Android | ✅ | ✅ | ❌ | ❌ | ❌ |
+| iPhone 和 iPad | ✅¹ | ❌ | ❌ | ❌ | ❌ |
+| 加密同步账户和设置 | ✅² | ❌ | ❌ | ❌ | ❌ |
+| 无需浏览器引擎 | ✅ | ❌ | ❌ | ❌ | ❌ |
+| 日历和通讯录 | ✅ | ✅ | ✅ | ❌ | ✅ |
+| 任务 | ❌ | ✅ | ✅ | ❌ | ❌ |
+| 统一收件箱 | ✅ | ✅ | ✅³ | ❌ | ✅ |
+| 延后邮件 | ✅ | 🧩 | ❌ | ❌ | ✅⁴ |
+| 定时发送 | ✅ | 🧩 | ❌ | ❌ | ✅⁴ |
+| Microsoft 365 | ✅ | ✅ | ✅ | ❌ | ✅ |
+| Exchange Server | ❌ | ✅ | ✅ | ❌ | ❌ |
+| POP3 | ✅ | ✅ | ✅ | ❌ | ❌ |
+| JMAP | ✅ | ❌ | ❌ | ❌ | ❌ |
+| OpenPGP | ✅⁵ | ✅ | ✅ | ❌ | ❌ |
+| S/MIME | ❌ | ✅ | ✅ | ❌ | ❌ |
+| 默认拦截远程图片 | ✅ | ✅ | ✅ | ✅ | ❌ |
+| Windows 和 macOS 原生风格（WinUI、AppKit） | ✅⁶ | ❌ | ❌ | ❌ | ❌ |
+| 附加组件 | ❌ | ✅ | ✅ | ❌ | ✅ |
+| 稳定版 | ❌ | ✅ | ✅ | ✅ | ✅ |
+
+🧩 需要附加组件。¹ 侧载。² [Flectar Mail Sync](../features.md#flectar-mail-sync) 是可免费试用的付费服务，还会同步签名、延后的邮件和定时发送的邮件。³ 需自行创建搜索文件夹。⁴ 没有 Pro 时，每周最多延后 15 次、定时发送 5 次。⁵ 仅桌面端。⁶ 在设置中选择，iOS 和 Android 上也有（[图片](#-风格)）。
+
+下面这张表介绍一些客户端的构建方式，以及它们如何渲染邮件。
+
 | 邮件客户端 | 界面 | 邮件渲染方式 | 平台 |
 | --- | --- | --- | --- |
 | **Flectar Mail** | 原生 Rust 应用 | Blitz（Rust HTML/CSS 渲染器），不使用 WebView | Windows、macOS、Linux、Android、iOS（侧载） |
@@ -399,6 +428,7 @@ Flectar Mail 目前仍在开发中，尚未稳定。预览构建发布在 [GitHu
 
 <p>
   <a href="https://play.google.com/store/apps/details?id=com.flectar.mail"><img src="../../resources/badges/google-play-zh-cn.svg" height="56" alt="去商店下载 Google Play"></a>
+  <a href="https://snapcraft.io/flectar-mail"><img src="../../resources/badges/snap-store.svg" height="56" alt="从 Snap Store 获取"></a>
 </p>
 
 > [!WARNING]
@@ -406,7 +436,7 @@ Flectar Mail 目前仍在开发中，尚未稳定。预览构建发布在 [GitHu
 
 | 平台 | 下载 | 说明 |
 | --- | --- | --- |
-| Linux x64 和 arm64 | AppImage、Debian/Ubuntu `.deb`、Fedora/openSUSE/RHEL 10 `.rpm` 或 Flatpak 包 | 需要支持 Secret Service 的密钥环。Flatpak 为侧载预览版，尚未上架 Flathub。 |
+| Linux x64 和 arm64 | AppImage、Debian/Ubuntu `.deb`、Fedora/openSUSE/RHEL 10 `.rpm`、Flatpak 包或 [snap](https://snapcraft.io/flectar-mail) | 需要支持 Secret Service 的密钥环。Flatpak 为侧载预览版，尚未上架 Flathub。 |
 | Windows x64 和 arm64 | 安装程序 `.exe` 或 ZIP | 预览版未签名 |
 | macOS 14+（Apple 芯片或 Intel） | DMG 或应用程序 ZIP | 使用 Developer ID 签名，并经 Apple 公证 |
 | Android 8.0+（arm64） | [Google Play](https://play.google.com/store/apps/details?id=com.flectar.mail) 或已签名的 APK | 预览版、稳定版与 Google Play 版本共用同一个应用身份。 |

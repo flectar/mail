@@ -40,6 +40,11 @@ contact while it was open. Where the server changed the same field to something
 else, both versions are kept as a conflict for the user to choose, as when a
 pending upload meets a newer version on the server.
 
+`Core::add_contact_from_message` saves someone a message is from or to, unless
+an entry has their address already. Where several have it, an entry of the
+message's account comes first, then one stored only on this device, then
+another account's (`contacts::saved_with_emails`).
+
 `contacts` keeps only per-address mail history for suggestions and ranking.
 Mail never changes a saved contact.
 

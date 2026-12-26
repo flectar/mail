@@ -1,0 +1,46 @@
+import { AppTheme, LayoutMetrics } from "design-system.slint";
+import { TypeScale } from "typography.slint";
+import { Icons } from "look.slint";
+
+// What the app's status says to the open account form.
+export global AccountFormStatus {
+    // It tells of something that worked, not of an error.
+    in property <bool> good;
+    // Counts the certificates imported or refused. Their result shows even
+    // before the first try to connect.
+    in property <int> imports;
+}
+
+// Tells in the account form that something worked.
+export component AccountFormSuccess inherits Rectangle {
+    in property <string> text;
+
+    height: max(36px, words.preferred-height + 16px);
+    background: AppTheme.accent-soft;
+    border-radius: LayoutMetrics.corner-radius;
+    border-width: 1px;
+    border-color: AppTheme.accent.transparentize(0.55);
+
+    Image {
+        x: 10px;
+        y: (parent.height - self.height) / 2;
+        width: 16px;
+        height: 16px;
+        source: Icons.check-circle;
+        colorize: AppTheme.accent;
+        image-fit: contain;
+        accessible-role: none;
+    }
+
+    words := Text {
+        x: 34px;
+        y: (parent.height - self.height) / 2;
+        width: parent.width - 44px;
+        height: self.preferred-height;
+        text: root.text;
+        accessible-live-region: polite;
+        color: AppTheme.body;
+        font-size: TypeScale.caption;
+        wrap: word-wrap;
+    }
+}

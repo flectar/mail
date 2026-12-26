@@ -1,0 +1,81 @@
+diff --git a/crates/i-slint-core/item_tree.rs b/crates/i-slint-core/item_tree.rs
+index 25a597599..1746222ab 100644
+--- a/crates/i-slint-core/item_tree.rs
++++ b/crates/i-slint-core/item_tree.rs
+@@ -591,6 +591,23 @@ impl ItemRc {
+         (clip, geometry)
+     }
+ 
++    /// The part of the window where this item can show, as far as its ancestors leave it
++    /// unclipped and no virtual keyboard covers it, in the coordinates of
++    /// [`Self::map_to_native_window`].
++    pub(crate) fn clip_rect_in_native_window(&self) -> LogicalRect {
++        let origin = LogicalPoint::default();
++        let popup_location = self.map_to_native_window(origin) - self.map_to_window(origin);
++        let mut clip = self.absolute_clip_rect_and_geometry().0.translate(popup_location);
++        if let Some((keyboard, _)) = self
++            .window_adapter()
++            .and_then(|adapter| adapter.window().virtual_keyboard(crate::InternalToken))
++        {
++            let room = keyboard.y as crate::Coord - clip.min_y();
++            clip.size.height = clip.size.height.min(room).max(0 as crate::Coord);
++        }
++        clip
++    }
++
+     pub fn is_accessible(&self) -> bool {
+         let comp_ref_pin = vtable::VRc::borrow_pin(&self.item_tree);
+         let item_tree = crate::item_tree::ItemTreeNodeArray::new(&comp_ref_pin);
+diff --git a/crates/i-slint-core/items/text.rs b/crates/i-slint-core/items/text.rs
+index d9c3b2249..dc2f82358 100644
+--- a/crates/i-slint-core/items/text.rs
++++ b/crates/i-slint-core/items/text.rs
+@@ -2298,13 +2298,6 @@ impl TextInput {
+                 + origin_vector
+                 + cursor_relative.size,
+         );
+-        let maybe_parent =
+-            self_rc.parent_item(crate::item_tree::ParentItemTraversalMode::StopAtPopups);
+-        let clip_rect = maybe_parent.map(|parent| {
+-            let geom = parent.geometry();
+-            LogicalRect::new(parent.map_to_native_window(geom.origin), geom.size)
+-        });
+-
+         InputMethodProperties {
+             text,
+             cursor_position,
+@@ -2317,7 +2310,7 @@ impl TextInput {
+             input_type: self.input_type(),
+             input_method_hints: self.input_method_hints(),
+             single_line: self.single_line(),
+-            clip_rect,
++            clip_rect: Some(self_rc.clip_rect_in_native_window()),
+             read_only: self.read_only(),
+         }
+     }
+diff --git a/crates/i-slint-core/window.rs b/crates/i-slint-core/window.rs
+index a992be2c0..48682d81f 100644
+--- a/crates/i-slint-core/window.rs
++++ b/crates/i-slint-core/window.rs
+@@ -1939,7 +1939,8 @@ impl WindowInner {
+         );
+     }
+ 
+-    /// Calls `on_moved` whenever the position of the focused `item` in the native window changes.
++    /// Calls `on_moved` whenever the position of the focused `item` in the native window changes,
++    /// or where it can show there.
+     /// The tracking is reset when the item loses focus.
+     ///
+     /// This is called by the item itself (e.g. TextInput) rather than from `track_focus_item`,
+@@ -1954,7 +1955,10 @@ impl WindowInner {
+             (item.downgrade(), self.window_adapter_weak.clone(), on_moved),
+             |(item, _, _)| {
+                 let Some(item) = item.upgrade() else { return Default::default() };
+-                Some(item.map_to_native_window(item.geometry().origin))
++                Some((
++                    item.map_to_native_window(item.geometry().origin),
++                    item.clip_rect_in_native_window(),
++                ))
+             },
+             |(item, window_adapter, on_moved), _| {
+                 let (Some(item), Some(window_adapter)) = (item.upgrade(), window_adapter.upgrade())

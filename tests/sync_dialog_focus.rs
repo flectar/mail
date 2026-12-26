@@ -2,6 +2,7 @@
 //! a step removes the control that had it, so keys reach the dialog and not
 //! the button that opened it behind the scrim.
 
+use i_slint_core::window::WindowInner;
 use slint::platform::{
     Key, Platform, PointerEventButton, WindowAdapter, WindowEvent,
     software_renderer::{MinimalSoftwareWindow, RepaintBufferType},
@@ -14,6 +15,7 @@ slint::slint! {
     import { Button } from "../ui/components/button.slint";
     import { InviteDeviceDialog, JoinDeviceDialog, SyncUi } from "../ui/device-sync.slint";
     export { SyncUi } from "../ui/device-sync.slint";
+    export { FormFocus } from "../ui/form-focus.slint";
 
     export component SyncFocusHarness inherits Window {
         preferred-width: 600px;
@@ -68,6 +70,10 @@ fn harness() -> (SyncFocusHarness, Rc<MinimalSoftwareWindow>) {
     let window = MinimalSoftwareWindow::new(RepaintBufferType::ReusedBuffer);
     slint::platform::set_platform(Box::new(Headless(window.clone()))).unwrap();
     let ui = SyncFocusHarness::new().unwrap();
+    let weak = ui.as_weak();
+    ui.global::<FormFocus>().on_step_back(move || {
+        WindowInner::from_pub(weak.unwrap().window()).focus_previous_item();
+    });
     ui.window().set_size(slint::PhysicalSize::new(600, 700));
     ui.show().unwrap();
     (ui, window)
@@ -207,4 +213,37 @@ fn a_new_step_returns_the_focus_to_the_dialog() {
         1,
         "Escape closes the dialog once its buttons changed"
     );
+}
+
+// A scan that found nothing can be tried again, which removes its button.
+#[test]
+fn scanning_again_returns_the_focus_to_the_dialog() {
+    let (ui, window) = harness();
+    let sync = ui.global::<SyncUi>();
+    let scans = Rc::new(RefCell::new(0));
+    let count = scans.clone();
+    sync.on_scan(move || *count.borrow_mut() += 1);
+    sync.set_can_scan(true);
+    sync.set_join_method("scan".into());
+    let steps = [
+        ("join", "no-code", ""),
+        ("join", "scanner", ""),
+        ("invite", "no-code", "scanning"),
+        ("invite", "scanner", "scanning"),
+    ];
+    for (at, (dialog, ended, again)) in (1..).zip(steps) {
+        sync.set_pairing_stage(ended.into());
+        sync.set_dialog(dialog.into());
+        settle(&window);
+        key(&ui, Key::Tab);
+        key(&ui, Key::Tab);
+        key(&ui, Key::Return);
+        assert_eq!(*scans.borrow(), at, "{dialog} scans again after {ended}");
+
+        sync.set_pairing_stage(again.into());
+        settle(&window);
+        key(&ui, Key::Escape);
+        assert_eq!(ui.get_closes(), at, "Escape closes {dialog}");
+        settle(&window);
+    }
 }

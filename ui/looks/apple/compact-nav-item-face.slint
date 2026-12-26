@@ -55,11 +55,21 @@ export component CompactNavItemFace inherits Rectangle {
         height: min(parent.height - self.y, max(14px, self.preferred-height));
         text: root.label;
         color: root.ink;
-        font-size: TypeScale.micro;
+        // A name that is wider than its share of the bar gets smaller.
+        font-size: TypeScale.micro * min(1, root.width / max(1px, name-width.preferred-width));
         font-weight: root.active ? 600 : 500;
         animate color { duration: 140ms; easing: ease-out; enabled: MotionSettings.enabled; }
         horizontal-alignment: center;
         vertical-alignment: center;
         overflow: elide;
+    }
+    name-width := Text {
+        x: 0px;
+        y: 0px;
+        visible: false;
+        text: root.label;
+        font-size: TypeScale.micro;
+        font-weight: 600;
+        accessible-role: none;
     }
 }

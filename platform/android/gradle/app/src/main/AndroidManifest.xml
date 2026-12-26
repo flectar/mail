@@ -1,5 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
-<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools">
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
@@ -33,6 +34,8 @@
              to the callback and then the key to the backend as well, so one
              press went back twice, and Back that hid the keyboard also closed
              the app (patches/slint-android-activity/README.md). -->
+        <!-- From Android 15 on, an app can share only files it may read
+             itself: requireContentUriPermissionFromCaller. -->
         <activity
             android:name=".FlectarActivity"
             android:alwaysRetainTaskState="true"
@@ -40,7 +43,9 @@
             android:enableOnBackInvokedCallback="false"
             android:exported="true"
             android:launchMode="singleTask"
-            android:screenOrientation="unspecified">
+            android:requireContentUriPermissionFromCaller="read"
+            android:screenOrientation="unspecified"
+            tools:targetApi="35">
             <meta-data
                 android:name="android.app.lib_name"
                 android:value="flectar_mail_entry" />
@@ -51,6 +56,26 @@
                 <data
                     android:host="com.flectar.mail"
                     android:scheme="msauth" />
+            </intent-filter>
+            <!-- Mail links and what other apps share start a new message
+                 (Incoming). Web pages reach only VIEW, which is BROWSABLE:
+                 its link fills in text and never brings files. -->
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="mailto" />
+            </intent-filter>
+            <intent-filter>
+                <action android:name="android.intent.action.SENDTO" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:scheme="mailto" />
+            </intent-filter>
+            <intent-filter>
+                <action android:name="android.intent.action.SEND" />
+                <action android:name="android.intent.action.SEND_MULTIPLE" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:mimeType="*/*" />
             </intent-filter>
         </activity>
         <!-- The buttons on new-mail notifications, which only their own
