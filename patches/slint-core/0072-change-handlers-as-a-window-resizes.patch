@@ -13,7 +13,7 @@ index 74c19e3a00..aa5534b923 100644
                  WindowEventDispatchResult::Accepted
              }
 diff --git a/crates/i-slint-core/properties/change_tracker.rs b/crates/i-slint-core/properties/change_tracker.rs
-index c7d63b7e1a..42c270f06e 100644
+index 81d7ab7a8b..ed10a41579 100644
 --- a/crates/i-slint-core/properties/change_tracker.rs
 +++ b/crates/i-slint-core/properties/change_tracker.rs
 @@ -11,6 +11,7 @@ use core::ptr::addr_of;
@@ -24,7 +24,7 @@ index c7d63b7e1a..42c270f06e 100644
  
  struct ChangeTrackerInner<T, EvalFn, NotifyFn, Data> {
      eval_fn: EvalFn,
-@@ -255,6 +256,7 @@ impl ChangeTracker {
+@@ -247,6 +248,7 @@ impl ChangeTracker {
              let old_list = DependencyListHead::default();
              let old_list = core::pin::pin!(old_list);
              DependencyListHead::swap(list.as_ref(), old_list.as_ref());
@@ -32,7 +32,7 @@ index c7d63b7e1a..42c270f06e 100644
              while let Some(node) = old_list.take_head() {
                  unsafe {
                      ((*addr_of!((*node).vtable)).evaluate)(
-@@ -263,10 +265,22 @@ impl ChangeTracker {
+@@ -255,10 +257,22 @@ impl ChangeTracker {
                      );
                  }
              }
@@ -54,4 +54,4 @@ index c7d63b7e1a..42c270f06e 100644
 +
      pub(super) unsafe fn mark_dirty(_self: *const BindingHolder, _was_dirty: bool) {
          unsafe {
-             // Take dep_nodes out so we can iterate without alias conflicts.
+             // The one that was added last is ahead of the others of this binding in each list.

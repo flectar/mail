@@ -1,7 +1,7 @@
 // Copyright © SixtyFPS GmbH <info@slint.dev>
 // SPDX-License-Identifier: GPL-3.0-only OR LicenseRef-Slint-Royalty-free-2.0 OR LicenseRef-Slint-Software-3.0
 
-use super::{BindingHolder, BindingResult, BindingVTable, DependencyListHead, DependencyNode};
+use super::{BindingHolder, BindingResult, BindingVTable, DependencyListHead};
 use alloc::boxed::Box;
 use core::cell::{Cell, UnsafeCell};
 use core::ffi::c_void;
@@ -120,12 +120,9 @@ impl ChangeTracker {
                 let _self_raw = _self;
                 let _self = _self as *const BindingHolder<ChangeTrackerInner<T, EF, NF, Data>>;
                 let inner = core::ptr::addr_of!((*_self).binding).as_ref().unwrap();
-                let pool = super::BindingHolder::take_dep_nodes(_self_raw);
                 assert!(!inner.evaluating.get());
                 inner.evaluating.set(true);
-                let new_value = super::current_binding_storage::set(Some(_self_raw), pool, || {
-                    (inner.eval_fn)(&inner.data)
-                });
+                let new_value = BindingHolder::track(_self_raw, || (inner.eval_fn)(&inner.data));
                 {
                     // Safety: We just set `evaluating` to true which means we can borrow
                     let inner_value = &mut *inner.value.get();
@@ -191,8 +188,7 @@ impl ChangeTracker {
         if delayed {
             // Safety: raw is valid and we own it
             unsafe {
-                let dep_nodes = &mut *(*core::ptr::addr_of!((*raw).dep_nodes)).get();
-                let node = dep_nodes.push_front(DependencyNode::new(raw as *const BindingHolder));
+                let node = (*raw).dep_nodes.push(raw as *const BindingHolder);
                 CHANGED_NODES.with(|changed_nodes| {
                     changed_nodes.append(node);
                 });
@@ -201,11 +197,7 @@ impl ChangeTracker {
         }
         let value = unsafe {
             let inner = core::ptr::addr_of!((*raw).binding).as_ref().unwrap();
-            super::current_binding_storage::set(
-                Some(raw as *const BindingHolder),
-                Default::default(),
-                || (inner.eval_fn)(&inner.data),
-            )
+            BindingHolder::track(raw as *const BindingHolder, || (inner.eval_fn)(&inner.data))
         };
         unsafe {
             *core::ptr::addr_of_mut!((*raw).binding).as_mut().unwrap().value.get_mut() = value
@@ -219,7 +211,7 @@ impl ChangeTracker {
         if inner.is_null() {
             return 0;
         }
-        unsafe { (*(*core::ptr::addr_of!((*inner).dep_nodes)).get()).iter().count() }
+        unsafe { (*inner).dep_nodes.iter().count() }
     }
 
     /// Clear the change tracker.
@@ -283,18 +275,15 @@ impl ChangeTracker {
 
     pub(super) unsafe fn mark_dirty(_self: *const BindingHolder, _was_dirty: bool) {
         unsafe {
-            // Take dep_nodes out so we can iterate without alias conflicts.
-            let dep_nodes = &mut *(*_self).dep_nodes.get();
-            let node_head = core::mem::take(dep_nodes);
-            if let Some(node) = node_head.iter().next() {
+            // The one that was added last is ahead of the others of this binding in each list.
+            // What goes through the list of a property now got to it first, so none of the
+            // nodes that are still to come moves to another list.
+            if let Some(node) = (*_self).dep_nodes.last() {
                 node.remove();
                 CHANGED_NODES.with(|changed_nodes| {
                     changed_nodes.append(node);
                 });
             }
-            // Restore the list.
-            let other = core::mem::replace(dep_nodes, node_head);
-            debug_assert!(other.iter().next().is_none());
         }
     }
 

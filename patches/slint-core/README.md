@@ -107,7 +107,7 @@ On iOS every scroll view gives as it is pulled past its edge. A list of Slint
 ## Sources and adaptation
 
 `crates/i-slint-core` is the published 1.19.1 archive, revision
-`5d235f5fbf237c74d18c1c6af4dd1821fe46acd0`, plus forty patches. The
+`5d235f5fbf237c74d18c1c6af4dd1821fe46acd0`, plus forty-one patches. The
 ninth, the eleventh, the twelfth, the sixteenth, the eighteenth and the
 twenty-second bring Slint's own changes, the others are ours.
 
@@ -190,7 +190,7 @@ from the patched compiler needs; see `patches/slint-compiler/README.md`.
 `0012-reuse-dependency-nodes.patch` takes the nodes of the last evaluation
 first and allocates only those that are missing. It is
 [Slint #15230](https://github.com/slint-ui/slint/pull/15230), merged after
-1.19.1, without its integration test.
+1.19.1, without its integration test. `0043` replaces its pool.
 
 `0013-fewer-function-tables.patch` creates the element of an `if`, and lets go
 of a component's items, without passing closures and iterators as trait objects.
@@ -421,6 +421,13 @@ text and the font collection waiting for its window in a box. The system gives
 every thread room for all thread-local values and clears it, 2.1 KB for these
 two, while only the window's thread uses them.
 
+`0043-dependencies-in-one-block.patch` keeps what a binding depends on in one
+block of memory. Each dependency was an allocation of its own, 24 bytes that
+took 48, and the app has over eleven thousand. A binding with a single one now
+takes 24 bytes for it, and one with more a block of just their number. While a
+binding is evaluated again, its places are used again in order, so a binding
+that reads the same properties as before allocates nothing.
+
 `0050-bindings-through-one-call.patch` installs a component's bindings and
 callback handlers through functions that are not copied into each place. The
 generated code calls them about once per binding. It goes together with
@@ -465,9 +472,9 @@ that their lockfiles resolve it locally for Slint 1.19.1.
 
 Slint 1.20 has the changes of the eleventh, the twelfth, the sixteenth, the
 eighteenth and the twenty-second patch. The thirteenth, the fourteenth, 0040,
-0041 and 0050 only save memory and time, and don't have to outlive the others.
-When a Slint release counts clicks by when they were made, keeps flings with
-reduced motion, scrolls a `Flickable` for a drag near its edge, reports a
+0041, 0043 and 0050 only save memory and time, and don't have to outlive the
+others. When a Slint release counts clicks by when they were made, keeps flings
+with reduced motion, scrolls a `Flickable` for a drag near its edge, reports a
 reliable layer texture limit, places the Android text menu of
 read-only text, shows an image the application draws at the size it takes, lets
 the application choose its own motion preference, stops blinking the text cursor
