@@ -178,6 +178,7 @@ component JoinField inherits HorizontalLayout {
 
 // The color of a calendar, which goes to its server too where that keeps one.
 component ColorField inherits VerticalLayout {
+    in property <bool> compact;
     in property <color> label-color;
     spacing: 6px;
     // As much as a detail's value leaves under its line.
@@ -191,6 +192,7 @@ component ColorField inherits VerticalLayout {
         letter-spacing: 0.4px;
     }
     CalendarColorPicker {
+        compact: root.compact;
         label: field-label.text;
         current: CalendarColorChoice.color;
         enabled: !CalendarColorChoice.busy;
@@ -580,7 +582,7 @@ export component CalendarDetailsDialog inherits Rectangle {
                     label-color: root.muted-text;
                     text-color: root.title-color;
                 }
-                if root.kind == "calendar" : ColorField { label-color: root.muted-text; }
+                if root.kind == "calendar" : ColorField { compact: root.compact; label-color: root.muted-text; }
                 DetailField { label: @tr("CALENDAR"); value: root.calendar; label-color: root.muted-text; value-color: root.title-color; }
                 DetailField { label: @tr("ACCOUNT"); value: root.account; label-color: root.muted-text; value-color: root.title-color; }
                 LinkedField { label: @tr("LOCATION"); value: root.location; label-color: root.muted-text; value-color: root.title-color; link-color: AppTheme.accent-text; open-link(url) => { root.open-link(url); } reached => { root.reveal(self.y, self.height); } }

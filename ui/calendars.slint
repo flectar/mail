@@ -246,6 +246,7 @@ export component CalendarsDialog inherits Rectangle {
 
 // Chooses the color a calendar shows in, over the list of calendars.
 export component CalendarColorDialog inherits Rectangle {
+    in property <bool> compact;
     in property <string> name;
     // The color chosen, or transparent.
     in-out property <color> chosen-color;
@@ -293,6 +294,7 @@ export component CalendarColorDialog inherits Rectangle {
             }
             Rectangle { height: 14px; }
             CalendarColorPicker {
+                compact: root.compact;
                 label: heading.text;
                 current: root.chosen-color;
                 enabled: !root.busy;

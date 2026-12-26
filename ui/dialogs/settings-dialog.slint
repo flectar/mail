@@ -6838,6 +6838,7 @@ export component SettingsDialog inherits Rectangle {
                 confirmed => { CalendarsUi.submit-step(root.calendars-id, ""); }
             }
             if CalendarsUi.step == "color" : CalendarColorDialog {
+                compact: root.compact;
                 name: CalendarsUi.step-name;
                 chosen-color <=> CalendarsUi.step-color;
                 error: CalendarsUi.step-error;
