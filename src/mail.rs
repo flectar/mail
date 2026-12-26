@@ -5975,7 +5975,11 @@ fn opening_message(
             .filter(|send| drafts().any(|draft| draft.id == send.draft_id))
             .min_by_key(|send| send.send_at)
             .map(|send| send.draft_id),
-        ListedFor::Draft => drafts().next().map(|draft| draft.id),
+        // One in Trash is a draft too, but not what Drafts lists.
+        ListedFor::Draft => drafts()
+            .find(|draft| draft.in_drafts)
+            .or_else(|| drafts().next())
+            .map(|draft| draft.id),
         ListedFor::Mail => None,
     };
     draft.or_else(|| messages.last().map(|message| message.id))

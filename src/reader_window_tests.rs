@@ -1088,6 +1088,101 @@ fn the_open_conversation_follows_the_mailbox_it_is_shown_from() {
     }
 }
 
+/// Drafts goes on to the draft that is left once the one it shows is sent, but
+/// stays on other mail the user opened there.
+#[test]
+fn drafts_shows_the_next_draft_once_one_is_sent() {
+    let inbox = inbox();
+    add_two_drafts(&inbox);
+    let drafts = Scope::Unified(StandardMailbox::Drafts);
+    let main = ReaderRef::main(&inbox.app);
+    let row = list(&inbox, drafts);
+    open_in_main(&inbox, &row);
+    assert_eq!(opened(&inbox, &main), (4, true, String::new()));
+
+    // The reader reads the conversation again with the message it shows.
+    let reload = |id| {
+        let loaded = inbox
+            .runtime
+            .block_on(inbox.core.load_conversation(&row, Some(id)))
+            .unwrap();
+        mail_view_model::conversation_loaded(&mut inbox.state.borrow_mut(), row.id, loaded);
+        render_current(&inbox.app, &inbox.state, inbox.runtime.handle()).unwrap();
+        opened(&inbox, &main)
+    };
+    write(
+        &inbox,
+        "INSERT INTO folders (id,account_id,path,role) VALUES (4,1,'Sent','sent');
+         UPDATE messages SET is_draft=0, folder_id=4 WHERE id=4;",
+    );
+    assert_eq!(reload(4), (3, true, String::new()));
+
+    show_in_main(&inbox, &row, 1);
+    assert_eq!(reload(1), (1, false, String::new()));
+}
+
+/// A window from Drafts goes on to the next draft as the main window does.
+/// Once none is left it stands for the conversation's other mail.
+#[test]
+fn a_window_from_drafts_goes_on_with_what_is_left() {
+    let inbox = inbox();
+    add_two_drafts(&inbox);
+    write(
+        &inbox,
+        "INSERT INTO folders (id,account_id,path,role) VALUES (4,1,'Sent','sent')",
+    );
+    let row = list(&inbox, Scope::Unified(StandardMailbox::Drafts));
+    inbox.app.global::<ReaderWindows>().invoke_open(row.id);
+    reader_window::load_now(1, &inbox.runtime);
+    let window = reader_window::host(1).unwrap().upgrade().unwrap();
+    assert_eq!(opened(&inbox, &window), (4, true, String::new()));
+
+    write(
+        &inbox,
+        "UPDATE messages SET is_draft=0, folder_id=4 WHERE id=4",
+    );
+    reader_window::load_now(1, &inbox.runtime);
+    assert_eq!(opened(&inbox, &window), (3, true, String::new()));
+    let own = reader_window::row(1).unwrap();
+    assert_eq!(MailTarget::of(&own), Some(MailTarget::Drafts(1)));
+    assert!(!own.rights.archive);
+
+    write(
+        &inbox,
+        "UPDATE messages SET is_draft=0, folder_id=4 WHERE id=3",
+    );
+    reader_window::load_now(1, &inbox.runtime);
+    assert_eq!(opened(&inbox, &window), (3, false, String::new()));
+    let own = reader_window::row(1).unwrap();
+    assert_eq!(MailTarget::of(&own), Some(MailTarget::Thread(1)));
+    assert!(own.rights.archive);
+}
+
+/// A draft in Trash is newer than the one in Drafts, which opens there all
+/// the same, as it is the one that Delete takes.
+#[test]
+fn drafts_opens_on_a_draft_that_is_there() {
+    let inbox = inbox();
+    add_two_drafts(&inbox);
+    write(
+        &inbox,
+        "INSERT INTO folders (id,account_id,path,role) VALUES (4,1,'Trash','trash');
+         UPDATE messages SET folder_id=4 WHERE id=4;",
+    );
+    let there = (3, true, String::new());
+    let drafts = Scope::Unified(StandardMailbox::Drafts);
+    let everywhere = [there.clone(), there.clone(), there];
+    assert_eq!(opened_from(&inbox, drafts), everywhere);
+
+    // Gmail keeps the label Drafts on a draft in Trash.
+    write(
+        &inbox,
+        "UPDATE accounts SET mail_protocol='gmail';
+         INSERT INTO message_folders (message_id,folder_id) VALUES (4,3), (4,4);",
+    );
+    assert_eq!(opened_from(&inbox, drafts), everywhere);
+}
+
 /// Another folder, or a label, can be named "Drafts" too. Its rows are the
 /// conversations they are anywhere else.
 #[test]
