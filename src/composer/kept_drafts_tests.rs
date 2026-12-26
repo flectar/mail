@@ -75,7 +75,7 @@ fn quitting_keeps_a_message_with_half_a_recipient() {
     let session = setup.composers.in_app().unwrap();
     let host = session.host().unwrap();
     host.ui().set_subject("Plans".into());
-    save_open_messages();
+    save_open_messages(crate::mail::COMPOSE_IMAGES_WAIT);
     let saved = drafts(&setup, &core);
     assert_eq!(saved.len(), 1);
 
@@ -97,7 +97,7 @@ fn a_draft_that_may_be_out_says_so_when_it_opens() {
     setup.app.invoke_open_compose("ben@example.test".into());
     let session = setup.composers.in_app().unwrap();
     session.host().unwrap().ui().set_subject("Plans".into());
-    save_open_messages();
+    save_open_messages(crate::mail::COMPOSE_IMAGES_WAIT);
     let draft_id = drafts(&setup, &core)[0];
     let opened = |uncertain: bool| {
         setup
@@ -1184,7 +1184,7 @@ fn a_message_edited_as_new_is_kept_only_once_it_changes() {
         show_the_sent_message(&setup);
         let session = setup
             .composers
-            .open_from_message(&setup.app, ReaderKey::Main, "edit_as_new")
+            .open_from_message(&setup.app, ReaderKey::Main, "edit_as_new", None)
             .unwrap();
         assert_eq!(session.host().unwrap().ui().get_to(), "ben@example.test");
         // The account adds its copies, and the file arrives.
@@ -1228,7 +1228,7 @@ fn a_message_edited_as_new_is_kept_only_once_it_changes() {
     assert_eq!(kept(&setup, &core), 0, "it was only opened");
     session.keep_now(Upload::Now);
     session.settle_kept();
-    save_open_messages();
+    save_open_messages(crate::mail::COMPOSE_IMAGES_WAIT);
     assert!(drafts(&setup, &core).is_empty());
     session.close();
     slint::platform::update_timers_and_animations();
@@ -1257,7 +1257,7 @@ fn a_message_edited_as_new_is_kept_only_once_it_changes() {
         change(&session);
         pause(&session);
         assert_eq!(kept(&setup, &core), 1, "{what}");
-        save_open_messages();
+        save_open_messages(crate::mail::COMPOSE_IMAGES_WAIT);
         assert_eq!(drafts(&setup, &core).len(), number + 1, "{what}");
         assert!(session.disposed.get(), "{what}");
         slint::platform::update_timers_and_animations();
@@ -1334,7 +1334,7 @@ fn continue_editing_takes_a_draft_out_of_trash() {
     let open = || {
         setup
             .composers
-            .open_from_message(&setup.app, ReaderKey::Main, "edit_draft");
+            .open_from_message(&setup.app, ReaderKey::Main, "edit_draft", None);
         setup.composers.in_app()
     };
 

@@ -23,9 +23,9 @@ use flectar_mail::{
     ImportAccountRow, ImportFailureRow, ImportFindingRow, ImportProfileRow, LocalizedMessage,
     MailAttachment, MailAttachments, MailLabelRow, MailListEntry, MailProfileRow, MailboxRole,
     MailboxRow, MessageDetails, MessagePerson, MotionSettings, OperationRow, ProfileEditor,
-    ProfileMemberRow, ProfileMenu, ReaderUi, SidebarRow, SidebarRowKind, SidebarViewChoice,
-    SidebarViewsUi, SidebarVisibility, StorageUsageRow, SyncDeviceRow, SyncUi, TabsUi,
-    ThreadMessageRow, UnsavedChanges, UnsavedForm,
+    ProfileMemberRow, ProfileMenu, QuickReply, ReaderUi, SidebarRow, SidebarRowKind,
+    SidebarViewChoice, SidebarViewsUi, SidebarVisibility, StorageUsageRow, SyncDeviceRow, SyncUi,
+    TabsUi, ThreadMessageRow, UnsavedChanges, UnsavedForm,
 };
 use i_slint_core::accessibility::{
     AccessibilityAction, AccessibleStringProperty, SupportedAccessibilityAction,
@@ -849,6 +849,14 @@ fn reset(app: &AppWindow) {
     app.global::<ComposerUi>().set_open(false);
     app.global::<FindInText>().set_open(false);
     app.global::<FindInText>().set_replaced(0);
+    let reply = app.global::<QuickReply>();
+    reply.set_offered(false);
+    reply.set_continues(false);
+    reply.set_ready(false);
+    reply.set_written(Default::default());
+    reply.set_recipients(0);
+    reply.set_to(Default::default());
+    reply.set_from(Default::default());
     app.set_calendar_editor_open(false);
     app.global::<CalendarFiles>().set_stage("".into());
     show_agenda(app, &calendar_events());
@@ -1202,6 +1210,38 @@ fn states() -> Vec<State> {
                 .collect(),
             ))
         }),
+        State {
+            desktop_only: true,
+            ..state("mail quick reply", |app| {
+                let reply = app.global::<QuickReply>();
+                reply.set_offered(true);
+                reply.set_written("Thanks, see you on Friday.".into());
+            })
+        },
+        State {
+            desktop_only: true,
+            ..state("mail quick reply to everyone", |app| {
+                let reply = app.global::<QuickReply>();
+                reply.set_offered(true);
+                reply.set_ready(true);
+                reply.set_recipients(1);
+                reply.set_to("Maya Chen, Ben Ortiz".into());
+                reply.set_from("alex.morgan@example.com".into());
+                // Large text leaves an empty field no room in the narrow window.
+                reply.set_written("Thanks, see you on Friday.".into());
+            })
+        },
+        State {
+            desktop_only: true,
+            ..state("mail quick reply continued", |app| {
+                let reply = app.global::<QuickReply>();
+                reply.set_offered(true);
+                reply.set_continues(true);
+                // It keeps the field in the narrow window.
+                reply.set_written("Thanks, see you on Friday.".into());
+                reply.set_draft("Thanks, see you on Friday.".into());
+            })
+        },
         state("message details", |app| {
             // The phone shows the message on a page of its own.
             app.global::<TabsUi>().set_shown_conversation(true);

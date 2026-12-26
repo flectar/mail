@@ -24,6 +24,7 @@ export component TextEdit inherits Rectangle {
     out property <int> cursor-offset: editor.cursor-position-byte-offset;
     // Whether anything is typed, with a word an input method is still at.
     out property <bool> has-text: root.text != "" || editor.preedit-text != "";
+    out property <bool> has-focus: editor.has-focus;
     callback edited(string);
     callback select-all;
     callback copy;
