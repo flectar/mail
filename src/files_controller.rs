@@ -484,28 +484,8 @@ pub(crate) fn register(
                 }
             drop(scratch);
             let changed = matches!(result, Ok(Output::Status(_) | Output::Link(_)));
-            let mut fresh = None;
-            if let Some(shown) = shown.filter(|_| changed && !dir.offline)
-                && let Some(chosen) = selected.as_ref()
-                && let Some(index) = {
-                    let identities = dir.entries.iter().map(|entry| dir.identity(entry));
-                    place_of(identities, &chosen.identity, dir.moved.as_ref())
-                }
-            {
-                let chosen = dir.selection(index);
-                let read = dir.execute(&core, shown, "", "", chosen.as_ref(), None, None).await;
-                fresh = Some(match read {
-                    Ok(ServiceOutput::Preview(ServicePreview::Described(description))) => {
-                        Ok(Output::Described(description))
-                    }
-                    Ok(ServiceOutput::Preview(ServicePreview::Data { data, media, name })) => {
-                        preview(data, &media, &name).await.map(Output::Preview)
-                    }
-                    Ok(_) => Err(String::new()),
-                    Err(error) => Err(error),
-                });
-            }
-            let snapshot = Snapshot::new(dir);
+            let shown = shown.filter(|_| changed && !dir.offline).zip(selected.as_ref());
+            let (snapshot, fresh) = list_and_preview(dir, &core, shown).await;
             let keep = !lists_anew(&action);
             let _ = weak.upgrade_in_event_loop(move |app| {
                 if generation.load(std::sync::atomic::Ordering::SeqCst) != current_generation {
@@ -674,6 +654,37 @@ fn place_of(
     let now = moved.filter(|(was, _)| was == chosen).map(|(_, now)| now);
     let place = |wanted: &str| identities.clone().position(|identity| identity == wanted);
     now.and_then(|now| place(now)).or_else(|| place(chosen))
+}
+
+/// The list after a command, and what the preview shows of the chosen file:
+/// `shown` is the command that reads it again, if it has to be.
+async fn list_and_preview(
+    dir: &mut Directory,
+    core: &flectar_mail_core::Core,
+    shown: Option<(&str, &Selection)>,
+) -> (Snapshot, Option<Result<Output, String>>) {
+    // Reading it is a command too, after which nothing has moved.
+    let moved = dir.moved.take();
+    let mut fresh = None;
+    if let Some((shown, chosen)) = shown {
+        let identities = dir.entries.iter().map(|entry| dir.identity(entry));
+        if let Some(index) = place_of(identities, &chosen.identity, moved.as_ref()) {
+            let chosen = dir.selection(index);
+            let read = dir.execute(core, shown, "", "", chosen.as_ref(), None, None);
+            fresh = Some(match read.await {
+                Ok(ServiceOutput::Preview(ServicePreview::Described(description))) => {
+                    Ok(Output::Described(description))
+                }
+                Ok(ServiceOutput::Preview(ServicePreview::Data { data, media, name })) => {
+                    preview(data, &media, &name).await.map(Output::Preview)
+                }
+                Ok(_) => Err(String::new()),
+                Err(error) => Err(error),
+            });
+        }
+    }
+    dir.moved = moved;
+    (Snapshot::new(dir), fresh)
 }
 
 /// Closes the preview and lets go of what it showed.
@@ -1495,6 +1506,49 @@ mod tests {
         // It went to another folder.
         assert!(show(&["b"], true, Some(("c", "e"))));
         assert_eq!(ui.get_selected(), -1);
+    }
+
+    /// WebDAV takes a renamed folder for another one, and reading its details
+    /// again doesn't lose that.
+    #[test]
+    fn a_renamed_folder_keeps_its_details_and_its_name() {
+        let app = headless_app();
+        let ui = app.global::<FilesUi>();
+        let profile = tempfile::tempdir().unwrap();
+        let runtime = tokio::runtime::Runtime::new().unwrap();
+        let core = runtime.block_on(crate::test_support::start_core(
+            flectar_mail_core::config::Paths::for_tests(profile.path()),
+        ));
+        let folder = |name: &str| {
+            Entry::Remote(files::FileNode {
+                id: format!("https://files.example.com/{name}/"),
+                name: name.into(),
+                ..Default::default()
+            })
+        };
+        let mut dir = Directory {
+            entries: vec![folder("Garden")],
+            ..Default::default()
+        };
+        Snapshot::new(&dir).apply(&app, false);
+        ui.set_selected(0);
+        let chosen = dir.selection(0).unwrap();
+
+        dir.entries = vec![folder("Attic"), folder("Yard")];
+        let now = dir.selection(1).unwrap().identity;
+        dir.moved = Some((chosen.identity.clone(), now));
+        let (snapshot, fresh) = runtime.block_on(list_and_preview(
+            &mut dir,
+            &core,
+            Some(("details", &chosen)),
+        ));
+        assert!(!snapshot.apply(&app, true));
+        let row = ui.get_rows().row_data(ui.get_selected() as usize).unwrap();
+        assert_eq!(row.name, "Yard");
+        let Some(Ok(Output::Described(Description::Details { entry, .. }))) = fresh else {
+            panic!("no details");
+        };
+        assert!(matches!(*entry, Entry::Remote(node) if node.name == "Yard"));
     }
 
     /// A change keeps the chosen file and its preview, and reads again only
