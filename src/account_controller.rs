@@ -1034,15 +1034,17 @@ pub(super) fn reorder_connected_account_rows(
 
 /// Print the message `reader` shows.
 pub(super) fn print_shown_message(
+    app: &AppWindow,
     state: &Rc<RefCell<InboxState>>,
     reader: ReaderKey,
 ) -> Result<(), String> {
-    let html = crate::reader_host::shown_message(state, reader)
-        .ok_or_else(|| "no message is selected".to_owned())?
-        .html
-        .ok_or_else(|| "message body is not ready".to_owned())?;
-    let printable = crate::email_document::export_html(&html, true);
-    open_temporary_html("flectar-mail-print-", &printable)
+    let message = crate::reader_host::shown_message(state, reader)
+        .ok_or_else(|| "no message is selected".to_owned())?;
+    let pictures = crate::reader_host::renderer(state, reader)
+        .map(|renderer| renderer.borrow().pictures_from_the_web())
+        .unwrap_or_default();
+    let page = crate::print_page::of(app, &message, pictures);
+    open_temporary_html("flectar-mail-print-", &page)
 }
 
 /// Open the message `reader` shows in the browser.
@@ -1057,7 +1059,7 @@ pub(super) fn open_shown_message_in_browser(
         .unwrap_or_else(|| preview_document(&message.preview));
     open_temporary_html(
         "flectar-mail-message-",
-        &crate::email_document::export_html(&html, false),
+        &crate::email_document::export_html(&html),
     )
 }
 

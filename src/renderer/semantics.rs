@@ -17,6 +17,35 @@ fn reads_rtl(node: &blitz_dom::Node) -> bool {
         .is_some_and(|s| !s.writing_mode.is_bidi_ltr())
 }
 
+/// These RGBA pixels as a `data:` address.
+fn encoded(pixels: &[u8], width: u32, height: u32) -> Option<String> {
+    use base64::Engine;
+
+    /// Photos of more pixels take too long as a PNG, and too much space.
+    const LARGE: usize = 1024 * 1024;
+    let mut bytes = Vec::new();
+    let (rgba, _) = pixels.as_chunks::<4>();
+    let kind = if rgba.len() > LARGE && rgba.iter().all(|pixel| pixel[3] == u8::MAX) {
+        let rgb: Vec<u8> = rgba.iter().flat_map(|&[r, g, b, _]| [r, g, b]).collect();
+        image::codecs::jpeg::JpegEncoder::new_with_quality(&mut bytes, 90)
+            .encode(&rgb, width, height, image::ExtendedColorType::Rgb8)
+            .ok()?;
+        "jpeg"
+    } else {
+        image::ImageEncoder::write_image(
+            image::codecs::png::PngEncoder::new(&mut bytes),
+            pixels,
+            width,
+            height,
+            image::ExtendedColorType::Rgba8,
+        )
+        .ok()?;
+        "png"
+    };
+    let data = base64::engine::general_purpose::STANDARD.encode(bytes);
+    Some(format!("data:image/{kind};base64,{data}"))
+}
+
 pub(super) fn visible(node: &blitz_dom::Node) -> bool {
     node.primary_styles().is_none_or(|style| {
         !style.clone_display().is_none() && style.clone_visibility() == Visibility::Visible
@@ -596,6 +625,35 @@ impl GpuEmailRenderer {
         counts
     }
 
+    /// The pictures from the web that the message shows, to print with it.
+    pub(crate) fn pictures_from_the_web(&self) -> crate::email_document::Pictures {
+        let mut pictures = crate::email_document::Pictures::new();
+        let Some(email) = &self.email else {
+            return pictures;
+        };
+        email.document.visit(|_, node| {
+            let source = node.data.attr(local_name!("src")).unwrap_or("");
+            if !crate::email_document::is_remote(source)
+                || pictures.contains_key(source)
+                || !visible(node)
+            {
+                return;
+            }
+            let raster = node
+                .element_data()
+                .and_then(|element| element.raster_image_data());
+            if let Some(raster) = raster
+                && let Some(data) =
+                    encoded(raster.data.data(), raster.pixel_width, raster.pixel_height)
+            {
+                let width = raster.width;
+                let picture = crate::email_document::Picture { data, width };
+                pictures.insert(source.to_owned(), picture);
+            }
+        });
+        pictures
+    }
+
     pub fn image_placeholders(&self) -> Vec<crate::ReaderImage> {
         let mut items = Vec::new();
         self.missing_images(|node, state| {
@@ -740,5 +798,33 @@ impl GpuEmailRenderer {
             }
         }
         html
+    }
+}
+
+#[cfg(test)]
+mod picture_tests {
+    use super::*;
+    use base64::Engine;
+
+    fn decoded(address: &str, kind: &str) -> image::RgbaImage {
+        let data = address
+            .strip_prefix(&format!("data:image/{kind};base64,"))
+            .unwrap();
+        let bytes = base64::engine::general_purpose::STANDARD
+            .decode(data)
+            .unwrap();
+        image::load_from_memory(&bytes).unwrap().to_rgba8()
+    }
+
+    #[test]
+    fn pictures_keep_their_size_and_transparency() {
+        let pixels = [255, 0, 0, 255, 0, 0, 255, 128];
+        let logo = decoded(&encoded(&pixels, 2, 1).unwrap(), "png");
+        assert_eq!(logo.dimensions(), (2, 1));
+        assert_eq!(logo.into_raw(), pixels);
+
+        let photo = [90, 120, 60, 255].repeat(1200 * 900);
+        let photo = decoded(&encoded(&photo, 1200, 900).unwrap(), "jpeg");
+        assert_eq!(photo.dimensions(), (1200, 900));
     }
 }
