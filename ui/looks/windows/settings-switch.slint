@@ -1,0 +1,29 @@
+import { AppTheme } from "../../design-system.slint";
+import { TypeScale } from "../../typography.slint";
+import { Switch } from "../../components/controls.slint";
+
+// The switch at the end of a Settings row in the Windows look
+// (docs/design-system.md, Looks): a Switch with its state in words before
+// it, as Windows' Settings shows one. It takes what a Switch takes.
+export component SettingsSwitch inherits HorizontalLayout {
+    in-out property <bool> checked <=> control.checked;
+    in property <bool> enabled <=> control.enabled;
+    in property <string> control-label <=> control.control-label;
+    callback toggled <=> control.toggled;
+
+    // As wide as the word and the switch, like the switch it stands for.
+    horizontal-stretch: 0;
+    alignment: end;
+    spacing: 12px;
+    cross-axis-alignment: center;
+
+    // The switch says its state to a screen reader itself.
+    Text {
+        text: root.checked ? @tr("On") : @tr("Off");
+        color: AppTheme.title;
+        font-size: TypeScale.body;
+        vertical-alignment: center;
+        accessible-role: none;
+    }
+    control := Switch { }
+}

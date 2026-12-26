@@ -1,0 +1,52 @@
+import { HorizontalBox } from "std-widgets.slint";
+import { IconButton } from "controls.slint";
+import { AppTheme, LayoutMetrics } from "../design-system.slint";
+import { Icons } from "../look.slint";
+
+// Error and status text stays selectable, while the explicit action makes
+// copying long protocol diagnostics practical on both pointer and touch UIs.
+export component CopyableDiagnostic inherits Rectangle {
+    in property <string> text;
+    in property <color> text-color;
+    in property <length> font-size;
+
+    height: max(28px, diagnostic-text.preferred-height);
+    background: transparent;
+
+    // The row is exactly as tall as its text or the copy button, so vertical
+    // box padding would cut the text off.
+    HorizontalBox {
+        padding-top: 0px;
+        padding-bottom: 0px;
+        spacing: 6px;
+
+        diagnostic-text := TextInput {
+            horizontal-stretch: 1;
+            text: root.text;
+            color: root.text-color;
+            font-size: root.font-size;
+            vertical-alignment: center;
+            read-only: true;
+            single-line: false;
+            wrap: word-wrap;
+            selection-background-color: AppTheme.text-selection;
+            selection-foreground-color: AppTheme.on-text-selection;
+            accessible-label: root.text;
+        }
+
+        IconButton {
+            width: LayoutMetrics.small-control-height;
+            height: LayoutMetrics.small-control-height;
+            icon: Icons.copy;
+            icon-color: root.text-color;
+            idle-background: transparent;
+            hover-background: AppTheme.accent-soft;
+            tooltip-text: @tr("Copy diagnostics");
+            tooltip-above: true;
+            clicked => {
+                diagnostic-text.select-all();
+                diagnostic-text.copy();
+            }
+        }
+    }
+}

@@ -1,0 +1,86 @@
+import { AppTheme, LayoutMetrics, MotionSettings } from "../../design-system.slint";
+import { TypeScale } from "../../typography.slint";
+import { FocusRing } from "focus-ring.slint";
+import { Icons } from "icons.slint";
+import { Win } from "win.slint";
+
+// What a CheckBox looks like in the Windows look (docs/design-system.md,
+// Looks): WinUI's CheckBox. A 20 px box with a strong outline while clear and
+// the accent while checked, and its label beside it. The focus rectangle
+// goes around both.
+export component CheckBoxFace inherits Rectangle {
+    // The content.
+    in property <string> text;
+    // The state.
+    in property <bool> checked;
+    in property <bool> enabled;
+    in property <bool> hovered;
+    in property <bool> pressed;
+    // Where the pointer last went down.
+    in property <length> press-x;
+    in property <length> press-y;
+    in property <bool> focus-visible;
+
+    // The width that shows the box and its whole label, and the height they
+    // need at the face's width: a check box's row is 32 px.
+    out property <length> content-width: 28px + label.preferred-width;
+    out property <length> content-height: max(32px, label.preferred-height);
+
+    box := Rectangle {
+        x: 0px;
+        y: (parent.height - self.height) / 2;
+        width: 20px;
+        height: 20px;
+        border-radius: LayoutMetrics.corner-radius;
+        border-width: root.checked ? 0px : 1px;
+        border-color: root.enabled && !root.pressed ? Win.strong-stroke : Win.strong-stroke-disabled;
+        // CheckBoxCheckBackgroundFillChecked and Unchecked, at rest, under
+        // the pointer, pressed and disabled.
+        background: root.checked
+            ? (!root.enabled ? Win.accent-disabled
+                : root.pressed ? AppTheme.accent-pressed : root.hovered ? AppTheme.accent-hover : AppTheme.accent)
+            : !root.enabled ? transparent
+            : root.pressed ? Win.alt-pressed : root.hovered ? Win.alt-hover : Win.alt-fill;
+        animate background { duration: 83ms; enabled: MotionSettings.enabled; }
+
+        Image {
+            visible: root.checked;
+            x: (parent.width - self.width) / 2;
+            y: (parent.height - self.height) / 2;
+            width: 12px;
+            height: 12px;
+            source: Icons.check;
+            colorize: !root.enabled ? Win.on-accent-disabled
+                : root.pressed ? Win.on-accent-pressed
+                : root.hovered ? Win.on-accent-hover : Win.on-accent;
+            image-fit: contain;
+            accessible-role: none;
+        }
+    }
+
+    label := Text {
+        x: 28px;
+        width: parent.width - 28px;
+        text: root.text;
+        color: root.enabled ? AppTheme.body : Win.text-disabled;
+        font-size: TypeScale.body;
+        vertical-alignment: center;
+        wrap: word-wrap;
+        accessible-role: none;
+    }
+
+    // CheckBoxFocusVisualMargin: the rectangle's line is 7 px out from the
+    // box and from the label's end, and 3 px out above and below the row.
+    if root.focus-visible : Rectangle {
+        x: -4px;
+        width: root.width + 8px;
+        height: root.height;
+        accessible-role: none;
+
+        FocusRing {
+            radius: LayoutMetrics.corner-radius;
+            around-width: parent.width;
+            around-height: parent.height;
+        }
+    }
+}

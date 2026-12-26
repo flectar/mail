@@ -1,0 +1,45 @@
+import { AppTheme } from "../../design-system.slint";
+import { ThemeUtilities } from "../../theme-utilities.slint";
+import { Win } from "win.slint";
+
+// What a Badge looks like in the Windows look (docs/design-system.md, Looks):
+// WinUI's InfoBadge, a filled pill with 11 px text in white or black. A count
+// is gray, what's current or new the accent, and a problem the critical red.
+export component BadgeFace inherits Rectangle {
+    // The content.
+    in property <string> text;
+    // `neutral`, `accent`, `solid` or `destructive`.
+    in property <string> tone;
+
+    // The width of the whole text.
+    out property <length> content-width <=> label.preferred-width;
+    // The height of a badge in this look, which is also the least it is wide,
+    // and the room it leaves each side of its text.
+    out property <length> natural-height: 16px;
+    out property <length> padding-x: 5px;
+
+    // SystemFillColorSolidNeutral is the gray. In the light theme it is
+    // #8a8a8a, on which white text has 3.5:1 of the 4.5:1 it should.
+    private property <color> fill: Win.contrast || root.tone == "accent" || root.tone == "solid" ? AppTheme.accent
+        : root.tone == "destructive" ? AppTheme.destructive
+        : AppTheme.dark ? #9d9d9d : #767676;
+
+    // Filling the control by percentage is what makes Slint build the face
+    // into its control.
+    width: 100%;
+    height: 100%;
+    border-radius: self.height / 2;
+    background: root.fill;
+
+    label := Text {
+        x: (parent.width - self.width) / 2;
+        width: min(self.preferred-width, parent.width - 8px);
+        text: root.text;
+        color: Win.contrast ? Win.on-accent : ThemeUtilities.contrasting-foreground(root.fill);
+        font-size: 0.9167rem;
+        font-weight: 400;
+        vertical-alignment: center;
+        overflow: elide;
+        accessible-role: none;
+    }
+}

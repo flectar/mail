@@ -1,0 +1,19 @@
+import { TypeScale } from "../../typography.slint";
+import { M3 } from "m3.slint";
+
+// A sidebar row's unread count in the Material look (docs/design-system.md,
+// Looks): the number at the end of a navigation drawer's item, in the label's
+// own type (NavigationDrawerTokens.LargeBadgeLabelFont). It takes what a
+// Badge takes.
+export component SidebarCount inherits Text {
+    // `neutral`, or `accent` on the selected row, where it has the color and
+    // the weight of the row's label.
+    in property <string> tone;
+
+    color: root.tone == "accent" ? M3.on-secondary-container : M3.on-surface-variant;
+    font-size: TypeScale.body;
+    font-weight: root.tone == "accent" ? 700 : 500;
+    horizontal-alignment: right;
+    vertical-alignment: center;
+    overflow: elide;
+}

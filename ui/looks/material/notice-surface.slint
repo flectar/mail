@@ -1,0 +1,20 @@
+import { M3 } from "m3.slint";
+
+// What a notice at the foot of the main window stands on in the Material look
+// (docs/design-system.md, Looks): Material 3's snackbar (SnackbarTokens), the
+// inverse surface with extra small corners at elevation level 3. Its action
+// has one color whatever it is for. Whoever shows it places it and puts the
+// words in, in the colors it gives.
+export component NoticeSurface inherits Rectangle {
+    out property <color> ink: M3.inverse-on-surface;
+    out property <color> action-ink: M3.inverse-primary;
+    out property <color> error-ink: M3.inverse-primary;
+    // The state layer of what is on it (StateLayerTokens).
+    out property <color> hover: M3.inverse-on-surface.with-alpha(0.08);
+
+    border-radius: M3.corner-extra-small;
+    background: M3.inverse-surface;
+    drop-shadow-blur: 12px;
+    drop-shadow-offset-y: 4px;
+    drop-shadow-color: #00000040;
+}

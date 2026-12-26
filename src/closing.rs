@@ -1,0 +1,325 @@
+//! The work the app does as it closes, however it ends.
+//!
+//! `run` has it done once its event loop has ended. On macOS the app can end
+//! without that: Quit in the menu bar, Command-Q, Quit in the Dock and
+//! logging out have AppKit end the process itself, and nothing after the
+//! event loop runs (#1277). AppKit tells the app first, which is where
+//! `terminate(_:)`'s documentation puts this work.
+//!
+//! Windows tells every top-level window as the session ends, and ends the
+//! app once they have answered. On Linux the app is sent SIGTERM, which ends
+//! a process that doesn't listen for it.
+
+use std::cell::RefCell;
+use std::time::Duration;
+
+/// How long messages still waiting out their undo delay may take to leave as
+/// the app closes. Those that don't leave at the next start.
+const SEND_LIMIT: Duration = Duration::from_secs(10);
+
+type Work = Box<dyn FnOnce(Duration)>;
+
+thread_local! {
+    static WORK: RefCell<Option<Work>> = const { RefCell::new(None) };
+}
+
+/// Have `work` done as the app closes, given how long messages may take to
+/// leave. It outlives the caller on macOS, so it holds the app's state weakly.
+pub(crate) fn prepare(work: impl FnOnce(Duration) + 'static) {
+    WORK.with(|slot| *slot.borrow_mut() = Some(Box::new(work)));
+    #[cfg(target_os = "macos")]
+    macos::finish_with_the_app();
+    #[cfg(target_os = "windows")]
+    windows::finish_with_the_session();
+}
+
+/// The app is closing: do the work, unless it is done.
+pub(crate) fn finish() {
+    finish_within(SEND_LIMIT);
+}
+
+fn finish_within(send_limit: Duration) {
+    if let Some(work) = WORK.with(|slot| slot.borrow_mut().take()) {
+        work(send_limit);
+    }
+}
+
+/// Call `quit` on the window's thread when the system ends the app, as it does
+/// when the person logs out or the computer shuts down.
+#[cfg(linux_desktop)]
+pub(crate) fn quit_when_told(
+    runtime: &tokio::runtime::Handle,
+    quit: impl FnOnce() + Send + 'static,
+) {
+    once_told(runtime, move || {
+        let _ = slint::invoke_from_event_loop(quit);
+    });
+}
+
+#[cfg(linux_desktop)]
+fn once_told(runtime: &tokio::runtime::Handle, end: impl FnOnce() + Send + 'static) {
+    use tokio::signal::unix::{SignalKind, signal};
+
+    // Listening needs the runtime.
+    let _runtime = runtime.enter();
+    let mut told = match signal(SignalKind::terminate()) {
+        Ok(told) => told,
+        Err(error) => {
+            tracing::warn!(%error, "the app can't tell when the session ends");
+            return;
+        }
+    };
+    runtime.spawn(async move {
+        if told.recv().await.is_none() {
+            return;
+        }
+        tracing::info!("told to end");
+        end();
+        // An app that hangs ends when it is told again, as it would if it
+        // didn't listen. What was written is kept already.
+        if told.recv().await.is_some() {
+            std::process::exit(128 + libc::SIGTERM);
+        }
+    });
+}
+
+#[cfg(all(look_library, target_os = "macos"))]
+pub(crate) use macos::as_appkit_ends_the_app;
+#[cfg(target_os = "macos")]
+pub(crate) use macos::stay_open_while;
+
+#[cfg(target_os = "macos")]
+mod macos {
+    use block2::RcBlock;
+    use objc2::runtime::{AnyObject, Sel};
+    use objc2::{MainThreadMarker, sel};
+    use objc2_app_kit::{
+        NSApplication, NSApplicationTerminateReply, NSApplicationWillTerminateNotification,
+    };
+    use objc2_foundation::{NSNotification, NSNotificationCenter};
+    use std::cell::RefCell;
+    use std::ptr::NonNull;
+
+    thread_local! {
+        static STAYS: RefCell<Option<Box<dyn Fn() -> bool>>> = const { RefCell::new(None) };
+    }
+
+    /// Have AppKit ask `stays` before it ends the app, which stays open while
+    /// the answer is yes, as an app with an unsaved document does.
+    pub(crate) fn stay_open_while(stays: impl Fn() -> bool + 'static) {
+        extern "C-unwind" fn should_terminate(
+            _delegate: *mut AnyObject,
+            _selector: Sel,
+            _app: *mut AnyObject,
+        ) -> NSApplicationTerminateReply {
+            let stays = STAYS.with_borrow(|stays| stays.as_ref().is_some_and(|stays| stays()));
+            if stays {
+                NSApplicationTerminateReply::TerminateCancel
+            } else {
+                NSApplicationTerminateReply::TerminateNow
+            }
+        }
+
+        let Some(main_thread) = MainThreadMarker::new() else {
+            return;
+        };
+        STAYS.set(Some(Box::new(stays)));
+        // SAFETY: AppKit takes this reply for its question.
+        unsafe {
+            crate::platform::app_delegate::answer(
+                main_thread,
+                sel!(applicationShouldTerminate:),
+                should_terminate,
+            );
+        }
+    }
+
+    /// Call `work` when AppKit is about to end the process.
+    pub(crate) fn as_appkit_ends_the_app(work: impl Fn() + 'static) {
+        let block = RcBlock::new(move |_: NonNull<NSNotification>| work());
+        // SAFETY: the name is AppKit's own constant. AppKit posts it on the
+        // main thread, where the observer without a queue is called too.
+        let observer = unsafe {
+            NSNotificationCenter::defaultCenter().addObserverForName_object_queue_usingBlock(
+                Some(NSApplicationWillTerminateNotification),
+                None,
+                None,
+                &block,
+            )
+        };
+        // The observer lasts as long as the app.
+        std::mem::forget(observer);
+    }
+
+    pub(super) fn finish_with_the_app() {
+        as_appkit_ends_the_app(|| {
+            // Messages may still have to leave, so the windows go first, as
+            // the main window does when the app ends itself.
+            if let Some(main_thread) = MainThreadMarker::new() {
+                for window in NSApplication::sharedApplication(main_thread).windows() {
+                    window.orderOut(None);
+                }
+            }
+            super::finish();
+        });
+    }
+}
+
+#[cfg(target_os = "windows")]
+mod windows {
+    use std::cell::Cell;
+    use std::ptr::{null, null_mut};
+    use std::time::Duration;
+    use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
+    use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        CreateWindowExW, DefWindowProcW, RegisterClassW, WM_CLOSE, WM_ENDSESSION, WNDCLASSW,
+        WS_EX_TOOLWINDOW, WS_POPUP,
+    };
+
+    /// Windows gives an app five seconds to answer `WM_ENDSESSION`. Messages
+    /// get three of them, which leaves time for the rest of the work.
+    const SESSION_SEND_LIMIT: Duration = Duration::from_secs(3);
+
+    thread_local! {
+        static LISTENER: Cell<HWND> = const { Cell::new(null_mut()) };
+    }
+
+    /// Do the closing work as the session ends, or when an installer has to
+    /// replace the app. A hidden top-level window hears of both, as the app's
+    /// own windows are gone while it sits in the tray.
+    pub(super) fn finish_with_the_session() {
+        if !LISTENER.get().is_null() {
+            return;
+        }
+        let class: Vec<u16> = "FlectarMailSession\0".encode_utf16().collect();
+        // SAFETY: the class name is NUL-terminated and outlives both calls;
+        // the window procedure lives for the whole process.
+        let window = unsafe {
+            let instance = GetModuleHandleW(null());
+            let info = WNDCLASSW {
+                lpfnWndProc: Some(listen),
+                hInstance: instance,
+                lpszClassName: class.as_ptr(),
+                // SAFETY: an all-zero class is valid for the remaining fields.
+                ..std::mem::zeroed()
+            };
+            // Fails only when the class exists, which creating the window
+            // reports instead.
+            RegisterClassW(&info);
+            // A pop-up without a parent is top level, and without WS_VISIBLE
+            // never shows; the tool window style keeps it off the taskbar.
+            CreateWindowExW(
+                WS_EX_TOOLWINDOW,
+                class.as_ptr(),
+                null(),
+                WS_POPUP,
+                0,
+                0,
+                0,
+                0,
+                null_mut(),
+                null_mut(),
+                instance,
+                null(),
+            )
+        };
+        if window.is_null() {
+            tracing::warn!("the app can't tell when the session ends");
+        }
+        LISTENER.set(window);
+    }
+
+    /// `WM_QUERYENDSESSION`, which asks first, is left to Windows' own
+    /// answer. It agrees at once, as the documentation has apps do that work
+    /// only once `WM_ENDSESSION` comes.
+    unsafe extern "system" fn listen(
+        window: HWND,
+        message: u32,
+        wparam: WPARAM,
+        lparam: LPARAM,
+    ) -> LRESULT {
+        match message {
+            // The window lasts as long as the app, whatever closes the others.
+            WM_CLOSE => 0,
+            // Zero says that the session goes on after all.
+            WM_ENDSESSION if wparam != 0 => {
+                // The process may end as soon as this returns.
+                super::finish_within(SESSION_SEND_LIMIT);
+                // An installer waits for the app to end by itself.
+                let _ = slint::quit_event_loop();
+                0
+            }
+            // SAFETY: forwarding the message as received.
+            _ => unsafe { DefWindowProcW(window, message, wparam, lparam) },
+        }
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+        use std::cell::RefCell;
+        use std::rc::Rc;
+        use windows_sys::Win32::UI::WindowsAndMessaging::{SendMessageW, WM_QUERYENDSESSION};
+
+        #[test]
+        fn the_end_of_the_session_does_the_closing_work() {
+            let done = Rc::new(RefCell::new(Vec::new()));
+            let work = Rc::clone(&done);
+            crate::closing::prepare(move |limit| work.borrow_mut().push(limit));
+            let window = LISTENER.get();
+            assert!(!window.is_null());
+            // SAFETY: messages to a window of this thread, without pointers.
+            let send = |message, wparam| unsafe { SendMessageW(window, message, wparam, 0) };
+            assert_ne!(send(WM_QUERYENDSESSION, 0), 0, "it agrees");
+            assert!(done.borrow().is_empty(), "nothing is done before it ends");
+            // Another app refused, so the session goes on.
+            send(WM_ENDSESSION, 0);
+            assert!(done.borrow().is_empty());
+            assert_eq!(send(WM_ENDSESSION, 1), 0);
+            assert_eq!(*done.borrow(), [SESSION_SEND_LIMIT]);
+            // What follows as the event loop ends has nothing left to do.
+            crate::closing::finish();
+            assert_eq!(done.borrow().len(), 1);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::rc::Rc;
+
+    #[test]
+    fn the_closing_work_is_done_once_with_the_time_it_has() {
+        finish();
+        let done = Rc::new(RefCell::new(Vec::new()));
+        let limits = Rc::clone(&done);
+        WORK.with(|slot| {
+            *slot.borrow_mut() = Some(Box::new(move |limit| limits.borrow_mut().push(limit)));
+        });
+        // What the end of the session does first isn't done again as the
+        // event loop ends after it.
+        let short = Duration::from_secs(3);
+        finish_within(short);
+        finish();
+        assert_eq!(*done.borrow(), [short]);
+    }
+
+    #[cfg(linux_desktop)]
+    #[test]
+    fn the_app_ends_by_itself_when_it_is_told_to() {
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(1)
+            .enable_all()
+            .build()
+            .unwrap();
+        let (told, ended) = std::sync::mpsc::channel();
+        once_told(runtime.handle(), move || told.send(()).unwrap());
+        assert!(ended.try_recv().is_err());
+        // SAFETY: a signal to this process, which listens for it. Without
+        // that, it would end here.
+        assert_eq!(unsafe { libc::kill(libc::getpid(), libc::SIGTERM) }, 0);
+        ended.recv_timeout(Duration::from_secs(10)).unwrap();
+    }
+}

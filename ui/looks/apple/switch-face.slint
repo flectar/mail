@@ -1,0 +1,48 @@
+import { MotionSettings } from "../../design-system.slint";
+import { Apple } from "apple.slint";
+
+// What a Switch looks like in the Apple-style look (docs/design-system.md,
+// Looks): the switch of a Mac's System Settings, a 36 by 16 px capsule, gray
+// while off and the accent while on, with a white knob that is a capsule too
+// and stretches while pressed. On an iPhone it is UIKit's, 63 by 28 px and
+// green while on, which Apple asks to leave as it is
+// (https://developer.apple.com/design/human-interface-guidelines/toggles). One
+// that can't be used is fainter.
+export component SwitchFace inherits Rectangle {
+    // The state.
+    in property <bool> checked;
+    in property <bool> enabled;
+    in property <bool> hovered;
+    in property <bool> pressed;
+    // Where the pointer last went down.
+    in property <length> press-x;
+    in property <length> press-y;
+    in property <bool> focus-visible;
+
+    private property <bool> phone: Platform.os == OperatingSystemType.ios;
+    // The size of a switch in this look.
+    out property <length> natural-width: root.phone ? 63px : 36px;
+    out property <length> natural-height: root.phone ? 28px : 16px;
+
+    private property <color> on: root.phone ? Apple.switch-on : Apple.control-accent;
+    private property <color> off: root.phone ? Apple.switch-off : Apple.track;
+
+    background: root.checked ? (root.enabled ? root.on : root.on.transparentize(1 - (root.phone ? Apple.off-strength : Apple.off-accent-strength)))
+        : root.enabled ? root.off : root.off.transparentize(1 - Apple.off-strength);
+    animate background { duration: 160ms; easing: ease-out; enabled: MotionSettings.enabled; }
+
+    Rectangle {
+        // The knob keeps 2 px from the track's edge.
+        width: (root.phone ? 37px : 20px) + (root.enabled && root.pressed ? 3px : 0px);
+        height: parent.height - 4px;
+        x: root.checked ? parent.width - self.width - 2px : 2px;
+        y: 2px;
+        border-radius: self.height / 2;
+        // White lets a little of a dark track through.
+        background: !Apple.dark ? #ffffff : !root.phone ? #ffffffd8 : root.enabled ? #fffffff4 : #ffffff67;
+        drop-shadow-blur: 3px;
+        drop-shadow-offset-y: 1px;
+        drop-shadow-color: root.phone ? transparent : #00000029;
+        animate x, width { duration: 200ms; easing: ease-out; enabled: MotionSettings.movement; }
+    }
+}

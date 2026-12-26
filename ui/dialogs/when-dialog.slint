@@ -1,0 +1,415 @@
+import { AppTheme, ControlMetrics, LayoutMetrics } from "../design-system.slint";
+import { TypeScale } from "../typography.slint";
+import { Button } from "../components/button.slint";
+import { ToolbarIconButton } from "../components/controls.slint";
+import { DateField } from "../components/date-field.slint";
+import { DateTimeFields } from "../components/date-time-fields.slint";
+import { InputShield } from "../components/input-shield.slint";
+import { TimeField } from "../components/time-field.slint";
+import { DialogBack } from "../dialog-back.slint";
+import { FormCard } from "../components/form-card.slint";
+import { PickerRowArea } from "../components/picker-card.slint";
+import { PopupMenuSpace } from "../components/popup-menu.slint";
+import { FormTitle, Icons, PressSurface } from "../look.slint";
+
+// One preset time in the time picker.
+export struct WhenChoice {
+    // later-today, tomorrow, weekend or next-week for a snooze;
+    // tomorrow-morning, tomorrow-afternoon or monday-morning for a send;
+    // tomorrow, in-3-days or in-a-week for a reply reminder, and none to
+    // drop the one set.
+    kind: string,
+    // When it is, as the row shows it, such as "Sat, Nov 8, 8:00".
+    when: string,
+}
+
+// The time picker Snooze, Schedule send and reply reminders share. Rust
+// works out the preset times when it opens.
+export global WhenUi {
+    in-out property <bool> open: false;
+    // What the time is for: "snooze", "send" or "remind".
+    in property <string> purpose: "snooze";
+    in property <[WhenChoice]> choices: [];
+    // "Pick date and time", prefilled with tomorrow morning: an ISO 8601
+    // date and minutes after midnight. The date can't be before `earliest`,
+    // the day the picker opened.
+    in-out property <string> date;
+    in-out property <int> minutes: -1;
+    in property <string> earliest;
+    // Why the picked date and time were refused: "invalid" or "past", or
+    // empty.
+    in-out property <string> error;
+    callback choose(/* index */ int);
+    callback choose-custom(/* date */ string, /* minutes */ int);
+
+    public pure function label(kind: string) -> string {
+        if kind == "later-today" { return @tr("Later today"); }
+        if kind == "tomorrow" { return @tr("Tomorrow"); }
+        if kind == "weekend" { return @tr("This weekend"); }
+        if kind == "next-week" { return @tr("Next week"); }
+        if kind == "tomorrow-morning" { return @tr("Tomorrow morning"); }
+        if kind == "tomorrow-afternoon" { return @tr("Tomorrow afternoon"); }
+        if kind == "monday-morning" { return @tr("Monday morning"); }
+        if kind == "in-3-days" { return @tr("In 3 days"); }
+        if kind == "in-a-week" { return @tr("In a week"); }
+        if kind == "none" { return @tr("Don't remind me"); }
+        kind
+    }
+}
+
+// Snooze: mail leaves the inbox until a time, on every device with Flectar
+// Mail Sync.
+export global SnoozeUi {
+    // The Snoozed view is shown: its mail offers Unsnooze instead.
+    in property <bool> view: false;
+    // Opens the picker for "row" (a list row, with the rows checked along
+    // with it), "checked" (the checked rows) or "open" (the open mail).
+    callback request(/* source */ string, /* email id */ int);
+    // Brings snoozed mail of "row", "checked" or "open" back now.
+    callback unsnooze(/* source */ string, /* email id */ int);
+}
+
+// Send later: a message waits until a time, then goes out, from any of the
+// user's devices with Flectar Mail Sync.
+export global SendLaterUi {
+    // When the open draft goes out, as shown, or empty when it is not
+    // scheduled.
+    in property <string> open-send-time;
+    // The open draft's send failed: why.
+    in property <string> open-send-error;
+    // Its send may have gone out: the mail server never confirmed it, so it
+    // isn't sent again unless the user says so.
+    in property <bool> open-send-uncertain;
+    // Its send was tried and is tried again by itself, as after a sign-in
+    // the server refused: open-send-error says why it hasn't gone out yet.
+    in property <bool> open-send-waiting;
+    // The open scheduled draft: pick another time, send it now, or make it
+    // a plain draft again.
+    callback change-time();
+    callback send-now();
+    callback cancel();
+}
+
+// "Remind me if no reply": unless someone replies by a time the user chose,
+// the conversation comes back to the top of the inbox, on every device with
+// Flectar Mail Sync.
+export global ReminderUi {
+    // The open conversation's reminder, as shown, or empty; whether its time
+    // came with no reply; and whether it has mail the user sent, which a
+    // reminder can wait on.
+    in property <string> open-remind-time;
+    in property <bool> open-due;
+    in property <bool> can-remind;
+    // Pick when the open conversation reminds the user.
+    callback remind-open();
+    // End the open conversation's reminder: done waiting, or no longer
+    // wanted.
+    callback dismiss();
+}
+
+// "Pick date and time": the date and time fields, side by side or one under
+// the other when the row is too narrow for both, as in the event editor.
+// What is wrong with them shows under them, and the picker's button comes
+// last.
+component WhenFields inherits VerticalLayout {
+    in property <bool> compact;
+    // What the button says, such as "Snooze".
+    in property <string> confirm;
+
+    private property <length> field-height: root.compact ? LayoutMetrics.touch-target : LayoutMetrics.medium-control-height;
+    // The room each field needs for its text, its padding and its button.
+    private property <length> date-room: date-probe.preferred-width + 24px + root.field-height;
+    private property <length> time-room: max(time-probe.preferred-width, wide-time-probe.preferred-width) + 24px + root.field-height;
+    private property <bool> stacked: fields.width < root.date-room + root.time-room + 8px;
+
+    // Reads what was typed and asks for that time, or moves to the field
+    // whose text isn't a date or a time, which then says why.
+    function pick() {
+        let date-read = date-field.commit();
+        let time-read = time-field.commit();
+        if !date-read {
+            date-field.focus();
+        } else if !time-read {
+            time-field.focus();
+        } else {
+            WhenUi.choose-custom(WhenUi.date, WhenUi.minutes);
+        }
+    }
+
+    fields := Rectangle {
+        height: root.stacked ? 2 * root.field-height + 8px : root.field-height;
+
+        date-probe := Text {
+            x: 0px;
+            y: 0px;
+            visible: false;
+            text: DateTimeFields.format-date("2026-09-30", DateTimeFields.revision);
+            font-size: TypeScale.body;
+        }
+        time-probe := Text {
+            x: 0px;
+            y: 0px;
+            visible: false;
+            text: DateTimeFields.format-time(22 * 60 + 58, DateTimeFields.revision);
+            font-size: TypeScale.body;
+        }
+        // Zeros are wider than most digits.
+        wide-time-probe := Text {
+            x: 0px;
+            y: 0px;
+            visible: false;
+            text: DateTimeFields.format-time(20 * 60, DateTimeFields.revision);
+            font-size: TypeScale.body;
+        }
+
+        date-field := DateField {
+            x: 0px;
+            y: 0px;
+            width: root.stacked ? parent.width : parent.width - time-field.width - 8px;
+            height: root.field-height;
+            value <=> WhenUi.date;
+            earliest: WhenUi.earliest;
+            label: @tr("Date");
+            picker-label: @tr("Choose date");
+            compact: root.compact;
+            edited => { WhenUi.error = ""; }
+            accepted => { root.pick(); }
+        }
+
+        time-field := TimeField {
+            x: root.stacked ? 0px : parent.width - self.width;
+            y: root.stacked ? root.field-height + 8px : 0px;
+            // Two fifths of the row, within what each field needs.
+            width: root.stacked ? parent.width
+                : max(root.time-room, min((parent.width - 8px) * 0.4, parent.width - 8px - root.date-room));
+            height: root.field-height;
+            minutes <=> WhenUi.minutes;
+            label: @tr("Time");
+            list-label: @tr("Choose time");
+            compact: root.compact;
+            edited => { WhenUi.error = ""; }
+            accepted => { root.pick(); }
+        }
+    }
+
+    // Kept in place while empty, so that screen readers read a new mistake.
+    Text {
+        height: self.text == "" ? 0px : self.preferred-height + 6px;
+        vertical-alignment: bottom;
+        text: date-field.error != "" ? date-field.error
+            : time-field.error != "" ? time-field.error
+            : WhenUi.error == "past" ? @tr("Choose a time in the future.")
+            : WhenUi.error != "" ? @tr("Enter a date such as {}", DateTimeFields.format-date(DateTimeFields.today, DateTimeFields.revision))
+            : "";
+        color: AppTheme.destructive-text;
+        font-size: TypeScale.caption;
+        wrap: word-wrap;
+        accessible-live-region: polite;
+    }
+
+    // The whole row on a phone, as the picker's other rows.
+    if root.compact : VerticalLayout {
+        padding-top: 8px;
+
+        Button {
+            height: root.field-height;
+            text: root.confirm;
+            primary: true;
+            clicked => { root.pick(); }
+        }
+    }
+
+    if !root.compact : HorizontalLayout {
+        padding-top: 8px;
+        alignment: end;
+
+        Button {
+            width: max(64px, self.content-width);
+            height: root.field-height;
+            text: root.confirm;
+            primary: true;
+            clicked => { root.pick(); }
+        }
+    }
+
+}
+
+export component WhenDialog inherits Rectangle {
+    in property <bool> compact: false;
+
+    private property <int> highlighted: 0;
+    private property <length> row-height: root.compact ? LayoutMetrics.touch-target : 36px;
+    private property <bool> sending: WhenUi.purpose == "send";
+    private property <bool> reminding: WhenUi.purpose == "remind";
+    private property <string> title: root.sending ? @tr("Schedule send")
+        : root.reminding ? @tr("Remind me if no reply")
+        : @tr("Snooze until");
+    private property <string> confirm: root.sending ? @tr("Schedule")
+        : root.reminding ? @tr("Remind me")
+        : @tr("Snooze");
+    private property <image> row-icon: root.sending ? Icons.clock
+        : root.reminding ? Icons.bell
+        : Icons.alarm-clock;
+
+    background: AppTheme.scrim;
+    forward-focus: keys;
+    accessible-role: groupbox;
+    accessible-label: root.title;
+
+    function choose-highlighted() {
+        if root.highlighted < 0 || root.highlighted >= WhenUi.choices.length { return; }
+        WhenUi.open = false;
+        WhenUi.choose(root.highlighted);
+    }
+
+    init => {
+        // Fingers need no mark.
+        root.highlighted = PopupMenuSpace.touch ? -1 : 0;
+        keys.focus();
+    }
+
+    // Android's back and a mouse's back button close it as Escape does.
+    private property <int> back-presses: DialogBack.presses;
+    changed back-presses => { WhenUi.open = false; }
+
+    // A click outside the card closes the picker.
+    InputShield {
+        clicked => { WhenUi.open = false; }
+    }
+
+    card := FormCard {
+        width: root.compact ? root.width - 24px : min(400px, root.width - 32px);
+        height: min(root.height - (root.height < 240px ? 8px : root.compact ? 48px : 64px), self.form-height);
+        form-height: layout.preferred-height;
+        x: (root.width - self.width) / 2;
+        y: (root.height - self.height) / 2;
+        picker: true;
+        clip: true;
+
+        // Swallows clicks so only the backdrop closes the picker.
+        TouchArea { }
+
+        keys := FocusScope {
+            key-pressed(event) => {
+                if event.text == Key.DownArrow {
+                    root.highlighted = min(WhenUi.choices.length - 1, root.highlighted + 1);
+                    return accept;
+                }
+                if event.text == Key.UpArrow {
+                    root.highlighted = max(0, root.highlighted - 1);
+                    return accept;
+                }
+                if event.text == Key.Return {
+                    root.choose-highlighted();
+                    return accept;
+                }
+                if event.text == Key.Escape {
+                    WhenUi.open = false;
+                    return accept;
+                }
+                reject
+            }
+
+            layout := VerticalLayout {
+                padding: 12px;
+                padding-bottom: 14px;
+                spacing: 10px;
+
+                HorizontalLayout {
+                    spacing: 8px;
+                    FormTitle {
+                        text: root.title;
+                        color: AppTheme.title;
+                        vertical-alignment: center;
+                        overflow: elide;
+                        horizontal-stretch: 1;
+                    }
+                    ToolbarIconButton {
+                        compact: root.compact;
+                        icon: Icons.x;
+                        icon-color: AppTheme.secondary;
+                        hover-background: AppTheme.muted-control-bg;
+                        tooltip-text: @tr("Close");
+                        clicked => { WhenUi.open = false; }
+                    }
+                }
+
+                VerticalLayout {
+                    accessible-role: list;
+                    accessible-label: root.title;
+                    for choice[index] in WhenUi.choices : row := PressSurface {
+                        property <bool> lit: index == root.highlighted || hit.pressed;
+                        property <bool> inverse: ControlMetrics.contrast && self.lit;
+
+                        pressed: hit.pressed;
+                        press-x: hit.pressed-x;
+                        press-y: hit.pressed-y;
+                        height: root.row-height;
+                        border-radius: LayoutMetrics.small-radius;
+                        background: self.lit ? card.row-fill : transparent;
+                        HorizontalLayout {
+                            padding-left: 10px;
+                            padding-right: 10px;
+                            spacing: 10px;
+                            Image {
+                                width: LayoutMetrics.icon-size;
+                                source: choice.kind == "none" ? Icons.x : root.row-icon;
+                                colorize: row.inverse ? ControlMetrics.contrast-ink : AppTheme.secondary;
+                                image-fit: contain;
+                                accessible-role: none;
+                            }
+                            Text {
+                                text: WhenUi.label(choice.kind);
+                                color: row.inverse ? ControlMetrics.contrast-ink : AppTheme.heading;
+                                font-size: TypeScale.body;
+                                font-weight: 500;
+                                vertical-alignment: center;
+                                horizontal-stretch: 1;
+                                overflow: elide;
+                                accessible-role: none;
+                            }
+                            Text {
+                                text: choice.when;
+                                color: row.inverse ? ControlMetrics.contrast-ink : row.lit ? card.row-muted : AppTheme.muted;
+                                font-size: TypeScale.secondary;
+                                vertical-alignment: center;
+                                accessible-role: none;
+                            }
+                        }
+                        hit := PickerRowArea {
+                            accessible-role: button;
+                            accessible-label: WhenUi.label(choice.kind) + ", " + choice.when;
+                            accessible-item-index: index;
+                            accessible-action-default => {
+                                root.highlighted = index;
+                                root.choose-highlighted();
+                            }
+                            pointed-at => { root.highlighted = index; }
+                            clicked => {
+                                root.highlighted = index;
+                                root.choose-highlighted();
+                            }
+                        }
+                    }
+                }
+
+                Rectangle {
+                    height: 1px;
+                    background: AppTheme.border-subtle;
+                }
+
+                Text {
+                    text: @tr("Pick date and time");
+                    color: AppTheme.secondary;
+                    font-size: TypeScale.caption;
+                    font-weight: 600;
+                }
+
+                WhenFields {
+                    compact: root.compact;
+                    confirm: root.confirm;
+                }
+            }
+        }
+    }
+}

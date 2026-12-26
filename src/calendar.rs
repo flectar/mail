@@ -1,0 +1,2490 @@
+//! Calendar domain state and its projection into Slint models.
+
+pub(crate) use crate::calendar_editor::EventTimeError;
+use crate::calendar_editor::editor_timestamp;
+#[cfg(test)]
+use crate::calendar_editor::new_event_times;
+use crate::{
+    AppWindow, CalendarAgendaFilterRow, CalendarAgendaRow, CalendarBar, CalendarDay,
+    CalendarEditorCalendars, CalendarEditorForm, CalendarEditorTarget, CalendarEventRow,
+    CalendarSourceRow, CalendarTimedBlock, CalendarWeekDay, I18n,
+    calendar_layout::{self, EventSpan},
+    date_format::{self, DateFormats, DateStyle},
+};
+use chrono::{
+    Datelike, Duration as ChronoDuration, Local, NaiveDate, NaiveDateTime, NaiveTime, TimeZone,
+    Timelike, Utc, Weekday,
+};
+use flectar_mail_core::models::{
+    Account, Address, Calendar, CalendarConnection, CalendarConnectionKind, CalendarEvent,
+    EventAttendee,
+};
+use slint::{ComponentHandle, ModelRc, SharedString, VecModel};
+use std::{
+    collections::{BTreeMap, HashMap, HashSet},
+    rc::Rc,
+};
+
+#[derive(Clone)]
+pub(crate) struct LocalCalendarEvent {
+    pub(crate) id: i32,
+    pub(crate) title: String,
+    pub(crate) date: NaiveDate,
+    pub(crate) occurrence_start: i64,
+    /// The end its calendar gives it: none for an event that takes no time,
+    /// or for an all-day one, its day.
+    pub(crate) given_end: Option<i64>,
+    pub(crate) end: NaiveDateTime,
+    pub(crate) start_minutes: i32,
+    pub(crate) color_index: i32,
+    pub(crate) all_day: bool,
+    pub(crate) account_id: i64,
+    pub(crate) calendar_id: Option<i64>,
+    pub(crate) location: String,
+    pub(crate) organizer: String,
+    pub(crate) description: String,
+    pub(crate) attendees: Vec<EventAttendee>,
+    pub(crate) attendee_addresses: Vec<Address>,
+    pub(crate) join_url: String,
+    /// The event's web page, when it has one.
+    pub(crate) url: String,
+    pub(crate) rsvp_status: String,
+    pub(crate) recurrence: String,
+    pub(crate) status: String,
+    pub(crate) is_local: bool,
+    pub(crate) editable: bool,
+    /// An invitation the user may answer.
+    pub(crate) answerable: bool,
+    /// One that someone else cancelled, which the user may take out of its
+    /// calendar.
+    pub(crate) removable: bool,
+    /// Someone else's, of which only its time shows.
+    pub(crate) private: bool,
+    /// For one occurrence of a repeating event, its RECURRENCE-ID.
+    pub(crate) recurrence_id: Option<i64>,
+}
+
+impl LocalCalendarEvent {
+    /// The editor shows the actual end, not the fallback used to draw an
+    /// event without one. All-day end dates are inclusive here; storage uses
+    /// the following midnight UTC (RFC 5545).
+    pub(crate) fn editor_end(&self) -> NaiveDateTime {
+        let start = self.date.and_time(
+            NaiveTime::from_num_seconds_from_midnight_opt(
+                self.start_minutes.clamp(0, 1439) as u32 * 60,
+                0,
+            )
+            .unwrap_or(NaiveTime::MIN),
+        );
+        let Some(end) = self.given_end else {
+            return start;
+        };
+        if self.all_day {
+            Utc.timestamp_millis_opt(end)
+                .single()
+                .and_then(|end| end.date_naive().pred_opt())
+                .map(|date| date.and_time(NaiveTime::MIN))
+                .unwrap_or(start)
+        } else {
+            Local
+                .timestamp_millis_opt(end)
+                .single()
+                .map(|end| end.naive_local())
+                .unwrap_or(start)
+        }
+    }
+
+    /// Move an untouched end with the start, preserving the current length
+    /// (and hidden seconds). An explicitly edited end is independent.
+    pub(crate) fn edited_times(
+        &self,
+        opened: &LocalCalendarEvent,
+        start: NaiveDateTime,
+        end: NaiveDateTime,
+        end_edited: bool,
+    ) -> Result<(i64, Option<i64>), EventTimeError> {
+        let minutes = start.hour() as i32 * 60 + start.minute() as i32;
+        let moved =
+            start.date() != opened.date || (!opened.all_day && minutes != opened.start_minutes);
+        let starts_at = if !moved {
+            self.occurrence_start
+        } else {
+            editor_timestamp(start, self.all_day, false)?
+        };
+        let opened_end = opened.editor_end();
+        let end_changed = end.date() != opened_end.date()
+            || (!opened.all_day
+                && (end.hour(), end.minute()) != (opened_end.hour(), opened_end.minute()));
+        let ends_at = if !end_edited {
+            self.given_end
+                .map(|end| end - self.occurrence_start + starts_at)
+        } else if end_changed {
+            Some(editor_timestamp(end, self.all_day, true)?)
+        } else {
+            self.given_end
+        };
+        if ends_at.is_some_and(|end| end <= starts_at) {
+            return Err(EventTimeError::EndBeforeStart);
+        }
+        Ok((starts_at, ends_at))
+    }
+
+    /// One of the user's own made here, which they can delete.
+    pub(crate) fn deletable(&self) -> bool {
+        self.is_local && self.editable
+    }
+
+    pub(crate) fn cancelled(&self) -> bool {
+        self.status.eq_ignore_ascii_case("cancelled")
+    }
+
+    /// Its time as the day grids place it: local time, or for an all-day
+    /// event its dates.
+    pub(crate) fn span(&self) -> EventSpan {
+        let start = self.date.and_time(
+            NaiveTime::from_num_seconds_from_midnight_opt(
+                self.start_minutes.clamp(0, 24 * 60 - 1) as u32 * 60,
+                0,
+            )
+            .unwrap_or(NaiveTime::MIN),
+        );
+        EventSpan {
+            start,
+            end: self.end,
+            all_day: self.all_day,
+        }
+    }
+}
+
+#[derive(Clone)]
+pub(crate) struct LocalCalendarAccount {
+    pub(crate) id: i64,
+    pub(crate) name: String,
+    pub(crate) email: String,
+    pub(crate) provider: String,
+    /// A shared mailbox, whose calendars are someone else's.
+    pub(crate) shared: bool,
+}
+
+#[derive(Clone)]
+pub(crate) struct LocalCalendarSource {
+    pub(crate) id: i64,
+    pub(crate) account_id: i64,
+    /// The service the calendar syncs with, named like account providers:
+    /// a CalDAV calendar of a Gmail account is "generic", not "gmail".
+    pub(crate) provider: &'static str,
+    pub(crate) name: String,
+    pub(crate) color: String,
+    pub(crate) read_only: bool,
+    pub(crate) enabled: bool,
+    pub(crate) is_default: bool,
+    pub(crate) last_synced_at: Option<i64>,
+    /// The calendar server connection it syncs through.
+    pub(crate) connection_id: i64,
+    /// Someone else's, where the user may add only events without guests.
+    pub(crate) plain_events_only: bool,
+    /// A CalDAV server says it is someone else's.
+    pub(crate) shared_in: bool,
+}
+
+pub(crate) struct LocalCalendarState {
+    pub(crate) selected_date: NaiveDate,
+    pub(crate) visible_month: NaiveDate,
+    pub(crate) view_mode: String,
+    pub(crate) events: Vec<LocalCalendarEvent>,
+    pub(crate) accounts: Vec<LocalCalendarAccount>,
+    pub(crate) sources: Vec<LocalCalendarSource>,
+    pub(crate) source_rows: Rc<crate::retained_model::RetainedModel<CalendarSourceRow>>,
+    pub(crate) agenda_rows: Rc<crate::retained_model::RetainedModel<CalendarAgendaRow>>,
+    pub(crate) agenda_filters: Rc<crate::retained_model::RetainedModel<CalendarAgendaFilterRow>>,
+    // View filters never pause provider sync or change stored calendar visibility.
+    pub(crate) agenda_hidden: HashSet<i64>,
+    /// An event whose details open once the calendar has loaded, as asked
+    /// from the card above an invitation (src/invitation.rs).
+    pub(crate) reveal: Option<i64>,
+    /// A new event the editor opens with once the calendar has loaded, as
+    /// "Create event…" in a message's menu asks (src/event_from_message.rs).
+    pub(crate) prefill: Option<EventPrefill>,
+}
+
+/// A new event made from a message, as the editor opens with it.
+pub(crate) struct EventPrefill {
+    /// The message's account, whose calendar the editor picks first.
+    pub(crate) account_id: i64,
+    pub(crate) title: String,
+    pub(crate) times: crate::calendar_editor::EditorFields,
+    /// The people to invite, as the attendees field shows them.
+    pub(crate) attendees: String,
+    pub(crate) notes: String,
+    /// The message's `mid:` address, which the event keeps.
+    pub(crate) link: Option<String>,
+}
+
+impl LocalCalendarState {
+    pub(crate) fn new(today: NaiveDate) -> Self {
+        Self {
+            selected_date: today,
+            visible_month: first_of_month(today),
+            view_mode: "week".to_owned(),
+            events: Vec::new(),
+            accounts: Vec::new(),
+            sources: Vec::new(),
+            source_rows: Rc::default(),
+            agenda_rows: Rc::default(),
+            agenda_filters: Rc::default(),
+            agenda_hidden: HashSet::new(),
+            reveal: None,
+            prefill: None,
+        }
+    }
+
+    /// Whether the account is a shared mailbox, whose calendars are someone
+    /// else's.
+    pub(crate) fn is_someone_elses(&self, account_id: i64) -> bool {
+        self.accounts
+            .iter()
+            .any(|account| account.id == account_id && account.shared)
+    }
+
+    /// Whether the event is in a calendar of a shared mailbox, rather than
+    /// known from its mail alone.
+    pub(crate) fn in_someone_elses_calendar(&self, event: &LocalCalendarEvent) -> bool {
+        event.calendar_id.is_some() && self.is_someone_elses(event.account_id)
+    }
+
+    pub(crate) fn navigate(&mut self, scope: &str, direction: i32) {
+        if scope == "month" || matches!(self.view_mode.as_str(), "month" | "agenda") {
+            self.visible_month = shift_month(self.visible_month, direction);
+            if matches!(self.view_mode.as_str(), "month" | "agenda") {
+                self.selected_date = self.visible_month;
+            }
+        } else {
+            self.selected_date += ChronoDuration::days(i64::from(direction) * 7);
+            self.visible_month = first_of_month(self.selected_date);
+        }
+    }
+
+    pub(crate) fn set_view(&mut self, view: &str) {
+        self.view_mode = match view {
+            "month" => "month",
+            "agenda" => "agenda",
+            _ => "week",
+        }
+        .to_owned();
+        if self.view_mode == "week" {
+            self.visible_month = first_of_month(self.selected_date);
+        } else if first_of_month(self.selected_date) != self.visible_month {
+            self.selected_date = self.visible_month;
+        }
+    }
+}
+
+pub(crate) fn calendar_accounts(accounts: &[Account]) -> Vec<LocalCalendarAccount> {
+    accounts
+        .iter()
+        .map(|account| LocalCalendarAccount {
+            id: account.id,
+            name: account.label().to_owned(),
+            email: account.email.clone(),
+            provider: account.provider.as_str().to_owned(),
+            shared: account.shared,
+        })
+        .collect()
+}
+
+pub(crate) fn calendar_sources(calendars: Vec<Calendar>) -> Vec<LocalCalendarSource> {
+    calendars
+        .into_iter()
+        .map(|calendar| LocalCalendarSource {
+            connection_id: calendar.connection_id,
+            plain_events_only: calendar.plain_events_only,
+            shared_in: calendar.shared_in && calendar.kind == CalendarConnectionKind::Generic,
+            id: calendar.id,
+            account_id: calendar.account_id,
+            provider: match calendar.kind {
+                CalendarConnectionKind::Google => "gmail",
+                CalendarConnectionKind::Microsoft => "microsoft",
+                CalendarConnectionKind::Generic => "generic",
+                CalendarConnectionKind::Jmap => "jmap",
+                CalendarConnectionKind::Exchange => "exchange",
+            },
+            name: calendar.display_name.unwrap_or_default(),
+            color: calendar.color.unwrap_or_default(),
+            read_only: calendar.read_only,
+            enabled: calendar.enabled,
+            is_default: calendar.is_default,
+            last_synced_at: calendar.last_synced_at,
+        })
+        .collect()
+}
+
+/// Snapshot the editor's destinations so a background refresh cannot change
+/// what its selected index means. A new event may go to any enabled calendar
+/// it can write to, or stay on this device, and starts in a default calendar
+/// of the user's own: those of others, such as a shared mailbox, come after
+/// theirs, and after this device when they have none. An event edited stays
+/// where it is: in its calendar, or, saved with an account but no calendar, in
+/// the calendar an edit sends it to.
+/// `paused` are the connections whose sync is off in Settings.
+pub(crate) fn editor_targets(
+    state: &LocalCalendarState,
+    editing: Option<&LocalCalendarEvent>,
+    paused: &HashSet<i64>,
+    calendar_label: &str,
+    local_label: &str,
+) -> Vec<CalendarEditorTarget> {
+    let target = |source: &LocalCalendarSource| {
+        let name = if source.name.is_empty() {
+            calendar_label
+        } else {
+            &source.name
+        };
+        let account = state
+            .accounts
+            .iter()
+            .find(|account| account.id == source.account_id)
+            .map(|account| account.email.as_str())
+            .unwrap_or_default();
+        CalendarEditorTarget {
+            calendar_id: source.id.to_string().into(),
+            account_id: source.account_id.to_string().into(),
+            label: if account.is_empty() {
+                name.to_owned()
+            } else {
+                format!("{name} · {account}")
+            }
+            .into(),
+            local: false,
+            paused: paused.contains(&source.connection_id),
+            provider: source.provider.into(),
+            plain_events_only: source.plain_events_only,
+        }
+    };
+    let local = || CalendarEditorTarget {
+        calendar_id: "".into(),
+        // Account zero is deliberately local: a real account without a
+        // calendar id would route to that account's server default.
+        account_id: "0".into(),
+        label: local_label.into(),
+        local: true,
+        paused: false,
+        provider: "".into(),
+        plain_events_only: false,
+    };
+    if let Some(event) = editing {
+        let calendar = match event.calendar_id {
+            Some(id) => state.sources.iter().find(|source| source.id == id),
+            None if event.account_id != 0 => push_destination(state, paused, event.account_id),
+            None => None,
+        };
+        return vec![calendar.map_or_else(local, target)];
+    }
+    let mut sources = state
+        .sources
+        .iter()
+        .filter(|source| source.enabled && !source.read_only)
+        .collect::<Vec<_>>();
+    let someone_elses = |source: &LocalCalendarSource| {
+        state.is_someone_elses(source.account_id) || !may_choose(state, source)
+    };
+    sources.sort_by_key(|source| (someone_elses(source), !source.is_default));
+    let none_of_their_own = sources.first().is_none_or(|source| someone_elses(source));
+    let mut targets = sources.into_iter().map(target).collect::<Vec<_>>();
+    let at = if none_of_their_own { 0 } else { targets.len() };
+    targets.insert(at, local());
+    targets
+}
+
+/// Whether an event may go to the calendar without the user choosing it: the
+/// account's default calendar, or another of the user's own. The core gives an
+/// account whose calendars are all someone else's no default.
+fn may_choose(state: &LocalCalendarState, source: &LocalCalendarSource) -> bool {
+    source.is_default
+        || (!source.shared_in
+            && state
+                .sources
+                .iter()
+                .any(|other| other.account_id == source.account_id && other.is_default))
+}
+
+/// Where an edit sends an event that has an account but no calendar: the
+/// account's default calendar, as the core picks it
+/// (`repo::caldav::default_calendar`, which `caldav::route::destination`
+/// falls back to).
+fn push_destination<'a>(
+    state: &'a LocalCalendarState,
+    paused: &HashSet<i64>,
+    account_id: i64,
+) -> Option<&'a LocalCalendarSource> {
+    state
+        .sources
+        .iter()
+        .filter(|source| source.account_id == account_id && source.enabled && !source.read_only)
+        .filter(|source| may_choose(state, source))
+        .min_by_key(|source| {
+            (
+                !source.is_default,
+                paused.contains(&source.connection_id),
+                source.id,
+            )
+        })
+}
+
+/// What the calendar of the events that only this device has is called.
+fn local_calendar_label(app: &AppWindow) -> SharedString {
+    app.global::<I18n>().invoke_ui_message_calendar(
+        "Local calendar".into(),
+        "".into(),
+        "".into(),
+        "".into(),
+    )
+}
+
+/// Shows the editor's destinations. `connections` are the calendar servers
+/// as Settings lists them now, so a sync just paused there shows at once.
+pub(crate) fn apply_editor_targets(
+    app: &AppWindow,
+    state: &LocalCalendarState,
+    editing: Option<&LocalCalendarEvent>,
+    connections: &[CalendarConnection],
+) {
+    let words = app.global::<I18n>();
+    let calendar_label =
+        words.invoke_ui_message_calendar("Calendar".into(), "".into(), "".into(), "".into());
+    let local_label = local_calendar_label(app);
+    let paused = connections
+        .iter()
+        .filter(|connection| !connection.enabled)
+        .map(|connection| connection.id)
+        .collect();
+    let targets = editor_targets(state, editing, &paused, &calendar_label, &local_label);
+    let microsoft = targets
+        .first()
+        .is_some_and(|target| target.provider == "microsoft");
+    let labels = targets
+        .iter()
+        .map(|target| target.label.clone())
+        .collect::<Vec<_>>();
+    let editor = app.global::<CalendarEditorCalendars>();
+    editor.set_targets(ModelRc::new(VecModel::from(targets)));
+    editor.set_labels(ModelRc::new(VecModel::from(labels)));
+    editor.set_current_index(0);
+    app.global::<CalendarEditorForm>().set_microsoft(microsoft);
+    app.global::<CalendarEditorForm>()
+        .set_most_reminders(if microsoft { 1 } else { 5 });
+}
+
+/// Pick the first calendar of `account_id` in the editor, which a new event
+/// from that account's message goes to first. Default calendars come first,
+/// so it is the account's default one when it has one.
+pub(crate) fn choose_editor_account(app: &AppWindow, account_id: i64) {
+    use slint::Model;
+    let editor = app.global::<CalendarEditorCalendars>();
+    let account = account_id.to_string();
+    let Some((index, target)) = editor
+        .get_targets()
+        .iter()
+        .enumerate()
+        .find(|(_, target)| !target.local && target.account_id.as_str() == account)
+    else {
+        return;
+    };
+    let Ok(index) = i32::try_from(index) else {
+        return;
+    };
+    editor.set_current_index(index);
+    let microsoft = target.provider == "microsoft";
+    let form = app.global::<CalendarEditorForm>();
+    form.set_microsoft(microsoft);
+    form.set_most_reminders(if microsoft { 1 } else { 5 });
+}
+
+/// Map arbitrary provider colors onto the four event palettes currently used
+/// by the Slint calendar. This keeps Google's Birthdays/holiday colors
+/// visually consistent instead of assigning colors from database row ids.
+pub(crate) fn calendar_color_index(color: &str, fallback_id: i64) -> i32 {
+    let parsed = color
+        .strip_prefix('#')
+        .filter(|hex| hex.len() >= 6)
+        .and_then(|hex| u32::from_str_radix(&hex[..6], 16).ok());
+    let Some(rgb) = parsed else {
+        return i32::try_from(fallback_id.rem_euclid(4)).unwrap_or_default();
+    };
+    let sample = (
+        ((rgb >> 16) & 0xff) as i32,
+        ((rgb >> 8) & 0xff) as i32,
+        (rgb & 0xff) as i32,
+    );
+    const PALETTE: [(i32, i32, i32); 4] = [
+        (52, 120, 246),
+        (139, 92, 246),
+        (232, 121, 36),
+        (38, 162, 105),
+    ];
+    PALETTE
+        .iter()
+        .enumerate()
+        .min_by_key(|entry| {
+            let (red, green, blue) = *entry.1;
+            (sample.0 - red).pow(2) + (sample.1 - green).pow(2) + (sample.2 - blue).pow(2)
+        })
+        .map(|(index, _)| index as i32)
+        .unwrap_or_default()
+}
+
+pub(crate) fn core_calendar_event(event: CalendarEvent) -> LocalCalendarEvent {
+    let start = if event.all_day {
+        Utc.timestamp_millis_opt(event.starts_at)
+            .single()
+            .map(|value| value.naive_utc())
+    } else {
+        Local
+            .timestamp_millis_opt(event.starts_at)
+            .single()
+            .map(|value| value.naive_local())
+    }
+    .unwrap_or_else(|| Local::now().naive_local());
+    let attendee_addresses = event
+        .attendees
+        .iter()
+        .map(|attendee| Address {
+            name: attendee.name.clone(),
+            email: attendee.email.clone(),
+        })
+        .collect();
+    let end_ms = event
+        .ends_at
+        .filter(|end| *end > event.starts_at)
+        .unwrap_or_else(|| event.starts_at.saturating_add(1_800_000));
+    let end = if event.all_day {
+        Utc.timestamp_millis_opt(end_ms)
+            .single()
+            .map(|value| value.naive_utc())
+    } else {
+        Local
+            .timestamp_millis_opt(end_ms)
+            .single()
+            .map(|value| value.naive_local())
+    }
+    .unwrap_or(start + ChronoDuration::minutes(30));
+    LocalCalendarEvent {
+        id: i32::try_from(event.id).unwrap_or(i32::MAX),
+        title: event.summary.unwrap_or_default(),
+        date: start.date(),
+        occurrence_start: event.starts_at,
+        given_end: event.ends_at,
+        end,
+        start_minutes: if event.all_day {
+            0
+        } else {
+            start.time().hour() as i32 * 60 + start.time().minute() as i32
+        },
+        color_index: i32::try_from(event.calendar_id.unwrap_or(event.account_id).rem_euclid(4))
+            .unwrap_or_default(),
+        all_day: event.all_day,
+        account_id: event.account_id,
+        calendar_id: event.calendar_id,
+        location: event.location.unwrap_or_default(),
+        organizer: event.organizer.unwrap_or_default(),
+        description: event.description.unwrap_or_default(),
+        attendees: event.attendees,
+        attendee_addresses,
+        join_url: event.join_url.unwrap_or_default(),
+        url: event.url.unwrap_or_default(),
+        rsvp_status: event.rsvp_status.unwrap_or_default(),
+        recurrence: event.rrule.unwrap_or_default(),
+        status: event.status.unwrap_or_default(),
+        is_local: event.is_local,
+        editable: event.editable,
+        answerable: event.answerable,
+        removable: event.removable,
+        private: event.private,
+        recurrence_id: event.recurrence_id,
+    }
+}
+
+pub(crate) fn refresh_calendar_events(
+    core: &crate::mail::CoreMailSource,
+    runtime: &tokio::runtime::Handle,
+    state: &mut LocalCalendarState,
+    accounts: &[Account],
+) -> Result<(), String> {
+    let (start_ms, end_ms) = calendar_range_millis(state.visible_month)?;
+    let (events, calendars) = runtime.block_on(async {
+        tokio::join!(
+            core.load_events(start_ms, end_ms),
+            core.load_calendars(None),
+        )
+    });
+    state.events = events?.into_iter().map(core_calendar_event).collect();
+    state.accounts = calendar_accounts(accounts);
+    state.sources = calendar_sources(calendars?);
+    Ok(())
+}
+
+pub(crate) fn calendar_range_millis(visible_month: NaiveDate) -> Result<(i64, i64), String> {
+    let month_start = first_of_month(visible_month);
+    // Eight days before the month grid's first week, whatever day weeks
+    // start on: that week starts at most six days before the month.
+    let range_start = month_start - ChronoDuration::days(14);
+    let range_end = shift_month(month_start, 2) + ChronoDuration::days(8);
+    let start_ms = Local
+        .from_local_datetime(&range_start.and_time(NaiveTime::MIN))
+        .earliest()
+        .ok_or_else(|| "calendar range has no local start".to_owned())?
+        .timestamp_millis();
+    let end_ms = Local
+        .from_local_datetime(&range_end.and_time(NaiveTime::MIN))
+        .latest()
+        .ok_or_else(|| "calendar range has no local end".to_owned())?
+        .timestamp_millis();
+    Ok((start_ms, end_ms))
+}
+
+pub(crate) fn first_of_month(date: NaiveDate) -> NaiveDate {
+    date.with_day(1).unwrap_or(date)
+}
+
+/// The first day of the week `date` is in, for weeks that start on
+/// `first_weekday`.
+pub(crate) fn start_of_week(date: NaiveDate, first_weekday: Weekday) -> NaiveDate {
+    date - ChronoDuration::days(date.weekday().days_since(first_weekday) as i64)
+}
+
+/// The ISO 8601 number of the week that starts on `week_start`: that of its
+/// Monday, so that a week starting on Sunday or Saturday takes the number of
+/// most of its days.
+pub(crate) fn week_number(week_start: NaiveDate) -> u32 {
+    let monday =
+        week_start + ChronoDuration::days(Weekday::Mon.days_since(week_start.weekday()) as i64);
+    monday.iso_week().week()
+}
+
+pub(crate) fn shift_month(date: NaiveDate, delta: i32) -> NaiveDate {
+    let month_index = date.year() * 12 + date.month0() as i32 + delta;
+    let year = month_index.div_euclid(12);
+    let month = month_index.rem_euclid(12) as u32 + 1;
+    NaiveDate::from_ymd_opt(year, month, 1).unwrap_or(date)
+}
+
+fn calendar_period_title(formats: &DateFormats, state: &LocalCalendarState) -> String {
+    if matches!(state.view_mode.as_str(), "month" | "agenda") {
+        return formats.date(DateStyle::MonthYear, state.visible_month);
+    }
+    let start = start_of_week(state.selected_date, formats.first_weekday());
+    formats.date_range(start, start + ChronoDuration::days(6))
+}
+
+#[derive(Debug, PartialEq, Eq)]
+struct AgendaOccurrence {
+    event_index: usize,
+    date: NaiveDate,
+    start_minutes: i32,
+    end_minutes: i32,
+}
+
+/// The events the grids show, keyed by their place in `state.events`, with
+/// their spans. Events of paused calendars stay out.
+fn shown_spans(state: &LocalCalendarState) -> Vec<(usize, EventSpan)> {
+    let paused: HashSet<i64> = state
+        .sources
+        .iter()
+        .filter(|source| !source.enabled)
+        .map(|source| source.id)
+        .collect();
+    state
+        .events
+        .iter()
+        .enumerate()
+        .filter(|(_, event)| !event.calendar_id.is_some_and(|id| paused.contains(&id)))
+        .map(|(index, event)| (index, event.span()))
+        .collect()
+}
+
+/// The part of `date` each event takes, all-day events first, then by
+/// start, the earlier end first.
+fn day_occurrences(
+    state: &LocalCalendarState,
+    spans: &[(usize, EventSpan)],
+    date: NaiveDate,
+) -> Vec<AgendaOccurrence> {
+    let mut occurrences: Vec<_> = spans
+        .iter()
+        .filter(|(_, span)| span.covers(date))
+        .map(|&(event_index, span)| {
+            let (start, end) = span.minutes_on(date);
+            AgendaOccurrence {
+                event_index,
+                date,
+                start_minutes: start as i32,
+                end_minutes: end as i32,
+            }
+        })
+        .collect();
+    occurrences.sort_by_key(|occurrence| {
+        let event = &state.events[occurrence.event_index];
+        (
+            !event.all_day,
+            occurrence.start_minutes,
+            event.end,
+            event.id,
+        )
+    });
+    occurrences
+}
+
+/// Split intervals at local midnight, clipping to the requested month. The
+/// exclusive end prevents an all-day or midnight-ending event gaining a day.
+fn agenda_occurrences(state: &LocalCalendarState) -> BTreeMap<NaiveDate, Vec<AgendaOccurrence>> {
+    let start = first_of_month(state.visible_month);
+    let end = shift_month(start, 1);
+    let spans: Vec<_> = shown_spans(state)
+        .into_iter()
+        .filter(|(index, _)| {
+            !state
+                .agenda_hidden
+                .contains(&state.events[*index].calendar_id.unwrap_or(-1))
+        })
+        .collect();
+    let mut days = BTreeMap::new();
+    let mut date = start;
+    while date < end {
+        let occurrences = day_occurrences(state, &spans, date);
+        if !occurrences.is_empty() {
+            days.insert(date, occurrences);
+        }
+        date += ChronoDuration::days(1);
+    }
+    days
+}
+
+/// A time of day from minutes after midnight, up to 1440 for the day's end.
+fn minute_label(formats: &DateFormats, minutes: i32) -> String {
+    let minutes = minutes.clamp(0, 24 * 60) as u32;
+    formats.time(minutes / 60, minutes % 60)
+}
+
+pub(crate) fn apply_agenda(
+    app: &AppWindow,
+    state: &LocalCalendarState,
+    today: NaiveDate,
+    time: NaiveTime,
+) {
+    let mut days = agenda_occurrences(state);
+    // Count occurrences once in the toolbar, even when they span several days.
+    let event_count = days
+        .values()
+        .flatten()
+        .map(|row| row.event_index)
+        .collect::<HashSet<_>>()
+        .len();
+    let month_start = first_of_month(state.visible_month);
+    if event_count > 0 && today >= month_start && today < shift_month(month_start, 1) {
+        days.entry(today).or_default();
+    }
+    let now_minutes = minute_of_day(time);
+    let formats = date_format::current();
+    let mut rows = Vec::new();
+    let mut anchor = 0;
+    let mut height = 0;
+    let mut anchored = false;
+    let mut event_rows = HashMap::new();
+    for (date, occurrences) in days {
+        if !anchored && date >= state.selected_date {
+            anchor = height;
+            anchored = true;
+        }
+        let iso_date = date.format("%Y-%m-%d").to_string();
+        rows.push(CalendarAgendaRow {
+            key: format!("day:{date}").into(),
+            kind: "day".into(),
+            iso_date: iso_date.clone().into(),
+            date_label: formats.date(DateStyle::WeekdayDayMonth, date).into(),
+            is_today: date == today,
+            count: occurrences.len() as i32,
+            ..Default::default()
+        });
+        height += 68;
+        let mut now_shown = date != today;
+        let now_row = || CalendarAgendaRow {
+            key: format!("now:{date}").into(),
+            kind: "now".into(),
+            iso_date: iso_date.clone().into(),
+            time_label: minute_label(&formats, now_minutes).into(),
+            ..Default::default()
+        };
+        for occurrence in occurrences {
+            let event = &state.events[occurrence.event_index];
+            if !now_shown && !event.all_day && occurrence.start_minutes >= now_minutes {
+                rows.push(now_row());
+                height += 68;
+                now_shown = true;
+            }
+            rows.push(CalendarAgendaRow {
+                key: format!("event:{date}:{}:{}", event.id, event.occurrence_start).into(),
+                kind: "event".into(),
+                iso_date: iso_date.clone().into(),
+                time_label: if event.all_day {
+                    app.global::<I18n>().invoke_calendar_all_day()
+                } else {
+                    minute_label(&formats, occurrence.start_minutes).into()
+                },
+                end_label: if event.all_day {
+                    "".into()
+                } else {
+                    minute_label(&formats, occurrence.end_minutes).into()
+                },
+                event: event_rows
+                    .entry(occurrence.event_index)
+                    .or_insert_with(|| event_row(app, state, &formats, event))
+                    .clone(),
+                ..Default::default()
+            });
+            height += 68;
+        }
+        if !now_shown {
+            rows.push(now_row());
+            height += 68;
+        }
+    }
+    if !anchored && event_count > 0 {
+        anchor = height;
+    }
+    if event_count > 0 {
+        rows.push(CalendarAgendaRow {
+            key: "end".into(),
+            kind: "end".into(),
+            ..Default::default()
+        });
+    }
+    let mut offset = 0;
+    let mut previous = -1;
+    for (index, row) in rows.iter_mut().enumerate() {
+        row.offset = offset as f32;
+        row.previous_event = previous;
+        offset += 68;
+        if row.kind == "event" {
+            previous = index as i32;
+        }
+    }
+    let mut next = -1;
+    for (index, row) in rows.iter_mut().enumerate().rev() {
+        row.next_event = next;
+        if row.kind == "event" {
+            next = index as i32;
+        }
+    }
+    let mut filters = vec![CalendarAgendaFilterRow {
+        id: -1,
+        name: local_calendar_label(app),
+        checked: !state.agenda_hidden.contains(&-1),
+        ..Default::default()
+    }];
+    filters.extend(
+        state
+            .sources
+            .iter()
+            .filter(|source| source.enabled)
+            .map(|source| CalendarAgendaFilterRow {
+                id: i32::try_from(source.id).unwrap_or(i32::MAX),
+                name: if source.name.is_empty() {
+                    app.global::<I18n>().invoke_ui_message_calendar(
+                        "Calendar".into(),
+                        "".into(),
+                        "".into(),
+                        "".into(),
+                    )
+                } else {
+                    source.name.clone().into()
+                },
+                account: state
+                    .accounts
+                    .iter()
+                    .find(|account| account.id == source.account_id)
+                    .map(|account| account.email.clone())
+                    .unwrap_or_default()
+                    .into(),
+                color_index: calendar_color_index(&source.color, source.id),
+                checked: !state.agenda_hidden.contains(&source.id),
+            }),
+    );
+    app.set_calendar_agenda_filter_count(
+        filters.iter().filter(|filter| !filter.checked).count() as i32
+    );
+    state
+        .agenda_filters
+        .reconcile_by(filters, |row| row.id, PartialEq::eq);
+    state
+        .agenda_rows
+        .reconcile_by(rows, |row| row.key.clone(), PartialEq::eq);
+    app.set_calendar_agenda_rows(Rc::clone(&state.agenda_rows).into());
+    app.set_calendar_agenda_filters(Rc::clone(&state.agenda_filters).into());
+    app.set_calendar_agenda_event_count(event_count as i32);
+    app.set_calendar_agenda_anchor(anchor as f32);
+    app.set_calendar_timezone(Local::now().format("UTC%:z").to_string().into());
+}
+
+pub(crate) fn agenda_row_index(rows: ModelRc<CalendarAgendaRow>, key: SharedString) -> i32 {
+    use slint::Model;
+    if key.is_empty() {
+        return -1;
+    }
+    rows.iter()
+        .position(|row| row.kind == "event" && row.key == key)
+        .map(|index| index as i32)
+        .unwrap_or(-1)
+}
+
+fn event_row(
+    app: &AppWindow,
+    state: &LocalCalendarState,
+    formats: &DateFormats,
+    event: &LocalCalendarEvent,
+) -> CalendarEventRow {
+    let source = event
+        .calendar_id
+        .and_then(|calendar_id| state.sources.iter().find(|source| source.id == calendar_id));
+    let account = state
+        .accounts
+        .iter()
+        .find(|account| account.id == event.account_id);
+    // A link back to the email the event was made from opens the email
+    // here, rather than showing as an address.
+    let (url, message_link) = if flectar_mail_core::mid_url::message_id(&event.url).is_some() {
+        (SharedString::default(), event.url.as_str().into())
+    } else {
+        (event.url.as_str().into(), SharedString::default())
+    };
+    CalendarEventRow {
+        id: event.id,
+        editable: event.editable,
+        title: if !event.title.is_empty() {
+            event.title.clone().into()
+        } else if event.private {
+            app.global::<I18n>().invoke_private_event()
+        } else {
+            app.global::<I18n>().invoke_untitled_event()
+        },
+        detail: if event.all_day {
+            let last_day = (event.end - ChronoDuration::nanoseconds(1)).date();
+            if last_day > event.date {
+                format!(
+                    "{} · {}",
+                    app.global::<I18n>().invoke_calendar_all_day(),
+                    formats.date_range(event.date, last_day)
+                )
+                .into()
+            } else {
+                app.global::<I18n>().invoke_calendar_all_day()
+            }
+        } else {
+            let end = if event.end.date() == event.date {
+                formats.time(event.end.hour(), event.end.minute())
+            } else {
+                formats.date_time(DateStyle::Medium, event.end)
+            };
+            formats
+                .range(&minute_label(formats, event.start_minutes), &end)
+                .into()
+        },
+        iso_date: event.date.format("%Y-%m-%d").to_string().into(),
+        date_label: formats.date(DateStyle::WeekdayMedium, event.date).into(),
+        color_index: source
+            .map(|source| calendar_color_index(&source.color, source.id))
+            .unwrap_or(event.color_index),
+        all_day: event.all_day,
+        provider: source
+            .map(|source| source.provider)
+            .or_else(|| account.map(|account| account.provider.as_str()))
+            .unwrap_or("local")
+            .into(),
+        account: account
+            .map(|account| {
+                if account.name == account.email {
+                    account.email.clone()
+                } else {
+                    format!("{} · {}", account.name, account.email)
+                }
+            })
+            .unwrap_or_default()
+            .into(),
+        calendar: match source {
+            Some(source) => source.name.as_str().into(),
+            // No account's: on this device alone (see `editor_targets`).
+            None if event.account_id == 0 => local_calendar_label(app),
+            None => SharedString::default(),
+        },
+        location: event.location.clone().into(),
+        organizer: event.organizer.clone().into(),
+        description: event.description.clone().into(),
+        attendees: guest_list(app, &event.attendees).into(),
+        // Join only by a link the app opens. The event keeps the one it has.
+        join_url: crate::mail_render_projection::external_link(&event.join_url)
+            .unwrap_or_default()
+            .into(),
+        url,
+        message_link,
+        rsvp_status: event.rsvp_status.clone().into(),
+        recurrence: event.recurrence.clone().into(),
+        status: event.status.clone().into(),
+        source: if event.is_local { "local" } else { "provider" }.into(),
+        answerable: event.answerable && !event.cancelled(),
+        someone_elses: state.is_someone_elses(event.account_id),
+        in_shared_calendar: state.in_someone_elses_calendar(event),
+        removable: event.removable,
+        deletable: event.deletable(),
+        recurrence_id: event
+            .recurrence_id
+            .map(|original| original.to_string())
+            .unwrap_or_default()
+            .into(),
+    }
+}
+
+/// Open the details of the event asked for before the calendar loaded, now
+/// that it shows. Its occurrence on the selected day is preferred.
+pub(crate) fn reveal_asked_event(app: &AppWindow, state: &mut LocalCalendarState) {
+    let Some(id) = state.reveal.take() else {
+        return;
+    };
+    let Ok(id) = i32::try_from(id) else {
+        return;
+    };
+    let mut occurrences = state.events.iter().filter(|event| event.id == id);
+    let Some(event) = occurrences
+        .clone()
+        .find(|event| event.date == state.selected_date)
+        .or_else(|| occurrences.next())
+    else {
+        return;
+    };
+    let row = event_row(app, state, &date_format::current(), event);
+    app.set_calendar_reveal_event(row);
+    app.set_calendar_reveal_request(app.get_calendar_reveal_request().wrapping_add(1));
+}
+
+/// An event's guests, one a line, each with their answer in the user's
+/// language.
+fn guest_list(app: &AppWindow, guests: &[EventAttendee]) -> String {
+    let i18n = app.global::<I18n>();
+    guests
+        .iter()
+        .map(|guest| {
+            let identity = guest
+                .name
+                .as_ref()
+                .filter(|name| !name.trim().is_empty())
+                .map(|name| format!("{name} <{}>", guest.email))
+                .unwrap_or_else(|| guest.email.clone());
+            guest
+                .partstat
+                .as_ref()
+                .filter(|answer| !answer.trim().is_empty())
+                .map(|answer| {
+                    let answer = answer.to_ascii_uppercase();
+                    format!("{identity} · {}", i18n.invoke_guest_answer(answer.into()))
+                })
+                .unwrap_or(identity)
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+/// The event rows the grids and day lists show, built once per event
+/// however many bars and lists hold it.
+struct GridRows<'a> {
+    app: &'a AppWindow,
+    state: &'a LocalCalendarState,
+    formats: &'a DateFormats,
+    rows: HashMap<usize, CalendarEventRow>,
+}
+
+impl GridRows<'_> {
+    fn event(&mut self, index: usize) -> CalendarEventRow {
+        let Self {
+            app,
+            state,
+            formats,
+            rows,
+        } = self;
+        rows.entry(index)
+            .or_insert_with(|| event_row(app, state, formats, &state.events[index]))
+            .clone()
+    }
+
+    /// Every event on `date`, in agenda order.
+    fn day(&mut self, spans: &[(usize, EventSpan)], date: NaiveDate) -> ModelRc<CalendarEventRow> {
+        let rows: Vec<_> = day_occurrences(self.state, spans, date)
+            .into_iter()
+            .map(|occurrence| self.event(occurrence.event_index))
+            .collect();
+        ModelRc::new(VecModel::from(rows))
+    }
+
+    /// The bars of a week row. A timed event's start time shows on the bar
+    /// where it starts.
+    fn bars(&mut self, layout: &calendar_layout::Row, row: usize) -> Vec<CalendarBar> {
+        layout
+            .bars
+            .iter()
+            .map(|bar| {
+                let event = &self.state.events[bar.event];
+                let time_label = if event.all_day || bar.continues_before {
+                    SharedString::new()
+                } else {
+                    let minutes = event.start_minutes.clamp(0, 24 * 60 - 1) as u32;
+                    self.formats.time(minutes / 60, minutes % 60).into()
+                };
+                CalendarBar {
+                    event: self.event(bar.event),
+                    row: row as i32,
+                    column: bar.column as i32,
+                    span: bar.span as i32,
+                    lane: bar.lane as i32,
+                    continues_before: bar.continues_before,
+                    continues_after: bar.continues_after,
+                    time_label,
+                }
+            })
+            .collect()
+    }
+}
+
+fn int_model(values: &[usize]) -> ModelRc<i32> {
+    ModelRc::new(VecModel::from(
+        values
+            .iter()
+            .map(|&value| i32::try_from(value).unwrap_or(i32::MAX))
+            .collect::<Vec<_>>(),
+    ))
+}
+
+pub(crate) fn apply_calendar(app: &AppWindow, state: &LocalCalendarState, today: NaiveDate) {
+    use slint::Model;
+    let formats = date_format::current();
+    let spans = shown_spans(state);
+    let mut grid = GridRows {
+        app,
+        state,
+        formats: &formats,
+        rows: HashMap::new(),
+    };
+
+    let month_start = first_of_month(state.visible_month);
+    let grid_start = start_of_week(month_start, formats.first_weekday());
+    let weeks = calendar_layout::lay_out_weeks(&spans, grid_start, 6);
+    let mut month_days = Vec::with_capacity(42);
+    let mut month_bars = Vec::new();
+    for (row, week) in weeks.iter().enumerate() {
+        month_bars.extend(grid.bars(week, row));
+        for (column, more_from) in week.from_lane.iter().enumerate() {
+            let date = grid_start + ChronoDuration::days((row * 7 + column) as i64);
+            month_days.push(CalendarDay {
+                day: date.day().to_string().into(),
+                iso_date: date.format("%Y-%m-%d").to_string().into(),
+                date_label: formats.date(DateStyle::WeekdayMedium, date).into(),
+                outside_month: date.month() != state.visible_month.month(),
+                is_today: date == today,
+                is_selected: date == state.selected_date,
+                has_events: more_from[0] > 0,
+                more_from: int_model(more_from),
+                events: grid.day(&spans, date),
+            });
+        }
+    }
+    let month_row_lanes: Vec<_> = weeks.iter().map(|week| week.lanes).collect();
+
+    let week_start = start_of_week(state.selected_date, formats.first_weekday());
+    let strip_spans: Vec<_> = spans
+        .iter()
+        .copied()
+        .filter(|(_, span)| span.in_day_strip())
+        .collect();
+    let strip = calendar_layout::lay_out_row(&strip_spans, week_start);
+    let week_bars = grid.bars(&strip, 0);
+    let week_days = strip
+        .from_lane
+        .iter()
+        .enumerate()
+        .map(|(offset, more_from)| {
+            let date = week_start + ChronoDuration::days(offset as i64);
+            CalendarWeekDay {
+                weekday: formats
+                    .weekday(date.weekday().num_days_from_monday(), true)
+                    .to_uppercase()
+                    .into(),
+                day: date.day().to_string().into(),
+                iso_date: date.format("%Y-%m-%d").to_string().into(),
+                date_label: formats.date(DateStyle::WeekdayMedium, date).into(),
+                is_today: date == today,
+                more_from: int_model(more_from),
+                events: grid.day(&spans, date),
+            }
+        })
+        .collect::<Vec<_>>();
+    let timed_blocks = calendar_layout::lay_out_hours(&spans, week_start)
+        .into_iter()
+        .map(|block| CalendarTimedBlock {
+            event: grid.event(block.event),
+            column: block.column as i32,
+            start_minutes: block.start_minutes as i32,
+            end_minutes: block.end_minutes as i32,
+            lane: block.lane as i32,
+            lanes: block.lanes as i32,
+            lane_span: block.lane_span as i32,
+            continues_before: block.continues_before,
+            continues_after: block.continues_after,
+        })
+        .collect::<Vec<_>>();
+    let selected_day_events = grid.day(&spans, state.selected_date);
+
+    let accounts: HashMap<_, _> = state
+        .accounts
+        .iter()
+        .map(|account| (account.id, account))
+        .collect();
+    // An account heads its calendars as it heads its folders and contacts in
+    // the other sidebars: the same initials and picture.
+    let connected_accounts = app.get_connected_accounts();
+    let account_rows: HashMap<i64, crate::AccountRow> = connected_accounts
+        .iter()
+        .map(|account| (i64::from(account.id), account))
+        .collect();
+    let mut previous_source_account_id = None;
+    let source_rows = state
+        .sources
+        .iter()
+        .map(|source| {
+            let group_start = previous_source_account_id != Some(source.account_id);
+            previous_source_account_id = Some(source.account_id);
+            let account = accounts.get(&source.account_id);
+            let account_row = account_rows.get(&source.account_id);
+            CalendarSourceRow {
+                id: i32::try_from(source.id).unwrap_or(i32::MAX),
+                account_id: i32::try_from(source.account_id).unwrap_or(i32::MAX),
+                group_start,
+                name: source.name.clone().into(),
+                account_name: account
+                    .map(|account| account.name.as_str())
+                    .unwrap_or_default()
+                    .into(),
+                email: account
+                    .map(|account| account.email.as_str())
+                    .unwrap_or_default()
+                    .into(),
+                initials: account_row
+                    .map(|row| row.initials.clone())
+                    .unwrap_or_default(),
+                avatar: account_row
+                    .map(|row| row.avatar_small.clone())
+                    .unwrap_or_default(),
+                has_avatar: account_row.is_some_and(|row| row.has_avatar),
+                avatar_tone: account_row.map_or(-1, |row| row.avatar_tone),
+                provider: source.provider.into(),
+                color: source.color.clone().into(),
+                color_index: calendar_color_index(&source.color, source.id),
+                read_only: source.read_only,
+                enabled: source.enabled,
+                is_default: source.is_default,
+                last_synced: source
+                    .last_synced_at
+                    .and_then(|millis| Local.timestamp_millis_opt(millis).single())
+                    .map(|value| formats.date_time(DateStyle::Medium, value.naive_local()))
+                    .unwrap_or_default()
+                    .into(),
+            }
+        })
+        .collect::<Vec<_>>();
+
+    apply_agenda(app, state, today, Local::now().time());
+    app.set_calendar_month_days(ModelRc::new(VecModel::from(month_days)));
+    app.set_calendar_month_bars(ModelRc::new(VecModel::from(month_bars)));
+    app.set_calendar_month_row_lanes(int_model(&month_row_lanes));
+    app.set_calendar_week_days(ModelRc::new(VecModel::from(week_days)));
+    app.set_calendar_week_bars(ModelRc::new(VecModel::from(week_bars)));
+    app.set_calendar_week_lanes(i32::try_from(strip.lanes).unwrap_or(i32::MAX));
+    app.set_calendar_timed_blocks(ModelRc::new(VecModel::from(timed_blocks)));
+    state
+        .source_rows
+        .reconcile_by(source_rows, |row| row.id, PartialEq::eq);
+    app.set_calendar_selected_date_has_events(selected_day_events.row_count() > 0);
+    app.set_calendar_selected_day_events(selected_day_events);
+    app.set_calendar_month_title(
+        formats
+            .date(DateStyle::MonthYear, state.visible_month)
+            .into(),
+    );
+    app.set_calendar_period_title(calendar_period_title(&formats, state).into());
+    app.set_calendar_week_label(format!("W{:02}", week_number(week_start)).into());
+    app.set_calendar_selected_date(state.selected_date.format("%Y-%m-%d").to_string().into());
+    app.set_calendar_selected_date_label(
+        formats
+            .date(DateStyle::WeekdayMedium, state.selected_date)
+            .into(),
+    );
+    apply_hour_labels(app, &formats);
+    let in_week = (week_start..week_start + ChronoDuration::days(7)).contains(&today);
+    app.set_calendar_now_minutes(if in_week {
+        minute_of_day(Local::now().time())
+    } else {
+        -1
+    });
+    app.set_calendar_view_mode(state.view_mode.clone().into());
+}
+
+/// Move the current time in the calendar on screen: the agenda's row, or the
+/// week's line while the week is today's.
+pub(crate) fn follow_time(app: &AppWindow, state: &LocalCalendarState, now: NaiveDateTime) {
+    if app.get_active_view() != "calendar" || app.get_render_suspended() {
+        return;
+    }
+    if state.view_mode == "agenda" {
+        apply_agenda(app, state, now.date(), now.time());
+    } else if app.get_calendar_now_minutes() >= 0 {
+        app.set_calendar_now_minutes(minute_of_day(now.time()));
+    }
+}
+
+fn minute_of_day(time: NaiveTime) -> i32 {
+    time.hour() as i32 * 60 + time.minute() as i32
+}
+
+/// The week view's hour ruler. The model is replaced only when the labels
+/// change, since a new model recreates every ruler row.
+fn apply_hour_labels(app: &AppWindow, formats: &DateFormats) {
+    use slint::Model;
+    let labels = (0..24)
+        .map(|hour| SharedString::from(formats.hour(hour)))
+        .collect::<Vec<_>>();
+    if !app
+        .get_calendar_hour_labels()
+        .iter()
+        .eq(labels.iter().cloned())
+    {
+        app.set_calendar_hour_labels(ModelRc::new(VecModel::from(labels)));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use slint::Model;
+
+    fn date(day: u32) -> NaiveDate {
+        NaiveDate::from_ymd_opt(2026, 10, day).unwrap()
+    }
+
+    #[test]
+    fn editor_destinations_use_each_calendars_account_and_exclude_unwritable_ones() {
+        let mut state = LocalCalendarState::new(date(8));
+        state.accounts = vec![
+            LocalCalendarAccount {
+                id: 1,
+                name: "Mail only".into(),
+                email: "mail@first.example".into(),
+                provider: "generic".into(),
+                shared: false,
+            },
+            LocalCalendarAccount {
+                id: 2,
+                name: "Calendar account".into(),
+                email: "owner@calendar.example".into(),
+                provider: "generic".into(),
+                shared: false,
+            },
+        ];
+        let source = |id, read_only, enabled, is_default| LocalCalendarSource {
+            id,
+            account_id: 2,
+            provider: "generic",
+            name: format!("Calendar {id}"),
+            color: String::new(),
+            read_only,
+            enabled,
+            is_default,
+            last_synced_at: None,
+            connection_id: id,
+            plain_events_only: false,
+            shared_in: false,
+        };
+        // Calendar 7's connection has its sync turned off.
+        let paused = HashSet::from([7]);
+        state.sources = vec![
+            source(7, false, true, false),
+            source(8, false, true, true),
+            source(9, true, true, false),
+            source(10, false, false, false),
+        ];
+        let targets = editor_targets(&state, None, &paused, "Calendar", "Local calendar");
+        assert_eq!(targets.len(), 3);
+        assert_eq!(targets[0].calendar_id, "8");
+        assert_eq!(targets[1].calendar_id, "7");
+        assert!(!targets[0].paused);
+        assert!(targets[1].paused, "its connection's sync is off");
+        for target in &targets[..2] {
+            assert_eq!(target.account_id, "2", "never the first mail account");
+            assert!(target.label.ends_with("owner@calendar.example"));
+            assert!(!target.local);
+        }
+        assert!(targets[2].local);
+        assert_eq!(targets[2].account_id, "0");
+        assert!(targets[2].calendar_id.is_empty());
+        // The snapshot used by an open editor keeps its meaning during sync.
+        state.sources.reverse();
+        assert_eq!(targets[0].calendar_id, "8");
+        let mut editing = event(1, 8, 540, 60, false);
+        editing.calendar_id = Some(7);
+        let targets = editor_targets(&state, Some(&editing), &paused, "Calendar", "Local");
+        assert_eq!(targets.len(), 1);
+        assert_eq!(targets[0].calendar_id, "7", "an edit never moves calendars");
+        editing.calendar_id = None;
+        let targets = editor_targets(&state, Some(&editing), &paused, "Calendar", "Local");
+        assert_eq!(targets.len(), 1);
+        assert!(targets[0].local);
+        // An event with an account but no calendar goes to the account's
+        // default calendar when edited, so the editor names that one.
+        editing.account_id = 2;
+        let targets = editor_targets(&state, Some(&editing), &paused, "Calendar", "Local");
+        assert_eq!(targets.len(), 1);
+        assert_eq!(targets[0].calendar_id, "8");
+        assert!(!targets[0].local);
+        editing.account_id = 1;
+        let targets = editor_targets(&state, Some(&editing), &paused, "Calendar", "Local");
+        assert!(
+            targets[0].local,
+            "an account without calendars keeps it here"
+        );
+        state.sources.clear();
+        let targets = editor_targets(&state, None, &paused, "Calendar", "Local");
+        assert_eq!(targets.len(), 1);
+        assert!(targets[0].local);
+    }
+
+    fn event(id: i32, day: u32, start: i32, duration: i64, all_day: bool) -> LocalCalendarEvent {
+        let starts = date(day)
+            .and_hms_opt((start / 60) as u32, (start % 60) as u32, 0)
+            .unwrap();
+        LocalCalendarEvent {
+            id,
+            title: format!("Event {id}"),
+            date: date(day),
+            occurrence_start: starts.and_utc().timestamp_millis(),
+            given_end: Some(
+                (starts + ChronoDuration::minutes(duration))
+                    .and_utc()
+                    .timestamp_millis(),
+            ),
+            end: starts + ChronoDuration::minutes(duration),
+            start_minutes: start,
+            color_index: id.rem_euclid(4),
+            all_day,
+            account_id: 0,
+            calendar_id: None,
+            location: String::new(),
+            organizer: String::new(),
+            description: String::new(),
+            attendees: Vec::new(),
+            attendee_addresses: Vec::new(),
+            join_url: String::new(),
+            url: String::new(),
+            rsvp_status: String::new(),
+            recurrence: String::new(),
+            status: String::new(),
+            is_local: true,
+            editable: true,
+            answerable: false,
+            removable: false,
+            private: false,
+            recurrence_id: None,
+        }
+    }
+
+    fn timed_editor_event(day: u32, start: i32, duration: i64) -> LocalCalendarEvent {
+        let mut event = event(1, day, start, duration, false);
+        let start = event
+            .date
+            .and_hms_opt(start as u32 / 60, start as u32 % 60, 0)
+            .unwrap();
+        event.occurrence_start = Local
+            .from_local_datetime(&start)
+            .earliest()
+            .unwrap()
+            .timestamp_millis();
+        event.given_end = Some(event.occurrence_start + duration * 60_000);
+        event.end = Local
+            .timestamp_millis_opt(event.given_end.unwrap())
+            .single()
+            .unwrap()
+            .naive_local();
+        event
+    }
+
+    #[test]
+    fn editor_shows_the_stored_zero_length_end_instead_of_the_drawing_fallback() {
+        let mut point = timed_editor_event(8, 600, 0);
+        let start = date(8).and_hms_opt(10, 0, 0).unwrap();
+        point.end = start + ChronoDuration::minutes(30); // the views' fallback
+        assert_eq!(point.editor_end(), start);
+        assert_eq!(
+            point.edited_times(&point, start, point.editor_end(), false),
+            Err(EventTimeError::EndBeforeStart),
+        );
+    }
+
+    #[test]
+    fn moving_only_the_start_keeps_the_length_and_updates_the_visible_end() {
+        use crate::calendar_editor::EditorTiming;
+        let opened = timed_editor_event(6, 600, 60);
+        let timing = EditorTiming::new(
+            opened.given_end.map(|end| end - opened.occurrence_start),
+            false,
+        );
+        for start in [
+            date(5).and_hms_opt(10, 0, 0).unwrap(), // Tuesday -> Monday
+            date(7).and_hms_opt(10, 0, 0).unwrap(), // Tuesday -> Wednesday
+            date(6).and_hms_opt(10, 30, 0).unwrap(),
+            date(6).and_hms_opt(23, 30, 0).unwrap(), // crosses midnight
+        ] {
+            let visible_end = timing.followed_end(start).unwrap();
+            let (start_ms, end_ms) = opened
+                .edited_times(&opened, start, visible_end, false)
+                .unwrap();
+            assert_eq!(end_ms.unwrap() - start_ms, 3_600_000);
+            assert_eq!(
+                Local
+                    .timestamp_millis_opt(end_ms.unwrap())
+                    .single()
+                    .unwrap()
+                    .naive_local(),
+                visible_end
+            );
+        }
+        // A set end sets the length the end then keeps.
+        let mut explicit = EditorTiming::new(
+            opened.given_end.map(|end| end - opened.occurrence_start),
+            false,
+        );
+        let set = crate::calendar_editor::EditorFields {
+            start_date: "2026-10-06".into(),
+            start_minutes: 600,
+            end_date: "2026-10-06".into(),
+            end_minutes: 690,
+            all_day: false,
+        };
+        assert_eq!(explicit.end_changed(&set), Ok(()));
+        assert!(explicit.end_edited());
+        assert_eq!(
+            explicit.followed_end(opened.date.and_hms_opt(12, 0, 0).unwrap()),
+            Some(opened.date.and_hms_opt(13, 30, 0).unwrap())
+        );
+        // Opening a different event resets the explicit-end state.
+        assert!(!EditorTiming::default().end_edited());
+    }
+
+    #[test]
+    fn following_the_start_preserves_new_event_multi_day_and_all_day_lengths() {
+        use crate::calendar_editor::EditorTiming;
+        let start = date(9).and_hms_opt(23, 30, 0).unwrap();
+        for minutes in [60, 3 * 1440 + 30] {
+            let timing = EditorTiming::new(Some(minutes * 60_000), false);
+            let end = timing.followed_end(start).unwrap();
+            let (start, end) = new_event_times(start, end).unwrap();
+            assert_eq!(end - start, minutes * 60_000);
+        }
+        let midnight = |day| date(day).and_time(NaiveTime::MIN);
+        assert_eq!(
+            EditorTiming::new(Some(3 * 86_400_000), true).followed_end(midnight(9)),
+            Some(midnight(11)),
+        );
+        assert_eq!(
+            EditorTiming::new(None, true).followed_end(midnight(9)),
+            Some(midnight(9)),
+        );
+        assert_eq!(
+            EditorTiming::new(None, false).followed_end(start),
+            Some(start)
+        );
+        let mut explicit = EditorTiming::default();
+        let set = crate::calendar_editor::EditorFields {
+            start_date: "2026-10-09".into(),
+            start_minutes: 23 * 60 + 30,
+            end_date: "2026-10-10".into(),
+            end_minutes: 60,
+            all_day: false,
+        };
+        assert_eq!(explicit.end_changed(&set), Ok(()));
+        let end = start + ChronoDuration::minutes(90);
+        assert_eq!(
+            explicit.new_event_times(start, end),
+            new_event_times(start, end)
+        );
+        assert_eq!(
+            explicit.new_event_times(start, start),
+            Err(EventTimeError::EndBeforeStart)
+        );
+    }
+
+    #[test]
+    fn followed_ends_keep_elapsed_time_across_both_dst_transitions() {
+        use crate::calendar_editor::EditorTiming;
+        for (month, day, hour) in [(3, 29, 1), (3, 29, 2), (10, 25, 1), (10, 25, 2)] {
+            let start = NaiveDate::from_ymd_opt(2026, month, day)
+                .unwrap()
+                .and_hms_opt(hour, 30, 0)
+                .unwrap();
+            let timing = EditorTiming::default();
+            let Some(end) = timing.followed_end(start) else {
+                assert_eq!(
+                    timing.new_event_times(start, start),
+                    Err(EventTimeError::MissingLocalTime),
+                );
+                continue;
+            };
+            let start_ms = Local
+                .from_local_datetime(&start)
+                .earliest()
+                .unwrap()
+                .timestamp_millis();
+            // Compare the displayed local end, not a naive +1h across a gap
+            // or fold. In a fold the unchanged stored duration disambiguates it.
+            assert_eq!(
+                end,
+                Local
+                    .timestamp_millis_opt(start_ms + 3_600_000)
+                    .single()
+                    .unwrap()
+                    .naive_local(),
+            );
+            assert_eq!(
+                timing.new_event_times(start, end),
+                Ok((start_ms, start_ms + 3_600_000))
+            );
+        }
+    }
+
+    #[test]
+    fn editing_changes_only_what_the_user_changed() {
+        let ten = NaiveTime::from_hms_opt(10, 0, 0).unwrap();
+        let eleven = NaiveTime::from_hms_opt(11, 0, 0).unwrap();
+        let start = date(8).and_time(ten);
+        let end = date(8).and_time(eleven);
+        let mut timed = timed_editor_event(8, 600, 60);
+        timed.occurrence_start += 45_000;
+        timed.given_end = timed.given_end.map(|end| end + 55_000);
+        timed.end += ChronoDuration::seconds(55);
+        // Saved as it opened, it keeps the seconds the editor hides.
+        assert_eq!(
+            timed.edited_times(&timed, start, end, false),
+            Ok((timed.occurrence_start, timed.given_end)),
+        );
+        // Moved by its calendar while the editor was open, it stays so.
+        let mut synced = timed.clone();
+        synced.occurrence_start += 3_600_000;
+        synced.given_end = synced.given_end.map(|end| end + 3_600_000);
+        assert_eq!(
+            synced.edited_times(&timed, start, end, false),
+            Ok((synced.occurrence_start, synced.given_end)),
+        );
+        // Changing the end keeps the start its calendar gave it.
+        let new_end = date(9).and_time(eleven);
+        assert_eq!(
+            synced.edited_times(&timed, start, new_end, true),
+            Ok((
+                synced.occurrence_start,
+                Some(
+                    Local
+                        .from_local_datetime(&new_end)
+                        .earliest()
+                        .unwrap()
+                        .timestamp_millis()
+                )
+            )),
+        );
+        // Moving the start keeps the current duration, including hidden seconds.
+        let new_start = date(7).and_time(ten);
+        let moved_start = Local
+            .from_local_datetime(&new_start)
+            .earliest()
+            .unwrap()
+            .timestamp_millis();
+        assert_eq!(
+            synced.edited_times(&timed, new_start, end - ChronoDuration::days(1), false),
+            Ok((
+                moved_start,
+                synced
+                    .given_end
+                    .map(|end| moved_start + end - synced.occurrence_start),
+            )),
+        );
+        // Explicitly editing To leaves it fixed, even when it matches the
+        // original visible end, preserving the stored end's hidden seconds.
+        assert_eq!(
+            synced.edited_times(&timed, new_start, end, true),
+            Ok((moved_start, synced.given_end)),
+        );
+    }
+
+    #[test]
+    fn editing_preserves_missing_ends_until_an_end_is_chosen() {
+        let mut point = timed_editor_event(8, 600, 0);
+        point.given_end = None;
+        let shown_end = point.editor_end();
+        assert_eq!(shown_end, date(8).and_hms_opt(10, 0, 0).unwrap());
+        let moved = date(9).and_hms_opt(11, 0, 0).unwrap();
+        let (start, end) = point.edited_times(&point, moved, moved, false).unwrap();
+        assert_eq!(end, None);
+        let new_end = moved + ChronoDuration::minutes(30);
+        assert_eq!(
+            point.edited_times(&point, moved, new_end, true),
+            Ok((start, Some(start + 30 * 60_000))),
+        );
+    }
+
+    #[test]
+    fn all_day_editor_uses_inclusive_dates_and_utc_midnights() {
+        let all_day = event(2, 8, 0, 3 * 1440, true);
+        let midnight = |day| date(day).and_time(NaiveTime::MIN);
+        assert_eq!(all_day.editor_end(), midnight(10));
+        assert_eq!(
+            all_day.edited_times(&all_day, midnight(9), midnight(11), false),
+            Ok((
+                midnight(9).and_utc().timestamp_millis(),
+                Some(midnight(12).and_utc().timestamp_millis())
+            )),
+        );
+        // A one-day event ends at midnight on the following day.
+        assert_eq!(
+            all_day.edited_times(&all_day, midnight(9), midnight(9), true),
+            Ok((
+                midnight(9).and_utc().timestamp_millis(),
+                Some(midnight(10).and_utc().timestamp_millis())
+            )),
+        );
+        let mut no_end = event(3, 8, 0, 1440, true);
+        no_end.given_end = None;
+        assert_eq!(no_end.editor_end(), midnight(8));
+        assert_eq!(
+            no_end.edited_times(&no_end, midnight(9), midnight(9), false),
+            Ok((midnight(9).and_utc().timestamp_millis(), None)),
+        );
+        assert_eq!(
+            all_day.edited_times(&all_day, midnight(9), midnight(7), true),
+            Err(EventTimeError::EndBeforeStart),
+        );
+    }
+
+    #[test]
+    fn new_events_accept_explicit_overnight_multi_day_and_short_ranges() {
+        let start = date(8).and_hms_opt(23, 30, 0).unwrap();
+        for end in [
+            start + ChronoDuration::minutes(1),
+            date(9).and_hms_opt(1, 0, 0).unwrap(),
+            date(12).and_hms_opt(10, 15, 0).unwrap(),
+        ] {
+            assert_eq!(
+                new_event_times(start, end),
+                Ok((
+                    Local
+                        .from_local_datetime(&start)
+                        .earliest()
+                        .unwrap()
+                        .timestamp_millis(),
+                    Local
+                        .from_local_datetime(&end)
+                        .earliest()
+                        .unwrap()
+                        .timestamp_millis(),
+                )),
+            );
+        }
+        for end in [
+            start,
+            start - ChronoDuration::minutes(1),
+            start - ChronoDuration::days(1),
+        ] {
+            assert_eq!(
+                new_event_times(start, end),
+                Err(EventTimeError::EndBeforeStart)
+            );
+        }
+    }
+
+    #[test]
+    fn editing_rejects_an_end_before_the_current_start() {
+        let opened = timed_editor_event(8, 600, 60);
+        let mut synced = opened.clone();
+        synced.occurrence_start = date(10)
+            .and_time(NaiveTime::MIN)
+            .and_utc()
+            .timestamp_millis();
+        assert_eq!(
+            synced.edited_times(
+                &opened,
+                date(8).and_hms_opt(10, 0, 0).unwrap(),
+                date(9).and_hms_opt(11, 0, 0).unwrap(),
+                true,
+            ),
+            Err(EventTimeError::EndBeforeStart),
+        );
+    }
+
+    #[test]
+    fn local_endpoints_respect_daylight_saving_changes() {
+        // Run in UTC as well as TZ=Europe/Copenhagen. Resolve the endpoints,
+        // rather than adding 24 hours to the first timestamp.
+        let start = NaiveDate::from_ymd_opt(2026, 3, 28)
+            .unwrap()
+            .and_hms_opt(12, 0, 0)
+            .unwrap();
+        let end = start + ChronoDuration::days(1);
+        let (start_ms, end_ms) = new_event_times(start, end).unwrap();
+        assert_eq!(
+            start_ms,
+            Local
+                .from_local_datetime(&start)
+                .earliest()
+                .unwrap()
+                .timestamp_millis()
+        );
+        assert_eq!(
+            end_ms,
+            Local
+                .from_local_datetime(&end)
+                .earliest()
+                .unwrap()
+                .timestamp_millis()
+        );
+        let gap = NaiveDate::from_ymd_opt(2026, 3, 29)
+            .unwrap()
+            .and_hms_opt(2, 30, 0)
+            .unwrap();
+        if Local.from_local_datetime(&gap).earliest().is_none() {
+            assert_eq!(
+                new_event_times(gap, end),
+                Err(EventTimeError::MissingLocalTime)
+            );
+            assert_eq!(
+                new_event_times(start, gap),
+                Err(EventTimeError::MissingLocalTime)
+            );
+            let opened = event(1, 8, 600, 60, false);
+            assert_eq!(
+                opened.edited_times(&opened, gap, end, false),
+                Err(EventTimeError::MissingLocalTime)
+            );
+        }
+    }
+
+    #[test]
+    fn new_events_start_in_a_calendar_of_the_users_own() {
+        let mut state = LocalCalendarState::new(date(8));
+        let account = |id, email: &str, shared| LocalCalendarAccount {
+            id,
+            name: String::new(),
+            email: email.into(),
+            provider: "generic".into(),
+            shared,
+        };
+        state.accounts = vec![
+            account(1, "team@calendar.example", true),
+            account(2, "me@calendar.example", false),
+        ];
+        let source = |id, account_id, is_default| LocalCalendarSource {
+            id,
+            account_id,
+            provider: "jmap",
+            name: format!("Calendar {id}"),
+            color: String::new(),
+            read_only: false,
+            enabled: true,
+            is_default,
+            last_synced_at: None,
+            connection_id: account_id,
+            plain_events_only: false,
+            shared_in: false,
+        };
+        let order = |state: &LocalCalendarState| {
+            editor_targets(state, None, &HashSet::new(), "Calendar", "Local")
+                .iter()
+                .map(|target| target.calendar_id.to_string())
+                .collect::<Vec<_>>()
+        };
+        state.sources = vec![
+            source(10, 1, true),
+            source(11, 1, false),
+            source(20, 2, false),
+            source(21, 2, true),
+        ];
+        // This device comes last, without a calendar id.
+        assert_eq!(order(&state), ["21", "20", "10", "11", ""]);
+        // Nor does one start in a calendar somebody shares by itself.
+        state.sources[2].shared_in = true;
+        state.sources[3].is_default = false;
+        state.sources[3].shared_in = true;
+        assert_eq!(order(&state), ["", "10", "11", "20", "21"]);
+        state.sources[3].is_default = true;
+        assert_eq!(order(&state)[..2], ["21", "10"]);
+        // With calendars of a shared mailbox alone, an event stays here
+        // unless the user picks one of them.
+        state.sources.truncate(2);
+        assert_eq!(order(&state), ["", "10", "11"]);
+    }
+
+    /// The answer to one is its owner's all the same.
+    #[test]
+    fn an_event_known_from_a_shared_mailboxs_mail_is_in_no_calendar_of_its() {
+        use slint::platform::software_renderer::{MinimalSoftwareWindow, RepaintBufferType};
+        let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
+        slint::platform::set_platform(Box::new(Headless(window))).unwrap();
+        let app = AppWindow::new().unwrap();
+        let formats = date_format::current();
+        let mut state = LocalCalendarState::new(date(8));
+        state.accounts = [(1, true), (2, false)]
+            .map(|(id, shared)| LocalCalendarAccount {
+                id,
+                name: String::new(),
+                email: String::new(),
+                provider: "generic".into(),
+                shared,
+            })
+            .into();
+        for (account_id, calendar_id, someone_elses, in_shared_calendar) in [
+            (1, Some(10), true, true),
+            (1, None, true, false),
+            (2, Some(20), false, false),
+        ] {
+            let event = LocalCalendarEvent {
+                account_id,
+                calendar_id,
+                ..event(1, 8, 600, 60, false)
+            };
+            let row = event_row(&app, &state, &formats, &event);
+            assert_eq!(
+                (row.someone_elses, row.in_shared_calendar),
+                (someone_elses, in_shared_calendar)
+            );
+            assert_eq!(row.calendar, "");
+        }
+        // One that only this device has names no server's calendar.
+        let row = event_row(&app, &state, &formats, &event(1, 8, 600, 60, false));
+        assert_eq!(
+            (&*row.provider, &*row.calendar),
+            ("local", "Local calendar")
+        );
+    }
+
+    #[test]
+    fn synced_events_take_their_rights_from_the_core() {
+        let mut event = CalendarEvent {
+            id: 1,
+            account_id: 1,
+            message_id: None,
+            summary: Some("Appointment".into()),
+            location: None,
+            organizer: None,
+            description: None,
+            attendees: Vec::new(),
+            join_url: None,
+            url: None,
+            rsvp_status: None,
+            is_local: false,
+            editable: true,
+            calendar_id: Some(1),
+            rrule: None,
+            starts_at: 1_000,
+            ends_at: None,
+            all_day: false,
+            status: None,
+            method: None,
+            invited: false,
+            answerable: false,
+            removable: false,
+            private: false,
+            recurrence_id: None,
+        };
+        let shown = core_calendar_event(event.clone());
+        assert!(shown.editable && !shown.answerable && !shown.private);
+        assert!(!shown.deletable() && !shown.removable);
+        assert_eq!(shown.given_end, None);
+        assert_eq!(shown.editor_end().date(), shown.date);
+        // One occurrence of a series asks which events the change is for.
+        event.rrule = Some("FREQ=WEEKLY".into());
+        event.recurrence_id = Some(event.starts_at);
+        assert!(core_calendar_event(event.clone()).editable);
+        event.editable = false;
+        // The core says which invitations the user may answer, and which
+        // cancelled events they may take out of their calendar.
+        event.invited = true;
+        assert!(!core_calendar_event(event.clone()).answerable);
+        event.answerable = true;
+        event.private = true;
+        let theirs = core_calendar_event(event.clone());
+        assert!(theirs.answerable && theirs.private);
+        event.status = Some("CANCELLED".into());
+        event.removable = true;
+        let cancelled = core_calendar_event(event.clone());
+        assert!(!cancelled.editable && cancelled.removable && !cancelled.deletable());
+        event.is_local = true;
+        event.editable = true;
+        event.all_day = true;
+        let local = core_calendar_event(event);
+        assert!(local.deletable());
+        assert_eq!(local.editor_end().date(), local.date);
+    }
+
+    #[test]
+    fn agenda_orders_busy_days_and_preserves_simultaneous_events() {
+        let mut state = LocalCalendarState::new(date(8));
+        state.events = vec![
+            event(3, 8, 600, 30, false),
+            event(1, 8, 0, 1440, true),
+            event(2, 8, 600, 30, false),
+            event(4, 9, 480, 30, false),
+        ];
+        let days = agenda_occurrences(&state);
+        assert_eq!(
+            days[&date(8)]
+                .iter()
+                .map(|row| state.events[row.event_index].id)
+                .collect::<Vec<_>>(),
+            [1, 2, 3]
+        );
+        assert_eq!(days[&date(9)].len(), 1);
+        state.events = (0..1500).map(|id| event(id, 8, 600, 30, false)).collect();
+        assert_eq!(agenda_occurrences(&state)[&date(8)].len(), 1500);
+    }
+
+    #[test]
+    fn agenda_splits_overnight_and_all_day_events_with_exclusive_ends() {
+        let mut state = LocalCalendarState::new(date(8));
+        state.events = vec![
+            event(1, 8, 1380, 120, false),
+            event(2, 8, 0, 2880, true),
+            event(3, 8, 1380, 60, false),
+        ];
+        let days = agenda_occurrences(&state);
+        assert_eq!(days[&date(8)].len(), 3);
+        assert_eq!(days[&date(9)].len(), 2);
+        assert!(!days.contains_key(&date(10)));
+        let overnight = days[&date(9)]
+            .iter()
+            .find(|row| state.events[row.event_index].id == 1)
+            .unwrap();
+        assert_eq!((overnight.start_minutes, overnight.end_minutes), (0, 60));
+        let midnight = days[&date(8)]
+            .iter()
+            .find(|row| state.events[row.event_index].id == 3)
+            .unwrap();
+        assert_eq!(midnight.end_minutes, 1440);
+    }
+
+    #[test]
+    fn agenda_clips_events_to_month_and_filters_without_changing_sources() {
+        let mut state = LocalCalendarState::new(date(8));
+        let mut carry = event(1, 1, 0, 2880, true);
+        carry.date -= ChronoDuration::days(1);
+        state.events = vec![
+            carry,
+            event(2, 31, 1380, 120, false),
+            event(3, 8, 600, 30, false),
+        ];
+        state.events[2].calendar_id = Some(12);
+        state.sources.push(LocalCalendarSource {
+            id: 12,
+            account_id: 0,
+            provider: "generic",
+            name: "Work".into(),
+            color: String::new(),
+            read_only: true,
+            enabled: true,
+            is_default: false,
+            last_synced_at: None,
+            connection_id: 0,
+            plain_events_only: false,
+            shared_in: false,
+        });
+        let days = agenda_occurrences(&state);
+        assert_eq!(days.keys().next(), Some(&date(1)));
+        assert_eq!(days.keys().last(), Some(&date(31)));
+        state.agenda_hidden.insert(12);
+        assert!(!agenda_occurrences(&state).contains_key(&date(8)));
+        assert!(state.sources[0].enabled);
+        state.agenda_hidden.insert(-1);
+        assert!(agenda_occurrences(&state).is_empty());
+        state.agenda_hidden.clear();
+        state.sources[0].enabled = false;
+        assert!(!agenda_occurrences(&state).contains_key(&date(8)));
+    }
+
+    #[test]
+    fn agenda_navigation_and_mode_changes_preserve_the_browsed_month() {
+        let mut state = LocalCalendarState::new(date(8));
+        state.set_view("agenda");
+        state.navigate("period", 2);
+        assert_eq!(
+            state.visible_month,
+            NaiveDate::from_ymd_opt(2026, 12, 1).unwrap()
+        );
+        state.navigate("month", 1);
+        assert_eq!(
+            state.selected_date,
+            NaiveDate::from_ymd_opt(2027, 1, 1).unwrap()
+        );
+        state.set_view("month");
+        assert_eq!(state.visible_month, state.selected_date);
+        state.set_view("week");
+        state.navigate("month", 1);
+        state.set_view("agenda");
+        assert_eq!(
+            state.selected_date,
+            NaiveDate::from_ymd_opt(2027, 2, 1).unwrap()
+        );
+        state.set_view("invalid");
+        assert_eq!(state.view_mode, "week");
+        state.navigate("period", 1);
+        assert_eq!(state.selected_date.day(), 8);
+    }
+
+    struct Headless(Rc<slint::platform::software_renderer::MinimalSoftwareWindow>);
+    impl slint::platform::Platform for Headless {
+        fn create_window_adapter(
+            &self,
+        ) -> Result<Rc<dyn slint::platform::WindowAdapter>, slint::PlatformError> {
+            Ok(self.0.clone())
+        }
+    }
+
+    #[test]
+    fn agenda_projection_updates_now_without_losing_occurrences_or_model_identity() {
+        use slint::platform::software_renderer::{MinimalSoftwareWindow, RepaintBufferType};
+        let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
+        slint::platform::set_platform(Box::new(Headless(window))).unwrap();
+        let app = AppWindow::new().unwrap();
+        let mut state = LocalCalendarState::new(date(8));
+        state.events = vec![
+            event(1, 8, 0, 1440, true),
+            event(2, 8, 540, 30, false),
+            event(2, 9, 540, 30, false),
+            event(3, 8, 720, 30, false),
+        ];
+        apply_agenda(
+            &app,
+            &state,
+            date(8),
+            NaiveTime::from_hms_opt(10, 0, 0).unwrap(),
+        );
+        let model = app.get_calendar_agenda_rows();
+        let rows: Vec<_> = model.iter().collect();
+        assert_eq!(
+            rows.iter().map(|row| row.kind.as_str()).collect::<Vec<_>>(),
+            [
+                "day", "event", "event", "now", "event", "day", "event", "end"
+            ]
+        );
+        assert_eq!(rows[3].time_label, "10:00");
+        assert_ne!(rows[2].key, rows[6].key); // recurring occurrences share a database id
+        assert_eq!(rows[4].previous_event, 2);
+        assert_eq!(rows[2].next_event, 4);
+        apply_agenda(
+            &app,
+            &state,
+            date(8),
+            NaiveTime::from_hms_opt(13, 0, 0).unwrap(),
+        );
+        assert_eq!(app.get_calendar_agenda_rows(), model);
+        let rows: Vec<_> = model.iter().collect();
+        assert_eq!(rows[4].kind, "now");
+        assert_eq!(rows[4].time_label, "13:00");
+        state.selected_date = date(9);
+        apply_agenda(
+            &app,
+            &state,
+            date(8),
+            NaiveTime::from_hms_opt(13, 0, 0).unwrap(),
+        );
+        assert_eq!(app.get_calendar_agenda_anchor(), rows[5].offset);
+        // Today still gets a marker when there are only events on another day.
+        state.events.retain(|event| event.date != date(8));
+        apply_agenda(
+            &app,
+            &state,
+            date(8),
+            NaiveTime::from_hms_opt(13, 0, 0).unwrap(),
+        );
+        assert!(model.iter().any(|row| row.kind == "now"));
+        state.agenda_hidden.insert(-1);
+        apply_agenda(
+            &app,
+            &state,
+            date(8),
+            NaiveTime::from_hms_opt(13, 0, 0).unwrap(),
+        );
+        assert_eq!(model.row_count(), 0);
+        assert_eq!(app.get_calendar_agenda_event_count(), 0);
+        assert_eq!(app.get_calendar_agenda_filter_count(), 1);
+    }
+
+    #[test]
+    fn provider_colors_map_to_the_nearest_calendar_palette() {
+        assert_eq!(calendar_color_index("#4285f4", 9), 0);
+        assert_eq!(calendar_color_index("#f6bf26", 9), 2);
+        assert_eq!(calendar_color_index("#33b679", 9), 3);
+        assert_eq!(calendar_color_index("not-a-color", 9), 1);
+    }
+
+    /// An event over several days shows on each of them in every view, also
+    /// when it began in an earlier week (#394).
+    #[test]
+    fn multi_day_events_reach_every_view() {
+        use slint::platform::software_renderer::{MinimalSoftwareWindow, RepaintBufferType};
+        let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
+        slint::platform::set_platform(Box::new(Headless(window))).unwrap();
+        let app = AppWindow::new().unwrap();
+        // All day from Monday Oct 5 through Saturday Oct 17, and a timed
+        // event from Tuesday Oct 13, 23:00 to 01:00.
+        let mut state = LocalCalendarState::new(date(14));
+        state.events = vec![
+            event(1, 5, 0, 13 * 24 * 60, true),
+            event(2, 13, 23 * 60, 120, false),
+        ];
+        apply_calendar(&app, &state, date(14));
+
+        let bars: Vec<_> = app.get_calendar_week_bars().iter().collect();
+        assert_eq!(
+            bars.iter()
+                .map(|bar| (
+                    bar.column,
+                    bar.span,
+                    bar.continues_before,
+                    bar.continues_after
+                ))
+                .collect::<Vec<_>>(),
+            [(0, 6, true, false)]
+        );
+        assert_eq!(app.get_calendar_week_lanes(), 1);
+        let blocks: Vec<_> = app
+            .get_calendar_timed_blocks()
+            .iter()
+            .map(|block| (block.column, block.start_minutes, block.end_minutes))
+            .collect();
+        assert_eq!(blocks, [(1, 23 * 60, 1440), (2, 0, 60)]);
+        let week_days: Vec<_> = app.get_calendar_week_days().iter().collect();
+        assert_eq!(week_days[2].events.row_count(), 2);
+        assert_eq!(week_days[6].events.row_count(), 0);
+        assert_eq!(app.get_calendar_selected_day_events().row_count(), 2);
+        assert!(app.get_calendar_selected_date_has_events());
+
+        state.set_view("month");
+        apply_calendar(&app, &state, date(14));
+        // October 2026's grid starts on Monday Sep 28.
+        let bars: Vec<_> = app
+            .get_calendar_month_bars()
+            .iter()
+            .filter(|bar| bar.event.id == 1)
+            .map(|bar| {
+                (
+                    bar.row,
+                    bar.column,
+                    bar.span,
+                    bar.continues_before,
+                    bar.continues_after,
+                )
+            })
+            .collect();
+        assert_eq!(bars, [(1, 0, 7, false, true), (2, 0, 6, true, false)]);
+        let overnight: Vec<_> = app
+            .get_calendar_month_bars()
+            .iter()
+            .filter(|bar| bar.event.id == 2)
+            .map(|bar| (bar.row, bar.column, bar.span, bar.lane, bar.time_label))
+            .collect();
+        assert_eq!(overnight, [(2, 1, 2, 1, "23:00".into())]);
+        assert_eq!(
+            app.get_calendar_month_row_lanes()
+                .iter()
+                .collect::<Vec<_>>(),
+            [0, 1, 2, 0, 0, 0]
+        );
+        let days: Vec<_> = app.get_calendar_month_days().iter().collect();
+        let covered: Vec<_> = days
+            .iter()
+            .filter(|day| day.has_events)
+            .map(|day| day.day.to_string())
+            .collect();
+        assert_eq!(
+            covered,
+            [
+                "5", "6", "7", "8", "9", "10", "11", "12", "13", "14", "15", "16", "17"
+            ]
+        );
+        // Tuesday Oct 13 holds the bar in lane 0 and the timed one in lane 1.
+        assert_eq!(days[15].more_from.iter().collect::<Vec<_>>(), [2, 1, 0]);
+    }
+
+    /// Before Slint 1.19, the software renderer panicked when it painted a
+    /// rectangle reaching past ±32767 physical pixels (#35). Synced timed
+    /// events can span weeks, and go in the all-day strip.
+    #[test]
+    fn week_view_paints_multi_week_timed_events() {
+        use slint::platform::software_renderer::{MinimalSoftwareWindow, RepaintBufferType};
+        let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
+        slint::platform::set_platform(Box::new(Headless(window.clone()))).unwrap();
+        let app = AppWindow::new().unwrap();
+        app.window()
+            .dispatch_event(slint::platform::WindowEvent::ScaleFactorChanged { scale_factor: 2.0 });
+        app.set_startup_ready(true);
+        app.set_startup_hydrated(true);
+        app.set_connected_accounts(slint::ModelRc::new(slint::VecModel::from(vec![
+            crate::AccountRow {
+                id: 1,
+                ..Default::default()
+            },
+        ])));
+        app.set_active_view("calendar".into());
+        let (width, height) = (2560, 1800);
+        app.window()
+            .set_size(slint::PhysicalSize::new(width, height));
+        app.show().unwrap();
+        let mut state = LocalCalendarState::new(date(8));
+        state.events = vec![event(1, 8, 540, 28 * 24 * 60, false)];
+        apply_calendar(&app, &state, date(8));
+        assert_eq!(app.get_calendar_view_mode(), "week");
+        assert_eq!(app.get_calendar_week_bars().row_count(), 1);
+        assert_eq!(app.get_calendar_timed_blocks().row_count(), 0);
+        let mut pixels = vec![slint::Rgb8Pixel::default(); (width * height) as usize];
+        window.draw_if_needed(|r| {
+            r.render(&mut pixels, width as usize);
+        });
+        app.hide().unwrap();
+    }
+
+    fn week_window() -> (
+        AppWindow,
+        std::rc::Rc<slint::platform::software_renderer::MinimalSoftwareWindow>,
+    ) {
+        use slint::platform::software_renderer::{MinimalSoftwareWindow, RepaintBufferType};
+        let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
+        slint::platform::set_platform(Box::new(Headless(window.clone()))).unwrap();
+        let app = AppWindow::new().unwrap();
+        app.set_startup_ready(true);
+        app.set_startup_hydrated(true);
+        app.set_connected_accounts(slint::ModelRc::new(slint::VecModel::from(vec![
+            crate::AccountRow {
+                id: 1,
+                ..Default::default()
+            },
+        ])));
+        app.set_active_view("calendar".into());
+        (app, window)
+    }
+
+    #[test]
+    fn week_now_line_follows_the_displayed_week() {
+        let (app, window) = week_window();
+        let (width, height) = (1280u32, 800u32);
+        app.window()
+            .set_size(slint::PhysicalSize::new(width, height));
+        app.show().unwrap();
+        let today = date(14);
+        let mut state = LocalCalendarState::new(today);
+        apply_calendar(&app, &state, today);
+        assert!((0..24 * 60).contains(&app.get_calendar_now_minutes()));
+
+        // How many pixels of each row the line changes, whatever the look's
+        // colors are.
+        let draw = |minutes| {
+            app.set_calendar_now_minutes(minutes);
+            let mut pixels = vec![slint::Rgb8Pixel::default(); (width * height) as usize];
+            window.request_redraw();
+            window.draw_if_needed(|r| {
+                r.render(&mut pixels, width as usize);
+            });
+            pixels
+        };
+        let without = draw(-1);
+        let changed = |minutes| {
+            draw(minutes)
+                .chunks(width as usize)
+                .zip(without.chunks(width as usize))
+                .map(|(with, without)| with.iter().zip(without).filter(|(a, b)| a != b).count())
+                .collect::<Vec<_>>()
+        };
+        // Hours the week view opens on.
+        let ten = changed(10 * 60);
+        let week = *ten.iter().max().unwrap();
+        assert!(week > width as usize / 2, "the line crosses the week");
+        let rows = |least: usize| ten.iter().filter(|changed| **changed >= least).count();
+        assert_eq!(rows(week / 2), 1, "it is thin over the other days");
+        assert_eq!(rows(week / 8), 2, "and thicker over today");
+        assert!(rows(1) > 2, "where a dot starts it");
+        let row = |rows: &[usize]| rows.iter().position(|changed| *changed == week).unwrap();
+        assert!(row(&changed(11 * 60)) > row(&ten));
+
+        // An event's title stays whole: struck through it reads as cancelled.
+        state.events = vec![event(1, 14, 600, 60, false)];
+        apply_calendar(&app, &state, today);
+        let title = app.global::<crate::AppTheme>().get_title().to_argb_u8();
+        let without = draw(-1);
+        let is_ink = |p: &slint::Rgb8Pixel| (p.r, p.g, p.b) == (title.red, title.green, title.blue);
+        for minutes in (600..630).step_by(3) {
+            let with = draw(minutes);
+            assert!(with != without);
+            assert!(
+                without
+                    .iter()
+                    .zip(&with)
+                    .all(|(before, after)| !is_ink(before) || is_ink(after)),
+                "at minute {minutes}"
+            );
+        }
+
+        state.navigate("period", 1);
+        apply_calendar(&app, &state, today);
+        assert_eq!(app.get_calendar_now_minutes(), -1);
+        app.hide().unwrap();
+    }
+
+    #[test]
+    fn the_current_time_moves_in_the_calendar_on_screen() {
+        let (app, _window) = week_window();
+        let today = date(14);
+        let at = |hour, minute| today.and_hms_opt(hour, minute, 30).unwrap();
+        let mut state = LocalCalendarState::new(today);
+        apply_calendar(&app, &state, today);
+        follow_time(&app, &state, at(0, 0));
+        assert_eq!(app.get_calendar_now_minutes(), 0);
+        follow_time(&app, &state, at(23, 59));
+        assert_eq!(app.get_calendar_now_minutes(), 23 * 60 + 59);
+
+        // Nothing moves where nobody sees it.
+        app.set_render_suspended(true);
+        follow_time(&app, &state, at(9, 0));
+        app.set_render_suspended(false);
+        app.set_active_view("mail".into());
+        follow_time(&app, &state, at(9, 0));
+        app.set_active_view("calendar".into());
+        assert_eq!(app.get_calendar_now_minutes(), 23 * 60 + 59);
+
+        // Another week has no line, and the time passing brings none.
+        state.navigate("period", -1);
+        apply_calendar(&app, &state, today);
+        follow_time(&app, &state, at(9, 0));
+        assert_eq!(app.get_calendar_now_minutes(), -1);
+
+        state.navigate("period", 1);
+        state.events = vec![event(1, 14, 600, 60, false)];
+        state.set_view("agenda");
+        apply_calendar(&app, &state, today);
+        let now = || {
+            app.get_calendar_agenda_rows()
+                .iter()
+                .find(|row| row.kind == "now")
+                .unwrap()
+                .time_label
+        };
+        follow_time(&app, &state, at(9, 0));
+        let nine = now();
+        follow_time(&app, &state, at(9, 1));
+        assert_ne!(now(), nine);
+    }
+}

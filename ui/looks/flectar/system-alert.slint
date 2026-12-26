@@ -1,0 +1,24 @@
+import { AlertRequest } from "../../components/alert-request.slint";
+
+// What a question is built on, for the systems that ask it themselves
+// (docs/design-system.md, Looks). In the default look the app draws every question,
+// so there is nothing to it.
+export component SystemAlert inherits Rectangle {
+    // The system asks this window's questions.
+    out property <bool> system-alerts: false;
+    out property <bool> system-alert-open: false;
+    // 0 cancels, 1 is the alternative and 2 confirms.
+    callback system-alert-answered(answer: int);
+
+    public function show-system-alert(question: AlertRequest) { }
+
+    public function close-system-alert() { }
+
+    @children
+}
+
+// Whether the system asks a question of this window's itself now. It dims the
+// window then.
+export global SystemQuestion {
+    out property <bool> open: false;
+}

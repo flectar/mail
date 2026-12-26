@@ -1,0 +1,181 @@
+[package]
+name = "flectar-mail-core"
+version = "0.2.29"
+edition = "2024"
+license = "AGPL-3.0-only"
+repository = "https://github.com/flectar/mail"
+homepage = "https://flectar.com"
+publish = false
+
+[features]
+# Keep the protocol/database core lean by default. Hosts that expose semantic
+# search opt in explicitly; mail-only applications should never compile or
+# link an unused model runtime.
+default = []
+local-embeddings = [
+    "dep:candle-core",
+    "dep:candle-nn",
+    "dep:candle-transformers",
+    "dep:tokenizers",
+    "dep:hf-hub",
+]
+
+[dependencies]
+tokio = { workspace = true, features = ["process"] }
+serde.workspace = true
+# float_roundtrip reads a float back exactly as it was written, so a
+# JSCalendar member keeps its value through a JSPROP.
+serde_json = { workspace = true, features = ["float_roundtrip", "raw_value"] }
+thiserror.workspace = true
+anyhow.workspace = true
+tracing.workspace = true
+chrono.workspace = true
+jiff = { version = "1.1", default-features = false, features = ["std", "tzdb-bundle-always"] }
+iana-time-zone = "0.1"
+
+# email protocols
+async-imap = { version = "0.12", default-features = false, features = ["runtime-tokio"] }
+jmap-client = { version = "0.4.2", default-features = false, features = ["async", "ring"] }
+lettre = { version = "0.11", default-features = false, features = ["smtp-transport", "tokio1"] }
+# full_encoding pulls in encoding_rs so non-UTF-8 header/body charsets
+# (GB2312/GBK/Big5, Shift-JIS, EUC-KR, ...) decode correctly instead of
+# turning into U+FFFD replacement chars. Default features are empty in 0.11.
+mail-parser = { version = "0.11", features = ["full_encoding"] }
+mail-builder = "0.5"
+
+# TLS, with ring as its one crypto library (`net::tls` installs it). The
+# default features of these crates, and reqwest's `rustls` feature, would
+# also build aws-lc, which nothing would use.
+tokio-rustls = { version = "0.26", default-features = false, features = ["ring", "logging", "tls12"] }
+rustls = { version = "0.23", default-features = false, features = ["ring", "logging", "std", "tls12"] }
+webpki = { package = "rustls-webpki", version = "0.103" }
+webpki-roots = "1"
+# Constant-time arithmetic for DHE key exchange with the servers an account
+# allows it (`net::tls::ffdhe`, #721), which ring doesn't offer.
+crypto-bigint = { version = "0.7.12", default-features = false, features = ["zeroize"] }
+zeroize = "1"
+futures = "0.3"
+
+# storage
+rusqlite = { version = "0.41", features = ["backup", "bundled", "functions", "hooks", "trace"] }
+
+# Local embeddings use Candle's CPU backend only: no MKL, CUDA, Metal, or
+# Accelerate runtime. Match Candle's tokenizer version so the opt-in feature
+# links one tokenizer implementation instead of two.
+candle-core = { version = "0.11", optional = true }
+candle-nn = { version = "0.11", optional = true }
+candle-transformers = { version = "0.11", optional = true }
+tokenizers = { version = "0.23", default-features = false, features = ["fancy-regex"], optional = true }
+hf-hub = { version = "1", default-features = false, features = ["rustls-tls"], optional = true }
+
+# auth
+base64 = "0.23"
+sha2 = "0.10"
+# Display columns of wide characters, for lines written as format=flowed.
+unicode-width = "0.2"
+url = "2"
+percent-encoding = "2"
+
+# Exchange Web Services: hyper's own HTTP/1.1 connections, which NTLM signs
+# in one at a time, and NTLM's hashes. reqwest already links hyper.
+hyper = { version = "1", default-features = false, features = ["client", "http1"] }
+hyper-util = { version = "0.1", default-features = false, features = ["tokio"] }
+http-body-util = "0.1"
+md4 = "0.11"
+md-5 = "0.11"
+hmac = "0.13"
+# Kerberos for Exchange sign-in: the messages for the KDC and the server,
+# and their checks. The network, the clock and randomness stay here.
+negotiate-auth = "=0.4.0"
+
+# CalDAV (HTTP + multistatus XML); rustls keeps the no-native-TLS property
+reqwest = { version = "0.13", default-features = false, features = ["rustls-no-provider", "http2", "form", "json", "socks", "stream", "gzip"] }
+quick-xml = { version = "0.42", features = ["encoding"] }
+async-trait = "0.1"
+
+# Flectar Mail Sync (issue #39): end-to-end encrypted sync of the app's setup
+# between the user's devices. See flectar/mail-sync-client.
+flectar-mail-sync-client = { git = "https://github.com/flectar/mail-sync-client", rev = "f09489df8b9c7c870e95a0421ec1818d0ff1eaf6" }
+flectar-mail-sync-crypto = { git = "https://github.com/flectar/mail-sync-client", rev = "f09489df8b9c7c870e95a0421ec1818d0ff1eaf6" }
+# Names this device in the list of synced devices.
+hostname = "0.4"
+
+# misc
+ammonia = "4.2.7"
+# The version ammonia parses with, so no second copy is built.
+html5ever = "0.40"
+# Finds the language a message is written in, for translation (#240).
+whatlang = "0.18"
+deunicode = "1"
+rand = "0.9"
+regex = "1"
+once_cell = "1"
+encoding_rs = "0.8"
+tempfile = "3"
+ring = "0.17"
+# Reads settings from Thunderbird profile exports; flate2 is already linked.
+zip = { version = "9.0.4", default-features = false, features = ["deflate-flate2-zlib-rs"] }
+# Reads Outlook's .msg files, which are compound files (#257).
+cfb = "0.17"
+# The registrable domain of a mail server, for autoconfig's MX step: the
+# Public Suffix List keeps it from looking under a suffix such as co.uk.
+psl = "2"
+# Site names in links as people should read them, and whether one could
+# pass for another (#257): url's IDNA crate, which Firefox's IDN display
+# uses too, and Unicode's security mechanisms (UTS #39), which rustc uses.
+idna = "1.1"
+unicode-normalization = "0.1"
+unicode-script = "0.5"
+unicode-security = "0.1.3"
+# Where sentences end in each script (UAX #29), to cut long texts for
+# translation. The app has it for its editor.
+unicode-segmentation = "1.13"
+
+# Used only by build.rs, which cargo-machete does not scan.
+[package.metadata.cargo-machete]
+ignored = ["cfg_aliases"]
+
+[build-dependencies]
+cfg_aliases = "0.2"
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["test-util"] }
+# A server that sends large responses in the frames Google's servers do (#1549).
+h2 = "0.4"
+# A KDC that issues tickets the fake Exchange server takes.
+negotiate-auth = { version = "=0.4.0", features = ["testing"] }
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+
+# This is `not(platform_trust)`. The operating system verifies server
+# certificates, as for reqwest. Mozilla's bundled roots are the fallback when a
+# Linux system has no CA bundle. Android and OpenHarmony install their own
+# verifiers in the platform layer.
+[target.'cfg(not(any(target_os = "android", target_env = "ohos")))'.dependencies]
+rustls-platform-verifier = "0.7"
+
+# Cargo cannot evaluate build.rs aliases; this is `rename_noreplace`.
+[target.'cfg(any(target_os = "linux", target_os = "android", target_os = "macos", target_os = "ios"))'.dependencies]
+rustix = { version = "1", features = ["fs"] }
+
+# This is `desktop`. Mobile hosts inject their storage paths and a
+# platform-owned credential store instead.
+[target.'cfg(not(any(target_os = "android", target_os = "ios", target_env = "ohos")))'.dependencies]
+dirs = "6"
+keyring = { version = "3", features = ["sync-secret-service", "apple-native", "windows-native"] }
+
+# This is `secret_service`. The core reaches the Secret Service itself, as
+# keyring opens a connection for every call.
+[target.'cfg(all(any(target_os = "linux", target_os = "freebsd", target_os = "openbsd"), not(target_env = "ohos")))'.dependencies]
+dbus = "0.9"
+
+# connect_tcp turns off SYN resends for loopback connections and checks the
+# Windows build first. Exchange accounts sign in with the computer's own
+# Kerberos ticket through SSPI.
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = ["Wdk_System_SystemServices", "Win32_Foundation", "Win32_NetworkManagement_Dns", "Win32_Networking_WinSock", "Win32_Security_Authentication_Identity", "Win32_Security_Credentials", "Win32_Storage_FileSystem", "Win32_System_IO", "Win32_System_SystemInformation"] }
+
+# net::dns asks the system resolver through the C library (res_query,
+# android_res_nquery, DNS-SD) and needs poll and dlsym. Exchange accounts load
+# the system's GSS-API library with dlopen.
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"

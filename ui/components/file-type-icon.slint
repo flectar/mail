@@ -1,0 +1,38 @@
+import { AppTheme, ControlMetrics, FileIconPalette } from "../design-system.slint";
+import { Icons } from "../look.slint";
+
+// A file's type at a glance, the same wherever a file shows. `kind` is one
+// of pdf, document, spreadsheet, presentation, image, video, audio, archive,
+// code, calendar, message or file.
+export component FileTypeIcon inherits Image {
+    in property <string> kind;
+    // Its one color in a contrast theme, the color of the text beside it.
+    in property <color> contrast-ink: AppTheme.title;
+
+    source: root.kind == "pdf" || root.kind == "document" || root.kind == "presentation"
+        ? Icons.file-text-filled
+        : root.kind == "spreadsheet" ? Icons.file-spreadsheet-filled
+        : root.kind == "image" ? Icons.file-image-filled
+        : root.kind == "video" ? Icons.file-video-filled
+        : root.kind == "audio" ? Icons.file-audio-filled
+        : root.kind == "archive" ? Icons.file-archive-filled
+        : root.kind == "code" ? Icons.file-code-filled
+        : root.kind == "calendar" ? Icons.calendar-filled
+        : root.kind == "message" ? Icons.mail-filled
+        : Icons.file-filled;
+    colorize: ControlMetrics.contrast ? root.contrast-ink
+        : root.kind == "pdf" ? FileIconPalette.pdf
+        : root.kind == "document" ? FileIconPalette.document
+        : root.kind == "spreadsheet" ? FileIconPalette.spreadsheet
+        : root.kind == "presentation" ? FileIconPalette.presentation
+        : root.kind == "image" ? FileIconPalette.image
+        : root.kind == "video" ? FileIconPalette.video
+        : root.kind == "audio" ? FileIconPalette.audio
+        : root.kind == "archive" ? FileIconPalette.archive
+        : root.kind == "code" ? FileIconPalette.code
+        : root.kind == "calendar" ? FileIconPalette.calendar
+        : root.kind == "message" ? FileIconPalette.message
+        : FileIconPalette.other;
+    image-fit: contain;
+    accessible-role: none;
+}

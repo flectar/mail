@@ -1,0 +1,981 @@
+import { ScrollFade } from "scroll-fade.slint";
+import { VerticalBox } from "std-widgets.slint";
+import { ListView } from "../scroll-view.slint";
+import { LabelListing, MailboxRole, MailProfileRow, SidebarRow, SidebarRowKind } from "../models.slint";
+import { MailboxWords } from "../mailbox-words.slint";
+import { DrawerSettingsItem, SidebarGroupLabel, SidebarItem, SidebarSearch, SidebarSectionHeader } from "sidebar-controls.slint";
+import { SidebarStyle } from "sidebar-row.slint";
+import { IconButton } from "controls.slint";
+import { ProfileSwitcher } from "profile-switcher.slint";
+import { CollapsibleWorkspaceSidebar } from "workspace-layout.slint";
+import { ControlMetrics, LayoutMetrics, MailIconPalette, MailListMetrics, MotionSettings, RailMetrics, SidebarMetrics } from "../design-system.slint";
+import { LocalMailUi } from "../local-mail.slint";
+import { SavedSearchUi } from "../saved-searches.slint";
+import { Updates } from "../updates.slint";
+import { WindowChrome } from "../window-chrome.slint";
+import { TypeScale } from "../typography.slint";
+import { Icons } from "../look.slint";
+import { SidebarAction } from "../look-parts.slint";
+
+// The profile switcher across a sidebar, as tall as its buttons.
+component SidebarProfileSwitcher inherits Rectangle {
+    in property <MailProfileRow> active;
+    in property <int> account-count;
+    in property <bool> compact;
+    callback choose(string);
+    callback create-profile();
+    callback manage-profiles();
+
+    height: LayoutMetrics.sidebar-action-height;
+
+    ProfileSwitcher {
+        x: 0px;
+        y: 0px;
+        height: parent.height;
+        fill-width: true;
+        widest: parent.width;
+        compact: root.compact;
+        active: root.active;
+        account-count: root.account-count;
+        choose(id) => { root.choose(id); }
+        create-profile => { root.create-profile(); }
+        manage-profiles => { root.manage-profiles(); }
+    }
+}
+
+// A newer release is out: a quiet line at the foot of the sidebar that leads
+// to its page, until the user puts it away (src/updates.rs).
+component UpdateNotice inherits Rectangle {
+    in property <bool> touch-mode;
+    in property <color> background-color;
+    in property <color> hover-background;
+    in property <color> accent-color;
+    in property <color> title-color;
+    in property <color> muted-color;
+
+    height: max(root.touch-mode ? 52px : 44px, labels.preferred-height + 14px);
+    border-radius: LayoutMetrics.corner-radius;
+    background: open.has-hover ? root.hover-background : root.background-color;
+
+    Image {
+        x: 12px;
+        y: (parent.height - self.height) / 2;
+        width: LayoutMetrics.icon-size;
+        height: LayoutMetrics.icon-size;
+        source: Icons.download;
+        colorize: root.accent-color;
+        image-fit: contain;
+        accessible-role: none;
+    }
+    labels := VerticalLayout {
+        x: 12px + LayoutMetrics.icon-size + 10px;
+        width: parent.width - self.x - 38px;
+        alignment: center;
+        Text {
+            text: @tr("New version available");
+            color: root.title-color;
+            font-size: TypeScale.caption;
+            font-weight: 600;
+            overflow: elide;
+        }
+        Text {
+            text: @tr("Version {}", Updates.version);
+            color: root.muted-color;
+            font-size: TypeScale.caption;
+            overflow: elide;
+        }
+    }
+    open := TouchArea {
+        width: parent.width - 38px;
+        accessible-role: button;
+        accessible-label: @tr("Flectar Mail {} is out. Open its release page.", Updates.version);
+        accessible-action-default => { Updates.open-release(); }
+        mouse-cursor: ControlMetrics.press-cursor;
+        clicked => { Updates.open-release(); }
+    }
+    IconButton {
+        x: parent.width - 34px;
+        y: (parent.height - self.height) / 2;
+        width: 28px;
+        height: 28px;
+        icon: Icons.x;
+        icon-size: 12px;
+        icon-color: root.muted-color;
+        hover-background: root.hover-background;
+        tooltip-text: @tr("Hide until the next version");
+        clicked => { Updates.dismiss(); }
+    }
+}
+
+export component MailSidebar inherits CollapsibleWorkspaceSidebar {
+    in property <bool> touch-mode: false;
+    in property <[SidebarRow]> rows: [];
+    in-out property <length> scroll-y: 0px;
+    in-out property <string> filter-query: "";
+    in property <string> unified-count;
+    in property <bool> sync-in-progress: false;
+    in property <string> selected-scope;
+    in property <bool> monochrome-icons: false;
+    in property <color> background-color;
+    in property <color> hover-background;
+    in property <color> selection-background;
+    in property <color> accent-color;
+    in property <color> title-color;
+    in property <color> body-color;
+    in property <color> muted-color;
+    // Without the tab bar, the profile pill heads the sidebar once there
+    // are profiles to choose from.
+    in property <bool> show-profiles: false;
+    in property <[MailProfileRow]> profiles: [];
+    in property <MailProfileRow> active-profile;
+    in property <int> account-count;
+    callback select-scope(string);
+    callback compose;
+    callback show-settings;
+    callback manage-accounts;
+    // An account heading's Account settings: Settings opens on that account.
+    callback account-settings(int);
+    // An Outlook or JMAP account heading's Add shared mailbox: Settings opens on
+    // Accounts to add one to that account.
+    callback add-shared-mailbox(int);
+    callback sync-account(int);
+    // Sign the account in again, where its settings are.
+    callback sign-in-account(int);
+    callback choose-profile(string);
+    callback create-profile();
+    callback manage-profiles();
+    callback toggle-folder(int, bool);
+    callback toggle-section(string, bool);
+    // Collapse every account while any is open, or expand them all when every
+    // account is collapsed.
+    callback toggle-all-accounts();
+    callback filter-folders(string);
+    // The account, the parent folder (-1 at the top) and its name, and the
+    // account's name.
+    callback request-create-folder(int, int, string, string);
+    callback request-create-label(int, string, int, string);
+    callback request-rename-folder(int, string);
+    callback request-delete-folder(int, string);
+    callback request-hide-folder(int);
+    callback request-empty-trash(int);
+    // Mark all as read for a row: its scope and the name it shows (#234).
+    callback request-mark-all-read(string, string);
+    callback request-rename-label(int, string, color, string, bool);
+    callback request-delete-label(int, string, string, bool, bool);
+    // Gmail's label list shows a Gmail label, or not (#253).
+    callback request-set-label-listed(int, bool);
+
+    surface-color: root.background-color;
+    clip: true;
+    // A phone's drawer is flat in every look.
+    flat: root.touch-mode;
+    // In a phone's drawer, rows a finger can hit.
+    private property <length> touch-row: root.touch-mode ? LayoutMetrics.touch-target : SidebarStyle.row-height;
+    // The list clips each row. Leave room around both buttons for focus rings.
+    private property <length> accounts-heading-height: root.touch-mode
+        ? LayoutMetrics.touch-target + 2 * SidebarStyle.group-label-below
+        : SidebarStyle.group-gap + SidebarStyle.group-label-height;
+
+    // Account rows hold a name and an address; both keep their 12px design
+    // and grow with the platform font.
+    private property <length> account-row-height: 7px
+        + max(20px, account-name-probe.preferred-height)
+        + max(15px, account-detail-probe.preferred-height)
+        + SidebarStyle.row-gap;
+    account-name-probe := Text { visible: false; text: "Ag"; font-size: SidebarStyle.label-size; font-weight: SidebarStyle.selected-weight; }
+    account-detail-probe := Text { visible: false; text: "Ag"; font-size: TypeScale.caption; }
+
+    // The main action folds away where a look has it in the list's head
+    // (ui/look-parts.slint), and leaves its spacing over what follows it.
+    private property <bool> action-folded: MailListMetrics.titled-head && !root.touch-mode && LocalMailUi.can-send;
+    private property <length> content-top: MailListMetrics.titled-head && root.action-folded
+        ? LayoutMetrics.sidebar-action-top - 8px : LayoutMetrics.sidebar-action-top;
+
+    if !root.collapsed: VerticalBox {
+        x: SidebarMetrics.action-inset;
+        y: root.content-top;
+        // Inside the panel and under its head, where the look's sidebar is
+        // one that floats.
+        width: (SidebarMetrics.floating && !root.flat ? parent.width - 2 * SidebarMetrics.panel-margin : parent.width)
+            - 2 * SidebarMetrics.action-inset;
+        height: (SidebarMetrics.floating && !root.flat
+                ? parent.height - 2 * SidebarMetrics.panel-margin - SidebarMetrics.head-room : parent.height)
+            - root.content-top;
+        padding: 0px;
+        // Under a drawer's list stands the way to Settings. A tablet's list runs
+        // on to the screen's end, and its last row keeps clear of the system's bar.
+        padding-bottom: root.touch-mode ? WindowChrome.end-inset : 0px;
+        spacing: 8px;
+
+        // The phone drawer opens on the profile, once there are profiles.
+        if root.show-profiles && root.touch-mode && root.profiles.length > 0 : SidebarProfileSwitcher {
+            width: parent.width;
+            compact: true;
+            active: root.active-profile;
+            account-count: root.account-count;
+            choose(id) => { root.choose-profile(id); }
+            create-profile => { root.create-profile(); }
+            manage-profiles => { root.manage-profiles(); }
+        }
+
+        // With only local mail, nothing could send; adding an account comes
+        // first.
+        SidebarAction {
+            height: MailListMetrics.titled-head && root.action-folded ? 0px : LayoutMetrics.sidebar-action-height;
+            horizontal-stretch: 1;
+            text: LocalMailUi.can-send ? @tr("New email") : @tr("Add an account");
+            icon: LocalMailUi.can-send ? Icons.compose-filled : Icons.person-add-filled;
+            has-icon: true;
+            primary: true;
+            clicked => {
+                if LocalMailUi.can-send {
+                    root.compose();
+                } else {
+                    root.manage-accounts();
+                }
+            }
+        }
+
+        // A desktop sidebar stands in for the top bar's pill, which is always
+        // there, below the sidebar's main action.
+        if root.show-profiles && !root.touch-mode : SidebarProfileSwitcher {
+            width: parent.width;
+            active: root.active-profile;
+            account-count: root.account-count;
+            choose(id) => { root.choose-profile(id); }
+            create-profile => { root.create-profile(); }
+            manage-profiles => { root.manage-profiles(); }
+        }
+
+
+        SidebarSearch {
+            query <=> root.filter-query;
+            placeholder: @tr("Find folder or label");
+            clear-tooltip: @tr("Clear folder filter");
+            muted-color: root.muted-color;
+            hover-background: root.hover-background;
+            edited(value) => { root.filter-folders(value); }
+        }
+
+        Rectangle {
+            vertical-stretch: 1;
+            width: parent.width;
+            background: transparent;
+
+            mailbox-scroll := ListView {
+                // Keep a direct ListView repeater; Slint does not
+                // virtualize through a wrapper or inherited ListView.
+                content-width: self.visible-width;
+                horizontal-scrollbar-policy: always-off;
+                // Into the sidebar's margins, where a finger beside the rows
+                // scrolls them too and the scroll bar goes.
+                x: -SidebarMetrics.action-inset;
+                y: 0px;
+                width: parent.width + 2 * SidebarMetrics.action-inset;
+                height: parent.height;
+                content-y <=> root.scroll-y;
+
+                mouse-drag-pan-enabled: root.touch-mode;
+
+                // The repeater must be a direct ListView child: nesting it in
+                // a layout disables virtualization. Rust supplies only expanded rows.
+                for entry[index] in root.rows: Rectangle {
+                    private property <bool> reveal-ready: !entry.reveal_row;
+                    private property <length> open-height: entry.kind == SidebarRowKind.unified-heading ? SidebarStyle.group-label-height
+                        : entry.kind == SidebarRowKind.accounts-heading ? root.accounts-heading-height
+                        : entry.kind == SidebarRowKind.account && entry.mailbox.detail != "" ? root.account-row-height
+                        : root.touch-row + SidebarStyle.row-gap;
+                    private property <length> end-room: root.touch-mode || index < root.rows.length - 1 ? 0px : WindowChrome.end-inset;
+                    // At the sidebar's inset, whatever the button's.
+                    x: LayoutMetrics.sidebar-inset;
+                    width: max(0px, mailbox-scroll.visible-width - self.x - LayoutMetrics.sidebar-scrollbar-gutter);
+                    height: !entry.show_row || (entry.reveal_row && !self.reveal-ready && MotionSettings.movement) ? 0px
+                        : self.open-height + self.end-room;
+                    background: transparent;
+                    // A mark that slides passes over the rows, which hold
+                    // back only what is in them while they open and close.
+                    clip: !SidebarMetrics.mark-slides || self.height != self.open-height;
+                    animate height { duration: 230ms; easing: spring(0); enabled: MotionSettings.movement; }
+
+                    Timer {
+                        interval: 16ms;
+                        running: entry.reveal_row && !parent.reveal-ready && MotionSettings.movement;
+                        triggered => { parent.reveal-ready = true; }
+                    }
+
+                    if entry.kind == SidebarRowKind.unified-heading: SidebarGroupLabel {
+                        x: 0px;
+                        y: 0px;
+                        width: parent.width;
+                        first: true;
+                        label: SidebarMetrics.group-labels-in-capitals ? @tr("ALL ACCOUNTS") : @tr("All accounts");
+                    }
+
+                    if entry.kind == SidebarRowKind.unified-section: SidebarSectionHeader {
+                        x: 0px;
+                        interactive: entry.show_row;
+                        y: 0px;
+                        width: parent.width;
+                        row-height: root.touch-row;
+                        label: @tr("All Inboxes");
+                        icon: Icons.stack-filled;
+                        sidebar-background: root.background-color;
+                        hover-background: root.hover-background;
+                        body-color: root.title-color;
+                        muted-color: root.muted-color;
+                        icon-color: root.monochrome-icons ? root.body-color : MailIconPalette.inbox;
+                        open: entry.open;
+                        opens-on-drag: true;
+                        toggled(open) => { root.toggle-section(entry.key, open); }
+                    }
+
+                    if entry.kind == SidebarRowKind.unified-inbox: SidebarItem {
+                        x: 0px;
+                        interactive: entry.show_row;
+                        y: 0px;
+                        width: parent.width;
+                        row-height: root.touch-row;
+                        label: MailboxWords.name(MailboxRole.inbox);
+                        count: root.unified-count;
+                        can-mark-all-read: root.unified-count != "" && root.unified-count != "0";
+                        scope: "Unified Inbox";
+                        account-id: 0;
+                        folder-id: -1;
+                        mail-drop-enabled: true;
+                        icon: Icons.inbox-flectar-filled;
+                        // A saved search runs in the inbox's scope but has its own row.
+                        selected: root.selected-scope == "Unified Inbox" && SavedSearchUi.selected-id < 0;
+                        sidebar-background: root.background-color;
+                        selection-background: root.selection-background;
+                        accent-color: root.accent-color;
+                        body-color: root.body-color;
+                        muted-color: root.muted-color;
+                        icon-color: root.monochrome-icons ? (root.selected-scope == "Unified Inbox" ? root.accent-color : root.muted-color) : MailIconPalette.inbox;
+                        mark-all-read(scope, name) => { root.request-mark-all-read(scope, name); }
+                        clicked(scope) => { root.select-scope(scope); }
+                    }
+
+                    if entry.kind == SidebarRowKind.unified-mailbox: SidebarItem {
+                        x: 0px;
+                        interactive: entry.show_row;
+                        y: 0px;
+                        width: parent.width;
+                        row-height: root.touch-row;
+                        label: entry.mailbox.role == MailboxRole.none ? entry.mailbox.label : MailboxWords.name(entry.mailbox.role);
+                        count: entry.mailbox.count;
+                        can-mark-all-read: entry.mailbox.count != "" && entry.mailbox.count != "0" && entry.mailbox.scope != "Unified Drafts";
+                        scope: entry.mailbox.scope;
+                        account-id: entry.mailbox.account_id;
+                        can-empty-trash: entry.mailbox.scope == "Unified Trash" && !entry.mailbox.no_removing;
+                        folder-id: entry.mailbox.folder_id;
+                        mail-drop-enabled: entry.mailbox.scope == "Unified Starred"
+                            || entry.mailbox.scope == "Unified Archive"
+                            || entry.mailbox.scope == "Unified Spam"
+                            || entry.mailbox.scope == "Unified Trash";
+                        mail-drop-copies: entry.mailbox.scope == "Unified Starred";
+                        view: entry.view;
+                        icon: entry.mailbox.scope == "Unified Starred" ? (SidebarMetrics.plain-icons ? Icons.star : Icons.star-filled)
+                            : entry.mailbox.scope == "Unified Sent" ? Icons.paper-airplane-filled
+                            : entry.mailbox.scope == "Unified Spam" ? Icons.alert-filled
+                            : entry.mailbox.scope == "Unified Trash" ? Icons.trash-filled
+                            : entry.mailbox.scope == "Unified Archive" ? Icons.archive-filled
+                            : Icons.draft-filled;
+                        selected: entry.mailbox.scope == root.selected-scope;
+                        sidebar-background: root.background-color;
+                        selection-background: root.selection-background;
+                        accent-color: root.accent-color;
+                        body-color: root.body-color;
+                        muted-color: root.muted-color;
+                        icon-color: root.monochrome-icons ? (entry.mailbox.scope == root.selected-scope ? root.accent-color : root.muted-color)
+                            : entry.mailbox.scope == "Unified Starred" ? MailIconPalette.starred
+                            : entry.mailbox.scope == "Unified Sent" ? MailIconPalette.sent
+                            : entry.mailbox.scope == "Unified Spam" ? MailIconPalette.spam
+                            : entry.mailbox.scope == "Unified Trash" ? MailIconPalette.trash
+                            : entry.mailbox.scope == "Unified Archive" ? MailIconPalette.archive
+                            : MailIconPalette.drafts;
+                        mark-all-read(scope, name) => { root.request-mark-all-read(scope, name); }
+                        clicked(scope) => { root.select-scope(scope); }
+                        empty-trash(account-id) => { root.request-empty-trash(account-id); }
+                    }
+
+                    if entry.kind == SidebarRowKind.snoozed: SidebarItem {
+                        x: 0px;
+                        interactive: entry.show_row;
+                        y: 0px;
+                        width: parent.width;
+                        row-height: root.touch-row;
+                        label: MailboxWords.name(MailboxRole.snoozed);
+                        scope: "Snoozed";
+                        view: entry.view;
+                        icon: Icons.alarm-clock-filled;
+                        selected: root.selected-scope == "Snoozed";
+                        sidebar-background: root.background-color;
+                        selection-background: root.selection-background;
+                        accent-color: root.accent-color;
+                        body-color: root.body-color;
+                        muted-color: root.muted-color;
+                        icon-color: root.monochrome-icons ? (root.selected-scope == "Snoozed" ? root.accent-color : root.muted-color) : MailIconPalette.snoozed;
+                        clicked(scope) => { root.select-scope(scope); }
+                    }
+
+                    if entry.kind == SidebarRowKind.scheduled: SidebarItem {
+                        x: 0px;
+                        interactive: entry.show_row;
+                        y: 0px;
+                        width: parent.width;
+                        row-height: root.touch-row;
+                        label: MailboxWords.name(MailboxRole.scheduled);
+                        scope: "Scheduled";
+                        view: entry.view;
+                        icon: Icons.clock-filled;
+                        selected: root.selected-scope == "Scheduled";
+                        sidebar-background: root.background-color;
+                        selection-background: root.selection-background;
+                        accent-color: root.accent-color;
+                        body-color: root.body-color;
+                        muted-color: root.muted-color;
+                        icon-color: root.monochrome-icons ? (root.selected-scope == "Scheduled" ? root.accent-color : root.muted-color) : MailIconPalette.scheduled;
+                        clicked(scope) => { root.select-scope(scope); }
+                    }
+
+                    if entry.kind == SidebarRowKind.categories-section: SidebarSectionHeader {
+                        x: 0px;
+                        interactive: entry.show_row;
+                        y: 0px;
+                        width: parent.width;
+                        row-height: root.touch-row;
+                        label: @tr("Categories");
+                        label-font-weight: SidebarStyle.normal-weight;
+                        folder-row-style: true;
+                        sidebar-background: root.background-color;
+                        hover-background: root.hover-background;
+                        body-color: root.body-color;
+                        muted-color: root.muted-color;
+                        icon: Icons.tag-filled;
+                        icon-color: root.monochrome-icons ? root.body-color : MailIconPalette.inbox;
+                        open: entry.open;
+                        opens-on-drag: true;
+                        toggled(open) => { root.toggle-section(entry.key, open); }
+                    }
+
+                    if entry.kind == SidebarRowKind.important: SidebarItem {
+                        x: 0px;
+                        interactive: entry.show_row;
+                        y: 0px;
+                        width: parent.width;
+                        row-height: root.touch-row;
+                        label: MailboxWords.name(MailboxRole.important);
+                        count: entry.mailbox.count;
+                        can-mark-all-read: entry.mailbox.count != "" && entry.mailbox.count != "0";
+                        left-padding: SidebarStyle.icon-left + SidebarStyle.branch-indent;
+                        scope: "Important";
+                        mail-drop-enabled: true;
+                        icon: Icons.tag-filled;
+                        selected: root.selected-scope == "Important";
+                        sidebar-background: root.background-color;
+                        selection-background: root.selection-background;
+                        accent-color: root.accent-color;
+                        body-color: root.body-color;
+                        muted-color: root.muted-color;
+                        icon-color: root.monochrome-icons ? (root.selected-scope == "Important" ? root.accent-color : root.muted-color) : MailIconPalette.inbox;
+                        mark-all-read(scope, name) => { root.request-mark-all-read(scope, name); }
+                        clicked(scope) => { root.select-scope(scope); }
+                    }
+
+                    if entry.kind == SidebarRowKind.other: SidebarItem {
+                        x: 0px;
+                        interactive: entry.show_row;
+                        y: 0px;
+                        width: parent.width;
+                        row-height: root.touch-row;
+                        label: MailboxWords.name(MailboxRole.other);
+                        count: entry.mailbox.count;
+                        can-mark-all-read: entry.mailbox.count != "" && entry.mailbox.count != "0";
+                        left-padding: SidebarStyle.icon-left + SidebarStyle.branch-indent;
+                        scope: "Other";
+                        mail-drop-enabled: true;
+                        icon: Icons.tag-filled;
+                        selected: root.selected-scope == "Other";
+                        sidebar-background: root.background-color;
+                        selection-background: root.selection-background;
+                        accent-color: root.accent-color;
+                        body-color: root.body-color;
+                        muted-color: root.muted-color;
+                        icon-color: root.monochrome-icons ? (root.selected-scope == "Other" ? root.accent-color : root.muted-color) : MailIconPalette.other;
+                        mark-all-read(scope, name) => { root.request-mark-all-read(scope, name); }
+                        clicked(scope) => { root.select-scope(scope); }
+                    }
+
+                    if entry.kind == SidebarRowKind.category: SidebarItem {
+                        x: 0px;
+                        interactive: entry.show_row;
+                        y: 0px;
+                        width: parent.width;
+                        row-height: root.touch-row;
+                        label: MailboxWords.label-name(entry.label);
+                        count: entry.label.count;
+                        can-mark-all-read: entry.label.count != "" && entry.label.count != "0";
+                        label-has-emoji: entry.label.name_has_emoji;
+                        left-padding: SidebarStyle.icon-left + SidebarStyle.branch-indent;
+                        scope: "Category:" + entry.label.id;
+                        mail-drop-enabled: true;
+                        icon: Icons.tag-filled;
+                        selected: root.selected-scope == "Category:" + entry.label.id;
+                        sidebar-background: root.background-color;
+                        selection-background: root.selection-background;
+                        accent-color: root.accent-color;
+                        body-color: root.body-color;
+                        muted-color: root.muted-color;
+                        icon-color: root.monochrome-icons
+                            ? (root.selected-scope == "Category:" + entry.label.id ? root.accent-color : root.muted-color)
+                            : entry.label.color;
+                        mark-all-read(scope, name) => { root.request-mark-all-read(scope, name); }
+                        clicked(scope) => { root.select-scope(scope); }
+                    }
+
+                    if entry.kind == SidebarRowKind.global-labels-section: SidebarSectionHeader {
+                        x: 0px;
+                        interactive: entry.show_row;
+                        y: 0px;
+                        width: parent.width;
+                        row-height: root.touch-row;
+                        label: @tr("Labels");
+                        label-font-weight: SidebarStyle.normal-weight;
+                        folder-row-style: true;
+                        sidebar-background: root.background-color;
+                        hover-background: root.hover-background;
+                        body-color: root.body-color;
+                        muted-color: root.muted-color;
+                        icon: Icons.tag-filled;
+                        icon-color: root.monochrome-icons ? root.body-color : MailIconPalette.folders;
+                        open: entry.open;
+                        opens-on-drag: true;
+                        toggled(open) => { root.toggle-section(entry.key, open); }
+                    }
+
+                    if entry.kind == SidebarRowKind.global-label: SidebarItem {
+                        x: 0px;
+                        interactive: entry.show_row;
+                        y: 0px;
+                        width: parent.width;
+                        row-height: root.touch-row;
+                        label: entry.label.name;
+                        accessible-name: @tr("Global label {}", entry.label.name);
+                        count: entry.label.count;
+                        can-mark-all-read: entry.label.count != "" && entry.label.count != "0";
+                        label-has-emoji: entry.label.name_has_emoji;
+                        left-padding: SidebarStyle.icon-left + SidebarStyle.branch-indent;
+                        label-id: entry.label.id;
+                        editable-color: entry.label.color;
+                        scope: "GlobalLabel:" + entry.label.id;
+                        label-manageable: true;
+                        label-is-global: true;
+                        mail-drop-enabled: true;
+                        mail-drop-copies: true;
+                        icon: Icons.tag-filled;
+                        selected: root.selected-scope == "GlobalLabel:" + entry.label.id;
+                        sidebar-background: root.background-color;
+                        selection-background: root.selection-background;
+                        accent-color: root.accent-color;
+                        body-color: root.body-color;
+                        muted-color: root.muted-color;
+                        icon-color: root.monochrome-icons
+                            ? (root.selected-scope == "GlobalLabel:" + entry.label.id ? root.accent-color : root.muted-color)
+                            : entry.label.color;
+                        mark-all-read(scope, name) => { root.request-mark-all-read(scope, name); }
+                        clicked(scope) => { root.select-scope(scope); }
+                        rename-label(id, name, color, account, global) => { root.request-rename-label(id, name, color, account, global); }
+                        delete-label(id, name, account, global, has-children) => {
+                            root.request-delete-label(id, name, account, global, has-children);
+                        }
+                    }
+
+                    if entry.kind == SidebarRowKind.saved-searches-section: SidebarSectionHeader {
+                        x: 0px;
+                        interactive: entry.show_row;
+                        y: 0px;
+                        width: parent.width;
+                        row-height: root.touch-row;
+                        label: @tr("Saved searches");
+                        label-font-weight: SidebarStyle.normal-weight;
+                        folder-row-style: true;
+                        sidebar-background: root.background-color;
+                        hover-background: root.hover-background;
+                        body-color: root.body-color;
+                        muted-color: root.muted-color;
+                        icon: SidebarMetrics.plain-icons ? Icons.search : Icons.search-filled;
+                        icon-color: root.monochrome-icons ? root.body-color : MailIconPalette.folders;
+                        open: entry.open;
+                        toggled(open) => { root.toggle-section(entry.key, open); }
+                    }
+
+                    // A saved search runs its query in the accounts in view.
+                    if entry.kind == SidebarRowKind.saved-search: SidebarItem {
+                        x: 0px;
+                        interactive: entry.show_row;
+                        y: 0px;
+                        width: parent.width;
+                        row-height: root.touch-row;
+                        label: entry.label.name;
+                        accessible-name: @tr("Saved search {}", entry.label.name);
+                        count: entry.label.count;
+                        label-has-emoji: entry.label.name_has_emoji;
+                        left-padding: SidebarStyle.icon-left + SidebarStyle.branch-indent;
+                        label-id: entry.label.id;
+                        saved-search: true;
+                        icon: SidebarMetrics.plain-icons ? Icons.search : Icons.search-filled;
+                        selected: SavedSearchUi.selected-id == entry.label.id;
+                        sidebar-background: root.background-color;
+                        selection-background: root.selection-background;
+                        accent-color: root.accent-color;
+                        body-color: root.body-color;
+                        muted-color: root.muted-color;
+                        icon-color: root.monochrome-icons
+                            ? (SavedSearchUi.selected-id == entry.label.id ? root.accent-color : root.muted-color)
+                            : MailIconPalette.folders;
+                        clicked(scope) => { SavedSearchUi.open(entry.label.id); }
+                    }
+
+                    if entry.kind == SidebarRowKind.accounts-heading: SidebarGroupLabel {
+                        x: 0px;
+                        y: 0px;
+                        width: parent.width;
+                        height: parent.height;
+                        touch-mode: root.touch-mode;
+                        label: SidebarMetrics.group-labels-in-capitals ? @tr("ACCOUNTS") : @tr("Accounts");
+                        has-action: true;
+                        action-tooltip: @tr("Add account");
+                        action => { root.manage-accounts(); }
+                        has-toggle: true;
+                        toggle-icon: entry.open ? Icons.chevron-up : Icons.chevron-down;
+                        toggle-tooltip: entry.open ? @tr("Collapse all accounts") : @tr("Expand all accounts");
+                        toggle => { root.toggle-all-accounts(); }
+                    }
+
+                    // Local mail is listed like an account, under its own
+                    // name and a folders icon.
+                    if entry.kind == SidebarRowKind.account: SidebarSectionHeader {
+                        private property <bool> local: entry.mailbox.account_id == LocalMailUi.account-id;
+                        x: 0px;
+                        interactive: entry.show_row;
+                        y: 0px;
+                        width: parent.width;
+                        row-height: root.touch-row;
+                        label: self.local ? @tr("On this device") : entry.mailbox.label;
+                        detail: entry.mailbox.detail;
+                        avatar: entry.mailbox.avatar;
+                        avatar-image: entry.mailbox.avatar_image;
+                        has-avatar-image: entry.mailbox.has_avatar;
+                        has-avatar: !self.local;
+                        avatar-tone: entry.mailbox.avatar_tone;
+                        count: entry.mailbox.count;
+                        icon: Icons.folders-filled;
+                        sidebar-background: root.background-color;
+                        hover-background: root.hover-background;
+                        body-color: root.title-color;
+                        muted-color: root.muted-color;
+                        icon-color: self.local && !root.monochrome-icons ? MailIconPalette.folders : root.body-color;
+                        open: entry.open;
+                        // Mail on this device has no server or settings page.
+                        account-menu: !self.local;
+                        can-check-mail: !root.sync-in-progress;
+                        can-add-shared-mailbox: entry.mailbox.opens_shared_mailboxes;
+                        status: entry.mailbox.status;
+                        touch-mode: root.touch-mode;
+                        opens-on-drag: true;
+                        toggled(open) => { root.toggle-section(entry.key, open); }
+                        check-mail => { root.sync-account(entry.mailbox.account_id); }
+                        account-settings => { root.account-settings(entry.mailbox.account_id); }
+                        add-shared-mailbox => { root.add-shared-mailbox(entry.mailbox.account_id); }
+                        sign-in => { root.sign-in-account(entry.mailbox.account_id); }
+                    }
+
+                    if entry.kind == SidebarRowKind.folder: SidebarItem {
+                        x: 0px;
+                        interactive: entry.show_row;
+                        y: 0px;
+                        width: parent.width;
+                        row-height: root.touch-row;
+
+                        label: entry.mailbox.role == MailboxRole.none ? entry.mailbox.label : MailboxWords.name(entry.mailbox.role);
+                        label-has-emoji: entry.mailbox.label_has_emoji;
+                        count: entry.mailbox.count;
+                        can-mark-all-read: entry.mailbox.count != "" && entry.mailbox.count != "0" && entry.mailbox.role != MailboxRole.drafts && !entry.mailbox.no_marking;
+                        scope: entry.mailbox.scope;
+                        account-id: entry.mailbox.account_id;
+                        folder-id: entry.mailbox.folder_id;
+                        has-children: entry.mailbox.has_children;
+                        expanded: entry.mailbox.expanded;
+                        folder-menu-enabled: entry.mailbox.folder_id >= 0
+                            && entry.mailbox.role != MailboxRole.trash
+                            && (entry.mailbox.can_create_children
+                            || (entry.mailbox.role == MailboxRole.none && entry.mailbox.can_rename)
+                            || (entry.mailbox.role == MailboxRole.none && entry.mailbox.can_delete));
+                        can-create-child: entry.mailbox.can_create_children;
+                        can-rename: entry.mailbox.role == MailboxRole.none && entry.mailbox.can_rename;
+                        can-delete: entry.mailbox.role == MailboxRole.none && entry.mailbox.can_delete;
+                        can-hide: entry.mailbox.can_hide;
+                        can-empty-trash: entry.mailbox.role == MailboxRole.trash
+                            && entry.mailbox.folder_id >= 0 && !entry.mailbox.no_removing;
+                        mail-drop-enabled: entry.mailbox.is_selectable
+                            && ((entry.mailbox.folder_id >= 0
+                            && !entry.mailbox.no_adding
+                            && entry.mailbox.role != MailboxRole.sent
+                            && entry.mailbox.role != MailboxRole.drafts)
+                            || entry.mailbox.role == MailboxRole.starred);
+                        mail-drop-copies: entry.mailbox.role == MailboxRole.starred;
+                        view: entry.view;
+                        left-padding: SidebarStyle.icon-left + entry.mailbox.depth * SidebarStyle.branch-indent;
+                        icon: entry.mailbox.role == MailboxRole.inbox ? Icons.inbox-flectar-filled
+                            : entry.mailbox.role == MailboxRole.starred ? (SidebarMetrics.plain-icons ? Icons.star : Icons.star-filled)
+                            : entry.mailbox.role == MailboxRole.sent ? Icons.paper-airplane-filled
+                            : entry.mailbox.role == MailboxRole.archive ? Icons.archive-filled
+                            : entry.mailbox.role == MailboxRole.spam ? Icons.alert-filled
+                            : entry.mailbox.role == MailboxRole.trash ? Icons.trash-filled
+                            : entry.mailbox.role == MailboxRole.drafts ? Icons.draft-filled
+                            : entry.mailbox.scope == root.selected-scope ? Icons.folder-open-filled
+                            : Icons.file-directory-filled;
+                        selected: entry.mailbox.scope == root.selected-scope;
+                        sidebar-background: root.background-color;
+                        selection-background: root.selection-background;
+                        accent-color: root.accent-color;
+                        body-color: root.body-color;
+                        muted-color: root.muted-color;
+                        icon-color: root.monochrome-icons ? (entry.mailbox.scope == root.selected-scope ? root.accent-color : root.muted-color)
+                            : entry.mailbox.role == MailboxRole.inbox ? MailIconPalette.inbox
+                            : entry.mailbox.role == MailboxRole.starred ? MailIconPalette.starred
+                            : entry.mailbox.role == MailboxRole.sent ? MailIconPalette.sent
+                            : entry.mailbox.role == MailboxRole.archive ? MailIconPalette.archive
+                            : entry.mailbox.role == MailboxRole.spam ? MailIconPalette.spam
+                            : entry.mailbox.role == MailboxRole.trash ? MailIconPalette.trash
+                            : entry.mailbox.role == MailboxRole.drafts ? MailIconPalette.drafts
+                            : entry.mailbox.has_custom_color ? entry.mailbox.color
+                            : MailIconPalette.folders;
+                        refused: entry.mailbox.refused;
+                        mark-all-read(scope, name) => { root.request-mark-all-read(scope, name); }
+                        opens-on-drag: true;
+                        clicked(scope) => {
+                            if (entry.mailbox.is_selectable || entry.mailbox.role != MailboxRole.none) {
+                                root.select-scope(scope);
+                            } else if (entry.mailbox.has_children) {
+                                root.toggle-folder(entry.mailbox.folder_id, !entry.mailbox.expanded);
+                            }
+                        }
+                        toggled(folder-id, expanded) => { root.toggle-folder(folder-id, expanded); }
+                        new-subfolder(account-id, folder-id, name) => {
+                            root.request-create-folder(account-id, folder-id, name, "");
+                        }
+                        rename-folder(folder-id, name) => { root.request-rename-folder(folder-id, name); }
+                        delete-folder(folder-id, name) => { root.request-delete-folder(folder-id, name); }
+                        hide-folder(folder-id) => { root.request-hide-folder(folder-id); }
+                        empty-trash(account-id) => { root.request-empty-trash(account-id); }
+                    }
+
+                    if entry.kind == SidebarRowKind.account-labels-section: SidebarSectionHeader {
+                        x: 0px;
+                        interactive: entry.show_row;
+                        y: 0px;
+                        width: parent.width;
+                        row-height: root.touch-row;
+                        label: @tr("Labels");
+                        label-font-weight: SidebarStyle.normal-weight;
+                        folder-row-style: true;
+                        sidebar-background: root.background-color;
+                        hover-background: root.hover-background;
+                        body-color: root.body-color;
+                        muted-color: root.muted-color;
+                        icon: Icons.tag-filled;
+                        icon-color: root.monochrome-icons ? root.body-color : MailIconPalette.folders;
+                        open: entry.open;
+                        opens-on-drag: true;
+                        toggled(open) => { root.toggle-section(entry.key, open); }
+                    }
+
+                    if entry.kind == SidebarRowKind.account-label: SidebarItem {
+                        x: 0px;
+                        interactive: entry.show_row;
+                        y: 0px;
+                        width: parent.width;
+                        row-height: root.touch-row;
+                        label: entry.label.display_name;
+                        label-path: entry.label.name;
+                        accessible-name: @tr("{} label, {} account", entry.label.name, entry.label.account_name);
+                        count: entry.label.count;
+                        can-mark-all-read: entry.label.count != "" && entry.label.count != "0";
+                        label-has-emoji: entry.label.name_has_emoji;
+                        left-padding: SidebarStyle.icon-left + SidebarStyle.branch-indent
+                            + entry.label.depth * SidebarStyle.branch-indent;
+                        label-id: entry.label.id;
+                        has-children: entry.label.has_children;
+                        expanded: entry.label.expanded;
+                        label-tree-node: true;
+                        editable-color: entry.label.color;
+                        scope: "AccountLabel:" + entry.label.id;
+                        account-id: entry.label.account_id;
+                        label-manageable: true;
+                        label-can-create-child: entry.label.can_create_children;
+                        label-can-hide: entry.label.gmail && entry.label.listing != LabelListing.hidden;
+                        label-can-show: entry.label.gmail && entry.label.listing != LabelListing.shown;
+                        label-account-name: entry.label.account_name;
+                        mail-drop-enabled: true;
+                        mail-drop-copies: true;
+                        icon: Icons.tag-filled;
+                        selected: root.selected-scope == "AccountLabel:" + entry.label.id;
+                        sidebar-background: root.background-color;
+                        selection-background: root.selection-background;
+                        accent-color: root.accent-color;
+                        body-color: root.body-color;
+                        muted-color: root.muted-color;
+                        icon-color: root.monochrome-icons
+                            ? (root.selected-scope == "AccountLabel:" + entry.label.id ? root.accent-color : root.muted-color)
+                            : entry.label.color;
+                        mark-all-read(scope, name) => { root.request-mark-all-read(scope, name); }
+                        opens-on-drag: true;
+                        clicked(scope) => { root.select-scope(scope); }
+                        toggled(label-id, expanded) => { root.toggle-section(entry.key, expanded); }
+                        new-child-label(account-id, label-id, path, account) => {
+                            root.request-create-label(account-id, account, label-id, path);
+                        }
+                        rename-label(id, name, color, account, global) => { root.request-rename-label(id, name, color, account, global); }
+                        delete-label(id, name, account, global, has-children) => {
+                            root.request-delete-label(id, name, account, global, has-children);
+                        }
+                        set-label-listed(id, listed) => { root.request-set-label-listed(id, listed); }
+                    }
+
+                    // The labels Gmail's label list doesn't show open below
+                    // More, which turns into Less, as in Gmail (#253).
+                    if entry.kind == SidebarRowKind.account-labels-more: SidebarItem {
+                        x: 0px;
+                        interactive: entry.show_row;
+                        y: 0px;
+                        width: parent.width;
+                        row-height: root.touch-row;
+                        label: entry.open ? @tr("Less") : @tr("More");
+                        row-description: @tr("Labels Gmail's label list doesn't show");
+                        disclosure: true;
+                        disclosure-open: entry.open;
+                        scope: "";
+                        left-padding: SidebarStyle.icon-left + SidebarStyle.branch-indent;
+                        icon: entry.open ? Icons.chevron-up : Icons.chevron-down;
+                        sidebar-background: root.background-color;
+                        selection-background: root.selection-background;
+                        accent-color: root.accent-color;
+                        body-color: root.body-color;
+                        muted-color: root.muted-color;
+                        icon-color: root.muted-color;
+                        opens-on-drag: true;
+                        clicked(scope) => { root.toggle-section(entry.key, !entry.open); }
+                    }
+
+                    // The mailboxes chosen to wait under More open below it,
+                    // as in Gmail and Proton Mail (#665).
+                    if entry.kind == SidebarRowKind.mailboxes-more: SidebarItem {
+                        x: 0px;
+                        interactive: entry.show_row;
+                        y: 0px;
+                        width: parent.width;
+                        row-height: root.touch-row;
+                        label: entry.open ? @tr("Less") : @tr("More");
+                        row-description: @tr("Mailboxes kept under More");
+                        disclosure: true;
+                        disclosure-open: entry.open;
+                        scope: "";
+                        icon: entry.open ? Icons.chevron-up : Icons.chevron-down;
+                        sidebar-background: root.background-color;
+                        selection-background: root.selection-background;
+                        accent-color: root.accent-color;
+                        body-color: root.body-color;
+                        muted-color: root.muted-color;
+                        icon-color: root.muted-color;
+                        opens-on-drag: true;
+                        clicked(scope) => { root.toggle-section(entry.key, !entry.open); }
+                    }
+
+                    if entry.kind == SidebarRowKind.new-folder: SidebarItem {
+                        x: 0px;
+                        interactive: entry.show_row;
+                        y: 0px;
+                        width: parent.width;
+                        row-height: root.touch-row;
+                        label: @tr("New folder");
+                        scope: "";
+                        icon: Icons.plus;
+                        sidebar-background: root.background-color;
+                        selection-background: root.selection-background;
+                        accent-color: root.accent-color;
+                        body-color: root.body-color;
+                        muted-color: root.muted-color;
+                        icon-color: root.muted-color;
+                        clicked(scope) => { root.request-create-folder(entry.mailbox.account_id, -1, "", entry.mailbox.context); }
+                    }
+
+                    if entry.kind == SidebarRowKind.new-label: SidebarItem {
+                        x: 0px;
+                        interactive: entry.show_row;
+                        y: 0px;
+                        width: parent.width;
+                        row-height: root.touch-row;
+                        label: @tr("New label");
+                        scope: "";
+                        left-padding: SidebarStyle.icon-left + SidebarStyle.branch-indent;
+                        icon: Icons.plus;
+                        sidebar-background: root.background-color;
+                        selection-background: root.selection-background;
+                        accent-color: root.accent-color;
+                        body-color: root.body-color;
+                        muted-color: root.muted-color;
+                        icon-color: root.muted-color;
+                        clicked(scope) => { root.request-create-label(entry.mailbox.account_id, entry.mailbox.context, -1, ""); }
+                    }
+
+                }
+            }
+
+            if root.filter-query != "" && root.rows.length == 0 : Text {
+                x: 12px;
+                y: 12px;
+                width: parent.width - 24px;
+                text: @tr("No folders found");
+                color: root.muted-color;
+                font-size: TypeScale.caption;
+                horizontal-alignment: center;
+                wrap: word-wrap;
+            }
+
+            ScrollFade {
+                x: mailbox-scroll.x + LayoutMetrics.sidebar-inset;
+                y: mailbox-scroll.y;
+                width: mailbox-scroll.visible-width - LayoutMetrics.sidebar-inset;
+                height: mailbox-scroll.visible-height;
+                under-controls: RailMetrics.compact-bar-floats && root.flat;
+                surface-color: root.background-color;
+                content-y: mailbox-scroll.content-y;
+                content-height: mailbox-scroll.content-height;
+                visible-height: mailbox-scroll.visible-height;
+            }
+        }
+
+        if Updates.offered && Updates.enabled && Updates.version != "" && !Updates.dismissed : VerticalLayout {
+            padding-bottom: 10px;
+            UpdateNotice {
+                touch-mode: root.touch-mode;
+                background-color: root.hover-background;
+                hover-background: root.selection-background;
+                accent-color: root.accent-color;
+                title-color: root.title-color;
+                muted-color: root.muted-color;
+            }
+        }
+
+        if root.touch-mode : DrawerSettingsItem {
+            background-color: root.background-color;
+            selection-background: root.selection-background;
+            accent-color: root.accent-color;
+            body-color: root.body-color;
+            muted-color: root.muted-color;
+            divider-color: root.divider-color;
+            clicked => { root.show-settings(); }
+        }
+    }
+}

@@ -1,0 +1,54 @@
+import { AppTheme } from "../../design-system.slint";
+
+// What a text field looks like in the default look (docs/design-system.md,
+// Looks): the surface around the text. LineEdit, TextEdit and AddressField
+// put their text, placeholder and buttons on it, so every field is drawn in
+// one place.
+export component FieldFace inherits Rectangle {
+    // The variant. Outlined and filled like a form field; or `filled`, a
+    // search field with a soft fill and no edge at rest, which turns into a
+    // form field while it has the focus; or neither, only what is on it until
+    // the focus or invalid input draws the outline. `flat` is no field at all,
+    // for text read like a document.
+    in property <bool> outlined;
+    in property <bool> filled;
+    in property <bool> flat;
+    // A search field in a bar that a list has gone up under.
+    in property <bool> over-content;
+    // What fills an outlined field.
+    in property <color> fill;
+    // The state.
+    in property <bool> invalid;
+    in property <bool> enabled;
+    in property <bool> focused;
+
+    // Where a field puts what is on it in this look: the room before its
+    // text and after it, and its icon, a search field's magnifying glass,
+    // before the text or after it, in room of its own with its center this
+    // far from the field's edge.
+    out property <length> text-inset: 12px;
+    out property <length> text-end-inset: 12px;
+    out property <bool> icon-at-end: false;
+    out property <length> icon-room: 28px;
+    out property <length> icon-center: 20px;
+
+    // Written as conditions on one input at a time, which Slint folds away
+    // for a field whose variant is fixed, such as an address field.
+    border-width: root.flat ? 0px
+        : root.outlined ? 1px
+        : root.focused || root.invalid ? 1px : 0px;
+    border-color: root.flat ? transparent
+        : root.invalid ? AppTheme.destructive
+        : root.focused ? AppTheme.focus-ring : AppTheme.input-border;
+    background: root.flat ? transparent
+        : root.outlined ? root.fill
+        : root.filled ? (root.focused ? root.fill : AppTheme.fill-subtle)
+        : transparent;
+    drop-shadow-blur: root.flat ? 0px : 2px;
+    drop-shadow-offset-y: root.flat ? 0px : 1px;
+    drop-shadow-color: root.flat ? transparent
+        : root.outlined ? AppTheme.control-shadow : transparent;
+    opacity: root.enabled ? 1 : 0.5;
+
+    @children
+}

@@ -1,0 +1,2328 @@
+//! SQLite access in WAL mode. Mail uses dedicated writer and reader threads;
+//! calendar uses one serialized connection because its workload is smaller.
+//! Async callers submit closures and await results, so repository code remains
+//! plain synchronous rusqlite.
+
+pub mod calendar_migrations;
+pub mod files_migrations;
+pub mod migrations;
+pub mod repair;
+pub mod repo;
+pub mod snapshot;
+pub mod start_over;
+
+use crate::{
+    error::{CoreError, Result},
+    models::{
+        AppIcon, BackgroundSettings, MailGrouping, StartupPresentation, normalized_window_frame,
+        normalized_workspace_list_pane_width,
+    },
+};
+use rusqlite::config::DbConfig;
+use rusqlite::functions::FunctionFlags;
+use rusqlite::types::{Value, ValueRef};
+use rusqlite::{Connection, OpenFlags, OptionalExtension};
+use std::path::{Path, PathBuf};
+use tokio::sync::{mpsc, oneshot};
+
+type Job = Box<dyn FnOnce(Result<&mut Connection>) + Send + 'static>;
+
+enum Command {
+    Run(Job),
+    /// Close the connection; the next job opens it again.
+    Release(oneshot::Sender<()>),
+    /// Free the page cache but keep the connection open.
+    ReleaseMemory(oneshot::Sender<()>),
+    Inspect(oneshot::Sender<Result<Option<SqliteCacheUsage>>>),
+    /// Close the connection and do this while the thread has none. The next
+    /// job opens it again.
+    Closed(Box<dyn FnOnce() + Send + 'static>),
+}
+
+/// SQLite's allocated page-cache bytes for one live connection. This is not
+/// resident memory: mmap pages and allocator retention must be measured apart.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SqliteCacheUsage {
+    pub cache_bytes: i64,
+    pub cache_limit_kib: i64,
+    pub mmap_limit_bytes: i64,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DbConnectionCacheUsage {
+    pub role: &'static str,
+    pub usage: SqliteCacheUsage,
+}
+
+struct LazyStore {
+    path: PathBuf,
+    opened: tokio::sync::OnceCell<Db>,
+    /// Held while the store's first use opens it, and while its file is
+    /// rebuilt.
+    opening: tokio::sync::Mutex<()>,
+}
+
+// Backpressure keeps a burst of sync/UI work from retaining an unbounded
+// number of captured query arguments while SQLite is busy with a long write.
+// The queue is deliberately much larger than normal foreground fan-out, yet
+// small enough to bound queued job count. Captured payloads and producers
+// awaiting admission need their own byte budgets.
+const JOB_QUEUE_CAPACITY: usize = 128;
+const MAIL_READER_CACHE_KIB: i64 = 2_048;
+const MAIL_READER_MMAP_BYTES: i64 = 2_097_152;
+/// How many statements the mail writer keeps prepared. Storing one message
+/// runs about 40 of them, and SQLite takes longer to prepare most than to run
+/// them. One takes about 6 KB, until [`Db::release_cache_memory`].
+const MAIL_WRITER_STATEMENTS: usize = 64;
+/// How long a store's writer works before it looks again at whether the
+/// planner's statistics still describe the store. A look takes a few
+/// milliseconds on a large store, and an idle writer does not look.
+const STATISTICS_LOOK_INTERVAL: std::time::Duration = std::time::Duration::from_secs(30);
+/// How long a rebuild waits for the store's reader to finish what it reads
+/// and close its connection.
+const READER_CLOSES_WITHIN: std::time::Duration = std::time::Duration::from_secs(60);
+
+/// One of the app's stores, each a file of its own.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StoreKind {
+    /// Mail, with the accounts and the settings.
+    Mail,
+    Calendar,
+    /// What the app knows of the files it keeps for offline use and of
+    /// its transfers.
+    Files,
+}
+
+impl std::fmt::Display for StoreKind {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            StoreKind::Mail => "mail",
+            StoreKind::Calendar => "calendar",
+            StoreKind::Files => "files",
+        })
+    }
+}
+
+/// Whether SQLite has called a store's file damaged, and whom to tell. A
+/// store's jobs run through [`Db::call`] on its connection threads, and its
+/// writer looks at the planner's statistics between them. The first statement
+/// of either to run into the damage reports the store, once, whatever a
+/// caller makes of the error (#869).
+struct Damage {
+    kind: StoreKind,
+    state: std::sync::Mutex<DamageState>,
+    /// How far a rebuild of the store's file has got ([`Db::rebuild`]).
+    rebuilding: repair::Progress,
+}
+
+#[derive(Default)]
+struct DamageState {
+    /// SQLite's words the first time it called the file damaged.
+    found: Option<String>,
+    tell: Option<std::sync::Arc<dyn Fn() + Send + Sync>>,
+}
+
+impl Damage {
+    fn new(kind: StoreKind) -> std::sync::Arc<Self> {
+        std::sync::Arc::new(Self {
+            kind,
+            state: std::sync::Mutex::default(),
+            rebuilding: repair::Progress::default(),
+        })
+    }
+
+    fn state(&self) -> std::sync::MutexGuard<'_, DamageState> {
+        self.state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// `error` as the store's callers get it. SQLite's word that the file is
+    /// damaged becomes [`CoreError::StoreDamaged`], and the store is told of.
+    fn named(&self, error: CoreError) -> CoreError {
+        match error {
+            CoreError::Db(source) if says_damaged(&source) => {
+                self.found(&source);
+                CoreError::StoreDamaged {
+                    store: self.kind,
+                    source,
+                }
+            }
+            error => error,
+        }
+    }
+
+    fn found(&self, source: &rusqlite::Error) {
+        let words = sqlite_words(source);
+        let tell = {
+            let mut state = self.state();
+            if state.found.is_some() {
+                return;
+            }
+            state.found = Some(words.clone());
+            state.tell.clone()
+        };
+        tracing::error!(store = %self.kind, sqlite = %words, "SQLite reports this store's file as damaged");
+        crate::events::sync_diagnostic("store_damaged", None, &self.kind.to_string());
+        if let Some(tell) = tell {
+            tell();
+        }
+    }
+}
+
+/// SQLite's words for `error` with its extended result code, which tells
+/// where damage showed.
+pub(crate) fn sqlite_words(error: &rusqlite::Error) -> String {
+    match error {
+        rusqlite::Error::SqliteFailure(failure, Some(message)) => {
+            format!("{message} (SQLite result code {})", failure.extended_code)
+        }
+        error => error.to_string(),
+    }
+}
+
+/// Whether this is SQLite's word that a file is damaged: it found the file's
+/// structure broken (`SQLITE_CORRUPT`, with its extended forms) or the file
+/// is no database (`SQLITE_NOTADB`). No retry gets past either.
+fn says_damaged(error: &rusqlite::Error) -> bool {
+    use rusqlite::ErrorCode::{DatabaseCorrupt, NotADatabase};
+    matches!(
+        error,
+        rusqlite::Error::SqliteFailure(failure, _)
+            if matches!(failure.code, DatabaseCorrupt | NotADatabase)
+    )
+}
+
+fn configure_query_connection(conn: &Connection, kind: StoreKind) -> Result<()> {
+    conn.pragma_update(None, "query_only", "ON")?;
+    if matches!(kind, StoreKind::Mail) {
+        // Populated FTS search can fill the reader's old 8 MiB page cache.
+        // The writer keeps that capacity for sync transactions, while the
+        // reader uses a smaller private cache and mapped working set for
+        // list, badges, and search.
+        conn.pragma_update(None, "cache_size", -MAIL_READER_CACHE_KIB)?;
+        conn.pragma_update(None, "mmap_size", MAIL_READER_MMAP_BYTES)?;
+    }
+    Ok(())
+}
+
+fn configure_writer_connection(conn: &Connection, kind: StoreKind) -> Result<()> {
+    if matches!(kind, StoreKind::Mail) {
+        conn.set_prepared_statement_cache_capacity(MAIL_WRITER_STATEMENTS);
+        // SQLite may plan a statement by the values it is given, and prepares
+        // it again once they change. A kept statement's values are cleared
+        // after each use, so those statements were prepared for each message
+        // all the same. With this, plans don't depend on values. Those of the
+        // reader still do.
+        conn.set_db_config(DbConfig::SQLITE_DBCONFIG_ENABLE_QPSG, true)?;
+    }
+    Ok(())
+}
+
+#[derive(Clone)]
+pub struct Db {
+    write_tx: Option<mpsc::Sender<Command>>,
+    read_tx: Option<mpsc::Sender<Command>>,
+    lazy: Option<std::sync::Arc<LazyStore>>,
+    damage: std::sync::Arc<Damage>,
+    /// The store's file.
+    path: std::sync::Arc<Path>,
+    /// Told of each write once it is done.
+    written: std::sync::Arc<tokio::sync::Notify>,
+}
+
+/// What a connection thread's connection does for its store.
+enum Role {
+    /// Reads only.
+    Reader,
+    /// Writes, and keeps the planner's statistics current as it does.
+    Writer(StatisticsKeeper),
+}
+
+/// Keeps the planner's statistics current while a store's writer works. A
+/// store refreshes them when it opens, which leaves a session that fills the
+/// store, a first sync above all, to plan with those of the store it opened:
+/// none at all, or those of far less mail.
+struct StatisticsKeeper {
+    /// The store's reader, when it has a connection of its own. A connection
+    /// plans with the statistics it loaded when it opened.
+    reader: Option<mpsc::Sender<Command>>,
+    look_every: std::time::Duration,
+    looked: std::time::Instant,
+    /// How many rows the connection had changed by the last look.
+    changes: u64,
+    /// A look reads each table, for no caller. Damage it runs into is the
+    /// store's all the same.
+    damage: std::sync::Arc<Damage>,
+}
+
+impl StatisticsKeeper {
+    fn new(
+        reader: Option<mpsc::Sender<Command>>,
+        look_every: std::time::Duration,
+        damage: std::sync::Arc<Damage>,
+    ) -> Self {
+        Self {
+            reader,
+            look_every,
+            looked: std::time::Instant::now(),
+            changes: 0,
+            damage,
+        }
+    }
+
+    /// Called between the writer's jobs, where no statement is under way.
+    fn after_job(&mut self, conn: &Connection) {
+        // Without a change they still hold: the calendar's connection reads too.
+        if conn.total_changes() == self.changes || self.looked.elapsed() < self.look_every {
+            return;
+        }
+        self.looked = std::time::Instant::now();
+        let refreshed = refresh_statistics(conn);
+        self.changes = conn.total_changes();
+        match refreshed {
+            Ok(true) => {
+                if let Some(reader) = &self.reader {
+                    // The reader opens again with its next job. Nothing waits
+                    // for that here.
+                    let (done, _) = oneshot::channel();
+                    let _ = reader.blocking_send(Command::Release(done));
+                }
+            }
+            Ok(false) => {}
+            Err(error) => {
+                let error = self.damage.named(error);
+                tracing::debug!(%error, "refreshing the planner's statistics failed");
+            }
+        }
+    }
+}
+
+/// Take the planner's statistics again for the tables that have none, or that
+/// have grown or shrunk tenfold since theirs were taken, as a store does when
+/// it opens. Returns whether that changed them. Each index is read whole: with
+/// statistics of a part of each index (the 0x10 bit) the planner started mail
+/// lists from the accounts and read all their mail for a page.
+fn refresh_statistics(conn: &Connection) -> Result<bool> {
+    // SQLite can list what it would analyze (the 0x1 bit), but that list
+    // names every empty table without an index each time. The statistics
+    // themselves say whether a refresh changed them.
+    let before = statistics(conn)?;
+    // The 0x10000 bit has SQLite look at every table, not only at those this
+    // connection has queried.
+    conn.execute_batch("PRAGMA optimize=0x10002;")?;
+    Ok(statistics(conn)? != before)
+}
+
+/// The planner's statistics: the table, the index and the counts of each row
+/// SQLite keeps of them.
+type Statistics = Vec<(String, Option<String>, Option<String>)>;
+
+fn statistics(conn: &Connection) -> Result<Statistics> {
+    // Their table comes with the first ones.
+    let taken: bool = conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE name = 'sqlite_stat1')",
+        [],
+        |row| row.get(0),
+    )?;
+    if !taken {
+        return Ok(Vec::new());
+    }
+    let mut statement =
+        conn.prepare("SELECT tbl, idx, stat FROM sqlite_stat1 ORDER BY tbl, idx, stat")?;
+    let rows = statement.query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))?;
+    Ok(rows.collect::<rusqlite::Result<_>>()?)
+}
+
+fn spawn_conn_thread(
+    path: std::path::PathBuf,
+    name: &str,
+    kind: StoreKind,
+    mut role: Role,
+) -> Result<mpsc::Sender<Command>> {
+    let (tx, mut rx) = mpsc::channel::<Command>(JOB_QUEUE_CAPACITY);
+    let query_only = matches!(role, Role::Reader);
+    let open = move |path: &Path| -> Result<Connection> {
+        let conn = open_connection(path, kind)?;
+        if query_only {
+            configure_query_connection(&conn, kind)?;
+        } else {
+            configure_writer_connection(&conn, kind)?;
+        }
+        Ok(conn)
+    };
+    let conn = open(&path)?;
+    std::thread::Builder::new()
+        .name(format!("flectar-mail-db-{name}"))
+        .spawn(move || {
+            let mut connection = Some(conn);
+            while let Some(command) = rx.blocking_recv() {
+                match command {
+                    Command::Release(done) => {
+                        // Serialized behind earlier work: never close a connection
+                        // while a transaction or result is still using it.
+                        if let Some(conn) = connection.take() {
+                            close_connection(conn, &path);
+                        }
+                        let _ = done.send(());
+                    }
+                    Command::ReleaseMemory(done) => {
+                        // Between jobs no statement runs or holds a page, so
+                        // the kept ones can go and SQLite can free the whole
+                        // cache. It never fails on an open connection, and
+                        // later reads fetch pages from the file.
+                        if let Some(conn) = connection.as_ref() {
+                            conn.flush_prepared_statement_cache();
+                            let _ = conn.release_memory();
+                        }
+                        let _ = done.send(());
+                    }
+                    Command::Inspect(reply) => {
+                        let _ = reply.send(connection.as_ref().map(sqlite_cache_usage).transpose());
+                    }
+                    Command::Closed(work) => {
+                        // Serialized behind earlier work, as a release is.
+                        // The next job opens the file that has the store's
+                        // name by then.
+                        connection.take();
+                        work();
+                    }
+                    Command::Run(job) => {
+                        let result = (|| {
+                            if connection.is_none() {
+                                connection = Some(open(&path)?);
+                            }
+                            Ok(())
+                        })();
+                        job(result.map(|()| connection.as_mut().unwrap()));
+                        if let (Role::Writer(statistics), Some(conn)) = (&mut role, &connection) {
+                            statistics.after_job(conn);
+                        }
+                    }
+                }
+            }
+        })
+        .map_err(CoreError::Io)?;
+    Ok(tx)
+}
+
+/// The longest log a closing connection leaves. SQLite copies a store's
+/// write-ahead log into its file once the log holds 1,000 pages, 4 MiB, and
+/// writes it from the start again. A burst of mail, an update or many short
+/// sessions make it longer, and closing the store's last connection removes it.
+const LONGEST_LOG_LEFT: u64 = 16 << 20;
+
+/// Close `conn`, a connection to the store at `path`, and leave the store's
+/// log. By default the last connection to close copies the log into the file,
+/// waiting for the disk up to three times, and with it everyone who waits for
+/// the store: a launch above all, for as long as the disk is busy with others.
+fn close_connection(conn: Connection, path: &Path) {
+    let log = std::fs::metadata(repair::beside(path, "-wal")).map_or(0, |log| log.len());
+    if log <= LONGEST_LOG_LEFT {
+        // A connection that refuses this closes the default way.
+        let _ = conn.set_db_config(DbConfig::SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE, true);
+    }
+}
+
+fn sqlite_cache_usage(conn: &Connection) -> Result<SqliteCacheUsage> {
+    let mut cache_bytes = 0i64;
+    let mut highwater = 0i64;
+    // SAFETY: This runs on the connection's dedicated thread with an exclusive
+    // borrow of its owner. SQLite only writes the two output integers here;
+    // neither the connection nor its handle escapes this call.
+    let code = unsafe {
+        rusqlite::ffi::sqlite3_db_status64(
+            conn.handle(),
+            rusqlite::ffi::SQLITE_DBSTATUS_CACHE_USED,
+            &mut cache_bytes,
+            &mut highwater,
+            0,
+        )
+    };
+    if code != rusqlite::ffi::SQLITE_OK {
+        return Err(CoreError::Other(format!(
+            "SQLite cache diagnostic failed with code {code}"
+        )));
+    }
+    let cache_size: i64 = conn.pragma_query_value(None, "cache_size", |row| row.get(0))?;
+    let cache_limit_kib = if cache_size < 0 {
+        cache_size.saturating_neg()
+    } else {
+        let page_size: i64 = conn.pragma_query_value(None, "page_size", |row| row.get(0))?;
+        cache_size.saturating_mul(page_size).saturating_add(1023) / 1024
+    };
+    Ok(SqliteCacheUsage {
+        cache_bytes,
+        cache_limit_kib,
+        mmap_limit_bytes: conn.pragma_query_value(None, "mmap_size", |row| row.get(0))?,
+    })
+}
+
+/// A statement that takes this long holds up what waits behind it for its
+/// connection for longer than a few frames.
+const SLOW_STATEMENT: std::time::Duration = std::time::Duration::from_millis(100);
+
+/// Have `report` told of each statement on `conn` that takes `slow` or
+/// longer: its text as [`statement_shape`] gives it, how long it took, how
+/// many steps it took through a table without an index, and in how many runs.
+/// SQLite adds up the steps of all the runs of a statement that is kept.
+fn report_slow_statements(
+    conn: &mut Connection,
+    slow: std::time::Duration,
+    mut report: impl FnMut(&str, std::time::Duration, i32, i32) + Send + 'static,
+) -> Result<()> {
+    use rusqlite::trace::{TraceEvent, TraceEventCodes};
+    conn.trace_v2(
+        TraceEventCodes::SQLITE_TRACE_PROFILE,
+        Some(move |event: TraceEvent<'_>| {
+            if let TraceEvent::Profile(statement, took) = event
+                && took >= slow
+            {
+                let scanned = statement.get_status(rusqlite::StatementStatus::FullscanStep);
+                let runs = statement.get_status(rusqlite::StatementStatus::Run);
+                report(&statement_shape(&statement.sql()), took, scanned, runs);
+            }
+        }),
+    )?;
+    Ok(())
+}
+
+/// A statement's text for a report: on one line, without what its quoted
+/// values say, and cut where it gets long. The values it binds were never in
+/// it.
+fn statement_shape(sql: &str) -> String {
+    const LONGEST: usize = 400;
+    let mut shape = String::new();
+    let mut length = 0;
+    let mut chars = sql.trim().chars().peekable();
+    while let Some(next) = chars.next() {
+        if length >= LONGEST {
+            shape.push('…');
+            break;
+        }
+        if next == '\'' {
+            // A quote in a value is written twice.
+            while let Some(inside) = chars.next() {
+                if inside == '\'' && chars.next_if_eq(&'\'').is_none() {
+                    break;
+                }
+            }
+            shape.push_str("'?'");
+            length += 3;
+        } else if next.is_whitespace() {
+            while chars.next_if(|other| other.is_whitespace()).is_some() {}
+            shape.push(' ');
+            length += 1;
+        } else {
+            shape.push(next);
+            length += 1;
+        }
+    }
+    shape
+}
+
+/// Tells whoever reads diagnostics of a slow statement on one of the app's
+/// stores, and of the thread it held up.
+fn slow_statement(shape: &str, took: std::time::Duration, scanned: i32, runs: i32) {
+    let took_ms = u64::try_from(took.as_millis()).unwrap_or(u64::MAX);
+    let thread = std::thread::current();
+    let thread = thread.name().unwrap_or("a thread without a name");
+    tracing::warn!(
+        took_ms,
+        scanned,
+        runs,
+        thread,
+        statement = shape,
+        "slow database statement"
+    );
+    crate::events::sync_diagnostic(
+        "slow_statement",
+        None,
+        &format!(
+            "{took_ms} ms on {thread}, {scanned} steps without an index in {runs} runs: {shape}"
+        ),
+    );
+}
+
+fn open_connection(path: &Path, kind: StoreKind) -> Result<Connection> {
+    // Opening a store whose swap stopped half way would make an empty one in
+    // the place of the file that is its own.
+    repair::finish_swap(path)?;
+    configured(Connection::open(path)?, kind)
+}
+
+/// [`open_connection`] to a file that is there: the new file a rebuild or a
+/// start over has made and filled, which is nobody's store yet. Where that
+/// file is gone this fails. Opening it the way a store is opened would make
+/// a file with nothing in it, and that one would get the store's name.
+fn open_existing(path: &Path, kind: StoreKind) -> Result<Connection> {
+    let there = OpenFlags::default() & !OpenFlags::SQLITE_OPEN_CREATE;
+    configured(Connection::open_with_flags(path, there)?, kind)
+}
+
+/// Give `conn` the SQL function `search_text`, which cuts text up for the
+/// search tables ([`crate::search::unspaced`]). Triggers of the mail and files
+/// stores call it, so a connection without it can't store a file's name. It
+/// reads nothing but its argument, which the innocuous flag says: a schema
+/// that isn't trusted may call no other function.
+pub(crate) fn add_search_text(conn: &Connection) -> rusqlite::Result<()> {
+    conn.create_scalar_function(
+        "search_text",
+        1,
+        FunctionFlags::SQLITE_UTF8
+            | FunctionFlags::SQLITE_DETERMINISTIC
+            | FunctionFlags::SQLITE_INNOCUOUS,
+        |ctx| {
+            Ok(match ctx.get_raw(0) {
+                ValueRef::Text(text) => {
+                    let text = String::from_utf8_lossy(text);
+                    Value::Text(crate::search::unspaced::indexed(&text).into_owned())
+                }
+                other => other.try_into()?,
+            })
+        },
+    )
+}
+
+/// Set a connection to a store of `kind` up as every one of the app's is.
+fn configured(mut conn: Connection, kind: StoreKind) -> Result<Connection> {
+    // Timing every statement costs two clock reads each, so only where
+    // someone reads the result.
+    if crate::events::diagnostics_enabled() || tracing::enabled!(tracing::Level::WARN) {
+        report_slow_statements(&mut conn, SLOW_STATEMENT, slow_statement)?;
+    }
+    conn.busy_timeout(std::time::Duration::from_secs(10))?;
+    // Treat the database as data, never executable configuration. Defensive
+    // mode blocks dangerous schema/file pragmas and an untrusted schema keeps
+    // schema objects from invoking non-innocuous application functions.
+    conn.set_db_config(DbConfig::SQLITE_DBCONFIG_DEFENSIVE, true)?;
+    conn.set_db_config(DbConfig::SQLITE_DBCONFIG_TRUSTED_SCHEMA, false)?;
+    add_search_text(&conn)?;
+    conn.pragma_update(None, "journal_mode", "WAL")?;
+    conn.pragma_update(None, "foreign_keys", "ON")?;
+    conn.pragma_update(None, "synchronous", "NORMAL")?;
+    // Bound each connection's private page cache. The old 64 MiB setting was
+    // applied independently to the reader and writer, allowing SQLite alone
+    // to retain roughly 128 MiB after a large mailbox scan. The mail reader
+    // gets a smaller override in configure_query_connection; the writer keeps
+    // capacity for sync transactions. mmap remains a reclaimable file-backed
+    // fast path, but touched pages still appear in process RSS.
+    let (mmap_size, cache_size_kib) = match kind {
+        StoreKind::Mail => (8_388_608i64, 8_192i64),
+        // Calendar queries touch a tiny working set compared with mailbox/FTS
+        // scans. A smaller cache avoids paying the mail profile twice.
+        StoreKind::Calendar => (0i64, 2_048i64),
+        StoreKind::Files => (0i64, 2_048i64),
+    };
+    conn.pragma_update(None, "mmap_size", mmap_size)?;
+    conn.pragma_update(None, "cache_size", -cache_size_kib)?;
+    // Large sorts should not compete with the renderer for resident memory.
+    conn.pragma_update(None, "temp_store", "FILE")?;
+    Ok(conn)
+}
+
+/// Best-effort read of the presentation state needed for the first frame.
+///
+/// Normal startup remains responsible for opening, migrating, and validating
+/// the complete settings blob. This deliberately performs one zero-wait,
+/// read-only query so presentation state can be applied before the window is
+/// shown without putting database startup or mailbox loading on that path.
+pub(crate) fn startup_presentation(path: &Path) -> StartupPresentation {
+    let Some(value) = startup_settings_value(path) else {
+        return StartupPresentation::default();
+    };
+    let mut background = BackgroundSettings::default();
+    background.restore(&value);
+    StartupPresentation {
+        workspace_list_pane_width: value
+            .get("workspaceListPaneWidth")
+            .and_then(serde_json::Value::as_i64)
+            .map(normalized_workspace_list_pane_width),
+        window_frame: value
+            .get("windowFrame")
+            .and_then(serde_json::Value::as_str)
+            .map(|frame| normalized_window_frame(frame).to_owned()),
+        background,
+        app_icon: value
+            .get("appIcon")
+            .and_then(serde_json::Value::as_str)
+            .and_then(AppIcon::parse)
+            .unwrap_or_default(),
+        grouping: match value
+            .get("conversationView")
+            .and_then(serde_json::Value::as_bool)
+        {
+            Some(false) => MailGrouping::Messages,
+            _ => MailGrouping::Conversations,
+        },
+        sidebar_views: value
+            .get("sidebarViews")
+            .and_then(|views| serde_json::from_value(views.clone()).ok())
+            .unwrap_or_default(),
+        settings: serde_json::from_value(value).ok(),
+    }
+}
+
+fn startup_settings_value(path: &Path) -> Option<serde_json::Value> {
+    let conn = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY).ok()?;
+    conn.busy_timeout(std::time::Duration::ZERO).ok()?;
+    conn.set_db_config(DbConfig::SQLITE_DBCONFIG_DEFENSIVE, true)
+        .ok()?;
+    conn.set_db_config(DbConfig::SQLITE_DBCONFIG_TRUSTED_SCHEMA, false)
+        .ok()?;
+
+    let json = conn
+        .query_row(
+            "SELECT value FROM app_settings WHERE key = 'settings'",
+            [],
+            |row| row.get::<_, String>(0),
+        )
+        .optional()
+        .ok()??;
+    serde_json::from_str::<serde_json::Value>(&json).ok()
+}
+
+/// A read-only connection of its own to the store at `path`. Everything read
+/// through it sees the store as it is now, whatever is written meanwhile, so
+/// a long read neither waits on the store's threads nor keeps them waiting.
+pub(crate) fn pinned_reader(path: &Path) -> Result<Connection> {
+    let conn = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+    conn.busy_timeout(std::time::Duration::from_secs(10))?;
+    conn.set_db_config(DbConfig::SQLITE_DBCONFIG_DEFENSIVE, true)?;
+    conn.set_db_config(DbConfig::SQLITE_DBCONFIG_TRUSTED_SCHEMA, false)?;
+    // A transaction's view of the store is fixed by its first read.
+    conn.execute_batch("BEGIN")?;
+    conn.query_row("SELECT COUNT(*) FROM sqlite_schema", [], |_| Ok(()))?;
+    Ok(conn)
+}
+
+/// Bring a store's schema up to date before its connection threads start.
+/// Launch waits on this, so it runs no integrity check: reading every page
+/// of a large store takes seconds, SQLite replays an interrupted write by
+/// itself, and a backup verifies its own copy.
+fn prepare_store(
+    path: &Path,
+    kind: StoreKind,
+    migrate: impl FnOnce(&mut Connection) -> Result<()>,
+) -> Result<()> {
+    let mut conn = open_connection(path, kind)?;
+    migrate(&mut conn)?;
+    // Take the planner's statistics for the tables that have none for one of
+    // their indexes, or that have grown or shrunk tenfold since theirs were
+    // taken. The 0x10000 bit has SQLite look at every table, not only at
+    // those this short-lived connection has queried. Each index of such a
+    // table is read whole, for the reason `refresh_statistics` gives, so the
+    // launch after an update that adds an index to a large table waits for
+    // that table's statistics once.
+    conn.execute_batch("PRAGMA optimize=0x10002;")?;
+    close_connection(conn, path);
+    Ok(())
+}
+
+impl Db {
+    fn deferred(path: PathBuf, kind: StoreKind) -> Self {
+        Self {
+            write_tx: None,
+            read_tx: None,
+            lazy: Some(std::sync::Arc::new(LazyStore {
+                path: path.clone(),
+                opened: tokio::sync::OnceCell::new(),
+                opening: tokio::sync::Mutex::new(()),
+            })),
+            damage: Damage::new(kind),
+            path: path.into(),
+            written: std::sync::Arc::default(),
+        }
+    }
+
+    pub fn deferred_calendar(path: PathBuf) -> Self {
+        Self::deferred(path, StoreKind::Calendar)
+    }
+    pub fn deferred_files(path: PathBuf) -> Self {
+        Self::deferred(path, StoreKind::Files)
+    }
+
+    pub fn is_open(&self) -> bool {
+        self.lazy
+            .as_ref()
+            .is_none_or(|store| store.opened.get().is_some())
+    }
+
+    async fn ready(&self) -> Result<&Self> {
+        if let Some(store) = &self.lazy {
+            if store.opened.get().is_none() {
+                // Keep initialization alive if its first UI caller is cancelled.
+                // Otherwise a second caller could race the abandoned migration.
+                let initializing = store.clone();
+                // The store that opens tells of damage as this one.
+                let damage = self.damage.clone();
+                tokio::spawn(async move {
+                    // Not while the store's file is being rebuilt, and held
+                    // until the store counts as opened: a rebuild closes the
+                    // connections of an opened store first.
+                    let _opening = initializing.opening.lock().await;
+                    initializing
+                        .opened
+                        .get_or_try_init(|| async {
+                            let path = initializing.path.clone();
+                            let damage = damage.clone();
+                            tokio::task::spawn_blocking(move || Self::open_store(&path, damage))
+                                .await
+                                .map_err(|error| CoreError::Other(error.to_string()))?
+                        })
+                        .await
+                        .map(|_| ())
+                })
+                .await
+                .map_err(|error| CoreError::Other(error.to_string()))??;
+            }
+            Ok(store.opened.get().unwrap())
+        } else {
+            Ok(self)
+        }
+    }
+
+    /// The connection threads of an opened store: the writer, then the reader
+    /// when it has a thread of its own. A deferred store that was never
+    /// opened has none, so nothing here opens it.
+    fn connection_threads(&self) -> Vec<(&'static str, &mpsc::Sender<Command>)> {
+        let db = match &self.lazy {
+            Some(store) => match store.opened.get() {
+                Some(db) => db,
+                None => return Vec::new(),
+            },
+            None => self,
+        };
+        let writer = db.write_tx.as_ref().unwrap();
+        let reader = db.read_tx.as_ref().unwrap();
+        let mut threads = vec![("writer", writer)];
+        if !reader.same_channel(writer) {
+            threads.push(("reader", reader));
+        }
+        threads
+    }
+
+    /// Run a lifecycle command on every connection thread, in queue order
+    /// behind the jobs already submitted, and wait until each has run it.
+    async fn on_each_connection(&self, command: fn(oneshot::Sender<()>) -> Command) -> Result<()> {
+        for (_, tx) in self.connection_threads() {
+            let (done, wait) = oneshot::channel();
+            tx.send(command(done))
+                .await
+                .map_err(|_| CoreError::Other("db thread gone".into()))?;
+            wait.await
+                .map_err(|_| CoreError::Other("db thread gone".into()))?;
+        }
+        Ok(())
+    }
+
+    /// Release resident connections without opening an unused product store.
+    /// A subsequent job reopens its connection with the normal profile.
+    pub async fn release_idle_connections(&self) -> Result<()> {
+        self.on_each_connection(Command::Release).await
+    }
+
+    /// Free the page cache and the kept statements of each live connection
+    /// once a burst of work is over. Connections stay open and later queries
+    /// read the pages they need back from the file. A connection closed by
+    /// `release_idle_connections`, or a store that was never opened, stays
+    /// closed.
+    pub async fn release_cache_memory(&self) -> Result<()> {
+        self.on_each_connection(Command::ReleaseMemory).await
+    }
+
+    /// Inspect currently live connections without opening a deferred store or
+    /// reopening a connection released by `release_idle_connections`.
+    /// SQLite reports allocated page-cache bytes, not mapped resident pages.
+    pub async fn cache_usage(&self) -> Result<Vec<DbConnectionCacheUsage>> {
+        let mut usage = Vec::with_capacity(2);
+        for (role, tx) in self.connection_threads() {
+            let (reply, wait) = oneshot::channel();
+            tx.send(Command::Inspect(reply))
+                .await
+                .map_err(|_| CoreError::Other("db thread gone".into()))?;
+            if let Some(usage_for_connection) = wait
+                .await
+                .map_err(|_| CoreError::Other("db thread gone".into()))??
+            {
+                usage.push(DbConnectionCacheUsage {
+                    role,
+                    usage: usage_for_connection,
+                });
+            }
+        }
+        Ok(usage)
+    }
+
+    pub fn open(path: &Path) -> Result<Self> {
+        Self::open_store(path, Damage::new(StoreKind::Mail))
+    }
+
+    /// Open the physically separate calendar store.
+    pub fn open_calendar(path: &Path) -> Result<Self> {
+        Self::open_store(path, Damage::new(StoreKind::Calendar))
+    }
+
+    pub fn open_files(path: &Path) -> Result<Self> {
+        Self::open_store(path, Damage::new(StoreKind::Files))
+    }
+
+    /// Open the store `damage` is of. No connection thread sees a store that
+    /// can't open, so SQLite's word of damage is taken here for it.
+    fn open_store(path: &Path, damage: std::sync::Arc<Damage>) -> Result<Self> {
+        // A rebuild or a start over of this store that still runs has its
+        // files to itself until it ends, and this waits for it: what it has
+        // built so far is not something it left.
+        let _alone = repair::alone_with(path);
+        // Nothing has the store open yet, so what a rebuild left can go.
+        if let Err(error) = repair::tidy(path) {
+            tracing::warn!(store = %damage.kind, %error, "could not clear away what a rebuild left");
+        }
+        let opened = match damage.kind {
+            StoreKind::Mail => Self::mail_store(path, &damage),
+            StoreKind::Calendar => Self::calendar_store(path, &damage),
+            StoreKind::Files => Self::files_store(path, &damage),
+        };
+        opened.map_err(|error| damage.named(error))
+    }
+
+    fn mail_store(path: &Path, damage: &std::sync::Arc<Damage>) -> Result<Self> {
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent)?;
+        }
+        // Run migrations on a throwaway connection before the threads start.
+        prepare_store(path, StoreKind::Mail, |conn| {
+            migrations::run(conn)?;
+            repo::contacts::backfill_folded(conn)
+        })?;
+        Self::open_mail_threads(path, STATISTICS_LOOK_INTERVAL, damage)
+    }
+
+    /// The mail store's reader and writer. The reader comes first: the writer
+    /// tells it of new statistics.
+    fn open_mail_threads(
+        path: &Path,
+        look_every: std::time::Duration,
+        damage: &std::sync::Arc<Damage>,
+    ) -> Result<Self> {
+        let read_tx =
+            spawn_conn_thread(path.to_path_buf(), "reader", StoreKind::Mail, Role::Reader)?;
+        let write_tx = spawn_conn_thread(
+            path.to_path_buf(),
+            "writer",
+            StoreKind::Mail,
+            Role::Writer(StatisticsKeeper::new(
+                Some(read_tx.clone()),
+                look_every,
+                damage.clone(),
+            )),
+        )?;
+        Ok(Db {
+            write_tx: Some(write_tx),
+            read_tx: Some(read_tx),
+            lazy: None,
+            damage: damage.clone(),
+            path: path.into(),
+            written: std::sync::Arc::default(),
+        })
+    }
+
+    fn calendar_store(path: &Path, damage: &std::sync::Arc<Damage>) -> Result<Self> {
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent)?;
+        }
+        prepare_store(path, StoreKind::Calendar, |conn| {
+            calendar_migrations::run(conn)
+        })?;
+        // Calendar operations are short and low-volume. One serialized
+        // connection keeps the calendar independent from mailbox/FTS writes
+        // while avoiding a fourth SQLite cache and a fourth dedicated thread.
+        let write_tx = spawn_conn_thread(
+            path.to_path_buf(),
+            "calendar",
+            StoreKind::Calendar,
+            Role::Writer(StatisticsKeeper::new(
+                None,
+                STATISTICS_LOOK_INTERVAL,
+                damage.clone(),
+            )),
+        )?;
+        Ok(Db {
+            read_tx: Some(write_tx.clone()),
+            write_tx: Some(write_tx),
+            lazy: None,
+            damage: damage.clone(),
+            path: path.into(),
+            written: std::sync::Arc::default(),
+        })
+    }
+
+    fn files_store(path: &Path, damage: &std::sync::Arc<Damage>) -> Result<Self> {
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent)?;
+        }
+        prepare_store(path, StoreKind::Files, files_migrations::run)?;
+        let read_tx = spawn_conn_thread(
+            path.to_path_buf(),
+            "files-reader",
+            StoreKind::Files,
+            Role::Reader,
+        )?;
+        let write_tx = spawn_conn_thread(
+            path.to_path_buf(),
+            "files-writer",
+            StoreKind::Files,
+            Role::Writer(StatisticsKeeper::new(
+                Some(read_tx.clone()),
+                STATISTICS_LOOK_INTERVAL,
+                damage.clone(),
+            )),
+        )?;
+        Ok(Self {
+            write_tx: Some(write_tx),
+            read_tx: Some(read_tx),
+            lazy: None,
+            damage: damage.clone(),
+            path: path.into(),
+            written: std::sync::Arc::default(),
+        })
+    }
+
+    /// SQLite's words for this store's file if it has called the file
+    /// damaged since the app started: its structure is broken, or it is no
+    /// database.
+    pub fn damage(&self) -> Option<String> {
+        self.damage.state().found.clone()
+    }
+
+    /// Have `tell` called when SQLite calls this store's file damaged, once,
+    /// and at once if it already has. A store keeps the last one given.
+    pub(crate) fn on_damage(&self, tell: impl Fn() + Send + Sync + 'static) {
+        let tell: std::sync::Arc<dyn Fn() + Send + Sync> = std::sync::Arc::new(tell);
+        let found = {
+            let mut state = self.damage.state();
+            state.tell = Some(tell.clone());
+            state.found.is_some()
+        };
+        if found {
+            tell();
+        }
+    }
+
+    /// Rebuild this store's file from what can be read of it ([`repair`]):
+    /// whole, or not at all. The store's connections are closed for it. Jobs
+    /// sent meanwhile wait, and then run on the store as the rebuild left it.
+    pub async fn rebuild(&self) -> Result<repair::Rebuild> {
+        let (path, damage) = (self.path.clone(), self.damage.clone());
+        let work = move || {
+            let outcome = repair::rebuild(&path, damage.kind, &damage.rebuilding);
+            if matches!(outcome, Ok(repair::Rebuild::Whole(_))) {
+                // A store that is whole again tells of new damage as it
+                // told of its first.
+                damage.state().found = None;
+            }
+            outcome
+        };
+        match &self.lazy {
+            None => self.while_closed(work).await?,
+            Some(store) => {
+                // No first use opens the store while its file is replaced.
+                let _opening = store.opening.lock().await;
+                match store.opened.get() {
+                    Some(opened) => opened.while_closed(work).await?,
+                    None => tokio::task::spawn_blocking(work)
+                        .await
+                        .map_err(|error| CoreError::Other(error.to_string()))?,
+                }
+            }
+        }
+    }
+
+    /// How far [`Db::rebuild`] has got, from 0 to 1. `None` while none runs.
+    pub fn rebuild_progress(&self) -> Option<f32> {
+        self.damage.rebuilding.so_far()
+    }
+
+    /// Do `work` while none of this opened store's threads has a connection.
+    /// The writer comes to it in its turn, and only then asks the reader to
+    /// close, so reads go on until the writer is ready.
+    async fn while_closed<T, F>(&self, work: F) -> Result<T>
+    where
+        T: Send + 'static,
+        F: FnOnce() -> T + Send + 'static,
+    {
+        let writer = self.write_tx.as_ref().unwrap();
+        let reader = self
+            .read_tx
+            .clone()
+            .filter(|reader| !reader.same_channel(writer));
+        let (reply_tx, reply_rx) = oneshot::channel();
+        let gone = || CoreError::Other("db thread gone".into());
+        writer
+            .send(Command::Closed(Box::new(move || {
+                let (parked_tx, parked_rx) = std::sync::mpsc::channel::<()>();
+                // Dropped when this returns, which lets the reader go on.
+                let (resume_tx, resume_rx) = std::sync::mpsc::channel::<()>();
+                if let Some(reader) = reader {
+                    let parked = reader
+                        .blocking_send(Command::Closed(Box::new(move || {
+                            let _ = parked_tx.send(());
+                            let _ = resume_rx.recv();
+                        })))
+                        .is_ok()
+                        && parked_rx.recv_timeout(READER_CLOSES_WITHIN).is_ok();
+                    if !parked {
+                        let _ = reply_tx.send(Err(CoreError::Other(
+                            "the store's reader did not close its connection".into(),
+                        )));
+                        return;
+                    }
+                }
+                let _ = reply_tx.send(Ok(work()));
+                drop(resume_tx);
+            })))
+            .await
+            .map_err(|_| gone())?;
+        reply_rx
+            .await
+            .map_err(|_| CoreError::Other("db call dropped".into()))?
+    }
+
+    async fn call<T, F>(&self, tx: &mpsc::Sender<Command>, f: F) -> Result<T>
+    where
+        T: Send + 'static,
+        F: FnOnce(&mut Connection) -> Result<T> + Send + 'static,
+    {
+        let (reply_tx, reply_rx) = oneshot::channel();
+        let damage = self.damage.clone();
+        tx.send(Command::Run(Box::new(move |conn| {
+            let _ = reply_tx.send(conn.and_then(f).map_err(|error| damage.named(error)));
+        })))
+        .await
+        .map_err(|_| CoreError::Other("db thread gone".into()))?;
+        reply_rx
+            .await
+            .map_err(|_| CoreError::Other("db call dropped".into()))?
+    }
+
+    /// Run a write (or transactional) closure on the writer connection.
+    pub async fn write<T, F>(&self, f: F) -> Result<T>
+    where
+        T: Send + 'static,
+        F: FnOnce(&mut Connection) -> Result<T> + Send + 'static,
+    {
+        let db = self.ready().await?;
+        let written = self.written.clone();
+        let write = move |conn: &mut Connection| {
+            let result = f(conn);
+            if result.as_ref().is_err_and(repair::out_of_room) {
+                // Deleting mail takes room too, which the log can give back.
+                let _ = conn.execute_batch("PRAGMA wal_checkpoint(TRUNCATE);");
+            }
+            written.notify_one();
+            result
+        };
+        db.call(db.write_tx.as_ref().unwrap(), write).await
+    }
+
+    /// Wait until the store has been written to since this last returned.
+    /// Only one can wait, which is the scheduler.
+    pub(crate) async fn written(&self) {
+        self.written.notified().await;
+    }
+
+    /// Run `f` in one transaction whose commit has reached stable storage when
+    /// this returns. The store normally commits with `synchronous=NORMAL`,
+    /// which a power loss can undo; this is for commits that let a server
+    /// drop its own copy of the data.
+    pub async fn write_durable<T, F>(&self, f: F) -> Result<T>
+    where
+        T: Send + 'static,
+        F: FnOnce(&rusqlite::Transaction) -> Result<T> + Send + 'static,
+    {
+        self.write(move |conn| {
+            // The level can only change outside a transaction.
+            let previous: i64 = conn.pragma_query_value(None, "synchronous", |row| row.get(0))?;
+            conn.pragma_update(None, "synchronous", "FULL")?;
+            let result = conn.transaction().map_err(Into::into).and_then(|tx| {
+                let value = f(&tx)?;
+                tx.commit()?;
+                Ok(value)
+            });
+            // Once the commit stands, failing to restore the usual level only
+            // costs speed; reporting an error would misstate the commit.
+            if let Err(error) = conn.pragma_update(None, "synchronous", previous) {
+                tracing::warn!(%error, "could not restore the database sync level");
+            }
+            result
+        })
+        .await
+    }
+
+    /// Run a read-only closure on the reader connection.
+    pub async fn read<T, F>(&self, f: F) -> Result<T>
+    where
+        T: Send + 'static,
+        F: FnOnce(&mut Connection) -> Result<T> + Send + 'static,
+    {
+        let db = self.ready().await?;
+        db.call(db.read_tx.as_ref().unwrap(), f).await
+    }
+}
+
+#[cfg(test)]
+pub(crate) mod testutil {
+    use rusqlite::{Connection, params};
+
+    /// In-memory DB with all migrations applied.
+    pub fn conn() -> Connection {
+        let mut c = Connection::open_in_memory().unwrap();
+        c.pragma_update(None, "foreign_keys", "ON").unwrap();
+        super::migrations::run(&mut c).unwrap();
+        c
+    }
+
+    /// In-memory DB with the standalone calendar schema applied.
+    pub fn calendar_conn() -> Connection {
+        let mut c = Connection::open_in_memory().unwrap();
+        c.pragma_update(None, "foreign_keys", "ON").unwrap();
+        super::calendar_migrations::run(&mut c).unwrap();
+        c
+    }
+
+    /// Wait until a started core has sorted the conversations it found, which
+    /// it does once and then tells of. A test that listens for events and
+    /// adds mail after the start could otherwise hear of it too.
+    pub async fn sorted_after_start(core: &crate::Core) {
+        while !core
+            .db
+            .read(|conn| {
+                Ok(conn.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM route_cache
+                                   WHERE sender_domain = '__routing_backfill__')",
+                    [],
+                    |row| row.get::<_, bool>(0),
+                )?)
+            })
+            .await
+            .unwrap()
+        {
+            tokio::task::yield_now().await;
+        }
+    }
+
+    /// Settings of a test account that connects with TLS.
+    pub fn account_settings() -> crate::models::AccountSettings {
+        use crate::models::{AccountSettings, ConnectionSecurity, MailConnectionSettings};
+        AccountSettings::new(MailConnectionSettings::new(
+            ConnectionSecurity::Tls,
+            ConnectionSecurity::Tls,
+        ))
+    }
+
+    /// Account 1 with an inbox folder 1, the minimum most repos need.
+    pub fn seed_account(c: &Connection) {
+        c.execute(
+            "INSERT INTO accounts (id, email, provider, auth_kind, username,
+             incoming_host, incoming_port, smtp_host, smtp_port, created_at, mail_protocol, settings_json)
+             VALUES (1,'me@test.dev','generic','password','me','h',993,'h',587,0,'imap','{\"connection\":{\"incomingSecurity\":\"tls\",\"smtpSecurity\":\"tls\"}}')",
+            [],
+        )
+        .unwrap();
+        c.execute(
+            "INSERT INTO folders (id, account_id, path, role) VALUES (1,1,'INBOX','inbox')",
+            [],
+        )
+        .unwrap();
+    }
+
+    /// Folders of account 1 inside Trash and Spam, as IMAP and JMAP have them,
+    /// and others that only look like them: 2 to 4 are in Trash, 5, 6 and 11
+    /// in Spam, 7 to 10 in neither. The archive in Trash keeps the folder in
+    /// it, and 11 was a JMAP folder that the server has no more.
+    pub fn seed_folders_inside_trash(c: &Connection) {
+        c.execute_batch(
+            "INSERT INTO folders (id, account_id, path, delimiter, role, jmap_id, parent_id)
+             VALUES (2, 1, 'Trash', '/', 'trash', NULL, NULL),
+                    (3, 1, 'Trash/Old project', '/', NULL, NULL, 2),
+                    (4, 1, 'Trash/Old project/2024', '/', NULL, NULL, 3),
+                    (5, 1, 'Junk', '/', 'spam', 'junk', NULL),
+                    (6, 1, 'Junk / Offers', '/', NULL, 'offers', 5),
+                    (7, 1, 'Trash bags', '/', NULL, NULL, NULL),
+                    (8, 1, 'Trash/Archive', '/', 'archive', NULL, 2),
+                    (9, 1, 'Projects', '/', NULL, NULL, NULL),
+                    (10, 1, 'Trash/Archive/2024', '/', NULL, NULL, 8),
+                    (11, 1, 'Junk / Old', '/', NULL, NULL, 5);",
+        )
+        .unwrap();
+    }
+
+    /// Makes account `id` a mailbox shared with another account.
+    pub fn share_account(c: &Connection, id: i64) {
+        c.execute(
+            "UPDATE accounts SET settings_json = json_set(settings_json,
+                 '$.connection.oauthLoginEmail', 'owner@test.dev') WHERE id = ?1",
+            [id],
+        )
+        .unwrap();
+    }
+
+    /// One incoming message in its own thread; returns (thread_id, message_id).
+    pub fn seed_message(
+        c: &Connection,
+        from_addr: &str,
+        subject: &str,
+        is_automated: bool,
+    ) -> (i64, i64) {
+        c.execute(
+            "INSERT INTO threads (account_id, subject_norm, unread_count, last_message_at)
+             VALUES (1, ?1, 1, 1000)",
+            params![subject.to_lowercase()],
+        )
+        .unwrap();
+        let thread_id = c.last_insert_rowid();
+        c.execute(
+            "INSERT INTO messages (thread_id, account_id, folder_id, uid, message_id, subject,
+             from_addr, date, is_read, is_automated, is_draft, is_outgoing)
+             VALUES (?1, 1, 1, ?1, 'mid-' || ?1, ?2, ?3, 1000, 0, ?4, 0, 0)",
+            params![thread_id, subject, from_addr, is_automated as i64],
+        )
+        .unwrap();
+        let msg_id = c.last_insert_rowid();
+        (thread_id, msg_id)
+    }
+
+    /// The kind of each queued action, and whether the app made it by itself
+    /// (see `repo::actions::note_automatic`), in the order they were made.
+    pub fn queued(c: &Connection) -> Vec<(String, bool)> {
+        c.prepare(
+            "SELECT kind, COALESCE(json_extract(payload, '$.automatic'), 0)
+             FROM pending_actions ORDER BY id",
+        )
+        .unwrap()
+        .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
+        .unwrap()
+        .collect::<rusqlite::Result<_>>()
+        .unwrap()
+    }
+}
+
+#[cfg(test)]
+mod slow_statement_tests {
+    use super::{report_slow_statements, statement_shape};
+    use rusqlite::Connection;
+    use std::sync::{Arc, Mutex};
+    use std::time::Duration;
+
+    #[test]
+    fn a_reported_statement_keeps_its_shape_and_not_its_quoted_values() {
+        assert_eq!(
+            statement_shape(
+                "SELECT id\n  FROM messages\n  WHERE subject = 'It''s ''here''' AND folder_id = ?1\n"
+            ),
+            "SELECT id FROM messages WHERE subject = '?' AND folder_id = ?1"
+        );
+        assert_eq!(statement_shape("SELECT '' || 'né'"), "SELECT '?' || '?'");
+        let long = statement_shape(&format!("SELECT {}1", "1, ".repeat(400)));
+        assert_eq!(long.chars().count(), 401);
+        assert!(long.ends_with("1, 1, …"), "{long}");
+    }
+
+    #[test]
+    fn statements_as_slow_as_asked_are_reported_with_their_scans() {
+        let reports = Arc::new(Mutex::new(Vec::new()));
+        let watched = |slow: Duration| {
+            let mut conn = Connection::open_in_memory().unwrap();
+            let kept = Arc::clone(&reports);
+            report_slow_statements(&mut conn, slow, move |shape, _, scanned, runs| {
+                kept.lock().unwrap().push((shape.to_owned(), scanned, runs));
+            })
+            .unwrap();
+            conn.execute_batch(
+                "CREATE TABLE notes (id INTEGER PRIMARY KEY, body TEXT);
+                 INSERT INTO notes (body) VALUES ('first'), ('second'), ('third');",
+            )
+            .unwrap();
+            reports.lock().unwrap().clear();
+            let count = |sql: &str| -> i64 { conn.query_row(sql, [], |row| row.get(0)).unwrap() };
+            assert_eq!(count("SELECT COUNT(*) FROM notes WHERE body = 'second'"), 1);
+            assert_eq!(count("SELECT COUNT(*) FROM notes WHERE id = 2"), 1);
+            let mut all = conn.prepare("SELECT body FROM notes").unwrap();
+            for _ in 0..2 {
+                assert_eq!(all.query_map([], |_| Ok(())).unwrap().count(), 3);
+            }
+            std::mem::take(&mut *reports.lock().unwrap())
+        };
+
+        let all = watched(Duration::ZERO);
+        assert_eq!(all.len(), 4, "{all:?}");
+        // The first read every row to find its note, the second went to it.
+        assert_eq!(all[0].0, "SELECT COUNT(*) FROM notes WHERE body = '?'");
+        assert!(all[0].1 > 0, "{all:?}");
+        assert_eq!(
+            all[1],
+            ("SELECT COUNT(*) FROM notes WHERE id = 2".to_owned(), 0, 1)
+        );
+        // The second run of a kept statement comes with the first one's steps.
+        assert_eq!((all[2].2, all[3].2), (1, 2), "{all:?}");
+        assert_eq!(all[3].1, 2 * all[2].1, "{all:?}");
+
+        assert!(watched(Duration::from_secs(3600)).is_empty());
+    }
+}
+
+#[cfg(test)]
+mod connection_profile_tests {
+    use super::{
+        Command, Damage, Db, LONGEST_LOG_LEFT, StatisticsKeeper, StoreKind, refresh_statistics,
+        repair, statistics,
+    };
+    use rusqlite::config::DbConfig;
+    use rusqlite::{Connection, StatementStatus};
+    use std::time::Duration;
+
+    #[tokio::test]
+    async fn cache_diagnostic_tracks_live_connections_without_reopening_them() {
+        let temp = tempfile::tempdir().unwrap();
+        let deferred = Db::deferred_files(temp.path().join("files.db"));
+        assert!(deferred.cache_usage().await.unwrap().is_empty());
+        assert!(!temp.path().join("files.db").exists());
+
+        let mail = Db::open(&temp.path().join("mail.db")).unwrap();
+        let usage = mail.cache_usage().await.unwrap();
+        assert_eq!(usage.len(), 2);
+        assert_eq!(usage[0].role, "writer");
+        assert_eq!(usage[1].role, "reader");
+        for connection in usage {
+            assert!(connection.usage.cache_bytes > 0);
+            assert_eq!(
+                connection.usage.cache_limit_kib,
+                if connection.role == "reader" {
+                    2_048
+                } else {
+                    8_192
+                }
+            );
+            assert_eq!(
+                connection.usage.mmap_limit_bytes,
+                if connection.role == "reader" {
+                    2_097_152
+                } else {
+                    8_388_608
+                }
+            );
+        }
+        mail.release_idle_connections().await.unwrap();
+        assert!(mail.cache_usage().await.unwrap().is_empty());
+
+        let calendar = Db::deferred_calendar(temp.path().join("calendar.db"));
+        assert!(calendar.cache_usage().await.unwrap().is_empty());
+        calendar.read(|_| Ok(())).await.unwrap();
+        let usage = calendar.cache_usage().await.unwrap();
+        assert_eq!(usage.len(), 1);
+        assert_eq!(usage[0].usage.cache_limit_kib, 2_048);
+        assert_eq!(usage[0].usage.mmap_limit_bytes, 0);
+    }
+
+    fn scan_cache_probe(conn: &mut rusqlite::Connection) -> crate::error::Result<i64> {
+        Ok(conn.query_row(
+            "SELECT sum(length(hex(body))) FROM cache_probe",
+            [],
+            |row| row.get(0),
+        )?)
+    }
+
+    #[tokio::test]
+    async fn releasing_cache_memory_empties_caches_and_keeps_connections_open() {
+        let temp = tempfile::tempdir().unwrap();
+        let mail = Db::open(&temp.path().join("mail.db")).unwrap();
+        // 4 MiB of rows, one per page, warm both caches. The reader maps the
+        // first 2 MiB of the file, and a cache holds only what isn't mapped.
+        mail.write(|conn| {
+            conn.execute_batch(
+                "CREATE TABLE cache_probe(body BLOB);
+                 WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 1024)
+                 INSERT INTO cache_probe SELECT randomblob(3000) FROM n;",
+            )?;
+            Ok(())
+        })
+        .await
+        .unwrap();
+        mail.read(scan_cache_probe).await.unwrap();
+        let warm = mail.cache_usage().await.unwrap();
+        assert_eq!(warm.len(), 2);
+        assert!(
+            warm.iter()
+                .all(|connection| connection.usage.cache_bytes > 1 << 20),
+            "{warm:?}"
+        );
+
+        mail.release_cache_memory().await.unwrap();
+        let released = mail.cache_usage().await.unwrap();
+        assert_eq!(released.len(), 2, "both connections stay open");
+        assert!(
+            released
+                .iter()
+                .all(|connection| connection.usage.cache_bytes < 64 << 10),
+            "{released:?}"
+        );
+        assert_eq!(mail.read(scan_cache_probe).await.unwrap(), 1024 * 6_000);
+
+        // Neither a closed connection nor an unopened store is opened again.
+        mail.release_idle_connections().await.unwrap();
+        mail.release_cache_memory().await.unwrap();
+        assert!(mail.cache_usage().await.unwrap().is_empty());
+        let files = Db::deferred_files(temp.path().join("files.db"));
+        files.release_cache_memory().await.unwrap();
+        assert!(!files.is_open());
+        assert!(!temp.path().join("files.db").exists());
+    }
+
+    /// Storing mail runs the same statements for each message, so the writer
+    /// keeps them prepared until its memory is wanted back. SQLite would
+    /// prepare this one again for each: it may plan by whether an account's
+    /// id is 0 or 1.
+    #[tokio::test]
+    async fn the_writer_keeps_its_statements_until_a_release() {
+        let temp = tempfile::tempdir().unwrap();
+        let mail = Db::open(&temp.path().join("mail.db")).unwrap();
+        // How often the statement ran and was prepared again until now.
+        let look_up = |conn: &mut Connection| {
+            let mut statement = conn.prepare_cached(
+                "SELECT id FROM messages WHERE account_id = ?1 AND message_id = ?2
+                 ORDER BY uid IS NULL DESC, id LIMIT 1",
+            )?;
+            let status = [StatementStatus::Run, StatementStatus::RePrepare]
+                .map(|status| statement.get_status(status));
+            statement.exists(rusqlite::params![1, "plans@example.com"])?;
+            Ok(status)
+        };
+        for runs in 0..3 {
+            assert_eq!(mail.write(look_up).await.unwrap(), [runs, 0]);
+        }
+        mail.release_cache_memory().await.unwrap();
+        assert_eq!(mail.write(look_up).await.unwrap(), [0, 0]);
+    }
+
+    /// Neither a launch nor a view that gives its store back waits for the
+    /// disk to take the log in, unless the log got long.
+    #[tokio::test]
+    async fn closing_connections_leaves_a_short_log() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("mail.db");
+        let log = || std::fs::metadata(repair::beside(&path, "-wal")).map_or(0, |log| log.len());
+        let rows = |conn: &mut rusqlite::Connection| {
+            Ok(conn.query_row("SELECT COUNT(*) FROM log_probe", [], |row| {
+                row.get::<_, i64>(0)
+            })?)
+        };
+        let fill = |rows: i64| {
+            move |conn: &mut rusqlite::Connection| {
+                conn.execute(
+                    "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < ?1)
+                     INSERT INTO log_probe SELECT randomblob(4000) FROM n",
+                    [rows],
+                )?;
+                Ok(())
+            }
+        };
+
+        let mail = Db::open(&path).unwrap();
+        mail.write(|conn| Ok(conn.execute_batch("CREATE TABLE log_probe(body BLOB)")?))
+            .await
+            .unwrap();
+        mail.write(fill(1)).await.unwrap();
+        mail.release_idle_connections().await.unwrap();
+        let left = log();
+        assert!(left > 0, "the view that closed left the log");
+        drop(mail);
+
+        let mail = Db::open(&path).unwrap();
+        assert!(log() >= left, "the launch left it too");
+        assert_eq!(mail.read(rows).await.unwrap(), 1);
+
+        mail.write(fill(5_000)).await.unwrap();
+        assert!(log() > LONGEST_LOG_LEFT);
+        mail.release_idle_connections().await.unwrap();
+        assert_eq!(log(), 0, "a long log goes with the last connection");
+        assert_eq!(mail.read(rows).await.unwrap(), 5_001);
+
+        let full = mail.write(|conn| {
+            conn.execute("INSERT INTO log_probe VALUES ('fits')", [])?;
+            // SQLite reports a store at its limit as it does a full device.
+            let pages: i64 = conn.pragma_query_value(None, "page_count", |row| row.get(0))?;
+            conn.pragma_update(None, "max_page_count", pages)?;
+            conn.execute("INSERT INTO log_probe VALUES (zeroblob(1 << 20))", [])?;
+            Ok(())
+        });
+        assert!(repair::out_of_room(&full.await.unwrap_err()));
+        assert_eq!(log(), 0, "a full device gets the log's room back");
+        assert_eq!(mail.read(rows).await.unwrap(), 5_002);
+    }
+
+    #[tokio::test]
+    async fn deferred_store_opens_once_and_releases_without_losing_writes() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("files.db");
+        let db = Db::deferred_files(path.clone());
+        db.release_idle_connections().await.unwrap();
+        assert!(!path.exists());
+        assert!(!db.is_open());
+        let (left, right) = tokio::join!(
+            db.read(|conn| Ok(conn.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0))?)),
+            db.read(|conn| Ok(conn.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0))?)),
+        );
+        assert_eq!(left.unwrap(), right.unwrap());
+        db.write(|conn| {
+            conn.execute_batch(
+                "CREATE TABLE lifecycle_test(value INTEGER); INSERT INTO lifecycle_test VALUES(7);",
+            )?;
+            Ok(())
+        })
+        .await
+        .unwrap();
+        db.release_idle_connections().await.unwrap();
+        let value = db
+            .read(|conn| {
+                Ok(conn.query_row("SELECT value FROM lifecycle_test", [], |r| {
+                    r.get::<_, i64>(0)
+                })?)
+            })
+            .await
+            .unwrap();
+        assert_eq!(value, 7);
+        assert!(
+            db.read(|conn| {
+                conn.execute("DELETE FROM lifecycle_test", [])?;
+                Ok(())
+            })
+            .await
+            .is_err()
+        );
+        db.write(|conn| {
+            conn.execute("UPDATE lifecycle_test SET value=9", [])?;
+            Ok(())
+        })
+        .await
+        .unwrap();
+        assert_eq!(
+            db.read(
+                |conn| Ok(conn.query_row("SELECT value FROM lifecycle_test", [], |r| r
+                    .get::<_, i64>(0))?)
+            )
+            .await
+            .unwrap(),
+            9
+        );
+    }
+
+    #[tokio::test]
+    async fn deferred_calendar_retries_after_an_open_failure() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("calendar.db");
+        std::fs::create_dir(&path).unwrap();
+        let db = Db::deferred_calendar(path.clone());
+        assert!(db.read(|_| Ok(())).await.is_err());
+        std::fs::remove_dir(&path).unwrap();
+        db.read(|conn| {
+            assert!(conn.is_autocommit());
+            Ok(())
+        })
+        .await
+        .unwrap();
+    }
+
+    #[tokio::test]
+    async fn mail_reader_is_query_only_and_uses_the_bounded_cache_profile() {
+        let temp = tempfile::tempdir().unwrap();
+        let db = Db::open(&temp.path().join("mail.db")).unwrap();
+
+        let (query_only, mmap_size, cache_size, defensive, trusted_schema): (
+            i64,
+            i64,
+            i64,
+            bool,
+            i64,
+        ) = db
+            .read(|conn| {
+                Ok((
+                    conn.pragma_query_value(None, "query_only", |row| row.get(0))?,
+                    conn.pragma_query_value(None, "mmap_size", |row| row.get(0))?,
+                    conn.pragma_query_value(None, "cache_size", |row| row.get(0))?,
+                    conn.set_db_config(DbConfig::SQLITE_DBCONFIG_DEFENSIVE, true)?,
+                    conn.pragma_query_value(None, "trusted_schema", |row| row.get(0))?,
+                ))
+            })
+            .await
+            .unwrap();
+
+        assert_eq!(query_only, 1);
+        assert_eq!(mmap_size, 2_097_152);
+        assert_eq!(cache_size, -2_048);
+        assert!(defensive);
+        assert_eq!(trusted_schema, 0);
+        assert!(
+            db.read(|conn| {
+                conn.execute("DELETE FROM app_settings", [])?;
+                Ok(())
+            })
+            .await
+            .is_err()
+        );
+    }
+
+    #[tokio::test]
+    async fn calendar_store_uses_the_small_cache_profile() {
+        let temp = tempfile::tempdir().unwrap();
+        let db = Db::open_calendar(&temp.path().join("calendar.db")).unwrap();
+
+        let cache_size: i64 = db
+            .read(|conn| Ok(conn.pragma_query_value(None, "cache_size", |row| row.get(0))?))
+            .await
+            .unwrap();
+
+        assert_eq!(cache_size, -2_048);
+    }
+
+    #[test]
+    fn bundled_sqlite_allocates_cache_pages_as_queries_need_them() {
+        let conn = Connection::open_in_memory().unwrap();
+        let options = conn
+            .prepare("PRAGMA compile_options")
+            .unwrap()
+            .query_map([], |row| row.get::<_, String>(0))
+            .unwrap()
+            .collect::<rusqlite::Result<Vec<_>>>()
+            .unwrap();
+
+        // Set through LIBSQLITE3_FLAGS in .cargo/config.toml.
+        let initsz = "DEFAULT_PCACHE_INITSZ=0";
+        assert!(options.iter().any(|built| built == initsz), "{options:?}");
+    }
+
+    #[test]
+    fn bundled_sqlite_plans_without_samples_of_column_values() {
+        let conn = Connection::open_in_memory().unwrap();
+        // Taken out through LIBSQLITE3_FLAGS in .cargo/config.toml.
+        let samples: bool = conn
+            .query_row(
+                "SELECT sqlite_compileoption_used('ENABLE_STAT4')",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert!(!samples);
+    }
+
+    /// A table with an index, grown to `rows` rows, beside an empty table
+    /// without one: SQLite analyzes that one at every refresh, to no effect.
+    fn grow(conn: &Connection, rows: i64) {
+        conn.execute_batch(
+            "CREATE TABLE IF NOT EXISTS things (id INTEGER PRIMARY KEY, kind INTEGER);
+             CREATE INDEX IF NOT EXISTS things_kind ON things (kind);
+             CREATE TABLE IF NOT EXISTS spares (id INTEGER PRIMARY KEY);",
+        )
+        .unwrap();
+        conn.execute(
+            "WITH RECURSIVE n(i) AS (
+                 SELECT (SELECT COUNT(*) FROM things) UNION ALL SELECT i + 1 FROM n WHERE i < ?1 - 1
+             )
+             INSERT INTO things SELECT i, i % 7 FROM n WHERE i < ?1",
+            [rows],
+        )
+        .unwrap();
+    }
+
+    /// The rows the planner's statistics give the table of [`grow`], if any
+    /// were taken.
+    fn rows_in_statistics(conn: &Connection) -> Option<i64> {
+        let (_, _, counts) = statistics(conn)
+            .unwrap()
+            .into_iter()
+            .find(|(_, index, _)| index.as_deref() == Some("things_kind"))?;
+        counts?.split(' ').next()?.parse().ok()
+    }
+
+    #[test]
+    fn statistics_are_taken_for_a_table_without_any_and_again_once_it_has_grown() {
+        let conn = Connection::open_in_memory().unwrap();
+        grow(&conn, 0);
+        assert!(!refresh_statistics(&conn).unwrap());
+        assert_eq!(rows_in_statistics(&conn), None);
+
+        grow(&conn, 100);
+        assert!(refresh_statistics(&conn).unwrap());
+        assert_eq!(rows_in_statistics(&conn), Some(100));
+        assert!(!refresh_statistics(&conn).unwrap());
+
+        // SQLite takes them again past a tenfold change, which it judges
+        // from the shape of the table.
+        grow(&conn, 10_000);
+        assert!(refresh_statistics(&conn).unwrap());
+        assert_eq!(rows_in_statistics(&conn), Some(10_000));
+        assert!(!refresh_statistics(&conn).unwrap());
+    }
+
+    #[test]
+    fn a_writer_looks_at_the_statistics_now_and_then_and_tells_the_reader_of_new_ones() {
+        let conn = Connection::open_in_memory().unwrap();
+        grow(&conn, 100);
+        let (reader, mut told) = tokio::sync::mpsc::channel(4);
+
+        // The last look was a moment ago.
+        let mut keeper = StatisticsKeeper::new(
+            Some(reader),
+            Duration::from_secs(3_600),
+            Damage::new(StoreKind::Mail),
+        );
+        keeper.after_job(&conn);
+        assert_eq!(rows_in_statistics(&conn), None);
+        assert!(told.try_recv().is_err());
+
+        keeper.look_every = Duration::ZERO;
+        keeper.after_job(&conn);
+        assert_eq!(rows_in_statistics(&conn), Some(100));
+        assert!(matches!(told.try_recv(), Ok(Command::Release(_))));
+
+        // Without a change it doesn't look.
+        let looked = keeper.looked;
+        keeper.after_job(&conn);
+        assert_eq!(keeper.looked, looked);
+
+        // The statistics still hold: the reader keeps its connection.
+        conn.execute("UPDATE things SET kind = 7 WHERE id = 1", [])
+            .unwrap();
+        keeper.after_job(&conn);
+        assert!(keeper.looked > looked);
+        assert!(told.try_recv().is_err());
+    }
+
+    #[tokio::test]
+    async fn the_mail_store_takes_statistics_as_it_fills_and_its_reader_opens_with_them() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("mail.db");
+        drop(Db::open(&path).unwrap());
+        // A writer that looks after each of its jobs.
+        let db =
+            Db::open_mail_threads(&path, Duration::ZERO, &Damage::new(StoreKind::Mail)).unwrap();
+        /// The statistics rows of the folders table.
+        fn of_folders(conn: &mut Connection) -> crate::error::Result<usize> {
+            let rows = statistics(conn)?;
+            Ok(rows.iter().filter(|(table, ..)| table == "folders").count())
+        }
+        assert_eq!(db.read(of_folders).await.unwrap(), 0);
+
+        db.write(|conn| {
+            super::testutil::seed_account(conn);
+            Ok(())
+        })
+        .await
+        .unwrap();
+        // The writer looks once the job has answered. A second job is behind
+        // that look.
+        db.write(|_| Ok(())).await.unwrap();
+        let live = db.cache_usage().await.unwrap();
+        assert_eq!(
+            live.iter().map(|usage| usage.role).collect::<Vec<_>>(),
+            ["writer"]
+        );
+        assert!(db.read(of_folders).await.unwrap() > 0);
+        assert_eq!(db.cache_usage().await.unwrap().len(), 2);
+    }
+}
+
+#[cfg(test)]
+mod damage_tests {
+    use super::*;
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::time::Duration;
+
+    /// Counts how often a store tells of its damage.
+    fn told(db: &Db) -> Arc<AtomicUsize> {
+        let told = Arc::new(AtomicUsize::new(0));
+        let counter = told.clone();
+        db.on_damage(move || {
+            counter.fetch_add(1, Ordering::Relaxed);
+        });
+        told
+    }
+
+    /// A store file with one table, a row to a page.
+    fn probe_store(path: &Path) {
+        Connection::open(path)
+            .unwrap()
+            .execute_batch(
+                "CREATE TABLE probe(body BLOB);
+                 WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 64)
+                 INSERT INTO probe SELECT randomblob(3000) FROM n;",
+            )
+            .unwrap();
+    }
+
+    /// The file keeps its header, its schema and the first pages of its
+    /// table, and loses the pages after them.
+    fn lose_pages(path: &Path) {
+        let mut bytes = std::fs::read(path).unwrap();
+        bytes[3 * 4096..].fill(0xA5);
+        std::fs::write(path, bytes).unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_store_whose_file_sqlite_calls_damaged_is_reported_once() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("mail.db");
+        probe_store(&path);
+        fn scan(conn: &mut Connection) -> Result<i64> {
+            Ok(conn.query_row("SELECT sum(length(body)) FROM probe", [], |row| row.get(0))?)
+        }
+        let open = || {
+            let damage = Damage::new(StoreKind::Mail);
+            Db::open_mail_threads(&path, Duration::from_secs(3600), &damage).unwrap()
+        };
+
+        // A sound store reports nothing, whatever fails in it.
+        let db = open();
+        let reports = told(&db);
+        assert_eq!(db.read(scan).await.unwrap(), 64 * 3000);
+        let failed = db
+            .read(|conn| Ok(conn.execute("DELETE FROM missing", [])?))
+            .await
+            .unwrap_err();
+        assert_eq!(failed.code(), "db", "{failed}");
+        assert_eq!(db.damage(), None);
+        assert_eq!(reports.load(Ordering::Relaxed), 0);
+        db.release_idle_connections().await.unwrap();
+        drop(db);
+
+        lose_pages(&path);
+        let db = open();
+        let reports = told(&db);
+        let failed = db.read(scan).await.unwrap_err();
+        assert_eq!(failed.damaged_store(), Some(StoreKind::Mail), "{failed}");
+        assert_eq!(failed.code(), "store_damaged");
+        assert_eq!(
+            failed.to_string(),
+            "the mail database on this device is damaged: \
+             database disk image is malformed (SQLite result code 11)"
+        );
+        assert_eq!(
+            db.damage().as_deref(),
+            Some("database disk image is malformed (SQLite result code 11)")
+        );
+        assert_eq!(reports.load(Ordering::Relaxed), 1);
+
+        // The next statement to run into it, on the other thread, fails the
+        // same way. The store was told of.
+        let failed = db
+            .write(|conn| Ok(conn.execute("DELETE FROM probe", [])?))
+            .await
+            .unwrap_err();
+        assert_eq!(failed.damaged_store(), Some(StoreKind::Mail), "{failed}");
+        assert_eq!(reports.load(Ordering::Relaxed), 1);
+        // Someone who asks later hears of it at once.
+        assert_eq!(told(&db).load(Ordering::Relaxed), 1);
+    }
+
+    #[tokio::test]
+    async fn damage_the_writer_finds_between_its_jobs_is_reported() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("mail.db");
+        probe_store(&path);
+        lose_pages(&path);
+        // A writer that looks at the planner's statistics after each job that
+        // changes something. The look counts the rows of a table that has no
+        // statistics.
+        let db =
+            Db::open_mail_threads(&path, Duration::ZERO, &Damage::new(StoreKind::Mail)).unwrap();
+        let reports = told(&db);
+        // No job reads a damaged page.
+        db.write(|conn| {
+            Ok(conn.execute_batch(
+                "CREATE TABLE notes(body TEXT);
+                 INSERT INTO notes VALUES ('new');",
+            )?)
+        })
+        .await
+        .unwrap();
+        // The writer looks once the job has answered. A second job is behind
+        // that look.
+        db.write(|_| Ok(())).await.unwrap();
+        assert_eq!(
+            db.damage().as_deref(),
+            Some("database disk image is malformed (SQLite result code 11)")
+        );
+        assert_eq!(reports.load(Ordering::Relaxed), 1);
+    }
+
+    #[tokio::test]
+    async fn a_store_that_is_no_database_is_reported_when_it_opens() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("calendar.db");
+        std::fs::write(&path, [0xA5; 2 * 4096]).unwrap();
+        // Opened at once, the error names the store.
+        let failed = Db::open_calendar(&path).err().unwrap();
+        assert_eq!(
+            failed.damaged_store(),
+            Some(StoreKind::Calendar),
+            "{failed}"
+        );
+
+        // Opened by its first use, the store tells of it too.
+        let db = Db::deferred_calendar(path);
+        let reports = told(&db);
+        assert_eq!(db.damage(), None);
+        let failed = db.read(|_| Ok(())).await.unwrap_err();
+        assert_eq!(
+            failed.damaged_store(),
+            Some(StoreKind::Calendar),
+            "{failed}"
+        );
+        assert_eq!(
+            db.damage().as_deref(),
+            Some("file is not a database (SQLite result code 26)")
+        );
+        assert_eq!(reports.load(Ordering::Relaxed), 1);
+
+        // Each use tries to open it again, and it was told of.
+        assert!(db.write(|_| Ok(())).await.is_err());
+        assert_eq!(reports.load(Ordering::Relaxed), 1);
+    }
+}
+
+#[cfg(test)]
+mod startup_preference_tests {
+    use super::startup_presentation;
+    use crate::models::{AppIcon, MIN_WORKSPACE_LIST_PANE_WIDTH};
+    use rusqlite::Connection;
+
+    #[test]
+    fn startup_width_is_read_without_opening_the_full_store() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("mail.db");
+        let conn = Connection::open(&path).unwrap();
+        conn.execute_batch(
+            "CREATE TABLE app_settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+             INSERT INTO app_settings (key, value)
+             VALUES ('settings', '{\"workspaceListPaneWidth\": 672}');",
+        )
+        .unwrap();
+        drop(conn);
+
+        assert_eq!(
+            startup_presentation(&path).workspace_list_pane_width,
+            Some(672)
+        );
+    }
+
+    #[test]
+    fn startup_grouping_follows_the_conversation_view_setting() {
+        use crate::models::MailGrouping;
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("mail.db");
+        let conn = Connection::open(&path).unwrap();
+        conn.execute_batch(
+            "CREATE TABLE app_settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+             INSERT INTO app_settings (key, value)
+             VALUES ('settings', '{\"conversationView\": false}');",
+        )
+        .unwrap();
+        drop(conn);
+        assert_eq!(startup_presentation(&path).grouping, MailGrouping::Messages);
+        assert_eq!(
+            startup_presentation(&temp.path().join("missing.db")).grouping,
+            MailGrouping::Conversations
+        );
+    }
+
+    #[test]
+    fn startup_sidebar_shows_the_mailboxes_where_they_were_chosen() {
+        use crate::models::{SidebarView, SidebarVisibility};
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("mail.db");
+        let conn = Connection::open(&path).unwrap();
+        conn.execute_batch(
+            "CREATE TABLE app_settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+             INSERT INTO app_settings (key, value)
+             VALUES ('settings', '{\"sidebarViews\": {\"spam\": \"underMore\"}}');",
+        )
+        .unwrap();
+        drop(conn);
+        let views = startup_presentation(&path).sidebar_views;
+        assert_eq!(views.get(SidebarView::Spam), SidebarVisibility::UnderMore);
+        assert_eq!(
+            views.get(SidebarView::Snoozed),
+            SidebarVisibility::IfNotEmpty
+        );
+    }
+
+    #[test]
+    fn startup_width_is_bounded_and_missing_state_is_non_fatal() {
+        let temp = tempfile::tempdir().unwrap();
+        let missing = startup_presentation(&temp.path().join("missing.db"));
+        assert_eq!(missing.workspace_list_pane_width, None);
+        assert!(missing.settings.is_none());
+
+        let path = temp.path().join("mail.db");
+        let conn = Connection::open(&path).unwrap();
+        conn.execute_batch(
+            "CREATE TABLE app_settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+             INSERT INTO app_settings (key, value)
+             VALUES ('settings', '{\"workspaceListPaneWidth\": 120}');",
+        )
+        .unwrap();
+        drop(conn);
+
+        assert_eq!(
+            startup_presentation(&path).workspace_list_pane_width,
+            Some(MIN_WORKSPACE_LIST_PANE_WIDTH)
+        );
+    }
+
+    #[test]
+    fn startup_window_frame_is_normalized() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("mail.db");
+        let conn = Connection::open(&path).unwrap();
+        conn.execute_batch(
+            "CREATE TABLE app_settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+             INSERT INTO app_settings (key, value)
+             VALUES ('settings', '{\"windowFrame\": \"integrated\"}');",
+        )
+        .unwrap();
+        assert_eq!(
+            startup_presentation(&path).window_frame.as_deref(),
+            Some("integrated")
+        );
+
+        conn.execute(
+            "UPDATE app_settings SET value = '{\"windowFrame\": \"future\"}'",
+            [],
+        )
+        .unwrap();
+        assert_eq!(
+            startup_presentation(&path).window_frame.as_deref(),
+            Some("system")
+        );
+    }
+
+    #[test]
+    fn startup_close_to_tray_requires_an_explicit_boolean() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("mail.db");
+        let conn = Connection::open(&path).unwrap();
+        conn.execute_batch(
+            "CREATE TABLE app_settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+             INSERT INTO app_settings (key, value)
+             VALUES ('settings', '{\"closeToTray\": true}');",
+        )
+        .unwrap();
+        assert!(startup_presentation(&path).background.keep_running_on_close);
+
+        for value in [
+            "{}",
+            "{\"closeToTray\": \"true\"}",
+            "{\"closeToTray\": false}",
+        ] {
+            conn.execute("UPDATE app_settings SET value = ?1", [value])
+                .unwrap();
+            assert!(
+                !startup_presentation(&path).background.keep_running_on_close,
+                "{value}"
+            );
+        }
+    }
+
+    #[test]
+    fn startup_minimized_follows_close_to_tray_until_chosen() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("mail.db");
+        let conn = Connection::open(&path).unwrap();
+        conn.execute_batch(
+            "CREATE TABLE app_settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+             INSERT INTO app_settings (key, value) VALUES ('settings', '{}');",
+        )
+        .unwrap();
+        for (value, minimized) in [
+            ("{}", false),
+            ("{\"closeToTray\": true}", true),
+            ("{\"closeToTray\": true, \"startMinimized\": false}", false),
+            ("{\"closeToTray\": false, \"startMinimized\": true}", true),
+        ] {
+            conn.execute("UPDATE app_settings SET value = ?1", [value])
+                .unwrap();
+            assert_eq!(
+                startup_presentation(&path).background.start_in_background,
+                minimized,
+                "{value}"
+            );
+        }
+    }
+
+    #[test]
+    fn an_iconless_start_does_not_need_the_full_settings() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("mail.db");
+        let conn = Connection::open(&path).unwrap();
+        conn.execute_batch(
+            r#"CREATE TABLE app_settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+               INSERT INTO app_settings (key, value) VALUES ('settings',
+               '{"keepRunningOnClose":true,"startInBackground":true,"showTrayIcon":false}');"#,
+        )
+        .unwrap();
+        let startup = startup_presentation(&path);
+        assert!(startup.settings.is_none());
+        assert!(startup.background.keep_running_on_close);
+        assert!(startup.background.start_in_background);
+        assert!(!startup.background.show_tray_icon);
+    }
+
+    #[test]
+    fn startup_reads_the_saved_settings_as_a_whole() {
+        use crate::models::{Corners, InterfaceTextSize, ReduceMotion, Settings};
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("mail.db");
+        let conn = Connection::open(&path).unwrap();
+        conn.execute_batch(
+            "CREATE TABLE app_settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);",
+        )
+        .unwrap();
+        let mut saved = Settings {
+            theme: "dark".into(),
+            theme_preset: "teal".into(),
+            reduce_motion: ReduceMotion::On,
+            interface_text_size: InterfaceTextSize::Large,
+            corners: Corners::Square,
+            show_tabs: false,
+            workspace_layout: "minimal".into(),
+            ..Settings::default()
+        };
+        saved.custom_theme.dark_surface = "#202020".into();
+        crate::db::repo::settings::set(&conn, &saved).unwrap();
+
+        let read = startup_presentation(&path).settings.unwrap();
+        assert_eq!(
+            serde_json::to_value(&read).unwrap(),
+            serde_json::to_value(&saved).unwrap()
+        );
+
+        // Settings that don't read as a whole, say with a choice from a newer
+        // version, aren't shown early. Normal startup can't load them either.
+        conn.execute(
+            "UPDATE app_settings SET value = '{\"theme\": \"dark\", \"corners\": \"future\"}'",
+            [],
+        )
+        .unwrap();
+        assert!(startup_presentation(&path).settings.is_none());
+        assert!(crate::db::repo::settings::get(&conn).is_err());
+    }
+
+    #[test]
+    fn startup_app_icon_falls_back_to_the_default() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("mail.db");
+        let conn = Connection::open(&path).unwrap();
+        conn.execute_batch(
+            "CREATE TABLE app_settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+             INSERT INTO app_settings (key, value)
+             VALUES ('settings', '{\"appIcon\": \"graphite\"}');",
+        )
+        .unwrap();
+        assert_eq!(startup_presentation(&path).app_icon, AppIcon::Graphite);
+
+        for value in ["{}", "{\"appIcon\": \"future\"}", "{\"appIcon\": 2}"] {
+            conn.execute("UPDATE app_settings SET value = ?1", [value])
+                .unwrap();
+            assert_eq!(
+                startup_presentation(&path).app_icon,
+                AppIcon::Orange,
+                "{value}"
+            );
+        }
+    }
+}
+
+#[cfg(test)]
+mod search_text_tests {
+    use super::*;
+
+    /// The triggers that index the names of files call `search_text`, so each
+    /// way the app opens a store to write to it has that function.
+    #[tokio::test]
+    async fn every_connection_that_writes_can_store_the_name_of_a_file() {
+        fn add_attachment(conn: &Connection) -> rusqlite::Result<i64> {
+            conn.execute(
+                "INSERT INTO attachments (message_id, filename)
+                 SELECT MAX(id), '十二月会议安排.pdf' FROM messages",
+                [],
+            )?;
+            conn.query_row(
+                "SELECT count(*) FROM attachment_files_fts WHERE attachment_files_fts MATCH ?1",
+                [crate::search::starting("会议")],
+                |row| row.get(0),
+            )
+        }
+        fn add_node(conn: &Connection) -> rusqlite::Result<i64> {
+            conn.execute(
+                "INSERT INTO nodes (space_id, remote_id, name, node_json)
+                 SELECT 1, 'node-' || count(*), '十二月会议安排.pdf', '{}' FROM nodes",
+                [],
+            )?;
+            conn.query_row(
+                "SELECT count(*) FROM nodes_fts WHERE nodes_fts MATCH ?1",
+                [crate::search::starting("会议")],
+                |row| row.get(0),
+            )
+        }
+
+        let temp = tempfile::tempdir().unwrap();
+        let (mail, files) = (temp.path().join("mail.db"), temp.path().join("files.db"));
+
+        // The thread that writes, of a store opened at once and of one that
+        // its first use opens, and again after its connections were closed.
+        let db = Db::open(&mail).unwrap();
+        let added = db
+            .write(|conn| {
+                testutil::seed_account(conn);
+                testutil::seed_message(conn, "sender@test.dev", "Files", false);
+                Ok(add_attachment(conn)?)
+            })
+            .await
+            .unwrap();
+        assert_eq!(added, 1);
+        db.release_idle_connections().await.unwrap();
+        assert_eq!(db.write(|conn| Ok(add_attachment(conn)?)).await.unwrap(), 2);
+        drop(db);
+        let db = Db::open_files(&files).unwrap();
+        let added = db
+            .write(|conn| {
+                conn.execute_batch(
+                    "INSERT INTO connections (account_id, settings_json, updated_at)
+                     VALUES (1, '{}', 0);
+                     INSERT INTO spaces (id, account_id, remote_id, name, protocol)
+                     VALUES (1, 1, 'space', 'Files', 'dav');",
+                )?;
+                Ok(add_node(conn)?)
+            })
+            .await
+            .unwrap();
+        assert_eq!(added, 1);
+        drop(db);
+        let db = Db::deferred_files(files.clone());
+        assert_eq!(db.write(|conn| Ok(add_node(conn)?)).await.unwrap(), 2);
+        drop(db);
+
+        // Bringing a store's schema up to date and repairing or starting it
+        // over: on connections of their own.
+        type Open = fn(&Path, StoreKind) -> Result<Connection>;
+        for (n, open) in [open_connection as Open, open_existing as Open]
+            .into_iter()
+            .enumerate()
+        {
+            let conn = open(&mail, StoreKind::Mail).unwrap();
+            assert_eq!(add_attachment(&conn).unwrap(), 3 + n as i64);
+            let conn = open(&files, StoreKind::Files).unwrap();
+            assert_eq!(add_node(&conn).unwrap(), 3 + n as i64);
+        }
+    }
+}

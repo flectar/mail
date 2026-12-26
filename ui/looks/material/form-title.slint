@@ -1,0 +1,12 @@
+import { TypeScale } from "../../typography.slint";
+
+// The title of a form in the Material look (docs/design-system.md, Looks): a
+// dialog's headline, HeadlineSmall (DialogTokens.kt).
+export component FormTitle inherits Text {
+    // The default look's own.
+    in property <relative-font-size> size;
+    in property <int> weight;
+
+    font-size: TypeScale.display;
+    font-weight: 400;
+}

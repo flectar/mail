@@ -1,0 +1,738 @@
+import { FormField } from "../components/settings-components.slint";
+import { AppIcon } from "../app-icon.slint";
+import { MailAdvancedFields, MailPorts, MailSecurityFields, TrustedCertificateFields } from "../components/mail-security-fields.slint";
+import { OAuthBrowserHelp } from "../components/oauth-browser-help.slint";
+import { HorizontalBox, VerticalBox } from "std-widgets.slint";
+import { ScrollView } from "../scroll-view.slint";
+import { Button } from "../components/button.slint";
+import { CopyableDiagnostic } from "../components/copyable-diagnostic.slint";
+import { AccountDiscovery, AccountDiscoveryNotice } from "../account-discovery.slint";
+import { NewSenderName, NewSenderNameField } from "../new-sender-name.slint";
+import { LineEdit, TextLink, ToolbarIconButton } from "../components/controls.slint";
+import { GmailProviderButton, MailProviders, OtherProviderButton, OutlookProviderButton } from "../components/provider-button.slint";
+import { OAuthSetupDialog } from "../dialogs/oauth-setup-dialog.slint";
+import { AppTheme, LayoutMetrics } from "../design-system.slint";
+import { TypeScale } from "../typography.slint";
+import { SyncUi } from "../device-sync.slint";
+import { Icons } from "../look.slint";
+import { ExchangeSetup } from "../exchange-setup.slint";
+import { WindowChrome } from "../window-chrome.slint";
+import { CertificateExceptionList, CertificateTrust, CertificateTrustPanel } from "../certificate-trust.slint";
+import { OlderEncryption, OlderEncryptionList, OlderEncryptionPanel } from "../older-encryption.slint";
+import { AccountFormStatus, AccountFormSuccess } from "../account-form-status.slint";
+
+// Secondary setup actions share the provider rows' label alignment. Their
+// single glyph is drawn in the current look's normal icon color.
+component SetupAction inherits Button {
+    height: max(LayoutMetrics.touch-target, self.label-height + 8px);
+    wrap-label: true;
+    trailing-space: LayoutMetrics.icon-size + 12px;
+    Image {
+        x: parent.width - LayoutMetrics.button-padding - self.width - 4px;
+        width: LayoutMetrics.icon-size;
+        height: self.width;
+        source: root.icon;
+        image-fit: contain;
+        colorize: AppTheme.body;
+        opacity: root.enabled ? 1 : 0.5;
+        accessible-role: none;
+    }
+}
+
+export component OnboardingView inherits Rectangle {
+    in property <bool> compact: false;
+    private property <length> button-height: root.compact ? LayoutMetrics.touch-target : LayoutMetrics.medium-control-height;
+    in property <bool> google-available: false;
+    in property <bool> microsoft-available: false;
+    private property <bool> gmail-app-password;
+    private property <string> setup-provider: "google";
+    private property <bool> can-start: !root.account-setup-in-progress && !root.oauth-in-progress && !root.oauth-settings-saving;
+    in property <bool> google-bundled: false;
+    in property <bool> microsoft-bundled: false;
+    in property <string> google-client-id;
+    in property <string> google-client-secret;
+    in property <string> ms-client-id;
+    in-out property <bool> oauth-setup-open: false;
+    callback save-oauth-apps(string, string, string);
+    in property <bool> oauth-settings-saving: false;
+    in-out property <string> oauth-settings-error: "";
+    in property <bool> startup-ready: false;
+    in property <bool> account-setup-in-progress: false;
+    in property <bool> oauth-in-progress: false;
+    in property <string> oauth-authorization-url;
+    in property <bool> oauth-browser-error;
+    callback retry-oauth-browser();
+    callback copy-oauth-link();
+    callback submit-oauth-redirect(string);
+    callback import-mail-certificate();
+    in-out property <string> incoming-security: "tls";
+    in-out property <string> smtp-security: "tls";
+    in-out property <string> trusted-certificate-pem;
+    // The account form's advanced settings (#252).
+    in-out property <bool> account-sends-mail: true;
+    in-out property <string> incoming-login: "automatic";
+    in-out property <string> smtp-login: "automatic";
+    in-out property <string> smtp-username;
+    in-out property <string> smtp-password;
+    private property <bool> advanced-open: false;
+    in-out property <string> account-username;
+    in property <string> status: "";
+    in property <color> page-bg;
+    in property <color> hover-surface;
+    in property <color> title-color;
+    in property <color> body-text;
+    in property <color> muted-text;
+    in property <color> ui-border;
+    in-out property <string> account-email: "";
+    in-out property <string> account-password: "";
+    in-out property <string> account-protocol: "imap";
+    in-out property <string> jmap-url: "";
+    // Empty to find it with Autodiscover.
+    in-out property <string> ews-url: "";
+    in-out property <string> incoming-host: "";
+    in-out property <string> incoming-port: "993";
+    in-out property <string> smtp-host: "";
+    in-out property <string> smtp-port: "465";
+    in-out property <bool> account-form-open: false;
+    private property <bool> show-account-status: false;
+    private property <int> certificate-imports: AccountFormStatus.imports;
+    changed certificate-imports => { root.show-account-status = true; }
+    private property <bool> shows-success: AccountFormStatus.good && !root.account-setup-in-progress;
+    callback add-password-account(string, string, string, string, string, string, string, string, string);
+    // Adds the Exchange account at the form's address, which signs in
+    // through its organization's sign-in page (#809).
+    callback add-exchange-oauth-account();
+    // Or as the account this computer holds a Kerberos sign-in for.
+    callback add-exchange-device-account();
+    callback suggest-account-settings(string);
+    callback start-oauth(string);
+    callback cancel-oauth();
+    callback import-accounts();
+    callback join-sync();
+    in property <string> privacy-policy-url;
+    callback open-link(string);
+
+    // IMAP and POP3 accounts name their servers. JMAP and Exchange accounts
+    // have one address, which they can find from the email address.
+    private property <bool> has-servers: root.account-protocol == "imap" || root.account-protocol == "pop3";
+    private property <bool> offers-exchange: ExchangeSetup.available || root.account-protocol == "exchange";
+    // Signing in through the organization's sign-in page, or as the account
+    // this computer holds a Kerberos sign-in for, takes the address alone.
+    private property <bool> ready-without-password: root.account-email != "" && AccountDiscovery.ready;
+    private property <bool> account-form-valid: root.account-email != ""
+        && root.account-password != ""
+        && AccountDiscovery.ready
+        && (!root.has-servers || (
+            root.incoming-host != ""
+            && root.incoming-port != ""
+            && (!root.account-sends-mail || (root.smtp-host != "" && root.smtp-port != ""))));
+
+    changed account-form-open => {
+        if !root.account-form-open && root.gmail-app-password {
+            root.account-password = "";
+            root.gmail-app-password = false;
+        }
+    }
+
+    function open-new-mail-account(gmail: bool) {
+        root.gmail-app-password = gmail;
+        root.account-email = "";
+        NewSenderName.start();
+        AccountDiscovery.state = "";
+        AccountDiscovery.confirmed = false;
+        root.account-username = "";
+        root.account-password = "";
+        root.account-protocol = "imap";
+        root.jmap-url = "";
+        root.ews-url = "";
+        root.incoming-security = "tls";
+        root.smtp-security = "tls";
+        root.trusted-certificate-pem = "";
+        CertificateTrust.exceptions = [];
+        CertificateTrust.pending = false;
+        OlderEncryption.servers = [];
+        OlderEncryption.pending = false;
+        root.incoming-host = "";
+        root.incoming-port = "993";
+        root.smtp-host = "";
+        root.smtp-port = "465";
+        root.account-sends-mail = true;
+        root.incoming-login = "automatic";
+        root.smtp-login = "automatic";
+        root.smtp-username = "";
+        root.smtp-password = "";
+        root.advanced-open = false;
+        root.show-account-status = false;
+        root.account-form-open = true;
+        if gmail {
+            AccountDiscovery.use-gmail-servers();
+        }
+    }
+
+    function choose-protocol(protocol: string) {
+        if MailPorts.is-standard-incoming(root.incoming-port) {
+            root.incoming-port = MailPorts.incoming(protocol, root.incoming-security);
+        }
+        root.account-protocol = protocol;
+        // Settings found for the address may list this protocol's server.
+        root.suggest-account-settings(root.account-email);
+        if protocol == "exchange" {
+            ExchangeSetup.look-for-device-account();
+        }
+    }
+
+    background: root.page-bg;
+
+    // The page scrolls below integrated window controls, so nothing on it
+    // ever shares their place, whichever corner they are in.
+    private property <length> controls-inset: WindowChrome.controls-visible ? WindowChrome.band-height : 0px;
+
+    setup-scroll := ScrollView {
+        y: root.controls-inset;
+        width: parent.width;
+        height: parent.height - root.controls-inset;
+        content-width: self.visible-width;
+        content-height: max(self.visible-height, setup-content.y + setup-content.height + 24px);
+
+        setup-content := VerticalBox {
+            x: max(20px, (setup-scroll.visible-width - 400px) / 2);
+            y: max(24px, (setup-scroll.visible-height - self.preferred-height) / 2);
+            width: min(400px, setup-scroll.visible-width - 40px);
+            height: self.preferred-height;
+            padding: 0px;
+            padding-bottom: 24px;
+            spacing: 0px;
+
+            HorizontalBox {
+                height: root.account-form-open ? 40px : 62px;
+                Rectangle { horizontal-stretch: 1; }
+                Image {
+                    width: root.account-form-open ? 40px : 62px;
+                    height: root.account-form-open ? 40px : 62px;
+                    source: AppIcon.logo(AppIcon.variant);
+                    image-fit: contain;
+                    accessible-label: @tr("Flectar Mail logo");
+                }
+                Rectangle { horizontal-stretch: 1; }
+            }
+            Rectangle { height: root.account-form-open ? 12px : 16px; }
+            Text {
+                text: @tr("Flectar Mail");
+                color: root.title-color;
+                font-size: TypeScale.display-large;
+                font-weight: 600;
+                horizontal-alignment: center;
+                letter-spacing: -0.6px;
+            }
+
+            if !root.startup-ready : VerticalBox {
+                spacing: 8px;
+                Rectangle { height: 6px; }
+                Text {
+                    text: @tr("Opening your mailbox…");
+                    color: root.muted-text;
+                    font-size: TypeScale.body;
+                    horizontal-alignment: center;
+                }
+            }
+
+            if root.startup-ready && !root.account-form-open : VerticalBox {
+                padding: 0px;
+                padding-top: 8px;
+                spacing: 10px;
+                Text {
+                    text: root.oauth-in-progress
+                        ? (root.status != "" ? root.status : @tr("Continue in your browser"))
+                        : @tr("Choose your email provider");
+                    color: root.body-text;
+                    font-size: TypeScale.body;
+                    horizontal-alignment: center;
+                    wrap: word-wrap;
+                    height: self.preferred-height;
+                }
+                Rectangle { height: 8px; }
+                if !root.oauth-in-progress : GmailProviderButton {
+                    compact: root.compact;
+                    text: root.google-available ? @tr("Continue with Gmail") : @tr("Use a Gmail app password");
+                    enabled: root.can-start;
+                    clicked => {
+                        if root.google-available {
+                            root.start-oauth("gmail");
+                        } else {
+                            root.open-new-mail-account(true);
+                        }
+                    }
+                }
+                if !root.oauth-in-progress : OutlookProviderButton {
+                    compact: root.compact;
+                    text: root.microsoft-available ? @tr("Continue with Outlook or Microsoft 365") : @tr("Set up Outlook or Microsoft 365");
+                    enabled: root.can-start;
+                    clicked => {
+                        if root.microsoft-available {
+                            root.start-oauth("microsoft");
+                        } else {
+                            root.setup-provider = "microsoft";
+                            root.oauth-setup-open = true;
+                        }
+                    }
+                }
+                if !root.oauth-in-progress : OtherProviderButton {
+                    compact: root.compact;
+                    narrow: setup-content.width < 300px;
+                    text: @tr("Connect another provider");
+                    enabled: root.can-start;
+                    clicked => { root.open-new-mail-account(false); }
+                }
+                if !root.oauth-in-progress : Text {
+                    text: MailProviders.examples;
+                    accessible-role: none;
+                    color: root.body-text;
+                    font-size: TypeScale.caption;
+                    horizontal-alignment: left;
+                    wrap: word-wrap;
+                    height: self.preferred-height;
+                }
+                if !root.oauth-in-progress : VerticalLayout {
+                    padding-top: 16px;
+                    spacing: 10px;
+                    HorizontalLayout {
+                        spacing: 12px;
+                        cross-axis-alignment: center;
+                        Rectangle { height: LayoutMetrics.divider-width; background: root.ui-border; }
+                        Text {
+                            text: @tr("or");
+                            color: root.body-text;
+                            font-size: TypeScale.secondary;
+                            horizontal-stretch: 0;
+                        }
+                        Rectangle { height: LayoutMetrics.divider-width; background: root.ui-border; }
+                    }
+                    Rectangle { height: 4px; }
+                    SetupAction {
+                        text: @tr("Sync with another device");
+                        icon: Icons.sync;
+                        enabled: root.can-start && !SyncUi.busy;
+                        clicked => { root.join-sync(); }
+                    }
+                    SetupAction {
+                        text: @tr("Import accounts and mail");
+                        icon: Icons.download;
+                        enabled: root.can-start;
+                        clicked => { root.import-accounts(); }
+                    }
+                }
+                if root.oauth-in-progress && root.oauth-authorization-url != "" : OAuthBrowserHelp {
+                    launch-failed: root.oauth-browser-error;
+                    retry => { root.retry-oauth-browser(); }
+                    copy-link => { root.copy-oauth-link(); }
+                    submit-redirect(address) => { root.submit-oauth-redirect(address); }
+                }
+                if root.oauth-in-progress : Button {
+                    height: root.button-height;
+                    text: @tr("Cancel sign-in");
+                    clicked => { root.cancel-oauth(); }
+                }
+            }
+
+            if root.startup-ready && root.account-form-open : VerticalBox {
+                padding: 0px;
+                spacing: 10px;
+                Rectangle { height: 6px; }
+                Text {
+                    text: root.gmail-app-password ? @tr("Connect Gmail") : @tr("Connect a mail account");
+                    color: root.title-color;
+                    font-size: TypeScale.heading;
+                    font-weight: 700;
+                    horizontal-alignment: center;
+                    wrap: word-wrap;
+                }
+                Text {
+                    text: root.gmail-app-password ? @tr("Use an app password created in your Google Account. Keep your regular Google password private.")
+                        : root.account-protocol == "jmap" ? @tr("Connect using JMAP for mail sync and sending.")
+                        : root.account-protocol == "exchange" ? @tr("Connect to your organization's Exchange Server through Exchange Web Services.")
+                        : root.account-protocol == "pop3" ? @tr("Connect using POP3 and SMTP. Mail is downloaded to this device and kept here.")
+                        : @tr("Enter your email address to look up IMAP and SMTP settings.");
+                    wrap: word-wrap; height: self.preferred-height;
+                    color: root.muted-text;
+                    font-size: TypeScale.secondary;
+                    horizontal-alignment: center;
+                }
+                if root.gmail-app-password : HorizontalLayout {
+                    alignment: center;
+                    TextLink {
+                        text: @tr("How to get an app password");
+                        clicked => { root.open-link("https://support.google.com/accounts/answer/185833"); }
+                    }
+                }
+                Rectangle { height: 8px; }
+                FormField {
+                    enabled: !root.account-setup-in-progress;
+                    height: 60px;
+                    label: @tr("Email address");
+                    label-color: root.muted-text;
+                    value <=> root.account-email;
+                    placeholder: @tr("Email address");
+                    edited(value) => {
+                        if !root.gmail-app-password { root.suggest-account-settings(value); }
+                    }
+                }
+                if !root.gmail-app-password : FormField {
+                    enabled: !root.account-setup-in-progress;
+                    height: 60px;
+                    label: @tr("Username (defaults to email)");
+                    label-color: root.muted-text;
+                    value <=> root.account-username;
+                    placeholder: root.account-protocol == "exchange" ? @tr("Email address or DOMAIN\\name") : @tr("Username (defaults to email)");
+                }
+                if AccountDiscovery.state != "" : AccountDiscoveryNotice { enabled: !root.account-setup-in-progress; text-color: root.muted-text; }
+                FormField {
+                    enabled: !root.account-setup-in-progress;
+                    height: 60px;
+                    label: root.gmail-app-password ? @tr("Google app password")
+                        : root.account-protocol == "jmap" ? @tr("Password, app password, or API token")
+                        : root.account-protocol == "exchange" ? @tr("Password")
+                        : @tr("Password or app password");
+                    label-color: root.muted-text;
+                    value <=> root.account-password;
+                    input-type: password;
+                    placeholder: self.label;
+                }
+                // Four account types take two rows on phones.
+                if !root.gmail-app-password : GridLayout {
+                    property <bool> two-rows: root.compact && root.offers-exchange;
+                    spacing: 8px;
+                    Button {
+                        row: 0;
+                        col: 0;
+                        horizontal-stretch: 1;
+                        height: root.button-height;
+                        text: @tr("IMAP");
+                        enabled: !root.account-setup-in-progress;
+                        primary: root.account-protocol == "imap";
+                        clicked => { root.choose-protocol("imap"); }
+                    }
+                    Button {
+                        row: 0;
+                        col: 1;
+                        horizontal-stretch: 1;
+                        height: root.button-height;
+                        text: @tr("POP3");
+                        enabled: !root.account-setup-in-progress;
+                        primary: root.account-protocol == "pop3";
+                        clicked => { root.choose-protocol("pop3"); }
+                    }
+                    Button {
+                        row: parent.two-rows ? 1 : 0;
+                        col: parent.two-rows ? 0 : 2;
+                        horizontal-stretch: 1;
+                        height: root.button-height;
+                        text: @tr("JMAP");
+                        enabled: !root.account-setup-in-progress;
+                        primary: root.account-protocol == "jmap";
+                        clicked => { root.choose-protocol("jmap"); }
+                    }
+                    if root.offers-exchange : Button {
+                        row: parent.two-rows ? 1 : 0;
+                        col: parent.two-rows ? 1 : 3;
+                        horizontal-stretch: 1;
+                        // The longest label, kept whole in one row.
+                        min-width: parent.two-rows ? 64px : max(64px, self.content-width);
+                        height: root.button-height;
+                        text: @tr("Exchange");
+                        enabled: !root.account-setup-in-progress;
+                        primary: root.account-protocol == "exchange";
+                        clicked => { root.choose-protocol("exchange"); }
+                    }
+                }
+                if root.has-servers && root.account-sends-mail : NewSenderNameField {
+                    enabled: !root.account-setup-in-progress;
+                    height: max(60px, self.preferred-height);
+                    label-color: root.muted-text;
+                    refused => {
+                        setup-scroll.content-y = clamp(setup-scroll.content-y - self.absolute-position.y + setup-scroll.absolute-position.y + 12px,
+                            min(0px, setup-scroll.visible-height - setup-scroll.content-height), 0px);
+                    }
+                }
+                if root.account-protocol == "jmap" : LineEdit {
+                    height: root.button-height;
+                    text <=> root.jmap-url;
+                    placeholder-text: @tr("Server address (optional)");
+                }
+                if root.account-protocol == "jmap" : Text {
+                    text: @tr("Leave blank to discover /.well-known/jmap from your email domain.");
+                    color: root.muted-text;
+                    font-size: TypeScale.caption;
+                    wrap: word-wrap; height: self.preferred-height;
+                }
+                if root.account-protocol == "exchange" : LineEdit {
+                    height: root.button-height;
+                    enabled: !root.account-setup-in-progress;
+                    text <=> root.ews-url;
+                    placeholder-text: @tr("Server address (optional)");
+                }
+                if root.account-protocol == "exchange" : Text {
+                    text: @tr("Leave blank to find it with Autodiscover from your email domain.");
+                    color: root.muted-text;
+                    font-size: TypeScale.caption;
+                    wrap: word-wrap; height: self.preferred-height;
+                }
+                if root.account-protocol == "exchange" : TrustedCertificateFields {
+                    certificate-pem <=> root.trusted-certificate-pem;
+                    enabled: !root.account-setup-in-progress;
+                    help: @tr("If your organization signs its servers' certificates itself, import its certificate here. Only trust certificates from your server administrator. Server names and expiry dates are still checked.");
+                    import-certificate => { root.import-mail-certificate(); }
+                }
+                if !root.gmail-app-password && root.has-servers : HorizontalBox {
+                    height: 60px;
+                    padding: 0px;
+                    spacing: 8px;
+                    FormField {
+                        enabled: !root.account-setup-in-progress;
+                        horizontal-stretch: 1;
+                        label: root.account-protocol == "pop3" ? @tr("POP3 server") : @tr("IMAP server");
+                        label-color: root.muted-text;
+                        value <=> root.incoming-host;
+                        placeholder: root.account-protocol == "pop3" ? @tr("POP3 server") : @tr("IMAP server");
+                    }
+                    FormField {
+                        enabled: !root.account-setup-in-progress;
+                        width: max(82px, self.preferred-width);
+                        label: @tr("Port");
+                        label-color: root.muted-text;
+                        value <=> root.incoming-port;
+                        input-type: number;
+                        placeholder: MailPorts.incoming(root.account-protocol, root.incoming-security);
+                    }
+                }
+                if !root.gmail-app-password && root.has-servers && root.account-sends-mail : HorizontalBox {
+                    height: 60px;
+                    padding: 0px;
+                    spacing: 8px;
+                    FormField {
+                        enabled: !root.account-setup-in-progress;
+                        horizontal-stretch: 1;
+                        label: @tr("SMTP server");
+                        label-color: root.muted-text;
+                        value <=> root.smtp-host;
+                        placeholder: @tr("SMTP server");
+                    }
+                    FormField {
+                        enabled: !root.account-setup-in-progress;
+                        width: max(82px, self.preferred-width);
+                        label: @tr("Port");
+                        label-color: root.muted-text;
+                        value <=> root.smtp-port;
+                        input-type: number;
+                        placeholder: MailPorts.smtp(root.smtp-security);
+                    }
+                }
+                if !root.gmail-app-password && MailProviders.bridge-available && root.account-protocol == "imap" : Text {
+                    text: @tr("Proton Bridge: use the local servers, ports and password shown in Bridge, and match its encryption settings.");
+                    color: root.muted-text; font-size: TypeScale.caption; wrap: word-wrap; height: self.preferred-height;
+                }
+                if !root.gmail-app-password && root.has-servers : MailSecurityFields {
+                    incoming-protocol: root.account-protocol;
+                    incoming-security <=> root.incoming-security;
+                    smtp-security <=> root.smtp-security;
+                    incoming-port <=> root.incoming-port;
+                    smtp-port <=> root.smtp-port;
+                    enabled: !root.account-setup-in-progress;
+                    sends-mail: root.account-sends-mail;
+                    certificate-pem <=> root.trusted-certificate-pem;
+                    import-certificate => { root.import-mail-certificate(); }
+                }
+                if !root.gmail-app-password && root.has-servers && CertificateTrust.exceptions.length > 0 : CertificateExceptionList {
+                    enabled: !root.account-setup-in-progress;
+                }
+                if !root.gmail-app-password && root.has-servers && OlderEncryption.servers.length > 0 : OlderEncryptionList {
+                    enabled: !root.account-setup-in-progress;
+                }
+                if !root.gmail-app-password && root.has-servers : MailAdvancedFields {
+                    incoming-protocol: root.account-protocol;
+                    expanded <=> root.advanced-open;
+                    sends-mail <=> root.account-sends-mail;
+                    incoming-login <=> root.incoming-login;
+                    smtp-login <=> root.smtp-login;
+                    smtp-username <=> root.smtp-username;
+                    smtp-password <=> root.smtp-password;
+                    enabled: !root.account-setup-in-progress;
+                }
+                Rectangle { height: 2px; }
+                // Gmail uses fixed endpoints. Only manual setup can accept
+                // a certificate issued for a different server name.
+                if !root.gmail-app-password && root.show-account-status && CertificateTrust.pending : CertificateTrustPanel {
+                    compact: root.width < 520px;
+                    enabled: !root.account-setup-in-progress;
+                    trusted => {
+                        root.add-password-account(
+                            root.account-protocol,
+                            root.account-email,
+                            root.account-username,
+                            root.account-password,
+                            root.jmap-url,
+                            root.incoming-host,
+                            root.incoming-port,
+                            root.smtp-host,
+                            root.smtp-port
+                        );
+                    }
+                }
+                if !root.gmail-app-password && root.show-account-status && OlderEncryption.pending : OlderEncryptionPanel {
+                    compact: root.width < 520px;
+                    enabled: !root.account-setup-in-progress;
+                    allowed => {
+                        root.add-password-account(
+                            root.account-protocol,
+                            root.account-email,
+                            root.account-username,
+                            root.account-password,
+                            root.jmap-url,
+                            root.incoming-host,
+                            root.incoming-port,
+                            root.smtp-host,
+                            root.smtp-port
+                        );
+                    }
+                }
+                if root.show-account-status && root.status != "" && root.shows-success : AccountFormSuccess {
+                    text: root.status;
+                }
+                if root.show-account-status && root.status != "" && !root.shows-success : Rectangle {
+                    height: max(36px, setup-status.preferred-height + 16px);
+                    background: root.account-setup-in-progress ? root.hover-surface : AppTheme.destructive.transparentize(0.9);
+                    border-radius: LayoutMetrics.corner-radius;
+                    border-width: 1px;
+                    border-color: root.account-setup-in-progress ? root.ui-border : AppTheme.destructive.transparentize(0.45);
+
+                    setup-status := CopyableDiagnostic {
+                        x: 10px;
+                        y: 8px;
+                        width: parent.width - 20px;
+                        text: root.status;
+                        text-color: root.account-setup-in-progress ? root.body-text : AppTheme.destructive-text;
+                        font-size: TypeScale.caption;
+                    }
+                }
+                if root.account-protocol == "exchange" && root.oauth-in-progress && root.oauth-authorization-url != "" : OAuthBrowserHelp {
+                    launch-failed: root.oauth-browser-error;
+                    retry => { root.retry-oauth-browser(); }
+                    copy-link => { root.copy-oauth-link(); }
+                    submit-redirect(address) => { root.submit-oauth-redirect(address); }
+                }
+                Button {
+                    height: root.button-height;
+                    text: root.account-setup-in-progress ? @tr("Connecting…") : @tr("Connect account");
+                    primary: true;
+                    enabled: root.account-form-valid && !root.account-setup-in-progress;
+                    clicked => {
+                        root.show-account-status = true;
+                        root.add-password-account(
+                            root.account-protocol,
+                            root.account-email,
+                            root.account-username,
+                            root.account-password,
+                            root.jmap-url,
+                            root.incoming-host,
+                            root.incoming-port,
+                            root.smtp-host,
+                            root.smtp-port
+                        );
+                    }
+                }
+                // Instead of the password, the account this computer holds a
+                // Kerberos sign-in for, when it holds one. A long one wraps,
+                // so the whole account shows.
+                if root.account-protocol == "exchange" && ExchangeSetup.device-account != "" : Button {
+                    height: root.compact ? max(root.button-height, self.label-height + 8px) : max(root.button-height, self.label-height);
+                    wrap-label: true;
+                    label-overflow: elide;
+                    text: @tr("Sign in as {}", ExchangeSetup.device-account);
+                    enabled: root.ready-without-password && !root.account-setup-in-progress;
+                    clicked => {
+                        root.show-account-status = true;
+                        root.add-exchange-device-account();
+                    }
+                }
+                // Or the organization's sign-in page in the browser, which
+                // Cancel leaves once it's open.
+                if root.account-protocol == "exchange" : Button {
+                    height: root.button-height;
+                    text: root.oauth-in-progress ? @tr("Cancel sign-in") : @tr("Sign in through your organization");
+                    enabled: root.oauth-in-progress || (root.ready-without-password && !root.account-setup-in-progress);
+                    clicked => {
+                        if root.oauth-in-progress {
+                            root.cancel-oauth();
+                            return;
+                        }
+                        root.show-account-status = true;
+                        root.add-exchange-oauth-account();
+                    }
+                }
+                Button {
+                    height: root.button-height;
+                    text: @tr("Back");
+                    enabled: !root.account-setup-in-progress;
+                    clicked => { root.account-form-open = false; }
+                }
+            }
+
+            if root.startup-ready && !root.account-form-open && !root.oauth-in-progress && root.status != "" : VerticalBox {
+                padding: 0px;
+                padding-top: 12px;
+                Text {
+                    text: root.status;
+                    color: root.body-text;
+                    font-size: TypeScale.caption;
+                    horizontal-alignment: center;
+                    vertical-alignment: center;
+                    wrap: word-wrap;
+                    height: self.preferred-height;
+                }
+            }
+
+            // Settings, which links the policy too, opens only once an account
+            // exists.
+            if root.startup-ready : HorizontalLayout {
+                alignment: center;
+                padding-top: 12px;
+                TextLink {
+                    text: @tr("Privacy policy");
+                    clicked => { root.open-link(root.privacy-policy-url); }
+                }
+            }
+        }
+
+        // Scroll with the logo so the gear never covers the form or buttons
+        // on a short screen.
+        if root.startup-ready && !root.account-form-open && !root.oauth-in-progress : ToolbarIconButton {
+            x: setup-scroll.visible-width - self.width - LayoutMetrics.content-inset;
+            y: LayoutMetrics.content-inset;
+            compact: root.compact;
+            icon: Icons.gear;
+            icon-color: root.body-text;
+            tooltip-text: @tr("Sign-in settings");
+            interactive: root.can-start;
+            clicked => {
+                root.setup-provider = root.google-available && !root.microsoft-available ? "microsoft" : "google";
+                root.oauth-setup-open = true;
+            }
+        }
+    }
+
+    OAuthSetupDialog {
+        provider: root.setup-provider;
+        open <=> root.oauth-setup-open;
+        saving: root.oauth-settings-saving;
+        save-error <=> root.oauth-settings-error;
+        google-available: root.google-available;
+        microsoft-available: root.microsoft-available;
+        google-bundled: root.google-bundled;
+        microsoft-bundled: root.microsoft-bundled;
+        google-client-id: root.google-client-id;
+        google-client-secret: root.google-client-secret;
+        ms-client-id: root.ms-client-id;
+        save(google-id, google-secret, microsoft-id) => {
+            root.save-oauth-apps(google-id, google-secret, microsoft-id);
+        }
+    }
+}

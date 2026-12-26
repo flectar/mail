@@ -1,0 +1,70 @@
+import { MenuPlace, MenuRequest } from "../../components/menu-entry.slint";
+
+// What became of a menu that the system showed: the entry someone chose, or
+// none.
+export struct MenuAnswer {
+    menu: int,
+    chosen: bool,
+    id: string,
+    index: int,
+}
+
+// The menus of a window, which AppKit shows on a Mac and UIKit on an iPhone
+// (src/look/apple/menus.rs). Anywhere else `live` stays false and the app draws
+// them.
+export global SystemMenus {
+    in property <bool> live;
+    in property <MenuAnswer> answer;
+    // Opens a menu once the event that asks for it is over. What it gives back
+    // has the number its answer will have, and is empty when this window can't
+    // show one now. The menu closes as soon as nothing holds that any more, so
+    // also when the part of the window that asks goes.
+    callback show(MenuRequest) -> [int];
+}
+
+// What a menu is built on, for the systems that show it themselves
+// (docs/design-system.md, Looks). In the Apple-style look a Mac and an iPhone
+// show it as a menu of their own, and the app draws it anywhere else.
+export component SystemMenu {
+    // The system shows this window's menus.
+    out property <bool> system-menus: SystemMenus.live;
+    out property <bool> system-menu-open: root.menu.length > 0;
+    // As PopupMenu's `activated`.
+    callback system-menu-chosen(id: string, index: int);
+
+    // The menu that is open for this one.
+    private property <[int]> menu;
+    private property <MenuAnswer> answer: SystemMenus.answer;
+    changed answer => {
+        if root.system-menu-open && root.answer.menu == root.menu[0] {
+            root.menu = [];
+            if root.answer.chosen {
+                root.system-menu-chosen(root.answer.id, root.answer.index);
+            }
+        }
+    }
+
+    public function show-system-menu(menu: MenuRequest) {
+        root.menu = SystemMenus.show(menu);
+    }
+
+    // A select's values, over what is in this part, the field, with the chosen
+    // one right on it.
+    public function show-system-list(values: [string], current: int) {
+        root.menu = SystemMenus.show({
+            model-titles: values,
+            current: current,
+            place: MenuPlace.over,
+            x: root.absolute-position.x,
+            y: root.absolute-position.y,
+            width: root.width,
+            height: root.height,
+        });
+    }
+
+    public function close-system-menu() {
+        root.menu = [];
+    }
+
+    @children
+}

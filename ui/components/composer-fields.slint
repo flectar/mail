@@ -1,0 +1,1081 @@
+import { HorizontalBox } from "std-widgets.slint";
+import { AccountRow, ComposeContact } from "../models.slint";
+import { Avatar } from "avatar.slint";
+import { IconButton, ToolbarIconButton } from "controls.slint";
+import { ModeButton, RecipientRow } from "composer-controls.slint";
+import { MenuPlace } from "menu-entry.slint";
+import { PopupMenuSpace } from "popup-menu.slint";
+import { TypeScale } from "../typography.slint";
+import { AppTheme, ControlMetrics, MenuMetrics, MotionSettings, LayoutMetrics } from "../design-system.slint";
+import { WindowControlsClearance } from "../window-chrome.slint";
+import { Icons, PopoverSurface, PressSurface, SystemMenu } from "../look.slint";
+
+// What a composer is for: its heading, and its window's title.
+export global ComposerText {
+    public pure function mode-title(mode: string) -> string {
+        return mode == "reply" ? @tr("Reply")
+            : mode == "reply_all" ? @tr("Reply all")
+            : mode == "forward" ? @tr("Forward")
+            : mode == "draft" ? @tr("Edit draft")
+            : mode == "edit_as_new" ? @tr("Edit as new")
+            : mode == "signature" ? @tr("Signature")
+            : @tr("New message");
+    }
+}
+
+export component ComposerHeader inherits Rectangle {
+    in property <bool> compact: false;
+    in property <string> mode: "new";
+    // On the desktop: move the message into a window of its own.
+    in property <bool> can-pop-out: false;
+    // In the main window on the desktop: tuck the message away at the
+    // bottom, or let it fill the window.
+    in property <bool> can-resize: false;
+    in property <bool> maximized: false;
+    in property <color> control-hover-color;
+    in property <color> muted-color;
+    in property <color> raised-color;
+    in property <color> secondary-color;
+    in property <color> subtle-border-color;
+    in property <color> title-color;
+    callback request-close();
+    callback pop-out();
+    callback minimize();
+    callback toggle-maximize();
+
+            height: 52px;
+            background: root.raised-color;
+
+            // The full-window compact composer can sit under the window controls.
+            header-clearance := WindowControlsClearance { width: parent.width; height: parent.height; }
+
+            Rectangle {
+                x: 0px;
+                y: parent.height - 1px;
+                width: parent.width;
+                height: 1px;
+                background: root.subtle-border-color;
+            }
+
+            Text {
+                x: max(18px, header-clearance.leading);
+                width: max(0px, actions.x - self.x - 8px);
+                height: parent.height;
+                text: ComposerText.mode-title(root.mode);
+                color: root.title-color;
+                font-size: TypeScale.heading-small;
+                font-weight: 700;
+                overflow: elide;
+                vertical-alignment: center;
+            }
+
+            actions := HorizontalLayout {
+                x: parent.width - self.width - (root.compact ? 4px : 8px) - header-clearance.trailing;
+                y: (parent.height - self.height) / 2;
+                width: self.preferred-width;
+                height: self.preferred-height;
+                spacing: 0px;
+
+                if root.can-resize : ToolbarIconButton {
+                    compact: root.compact;
+                    icon: Icons.dash;
+                    icon-color: root.secondary-color;
+                    hover-background: root.control-hover-color;
+                    tooltip-text: @tr("Minimize");
+                    accessible-id: "composer-minimize";
+                    clicked => { root.minimize(); }
+                }
+                if root.can-resize : ToolbarIconButton {
+                    compact: root.compact;
+                    icon: root.maximized
+                        ? Icons.screen-normal
+                        : Icons.screen-full;
+                    icon-color: root.secondary-color;
+                    hover-background: root.control-hover-color;
+                    tooltip-text: root.maximized ? @tr("Restore size") : @tr("Maximize");
+                    accessible-id: "composer-maximize";
+                    clicked => { root.toggle-maximize(); }
+                }
+                if root.can-pop-out : ToolbarIconButton {
+                    compact: root.compact;
+                    icon: Icons.external-link;
+                    icon-color: root.secondary-color;
+                    hover-background: root.control-hover-color;
+                    tooltip-text: @tr("Open in a new window");
+                    clicked => { root.pop-out(); }
+                }
+                ToolbarIconButton {
+                    compact: root.compact;
+                    icon: Icons.x;
+                    icon-color: root.secondary-color;
+                    hover-background: root.control-hover-color;
+                    tooltip-text: @tr("Close");
+                    clicked => { root.request-close(); }
+                }
+            }
+}
+
+// Who the message is from: one menu picks the account and, when it has
+// several, the address. The signature and the account's end-to-end
+// protection sit at the end of the same row.
+export component ComposerFromRow inherits Rectangle {
+    in property <bool> compact: false;
+    in property <[AccountRow]> accounts: [];
+    in-out property <int> selected-account-id: -1;
+    in-out property <string> from-label: @tr("No connected account");
+    // The account's addresses, as "Name <address>", and the one in use.
+    in property <[string]> sender-names: [];
+    in property <int> sender-index: 0;
+    // "No signature" first, then the account's signatures.
+    in property <[string]> signature-names: [];
+    in property <int> signature-index: 0;
+    // "encrypted-signed", "encrypted", "signed", or "" for neither.
+    in property <string> security: "";
+    in property <color> background-color;
+    in property <color> frame-border-color;
+    in property <color> hover-color;
+    in property <color> muted-color;
+    in property <color> secondary-color;
+    in property <color> selected-background;
+    in property <color> title-color;
+    callback changed(int);
+    callback sender-chosen(int);
+    // Past ten addresses, the sender is found by searching (#252).
+    callback more-senders();
+    callback signature-chosen(int);
+
+    // Account rows hold a name and an address that grow with the platform font.
+    private property <length> account-pitch: 14px + max(18px, account-name-probe.preferred-height)
+        + max(16px, account-email-probe.preferred-height);
+    private property <length> option-pitch: PopupMenuSpace.touch || root.compact ? LayoutMetrics.touch-target + 2px
+        : 8px + max(24px, option-probe.preferred-height);
+    // What the menu can have between its ends.
+    private property <length> menu-room: PopupMenuSpace.clear-height(1000px) - 2 * MenuMetrics.ends;
+    // The addresses the menu lists: none for an account with one, and a
+    // single search row past ten or past what fits under an account, as on a
+    // phone held sideways. Of the accounts it shows up to five.
+    private property <int> most-senders: clamp(floor((root.menu-room - root.account-pitch - 9px) / root.option-pitch), 1, 10);
+    private property <int> sender-rows: root.sender-names.length > root.most-senders ? 1
+        : root.sender-names.length > 1 ? root.sender-names.length : 0;
+    private property <length> accounts-height: min(min(5, root.accounts.length) * root.account-pitch,
+        max(root.account-pitch, root.menu-room - (root.sender-rows > 0 ? 9px : 0px) - root.sender-rows * root.option-pitch));
+    private property <length> senders-top: MenuMetrics.ends + root.accounts-height + (root.sender-rows > 0 ? 9px : 0px);
+    private property <length> senders-end: max(52px, root.senders-top + root.sender-rows * root.option-pitch + MenuMetrics.ends);
+    private property <string> sender-label: root.sender-index >= 0 && root.sender-index < root.sender-names.length
+        ? root.sender-names[root.sender-index] : root.from-label;
+    private property <string> signature-label: root.signature-index <= 0 || root.signature-index >= root.signature-names.length
+        ? @tr("No signature") : root.signature-names[root.signature-index];
+    private property <length> signature-width: root.compact ? 44px
+        : min(190px, signature-probe.preferred-width + 54px);
+    private property <length> security-width: root.security == "" ? 0px : root.compact ? 44px : 32px;
+
+    // The menu's rows: the accounts, then the addresses.
+    private property <int> highlighted-index: 0;
+    private property <int> highlighted-signature: 0;
+
+    function choose(index: int) {
+        if (index < 0) {
+            return;
+        }
+        if (index < root.accounts.length) {
+            if (root.accounts[index].id != root.selected-account-id) {
+                root.selected-account-id = root.accounts[index].id;
+                root.from-label = root.accounts[index].name == root.accounts[index].email
+                    ? root.accounts[index].email
+                    : root.accounts[index].name + "  <" + root.accounts[index].email + ">";
+                root.changed(root.selected-account-id);
+            }
+        } else if (root.sender-names.length > root.most-senders) {
+            root.more-senders();
+        } else if (index - root.accounts.length < root.sender-names.length) {
+            root.sender-chosen(index - root.accounts.length);
+        }
+        from-popup.close();
+    }
+
+    function choose-signature(index: int) {
+        if (index >= 0 && index < root.signature-names.length) {
+            root.signature-chosen(index);
+        }
+        signature-popup.close();
+    }
+
+    // Opens the accounts and addresses, in the system's own list where the
+    // look has one.
+    function open-from() {
+        if (root.accounts.length == 0) {
+            return;
+        }
+        if (from-system.system-menus) {
+            from-system.show-system-menu({
+                accounts: root.accounts,
+                account: root.selected-account-id,
+                model-titles: root.sender-rows > 1 ? root.sender-names : [],
+                current: root.sender-index,
+                trailing: [{ id: "more", title: @tr("Choose another address…"), hidden: root.sender-rows != 1 }],
+                label: @tr("From"),
+                place: MenuPlace.over,
+                x: trigger.absolute-position.x - 2px,
+                y: trigger.absolute-position.y,
+                width: trigger.width + 2px,
+                height: trigger.height,
+            });
+            return;
+        }
+        root.highlighted-index = 0;
+        from-popup.show();
+    }
+
+    function open-signatures() {
+        if (root.signature-names.length == 0) {
+            return;
+        }
+        if (signature-system.system-menus) {
+            // The words come after the pencil.
+            let pencil = root.compact ? 0px : 19px;
+            signature-system.show-system-menu({
+                model-titles: root.signature-names,
+                first-title: @tr("No signature"),
+                current: max(0, root.signature-index),
+                label: @tr("Signature"),
+                place: MenuPlace.over,
+                x: signature-trigger.absolute-position.x + pencil,
+                y: signature-trigger.absolute-position.y,
+                width: signature-trigger.width - pencil,
+                height: signature-trigger.height,
+            });
+            return;
+        }
+        root.highlighted-signature = max(0, root.signature-index);
+        signature-popup.show();
+    }
+
+    height: root.compact ? 52px : 42px;
+    background: root.background-color;
+
+    from-label-text := Text {
+        x: 12px;
+        width: max(60px, self.preferred-width);
+        height: parent.height;
+        text: @tr("From");
+        color: root.muted-color;
+        font-size: TypeScale.caption;
+        font-weight: 600;
+        vertical-alignment: center;
+        // The menu beside it carries the name.
+        accessible-role: none;
+    }
+
+    from-system := SystemMenu {
+        width: parent.width;
+        height: parent.height;
+        system-menu-chosen(id, index) => { root.choose(id == "more" ? root.accounts.length : index); }
+
+        trigger := Rectangle {
+            x: from-label-text.x + from-label-text.width + 4px;
+            y: (parent.height - self.height) / 2;
+            width: max(0px, min(460px, parent.width - self.x - 20px - root.signature-width - root.security-width));
+            height: root.compact ? 44px : 32px;
+            border-radius: LayoutMetrics.corner-base * 0.7;
+            border-width: 1px;
+            border-color: from-popup.is-open || from-system.system-menu-open || from-focus.has-focus ? root.secondary-color
+                : root.frame-border-color;
+            background: from-hit.has-hover ? root.hover-color : root.background-color;
+
+            Text {
+                x: 10px;
+                width: parent.width - 36px;
+                height: parent.height;
+                text: root.sender-label;
+                color: root.accounts.length > 0 ? root.title-color : root.muted-color;
+                font-size: TypeScale.caption;
+                font-weight: root.accounts.length > 0 ? 600 : 500;
+                vertical-alignment: center;
+                overflow: elide;
+            }
+
+            Image {
+                x: parent.width - 25px;
+                y: (parent.height - self.height) / 2;
+                width: 14px;
+                height: 14px;
+                source: Icons.chevron-down;
+                colorize: root.muted-color;
+                image-fit: contain;
+                transform-rotation: from-popup.is-open ? 180deg : 0deg;
+                accessible-role: none;
+                animate transform-rotation { duration: 120ms; enabled: MotionSettings.movement; }
+            }
+
+            from-focus := FocusScope {
+                accessible-role: combobox;
+                accessible-label: @tr("From");
+                accessible-value: root.sender-label;
+                accessible-action-default => { root.open-from(); }
+                key-pressed(event) => {
+                    if (event.text == Key.Return || event.text == Key.Space || event.text == Key.DownArrow) {
+                        root.open-from();
+                        return accept;
+                    }
+                    reject
+                }
+
+                from-hit := TouchArea {
+                    enabled: root.accounts.length > 0;
+                    pointer-event(event) => {
+                        // The system's own list opens on the press, as a select's,
+                        // and leaves the cursor where it is.
+                        if (from-system.system-menus && event.kind == PointerEventKind.down && event.button == PointerEventButton.left) {
+                            root.open-from();
+                        }
+                    }
+                    clicked => {
+                        if (!from-system.system-menus) {
+                            from-focus.focus();
+                            root.open-from();
+                        }
+                    }
+                    mouse-cursor: root.accounts.length > 0 ? ControlMetrics.press-cursor : default;
+                }
+            }
+        }
+    }
+
+    signature-system := SystemMenu {
+        width: parent.width;
+        height: parent.height;
+        system-menu-chosen(id, index) => { root.choose-signature(index); }
+
+        signature-trigger := Rectangle {
+            x: parent.width - 12px - root.security-width - self.width;
+            y: (parent.height - self.height) / 2;
+            width: root.signature-width;
+            height: root.compact ? 44px : 32px;
+            border-radius: LayoutMetrics.corner-base * 0.7;
+            border-width: signature-focus.has-focus ? 1px : 0px;
+            border-color: root.secondary-color;
+            background: signature-hit.has-hover || signature-popup.is-open || signature-system.system-menu-open ? root.hover-color
+                : transparent;
+
+            Image {
+                x: root.compact ? (parent.width - self.width) / 2 : 10px;
+                y: (parent.height - self.height) / 2;
+                width: 15px;
+                height: 15px;
+                source: Icons.pencil;
+                colorize: root.signature-index > 0 ? root.title-color : root.muted-color;
+                image-fit: contain;
+                accessible-role: none;
+            }
+
+            if !root.compact : Text {
+                x: 31px;
+                width: parent.width - 54px;
+                height: parent.height;
+                text: root.signature-label;
+                color: root.signature-index > 0 ? root.title-color : root.muted-color;
+                font-size: TypeScale.caption;
+                vertical-alignment: center;
+                overflow: elide;
+            }
+
+            if !root.compact : Image {
+                x: parent.width - 21px;
+                y: (parent.height - self.height) / 2;
+                width: 12px;
+                height: 12px;
+                source: Icons.chevron-down;
+                colorize: root.muted-color;
+                image-fit: contain;
+                accessible-role: none;
+            }
+
+            signature-focus := FocusScope {
+                accessible-role: combobox;
+                accessible-label: @tr("Signature");
+                accessible-value: root.signature-label;
+                accessible-action-default => { root.open-signatures(); }
+                key-pressed(event) => {
+                    if (event.text == Key.Return || event.text == Key.Space || event.text == Key.DownArrow) {
+                        root.open-signatures();
+                        return accept;
+                    }
+                    reject
+                }
+
+                signature-hit := TouchArea {
+                    enabled: root.signature-names.length > 0;
+                    pointer-event(event) => {
+                        if (signature-system.system-menus && event.kind == PointerEventKind.down && event.button == PointerEventButton.left) {
+                            root.open-signatures();
+                        }
+                    }
+                    clicked => {
+                        if (!signature-system.system-menus) {
+                            signature-focus.focus();
+                            root.open-signatures();
+                        }
+                    }
+                    mouse-cursor: root.signature-names.length > 0 ? ControlMetrics.press-cursor : default;
+                }
+            }
+        }
+    }
+
+    // OpenPGP protection, shown only while the account signs or encrypts.
+    if root.security != "" : IconButton {
+        x: parent.width - 12px - self.width;
+        y: (parent.height - self.height) / 2;
+        width: root.security-width;
+        height: root.compact ? 44px : 32px;
+        interactive: false;
+        icon: root.security == "signed"
+            ? Icons.shield
+            : Icons.lock;
+        icon-color: root.secondary-color;
+        tooltip-text: root.security == "encrypted-signed" ? @tr("OpenPGP: encrypted and digitally signed")
+            : root.security == "encrypted" ? @tr("OpenPGP: encrypted")
+            : @tr("OpenPGP: digitally signed, not encrypted");
+    }
+
+    account-name-probe := Text { visible: false; text: "Ag"; font-size: TypeScale.secondary; font-weight: 600; }
+    account-email-probe := Text { visible: false; text: "Ag"; font-size: TypeScale.caption; }
+    option-probe := Text { visible: false; text: "Ag"; font-size: TypeScale.caption; }
+    signature-probe := Text { visible: false; text: root.signature-label; font-size: TypeScale.caption; }
+
+    from-popup := PopupWindow {
+        x: trigger.x;
+        y: PopupMenuSpace.clear-y(trigger.y + trigger.height + 4px, self.height, root.absolute-position.y, 0px);
+        width: max(trigger.width, min(410px, root.width - self.x - 12px));
+        height: PopupMenuSpace.clear-height(root.senders-end);
+        close-policy: close-on-click-outside;
+        forward-focus: from-list;
+
+        from-card := PopoverSurface {
+            ground: root.background-color;
+            edge: root.frame-border-color;
+            shadow-blur: 18px;
+            shadow-y: 5px;
+            shadow: #0000002e;
+            lit-row: root.selected-background;
+            clip: true;
+
+            from-list := FocusScope {
+                key-pressed(event) => {
+                    if (event.text == Key.DownArrow) {
+                        root.highlighted-index = min(root.accounts.length + root.sender-rows - 1, root.highlighted-index + 1);
+                        return accept;
+                    }
+                    if (event.text == Key.UpArrow) {
+                        root.highlighted-index = max(0, root.highlighted-index - 1);
+                        return accept;
+                    }
+                    if (event.text == Key.Return || event.text == Key.Space) {
+                        root.choose(root.highlighted-index);
+                        return accept;
+                    }
+                    if (event.text == Key.Escape) {
+                        from-popup.close();
+                        from-focus.focus();
+                        return accept;
+                    }
+                    reject
+                }
+
+                Flickable {
+                    x: 0px;
+                    y: MenuMetrics.ends;
+                    width: parent.width;
+                    height: root.accounts-height;
+                    content-height: root.accounts.length * root.account-pitch;
+                    // The highlighted account stays in view.
+                    content-y: min(0px, max(root.accounts-height - root.accounts.length * root.account-pitch,
+                        root.accounts-height - (min(root.highlighted-index, root.accounts.length - 1) + 1) * root.account-pitch));
+
+                    for account[index] in root.accounts : account-row := PressSurface {
+                        property <bool> lit: index == root.highlighted-index || account-row-hit.has-hover;
+
+                        pressed: account-row-hit.pressed;
+                        press-x: account-row-hit.pressed-x;
+                        press-y: account-row-hit.pressed-y;
+                        x: MenuMetrics.side;
+                        y: index * root.account-pitch;
+                        width: parent.width - 2 * MenuMetrics.side;
+                        height: root.account-pitch - 4px;
+                        border-radius: from-card.row-corner;
+                        background: self.lit ? from-card.row-fill : transparent;
+                        accessible-role: list-item;
+                        accessible-label: account.name == account.email ? account.email : account.name + ", " + account.email;
+                        accessible-item-selected: account.id == root.selected-account-id;
+                        accessible-action-default => { root.choose(index); }
+
+                        Avatar {
+                            x: 8px;
+                            y: (parent.height - self.height) / 2;
+                            size: 26px;
+                            source: account.avatar_small;
+                            has-source: account.has_avatar;
+                            fallback: account.initials;
+                            color-tone: account.avatar_tone;
+                            background-color: account.has_avatar ? #ffffff : root.selected-background;
+                            foreground-color: root.title-color;
+                            avatar-border-width: account.has_avatar ? 1px : 0px;
+                            avatar-border-color: root.frame-border-color;
+                        }
+
+                        account-name := Text {
+                            x: 43px;
+                            y: 5px;
+                            width: parent.width - 76px;
+                            height: max(18px, self.preferred-height);
+                            text: account.name;
+                            color: ControlMetrics.contrast && account-row.lit ? ControlMetrics.contrast-ink : root.title-color;
+                            font-size: TypeScale.secondary;
+                            font-weight: 600;
+                            overflow: elide;
+                        }
+
+                        Text {
+                            x: 43px;
+                            y: account-name.y + account-name.height - 1px;
+                            width: parent.width - 76px;
+                            height: max(16px, self.preferred-height);
+                            text: account.email;
+                            color: ControlMetrics.contrast && account-row.lit ? ControlMetrics.contrast-ink : root.muted-color;
+                            font-size: TypeScale.caption;
+                            overflow: elide;
+                        }
+
+                        Image {
+                            x: parent.width - 25px;
+                            y: (parent.height - self.height) / 2;
+                            width: 16px;
+                            height: 16px;
+                            visible: account.id == root.selected-account-id;
+                            source: Icons.check;
+                            colorize: ControlMetrics.contrast && account-row.lit ? ControlMetrics.contrast-ink : root.secondary-color;
+                            accessible-role: none;
+                        }
+
+                        account-row-hit := TouchArea {
+                            clicked => { root.choose(index); }
+                            mouse-cursor: ControlMetrics.press-cursor;
+                        }
+                    }
+                }
+
+                // The chosen account's addresses, below a rule.
+                if root.sender-rows > 0 : Rectangle {
+                    x: 12px;
+                    y: root.senders-top - 5px;
+                    width: parent.width - 24px;
+                    height: 1px;
+                    background: root.frame-border-color;
+                }
+
+                if root.sender-names.length > root.most-senders : more-row := PressSurface {
+                    property <bool> lit: root.highlighted-index == root.accounts.length || more-hit.has-hover;
+
+                    pressed: more-hit.pressed;
+                    press-x: more-hit.pressed-x;
+                    press-y: more-hit.pressed-y;
+                    x: MenuMetrics.side;
+                    y: root.senders-top;
+                    width: parent.width - 2 * MenuMetrics.side;
+                    height: root.option-pitch - 2px;
+                    border-radius: from-card.row-corner;
+                    background: self.lit ? from-card.row-fill : transparent;
+                    accessible-role: button;
+                    accessible-label: @tr("Choose another address…");
+                    accessible-action-default => { root.choose(root.accounts.length); }
+
+                    Text {
+                        x: 12px;
+                        width: parent.width - 24px;
+                        height: parent.height;
+                        text: @tr("Choose another address…");
+                        color: ControlMetrics.contrast && more-row.lit ? ControlMetrics.contrast-ink : root.title-color;
+                        font-size: TypeScale.caption;
+                        vertical-alignment: center;
+                        overflow: elide;
+                    }
+
+                    more-hit := TouchArea {
+                        clicked => { root.choose(root.accounts.length); }
+                        mouse-cursor: ControlMetrics.press-cursor;
+                    }
+                }
+
+                if root.sender-names.length > 1 && root.sender-names.length <= root.most-senders : Rectangle {
+                    x: MenuMetrics.side;
+                    y: root.senders-top;
+                    width: parent.width - 2 * MenuMetrics.side;
+                    height: root.sender-rows * root.option-pitch;
+
+                    for name[index] in root.sender-names : sender-row := PressSurface {
+                        property <bool> lit: root.highlighted-index == root.accounts.length + index || sender-row-hit.has-hover;
+
+                        pressed: sender-row-hit.pressed;
+                        press-x: sender-row-hit.pressed-x;
+                        press-y: sender-row-hit.pressed-y;
+                        y: index * root.option-pitch;
+                        height: root.option-pitch - 2px;
+                        border-radius: from-card.row-corner;
+                        background: self.lit ? from-card.row-fill : transparent;
+                        accessible-role: list-item;
+                        accessible-label: name;
+                        accessible-item-selected: index == root.sender-index;
+                        accessible-action-default => { root.choose(root.accounts.length + index); }
+
+                        Text {
+                            x: 12px;
+                            width: parent.width - 48px;
+                            height: parent.height;
+                            text: name;
+                            color: ControlMetrics.contrast && sender-row.lit ? ControlMetrics.contrast-ink : root.title-color;
+                            font-size: TypeScale.caption;
+                            vertical-alignment: center;
+                            overflow: elide;
+                        }
+
+                        Image {
+                            x: parent.width - 25px;
+                            y: (parent.height - self.height) / 2;
+                            width: 16px;
+                            height: 16px;
+                            visible: index == root.sender-index;
+                            source: Icons.check;
+                            colorize: ControlMetrics.contrast && sender-row.lit ? ControlMetrics.contrast-ink : root.secondary-color;
+                            accessible-role: none;
+                        }
+
+                        sender-row-hit := TouchArea {
+                            clicked => { root.choose(root.accounts.length + index); }
+                            mouse-cursor: ControlMetrics.press-cursor;
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    signature-popup := PopupWindow {
+        width: 230px;
+        x: min(root.width - self.width - 12px, signature-trigger.x);
+        y: PopupMenuSpace.clear-y(signature-trigger.y + signature-trigger.height + 4px, self.height, root.absolute-position.y, 0px);
+        height: PopupMenuSpace.clear-height(min(8, root.signature-names.length) * root.option-pitch + 2 * MenuMetrics.ends);
+        close-policy: close-on-click-outside;
+        forward-focus: signature-list;
+
+        signature-card := PopoverSurface {
+            ground: root.background-color;
+            edge: root.frame-border-color;
+            shadow-blur: 18px;
+            shadow-y: 5px;
+            shadow: #0000002e;
+            lit-row: root.selected-background;
+            clip: true;
+
+            signature-list := FocusScope {
+                key-pressed(event) => {
+                    if (event.text == Key.DownArrow) {
+                        root.highlighted-signature = min(root.signature-names.length - 1, root.highlighted-signature + 1);
+                        return accept;
+                    }
+                    if (event.text == Key.UpArrow) {
+                        root.highlighted-signature = max(0, root.highlighted-signature - 1);
+                        return accept;
+                    }
+                    if (event.text == Key.Return || event.text == Key.Space) {
+                        root.choose-signature(root.highlighted-signature);
+                        return accept;
+                    }
+                    if (event.text == Key.Escape) {
+                        signature-popup.close();
+                        signature-focus.focus();
+                        return accept;
+                    }
+                    reject
+                }
+
+                Flickable {
+                    x: MenuMetrics.side;
+                    y: MenuMetrics.ends;
+                    width: parent.width - 2 * MenuMetrics.side;
+                    height: parent.height - 2 * MenuMetrics.ends;
+                    content-height: root.signature-names.length * root.option-pitch;
+                    content-y: min(0px, max(self.height - root.signature-names.length * root.option-pitch,
+                        self.height - (root.highlighted-signature + 1) * root.option-pitch));
+
+                    for name[index] in root.signature-names : signature-row := PressSurface {
+                        property <bool> lit: index == root.highlighted-signature || signature-row-hit.has-hover;
+
+                        pressed: signature-row-hit.pressed;
+                        press-x: signature-row-hit.pressed-x;
+                        press-y: signature-row-hit.pressed-y;
+                        y: index * root.option-pitch;
+                        height: root.option-pitch - 2px;
+                        border-radius: signature-card.row-corner;
+                        background: self.lit ? signature-card.row-fill : transparent;
+                        accessible-role: list-item;
+                        accessible-label: index == 0 ? @tr("No signature") : name;
+                        accessible-item-selected: index == root.signature-index;
+                        accessible-action-default => { root.choose-signature(index); }
+
+                        Text {
+                            x: 12px;
+                            width: parent.width - 48px;
+                            height: parent.height;
+                            text: index == 0 ? @tr("No signature") : name;
+                            color: ControlMetrics.contrast && signature-row.lit ? ControlMetrics.contrast-ink
+                                : index == 0 ? root.muted-color : root.title-color;
+                            font-size: TypeScale.caption;
+                            vertical-alignment: center;
+                            overflow: elide;
+                        }
+
+                        Image {
+                            x: parent.width - 25px;
+                            y: (parent.height - self.height) / 2;
+                            width: 16px;
+                            height: 16px;
+                            visible: index == root.signature-index;
+                            source: Icons.check;
+                            colorize: ControlMetrics.contrast && signature-row.lit ? ControlMetrics.contrast-ink : root.secondary-color;
+                            accessible-role: none;
+                        }
+
+                        signature-row-hit := TouchArea {
+                            clicked => { root.choose-signature(index); }
+                            mouse-cursor: ControlMetrics.press-cursor;
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+export component ComposerRecipients inherits Rectangle {
+    in property <bool> open: false;
+    in property <int> openings: 0;
+    in-out property <string> to;
+    in-out property <string> cc;
+    in-out property <string> bcc;
+    in property <[ComposeContact]> contacts: [];
+    in property <color> accent-background;
+    in property <color> accent-color;
+    in property <color> background-color;
+    in property <color> body-color;
+    in property <color> control-hover-color;
+    in property <color> muted-color;
+    in property <color> raised-color;
+    in property <color> subtle-border-color;
+    in property <color> title-color;
+    // Which field owns the current query, for keyboard and pointer selection.
+    in-out property <int> active-recipient: 0;
+    // The field with the cursor, or -1. A tap into a field doesn't make it the
+    // active one, typing does.
+    private property <int> cursor-recipient: to-row.has-focus ? 0
+        : cc-row.has-focus && root.show-cc ? 1
+        : bcc-row.has-focus && root.show-bcc ? 2 : -1;
+    out property <bool> contact-menu-open: root.open && root.cursor-recipient == root.active-recipient && !root.suggestions-dismissed && root.contacts.length > 0;
+    in-out property <int> highlighted-contact: 0;
+    in-out property <bool> suggestions-dismissed: false;
+    in property <int> accept-revision: 0;
+    out property <length> menu-y: root.row-y(root.active-recipient) + root.row-height(root.active-recipient) - 3px;
+    // Where the row of the field with the cursor is, 0px high without one.
+    out property <length> cursor-row-y: root.row-y(root.cursor-recipient);
+    out property <length> cursor-row-height: root.row-height(root.cursor-recipient);
+    pure function row-y(field: int) -> length {
+        return root.y + (field == 1 ? cc-row.y : field == 2 ? bcc-row.y : to-row.y);
+    }
+    pure function row-height(field: int) -> length {
+        return field == 0 ? to-row.height : field == 1 ? cc-row.height : field == 2 ? bcc-row.height : 0px;
+    }
+    // Suggestion rows hold a name and an address that grow with the platform font.
+    out property <length> suggestion-pitch: 13px + max(18px, suggestion-name-probe.preferred-height)
+        + max(15px, suggestion-email-probe.preferred-height);
+    callback search-contacts(string);
+    callback contact-selected(int);
+    // Return in the last of the fields, with nothing typed there.
+    callback finished();
+    private property <bool> show-cc: root.cc != "";
+    private property <bool> show-bcc: root.bcc != "";
+    // Recipients filled in for the user, such as from a mail link, always
+    // show, even in a row that was toggled off.
+    changed cc => { if (root.cc != "") { root.show-cc = true; } }
+    changed bcc => { if (root.bcc != "") { root.show-bcc = true; } }
+    changed accept-revision => { root.resume-typing(); }
+    function resume-typing() {
+        if root.active-recipient == 1 {
+            cc-row.focus();
+            cc-row.move-caret-to-end();
+        } else if root.active-recipient == 2 {
+            bcc-row.focus();
+            bcc-row.move-caret-to-end();
+        } else {
+            to-row.focus();
+            to-row.move-caret-to-end();
+        }
+    }
+
+    // Cc and Bcc open with the cursor in them, as what is typed next is meant
+    // for them, and without suggestions until something is typed. A field that
+    // closes gives the cursor it has back to To, which always shows.
+    function toggle-cc() {
+        root.suggestions-dismissed = true;
+        if !root.show-cc {
+            root.show-cc = true;
+            root.active-recipient = 1;
+            cc-row.focus();
+        } else {
+            root.leave-row(cc-row.has-focus);
+            root.show-cc = false;
+        }
+    }
+
+    function toggle-bcc() {
+        root.suggestions-dismissed = true;
+        if !root.show-bcc {
+            root.show-bcc = true;
+            root.active-recipient = 2;
+            bcc-row.focus();
+        } else {
+            root.leave-row(bcc-row.has-focus);
+            root.show-bcc = false;
+        }
+    }
+
+    function leave-row(has-cursor: bool) {
+        if has-cursor {
+            root.active-recipient = 0;
+            to-row.focus();
+        }
+    }
+
+    function go-on-after(field: int) {
+        if field < 1 && root.show-cc {
+            cc-row.focus();
+        } else if field < 2 && root.show-bcc {
+            bcc-row.focus();
+        } else {
+            root.finished();
+        }
+    }
+
+    function search-field(field: int, value: string) {
+        root.active-recipient = field;
+        root.suggestions-dismissed = false;
+        root.highlighted-contact = 0;
+        root.search-contacts(value);
+    }
+
+    function move-contact-highlight(delta: int) {
+        if (root.contacts.length == 0) {
+            return;
+        }
+        root.highlighted-contact = max(0, min(root.contacts.length - 1, root.highlighted-contact + delta));
+    }
+
+    // The contact completes the address being typed, and typing goes on
+    // after it.
+    function accept-contact(index: int) {
+        root.contact-selected(index);
+        root.suggestions-dismissed = true;
+        root.resume-typing();
+    }
+
+    function choose-highlighted-contact() {
+        if (root.contacts.length > 0) {
+            root.accept-contact(root.highlighted-contact);
+        }
+    }
+
+    // A message that already has recipients, such as a reply, a draft or
+    // one moved into its own window, goes on in its body.
+    function take-opening-focus() {
+        root.active-recipient = 0;
+        if root.to == "" {
+            to-row.focus();
+        }
+    }
+
+    // Created open, as the main window's composer is, `changed` is not
+    // called for the starting value.
+    init => {
+        if root.open {
+            root.take-opening-focus();
+        }
+    }
+    changed open => {
+        if !root.open {
+            root.suggestions-dismissed = true;
+        }
+    }
+    // Each message that opens, also one opened in place of a minimized one
+    // with `open` true all along.
+    changed openings => {
+        if root.open {
+            root.take-opening-focus();
+        }
+    }
+
+            height: recipient-rows.preferred-height;
+            background: root.background-color;
+
+            recipient-rows := VerticalLayout {
+                to-row := RecipientRow {
+                    label: @tr("To");
+                    placeholder-text: @tr("name@example.com");
+                    right-padding: parent.width - recipient-modes.x + 8px;
+                    text <=> root.to;
+                    background-color: root.background-color;
+                    label-color: root.muted-color;
+                    text-color: root.body-color;
+                    placeholder-color: root.muted-color;
+                    focus-color: root.accent-color;
+                    chip-bg: root.raised-color;
+                    chip-border: root.subtle-border-color;
+                    suggestions-open: root.contact-menu-open;
+                    edited(value) => { root.search-field(0, value); }
+                    finished => { root.go-on-after(0); }
+                    move-suggestion(delta) => { root.move-contact-highlight(delta); }
+                    accept-suggestion => { root.choose-highlighted-contact(); }
+                    dismiss-suggestions => { root.suggestions-dismissed = true; }
+                }
+
+                cc-row := RecipientRow {
+                    visible: root.show-cc;
+                    suggestions-open: root.contact-menu-open;
+                    edited(value) => { root.search-field(1, value); }
+                    finished => { root.go-on-after(1); }
+                    move-suggestion(delta) => { root.move-contact-highlight(delta); }
+                    accept-suggestion => { root.choose-highlighted-contact(); }
+                    dismiss-suggestions => { root.suggestions-dismissed = true; }
+                    label: @tr("Cc");
+                    placeholder-text: @tr("Carbon copy");
+                    text <=> root.cc;
+                    background-color: root.background-color;
+                    label-color: root.muted-color;
+                    text-color: root.body-color;
+                    placeholder-color: root.muted-color;
+                    focus-color: root.accent-color;
+                    chip-bg: root.raised-color;
+                    chip-border: root.subtle-border-color;
+                }
+
+                bcc-row := RecipientRow {
+                    visible: root.show-bcc;
+                    suggestions-open: root.contact-menu-open;
+                    edited(value) => { root.search-field(2, value); }
+                    finished => { root.go-on-after(2); }
+                    move-suggestion(delta) => { root.move-contact-highlight(delta); }
+                    accept-suggestion => { root.choose-highlighted-contact(); }
+                    dismiss-suggestions => { root.suggestions-dismissed = true; }
+                    label: @tr("Bcc");
+                    placeholder-text: @tr("Blind carbon copy");
+                    text <=> root.bcc;
+                    background-color: root.background-color;
+                    label-color: root.muted-color;
+                    text-color: root.body-color;
+                    placeholder-color: root.muted-color;
+                    focus-color: root.accent-color;
+                    chip-bg: root.raised-color;
+                    chip-border: root.subtle-border-color;
+                }
+            }
+
+            recipient-modes := HorizontalBox {
+                x: parent.width - self.width - 10px;
+                y: 7px;
+                width: cc-mode.width + bcc-mode.width + 2px;
+                height: 26px;
+                padding: 0px;
+                spacing: 2px;
+
+                cc-mode := ModeButton {
+                    width: max(36px, self.label-width + 12px);
+                    text: @tr("Cc");
+                    selected: root.show-cc;
+                    text-color: root.muted-color;
+                    selected-text-color: AppTheme.accent-text;
+                    hover-color: root.control-hover-color;
+                    selected-background: root.accent-background;
+                    clicked => { root.toggle-cc(); }
+                }
+                bcc-mode := ModeButton {
+                    width: max(38px, self.label-width + 12px);
+                    text: @tr("Bcc");
+                    selected: root.show-bcc;
+                    text-color: root.muted-color;
+                    selected-text-color: AppTheme.accent-text;
+                    hover-color: root.control-hover-color;
+                    selected-background: root.accent-background;
+                    clicked => { root.toggle-bcc(); }
+                }
+            }
+
+            suggestion-name-probe := Text { visible: false; text: "Ag"; font-size: TypeScale.secondary; font-weight: 600; }
+            suggestion-email-probe := Text { visible: false; text: "Ag"; font-size: TypeScale.caption; }
+
+}
+
+export component ComposerSubject inherits Rectangle {
+    in-out property <string> subject;
+    // A signature being written has a name where a message has its subject.
+    in property <bool> naming-signature: false;
+    in property <color> accent-color;
+    in property <color> background-color;
+    in property <color> muted-color;
+    in property <color> title-color;
+    out property <bool> has-cursor: subject-input.has-focus;
+    // Return, which goes on to the text.
+    callback finished();
+
+    public function focus-subject() {
+        subject-input.focus();
+    }
+
+            height: 42px;
+            background: root.background-color;
+
+            subject-label := Text {
+                x: 12px;
+                width: max(46px, self.preferred-width);
+                height: parent.height;
+                text: root.naming-signature ? @tr("signature" => "Name") : @tr("Subject");
+                color: subject-input.has-focus ? AppTheme.accent-text : root.muted-color;
+                font-size: TypeScale.caption;
+                font-weight: 600;
+                vertical-alignment: center;
+            }
+
+            Text {
+                x: subject-label.x + subject-label.width + 12px;
+                width: parent.width - self.x - 12px;
+                height: parent.height;
+                visible: root.subject == "" && subject-input.preedit-text == "";
+                text: root.naming-signature ? @tr("Signature name, for example Work") : @tr("What is this email about?");
+                color: root.muted-color;
+                font-size: TypeScale.body;
+                vertical-alignment: center;
+                overflow: elide;
+            }
+
+            subject-input := TextInput {
+                x: subject-label.x + subject-label.width + 12px;
+                width: parent.width - self.x - 12px;
+                height: parent.height;
+                text <=> root.subject;
+                accessible-label: subject-label.text;
+                color: root.title-color;
+                selection-background-color: AppTheme.text-selection;
+                selection-foreground-color: AppTheme.on-text-selection;
+                font-size: TypeScale.body-large;
+                font-weight: 600;
+                single-line: true;
+                vertical-alignment: center;
+                accepted => { root.finished(); }
+            }
+}

@@ -1,0 +1,42 @@
+diff --git a/Cargo.lock b/Cargo.lock
+index 860be7f..9ac27d3 100644
+--- a/Cargo.lock
++++ b/Cargo.lock
+@@ -2523,6 +2523,7 @@ dependencies = [
+  "flectar-spell",
+  "fontique",
+  "futures-util",
++ "glifo",
+  "html5ever",
+  "http",
+  "http-body-util",
+@@ -3290,6 +3291,7 @@ dependencies = [
+  "hashbrown 0.17.1",
+  "log",
+  "peniko",
++ "png",
+  "skrifa 0.44.0",
+  "smallvec",
+  "vello_common",
+diff --git a/Cargo.toml b/Cargo.toml
+index 9951474..acdaccd 100644
+--- a/Cargo.toml
++++ b/Cargo.toml
+@@ -179,6 +179,7 @@ anyrender_vello = { version = "0.15", optional = true }
+ # Filters blur text shadows. src/renderer/cpu_scene.rs passes on only the
+ # filters vello_cpu runs.
+ anyrender_vello_cpu = { version = "0.18", features = ["filters"] }
++glifo = { version = "0.4", default-features = false, features = ["png"] }
+ # AnyRender's geometry and paint types, for the scene adapter in
+ # src/renderer/cpu_scene.rs.
+ kurbo = "0.13.1"
+diff --git a/src/renderer/emoji_pictures.rs b/src/renderer/emoji_pictures.rs
+--- a/src/renderer/emoji_pictures.rs
++++ b/src/renderer/emoji_pictures.rs
+@@ -38,3 +38,6 @@ impl<'a> PictureFont<'a> {
+ impl<'a> PictureFont<'a> {
+     pub(super) fn new(data: &'a FontData) -> Option<Self> {
++        if std::env::var_os("FLECTAR_PROBE_GLIFO").is_some() {
++            return None;
++        }
+         let font = FontRef::from_index(data.data.as_ref(), data.index).ok()?;

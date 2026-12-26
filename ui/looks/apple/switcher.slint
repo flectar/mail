@@ -1,0 +1,281 @@
+import { AppTheme, LayoutMetrics, MotionSettings, RailMetrics, SidebarMetrics } from "../../design-system.slint";
+import { SlotDestinationButton } from "../../components/controls.slint";
+import { BackdropPiece } from "../../components/window-backdrop.slint";
+import { WindowChrome, WindowControlsClearance } from "../../window-chrome.slint";
+import { Icons } from "icons.slint";
+import { Apple } from "apple.slint";
+import { SidebarGlass } from "glass.slint";
+import { SidebarMaterial } from "tokens.slint";
+
+// A destination's button: the app's own, round, with the current one's glyph
+// in white on a disc in the accent drawn over it.
+component Destination inherits Rectangle {
+    in property <image> icon;
+    in property <string> name;
+    in property <bool> current;
+    in property <length> glyph: 16px;
+    callback chosen();
+
+    SlotDestinationButton {
+        width: parent.width;
+        height: parent.height;
+        border-radius: self.height / 2;
+        ghost: true;
+        icon: root.icon;
+        icon-size: root.glyph;
+        icon-color: Apple.on-glass;
+        hover-background: Apple.tertiary-fill;
+        active: root.current;
+        active-background: Apple.tertiary-fill;
+        tooltip-text: root.name;
+        current: root.current;
+        clicked => { root.chosen(); }
+    }
+
+    Rectangle {
+        width: min(parent.width, parent.height);
+        height: self.width;
+        border-radius: self.height / 2;
+        background: root.current ? Apple.control-accent : transparent;
+        animate background { duration: 100ms; easing: ease-out; enabled: MotionSettings.enabled; }
+
+        Image {
+            visible: root.current;
+            width: root.glyph;
+            height: root.glyph;
+            source: root.icon;
+            colorize: Apple.on-control-accent;
+            image-fit: contain;
+            accessible-role: none;
+        }
+    }
+}
+
+// A destination's row in the column, with its button in the middle.
+component ColumnDestination inherits Rectangle {
+    in property <image> icon;
+    in property <string> name;
+    in property <bool> current;
+    callback chosen();
+
+    height: RailMetrics.item-height;
+
+    Destination {
+        width: RailMetrics.button-width;
+        height: RailMetrics.button-height;
+        glyph: RailMetrics.icon-size;
+        icon: root.icon;
+        name: root.name;
+        current: root.current;
+        chosen => { root.chosen(); }
+    }
+}
+
+// The slot around the workspaces in the Apple-style look
+// (docs/design-system.md, Looks): a pointer layout's destinations. While the
+// open workspace's sidebar shows, they are a capsule of glass in its head, on
+// the line of the toolbars beside it, and the workspaces have the window's
+// whole width. While none shows, they are a column of round buttons at the
+// window's edge, which the workspaces make room for. The buttons are the app's
+// own, told here what the window said of them.
+// With the tabs switched off the window has no bar (TabStripMetrics), and a
+// frame of the app's own has its window buttons up here: the capsule stands
+// after them and the column under them.
+// While AppKit draws the sidebar behind the window (SidebarMaterial), the slot
+// has the content's color under everything else of the workspaces, so that no
+// more of the window is clear than the sidebar.
+export component SwitcherSlot inherits Rectangle {
+    in property <bool> compact;
+    // The width the workspaces and the rail have together.
+    in property <length> full-width;
+    in property <string> active-view;
+    // The window knows whether the open workspace's sidebar shows, and it does.
+    in property <bool> sidebar-known;
+    in property <bool> sidebar-shown;
+    // A dialog of the open workspace dims all of it.
+    in property <bool> dimmed;
+    in property <string> mail-name;
+    in property <string> calendar-name;
+    in property <string> files-name;
+    in property <string> contacts-name;
+    in property <string> settings-name;
+    callback select-view(string);
+    callback open-settings();
+
+    // A sidebar the window doesn't know of shows once it is half open.
+    private property <bool> panel: root.sidebar-known ? root.sidebar-shown
+        : SidebarMaterial.pane-width > LayoutMetrics.sidebar-width / 2;
+    private property <bool> in-panel: !root.compact && root.panel;
+    private property <bool> in-column: !root.compact && !root.panel;
+    // A capsule's button, and the glass around the five of them, which is as
+    // tall as a toolbar's.
+    private property <length> cell-width: 34px;
+    private property <length> cell-height: 30px;
+    private property <length> rim: 3px;
+
+    x: root.in-column ? LayoutMetrics.product-rail-width : 0px;
+    animate x { duration: 220ms; easing: ease-out; enabled: MotionSettings.movement; }
+    // The width follows the place as it moves, and the window at once.
+    width: root.full-width - self.x;
+
+    init => {
+        SidebarMaterial.compact = root.compact;
+        SidebarMaterial.start = root.x;
+    }
+    changed compact => { SidebarMaterial.compact = root.compact; }
+    changed x => { SidebarMaterial.start = root.x; }
+
+    if SidebarMaterial.live : Rectangle {
+        x: SidebarMaterial.width;
+        width: max(0px, parent.width - self.x);
+        height: parent.height;
+        background: AppTheme.page-bg;
+        accessible-role: none;
+    }
+
+    @children
+
+    if root.in-panel : Rectangle {
+        // The sidebar's head is as tall as the toolbars beside it.
+        x: 0px;
+        y: 0px;
+        width: LayoutMetrics.sidebar-width;
+        height: LayoutMetrics.desktop-mail-toolbar-height;
+
+        private property <length> start: max(SidebarMetrics.panel-margin + SidebarMetrics.action-inset, clearance.leading);
+        // After the window's buttons the capsule has what is left of the
+        // sidebar, and its buttons narrow to that.
+        private property <length> cell: min(root.cell-width,
+            Math.floor((self.width - SidebarMetrics.panel-margin - SidebarMetrics.action-inset
+                - self.start - 2 * root.rim) / 5px) * 1px);
+
+        clearance := WindowControlsClearance { width: parent.width; height: parent.height; }
+
+        // A dialog of the workspace dims only what is under the capsule. The
+        // capsule is dimmed here, on a sidebar that isn't.
+        if root.dimmed : Rectangle {
+            x: parent.start;
+            y: (parent.height - self.height) / 2;
+            width: 5 * parent.cell + 2 * root.rim;
+            height: root.cell-height + 2 * root.rim;
+            border-radius: self.height / 2;
+            background: AppTheme.sidebar-tint;
+            accessible-role: none;
+        }
+
+        SidebarGlass {
+            x: parent.start;
+            y: (parent.height - self.height) / 2;
+            width: 5 * parent.cell + 2 * root.rim;
+            height: root.cell-height + 2 * root.rim;
+        }
+
+        HorizontalLayout {
+            x: parent.start + root.rim;
+            y: (parent.height - root.cell-height) / 2;
+            width: 5 * parent.cell;
+            height: root.cell-height;
+
+            Destination {
+                icon: Icons.mail;
+                name: root.mail-name;
+                current: root.active-view == "mail";
+                chosen => { root.select-view("mail"); }
+            }
+
+            Destination {
+                icon: Icons.calendar;
+                name: root.calendar-name;
+                current: root.active-view == "calendar";
+                chosen => { root.select-view("calendar"); }
+            }
+
+            Destination {
+                icon: Icons.files;
+                name: root.files-name;
+                current: root.active-view == "files";
+                chosen => { root.select-view("files"); }
+            }
+
+            Destination {
+                icon: Icons.contacts;
+                name: root.contacts-name;
+                current: root.active-view == "contacts";
+                chosen => { root.select-view("contacts"); }
+            }
+
+            Destination {
+                icon: Icons.gear;
+                name: root.settings-name;
+                current: root.active-view == "settings";
+                chosen => { root.open-settings(); }
+            }
+        }
+
+        if root.dimmed : BackdropPiece {
+            x: parent.start;
+            y: (parent.height - self.height) / 2;
+            width: 5 * parent.cell + 2 * root.rim;
+            height: root.cell-height + 2 * root.rim;
+            border-radius: self.height / 2;
+        }
+    }
+
+    if root.in-column && SidebarMaterial.live : Rectangle {
+        x: -LayoutMetrics.product-rail-width;
+        width: LayoutMetrics.product-rail-width;
+        height: parent.height;
+        background: AppTheme.page-bg;
+        accessible-role: none;
+    }
+
+    if root.in-column : VerticalLayout {
+        // Beside the workspaces, in the room they leave at the window's edge,
+        // and under the window's buttons where the frame has them up here.
+        x: -LayoutMetrics.product-rail-width;
+        y: 0px;
+        width: LayoutMetrics.product-rail-width;
+        height: parent.height;
+        padding-top: WindowChrome.controls-visible && !WindowChrome.top-bar && WindowChrome.leading-width > 0px
+            ? WindowChrome.band-height : RailMetrics.padding-top;
+        padding-bottom: RailMetrics.padding-bottom;
+        spacing: RailMetrics.spacing;
+
+        ColumnDestination {
+            icon: Icons.mail;
+            name: root.mail-name;
+            current: root.active-view == "mail";
+            chosen => { root.select-view("mail"); }
+        }
+
+        ColumnDestination {
+            icon: Icons.calendar;
+            name: root.calendar-name;
+            current: root.active-view == "calendar";
+            chosen => { root.select-view("calendar"); }
+        }
+
+        ColumnDestination {
+            icon: Icons.files;
+            name: root.files-name;
+            current: root.active-view == "files";
+            chosen => { root.select-view("files"); }
+        }
+
+        ColumnDestination {
+            icon: Icons.contacts;
+            name: root.contacts-name;
+            current: root.active-view == "contacts";
+            chosen => { root.select-view("contacts"); }
+        }
+
+        Rectangle { vertical-stretch: 1; }
+
+        ColumnDestination {
+            icon: Icons.gear;
+            name: root.settings-name;
+            current: root.active-view == "settings";
+            chosen => { root.open-settings(); }
+        }
+    }
+}

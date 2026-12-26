@@ -1,0 +1,57 @@
+diff --git a/crates/i-slint-backend-winit/composed_space.rs b/crates/i-slint-backend-winit/composed_space.rs
+new file mode 100644
+index 000000000..943f082a9
+--- /dev/null
++++ b/crates/i-slint-backend-winit/composed_space.rs
+@@ -0,0 +1,21 @@
++// Copyright © SixtyFPS GmbH <info@slint.dev>
++// SPDX-License-Identifier: GPL-3.0-only OR LicenseRef-Slint-Royalty-free-2.0 OR LicenseRef-Slint-Software-3.0
++
++/// Whether winit composes accents itself, with xkbcommon.
++const XKB: bool = cfg!(unix) && !cfg!(any(target_vendor = "apple", target_os = "android"));
++
++/// What the space key types: a space, the accent of the dead key before it, or nothing while a
++/// sequence of the Compose key goes on. `text` is the text of the key event.
++///
++/// With xkbcommon a press has no text only when it belongs to a sequence. Ctrl, Alt and Super
++/// leave the text as it is, and repeats and releases are never composed.
++///
++/// Always a space on Apple systems, where the space key with Option gives a no-break space.
++pub fn text_of_space(text: Option<&str>, pressed: bool) -> &str {
++    match text {
++        _ if cfg!(target_vendor = "apple") => " ",
++        None if XKB && pressed => "",
++        Some(text) if !text.is_empty() && !text.chars().any(char::is_control) => text,
++        _ => " ",
++    }
++}
+diff --git a/crates/i-slint-backend-winit/lib.rs b/crates/i-slint-backend-winit/lib.rs
+index 0a6f1e3b0..3465860b4 100644
+--- a/crates/i-slint-backend-winit/lib.rs
++++ b/crates/i-slint-backend-winit/lib.rs
+@@ -30,6 +30,7 @@ use winit::event_loop::ActiveEventLoop;
+ 
+ #[cfg(not(target_arch = "wasm32"))]
+ mod clipboard;
++mod composed_space;
+ mod drag_resize_window;
+ mod winit_compat;
+ mod winitwindowadapter;
+diff --git a/crates/i-slint-backend-winit/winitwindowadapter.rs b/crates/i-slint-backend-winit/winitwindowadapter.rs
+index 1fb77e073..e2bc5c196 100644
+--- a/crates/i-slint-backend-winit/winitwindowadapter.rs
++++ b/crates/i-slint-backend-winit/winitwindowadapter.rs
+@@ -1889,6 +1889,13 @@ impl WinitWindowAdapter {
+                 }
+                 #[allow(unused_mut)]
+                 let mut text = to_slint_key(event, &key_code);
++                if key_code == Key::Named(winit::keyboard::NamedKey::Space) {
++                    text = crate::composed_space::text_of_space(
++                        event.text.as_deref(),
++                        event.state.is_pressed(),
++                    )
++                    .into();
++                }
+ 
+                 #[cfg(target_os = "windows")]
+                 let text_without_modifiers = {

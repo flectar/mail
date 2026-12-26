@@ -1,0 +1,134 @@
+diff --git a/crates/fontique/src/backend/android.rs b/crates/fontique/src/backend/android.rs
+index fd9e7356..319164bc 100644
+--- a/crates/fontique/src/backend/android.rs
++++ b/crates/fontique/src/backend/android.rs
+@@ -14,11 +14,14 @@ use std::path::Path;
+ use hashbrown::HashMap;
+ use roxmltree::{Document, Node};
+ 
++use crate::SourceKind;
++
+ use super::{
+     FallbackKey, FamilyId, FamilyInfo, FamilyNameMap, GenericFamily, GenericFamilyMap, Language,
+     Script, scan,
+ };
+ 
++mod android_files;
+ mod android_locale;
+ 
+ // TODO: Use actual generic families here, where available, when fonts.xml is properly parsed.
+@@ -82,6 +85,18 @@ impl SystemFonts {
+                     .attribute("version")
+                     .is_some_and(|v| usize::from_str(v).is_ok_and(|x| x >= 21))
+             {
++                let mut files = android_files::FontFiles::default();
++                if android_files::only_files(root) {
++                    for (id, family) in &family_map {
++                        for font in family.fonts() {
++                            if let SourceKind::Path(path) = font.source().kind()
++                                && let Some(file) = path.file_name().and_then(|f| f.to_str())
++                            {
++                                files.insert(file, font.index(), *id);
++                            }
++                        }
++                    }
++                }
+                 for child in root.children() {
+                     match child.tag_name().name() {
+                         "alias" => {
+@@ -110,7 +125,7 @@ impl SystemFonts {
+                                 }
+                             } else if let Some(langs) = child
+                                 .attribute("lang")
+-                                .map(|s| s.split(',').collect::<Vec<&str>>())
++                                .map(|s| android_files::langs(s).collect::<Vec<&str>>())
+                             {
+                                 let (_has_for, hasnt_for): (Vec<Node<'_, '_>>, Vec<Node<'_, '_>>) =
+                                     child
+@@ -118,16 +133,21 @@ impl SystemFonts {
+                                         .partition(|c| c.attribute("fallbackFor").is_some());
+                                 {
+                                     // general fallback families
+-                                    let (ps_named, _ps_unnamed): (
++                                    let (ps_named, ps_unnamed): (
+                                         Vec<Node<'_, '_>>,
+                                         Vec<Node<'_, '_>>,
+                                     ) = hasnt_for
+                                         .iter()
+                                         .partition(|c| c.attribute("postScriptName").is_some());
+ 
+-                                    if let Some(family) = ps_named.iter().find_map(|x| {
+-                                        postscript_names.get(x.attribute("postScriptName").unwrap())
+-                                    }) {
++                                    if let Some(family) = ps_named
++                                        .iter()
++                                        .find_map(|x| {
++                                            postscript_names
++                                                .get(x.attribute("postScriptName").unwrap())
++                                        })
++                                        .or_else(|| files.family(&ps_unnamed))
++                                    {
+                                         for lang in langs {
+                                             if let Some(scr) = lang.strip_prefix("und-") {
+                                                 // Undefined lang for script-only fallbacks
+@@ -158,9 +178,6 @@ impl SystemFonts {
+                                             }
+                                         }
+                                     }
+-
+-                                    // TODO: handle mapping to family names from file names
+-                                    //       when postScriptName is unavailable.
+                                 }
+ 
+                                 // family-specific fallback families, currently unimplemented
+diff --git a/crates/fontique/src/backend/android_files.rs b/crates/fontique/src/backend/android_files.rs
+new file mode 100644
+index 00000000..b30212b6
+--- /dev/null
++++ b/crates/fontique/src/backend/android_files.rs
+@@ -0,0 +1,45 @@
++// SPDX-License-Identifier: Apache-2.0 OR MIT
++
++use super::FamilyId;
++use roxmltree::Node;
++use std::{collections::HashMap, string::String, vec::Vec};
++
++/// Whether `fonts.xml` names its fonts only by file, as it does up to
++/// Android 11. Android 12 added `postScriptName`.
++pub(super) fn only_files(familyset: Node<'_, '_>) -> bool {
++    !familyset
++        .descendants()
++        .any(|node| node.has_attribute("postScriptName"))
++}
++
++/// The installed families by font file name and index in that file.
++#[derive(Default)]
++pub(super) struct FontFiles(HashMap<String, Vec<(u32, FamilyId)>>);
++
++impl FontFiles {
++    pub(super) fn insert(&mut self, file: &str, index: u32, family: FamilyId) {
++        self.0.entry(file.into()).or_default().push((index, family));
++    }
++
++    /// The family of the first `<font>` in `nodes` that is installed.
++    pub(super) fn family(&self, nodes: &[Node<'_, '_>]) -> Option<&FamilyId> {
++        nodes.iter().find_map(|node| {
++            // Line breaks can surround the name.
++            let faces = self.0.get(node.text()?.trim())?;
++            let index = match node.attribute("index") {
++                Some(index) => index.parse().ok()?,
++                None => 0,
++            };
++            faces
++                .iter()
++                .find(|(face, _)| *face == index)
++                .map(|(_, family)| family)
++        })
++    }
++}
++
++/// The languages of a family. Android 9 separates them with a space, later
++/// versions with a comma.
++pub(super) fn langs(lang: &str) -> impl Iterator<Item = &str> {
++    lang.split([',', ' ']).filter(|lang| !lang.is_empty())
++}

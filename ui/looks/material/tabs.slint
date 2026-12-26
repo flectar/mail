@@ -1,0 +1,15 @@
+// The slots of the tab strip in the Material look (docs/design-system.md,
+// Looks): nothing of their own. A look whose tabs stand in a track draws it
+// in the first, behind the tabs. One whose new-tab button floats draws in the
+// second what the button floats on, from what the button says of the pointer.
+// This look draws neither, so both are gone from what it builds.
+export component TabsSlot inherits Rectangle {
+    @children
+}
+
+export component NewTabSlot inherits Rectangle {
+    in property <bool> hovered;
+    in property <bool> pressed;
+
+    @children
+}
