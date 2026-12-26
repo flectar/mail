@@ -116,6 +116,21 @@ pub fn list_configs(conn: &Connection) -> Result<Vec<AccountConfig>> {
     Ok(rows)
 }
 
+/// The accounts with a server, in their order, each with its sync state.
+pub fn sync_states(conn: &Connection) -> Result<Vec<(i64, String)>> {
+    let mut stmt = conn.prepare(
+        "SELECT id, sync_state FROM accounts
+         WHERE sync_state <> ?1 AND mail_protocol <> 'local'
+         ORDER BY sort_order, id",
+    )?;
+    let rows = stmt
+        .query_map(params![CREDENTIAL_SETUP_STATE], |row| {
+            Ok((row.get(0)?, row.get(1)?))
+        })?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    Ok(rows)
+}
+
 /// When the account was added to this device.
 pub fn created_at(conn: &Connection, id: i64) -> Result<i64> {
     Ok(conn.query_row(

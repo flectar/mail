@@ -252,6 +252,11 @@ async fn actor(
                     waiters.extend(complete);
                     contacts_due = true;
                 }
+                SyncCmd::NetworkBack => {
+                    // A connection from before may be dead.
+                    session = None;
+                    contacts_due = true;
+                }
                 _ => {}
             }
         }
@@ -407,6 +412,7 @@ async fn actor(
         // The next check as the account's settings say, varied a little so
         // accounts don't check together; none when it checks only when asked.
         let interval = check_interval(&ctx.db, &config.settings).await;
+        let refused = matches!(outcome, Err(CoreError::Auth(_) | CoreError::NeedsReauth));
         let (connected, delay) = match outcome {
             Ok((connected, actions_remaining)) => {
                 retry.reset();
@@ -467,6 +473,8 @@ async fn actor(
         }
         let mut downloading = connected.is_some();
         let mut listing = connected.is_some();
+        // The network came back, so the connection may be dead.
+        let mut fresh = false;
         loop {
             // Contacts, body downloads and attachment listing fill idle time
             // and give way as soon as anything else needs the actor: contacts
@@ -528,6 +536,16 @@ async fn actor(
             match wake {
                 Wake::Shutdown => return,
                 Wake::Sync { contacts } => contacts_due |= contacts || contacts_failed,
+                Wake::Returned => {
+                    fresh = true;
+                    // An account that checks only when asked, or whose
+                    // sign-in was refused, goes on waiting. Its next pass
+                    // connects again.
+                    if refused || (interval.is_none() && connected.is_some()) {
+                        continue;
+                    }
+                    contacts_due = true;
+                }
                 // Mail is as it was. Without a connection, a pass makes one.
                 Wake::Contacts => {
                     contacts_due = true;
@@ -546,7 +564,7 @@ async fn actor(
             }
             break;
         }
-        session = connected;
+        session = connected.filter(|_| !fresh);
     }
 }
 
@@ -557,6 +575,8 @@ enum Wake {
     Sync {
         contacts: bool,
     },
+    /// The network came back.
+    Returned,
     /// Contacts changed, or were asked for, and mail is as it was.
     Contacts,
 }
@@ -605,6 +625,7 @@ async fn next_wake(
                     waiters.extend(complete);
                     Wake::Sync { contacts: true }
                 }
+                Some(SyncCmd::NetworkBack) => Wake::Returned,
                 Some(_) => Wake::Sync { contacts: false },
             },
             Some(done) = contacts.rx.recv() => {

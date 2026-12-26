@@ -14,6 +14,7 @@ mod calendar_mail;
 pub mod carddav;
 mod cleanup;
 pub mod config;
+pub mod connectivity;
 pub mod contact_name;
 pub mod db;
 pub mod device_sync;
@@ -1586,6 +1587,8 @@ pub struct Core {
     /// Whether downloading ahead of time waits on a metered connection
     /// (#253).
     metered: Arc<net::metered::Metered>,
+    /// What the system tells of the network and of sleep.
+    connectivity: Arc<connectivity::Connectivity>,
     /// The bodies the reader asked for that couldn't be downloaded (#1116).
     body_failures: Arc<sync::body_failures::BodyFailures>,
     /// The bodies the reader asked for that wait until their account's worker
@@ -1893,6 +1896,7 @@ impl Core {
             transfers: Arc::new(tokio::sync::Notify::new()),
             prefetch: Arc::new(tokio::sync::Notify::new()),
             metered,
+            connectivity: Arc::default(),
             body_failures: Arc::default(),
             waiting_bodies: Arc::default(),
             device_sync: Arc::new(device_sync::Service::new()),
@@ -2163,6 +2167,9 @@ impl Core {
             let c = core.clone();
             tokio::spawn(async move { c.device_sync_loop().await });
         }
+
+        // The accounts check for mail as soon as the network is back.
+        tokio::spawn(core.clone().connectivity_loop());
 
         // Trash and Junk emptied of what sat there too long, as the user set,
         // and finished actions forgotten after a week.
@@ -6318,6 +6325,11 @@ impl Core {
         events::sync_diagnostic("refresh", account_id, "requested");
         let receivers = {
             let handles = self.handles.read().await;
+            for id in handles.keys() {
+                if account_ids.is_none_or(|ids| ids.contains(id)) {
+                    self.pace.note_asked(*id);
+                }
+            }
             match account_ids {
                 Some(ids) => {
                     let receivers = ids
@@ -16868,20 +16880,6 @@ impl Core {
         Ok(value)
     }
 
-    /// Tell how this device finds out whether its connection is metered,
-    /// such as a phone's mobile data (#253). Downloading ahead of time
-    /// waits on one when the device chose so.
-    pub async fn set_metered_probe(&self, probe: net::metered::Probe) {
-        self.metered.set_probe(probe);
-        self.downloads_may_go_on().await;
-    }
-
-    /// The platform says the connection changed between metered and not:
-    /// downloads that waited go on at once (#253).
-    pub async fn metered_changed(&self) {
-        self.downloads_may_go_on().await;
-    }
-
     /// Whether downloading ahead of time waits now, on a metered connection.
     pub fn downloads_wait(&self) -> bool {
         self.metered.downloads_wait()
@@ -20383,10 +20381,14 @@ mod sync_accounts_tests {
             asked
         };
 
+        // Their push connections learn of it too.
+        let (mut first, mut second) = (core.pace.asked(1), core.pace.asked(2));
         core.sync_accounts(Some(&[2])).await.unwrap();
         assert_eq!(take(), [2]);
+        assert!(!first.take() && second.take());
         core.sync_accounts(None).await.unwrap();
         assert_eq!(take(), [1, 2]);
+        assert!(first.take() && second.take());
         // An account still waiting for its sign-in has no worker to ask.
         core.sync_accounts(Some(&[1, 9])).await.unwrap();
         assert_eq!(take(), [1]);
