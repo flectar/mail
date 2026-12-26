@@ -1,5 +1,5 @@
 diff --git a/crates/blitz-dom/src/layout/table.rs b/crates/blitz-dom/src/layout/table.rs
-index 97c683a556..ca314c7a58 100644
+index a7b9afabc5..8afb0c8c8b 100644
 --- a/crates/blitz-dom/src/layout/table.rs
 +++ b/crates/blitz-dom/src/layout/table.rs
 @@ -27,6 +27,7 @@ use taffy::{
@@ -65,7 +65,7 @@ index 97c683a556..ca314c7a58 100644
      }
      let TableCollector {
          row: row_count,
-@@ -1014,27 +1008,148 @@ pub(crate) fn build_table_context(
+@@ -1020,27 +1014,148 @@ pub(crate) fn build_table_context(
      )
  }
  
@@ -229,7 +229,7 @@ index 97c683a556..ca314c7a58 100644
  }
  
  /// Collect `<col>` elements (and `display: table-column` elements) along with their
-@@ -1359,167 +1474,147 @@ impl TableCollector {
+@@ -1365,167 +1480,147 @@ impl TableCollector {
          }
      }
  
@@ -518,7 +518,7 @@ index 97c683a556..ca314c7a58 100644
          let node = &mut doc.nodes[node_id];
          // https://html.spec.whatwg.org/multipage/tables.html#forming-a-table
          let colspan: u16 = use_spans
-@@ -1591,7 +1686,8 @@ impl TableCollector {
+@@ -1597,7 +1692,8 @@ impl TableCollector {
              end: style_helpers::span(rowspan),
          };
          if rowspan == 1 && style.size.height.tag() == taffy::CompactLength::LENGTH_TAG {

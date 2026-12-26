@@ -275,7 +275,7 @@ index 2d99869..108cd0f 100644
      }
  }
 diff --git a/crates/blitz-dom/src/layout/table.rs b/crates/blitz-dom/src/layout/table.rs
-index 4d4942e..2a7eb77 100644
+index e97856a..38c5eb6 100644
 --- a/crates/blitz-dom/src/layout/table.rs
 +++ b/crates/blitz-dom/src/layout/table.rs
 @@ -1,7 +1,7 @@
@@ -362,7 +362,7 @@ index 4d4942e..2a7eb77 100644
                  };
                  let (rows_n, cols_n) = (borders.rows, borders.columns);
                  let start_border = outer(
-@@ -1157,6 +1177,7 @@ fn resolve_collapsed_borders(
+@@ -1163,6 +1183,7 @@ fn resolve_collapsed_borders(
      groups: &[(u16, u16, [BorderCandidate; 4])],
      column_borders: &ColumnBorders,
      table_borders: &[BorderCandidate; 4],
@@ -370,7 +370,7 @@ index 4d4942e..2a7eb77 100644
  ) -> CollapsedBorders {
      const EMPTY: u32 = u32::MAX;
      // The physical sides at the start and end of each row.
-@@ -1283,6 +1304,7 @@ fn resolve_collapsed_borders(
+@@ -1289,6 +1310,7 @@ fn resolve_collapsed_borders(
          columns,
          horizontal,
          vertical,
@@ -378,7 +378,7 @@ index 4d4942e..2a7eb77 100644
      };
  
      for cell in cells.iter_mut() {
-@@ -1290,8 +1312,11 @@ fn resolve_collapsed_borders(
+@@ -1296,8 +1318,11 @@ fn resolve_collapsed_borders(
          let last_row = first_row + usize::from(cell.rowspan);
          let last_column = first_column + usize::from(cell.colspan);
          let widest = |edges: &mut dyn Iterator<Item = Option<&CollapsedEdge>>,
@@ -392,7 +392,7 @@ index 4d4942e..2a7eb77 100644
          };
          let start_half = widest(
              &mut (first_row..last_row).map(|r| borders.vertical(r, first_column)),
-@@ -2706,8 +2731,11 @@ mod tests {
+@@ -2712,8 +2737,11 @@ mod tests {
              source: NodeId::from_u64(0),
              side: TOP as u8,
          };

@@ -1,8 +1,8 @@
 diff --git a/crates/blitz-dom/src/layout/table.rs b/crates/blitz-dom/src/layout/table.rs
-index 61bff297fa..4d4942e931 100644
+index 0cc8a6fe27..abc9e85df9 100644
 --- a/crates/blitz-dom/src/layout/table.rs
 +++ b/crates/blitz-dom/src/layout/table.rs
-@@ -170,6 +170,13 @@ impl Clone for CellLayoutStyle {
+@@ -171,6 +171,13 @@ impl Clone for CellLayoutStyle {
  }
  
  impl TableCell {
@@ -16,7 +16,7 @@ index 61bff297fa..4d4942e931 100644
      /// The cell's layout style for its current primary style. Only the cell's
      /// own layout sees it; painting and style sharing keep the primary style.
      ///
-@@ -944,12 +951,7 @@ pub(crate) fn build_table_context(
+@@ -958,12 +965,7 @@ pub(crate) fn build_table_context(
      for cell in &cells {
          doc.nodes[cell.node_id].clear_layout_cache();
      }
@@ -30,7 +30,7 @@ index 61bff297fa..4d4942e931 100644
      let layout_children = cells
          .iter()
          .map(|cell| cell.node_id)
-@@ -2332,7 +2334,10 @@ impl TableTreeWrapper<'_, '_> {
+@@ -2461,7 +2463,10 @@ impl TableTreeWrapper<'_, '_> {
      /// Resolves the cells' percentage padding against the table's content
      /// box, as Blink does: its border-box `width` less its border and padding,
      /// though not its border spacing, which the grid's padding also holds.
@@ -42,7 +42,7 @@ index 61bff297fa..4d4942e931 100644
          let basis = width.map(|width| {
              let padding = self
                  .ctx
-@@ -2347,7 +2352,14 @@ impl TableTreeWrapper<'_, '_> {
+@@ -2476,7 +2481,14 @@ impl TableTreeWrapper<'_, '_> {
              let spacing = 2.0 * self.ctx.column_gap;
              (width - padding.left - padding.right - border.left - border.right + spacing).max(0.0)
          });
@@ -58,7 +58,7 @@ index 61bff297fa..4d4942e931 100644
      }
  
      /// Decides how far authored cell widths are minimums in a layout of the
-@@ -2360,7 +2372,11 @@ impl TableTreeWrapper<'_, '_> {
+@@ -2489,7 +2501,11 @@ impl TableTreeWrapper<'_, '_> {
      /// from its min-content width toward its max-content width by the same
      /// fraction of the way, and past it in proportion to its max-content
      /// width, rather than by equal amounts as grid tracks do.
