@@ -88,7 +88,7 @@ impl Fixture {
             &self.config,
             std::slice::from_ref(resource),
             None,
-            false,
+            Extent::Part,
             false,
             None,
             Arrivals::None,
