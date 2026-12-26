@@ -102,7 +102,8 @@ type WaitingChange = Box<dyn FnOnce(&Rc<ComposeSession>)>;
 /// What sending asks before the message goes, and what it was asked for.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct SendQuestion {
-    /// "subject" or "attachment", as [`ComposeSession::send_check`] says.
+    /// "files" for those that aren't here, or "subject" or "attachment", as
+    /// [`ComposeSession::send_check`] says.
     check: &'static str,
     /// The time picked for the message, or `None` to send it now.
     send_at: Option<i64>,
@@ -133,6 +134,8 @@ pub(super) struct ComposeSession {
     next_link: Cell<u64>,
     /// Files of the forwarded message that aren't here yet, which sending waits for.
     originals: RefCell<Vec<originals::Original>>,
+    /// The network came back while some of them were on their way.
+    network_came_back: Cell<bool>,
     link_timer: Timer,
     /// Bumped when the message is cleared, so a file picker or a download of
     /// the original's files that finishes later attaches to nothing.
@@ -235,6 +238,8 @@ pub(super) struct ComposeSession {
     disposed: Cell<bool>,
     /// What sending asks, while its question is open.
     send_question: Cell<Option<SendQuestion>>,
+    /// The files the user said it may go out without.
+    sent_without: RefCell<Vec<String>>,
     /// When the message reminds the user unless someone replies.
     remind_at: Cell<Option<i64>>,
     /// What to do with a reply from the reader once the account's settings
@@ -1026,6 +1031,38 @@ fn open_composer(ui: &ComposerUi<'_>) {
     ui.set_open(true);
 }
 
+/// A file's name on one line, cut in its middle when it's long, so that its extension stays.
+fn short_name(name: &str) -> String {
+    use unicode_segmentation::UnicodeSegmentation;
+    const START: usize = 18;
+    const END: usize = 9;
+    let name = name.replace(char::is_control, " ");
+    let letters: Vec<_> = name.graphemes(true).collect();
+    if letters.len() <= START + 1 + END {
+        return name;
+    }
+    let start = letters[..START].concat();
+    let end = letters[letters.len() - END..].concat();
+    format!("{}…{}", start.trim_end(), end.trim_start())
+}
+
+/// What the question before sending says of the files `names`: how many, the first three, and
+/// whether one of them may still come.
+fn send_check_files(names: &[String], retry: bool) -> SendCheckFiles {
+    let count = |number: usize| i32::try_from(number).unwrap_or(i32::MAX);
+    let shown: Vec<_> = names
+        .iter()
+        .take(3)
+        .map(|name| short_name(name))
+        .collect();
+    SendCheckFiles {
+        count: count(names.len()),
+        more: count(names.len() - shown.len()),
+        names: shown.join("\n").into(),
+        retry,
+    }
+}
+
 /// Everything a composer shows, for a message moving to another window.
 fn copy_composer(from: &ComposerUi<'_>, to: &ComposerUi<'_>) {
     to.set_mode(from.get_mode());
@@ -1043,6 +1080,7 @@ fn copy_composer(from: &ComposerUi<'_>, to: &ComposerUi<'_>) {
     to.set_attachment_size(from.get_attachment_size());
     to.set_attaching_files(from.get_attaching_files());
     to.set_links(from.get_links());
+    to.set_missing(from.get_missing());
     to.set_link_sharing(from.get_link_sharing());
     to.set_plain_text(from.get_plain_text());
     to.set_translate_shown(from.get_translate_shown());
@@ -1247,6 +1285,7 @@ impl Composers {
             links: RefCell::default(),
             next_link: Cell::new(0),
             originals: RefCell::default(),
+            network_came_back: Cell::new(false),
             link_timer: Timer::default(),
             generation: Cell::new(0),
             document: RefCell::default(),
@@ -1298,6 +1337,7 @@ impl Composers {
             plain_as_original: Cell::new(false),
             disposed: Cell::new(false),
             send_question: Cell::new(None),
+            sent_without: RefCell::default(),
             remind_at: Cell::new(None),
             reply_step: Cell::new(None),
             under: RefCell::default(),
@@ -2439,6 +2479,8 @@ impl ComposeSession {
         ui.set_editor_tiles(ModelRc::default());
         apply_compose_files(&ui, &[]);
         ui.set_links(ModelRc::default());
+        ui.set_missing(ComposeMissing::default());
+        ui.set_files_added(0);
         ui.set_attaching_files(false);
         photos::apply_photos(&ui, &photos::PhotoSummary::default());
         ui.set_plain_text(false);
@@ -2617,6 +2659,7 @@ impl ComposeSession {
         let (from, to) = (window.ui(), main.ui());
         to.set_send_check(from.get_send_check());
         to.set_send_check_keyword(from.get_send_check_keyword());
+        to.set_send_check_files(from.get_send_check_files());
         to.set_send_check_open(from.get_send_check_open());
         to.set_minimized(false);
         to.set_maximized(false);
@@ -2777,6 +2820,7 @@ impl ComposeSession {
         // Files already shared stay so: a sent message links to them.
         self.links.borrow_mut().clear();
         self.originals.borrow_mut().clear();
+        self.network_came_back.set(false);
         self.link_timer.stop();
         self.templated.set(false);
         self.placeholder_warning.borrow_mut().clear();
@@ -3040,6 +3084,12 @@ impl ComposeSession {
         if let HostRef::Window(window) = &host {
             *self.window_picker.borrow_mut() = Some(when_picker::attach(window));
         }
+        let weak = self.reference();
+        ui.on_retry_files(move || {
+            if let Some(session) = weak.upgrade() {
+                session.retry_originals();
+            }
+        });
         let weak = self.reference();
         ui.on_answer_send_check(move |answer| {
             if let Some(session) = weak.upgrade() {
@@ -4586,6 +4636,7 @@ impl ComposeSession {
         }
         let carries_files = !self.files.borrow().is_empty()
             || !self.links.borrow().is_empty()
+            || !self.sent_without.borrow().is_empty()
             || self.document.borrow().images().next().is_some();
         if self.attachment_confirmed.get() || carries_files {
             return None;
@@ -4625,10 +4676,10 @@ impl ComposeSession {
         };
         match answer {
             "send" => {
-                if question.check == "subject" {
-                    self.subject_confirmed.set(true);
-                } else {
-                    self.attachment_confirmed.set(true);
+                match question.check {
+                    "files" => *self.sent_without.borrow_mut() = self.absent_files(),
+                    "subject" => self.subject_confirmed.set(true),
+                    _ => self.attachment_confirmed.set(true),
                 }
                 // The clock may have passed the time while the question was open.
                 let now = chrono::Local::now().timestamp_millis();
@@ -4642,6 +4693,11 @@ impl ComposeSession {
                 self.reset_send_checks();
                 self.pick_attachments();
             }
+            "retry" => {
+                self.reset_send_checks();
+                self.retry_originals();
+                self.retry_links();
+            }
             _ => self.reset_send_checks(),
         }
     }
@@ -4650,6 +4706,7 @@ impl ComposeSession {
         self.subject_confirmed.set(false);
         self.attachment_confirmed.set(false);
         self.send_question.set(None);
+        self.sent_without.borrow_mut().clear();
     }
 
     fn pick_attachments(self: &Rc<Self>) {
@@ -5265,23 +5322,21 @@ impl ComposeSession {
         if send && (self.photos.on() && self.photos.busy() || self.attaching.get() > 0) {
             return;
         }
-        // A file that couldn't go up by link holds the message back until it's removed.
-        if send && let Some(name) = self.failed_link() {
-            ui.set_notice(
-                UiMessage::detail("Remove {} to send the message.", name),
-                true,
-            );
-            return;
-        }
-        // So does a file of the forwarded message that couldn't be fetched, which is tried
-        // again meanwhile.
-        if send && let Some((name, _)) = self.failed_originals().into_iter().next() {
-            ui.set_notice(
-                UiMessage::detail("Remove {} to send the message.", name),
-                true,
-            );
-            self.retry_originals();
-            return;
+        // Files that couldn't go up by link, or be fetched from the forwarded message, stay
+        // behind only once the user says so.
+        if send {
+            let absent = self.absent_files();
+            if !absent.is_empty() && *self.sent_without.borrow() != absent {
+                let retry = self.missing_summary().retry || self.can_retry_links();
+                ui.set_send_check("files".into());
+                ui.set_send_check_files(send_check_files(&absent, retry));
+                ui.set_send_check_open(true);
+                self.send_question.set(Some(SendQuestion {
+                    check: "files",
+                    send_at,
+                }));
+                return;
+            }
         }
         // A message from a template says which placeholders it still has, and goes as it is
         // when sent again.
@@ -6481,7 +6536,7 @@ mod tests {
         }
     }
 
-    type Event = Box<dyn FnOnce() + Send>;
+    pub(super) type Event = Box<dyn FnOnce() + Send>;
     struct Events(std::sync::mpsc::Sender<Event>);
     impl slint::platform::EventLoopProxy for Events {
         fn quit_event_loop(&self) -> Result<(), slint::EventLoopError> {
@@ -6514,6 +6569,14 @@ mod tests {
     pub(super) fn setup_on(runtime: tokio::runtime::Runtime) -> Setup {
         let documents = documents::default_provider();
         setup_with(Windows::default(), documents, runtime)
+    }
+
+    /// [`setup`] with an event loop, which nobody runs: what is asked for stays on its way.
+    pub(super) fn setup_that_waits() -> (Setup, std::sync::mpsc::Receiver<Event>) {
+        let (events, received) = std::sync::mpsc::channel();
+        let documents = documents::default_provider();
+        let setup = setup_with(Windows(Some(events)), documents, current_thread());
+        (setup, received)
     }
 
     fn setup_with(

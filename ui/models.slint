@@ -765,12 +765,33 @@ export struct ComposeAttachment {
 }
 
 // A file the message sends by link: its name, and how its upload went. Or an
-// `attached` file of the forwarded message, which couldn't be fetched.
+// `attached` file of the forwarded message, which couldn't be fetched: `why` says
+// "sign-in", "unreachable", "failed" or "gone".
 export struct ComposeLink {
     name: string,
     detail: string,
     failed: bool,
     attached: bool,
+    why: string,
+}
+
+// The files of a forwarded message that couldn't be fetched: why, as ComposeLink says it,
+// for the `count` files the user can do most about, "" without any. `retry` when asking
+// again may bring some, and `trying` while it does.
+export struct ComposeMissing {
+    why: string,
+    count: int,
+    retry: bool,
+    trying: bool,
+}
+
+// The files a message would go out without: how many, the first `names`, one a line, how
+// many `more`, and whether asking again may bring some.
+export struct SendCheckFiles {
+    count: int,
+    names: string,
+    more: int,
+    retry: bool,
 }
 
 // A deliberately small contact shape for compose autocomplete. The core
