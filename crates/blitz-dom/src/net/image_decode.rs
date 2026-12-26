@@ -1,36 +1,36 @@
-use crate::node::{RasterImageData, RasterImageStrip};
+use crate::node::RasterImageData;
 use image::metadata::Orientation;
 use image::{DynamicImage, ImageDecoder, ImageFormat, ImageReader};
-use linebender_resource_handle::Blob;
-use std::{io::Cursor, sync::Arc};
+use std::io::Cursor;
 
 #[derive(Clone, Copy, Debug)]
 pub struct ImageDecodeLimits {
     pub max_source_dimension: u32,
     pub max_source_pixels: u64,
-    /// JPEGs and non-interlaced PNGs can be admitted at a larger source size:
-    /// JPEG uses native IDCT scaling and PNG streams and downscales row by row
-    /// before retaining pixels. Progressive/lossless JPEGs and interlaced PNGs
-    /// hold full-resolution state while decoding, so they stay at
-    /// `max_source_dimension` and `max_source_pixels`.
-    pub max_jpeg_source_dimension: u32,
-    pub max_jpeg_source_pixels: u64,
-    /// The largest pixel buffer a decode may allocate.
+    /// An image that is made smaller while it is read can be larger, as it is
+    /// never held whole. JPEGs are, by native IDCT scaling, and PNGs that
+    /// `png_reads_in_rows`. Progressive and lossless JPEGs keep
+    /// full-resolution coefficients while decoding, so they are held to
+    /// `max_source_pixels`.
+    pub max_reduced_source_dimension: u32,
+    pub max_reduced_source_pixels: u64,
+    /// The largest pixel buffer a decode of such an image may allocate.
     pub max_alloc: u64,
-    /// The widest a decoded image keeps, and the tallest each strip of it may
-    /// be, so every strip fits in the GPU renderer's image atlas.
+    /// The widest a decoded image stays. It may be taller, in strips.
     pub target_dimension: u32,
-    /// The most pixels a decoded image keeps across all of its strips.
-    /// Bounding the area rather than the height keeps tall images sharp for
-    /// the same memory.
+    /// The most pixels a decoded image keeps. Bounding the area rather than
+    /// the sides keeps tall and wide images sharp for the same memory.
     pub target_pixels: u64,
+    /// The most rows of a decoded image kept in one piece. A renderer then
+    /// only needs the strips that show.
+    pub strip_rows: u32,
 }
 
 impl ImageDecodeLimits {
     /// Bound decoding and retain intrinsic dimensions independently of pixels.
-    /// JPEG uses native IDCT scaling, non-interlaced PNG streams and reduces
-    /// row by row, and other formats are resized after their bounded decode.
-    /// The first frame is used for animated formats.
+    /// JPEG uses native IDCT scaling and most PNGs are reduced row by row;
+    /// other formats are resized after their bounded decode. The first frame
+    /// is used for animated formats.
     ///
     /// EXIF orientation is applied, as `image-orientation: from-image` is the
     /// CSS default, so the intrinsic size is that of the upright image.
@@ -38,21 +38,21 @@ impl ImageDecodeLimits {
         let mut reader = ImageReader::new(Cursor::new(bytes))
             .with_guessed_format()
             .map_err(|e| e.to_string())?;
-        let format = reader.format();
-        let is_jpeg = format == Some(ImageFormat::Jpeg);
-        let is_png = format == Some(ImageFormat::Png);
-        let (max_source_dimension, max_source_pixels) = if is_jpeg || is_png {
-            (self.max_jpeg_source_dimension, self.max_jpeg_source_pixels)
+        let is_jpeg = reader.format() == Some(ImageFormat::Jpeg);
+        let in_rows = png_reads_in_rows(bytes);
+        let mut limits = image::Limits::default();
+        limits.max_alloc = Some(self.max_alloc);
+        reader.limits(limits);
+        let mut decoder = reader.into_decoder().map_err(|e| e.to_string())?;
+        let (width, height) = decoder.dimensions();
+        let (max_source_dimension, max_source_pixels) = if is_jpeg || in_rows {
+            (
+                self.max_reduced_source_dimension,
+                self.max_reduced_source_pixels,
+            )
         } else {
             (self.max_source_dimension, self.max_source_pixels)
         };
-        let mut reader_limits = image::Limits::default();
-        reader_limits.max_image_width = Some(max_source_dimension);
-        reader_limits.max_image_height = Some(max_source_dimension);
-        reader_limits.max_alloc = Some(self.max_alloc);
-        reader.limits(reader_limits);
-        let mut decoder = reader.into_decoder().map_err(|e| e.to_string())?;
-        let (width, height) = decoder.dimensions();
         if width == 0
             || height == 0
             || width > max_source_dimension
@@ -66,69 +66,106 @@ impl ImageDecodeLimits {
         // Malformed metadata must not lose an otherwise valid image.
         let orientation = decoder.orientation().unwrap_or(Orientation::NoTransforms);
 
-        let target = self.stored_target_size(width, height, orientation);
-        if is_png
-            && orientation == Orientation::NoTransforms
-            && let Some(strips) = self.decode_png_strips(bytes, width, height, target)?
-        {
-            return Ok(RasterImageData::from_strips(
-                width, height, target.0, target.1, strips,
-            ));
-        }
-        let scaled = if is_jpeg && target != (width, height) {
-            self.decode_scaled_jpeg(bytes, width, height, target)?
-        } else if is_png {
-            self.decode_scaled_png(bytes, width, height, target)?
+        let source = (width, height);
+        let target = self.target_size_oriented(source, orientation);
+        let decoded = if in_rows && target != source {
+            // Its colour profile is not kept while the rows are read.
+            drop(decoder);
+            self.decode_png_rows(bytes, source, target)?
         } else {
-            None
-        };
-        let decoded = match scaled {
-            Some(image) => image,
-            None => {
-                let mut limits = image::Limits::default();
-                limits.max_image_width = Some(max_source_dimension);
-                limits.max_image_height = Some(max_source_dimension);
-                limits.max_alloc = Some(self.max_alloc);
-                decoder.set_limits(limits).map_err(|e| e.to_string())?;
-                // The general decoder allocates the whole source at once, and
-                // `set_limits` does not check that allocation. Other formats are
-                // already bounded by `max_source_pixels`; a JPEG or PNG admitted
-                // under the larger limits must fit `max_alloc` at full size.
-                if (is_jpeg || is_png) && decoder.total_bytes() > self.max_alloc {
-                    return Err("Image exceeds the document decoder's allocation limit".into());
+            let scaled_jpeg = if is_jpeg && target != source {
+                self.decode_scaled_jpeg(bytes, width, height, target)?
+            } else {
+                None
+            };
+            match scaled_jpeg {
+                Some(image) => image,
+                None => {
+                    let mut limits = image::Limits::default();
+                    limits.max_image_width = Some(max_source_dimension);
+                    limits.max_image_height = Some(max_source_dimension);
+                    limits.max_alloc = Some(self.max_alloc);
+                    decoder.set_limits(limits).map_err(|e| e.to_string())?;
+                    // The general decoder allocates the whole source at once, and
+                    // `set_limits` does not check that allocation. Other formats
+                    // are already bounded by `max_source_pixels`, and a PNG that
+                    // keeps its size by `target_pixels`; a JPEG admitted under
+                    // the larger limits must fit `max_alloc` at full size.
+                    if is_jpeg && decoder.total_bytes() > self.max_alloc {
+                        return Err("JPEG exceeds the document decoder's allocation limit".into());
+                    }
+                    DynamicImage::from_decoder(decoder).map_err(|e| e.to_string())?
                 }
-                DynamicImage::from_decoder(decoder).map_err(|e| e.to_string())?
             }
         };
         let mut decoded = downscale(decoded, target);
         decoded.apply_orientation(orientation);
-        let (width, height) = if swaps_axes(orientation) {
-            (height, width)
-        } else {
-            (width, height)
-        };
-
-        let pixel_width = decoded.width();
-        let pixel_height = decoded.height();
-        let strips = split_rgba_strips(
-            pixel_width,
-            pixel_height,
-            self.target_dimension,
+        Ok(RasterImageData::in_strips(
+            upright(source, orientation),
+            (decoded.width(), decoded.height()),
             decoded.into_rgba8().into_raw(),
-        );
-        Ok(RasterImageData::from_strips(
-            width,
-            height,
-            pixel_width,
-            pixel_height,
-            strips,
+            self.strip_rows,
         ))
     }
 
+    /// The size an image stored as `source` is decoded to before `orientation`
+    /// turns it upright.
+    pub fn target_size_oriented(self, source: (u32, u32), orientation: Orientation) -> (u32, u32) {
+        let (width, height) = upright(source, orientation);
+        upright(self.target_size(width, height), orientation)
+    }
+
+    /// Reduce a PNG to `target` while its rows are read, so that it is never
+    /// held whole.
+    fn decode_png_rows(
+        self,
+        bytes: &[u8],
+        source: (u32, u32),
+        target: (u32, u32),
+    ) -> Result<DynamicImage, String> {
+        if u64::from(target.0) * u64::from(target.1) * 4 > self.max_alloc {
+            return Err("PNG exceeds the document decoder's allocation limit".into());
+        }
+        let limits = png::Limits {
+            bytes: self.max_alloc.min(usize::MAX as u64) as usize,
+        };
+        let mut decoder = png::Decoder::new_with_limits(Cursor::new(bytes), limits);
+        decoder.set_ignore_text_chunk(true);
+        decoder.set_ignore_iccp_chunk(true);
+        decoder.set_transformations(png::Transformations::EXPAND);
+        let mut reader = decoder.read_info().map_err(|e| e.to_string())?;
+        let (color, depth) = reader.output_color_type();
+        let channels = color.samples();
+        let mut reducer = RowReducer::new(source, target);
+        for _ in 0..source.1 {
+            let row = reader
+                .next_row()
+                .map_err(|e| e.to_string())?
+                .ok_or("PNG ended before its last row")?;
+            // Rounded as `image` rounds 16 bits to 8.
+            let eight_bits =
+                |sample: &[u8; 2]| ((u32::from(u16::from_be_bytes(*sample)) + 128) / 257) as u8;
+            match depth {
+                png::BitDepth::Sixteen => {
+                    let samples = row.data().as_chunks::<2>().0;
+                    reducer.push(samples.chunks_exact(channels).map(|pixel| {
+                        let mut eight = [0; 4];
+                        for (to, from) in eight.iter_mut().zip(pixel) {
+                            *to = eight_bits(from);
+                        }
+                        to_rgba(&eight[..channels])
+                    }));
+                }
+                _ => reducer.push(row.data().chunks_exact(channels).map(to_rgba)),
+            }
+        }
+        image::RgbaImage::from_raw(target.0, target.1, reducer.pixels)
+            .map(DynamicImage::ImageRgba8)
+            .ok_or_else(|| "PNG rows do not fill the image".into())
+    }
+
     /// The largest size an upright `width` x `height` image is decoded to:
-    /// within both the atlas width and the pixel budget, keeping its aspect
-    /// ratio. Height may exceed `target_dimension` because tall images are
-    /// stored as horizontal strips of at most `target_dimension` rows.
+    /// within both the width and the pixel budget, keeping its aspect ratio.
     pub fn target_size(self, width: u32, height: u32) -> (u32, u32) {
         let (w, h) = (f64::from(width), f64::from(height));
         let scale = (f64::from(self.target_dimension) / w)
@@ -139,192 +176,6 @@ impl ImageDecodeLimits {
         }
         let fit = |side: f64| ((side * scale).floor() as u32).max(1);
         (fit(w), fit(h))
-    }
-
-    /// The decoded upright pixel size of a stored `width` x `height` image
-    /// after applying `orientation`.
-    pub fn target_size_oriented(
-        self,
-        width: u32,
-        height: u32,
-        orientation: Orientation,
-    ) -> (u32, u32) {
-        if swaps_axes(orientation) {
-            self.target_size(height, width)
-        } else {
-            self.target_size(width, height)
-        }
-    }
-
-    fn stored_target_size(self, width: u32, height: u32, orientation: Orientation) -> (u32, u32) {
-        let (upright_w, upright_h) = self.target_size_oriented(width, height, orientation);
-        if swaps_axes(orientation) {
-            (upright_h, upright_w)
-        } else {
-            (upright_w, upright_h)
-        }
-    }
-
-    /// Stream an upright sequential PNG directly into `RasterImageStrip`s so
-    /// neither the full-resolution source nor a second contiguous output copy
-    /// is ever held in memory.
-    fn decode_png_strips(
-        self,
-        bytes: &[u8],
-        width: u32,
-        height: u32,
-        (target_width, target_height): (u32, u32),
-    ) -> Result<Option<Vec<RasterImageStrip>>, String> {
-        let mut writer = StripWriter::new(target_width, target_height, self.target_dimension);
-        let streamed = self.stream_png_rows(
-            bytes,
-            width,
-            height,
-            (target_width, target_height),
-            |row| writer.push_row(row),
-        )?;
-        Ok(streamed.then(|| writer.finish()))
-    }
-
-    /// Stream an oriented sequential PNG row by row into `target` before turning
-    /// the reduced buffer upright.
-    fn decode_scaled_png(
-        self,
-        bytes: &[u8],
-        width: u32,
-        height: u32,
-        (target_width, target_height): (u32, u32),
-    ) -> Result<Option<DynamicImage>, String> {
-        let out_bytes = u64::from(target_width)
-            .checked_mul(u64::from(target_height))
-            .and_then(|px| px.checked_mul(4))
-            .ok_or_else(|| "PNG target allocation overflows".to_string())?;
-        let mut out = Vec::new();
-        let streamed = self.stream_png_rows(
-            bytes,
-            width,
-            height,
-            (target_width, target_height),
-            |row| {
-                if out.is_empty() {
-                    out.reserve_exact(out_bytes as usize);
-                }
-                out.extend_from_slice(row);
-            },
-        )?;
-        if !streamed {
-            return Ok(None);
-        }
-        image::RgbaImage::from_raw(target_width, target_height, out)
-            .map(|img| Some(DynamicImage::ImageRgba8(img)))
-            .ok_or_else(|| "PNG scaled output size mismatch".into())
-    }
-
-    fn stream_png_rows(
-        self,
-        bytes: &[u8],
-        width: u32,
-        height: u32,
-        (target_width, target_height): (u32, u32),
-        mut on_row: impl FnMut(&[u8]),
-    ) -> Result<bool, String> {
-        let limits = png::Limits {
-            bytes: self.max_alloc.min(usize::MAX as u64) as usize,
-        };
-        let mut decoder = png::Decoder::new_with_limits(Cursor::new(bytes), limits);
-        decoder.set_transformations(png::Transformations::EXPAND | png::Transformations::STRIP_16);
-        let mut reader = decoder.read_info().map_err(|e| e.to_string())?;
-        let info = reader.info();
-        if info.width != width || info.height != height {
-            return Err("PNG header dimensions do not match".into());
-        }
-        let exceeds_generic = width > self.max_source_dimension
-            || height > self.max_source_dimension
-            || u64::from(width) * u64::from(height) > self.max_source_pixels;
-        // Adam7 interlaced PNGs store odd rows in the final pass at the end of
-        // the stream, so they cannot be reduced sequentially without buffering.
-        if info.interlaced {
-            if exceeds_generic {
-                return Err("Interlaced PNG exceeds the document decoder limits".into());
-            }
-            return Ok(false);
-        }
-        let needs_stream = (target_width, target_height) != (width, height)
-            || exceeds_generic
-            || height > self.target_dimension
-            || info.bit_depth == png::BitDepth::Sixteen;
-        if !needs_stream || target_width > width || target_height > height {
-            return Ok(false);
-        }
-        let (color_type, png::BitDepth::Eight) = reader.output_color_type() else {
-            return Err("Unsupported PNG output sample format".into());
-        };
-        let channels: usize = match color_type {
-            png::ColorType::Grayscale => 1,
-            png::ColorType::GrayscaleAlpha => 2,
-            png::ColorType::Rgb => 3,
-            png::ColorType::Rgba => 4,
-            png::ColorType::Indexed => return Err("Unexpanded indexed PNG output".into()),
-        };
-        let row_bytes = usize::try_from(width)
-            .ok()
-            .and_then(|w| w.checked_mul(channels))
-            .ok_or_else(|| "PNG row size overflows".to_string())?;
-        let out_width = usize::try_from(target_width).map_err(|_| "Invalid target width")?;
-        let out_bytes = u64::from(target_width)
-            .checked_mul(u64::from(target_height))
-            .and_then(|px| px.checked_mul(4))
-            .ok_or_else(|| "PNG target allocation overflows".to_string())?;
-        let scratch_bytes = (out_width as u64)
-            .saturating_mul(68)
-            .saturating_add(row_bytes as u64);
-        if out_bytes.saturating_add(scratch_bytes) > self.max_alloc {
-            return Err("PNG exceeds the document decoder's allocation limit".into());
-        }
-
-        let mut row_rgba = Vec::with_capacity(out_width * 4);
-        let mut horz = vec![[0_u64; 4]; out_width];
-        let mut acc = vec![[0_u64; 4]; out_width];
-        let (src_w, src_h) = (u64::from(width), u64::from(height));
-        let (dst_w, dst_h) = (u64::from(target_width), u64::from(target_height));
-        let area = src_w * src_h;
-        let mut y_rem = src_h;
-
-        for _ in 0..height {
-            let row = reader
-                .next_row()
-                .map_err(|e| e.to_string())?
-                .ok_or_else(|| "PNG ended before all rows were decoded".to_string())?;
-            let data = row.data();
-            if data.len() != row_bytes {
-                return Err("PNG decoded row size mismatch".into());
-            }
-            reduce_png_row(data, color_type, src_w, dst_w, &mut horz);
-
-            if dst_h < y_rem {
-                for (dst, src) in acc.iter_mut().zip(&horz) {
-                    for (d, &s) in dst.iter_mut().zip(src) {
-                        *d += dst_h * s;
-                    }
-                }
-                y_rem -= dst_h;
-            } else {
-                let spill = dst_h - y_rem;
-                row_rgba.clear();
-                for (dst, src) in acc.iter_mut().zip(&horz) {
-                    for (d, &s) in dst.iter_mut().zip(src) {
-                        *d += y_rem * s;
-                    }
-                    emit_premultiplied_pixel(*dst, area, &mut row_rgba);
-                    for (d, &s) in dst.iter_mut().zip(src) {
-                        *d = spill * s;
-                    }
-                }
-                on_row(&row_rgba);
-                y_rem = src_h - spill;
-            }
-        }
-        Ok(true)
     }
 
     /// Decode a large JPEG at a reduced size using the decoder's IDCT scaling,
@@ -394,229 +245,121 @@ impl ImageDecodeLimits {
     }
 }
 
-fn swaps_axes(orientation: Orientation) -> bool {
-    matches!(
-        orientation,
+/// Whether `bytes` are a PNG whose rows are stored from top to bottom, so that
+/// it can be made smaller without holding it whole. The rows of an interlaced
+/// one are spread over the file.
+pub fn png_reads_in_rows(bytes: &[u8]) -> bool {
+    // The interlace method is the last byte of the header chunk, always first.
+    bytes.starts_with(b"\x89PNG\r\n\x1a\n")
+        && bytes.get(12..16).is_some_and(|name| name == b"IHDR")
+        && bytes.get(28) == Some(&0)
+}
+
+/// `size` with its sides swapped if `orientation` turns the image a quarter.
+fn upright((width, height): (u32, u32), orientation: Orientation) -> (u32, u32) {
+    match orientation {
         Orientation::Rotate90
-            | Orientation::Rotate270
-            | Orientation::Rotate90FlipH
-            | Orientation::Rotate270FlipH
-    )
-}
-
-fn reduce_png_row(
-    data: &[u8],
-    color_type: png::ColorType,
-    src_w: u64,
-    dst_w: u64,
-    horz: &mut [[u64; 4]],
-) {
-    horz.fill([0; 4]);
-    let mut x_d = 0_usize;
-    let mut x_rem = src_w;
-    let mut push = |sample: [u64; 4]| {
-        if dst_w < x_rem {
-            for (h, &s) in horz[x_d].iter_mut().zip(&sample) {
-                *h += dst_w * s;
-            }
-            x_rem -= dst_w;
-        } else {
-            let spill = dst_w - x_rem;
-            for (h, &s) in horz[x_d].iter_mut().zip(&sample) {
-                *h += x_rem * s;
-            }
-            x_d += 1;
-            x_rem = src_w - spill;
-            if spill > 0 {
-                for (h, &s) in horz[x_d].iter_mut().zip(&sample) {
-                    *h += spill * s;
-                }
-            }
-        }
-    };
-    match color_type {
-        png::ColorType::Grayscale => {
-            for &g in data {
-                let v = u64::from(g) * 255;
-                push([v, v, v, 255]);
-            }
-        }
-        png::ColorType::GrayscaleAlpha => {
-            for px in data.as_chunks::<2>().0 {
-                let (g, a) = (u64::from(px[0]), u64::from(px[1]));
-                let ga = g * a;
-                push([ga, ga, ga, a]);
-            }
-        }
-        png::ColorType::Rgb => {
-            for px in data.as_chunks::<3>().0 {
-                push([
-                    u64::from(px[0]) * 255,
-                    u64::from(px[1]) * 255,
-                    u64::from(px[2]) * 255,
-                    255,
-                ]);
-            }
-        }
-        png::ColorType::Rgba => {
-            for px in data.as_chunks::<4>().0 {
-                let a = u64::from(px[3]);
-                push([
-                    u64::from(px[0]) * a,
-                    u64::from(px[1]) * a,
-                    u64::from(px[2]) * a,
-                    a,
-                ]);
-            }
-        }
-        png::ColorType::Indexed => {}
+        | Orientation::Rotate270
+        | Orientation::Rotate90FlipH
+        | Orientation::Rotate270FlipH => (height, width),
+        _ => (width, height),
     }
 }
 
-fn emit_premultiplied_pixel(acc: [u64; 4], area: u64, out: &mut Vec<u8>) {
-    let alpha_sum = acc[3];
-    let alpha = ((alpha_sum + area / 2) / area) as u8;
-    if alpha == 0 || alpha_sum == 0 {
-        out.extend_from_slice(&[0, 0, 0, 0]);
-        return;
+/// One pixel of a PNG that has no palette left.
+fn to_rgba(pixel: &[u8]) -> [u8; 4] {
+    match *pixel {
+        [gray] => [gray, gray, gray, 255],
+        [gray, alpha] => [gray, gray, gray, alpha],
+        [r, g, b] => [r, g, b, 255],
+        [r, g, b, a] => [r, g, b, a],
+        _ => [0; 4],
     }
-    let channel = |sum: u64| ((sum + alpha_sum / 2) / alpha_sum).min(255) as u8;
-    out.extend_from_slice(&[channel(acc[0]), channel(acc[1]), channel(acc[2]), alpha]);
 }
 
-#[derive(Clone, Copy)]
-struct StripPlan {
-    y: u32,
-    paint_height: u32,
-    sample_y: u32,
-    height: u32,
+/// Reduces an image given row by row. Each pixel it makes is the average of
+/// the area it covers, and colour counts by its alpha, so fully transparent
+/// pixels do not darken the edges of translucent images.
+struct RowReducer {
+    source: (u64, u64),
+    target: (u64, u64),
+    /// The row being read, reduced in width. Sums are of colour times alpha,
+    /// and of alpha.
+    row: Vec<[u64; 4]>,
+    /// The sums of the row being made.
+    sums: Vec<[u64; 4]>,
+    /// How much of the height that row covers is still to come. A row read is
+    /// as high as `target.1` and a row made as high as `source.1`.
+    missing: u64,
+    pixels: Vec<u8>,
 }
 
-fn plan_strips(pixel_height: u32, max_strip_height: u32) -> Vec<StripPlan> {
-    let max_strip_height = max_strip_height.max(1);
-    if pixel_height <= max_strip_height {
-        return vec![StripPlan {
-            y: 0,
-            paint_height: pixel_height,
-            sample_y: 0,
-            height: pixel_height,
-        }];
-    }
-    let mut plans = Vec::new();
-    let mut y = 0_u32;
-    while y < pixel_height {
-        let top_halo = u32::from(y > 0 && max_strip_height >= 2);
-        let sample_y = y - top_halo;
-        let remaining = pixel_height - y;
-        let (paint_height, bottom_halo) = if top_halo + remaining <= max_strip_height {
-            (remaining, 0)
-        } else {
-            let bottom_halo = u32::from(max_strip_height >= top_halo + 2);
-            ((max_strip_height - top_halo - bottom_halo).max(1), bottom_halo)
-        };
-        plans.push(StripPlan {
-            y,
-            paint_height,
-            sample_y,
-            height: top_halo + paint_height + bottom_halo,
-        });
-        y += paint_height;
-    }
-    plans
-}
-
-struct StripWriter {
-    row_stride: usize,
-    plans: Vec<StripPlan>,
-    buffers: Vec<Vec<u8>>,
-    finished: Vec<RasterImageStrip>,
-    next_plan: usize,
-    row_y: u32,
-}
-
-impl StripWriter {
-    fn new(pixel_width: u32, pixel_height: u32, max_strip_height: u32) -> Self {
-        let plans = plan_strips(pixel_height, max_strip_height);
-        let count = plans.len();
+impl RowReducer {
+    /// Neither side of `target` may be longer than that of `source`.
+    fn new(source: (u32, u32), target: (u32, u32)) -> Self {
         Self {
-            row_stride: (pixel_width as usize) * 4,
-            plans,
-            buffers: vec![Vec::new(); count],
-            finished: Vec::with_capacity(count),
-            next_plan: 0,
-            row_y: 0,
+            source: (source.0.into(), source.1.into()),
+            target: (target.0.into(), target.1.into()),
+            row: vec![[0; 4]; target.0 as usize],
+            sums: vec![[0; 4]; target.0 as usize],
+            missing: source.1.into(),
+            pixels: Vec::with_capacity(target.0 as usize * target.1 as usize * 4),
         }
     }
 
-    fn push_row(&mut self, row: &[u8]) {
-        let y = self.row_y;
-        self.row_y += 1;
-        for idx in self.next_plan..self.plans.len() {
-            let plan = self.plans[idx];
-            if y < plan.sample_y {
-                break;
+    fn push(&mut self, pixels: impl Iterator<Item = [u8; 4]>) {
+        self.row.fill([0; 4]);
+        let mut made = self.row.iter_mut();
+        let mut current = made.next();
+        let mut missing = self.source.0;
+        for [r, g, b, a] in pixels {
+            let alpha = u64::from(a);
+            let pixel = [r, g, b, 255].map(|channel| u64::from(channel) * alpha);
+            let mut width = self.target.0;
+            if width >= missing {
+                if let Some(sums) = current {
+                    add(sums, pixel, missing);
+                }
+                width -= missing;
+                missing = self.source.0;
+                current = made.next();
             }
-            if y < plan.sample_y + plan.height {
-                let buf = &mut self.buffers[idx];
-                if buf.is_empty() {
-                    buf.reserve_exact((plan.height as usize) * self.row_stride);
-                }
-                buf.extend_from_slice(row);
-                if y + 1 == plan.sample_y + plan.height {
-                    let bytes = std::mem::take(buf);
-                    self.finished.push(RasterImageStrip {
-                        y: plan.y,
-                        paint_height: plan.paint_height,
-                        sample_y: plan.sample_y,
-                        height: plan.height,
-                        data: Blob::new(Arc::new(bytes)),
-                    });
-                    self.next_plan = idx + 1;
-                }
+            if let Some(sums) = &mut current {
+                add(sums, pixel, width);
+            }
+            missing -= width;
+        }
+
+        let mut height = self.target.1;
+        if height >= self.missing {
+            self.add_row(self.missing);
+            height -= self.missing;
+            self.missing = self.source.1;
+            let area = self.source.0 * self.source.1 * 255;
+            for sums in &mut self.sums {
+                let [r, g, b, a] = *sums;
+                // `a` is 255 times the sum of alpha.
+                let colour = |sum: u64| (sum * 255 + a / 2).checked_div(a).unwrap_or(0) as u8;
+                let alpha = ((a + area / 2) / area) as u8;
+                self.pixels.extend([colour(r), colour(g), colour(b), alpha]);
+                *sums = [0; 4];
             }
         }
+        self.add_row(height);
+        self.missing -= height;
     }
 
-    fn finish(self) -> Vec<RasterImageStrip> {
-        self.finished
+    fn add_row(&mut self, height: u64) {
+        for (sums, pixel) in self.sums.iter_mut().zip(&self.row) {
+            add(sums, *pixel, height);
+        }
     }
 }
 
-/// Split an upright RGBA8 buffer into horizontal strips of at most
-/// `max_strip_height` rows. Strips meeting at an internal seam each retain one
-/// extra neighbour row so bilinear filtering across the seam matches an
-/// unbroken texture.
-fn split_rgba_strips(
-    pixel_width: u32,
-    pixel_height: u32,
-    max_strip_height: u32,
-    rgba: Vec<u8>,
-) -> Vec<RasterImageStrip> {
-    let plans = plan_strips(pixel_height, max_strip_height);
-    if let [plan] = plans.as_slice() {
-        return vec![RasterImageStrip {
-            y: plan.y,
-            paint_height: plan.paint_height,
-            sample_y: plan.sample_y,
-            height: plan.height,
-            data: Blob::new(Arc::new(rgba)),
-        }];
+fn add(sums: &mut [u64; 4], pixel: [u64; 4], weight: u64) {
+    for (sum, channel) in sums.iter_mut().zip(pixel) {
+        *sum += channel * weight;
     }
-    let row_stride = (pixel_width as usize) * 4;
-    plans
-        .into_iter()
-        .map(|plan| {
-            let start = (plan.sample_y as usize) * row_stride;
-            let end = ((plan.sample_y + plan.height) as usize) * row_stride;
-            RasterImageStrip {
-                y: plan.y,
-                paint_height: plan.paint_height,
-                sample_y: plan.sample_y,
-                height: plan.height,
-                data: Blob::new(Arc::new(rgba[start..end].to_vec())),
-            }
-        })
-        .collect()
 }
 
 /// Convert the decoder's CMYK output to RGB, as `image` did while it decoded
@@ -636,8 +379,6 @@ fn cmyk_to_rgb(cmyk: &[u8]) -> Vec<u8> {
 /// Colour is averaged premultiplied, so fully transparent pixels do not
 /// darken the edges of translucent images.
 fn downscale(image: DynamicImage, (target_width, target_height): (u32, u32)) -> DynamicImage {
-    let target_width = target_width.min(image.width());
-    let target_height = target_height.min(image.height());
     if image.width() <= target_width && image.height() <= target_height {
         return image;
     }
@@ -668,52 +409,111 @@ fn downscale(image: DynamicImage, (target_width, target_height): (u32, u32)) -> 
 #[cfg(test)]
 mod tests {
     use super::{ImageDecodeLimits, cmyk_to_rgb};
+    use png::{BitDepth, ColorType};
 
-    fn test_limits() -> ImageDecodeLimits {
-        ImageDecodeLimits {
-            max_source_dimension: 4096,
-            max_source_pixels: 8 * 1024 * 1024,
-            max_jpeg_source_dimension: 16_384,
-            max_jpeg_source_pixels: 64 * 1024 * 1024,
-            max_alloc: 32 * 1024 * 1024,
-            target_dimension: 4096,
-            target_pixels: 2048 * 2048,
-        }
+    const LIMITS: ImageDecodeLimits = ImageDecodeLimits {
+        max_source_dimension: 4096,
+        max_source_pixels: 8 * 1024 * 1024,
+        max_reduced_source_dimension: 16_384,
+        max_reduced_source_pixels: 64 * 1024 * 1024,
+        max_alloc: 32 * 1024 * 1024,
+        target_dimension: 4096,
+        target_pixels: 2048 * 2048,
+        strip_rows: 1024,
+    };
+
+    fn png(
+        (width, height): (u32, u32),
+        color: ColorType,
+        depth: BitDepth,
+        extra: impl FnOnce(&mut png::Encoder<'_, &mut Vec<u8>>),
+        data: &[u8],
+    ) -> Vec<u8> {
+        let mut bytes = Vec::new();
+        let mut encoder = png::Encoder::new(&mut bytes, width, height);
+        encoder.set_color(color);
+        encoder.set_depth(depth);
+        encoder.set_filter(png::Filter::NoFilter);
+        extra(&mut encoder);
+        let mut writer = encoder.write_header().unwrap();
+        writer.write_image_data(data).unwrap();
+        writer.finish().unwrap();
+        bytes
     }
 
-    fn png_crc32(bytes: &[u8]) -> u32 {
-        let mut crc = !0_u32;
-        for &byte in bytes {
-            crc ^= u32::from(byte);
-            for _ in 0..8 {
-                let mask = (crc & 1).wrapping_neg();
-                crc = (crc >> 1) ^ (0xEDB8_8320 & mask);
+    fn gray(width: u32, height: u32) -> Vec<u8> {
+        let rows: Vec<u8> = (0..height)
+            .flat_map(|y| vec![(y * 255 / height) as u8; width as usize])
+            .collect();
+        png(
+            (width, height),
+            ColorType::Grayscale,
+            BitDepth::Eight,
+            |_| (),
+            &rows,
+        )
+    }
+
+    fn crc(bytes: &[u8]) -> [u8; 4] {
+        let crc = bytes.iter().fold(!0_u32, |crc, &byte| {
+            (0..8).fold(crc ^ u32::from(byte), |crc, _| {
+                (crc >> 1) ^ (0xEDB8_8320 & (crc & 1).wrapping_neg())
+            })
+        });
+        (!crc).to_be_bytes()
+    }
+
+    /// `png` with one more chunk behind its header.
+    fn with_chunk(png: &[u8], name: &[u8; 4], data: &[u8]) -> Vec<u8> {
+        let chunk = [name.as_slice(), data].concat();
+        let length = (data.len() as u32).to_be_bytes();
+        [&png[..33], &length, &chunk, &crc(&chunk), &png[33..]].concat()
+    }
+
+    /// `png` with an EXIF orientation of 6, which `Rotate90` undoes.
+    fn turned(png: &[u8]) -> Vec<u8> {
+        let exif = b"II*\0\x08\0\0\0\x01\0\x12\x01\x03\0\x01\0\0\0\x06\0\0\0\0\0\0\0";
+        with_chunk(png, b"eXIf", exif)
+    }
+
+    /// The average of the area each pixel of a smaller image covers, computed
+    /// one pixel at a time from the image as `image` decodes it.
+    fn averaged(png: &[u8], (width, height): (u32, u32)) -> Vec<u8> {
+        let image = image::load_from_memory(png).unwrap().into_rgba8();
+        let covered = |at: u32, source: u32, size: u32| -> Vec<(u32, u64)> {
+            // In parts of a source pixel so small that every edge is whole.
+            let (start, end) = (at * source, (at + 1) * source);
+            (0..source)
+                .map(|i| {
+                    let part = end.min((i + 1) * size).saturating_sub(start.max(i * size));
+                    (i, u64::from(part))
+                })
+                .collect()
+        };
+        let mut pixels = Vec::new();
+        for y in 0..height {
+            for x in 0..width {
+                let (mut sums, mut alphas, mut area) = ([0; 3], 0, 0);
+                for (from_y, high) in covered(y, image.height(), height) {
+                    for (from_x, wide) in covered(x, image.width(), width) {
+                        let [r, g, b, a] = image[(from_x, from_y)].0.map(u64::from);
+                        let part = high * wide;
+                        for (sum, channel) in sums.iter_mut().zip([r, g, b]) {
+                            *sum += part * a * channel;
+                        }
+                        alphas += part * a;
+                        area += part;
+                    }
+                }
+                let average = |sum: u64, of: u64| match of {
+                    0 => 0,
+                    _ => ((sum + of / 2) / of) as u8,
+                };
+                pixels.extend(sums.map(|sum| average(sum, alphas)));
+                pixels.push(average(alphas, area));
             }
         }
-        !crc
-    }
-
-    fn with_png_exif_orientation(png: &[u8], orientation: u16) -> Vec<u8> {
-        let mut tiff = b"II*\0".to_vec();
-        tiff.extend_from_slice(&8_u32.to_le_bytes());
-        tiff.extend_from_slice(&1_u16.to_le_bytes());
-        tiff.extend_from_slice(&0x0112_u16.to_le_bytes());
-        tiff.extend_from_slice(&3_u16.to_le_bytes());
-        tiff.extend_from_slice(&1_u32.to_le_bytes());
-        tiff.extend_from_slice(&u32::from(orientation).to_le_bytes());
-        tiff.extend_from_slice(&0_u32.to_le_bytes());
-
-        let mut chunk = Vec::with_capacity(4 + tiff.len());
-        chunk.extend_from_slice(b"eXIf");
-        chunk.extend_from_slice(&tiff);
-        let crc = png_crc32(&chunk);
-
-        let mut out = png[..33].to_vec();
-        out.extend_from_slice(&(tiff.len() as u32).to_be_bytes());
-        out.extend_from_slice(&chunk);
-        out.extend_from_slice(&crc.to_be_bytes());
-        out.extend_from_slice(&png[33..]);
-        out
+        pixels
     }
 
     #[test]
@@ -724,219 +524,233 @@ mod tests {
     }
 
     #[test]
-    fn tall_png_streams_into_atlas_sized_strips_with_seam_halo() {
-        let (width, height) = (1047_u32, 13_968_u32);
-        let mut raw = vec![0_u8; (width * height) as usize];
-        for y in 0..height {
-            let shade = if y < height / 3 {
-                40
-            } else if y < 2 * height / 3 {
-                120
-            } else {
-                220
-            };
-            let start = (y * width) as usize;
-            raw[start..start + width as usize].fill(shade);
+    fn png_rows_are_averaged_whatever_their_format() {
+        use BitDepth::{Eight, Four, One, Sixteen, Two};
+        use ColorType::{Grayscale, GrayscaleAlpha, Indexed, Rgb, Rgba};
+        // Not a multiple of the size they are reduced to.
+        let (width, height) = (11_u32, 7_u32);
+        for (color, depth, trns) in [
+            (Grayscale, One, None),
+            (Grayscale, Two, None),
+            (Grayscale, Four, None),
+            (Grayscale, Eight, None),
+            (Grayscale, Eight, Some(vec![0, 37])),
+            (Grayscale, Sixteen, None),
+            (GrayscaleAlpha, Eight, None),
+            (GrayscaleAlpha, Sixteen, None),
+            (Rgb, Eight, None),
+            (Rgb, Eight, Some(vec![0, 37, 0, 74, 0, 111])),
+            (Rgb, Sixteen, None),
+            (Rgba, Eight, None),
+            (Rgba, Sixteen, None),
+            (Indexed, One, None),
+            (Indexed, Two, Some(vec![0, 90, 200])),
+            (Indexed, Four, Some(vec![0, 90, 200])),
+        ] {
+            let row = (width as usize * color.samples() * depth as usize).div_ceil(8);
+            // Every sample differs from the ones beside it, down to its low bits.
+            let data: Vec<u8> = (1..=row * height as usize)
+                .map(|i| (i * 37) as u8)
+                .collect();
+            let has_trns = trns.is_some();
+            let bytes = png(
+                (width, height),
+                color,
+                depth,
+                |encoder| {
+                    if color == Indexed {
+                        encoder.set_palette((0..48).map(|i| (i * 53) as u8).collect::<Vec<_>>());
+                    }
+                    if let Some(trns) = trns {
+                        encoder.set_trns(trns);
+                    }
+                },
+                &data,
+            );
+            for (target_dimension, target_pixels) in [(4, 77), (11, 24), (1, 77)] {
+                let limits = ImageDecodeLimits {
+                    target_dimension,
+                    target_pixels,
+                    ..LIMITS
+                };
+                let target = limits.target_size(width, height);
+                assert!(target.0 < width && target.1 < height);
+                let decoded = limits.decode(&bytes).unwrap();
+                assert_eq!((decoded.width, decoded.height), (width, height));
+                assert_eq!((decoded.pixel_width, decoded.pixel_height), target);
+                assert_eq!(
+                    decoded.strips[0].data.data(),
+                    averaged(&bytes, target),
+                    "{color:?} {depth:?}, transparency {has_trns}, to {target:?}"
+                );
+            }
         }
-        let mut encoded = Vec::new();
-        {
-            let mut encoder = png::Encoder::new(&mut encoded, width, height);
-            encoder.set_color(png::ColorType::Grayscale);
-            encoder.set_depth(png::BitDepth::Eight);
-            let mut writer = encoder.write_header().unwrap();
-            writer.write_image_data(&raw).unwrap();
-        }
-        drop(raw);
-
-        let decoded = test_limits().decode(&encoded).unwrap();
-        assert_eq!((decoded.width, decoded.height), (1047, 13_968));
-        assert_eq!((decoded.pixel_width, decoded.pixel_height), (560, 7480));
-        assert_eq!(decoded.strips.len(), 2);
-        assert!(decoded.strips.iter().all(|strip| strip.height <= 4096));
-
-        let first = &decoded.strips[0];
-        let second = &decoded.strips[1];
-        assert_eq!((first.y, first.paint_height, first.height), (0, 4095, 4096));
-        assert_eq!(
-            (second.y, second.paint_height, second.sample_y, second.height),
-            (4095, 3385, 4094, 3386),
-        );
-
-        // Both strips carry rows 4094 and 4095 across the seam at y = 4095.
-        let stride = (decoded.pixel_width as usize) * 4;
-        let first_seam = &first.data.as_ref()[4094 * stride..4096 * stride];
-        let second_seam = &second.data.as_ref()[..2 * stride];
-        assert_eq!(first_seam, second_seam);
-        assert_eq!(first.data.as_ref()[..4], [40, 40, 40, 255]);
-        let tail = &second.data.as_ref()[second.data.len() - 4..];
-        assert_eq!(tail, [220, 220, 220, 255]);
     }
 
     #[test]
-    fn streamed_png_normalizes_palette_16bit_gray_alpha_and_orientation() {
+    fn sixteen_bits_round_as_image_rounds_them() {
+        for sample in [
+            0x0000_u16, 0x007F, 0x0080, 0x0081, 0x01FF, 0x7F7F, 0x80FF, 0xFFFF,
+        ] {
+            let data = sample.to_be_bytes().repeat(4 * 4);
+            let bytes = png(
+                (4, 4),
+                ColorType::Grayscale,
+                BitDepth::Sixteen,
+                |_| (),
+                &data,
+            );
+            let whole = LIMITS.decode(&bytes).unwrap();
+            let reduced = ImageDecodeLimits {
+                target_dimension: 2,
+                ..LIMITS
+            }
+            .decode(&bytes)
+            .unwrap();
+            let first = |image: &crate::node::RasterImageData| image.strips[0].data.data()[0];
+            assert_eq!(first(&reduced), first(&whole), "{sample:#06x}");
+        }
+    }
+
+    #[test]
+    fn a_tall_png_is_kept_in_strips_that_share_rows() {
+        let decoded = LIMITS.decode(&gray(1047, 13_968)).unwrap();
+        assert_eq!((decoded.width, decoded.height), (1047, 13_968));
+        assert_eq!((decoded.pixel_width, decoded.pixel_height), (560, 7480));
+        assert!(decoded.opaque);
+
+        let row_bytes = decoded.pixel_width as usize * 4;
+        let row = |strip: usize, row: u32| {
+            let strip = &decoded.strips[strip];
+            let start = (row - strip.first_row()) as usize * row_bytes;
+            &strip.data.data()[start..start + row_bytes]
+        };
+        let mut next = 0;
+        for (i, strip) in decoded.strips.iter().enumerate() {
+            assert_eq!(strip.y, next, "each row is painted once");
+            next += strip.paint_height;
+            assert!(strip.height <= LIMITS.strip_rows);
+            assert_eq!(strip.data.data().len(), strip.height as usize * row_bytes);
+            if i > 0 {
+                // The rows on both sides of the edge are in both strips.
+                assert_eq!(row(i - 1, strip.y - 1), row(i, strip.y - 1));
+                assert_eq!(row(i - 1, strip.y), row(i, strip.y));
+            }
+        }
+        assert_eq!(next, decoded.pixel_height);
+        assert_eq!(decoded.strips.len(), 8);
+    }
+
+    #[test]
+    fn a_png_one_pixel_wide_is_read_to_its_last_row() {
+        let limits = ImageDecodeLimits {
+            target_pixels: 8192,
+            ..LIMITS
+        };
+        let bytes = gray(1, 16_384);
+        let decoded = limits.decode(&bytes).unwrap();
+        let (width, height) = (decoded.pixel_width, decoded.pixel_height);
+        assert_eq!((width, height), limits.target_size(1, 16_384));
+        assert_eq!(width, 1);
+        let last = decoded.strips.last().unwrap();
+        assert_eq!(last.y + last.paint_height, height);
+        assert_eq!(last.data.data().last_chunk(), Some(&[254, 254, 254, 255]));
+    }
+
+    #[test]
+    fn a_turned_png_is_limited_by_its_width_upright() {
         let limits = ImageDecodeLimits {
             target_dimension: 200,
             target_pixels: 200 * 200,
-            ..test_limits()
+            strip_rows: 200,
+            ..LIMITS
         };
-
-        // Palette + tRNS: alternating transparent black and opaque coral.
-        let mut paletted = Vec::new();
-        {
-            let mut encoder = png::Encoder::new(&mut paletted, 400, 2);
-            encoder.set_color(png::ColorType::Indexed);
-            encoder.set_depth(png::BitDepth::Eight);
-            encoder.set_palette(vec![0, 0, 0, 240, 80, 40]);
-            encoder.set_trns(vec![0, 255]);
-            let mut writer = encoder.write_header().unwrap();
-            let indices: Vec<u8> = (0..800).map(|i| (i % 2) as u8).collect();
-            writer.write_image_data(&indices).unwrap();
-        }
-        let decoded = limits.decode(&paletted).unwrap();
-        assert_eq!((decoded.pixel_width, decoded.pixel_height), (200, 1));
-        assert_eq!(decoded.strips[0].data.as_ref()[..4], [240, 80, 40, 128]);
-
-        // 16-bit RGB reduced 2x keeps the upper 8-bit sample values.
-        let mut rgb16 = Vec::new();
-        {
-            let mut encoder = png::Encoder::new(&mut rgb16, 400, 4);
-            encoder.set_color(png::ColorType::Rgb);
-            encoder.set_depth(png::BitDepth::Sixteen);
-            let mut writer = encoder.write_header().unwrap();
-            let mut samples = Vec::with_capacity(400 * 4 * 6);
-            for _ in 0..(400 * 4) {
-                for hi in [30_u8, 140, 210] {
-                    samples.extend_from_slice(&[hi, 0]);
-                }
-            }
-            writer.write_image_data(&samples).unwrap();
-        }
-        let decoded = limits.decode(&rgb16).unwrap();
-        assert_eq!((decoded.pixel_width, decoded.pixel_height), (200, 2));
-        assert_eq!(decoded.strips[0].data.as_ref()[..4], [30, 140, 210, 255]);
-
-        // GrayscaleAlpha premultiplies before averaging.
-        let mut gray_alpha = Vec::new();
-        {
-            let mut encoder = png::Encoder::new(&mut gray_alpha, 400, 2);
-            encoder.set_color(png::ColorType::GrayscaleAlpha);
-            encoder.set_depth(png::BitDepth::Eight);
-            let mut writer = encoder.write_header().unwrap();
-            let mut samples = Vec::with_capacity(400 * 2 * 2);
-            for i in 0..(400 * 2) {
-                let pair = if i % 2 == 0 { [0, 0] } else { [220, 255] };
-                samples.extend_from_slice(&pair);
-            }
-            writer.write_image_data(&samples).unwrap();
-        }
-        let decoded = limits.decode(&gray_alpha).unwrap();
-        assert_eq!(decoded.strips[0].data.as_ref()[..4], [220, 220, 220, 128]);
-
-        // Stored 500x60 with EXIF Rotate90 becomes upright 60x500 across 3 strips.
-        let mut landscape = Vec::new();
-        {
-            let mut encoder = png::Encoder::new(&mut landscape, 500, 60);
-            encoder.set_color(png::ColorType::Grayscale);
-            encoder.set_depth(png::BitDepth::Eight);
-            let mut writer = encoder.write_header().unwrap();
-            writer.write_image_data(&vec![180; 500 * 60]).unwrap();
-        }
-        let rotated_tall = with_png_exif_orientation(&landscape, 6);
-        let decoded = limits.decode(&rotated_tall).unwrap();
+        // Tall when upright, so it keeps its size.
+        let decoded = limits.decode(&turned(&gray(500, 60))).unwrap();
         assert_eq!((decoded.width, decoded.height), (60, 500));
         assert_eq!((decoded.pixel_width, decoded.pixel_height), (60, 500));
         assert_eq!(decoded.strips.len(), 3);
-        assert!(decoded.strips.iter().all(|strip| strip.height <= 200));
 
-        // Stored 60x500 with EXIF Rotate90 becomes upright 500x60, clamped to width 200.
-        let mut portrait = Vec::new();
-        {
-            let mut encoder = png::Encoder::new(&mut portrait, 60, 500);
-            encoder.set_color(png::ColorType::Grayscale);
-            encoder.set_depth(png::BitDepth::Eight);
-            let mut writer = encoder.write_header().unwrap();
-            writer.write_image_data(&vec![180; 60 * 500]).unwrap();
-        }
-        let rotated_wide = with_png_exif_orientation(&portrait, 6);
-        let decoded = limits.decode(&rotated_wide).unwrap();
+        // Wide when upright.
+        let decoded = limits.decode(&turned(&gray(60, 500))).unwrap();
         assert_eq!((decoded.width, decoded.height), (500, 60));
         assert_eq!((decoded.pixel_width, decoded.pixel_height), (200, 24));
-        assert_eq!(decoded.strips.len(), 1);
+        // Its first row was black, and is on the right now.
+        let row = &decoded.strips[0].data.data()[..200 * 4];
+        assert!(row[0] > 240 && row[199 * 4] < 10, "{row:?}");
     }
 
     #[test]
-    fn oversized_interlaced_truncated_or_over_budget_png_is_refused() {
-        let mut png = Vec::new();
-        {
-            let mut encoder = png::Encoder::new(&mut png, 64, 5000);
-            encoder.set_color(png::ColorType::Grayscale);
-            encoder.set_depth(png::BitDepth::Eight);
-            let mut writer = encoder.write_header().unwrap();
-            writer.write_image_data(&vec![90; 64 * 5000]).unwrap();
-        }
+    fn an_interlaced_png_with_16_bits_still_shows() {
+        // Larger than what is kept, and 8 bytes a pixel whole.
+        let (width, height) = (2100_u32, 2100_u32);
+        let passes: [(u32, u32, u32, u32); 7] = [
+            (0, 0, 8, 8),
+            (4, 0, 8, 8),
+            (0, 4, 4, 8),
+            (2, 0, 4, 4),
+            (0, 2, 2, 4),
+            (1, 0, 2, 2),
+            (0, 1, 1, 2),
+        ];
+        let length: u32 = passes
+            .iter()
+            .map(|(x, y, across, down)| {
+                (height - y).div_ceil(*down) * (1 + 8 * (width - x).div_ceil(*across))
+            })
+            .sum();
+        // The encoder doesn't interlace, but the zeros of one long row are the
+        // zeros of all passes.
+        let zeros = vec![0; length as usize - 1];
+        let mut bytes = png(
+            (length - 1, 1),
+            ColorType::Grayscale,
+            BitDepth::Eight,
+            |_| (),
+            &zeros,
+        );
+        bytes[16..20].copy_from_slice(&width.to_be_bytes());
+        bytes[20..24].copy_from_slice(&height.to_be_bytes());
+        bytes[24..29].copy_from_slice(&[16, 6, 0, 0, 1]);
+        let sum = crc(&bytes[12..29]);
+        bytes[29..33].copy_from_slice(&sum);
 
-        // Unscaled tall sequential PNG (320k px <= 4.19M) splits into 2 strips.
-        let ok = test_limits().decode(&png).unwrap();
-        assert_eq!((ok.pixel_width, ok.pixel_height), (64, 5000));
-        assert_eq!(ok.strips.len(), 2);
+        assert!(u64::from(width) * u64::from(height) * 8 > LIMITS.max_alloc);
+        let decoded = LIMITS.decode(&bytes).unwrap();
+        assert_eq!((decoded.width, decoded.height), (width, height));
+        assert_eq!((decoded.pixel_width, decoded.pixel_height), (2048, 2048));
+    }
 
-        // Adam7 interlaced header above max_source_dimension (4096) is refused.
-        let mut interlaced = png.clone();
+    #[test]
+    fn a_png_over_a_limit_or_cut_short_is_refused() {
+        let bytes = gray(64, 5000);
+        assert!(LIMITS.decode(&bytes).is_ok());
+
+        // Interlaced, it can't be read row by row, and is too tall otherwise.
+        let mut interlaced = bytes.clone();
         interlaced[28] = 1;
-        let crc = png_crc32(&interlaced[12..29]);
-        interlaced[29..33].copy_from_slice(&crc.to_be_bytes());
-        let err = test_limits().decode(&interlaced).unwrap_err();
-        assert!(err.contains("Interlaced PNG"), "{err}");
+        let sum = crc(&interlaced[12..29]);
+        interlaced[29..33].copy_from_slice(&sum);
+        let error = LIMITS.decode(&interlaced).unwrap_err();
+        assert!(error.contains("exceed"), "{error}");
 
-        // Truncated IDAT stream on a downscaled tall PNG is refused.
-        let tight = ImageDecodeLimits {
+        let reduced = ImageDecodeLimits {
             target_pixels: 10_000,
-            ..test_limits()
+            ..LIMITS
         };
-        let truncated = &png[..png.len() / 2];
-        assert!(tight.decode(truncated).is_err());
+        assert!(reduced.decode(&bytes).is_ok());
+        assert!(reduced.decode(&bytes[..bytes.len() / 2]).is_err());
 
-        // Allocation limit smaller than the target buffer is refused.
-        let over_alloc = ImageDecodeLimits {
-            max_alloc: 1024,
-            target_pixels: 10_000,
-            ..test_limits()
+        let little_memory = ImageDecodeLimits {
+            max_alloc: 16 * 1024,
+            ..reduced
         };
-        assert!(over_alloc.decode(&png).is_err());
-
-        // Pre-IDAT metadata exceeding max_alloc is refused before decoding rows.
-        let mut text_chunk = b"tEXtComment\0".to_vec();
-        text_chunk.resize(4096, b'x');
-        let text_crc = png_crc32(&text_chunk);
-        let mut metadata_heavy = png[..33].to_vec();
-        metadata_heavy.extend_from_slice(&((text_chunk.len() - 4) as u32).to_be_bytes());
-        metadata_heavy.extend_from_slice(&text_chunk);
-        metadata_heavy.extend_from_slice(&text_crc.to_be_bytes());
-        metadata_heavy.extend_from_slice(&png[33..]);
-        assert!(over_alloc.decode(&metadata_heavy).is_err());
-
-        // Unscaled tall 16-bit RGBA PNG strips to 8-bit on the fly within a
-        // 2 MiB max_alloc (full 16-bit buffer would require 2.56 MiB).
-        let mut rgba16 = Vec::new();
-        {
-            let mut encoder = png::Encoder::new(&mut rgba16, 64, 5000);
-            encoder.set_color(png::ColorType::Rgba);
-            encoder.set_depth(png::BitDepth::Sixteen);
-            let mut writer = encoder.write_header().unwrap();
-            let row: Vec<u8> = [20_u8, 0, 120, 0, 200, 0, 255, 255].repeat(64);
-            let mut all = Vec::with_capacity(row.len() * 5000);
-            for _ in 0..5000 {
-                all.extend_from_slice(&row);
-            }
-            writer.write_image_data(&all).unwrap();
-        }
-        let tight_alloc = ImageDecodeLimits {
-            max_alloc: 2 * 1024 * 1024,
-            ..test_limits()
-        };
-        let stripped16 = tight_alloc.decode(&rgba16).unwrap();
-        assert_eq!((stripped16.pixel_width, stripped16.pixel_height), (64, 5000));
-        assert_eq!(stripped16.strips.len(), 2);
-        assert_eq!(stripped16.strips[0].data.as_ref()[..4], [20, 120, 200, 255]);
+        let error = little_memory.decode(&bytes).unwrap_err();
+        assert!(error.contains("allocation"), "{error}");
+        let text = [b"Comment\0".as_slice(), &[b'x'; 64 * 1024]].concat();
+        let error = little_memory
+            .decode(&with_chunk(&bytes, b"tEXt", &text))
+            .unwrap_err();
+        assert!(!error.contains("allocation limit"), "{error}");
     }
 }

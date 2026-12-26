@@ -50,5 +50,5 @@
 0051-rtl-outside-list-markers.patch
 0052-inline-directional-isolates.patch
 0053-reader-hit-testing-and-selection.patch
-0055-tall-image-strips-and-streaming-png.patch
+0057-tall-images-in-strips.patch
 0090-svg-images-load-nothing.patch

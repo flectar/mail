@@ -29,17 +29,18 @@ const MAX_REMOTE_RESOURCE_BYTES: usize = 5 * 1024 * 1024;
 const MAX_EMBEDDED_RESOURCE_BYTES: usize = 8 * 1024 * 1024;
 const MAX_IMAGE_DIMENSION: u32 = 4_096;
 const MAX_IMAGE_PIXELS: u64 = 8 * 1024 * 1024;
-// Modern phone JPEGs and tall vertical PNG infographics commonly exceed the
-// generic raster limits. JPEG IDCT scaling and sequential PNG row-by-row
-// downsampling reduce these before retaining pixels, so larger sources remain
-// safe while GIF/WebP/interlaced PNG keep the stricter limits above.
-const MAX_JPEG_SOURCE_DIMENSION: u32 = 16_384;
-const MAX_JPEG_SOURCE_PIXELS: u64 = 64 * 1024 * 1024;
+// Photos from phones and tall pictures commonly exceed the general limits.
+// JPEGs and the PNGs that aren't interlaced are made smaller while they are
+// read, so larger ones are safe too.
+const MAX_REDUCED_SOURCE_DIMENSION: u32 = 16_384;
+const MAX_REDUCED_SOURCE_PIXELS: u64 = 64 * 1024 * 1024;
 // Decoded images keep at most this many pixels, the memory of a 2048 x 2048
-// image, stored as horizontal strips whose width and height stay within the
-// GPU renderer's image atlas.
-const MAX_DECODED_DIMENSION: u32 = 4096;
+// image, and a width that fits the GPU renderer's image atlas.
+const MAX_DECODED_WIDTH: u32 = 4096;
 const MAX_DECODED_PIXELS: u64 = 2048 * 2048;
+// A taller image is kept in strips of this many rows, about a screen, and only
+// those that show take room in the renderers' image caches.
+const MAX_STRIP_ROWS: u32 = 1024;
 const MAX_DOCUMENT_BYTES: u64 = 20 * 1024 * 1024;
 const MAX_DOCUMENT_PIXELS: u64 = 16 * 1024 * 1024;
 const MAX_DOCUMENT_REQUESTS: u8 = 64;
@@ -49,11 +50,12 @@ pub(crate) fn image_decode_limits() -> blitz_dom::net::ImageDecodeLimits {
     blitz_dom::net::ImageDecodeLimits {
         max_source_dimension: MAX_IMAGE_DIMENSION,
         max_source_pixels: MAX_IMAGE_PIXELS,
-        max_jpeg_source_dimension: MAX_JPEG_SOURCE_DIMENSION,
-        max_jpeg_source_pixels: MAX_JPEG_SOURCE_PIXELS,
+        max_reduced_source_dimension: MAX_REDUCED_SOURCE_DIMENSION,
+        max_reduced_source_pixels: MAX_REDUCED_SOURCE_PIXELS,
         max_alloc: MAX_IMAGE_PIXELS * 4,
-        target_dimension: MAX_DECODED_DIMENSION,
+        target_dimension: MAX_DECODED_WIDTH,
         target_pixels: MAX_DECODED_PIXELS,
+        strip_rows: MAX_STRIP_ROWS,
     }
 }
 
@@ -570,21 +572,14 @@ struct ImageWorkEstimate {
     estimated_bytes: u64,
 }
 
-fn is_sequential_png(bytes: &[u8]) -> bool {
-    // PNG begins with an 8-byte signature followed by the 13-byte IHDR chunk,
-    // whose interlace byte at offset 28 is 0 for sequential row-by-row scans.
-    bytes.starts_with(b"\x89PNG\r\n\x1a\n\x00\x00\x00\x0dIHDR") && bytes.get(28) == Some(&0)
-}
-
 fn validated_image_work(bytes: &[u8]) -> Result<ImageWorkEstimate, ImageRejection> {
     let mut reader = ImageReader::new(Cursor::new(bytes))
         .with_guessed_format()
         .map_err(|_| ImageRejection::Failed)?;
-    let format = reader.format();
-    let streams_before_retaining = format == Some(ImageFormat::Jpeg)
-        || (format == Some(ImageFormat::Png) && is_sequential_png(bytes));
-    let (max_dimension, max_pixels) = if streams_before_retaining {
-        (MAX_JPEG_SOURCE_DIMENSION, MAX_JPEG_SOURCE_PIXELS)
+    let is_jpeg = reader.format() == Some(ImageFormat::Jpeg);
+    let in_rows = blitz_dom::net::png_reads_in_rows(bytes);
+    let (max_dimension, max_pixels) = if is_jpeg || in_rows {
+        (MAX_REDUCED_SOURCE_DIMENSION, MAX_REDUCED_SOURCE_PIXELS)
     } else {
         (MAX_IMAGE_DIMENSION, MAX_IMAGE_PIXELS)
     };
@@ -610,14 +605,14 @@ fn validated_image_work(bytes: &[u8]) -> Result<ImageWorkEstimate, ImageRejectio
     // Charge the retained decoded pixels, rather than the source
     // pixels discarded by downsampling.
     let orientation = decoder.orientation().unwrap_or(Orientation::NoTransforms);
-    let (width, height) = image_decode_limits().target_size_oriented(width, height, orientation);
-    let retained_pixels = u64::from(width) * u64::from(height);
+    let target = image_decode_limits().target_size_oriented((width, height), orientation);
+    let retained_pixels = u64::from(target.0) * u64::from(target.1);
     // The decoder may hold its source buffer, a resize intermediate,
     // and RGBA output at once. Charge two RGBA buffers at both source
-    // and target sizes, plus the compressed input. For large JPEGs and
-    // sequential PNGs, IDCT scaling or row-by-row streaming bounds the
-    // working allocation; the generic raster cap also covers fallbacks.
-    let source_pixels = if streams_before_retaining {
+    // and target sizes, plus the compressed input. For large JPEGs, IDCT
+    // scaling bounds the working allocation; the general cap also covers
+    // fallbacks.
+    let source_pixels = if is_jpeg || in_rows {
         pixels.min(MAX_IMAGE_PIXELS)
     } else {
         pixels
@@ -922,8 +917,7 @@ mod tests {
         assert!(work.estimated_bytes <= 128 * 1024 * 1024);
         let decoded = image_decode_limits().decode(bytes.get_ref()).unwrap();
 
-        assert!(decoded.pixel_width <= MAX_DECODED_DIMENSION);
-        assert!(decoded.pixel_height <= MAX_DECODED_DIMENSION);
+        assert!(decoded.pixel_width <= MAX_DECODED_WIDTH);
         let retained = u64::from(decoded.pixel_width) * u64::from(decoded.pixel_height);
         assert!(retained <= MAX_DECODED_PIXELS);
         assert!(budget >= retained);
@@ -942,7 +936,7 @@ mod tests {
     }
 
     #[test]
-    fn tall_png_and_jpeg_are_admitted_and_split_into_strips() {
+    fn tall_png_and_jpeg_are_admitted_and_kept_in_strips() {
         for format in [image::ImageFormat::Png, image::ImageFormat::Jpeg] {
             let mut bytes = Cursor::new(Vec::new());
             image::GrayImage::from_pixel(1047, 13_968, image::Luma([160]))
@@ -950,7 +944,7 @@ mod tests {
                 .unwrap();
 
             let work = validated_image_work(bytes.get_ref())
-                .expect("tall sequential PNG and baseline JPEG should fit limits");
+                .expect("a tall PNG and a tall JPEG fit the limits");
             assert!(work.pixels <= MAX_DECODED_PIXELS);
             assert!(work.estimated_bytes <= 128 * 1024 * 1024);
 
@@ -961,13 +955,13 @@ mod tests {
                 "{format:?} width {} should beat the old 307px clamp",
                 decoded.pixel_width
             );
-            assert!(decoded.pixel_width <= MAX_DECODED_DIMENSION);
-            assert_eq!(decoded.strips.len(), 2);
+            assert!(decoded.pixel_width <= MAX_DECODED_WIDTH);
+            assert_eq!(decoded.strips.len(), 8);
             assert!(
                 decoded
                     .strips
                     .iter()
-                    .all(|strip| strip.height <= MAX_DECODED_DIMENSION)
+                    .all(|strip| strip.height <= MAX_STRIP_ROWS)
             );
             let retained = u64::from(decoded.pixel_width) * u64::from(decoded.pixel_height);
             assert!(retained <= MAX_DECODED_PIXELS);
@@ -996,7 +990,7 @@ mod tests {
             png.into_inner()
         };
         for limited in [
-            png(MAX_JPEG_SOURCE_DIMENSION + 1),
+            png(MAX_REDUCED_SOURCE_DIMENSION + 1),
             interlaced(png(MAX_IMAGE_DIMENSION + 1)),
         ] {
             assert_eq!(

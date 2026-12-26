@@ -25,7 +25,7 @@ use blitz_traits::shell::ShellProvider;
 use url::Url;
 
 mod image_decode;
-pub use image_decode::ImageDecodeLimits;
+pub use image_decode::{ImageDecodeLimits, png_reads_in_rows};
 
 use crate::{document::DocumentEvent, util::ImageType};
 
