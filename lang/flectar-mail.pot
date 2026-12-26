@@ -15474,6 +15474,12 @@ msgid "Close window"
 msgstr ""
 
 #: ui/menu-bar.slint
+#: ui/views/mail-list-pane.slint
+#: ui/views/mail-reading-pane.slint
+msgid "Save as .eml…"
+msgstr ""
+
+#: ui/menu-bar.slint
 msgid "Print…"
 msgstr ""
 
@@ -15540,12 +15546,6 @@ msgstr ""
 #: ui/views/mail-list-pane.slint
 #: ui/views/mail-reading-pane.slint
 msgid "Forward as attachment"
-msgstr ""
-
-#: ui/menu-bar.slint
-#: ui/views/mail-list-pane.slint
-#: ui/views/mail-reading-pane.slint
-msgid "Save as .eml…"
 msgstr ""
 
 #: ui/menu-bar.slint

@@ -1491,7 +1491,9 @@ conversation included, while you go on. A notice says that it's saving, and
 **Cancel** there stops it and keeps the files saved so far. The files are named
 by their subjects, and one that would have the name of another gets a number. At
 the end a notice says how many were saved, how many it couldn't get from their
-server, and the names of the first three of those.
+server, and the names of the first three of those. Drafts and messages that wait
+to be sent don't save as files. On a Mac, **Save as .eml…** is in the menu bar's
+**File** menu.
 
 A message that carries another message inside it, forwarded inline or as an
 attachment, or returned by a bounce, shows that message below its own text,

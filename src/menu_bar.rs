@@ -352,6 +352,24 @@ impl Menus {
                 let message = front?.message()?;
                 when(true, move || message.ui().invoke_pick_attachments())
             }
+            "save-eml" if app.get_mail_selection_count() > 0 && front?.main().is_some() => {
+                let all = app.global::<WholeListUi>().get_past_loaded();
+                let mail = self.mail.borrow().upgrade()?;
+                let mail = mail.try_borrow().ok()?;
+                let any = mail
+                    .messages
+                    .iter()
+                    .any(|row| mail.checked_ids.contains(&row.id) && !is_draft(row));
+                when(!all && any, move || {
+                    app.invoke_bulk_message_action("save_eml".into());
+                })
+            }
+            "save-eml" => {
+                let reader = front?.reader()?;
+                when(!reader.ui().get_selected_is_draft(), move || {
+                    reader.global::<MessageFiles>().invoke_save();
+                })
+            }
             "print" => {
                 let reader = front?.reader()?;
                 let can = app.get_print_supported() && !reader.ui().get_selected_is_draft();
@@ -511,24 +529,6 @@ impl Menus {
                 .map(|command| Command {
                     title: Some(title),
                     ..command
-                })
-            }
-            "save-eml" if app.get_mail_selection_count() > 0 && front?.main().is_some() => {
-                let all = app.global::<WholeListUi>().get_past_loaded();
-                let mail = self.mail.borrow().upgrade()?;
-                let mail = mail.try_borrow().ok()?;
-                let any = mail
-                    .messages
-                    .iter()
-                    .any(|row| mail.checked_ids.contains(&row.id) && !is_draft(row));
-                when(!all && any, move || {
-                    app.invoke_bulk_message_action("save_eml".into());
-                })
-            }
-            "save-eml" => {
-                let reader = front?.reader()?;
-                when(!reader.ui().get_selected_is_draft(), move || {
-                    reader.global::<MessageFiles>().invoke_save();
                 })
             }
             "toggle-read" | "toggle-star" | "move-to" | "copy-to" | "archive" | "spam"
