@@ -2634,10 +2634,12 @@ impl CoreMailSource {
             .map_err(|error| error.to_string())
     }
 
-    pub async fn delete_all_local_data(&self) -> Result<(), String> {
+    /// Returns why something stays for now, if so, once all else is gone.
+    pub async fn delete_all_local_data(&self) -> Result<Option<String>, String> {
         self.core
             .delete_all_local_data()
             .await
+            .map(|left| left.map(|error| error.to_string()))
             .map_err(|error| error.to_string())
     }
 
@@ -8063,8 +8065,37 @@ mod account_removal_snapshot_tests {
             Ok(())
         }).await.unwrap();
     }
+    /// The files store can't be read, so the account stays.
     #[tokio::test]
-    async fn account_removal_failure_preserves_account_and_invalidates_old_snapshots() {
+    async fn account_removal_failure_preserves_account() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = Paths::for_tests(dir.path());
+        paths.ensure().unwrap();
+        std::fs::write(paths.files_db_file(), [0xA5; 2 * 4096]).unwrap();
+        let source = CoreMailSource::start(
+            paths,
+            Arc::new(DevelopmentFileCredentialStore::new(
+                dir.path().join("credentials.json"),
+            )),
+            Arc::new(flectar_mail_core::oauth::redirect::LoopbackRedirectBroker::default()),
+        )
+        .await
+        .unwrap();
+        seed(&source).await;
+        let before = source.account_revision();
+        let result = source.remove_account(1).await;
+        assert!(result.is_err());
+        let after = source.load_account_snapshot().await.unwrap();
+        assert!(!crate::account_controller::account_was_removed(
+            1,
+            &result,
+            Some(&after)
+        ));
+        assert_eq!(after.accounts.len(), 1);
+        assert_ne!(source.account_revision(), before);
+    }
+    #[tokio::test]
+    async fn account_removal_with_a_locked_keyring_invalidates_old_snapshots() {
         let dir = tempfile::tempdir().unwrap();
         let store = Arc::new(FailingCredentials {
             inner: DevelopmentFileCredentialStore::new(dir.path().join("credentials.json")),
@@ -8087,22 +8118,21 @@ mod account_removal_snapshot_tests {
             .load_page(Scope::UNIFIED_INBOX, "", None, 50, false)
             .await
             .unwrap();
+        // A locked keyring keeps the sign-in for now, and not the account.
         store.fail.store(true, Ordering::Relaxed);
         let result = source.remove_account(1).await;
         assert!(result.is_err());
         let after = source.load_account_snapshot().await.unwrap();
-        assert!(!crate::account_controller::account_was_removed(
+        assert!(crate::account_controller::account_was_removed(
             1,
             &result,
             Some(&after)
         ));
-        assert_eq!(after.accounts.len(), 1);
+        assert!(after.accounts.is_empty());
         assert_ne!(source.account_revision(), before.revision);
         assert_ne!(source.account_revision(), metadata.account_revision);
         assert_ne!(source.account_revision(), page.account_revision);
         store.fail.store(false, Ordering::Relaxed);
-        source.remove_account(1).await.unwrap();
-        assert!(source.load_accounts().await.unwrap().is_empty());
         // Account IDs may be reused by SQLite. Revisions must not act as
         // permanent tombstones that hide a newly connected account.
         seed(&source).await;

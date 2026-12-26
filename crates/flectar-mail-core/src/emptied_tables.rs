@@ -114,9 +114,11 @@ mod tests {
         assert_eq!(
             left(&testutil::conn(), &mail),
             [
-                // All goes but the numbers that accounts had.
+                // All goes but the numbers that accounts had, and what the
+                // keyring still holds of a removed one.
                 "app_settings",
-                // Each removal of an account ends with its own row.
+                // The removal of an account ends with its own row, once
+                // nothing of the account is left.
                 "cross_store_operations",
                 // A new message takes no number that one had before.
                 "message_id_floor",

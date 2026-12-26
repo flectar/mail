@@ -71,6 +71,7 @@ mod prefetch;
 pub mod queue;
 mod read_receipts;
 pub mod remote_images;
+mod removal_notes;
 pub mod reply_to_line;
 pub mod route;
 pub mod rules;
@@ -2042,6 +2043,10 @@ impl Core {
                     }
                     core.nudge_card(None).await;
                 }
+                // The window is up by now, so the keyring may ask the user.
+                if let Err(error) = core.finish_removals().await {
+                    tracing::warn!(%error, "could not read what is left of removed accounts");
+                }
             });
         }
 
@@ -2617,20 +2622,6 @@ impl Core {
                 Slot::AccountCaldavPassword,
             )
             .await?;
-        }
-        Ok(())
-    }
-
-    /// Delete the passwords of every CalDAV connection of an account. The
-    /// keyring cannot list entries, so they are found through their
-    /// connections, before those go.
-    async fn delete_calendar_passwords(&self, account_id: i64) -> Result<()> {
-        let connections = self
-            .calendar_db
-            .read(move |conn| repo::caldav::account_connections(conn, account_id))
-            .await?;
-        for connection in &connections {
-            self.delete_connection_password(connection).await?;
         }
         Ok(())
     }
@@ -5178,7 +5169,10 @@ impl Core {
         Ok(detached)
     }
 
-    async fn complete_account_removal(&self, account_id: i64) -> Result<()> {
+    /// Remove an account noted as being removed from the stores. What it has
+    /// beside them is for [`Self::finish_removal`]: the account is gone also
+    /// when its files or the keyring keep something for now.
+    async fn remove_from_stores(&self, account_id: i64) -> Result<()> {
         let _files_guard = self.file_work_lock.lock().await;
         // No worker starts from here on (see `may_run_worker`), so the lock
         // isn't held for the rest, which can be slow. A removal that fails
@@ -5194,7 +5188,10 @@ impl Core {
         }
         self.tokens.forget_account(account_id).await;
         Self::forget_account_proxy(account_id);
-        self.delete_calendar_passwords(account_id).await?;
+        // Again, now that nothing of the account runs: a calendar may have
+        // been connected since, and an earlier version of the app didn't
+        // note what the keyring holds.
+        self.note_removals(vec![account_id]).await?;
         self.purge_calendar_account(account_id).await?;
         self.files_db
             .write(move |conn| {
@@ -5202,15 +5199,6 @@ impl Core {
                 Ok(())
             })
             .await?;
-        // Local mail never signs in. A removal resumed after its row is gone
-        // clears the credentials again.
-        let protocol = self
-            .db
-            .read(move |conn| repo::accounts::protocol(conn, account_id))
-            .await?;
-        if protocol != Some(MailProtocol::Local) {
-            credentials::delete_all_async(self.credentials.clone(), account_id).await?;
-        }
         self.db
             .write(move |conn| {
                 conn.execute(
@@ -5225,7 +5213,13 @@ impl Core {
                 repo::notifications::forget_account(conn, account_id)?;
                 repo::accounts::delete(conn, account_id)
             })
-            .await?;
+            .await
+    }
+
+    /// Delete the files of a removed account, and the damaged stores kept
+    /// beside the ones in use, which may hold rows of it.
+    async fn remove_account_files(&self, account_id: i64) -> Result<()> {
+        let _files_guard = self.file_work_lock.lock().await;
         for directory in [
             self.paths.mail_dir(account_id),
             self.paths.attachments_dir(account_id),
@@ -5238,18 +5232,7 @@ impl Core {
                 Err(error) => return Err(CoreError::Io(error)),
             }
         }
-        self.forget_damaged_stores().await?;
-        self.db
-            .write(move |conn| {
-                conn.execute(
-                    "DELETE FROM cross_store_operations
-                     WHERE kind = 'remove_account' AND account_id = ?1",
-                    rusqlite::params![account_id],
-                )?;
-                Ok(())
-            })
-            .await?;
-        Ok(())
+        self.forget_damaged_stores().await
     }
 
     /// Do what a start over of the mail store left for the launch after it
@@ -5616,21 +5599,11 @@ impl Core {
 
     async fn recover_cross_store_state(&self) -> Result<()> {
         self.finish_start_over().await?;
-        let pending = self
-            .db
-            .read(|conn| {
-                let mut statement = conn.prepare(
-                    "SELECT account_id FROM cross_store_operations
-                     WHERE kind = 'remove_account' ORDER BY created_at, account_id",
-                )?;
-                Ok(statement
-                    .query_map([], |row| row.get::<_, i64>(0))?
-                    .collect::<rusqlite::Result<Vec<_>>>()?)
-            })
-            .await?;
+        let pending = self.db.read(|conn| removal_notes::noted(conn)).await?;
         for account_id in pending {
             tracing::warn!(account_id, "finishing interrupted account removal");
-            self.complete_account_removal(account_id).await?;
+            self.remove_from_stores(account_id).await?;
+            self.finish_removal_without_keyring(account_id).await?;
         }
 
         if !self.paths.calendar_db_file().exists() {
@@ -5658,9 +5631,7 @@ impl Core {
         for account_id in calendar_accounts {
             if !valid_accounts.contains(&account_id) {
                 tracing::warn!(account_id, "removing orphaned calendar account data");
-                if let Err(error) = self.delete_calendar_passwords(account_id).await {
-                    tracing::warn!(account_id, %error, "orphaned calendar passwords stay");
-                }
+                self.note_calendar_passwords(account_id).await?;
                 self.purge_calendar_account(account_id).await?;
                 self.files_db
                     .write(move |conn| {
@@ -5822,30 +5793,28 @@ impl Core {
             self.decline_shared_mailbox(config).await?;
         }
         // Shared mailboxes open with the account's sign-in, so they go with
-        // it, first, so that none is left without one.
-        for mailbox in self.mailboxes_opened_by(account_id).await? {
-            self.remove_one_account(mailbox.id).await?;
+        // it, first, so that none is left without one. All are noted before
+        // the first goes, so that the next launch goes on with all of them.
+        let mut going: Vec<i64> = self
+            .mailboxes_opened_by(account_id)
+            .await?
+            .into_iter()
+            .map(|mailbox| mailbox.id)
+            .collect();
+        going.push(account_id);
+        self.note_removals(going.clone()).await?;
+        for &account_id in &going {
+            self.remove_from_stores(account_id).await?;
         }
-        self.remove_one_account(account_id).await
-    }
-
-    /// [`Core::remove_account`] for the one account.
-    async fn remove_one_account(&self, account_id: i64) -> Result<()> {
-        let created_at = chrono::Utc::now().timestamp_millis();
-        self.db
-            .write(move |conn| {
-                conn.execute(
-                    "INSERT INTO cross_store_operations (kind, account_id, created_at)
-                     VALUES ('remove_account', ?1, ?2)
-                     ON CONFLICT(kind, account_id) DO NOTHING",
-                    rusqlite::params![account_id, created_at],
-                )?;
-                Ok(())
-            })
-            .await?;
-        self.complete_account_removal(account_id).await?;
+        // Told before the keyring is asked, which may wait for the user.
         self.bus.emit(CoreEvent::SendPermissionsChanged);
-        Ok(())
+        // The accounts are gone from here on. An error says that something
+        // is left of them, which the next launch deletes.
+        let mut finished = Ok(());
+        for account_id in going {
+            finished = finished.and(self.finish_removal(account_id).await);
+        }
+        finished
     }
 
     /// The stores whose files SQLite has called damaged since the app
@@ -5979,7 +5948,11 @@ impl Core {
     /// Remove every user-owned record and secret while keeping the live
     /// database connections usable. This is the in-app equivalent of a fresh
     /// profile; it deliberately does not touch anything on provider servers.
-    pub async fn delete_all_local_data(&self) -> Result<()> {
+    ///
+    /// Returns why something stays for now, a file or a sign-in in the
+    /// keyring, once all else is gone. What is left of an account goes at a
+    /// later launch, and the app's own secrets when this runs again.
+    pub async fn delete_all_local_data(&self) -> Result<Option<CoreError>> {
         self.credentials.ask_again();
         // Leave Flectar Mail Sync first: deleting accounts, templates and
         // settings while it runs would delete them on every device.
@@ -5987,36 +5960,27 @@ impl Core {
             tracing::warn!(%error, "could not turn Flectar Mail Sync off");
         }
         // What a start over left to do is known from the settings alone,
-        // which go below: the sign-ins and the folders of the accounts it
-        // could not read go here, with those of the accounts that are there.
+        // which go below: the accounts it could not read are removed here
+        // with those that are there.
         if let Err(error) = self.finish_start_over().await {
             tracing::warn!(%error, "what a start over left to do is not all done");
-        }
-        let lost = self
-            .db
-            .read(|conn| {
-                Ok(start_over::Aftermath::left(conn)?
-                    .map(|left| left.lost_accounts)
-                    .unwrap_or_default())
-            })
-            .await?;
-        for account_id in lost {
-            // Every folder of mail goes below, the files that did not read
-            // among them.
-            self.forget_lost_account(account_id, Vec::new()).await?;
         }
         let account_ids = self
             .db
             .read(|conn| {
-                let mut statement = conn.prepare("SELECT id FROM accounts ORDER BY id")?;
-                Ok(statement
-                    .query_map([], |row| row.get::<_, i64>(0))?
-                    .collect::<rusqlite::Result<Vec<_>>>()?)
+                let mut account_ids: Vec<i64> = conn
+                    .prepare("SELECT id FROM accounts ORDER BY id")?
+                    .query_map([], |row| row.get(0))?
+                    .collect::<rusqlite::Result<_>>()?;
+                if let Some(left) = start_over::Aftermath::left(conn)? {
+                    account_ids.extend(left.lost_accounts);
+                }
+                Ok(account_ids)
             })
             .await?;
-
+        self.note_removals(account_ids.clone()).await?;
         for account_id in account_ids {
-            self.remove_account(account_id).await?;
+            self.remove_from_stores(account_id).await?;
         }
 
         // Account cascades remove mail/folders/actions. These tables also hold
@@ -6030,10 +5994,7 @@ impl Core {
                 // An account that a start over could not read, and that
                 // nothing named, may still have sign-ins under its number:
                 // no account gets one of those numbers after this either.
-                tx.execute(
-                    "DELETE FROM app_settings WHERE key <> ?1",
-                    [repo::accounts::NUMBERS_TAKEN],
-                )?;
+                removal_notes::empty_settings(&tx)?;
                 // The automatic categories go back to those of a new store.
                 repo::labels::restore_auto_defaults(&tx)?;
                 tx.commit()?;
@@ -6055,15 +6016,16 @@ impl Core {
         tokio::task::spawn_blocking(move || start_over::forget_mail_folders(&paths))
             .await
             .map_err(|error| CoreError::Other(error.to_string()))??;
+        let of_accounts = self.finish_removals().await?;
         // Account id 0 owns app-level secrets such as the optional AI key.
-        credentials::delete_all_async(self.credentials.clone(), 0).await?;
+        let of_app = credentials::delete_all_async(self.credentials.clone(), 0).await;
         // Connections go back to the default proxy setting.
         self.load_proxy_settings().await?;
         let _ = tokio::fs::remove_dir_all(self.paths.draft_attachments_dir()).await;
         let _ = tokio::fs::remove_dir_all(self.paths.models_dir()).await;
         self.bus.emit(CoreEvent::MailUpdated { thread_ids: vec![] });
         self.bus.emit(CoreEvent::CalendarUpdated { account_id: 0 });
-        Ok(())
+        Ok(of_accounts.or(of_app.err()))
     }
 
     /// Export coherent, integrity-checked copies of all three SQLite stores plus a
@@ -20680,7 +20642,7 @@ mod replaced_worker_tests {
     }
 
     #[tokio::test]
-    async fn an_account_whose_removal_fails_can_sync_again() {
+    async fn no_worker_starts_while_a_removal_waits_for_the_keyring() {
         let tmp = tempfile::tempdir().unwrap();
         let (answer, answered) = std::sync::mpsc::channel();
         let keyring = Arc::new(LockedKeyring {
@@ -20708,8 +20670,8 @@ mod replaced_worker_tests {
         });
         keyring.asked.notified().await;
 
-        // While the removal waits for the keyring, no worker of the account
-        // starts, and nothing else waits for the removal.
+        // The account is gone by then, so no worker of it starts, and
+        // nothing else waits for the removal.
         tokio::time::timeout(
             std::time::Duration::from_secs(10),
             core.spawn_actor(config.clone()),
@@ -20720,6 +20682,35 @@ mod replaced_worker_tests {
 
         answer.send(()).unwrap();
         removal.await.unwrap().unwrap_err();
+        core.spawn_actor(config).await;
+        assert!(core.handles.read().await.is_empty());
+    }
+
+    /// The files store can't be read, so the account stays.
+    #[tokio::test]
+    async fn an_account_whose_removal_fails_can_sync_again() {
+        let tmp = tempfile::tempdir().unwrap();
+        let paths = Paths::for_tests(tmp.path());
+        paths.ensure().unwrap();
+        std::fs::write(paths.files_db_file(), [0xA5; 2 * 4096]).unwrap();
+        let core = Core::start_mail_ui_with_credentials(
+            paths,
+            Arc::new(credentials::DevelopmentFileCredentialStore::new(
+                tmp.path().join("credentials.json"),
+            )),
+        )
+        .await
+        .unwrap();
+        core.db
+            .write(|conn| {
+                db::testutil::seed_account(conn);
+                Ok(())
+            })
+            .await
+            .unwrap();
+        let config = config(&core).await;
+        core.remove_account(1).await.unwrap_err();
+        assert_eq!(*lock_removing(&core.removing_account), None);
         core.spawn_actor(config).await;
         assert!(core.handles.read().await.contains_key(&1));
         core.stop_actor(1).await;
@@ -24822,6 +24813,9 @@ mod store_damage_tests {
 
         std::fs::remove_file(paths.calendar_db_file()).unwrap();
         core.recover_cross_store_state().await.unwrap();
+        assert_eq!(pending(&core).await, (0, 1));
+        // And once the window is up, what the keyring holds.
+        assert!(core.finish_removals().await.unwrap().is_none());
         assert_eq!(pending(&core).await, (0, 0));
     }
 
@@ -25044,7 +25038,7 @@ mod local_data_reset_tests {
         std::fs::create_dir_all(paths.models_dir()).unwrap();
         std::fs::write(paths.models_dir().join("model.bin"), b"model").unwrap();
 
-        core.delete_all_local_data().await.unwrap();
+        assert!(core.delete_all_local_data().await.unwrap().is_none());
 
         let counts = core
             .db
@@ -25150,6 +25144,7 @@ mod local_data_reset_tests {
         std::fs::create_dir_all(paths.attachments_dir(1)).unwrap();
 
         core.recover_cross_store_state().await.unwrap();
+        assert!(core.finish_removals().await.unwrap().is_none());
 
         let (accounts, operations) = core
             .db
@@ -25446,7 +25441,7 @@ mod local_data_reset_tests {
             .await
             .unwrap();
 
-        core.delete_all_local_data().await.unwrap();
+        assert!(core.delete_all_local_data().await.unwrap().is_none());
 
         assert!(
             credentials::load_async(core.credentials.clone(), 7, Slot::Password)

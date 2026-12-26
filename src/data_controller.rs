@@ -1663,7 +1663,7 @@ pub(super) fn register_data_management_callbacks(
         }
     });
 
-    let (data_reset_raw_tx, data_reset_rx) = bounded_ui_channel::<Result<(), String>>();
+    let (data_reset_raw_tx, data_reset_rx) = bounded_ui_channel::<Result<Option<String>, String>>();
     let data_reset_tx = UiSender::new(
         data_reset_raw_tx,
         UiWake::new(app.as_weak(), |app| app.invoke_drain_data_reset_updates()),
@@ -1683,7 +1683,7 @@ pub(super) fn register_data_management_callbacks(
                 return;
             };
             match update {
-                Ok(()) => {
+                Ok(left) => {
                     {
                         let mut state = data_reset_state.borrow_mut();
                         state.connected_accounts.clear();
@@ -1745,9 +1745,12 @@ pub(super) fn register_data_management_callbacks(
                     app.set_storage_loaded(false);
                     app.set_storage_usage(ModelRc::default());
                     app.invoke_load_storage_usage();
-                    app.set_sync_status(UiMessage::plain(
-                        "All local Flectar Mail data was deleted.",
-                    ));
+                    app.set_sync_status(match left {
+                        None => UiMessage::plain("All local Flectar Mail data was deleted."),
+                        Some(error) => {
+                            UiMessage::detail("Could not delete all local data: {}", error)
+                        }
+                    });
                 }
                 Err(error) => app.set_sync_status(UiMessage::detail(
                     "Could not delete all local data: {}",

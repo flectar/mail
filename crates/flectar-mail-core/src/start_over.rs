@@ -4148,6 +4148,8 @@ mod tests {
         )
         .await
         .unwrap();
+        // The launch ends it once the keyring has answered.
+        assert!(core.finish_removals().await.unwrap().is_none());
         let told = core.started_over().await.unwrap().unwrap();
         assert_eq!(told.damaged_file, kept.damaged_file);
         assert!(!told.damaged_file.exists());
