@@ -106,6 +106,7 @@ fn the_target_is_the_chosen_language_else_the_app_s() {
 #[test]
 fn each_service_gets_its_own_code_for_a_language() {
     let deepl = Service::deepl("k".into());
+    let microsoft = Service::microsoft("k".into(), String::new());
     let libre = Service::LibreTranslate {
         url: "https://lt.example".into(),
         key: String::new(),
@@ -115,22 +116,27 @@ fn each_service_gets_its_own_code_for_a_language() {
         model: "m".into(),
         key: String::new(),
     };
-    for (wanted, deepl_code, libre_code) in [
-        ("ar-EG", "ar", "ar"),
-        ("ar_MA", "ar", "ar"),
-        ("en", "en-US", "en"),
-        ("en-GB", "en-GB", "en"),
-        ("en_AU", "en-GB", "en"),
-        ("pt", "pt-BR", "pt"),
-        ("pt-PT", "pt-PT", "pt"),
-        ("pt-BR", "pt-BR", "pt-BR"),
-        ("zh-CN", "zh-Hans", "zh-Hans"),
-        ("zh_Hant", "zh-Hant", "zh-Hant"),
-        ("zh-TW", "zh-Hant", "zh-Hant"),
-        ("de-AT", "de", "de"),
-        ("nn", "nb", "nb"),
+    for (wanted, deepl_code, microsoft_code, libre_code) in [
+        ("ar-EG", "ar", "ar", "ar"),
+        ("ar_MA", "ar", "ar", "ar"),
+        ("en", "en-US", "en", "en"),
+        ("en-GB", "en-GB", "en", "en"),
+        ("en_AU", "en-GB", "en", "en"),
+        ("pt", "pt-BR", "pt", "pt"),
+        ("pt-PT", "pt-PT", "pt-PT", "pt"),
+        ("pt-BR", "pt-BR", "pt", "pt-BR"),
+        ("zh-CN", "zh-Hans", "zh-Hans", "zh-Hans"),
+        ("zh_Hant", "zh-Hant", "zh-Hant", "zh-Hant"),
+        ("zh-TW", "zh-Hant", "zh-Hant", "zh-Hant"),
+        ("de-AT", "de", "de", "de"),
+        ("nn", "nb", "nb", "nb"),
     ] {
         assert_eq!(service_target(&deepl, wanted, &[]), deepl_code, "{wanted}");
+        assert_eq!(
+            service_target(&microsoft, wanted, &[]),
+            microsoft_code,
+            "{wanted}"
+        );
         assert_eq!(service_target(&libre, wanted, &[]), libre_code, "{wanted}");
     }
     assert_eq!(service_target(&model, "pt-BR", &[]), "pt-BR");
@@ -152,7 +158,54 @@ fn each_service_gets_its_own_code_for_a_language() {
     assert_eq!(service_target(&deepl, "de-ch", &targets), "de-CH");
     assert_eq!(service_target(&deepl, "de-AT", &targets), "de");
     assert_eq!(service_target(&deepl, "es-MX", &targets), "es-419");
+    // Microsoft's own list, where a language may be there in two scripts.
+    let targets: Vec<Target> = MICROSOFT_CODES
+        .split_whitespace()
+        .map(|code| Target {
+            code: code.into(),
+            name: String::new(),
+        })
+        .collect();
+    for (wanted, code) in [
+        ("sr-Latn-RS", "sr-Latn"),
+        ("sr_RS", "sr-Cyrl"),
+        ("iu-Latn-CA", "iu-Latn"),
+        ("iu-CA", "iu"),
+        ("mn-Mong-CN", "mn-Mong"),
+        ("mn-MN", "mn-Cyrl"),
+        ("ku-TR", "kmr"),
+        ("ku-Latn-IQ", "kmr"),
+        ("ckb-IQ", "ku"),
+        ("ku-Arab", "ku"),
+        ("ku-IQ", "ku"),
+        ("zh-Hant-HK", "zh-Hant"),
+        ("zh_CN", "zh-Hans"),
+        ("pt-BR", "pt"),
+        // Chosen from the list.
+        ("ku", "ku"),
+        ("kmr", "kmr"),
+        ("sr-Latn", "sr-Latn"),
+    ] {
+        assert_eq!(
+            service_target(&microsoft, wanted, &targets),
+            code,
+            "{wanted}"
+        );
+    }
 }
+
+/// The languages at
+/// <https://api.cognitive.microsofttranslator.com/languages?api-version=3.0&scope=translation>
+/// on 2026-12-25.
+const MICROSOFT_CODES: &str = "\
+    af am ar as awa az ba be bg bho bn bo brx bs ca ce ceb cs cv cy da de \
+    doi dsb dv dz el en es es-MX et eu fa fi fil fj fo fr fr-CA ga gl gom gu \
+    ha haw he hi hne hr hsb ht hu hy id ig ikt is it iu iu-Latn ja jv ka kha \
+    kk km kmr kn ko ks ku ky la lb ln lo lt lug luo lus lv lzh mag mai mg mi \
+    mk ml mn-Cyrl mn-Mong mni mr ms mt mww my nb ne nl nso nya oc or otq pa \
+    pl prs ps pt pt-PT ro ru run rw sa sat sd si sk sl sm sn so sq sr-Cyrl \
+    sr-Latn st su sv sw ta te tet tg th ti tk tlh-Latn tlh-Piqd tn to tr tt \
+    ty ug uk ur uz vi xh yo yua yue zh-Hans zh-Hant zu";
 
 /// A core with account 1 and a message, id returned, with these bodies.
 async fn core_with_message(
@@ -688,6 +741,7 @@ async fn without_a_service_nothing_is_offered_or_sent() {
     for settings in [
         set_up(""),
         set_up(DEEPL),
+        set_up(MICROSOFT),
         set_up(LIBRETRANSLATE),
         set_up(MODEL),
     ] {
@@ -732,14 +786,19 @@ async fn languages_go_on_one_list_at_most_and_keys_are_kept_per_service() {
     core.set_translation_key(DEEPL.into(), " key:fx ".into())
         .await
         .unwrap();
+    core.set_translation_key(MICROSOFT.into(), "m-key".into())
+        .await
+        .unwrap();
     core.set_translation_key(MODEL.into(), "token".into())
         .await
         .unwrap();
     assert!(core.translation_key_saved(DEEPL.into()).await.unwrap());
+    assert!(core.translation_key_saved(MICROSOFT.into()).await.unwrap());
     core.set_translation_key(DEEPL.into(), String::new())
         .await
         .unwrap();
     assert!(!core.translation_key_saved(DEEPL.into()).await.unwrap());
+    assert!(core.translation_key_saved(MICROSOFT.into()).await.unwrap());
     assert!(core.translation_key_saved(MODEL.into()).await.unwrap());
     assert!(
         core.set_translation_key("other".into(), "x".into())
