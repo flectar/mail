@@ -476,11 +476,11 @@ export component FilesView inherits Rectangle {
         accessible-role: none;
     }
     private property <bool> connection-attempted: false;
-    changed setup => { root.connection-attempted = false; }
+    changed setup => { root.connection-attempted = false; root.disconnecting = false; }
     private property <int> connection-revision: FilesUi.connection-revision;
     changed connection-revision => { root.setup = false; }
-    // Counts the times OneDrive was disconnected after the question.
-    private property <int> disconnects: 0;
+    // "Disconnect" was pressed in the storage form, and not called off.
+    private property <bool> disconnecting: false;
 
     private property <string> value;
     private property <string> destination;
@@ -1135,12 +1135,18 @@ export component FilesView inherits Rectangle {
         y: 0px; height: root.dialogs-height;
         background: AppTheme.scrim; z: 100;
         InputShield {}
-        FormCard {
+        storage-card := FormCard {
             name: @tr("Connect storage");
             leave => { root.setup = false; }
-            // The button that asked goes with the connection.
-            property <int> disconnects: root.disconnects;
-            changed disconnects => { if root.setup { self.hold-focus(); } }
+            // The button that was pressed goes with the connection. Choosing
+            // another account changes this too, and leaves the focus alone.
+            property <bool> onedrive: FilesUi.onedrive;
+            changed onedrive => {
+                if root.disconnecting && !self.onedrive {
+                    root.disconnecting = false;
+                    if root.setup { self.hold-focus(); }
+                }
+            }
             x: (parent.width - self.width) / 2; y: (parent.height - self.height) / 2;
             width: min(480px, parent.width - 24px); height: min(self.form-height, parent.height - 24px);
             form-height: storage-column.preferred-height;
@@ -1160,7 +1166,7 @@ export component FilesView inherits Rectangle {
                 Text { text: @tr("Account"); color: AppTheme.secondary; }
                 for account in root.account-model : FilesSidebarItem {
                     label: account.email; selected: FilesUi.selected-account-id == account.id;
-                    clicked(scope) => { root.navigate("account-id", "" + account.id, "attachments"); }
+                    clicked(scope) => { root.disconnecting = false; root.navigate("account-id", "" + account.id, "attachments"); }
                 }
                 if !FilesUi.onedrive : Text { text: FilesUi.account-is-microsoft ? @tr("Connect OneDrive to browse and manage your files.") : @tr("Uses the selected account’s saved credentials."); color: AppTheme.secondary; font-size: TypeScale.caption; wrap: word-wrap; }
                 if FilesUi.account-is-microsoft : VerticalBox {
@@ -1172,7 +1178,7 @@ export component FilesView inherits Rectangle {
                         copy-link => { root.copy-oauth-link(); }
                         submit-redirect(address) => { root.submit-oauth-redirect(address); }
                     }
-                    if FilesUi.onedrive && !FilesUi.signing-in : Button { height: root.compact ? LayoutMetrics.touch-target : LayoutMetrics.medium-control-height; text: @tr("Disconnect"); enabled: !FilesUi.busy; clicked => { FilesUi.command("disconnect", "", ""); } }
+                    if FilesUi.onedrive && !FilesUi.signing-in : Button { height: root.compact ? LayoutMetrics.touch-target : LayoutMetrics.medium-control-height; text: @tr("Disconnect"); enabled: !FilesUi.busy; clicked => { root.disconnecting = true; FilesUi.command("disconnect", "", ""); } }
                 }
                 if !FilesUi.account-is-microsoft : VerticalBox {
                     alignment: start; padding: 0px; spacing: 8px;
@@ -1189,7 +1195,11 @@ export component FilesView inherits Rectangle {
                     confirm-label: FilesUi.onedrive ? @tr("Sign in again") : FilesUi.account-is-microsoft ? @tr("Connect OneDrive") : @tr("Connect");
                     can-confirm: FilesUi.account > 0 && !FilesUi.busy;
                     cancel-label: FilesUi.signing-in ? @tr("Cancel") : "";
-                    cancelled => { FilesUi.command("cancel", "", ""); }
+                    cancelled => {
+                        FilesUi.command("cancel", "", "");
+                        // The button goes with the sign-in.
+                        storage-card.hold-focus();
+                    }
                     confirmed => {
                         root.connection-attempted = true;
                         if FilesUi.account-is-microsoft {
@@ -1220,9 +1230,11 @@ export component FilesView inherits Rectangle {
         confirmed => {
             FilesUi.command("disconnect", "anyway", "");
             FilesUi.dialog = "";
-            root.disconnects += 1;
         }
-        cancelled => { FilesUi.dialog = ""; }
+        cancelled => {
+            root.disconnecting = false;
+            FilesUi.dialog = "";
+        }
     }
     if FilesUi.transfers-open : Rectangle {
         y: 0px; height: parent.height - root.navigation-cover;
