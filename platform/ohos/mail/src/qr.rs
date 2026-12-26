@@ -7,6 +7,8 @@
 //! a photo of many megapixels is never held at full size. Only the pixels
 //! come here, and nothing leaves the device.
 
+use std::panic::AssertUnwindSafe;
+
 /// The longest side the page scales a picture to (ScanQr.openharmony.ets). A
 /// pairing code is 49 modules wide, so one that takes a tenth of a photo still
 /// has six pixels to a module. `rqrr` misses many codes with fewer than four.
@@ -16,6 +18,7 @@ const LONGEST_SIDE: usize = 3200;
 const QUICK_SIDE: usize = 1600;
 
 /// The sizes a picture is searched at.
+#[derive(Clone, Copy, Debug, PartialEq)]
 enum Size {
     Half,
     Full,
@@ -60,80 +63,30 @@ impl Picture {
     }
 
     /// The text of the QR code in the picture. Of several, a pairing code of
-    /// Flectar Mail Sync comes first.
-    pub(super) fn code(&self) -> Option<String> {
-        let mut other = None;
-        // A code too small to read at one size may be there at the next.
-        for size in [Size::Half, Size::Full, Size::Double] {
-            let codes = match size {
-                Size::Half if self.width.max(self.height) <= QUICK_SIDE => continue,
-                Size::Half => self.halved().codes(),
-                Size::Full => self.codes(),
-                Size::Double => self.doubled().codes(),
-            };
-            for code in codes {
-                if flectar_mail::is_pairing_code(&code) {
-                    return Some(code);
-                }
-                other.get_or_insert(code);
-            }
-        }
-        other
+    /// Flectar Mail Sync comes first. The search ends early once nobody
+    /// `waits` for it.
+    pub(super) fn code(&self, waits: impl Fn() -> bool) -> Option<String> {
+        let half = (self.width.max(self.height) > QUICK_SIDE).then_some(Size::Half);
+        let sizes = half.into_iter().chain([Size::Full, Size::Double]);
+        first_code(sizes, waits, |size| self.codes(size))
     }
 
-    /// The picture at half its size, each pixel the average of four.
-    fn halved(&self) -> Self {
-        let (width, height) = (self.width / 2, self.height / 2);
-        let shade = |x: usize, y: usize| u16::from(self.gray[y * self.width + x]);
-        let gray = (0..width * height)
-            .map(|at| {
-                let (x, y) = (at % width * 2, at / width * 2);
-                let sum = shade(x, y) + shade(x + 1, y) + shade(x, y + 1) + shade(x + 1, y + 1);
-                (sum / 4) as u8
-            })
-            .collect();
-        Self {
-            width,
-            height,
-            gray,
-        }
-    }
-
-    /// The picture at twice its size, with the shades between two pixels.
-    /// `rqrr` reads codes of three pixels to a module far more often this way.
-    fn doubled(&self) -> Self {
-        let (width, height) = (self.width * 2, self.height * 2);
-        let shade = |x: usize, y: usize| {
-            let (x, y) = (x.min(self.width - 1), y.min(self.height - 1));
-            u16::from(self.gray[y * self.width + x])
+    /// The text of each QR code that can be read at that size.
+    fn codes(&self, size: Size) -> Vec<String> {
+        let (width, height) = match size {
+            Size::Half => (self.width / 2, self.height / 2),
+            Size::Full => (self.width, self.height),
+            Size::Double => (self.width * 2, self.height * 2),
         };
-        let gray = (0..width * height)
-            .map(|at| {
-                let (x, y) = (at % width, at / width);
-                let (left, right) = (x / 2, x.div_ceil(2));
-                let (top, bottom) = (y / 2, y.div_ceil(2));
-                let sum = shade(left, top)
-                    + shade(right, top)
-                    + shade(left, bottom)
-                    + shade(right, bottom);
-                (sum / 4) as u8
-            })
-            .collect();
-        Self {
-            width,
-            height,
-            gray,
-        }
-    }
-
-    /// The text of each QR code that can be read.
-    fn codes(&self) -> Vec<String> {
-        if self.gray.is_empty() {
+        if width == 0 || height == 0 {
             return Vec::new();
         }
+        // `rqrr` makes its own copy, so the shades are worked out as it asks.
         let mut picture =
-            rqrr::PreparedImage::prepare_from_greyscale(self.width, self.height, |x, y| {
-                self.gray[y * self.width + x]
+            rqrr::PreparedImage::prepare_from_greyscale(width, height, |x, y| match size {
+                Size::Half => self.halved(x, y),
+                Size::Full => self.shade(x, y) as u8,
+                Size::Double => self.doubled(x, y),
             });
         picture
             .detect_grids()
@@ -142,6 +95,60 @@ impl Picture {
             .map(|(_, text)| text)
             .collect()
     }
+
+    /// The shade at a place in the picture, or at its edge past the end.
+    fn shade(&self, x: usize, y: usize) -> u16 {
+        let (x, y) = (x.min(self.width - 1), y.min(self.height - 1));
+        u16::from(self.gray[y * self.width + x])
+    }
+
+    /// The shade at a place in the picture at half its size, the average of
+    /// four pixels.
+    fn halved(&self, x: usize, y: usize) -> u8 {
+        let (x, y) = (x * 2, y * 2);
+        let sum = self.shade(x, y)
+            + self.shade(x + 1, y)
+            + self.shade(x, y + 1)
+            + self.shade(x + 1, y + 1);
+        (sum / 4) as u8
+    }
+
+    /// The shade at a place in the picture at twice its size, with the shades
+    /// between two pixels. `rqrr` reads codes of three pixels to a module far
+    /// more often this way.
+    fn doubled(&self, x: usize, y: usize) -> u8 {
+        let (left, right) = (x / 2, x.div_ceil(2));
+        let (top, bottom) = (y / 2, y.div_ceil(2));
+        let sum = self.shade(left, top)
+            + self.shade(right, top)
+            + self.shade(left, bottom)
+            + self.shade(right, bottom);
+        (sum / 4) as u8
+    }
+}
+
+/// The first pairing code that `codes` finds at one of the sizes, or else the
+/// first other code. A code too small to read at one size may be there at the
+/// next, so a panic of `rqrr` at one of them doesn't end the search.
+fn first_code(
+    sizes: impl Iterator<Item = Size>,
+    waits: impl Fn() -> bool,
+    codes: impl Fn(Size) -> Vec<String>,
+) -> Option<String> {
+    let mut other = None;
+    for size in sizes {
+        if !waits() {
+            return None;
+        }
+        let found = std::panic::catch_unwind(AssertUnwindSafe(|| codes(size)));
+        for code in found.unwrap_or_default() {
+            if flectar_mail::is_pairing_code(&code) {
+                return Some(code);
+            }
+            other.get_or_insert(code);
+        }
+    }
+    other
 }
 
 #[cfg(test)]
@@ -216,7 +223,7 @@ mod tests {
         fn code(&self) -> Option<String> {
             Picture::new(&self.pixels, self.width, self.height)
                 .unwrap()
-                .code()
+                .code(|| true)
         }
     }
 
@@ -291,7 +298,7 @@ mod tests {
             padded.extend_from_slice(&[0; 64]);
         }
         let picture = Picture::new(&padded, 600, 600).unwrap();
-        assert_eq!(picture.code().as_deref(), Some(PAIRING));
+        assert_eq!(picture.code(|| true).as_deref(), Some(PAIRING));
     }
 
     #[test]
@@ -301,8 +308,38 @@ mod tests {
         assert!(Picture::new(&[0; 16], 2, 2).is_some());
         // Half of the thinnest picture has no pixels.
         let line = Picture::new(&[255; 4 * 3200], 3200, 1).unwrap();
-        assert_eq!(line.code(), None);
+        assert_eq!(line.code(|| true), None);
         assert!(Picture::new(&[0; 4 * 3201], 3201, 1).is_none());
         assert!(Picture::new(&[0; 4 * 3201], 1, 3201).is_none());
+    }
+
+    #[test]
+    fn a_panic_at_one_size_leaves_the_others() {
+        let sizes = [Size::Half, Size::Full, Size::Double];
+        let found = first_code(
+            sizes.into_iter(),
+            || true,
+            |size| match size {
+                Size::Half => vec![OTHER.into()],
+                Size::Full => panic!("a point too far away"),
+                Size::Double => vec![PAIRING.into()],
+            },
+        );
+        assert_eq!(found.as_deref(), Some(PAIRING));
+    }
+
+    #[test]
+    fn a_search_nobody_waits_for_stops_before_the_next_size() {
+        let searched = std::cell::RefCell::new(Vec::new());
+        let found = first_code(
+            [Size::Half, Size::Full, Size::Double].into_iter(),
+            || searched.borrow().is_empty(),
+            |size| {
+                searched.borrow_mut().push(size);
+                Vec::new()
+            },
+        );
+        assert_eq!(found, None);
+        assert_eq!(*searched.borrow(), [Size::Half]);
     }
 }
