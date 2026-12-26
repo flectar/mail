@@ -521,11 +521,7 @@ pub fn waiting_sends_in_trash(conn: &Connection, account_id: Option<i64>) -> Res
          JOIN messages m ON m.id = pa.message_id
          WHERE {WAITING_SEND} AND m.is_draft = 1
            AND (?1 IS NULL OR m.account_id = ?1)
-           AND (EXISTS (SELECT 1 FROM folders f
-                        WHERE f.id = m.folder_id AND f.role = 'trash')
-                OR EXISTS (SELECT 1 FROM message_folders mf
-                           JOIN folders f ON f.id = mf.folder_id
-                           WHERE mf.message_id = m.id AND f.role = 'trash'))
+           AND {IN_TRASH}
          ORDER BY m.id"
     ))?;
     let drafts = statement
@@ -865,6 +861,97 @@ pub fn fail_uncertain(conn: &Connection, id: i64, error: &str) -> Result<()> {
     set_state(conn, id, "failed", Some(error))
 }
 
+/// Note that a try of the send `id` ended without an answer, though the server
+/// may have taken the message. Where a try looks for it in Sent first, the send
+/// is tried again, and only its last failure says what is known (see
+/// [`fail_if_unanswered`]).
+pub fn note_send_unanswered(conn: &Connection, id: i64) -> Result<()> {
+    conn.execute(
+        "UPDATE pending_actions SET payload = json_set(payload, '$.unanswered', json('true'))
+         WHERE id = ?1",
+        params![id],
+    )?;
+    Ok(())
+}
+
+/// End the send `id` as one that may have gone out, if one of its tries ended
+/// without an answer (see [`note_send_unanswered`]). Returns whether it did.
+pub fn fail_if_unanswered(conn: &Connection, id: i64, error: &str) -> Result<bool> {
+    let unanswered = conn.query_row(
+        "SELECT json_extract(payload, '$.unanswered') IS 1 FROM pending_actions WHERE id = ?1",
+        params![id],
+        |row| row.get(0),
+    )?;
+    if unanswered {
+        fail_uncertain(conn, id, error)?;
+    }
+    Ok(unanswered)
+}
+
+/// SQL over `pending_actions` as `pa`: a send that may have gone out (see
+/// [`fail_uncertain`]). One its mail server took (see [`SEND_TAKEN`]) was told
+/// of as sent.
+pub(super) const MAY_BE_OUT: &str = "(pa.kind = 'send' AND pa.state = 'failed'
+    AND json_extract(pa.payload, '$.uncertain') IS 1
+    AND json_extract(pa.payload, '$.jmapSubmissionAccepted') IS NOT 1)";
+
+/// SQL over `messages` as `m`: the message is in Trash.
+pub(super) const IN_TRASH: &str = "(EXISTS (SELECT 1 FROM folders f
+                        WHERE f.id = m.folder_id AND f.role = 'trash')
+                OR EXISTS (SELECT 1 FROM message_folders mf
+                           JOIN folders f ON f.id = mf.folder_id
+                           WHERE mf.message_id = m.id AND f.role = 'trash'))";
+
+/// The drafts whose send may have gone out and that the user hasn't been told
+/// of, oldest first. One in Trash is gone for the user. Sending one again
+/// starts over, as its payload is then a new one.
+pub fn untold_uncertain_sends(conn: &Connection) -> Result<Vec<crate::models::UncertainSend>> {
+    let mut statement = conn.prepare(&format!(
+        "SELECT pa.id, m.id, COALESCE(m.subject, '')
+         FROM pending_actions pa JOIN messages m ON m.id = pa.message_id
+         WHERE {MAY_BE_OUT} AND m.is_draft = 1 AND NOT {IN_TRASH}
+           AND json_extract(pa.payload, '$.uncertainTold') IS NOT 1
+         ORDER BY pa.id",
+    ))?;
+    let sends = statement.query_map([], |row| {
+        Ok(crate::models::UncertainSend {
+            action_id: row.get(0)?,
+            draft_id: row.get(1)?,
+            subject: row.get(2)?,
+        })
+    })?;
+    Ok(sends.collect::<rusqlite::Result<_>>()?)
+}
+
+/// The user knows that this send may have gone out.
+pub fn told_of_uncertain_send(conn: &Connection, id: i64) -> Result<()> {
+    conn.execute(
+        "UPDATE pending_actions
+         SET payload = json_set(payload, '$.uncertainTold', json('true'))
+         WHERE id = ?1 AND state = 'failed'
+           AND json_extract(payload, '$.uncertain') = 1",
+        params![id],
+    )?;
+    Ok(())
+}
+
+/// Whether the draft's latest send may have gone out.
+pub fn draft_may_be_out(conn: &Connection, draft_id: i64) -> Result<bool> {
+    Ok(conn
+        .query_row(
+            &format!(
+                "SELECT {MAY_BE_OUT} FROM pending_actions pa
+                 WHERE pa.message_id = ?1 AND pa.kind = 'send'
+                   AND pa.state IN ('pending', 'inflight', 'failed')
+                 ORDER BY pa.id DESC LIMIT 1"
+            ),
+            params![draft_id],
+            |row| row.get(0),
+        )
+        .optional()?
+        .unwrap_or_default())
+}
+
 pub fn set_payload(conn: &Connection, id: i64, payload: &serde_json::Value) -> Result<()> {
     conn.execute(
         "UPDATE pending_actions SET payload=?2 WHERE id=?1",
@@ -950,18 +1037,26 @@ pub fn claim(conn: &Connection, id: i64) -> Result<Option<Vec<i64>>> {
         "UPDATE pending_actions SET state = 'inflight' WHERE id = ?1 AND state = 'pending'",
         params![id],
     )?;
+    if send && n > 0 {
+        super::sent_drafts::note_started(conn, id)?;
+    }
     Ok((n > 0).then_some(ended))
 }
 
 /// Have a send that waits or failed go out at `not_before`, as `payload` says
 /// now. A version of its draft that an earlier try may have left on a JMAP
-/// server stays noted (see [`super::draft_versions`]).
+/// server stays noted (see [`super::draft_versions`]), and so does what an
+/// earlier try sent (see [`super::sent_drafts`]).
 pub fn queue_send_again(
     conn: &Connection,
     id: i64,
     not_before: i64,
     payload: &serde_json::Value,
 ) -> Result<()> {
+    let mut payload = payload.clone();
+    if let Some(sent) = super::sent_drafts::kept(conn, id)? {
+        payload["sent"] = sent;
+    }
     conn.execute(
         "UPDATE pending_actions SET state = 'pending', not_before = ?2, attempts = 0,
                 last_error = NULL, finished_at = NULL,
@@ -1113,6 +1208,18 @@ pub fn end_prepared_sends_elsewhere(conn: &Connection, account_id: i64) -> Resul
             row.get(0)
         })?
         .collect::<rusqlite::Result<_>>()?)
+}
+
+/// Take up a send that may have gone out again, only to file its message, as
+/// it did go out. The draft can't be changed or deleted meanwhile, and should
+/// this stop, the send ends as before (see [`recover_inflight`]).
+pub fn claim_to_file(conn: &Connection, id: i64) -> Result<()> {
+    note_end_of_data(conn, id)?;
+    conn.execute(
+        "UPDATE pending_actions SET state = 'inflight' WHERE id = ?1",
+        params![id],
+    )?;
+    Ok(())
 }
 
 /// Note that the end of a send's message is about to go out: from there
@@ -1375,6 +1482,17 @@ pub fn try_cancel(conn: &Connection, id: i64) -> Result<bool> {
     Ok(n > 0)
 }
 
+/// Cancel a send that waits, as [`try_cancel`] does. One whose earlier try the
+/// server never answered ends as one that may have gone out.
+pub fn take_back_send(conn: &Connection, id: i64) -> Result<bool> {
+    let cancelled = try_cancel(conn, id)?;
+    if cancelled {
+        let error = "the mail server never answered; check Sent before sending it again";
+        fail_if_unanswered(conn, id, error)?;
+    }
+    Ok(cancelled)
+}
+
 pub fn bump_attempt(conn: &Connection, id: i64, retry_at: i64, error: &str) -> Result<()> {
     conn.execute(
         "UPDATE pending_actions SET attempts = attempts + 1, state = 'pending',
@@ -1397,6 +1515,21 @@ pub fn defer_offline(conn: &Connection, id: i64, retry_at: i64, error: &str) -> 
         params![id, retry_at, error],
     )?;
     Ok(())
+}
+
+/// Make those of the sends `ids` that wait for another try due at `now`.
+/// Whether there were any.
+pub fn expedite_waiting(conn: &Connection, ids: &[i64], now: i64) -> Result<bool> {
+    let mut stmt = conn.prepare(
+        "UPDATE pending_actions SET not_before = ?2
+         WHERE id = ?1 AND state = 'pending' AND kind = 'send'
+           AND not_before > ?2 AND not_before < ?3",
+    )?;
+    let mut any = false;
+    for id in ids {
+        any |= stmt.execute(params![id, now, HELD])? > 0;
+    }
+    Ok(any)
 }
 
 /// Make the account's calendar changes that wait because of `error` due at
@@ -2765,5 +2898,61 @@ mod tests {
                 .iter()
                 .all(|action| action.id != after)
         );
+    }
+
+    /// The app stopped after the message ended, or its confirmation never
+    /// came: the user is told once, and the draft says so until it is sent
+    /// again (#1621).
+    #[test]
+    fn a_draft_that_may_be_out_is_told_of_until_the_user_knows() {
+        let conn = testutil::conn();
+        testutil::seed_account(&conn);
+        conn.execute(
+            "INSERT INTO messages (id, account_id, subject, from_addr, date, is_draft)
+             VALUES (9, 1, 'Plans', 'me@example.test', 1, 1)",
+            [],
+        )
+        .unwrap();
+        let payload = serde_json::json!({"draftId": 9});
+        let send = enqueue(&conn, 1, "send", Some(9), None, &payload, Some(1_000)).unwrap();
+        let untold = || untold_uncertain_sends(&conn).unwrap();
+        assert!(untold().is_empty() && !draft_may_be_out(&conn, 9).unwrap());
+
+        assert!(try_claim(&conn, send).unwrap());
+        note_end_of_data(&conn, send).unwrap();
+        recover_inflight(&conn).unwrap();
+        let expected = crate::models::UncertainSend {
+            action_id: send,
+            draft_id: 9,
+            subject: "Plans".into(),
+        };
+        assert_eq!(untold(), std::slice::from_ref(&expected));
+        assert!(draft_may_be_out(&conn, 9).unwrap());
+
+        // In Trash it is gone for the user, until they put it back.
+        conn.execute_batch(
+            "INSERT INTO folders (id, account_id, path, role) VALUES (90, 1, 'Trash', 'trash');
+             UPDATE messages SET folder_id = 90 WHERE id = 9;",
+        )
+        .unwrap();
+        assert!(untold().is_empty());
+        conn.execute("UPDATE messages SET folder_id = NULL WHERE id = 9", [])
+            .unwrap();
+        assert_eq!(untold(), std::slice::from_ref(&expected));
+
+        // Known to the user, but not settled.
+        told_of_uncertain_send(&conn, send).unwrap();
+        assert!(untold().is_empty() && draft_may_be_out(&conn, 9).unwrap());
+
+        // Sent again, and again without a confirmation: news again.
+        queue_send_again(&conn, send, 2_000, &payload).unwrap();
+        assert!(untold().is_empty() && !draft_may_be_out(&conn, 9).unwrap());
+        fail_uncertain(&conn, send, "no reply").unwrap();
+        assert_eq!(untold(), [expected]);
+
+        // One that failed for sure is no such send.
+        queue_send_again(&conn, send, 3_000, &payload).unwrap();
+        set_state(&conn, send, "failed", Some("refused")).unwrap();
+        assert!(untold().is_empty() && !draft_may_be_out(&conn, 9).unwrap());
     }
 }

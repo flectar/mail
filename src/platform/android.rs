@@ -1,6 +1,7 @@
 //! Android integration used by platform/android. The Kotlin/Java activity and
 //! JNI services live in that shell; this module only holds what the shared
 //! application needs at runtime.
+use flectar_mail_core::connectivity::Report;
 use flectar_mail_core::models::AppIcon;
 use std::{
     path::PathBuf,
@@ -217,9 +218,11 @@ pub fn set_app_active(active: bool) {
     if active {
         crate::motion::system_changed();
         crate::notifications::app_became_active();
+        follow_network_in_front();
         let _ = slint::invoke_from_event_loop(crate::notifications::ui::came_to_front);
         let _ = slint::invoke_from_event_loop(crate::composer::app_came_back);
     } else {
+        follow_network_in_front();
         crate::notifications::app_left_the_front();
         let _ = slint::invoke_from_event_loop(crate::composer::app_left_the_front);
     }
@@ -260,6 +263,36 @@ pub fn configure_metered(read: impl Fn() -> bool + Send + Sync + 'static) {
 /// Whether the network in use is metered, once the host told how to ask.
 pub(crate) fn connection_metered() -> Option<bool> {
     METERED.get().map(|read| read())
+}
+
+static NETWORK: super::network_watch::NetworkWatch = super::network_watch::NetworkWatch::new();
+
+/// Supply the bridge to NetworkWatch.java, once: it registers the callback of
+/// ConnectivityManager for the default network (`true`) or takes it back, and
+/// says whether that worked.
+pub fn configure_network_watch(register: impl Fn(bool) -> bool + Send + Sync + 'static) {
+    NETWORK.configure(register);
+}
+
+/// ConnectivityManager told of the default network: its number, and whether
+/// it is metered. `None` when there is none.
+pub fn network_changed(network: Option<(u64, bool)>) {
+    NETWORK.told(Report {
+        available: Some(network.is_some()),
+        // Nothing is known of what the next one costs.
+        metered: network.map(|(_, metered)| metered),
+        network: network.map(|(network, _)| network),
+    });
+}
+
+/// Pass on what Android tells of the network from now on, in place of the
+/// window before.
+pub(crate) fn follow_network(reported: impl Fn(Report) + Send + Sync + 'static) {
+    NETWORK.follow(reported, app_is_active, super::metered::cost);
+}
+
+fn follow_network_in_front() {
+    NETWORK.register(app_is_active, super::metered::cost);
 }
 
 type ReduceMotion = Box<dyn Fn() -> bool + Send + Sync>;

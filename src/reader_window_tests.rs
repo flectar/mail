@@ -7,6 +7,7 @@ use crate::mail::{Acted, WindowReads};
 use crate::mail_window_tests::{Event, Events};
 use crate::reader_host::ChangedMail;
 use flectar_mail_core::accounts::credentials::DevelopmentFileCredentialStore;
+use flectar_mail_core::models::{ActionKind, ActionParams, ArchiveFrom};
 use flectar_mail_core::repeated_text::RepeatedEnd;
 use slint::platform::{
     Platform, WindowAdapter,
@@ -314,6 +315,83 @@ fn conversations_open_in_windows_of_their_own_and_close_once_they_leave() {
     // The window's own close button closes it too.
     second.invoke_request_close();
     assert_eq!(reader_window::open_windows(), 0);
+}
+
+/// A translation belongs to its message. Every reader that has it open shows
+/// that it is under way and how it ended, also after another message, and
+/// Cancel in any of them ends it.
+#[test]
+fn a_translation_under_way_is_shown_and_cancelled_in_every_reader() {
+    use flectar_mail_core::translate::{LIBRETRANSLATE, MessageTranslation, TranslationError};
+
+    let inbox = inbox();
+    let (app, runtime) = (&inbox.app, &inbox.runtime);
+    // A server that takes requests and never answers.
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let settings = flectar_mail_core::models::TranslationSettings {
+        service: LIBRETRANSLATE.into(),
+        libretranslate_url: format!("http://{}", listener.local_addr().unwrap()),
+        ..Default::default()
+    };
+    runtime
+        .block_on(inbox.core.file_core().set_translation_settings(settings))
+        .unwrap();
+    crate::translation::install(app, &inbox.state, runtime.handle());
+    let rows = inbox.state.borrow().messages.clone();
+    let id = i64::from(rows[0].id);
+    app.global::<ReaderWindows>().invoke_open(rows[0].id);
+    let main = ReaderRef::main(app);
+    let other = reader_window::host(1)
+        .and_then(|host| host.upgrade())
+        .unwrap();
+    crate::translation::project(&main, &rows[0]);
+    crate::translation::project(&other, &rows[0]);
+    let states =
+        || [&main, &other].map(|reader| reader.global::<Translation>().get_state().to_string());
+
+    main.global::<Translation>().invoke_translate();
+    let task = crate::translation::under_way(id).unwrap();
+    assert_eq!(states(), ["translating", "translating"]);
+    crate::translation::project(&main, &rows[1]);
+    assert_eq!(states(), ["", "translating"]);
+    crate::translation::project(&main, &rows[0]);
+    assert_eq!(states(), ["translating", "translating"]);
+    main.global::<Translation>().invoke_translate();
+    assert_eq!(crate::translation::under_way(id).unwrap().id(), task.id());
+
+    crate::translation::ended(id, task.id(), Err(TranslationError::Unreachable.into()));
+    assert_eq!(states(), ["failed", "failed"]);
+    task.abort();
+
+    other.global::<Translation>().invoke_translate();
+    let task = crate::translation::under_way(id).unwrap();
+    // It waits for the server's answer.
+    runtime.block_on(async { tokio::time::sleep(Duration::from_millis(50)).await });
+    assert!(!task.is_finished());
+    main.global::<Translation>().invoke_cancel();
+    assert_eq!(states(), ["", ""]);
+    assert!(crate::translation::under_way(id).is_none());
+    let stops = async {
+        while !task.is_finished() {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    };
+    runtime
+        .block_on(async { tokio::time::timeout(Duration::from_secs(10), stops).await })
+        .expect("Cancel ends the work");
+
+    // A result that was on its way already changes nothing.
+    let translation = MessageTranslation {
+        html: Some("<p>Hello</p>".into()),
+        text: None,
+        source: Some("de".into()),
+        target: "en".into(),
+        right_to_left: false,
+        partial: false,
+    };
+    crate::translation::ended(id, task.id(), Ok(translation));
+    assert_eq!(states(), ["", ""]);
+    assert_eq!(crate::translation::shown_html(id), None);
 }
 
 #[test]
@@ -1112,8 +1190,9 @@ fn nothing_read_at_the_start_outlives_deleting_all_data() {
         source: None,
         target: "en".into(),
         right_to_left: false,
+        partial: false,
     };
-    translation::shown(ReaderKey::Main, 2, Ok(translated));
+    translation::shown(2, Ok(translated));
     main.email().set_message_id(2);
     plain_text_view::switch_shown(&main);
     let receipts = app.global::<ReadReceipts>();
@@ -1318,6 +1397,11 @@ fn add_answer(inbox: &Inbox) {
          VALUES (5,1,1,1,5,'Re: Quarterly plan','sender@example.test',5,1,'cached');
          UPDATE threads SET message_count=message_count+1, last_message_at=5 WHERE id=1;",
     );
+    index(inbox, 5);
+}
+
+/// Lets a search find message `id`.
+fn index(inbox: &Inbox, id: i64) {
     inbox
         .runtime
         .block_on(
@@ -1325,7 +1409,7 @@ fn add_answer(inbox: &Inbox) {
                 .core
                 .file_core()
                 .db
-                .write(|conn| flectar_mail_core::db::repo::search::index_message(conn, 5)),
+                .write(move |conn| flectar_mail_core::db::repo::search::index_message(conn, id)),
         )
         .unwrap();
 }
@@ -1409,20 +1493,32 @@ fn a_conversation_from_drafts_opens_on_its_draft() {
     );
     assert_eq!(
         opened_from(&inbox, drafts),
-        [draft.clone(), draft.clone(), draft]
+        [draft.clone(), draft.clone(), draft.clone()]
     );
     assert_eq!(
         opened_from(&inbox, Scope::UNIFIED_INBOX),
         [last.clone(), last.clone(), last.clone()]
     );
 
-    // A search made in Drafts finds mail of every folder.
-    inbox.state.borrow_mut().query = "quarterly".into();
+    // A search made in Drafts looks there, unless it says otherwise.
+    index(&inbox, 3);
+    let search = |query: &str| inbox.state.borrow_mut().query = query.into();
+    search("first");
+    assert_eq!(
+        opened_from(&inbox, drafts),
+        [draft.clone(), draft.clone(), draft]
+    );
+    let target = |scope| MailTarget::of(&list(&inbox, scope)).unwrap();
+    assert_eq!(target(drafts), MailTarget::Drafts(1));
+    search("in:drafts first");
+    assert_eq!(target(Scope::UNIFIED_INBOX), MailTarget::Drafts(1));
+    search("in:anywhere quarterly");
     assert_eq!(
         opened_from(&inbox, drafts),
         [last.clone(), last.clone(), last.clone()]
     );
-    inbox.state.borrow_mut().query.clear();
+    assert_eq!(target(drafts), MailTarget::Thread(1));
+    search("");
 
     // What was read ahead for one list isn't opened from another.
     let row = list(&inbox, Scope::UNIFIED_INBOX);
@@ -1492,6 +1588,300 @@ fn the_open_conversation_follows_the_mailbox_it_is_shown_from() {
         open_in_main(&inbox, &row);
         assert_eq!(opened(&inbox, &main).0, shown);
     }
+}
+
+/// Drafts goes on to the draft that is left once the one it shows is sent, but
+/// stays on other mail the user opened there.
+#[test]
+fn drafts_shows_the_next_draft_once_one_is_sent() {
+    let inbox = inbox();
+    add_two_drafts(&inbox);
+    let drafts = Scope::Unified(StandardMailbox::Drafts);
+    let main = ReaderRef::main(&inbox.app);
+    let row = list(&inbox, drafts);
+    open_in_main(&inbox, &row);
+    assert_eq!(opened(&inbox, &main), (4, true, String::new()));
+
+    // The reader reads the conversation again with the message it shows.
+    let reload = |id| {
+        let loaded = inbox
+            .runtime
+            .block_on(inbox.core.load_conversation(&row, Some(id)))
+            .unwrap();
+        mail_view_model::conversation_loaded(&mut inbox.state.borrow_mut(), row.id, loaded);
+        render_current(&inbox.app, &inbox.state, inbox.runtime.handle()).unwrap();
+        opened(&inbox, &main)
+    };
+    write(
+        &inbox,
+        "INSERT INTO folders (id,account_id,path,role) VALUES (4,1,'Sent','sent');
+         UPDATE messages SET is_draft=0, folder_id=4 WHERE id=4;",
+    );
+    assert_eq!(reload(4), (3, true, String::new()));
+
+    show_in_main(&inbox, &row, 1);
+    assert_eq!(reload(1), (1, false, String::new()));
+}
+
+/// A window from Drafts goes on to the next draft as the main window does.
+/// Once none is left it stands for the conversation's other mail.
+#[test]
+fn a_window_from_drafts_goes_on_with_what_is_left() {
+    let inbox = inbox();
+    add_two_drafts(&inbox);
+    write(
+        &inbox,
+        "INSERT INTO folders (id,account_id,path,role) VALUES (4,1,'Sent','sent')",
+    );
+    let row = list(&inbox, Scope::Unified(StandardMailbox::Drafts));
+    inbox.app.global::<ReaderWindows>().invoke_open(row.id);
+    reader_window::load_now(1, &inbox.runtime);
+    let window = reader_window::host(1).unwrap().upgrade().unwrap();
+    assert_eq!(opened(&inbox, &window), (4, true, String::new()));
+
+    write(
+        &inbox,
+        "UPDATE messages SET is_draft=0, folder_id=4 WHERE id=4",
+    );
+    reader_window::load_now(1, &inbox.runtime);
+    assert_eq!(opened(&inbox, &window), (3, true, String::new()));
+    let own = reader_window::row(1).unwrap();
+    assert_eq!(MailTarget::of(&own), Some(MailTarget::Drafts(1)));
+    assert!(!own.rights.archive);
+    assert_eq!(own.archives(), None);
+
+    write(
+        &inbox,
+        "UPDATE messages SET is_draft=0, folder_id=4 WHERE id=3",
+    );
+    reader_window::load_now(1, &inbox.runtime);
+    assert_eq!(opened(&inbox, &window), (3, false, String::new()));
+    let own = reader_window::row(1).unwrap();
+    assert_eq!(MailTarget::of(&own), Some(MailTarget::Thread(1)));
+    assert!(own.rights.archive);
+    assert_eq!(own.archives(), Some(ArchiveFrom::Wherever));
+}
+
+/// A draft in Trash is newer than the one in Drafts, which opens there all
+/// the same, as it is the one that Delete takes.
+#[test]
+fn drafts_opens_on_a_draft_that_is_there() {
+    let inbox = inbox();
+    add_two_drafts(&inbox);
+    write(
+        &inbox,
+        "INSERT INTO folders (id,account_id,path,role) VALUES (4,1,'Trash','trash');
+         UPDATE messages SET folder_id=4 WHERE id=4;",
+    );
+    let there = (3, true, String::new());
+    let drafts = Scope::Unified(StandardMailbox::Drafts);
+    let everywhere = [there.clone(), there.clone(), there];
+    assert_eq!(opened_from(&inbox, drafts), everywhere);
+
+    // Gmail keeps the label Drafts on a draft in Trash.
+    write(
+        &inbox,
+        "UPDATE accounts SET mail_protocol='gmail', provider='gmail';
+         INSERT INTO message_folders (message_id,folder_id) VALUES (4,3), (4,4);",
+    );
+    assert_eq!(opened_from(&inbox, drafts), everywhere);
+}
+
+/// Another folder, or a label, can be named "Drafts" too. Its rows are the
+/// conversations they are anywhere else.
+#[test]
+fn a_folder_or_a_label_named_drafts_lists_conversations() {
+    let inbox = inbox();
+    add_two_drafts(&inbox);
+    write(
+        &inbox,
+        "INSERT INTO folders (id,account_id,path,delimiter) VALUES (5,1,'Projects/Drafts','/');
+         UPDATE messages SET folder_id=5 WHERE id=1;
+         INSERT INTO labels (id,name,color,keyword,position,is_auto,scope,owner_account_id,origin)
+         VALUES (7,'Drafts','#000000','drafts',0,0,'account',1,'user');
+         INSERT INTO message_labels (message_id,label_id) VALUES (1,7);",
+    );
+    for scope in [
+        Scope::Folder(5),
+        Scope::Label {
+            kind: mail_scope::LabelKind::Account,
+            id: 7,
+        },
+    ] {
+        let row = list(&inbox, scope);
+        assert_eq!(row.folder, "Drafts");
+        assert_eq!(MailTarget::of(&row), Some(MailTarget::Thread(1)));
+        assert!(row.rights.archive && !row.in_drafts);
+    }
+}
+
+/// Drafts offers neither Archive nor Spam, and in Gmail no other folder. The
+/// keys for them do nothing there.
+#[test]
+fn drafts_offers_only_where_a_draft_can_go() {
+    let inbox = inbox();
+    add_two_drafts(&inbox);
+    write(
+        &inbox,
+        "INSERT INTO folders (id,account_id,path,role)
+         VALUES (4,1,'Archive','archive'), (5,1,'Trash','trash'), (6,1,'Spam','spam')",
+    );
+    let drafts = Scope::Unified(StandardMailbox::Drafts);
+    let row = list(&inbox, drafts);
+    let limits = crate::mail_limits::of(&row);
+    assert!(limits.no_archive && limits.no_spam);
+    assert!(!limits.no_moving && !limits.no_trash && !limits.no_starring);
+    let handle = inbox.runtime.handle();
+    inbox.app.global::<ReaderWindows>().invoke_open(row.id);
+    for action in ["archive", "spam"] {
+        perform_mail_list_action(&inbox.app, &inbox.state, handle, row.id, action, false).unwrap();
+        window(1).invoke_message_action(action.into());
+        assert!(reader_window::row(1).is_some());
+    }
+    assert!(!inbox.app.global::<Notice>().get_shown());
+    assert_eq!(list(&inbox, drafts).id, row.id);
+
+    write(
+        &inbox,
+        "UPDATE accounts SET mail_protocol='gmail', provider='gmail'",
+    );
+    let row = list(&inbox, drafts);
+    let limits = crate::mail_limits::of(&row);
+    assert!(limits.no_moving && !limits.no_trash);
+    assert!(row.drafts_lack("move") && !row.drafts_lack("trash"));
+}
+
+/// A draft in Drafts has no archive or spam in any other list either, on a
+/// row of its own or of a conversation it is alone in. One in a folder of the
+/// user's own is mail like any other there.
+#[test]
+fn a_draft_offers_neither_archive_nor_spam_in_any_list() {
+    let inbox = inbox();
+    add_two_drafts(&inbox);
+    write(
+        &inbox,
+        "INSERT INTO folders (id,account_id,path,role)
+         VALUES (4,1,'Archive','archive'), (5,1,'Projects',NULL), (6,1,'Spam','spam');
+         DELETE FROM messages WHERE id IN (1,4);
+         UPDATE messages SET is_starred=1 WHERE id=3;
+         UPDATE threads SET message_count=1, starred_count=1 WHERE id=1;",
+    );
+    let starred = Scope::Unified(StandardMailbox::Starred);
+    for grouping in [MailGrouping::Conversations, MailGrouping::Messages] {
+        inbox.core.set_grouping(grouping);
+        inbox.state.borrow_mut().grouping = grouping;
+        write(&inbox, "UPDATE messages SET folder_id=3 WHERE id=3");
+        let row = list(&inbox, starred);
+        assert!(!row.in_drafts);
+        let limits = crate::mail_limits::of(&row);
+        assert!(limits.no_archive && limits.no_spam, "{grouping:?}");
+        assert!(!limits.no_moving && !limits.no_trash && !limits.no_starring);
+        for action in ["archive", "spam"] {
+            let handle = inbox.runtime.handle();
+            perform_mail_list_action(&inbox.app, &inbox.state, handle, row.id, action, false)
+                .unwrap();
+        }
+        assert!(!inbox.app.global::<Notice>().get_shown());
+
+        let moved = inbox.runtime.block_on(inbox.core.perform_on_each(
+            ActionKind::Move,
+            vec![MailTarget::of(&row).unwrap()],
+            Some(ActionParams {
+                target_folder_id: Some(5),
+                ..ActionParams::default()
+            }),
+        ));
+        let [Ok(Acted::Done { action_ids, .. })] = &moved[..] else {
+            panic!("the draft moves: {moved:?}");
+        };
+        assert_eq!(action_ids.len(), 1, "{grouping:?}");
+        let row = list(&inbox, starred);
+        assert_eq!(row.rights, RowRights::ALL);
+        assert_eq!(row.archives(), Some(ArchiveFrom::Wherever));
+    }
+}
+
+/// A saved search opens from the Inbox, so one that began in Drafts names it.
+#[test]
+fn a_search_saved_in_drafts_looks_there_again() {
+    let inbox = inbox();
+    crate::saved_searches::install(&inbox.app, &inbox.state, inbox.runtime.handle());
+    let ui = inbox.app.global::<SavedSearchUi>();
+    let saved = |scope, query: &str| {
+        inbox.state.borrow_mut().scope = scope;
+        inbox.state.borrow_mut().query = query.into();
+        ui.invoke_start_save();
+        (ui.get_name().to_string(), ui.get_query().to_string())
+    };
+    let pair = |name: &str, query: &str| (name.to_owned(), query.to_owned());
+    let drafts = Scope::Unified(StandardMailbox::Drafts);
+    assert_eq!(saved(drafts, "plan"), pair("plan", "in:drafts (plan)"));
+    assert_eq!(
+        saved(drafts, "in:anywhere plan"),
+        pair("in:anywhere plan", "in:anywhere plan")
+    );
+    assert_eq!(saved(Scope::UNIFIED_INBOX, "plan"), pair("plan", "plan"));
+}
+
+/// Delete in Drafts takes the drafts of a conversation and leaves the mail
+/// they answer, from the list and from a window of its own. Undo brings back
+/// what went.
+#[test]
+fn delete_in_drafts_leaves_the_mail_a_draft_answers() {
+    let (inbox, events) = inbox_with_events();
+    add_two_drafts(&inbox);
+    write(
+        &inbox,
+        "INSERT INTO folders (id,account_id,path,role) VALUES (4,1,'Trash','trash')",
+    );
+    crate::undo::install(
+        &inbox.app,
+        &inbox.state,
+        inbox.runtime.handle(),
+        ExternalUrlOpener::new(|_| Ok(())),
+    );
+    let homes = || {
+        inbox
+            .runtime
+            .block_on(inbox.core.file_core().db.read(|conn| {
+                let mut homes =
+                    conn.prepare("SELECT folder_id FROM messages WHERE thread_id = 1 ORDER BY id")?;
+                Ok(homes
+                    .query_map([], |row| row.get::<_, i64>(0))?
+                    .collect::<Result<Vec<_>, _>>()?)
+            }))
+            .unwrap()
+    };
+    let drafts = Scope::Unified(StandardMailbox::Drafts);
+    let notice = inbox.app.global::<Notice>();
+    let undone = || {
+        until(&inbox, &events, || {
+            notice.get_shown() && notice.get_action() == "undo"
+        });
+        let message = notice.get_message();
+        assert_eq!(message.key, "{} messages moved to Trash.");
+        assert_eq!(message.argument, "2");
+        assert_eq!(homes(), [1, 4, 4]);
+        notice.invoke_act();
+        until(&inbox, &events, || homes() == [1, 3, 3]);
+        until(&inbox, &events, || !notice.get_shown());
+    };
+
+    let row = list(&inbox, drafts);
+    let handle = inbox.runtime.handle();
+    perform_mail_list_action(&inbox.app, &inbox.state, handle, row.id, "trash", false).unwrap();
+    undone();
+
+    // The window stays with Drafts while the main window shows the Inbox.
+    let row = list(&inbox, drafts);
+    inbox.app.global::<ReaderWindows>().invoke_open(row.id);
+    let inbox_row = list(&inbox, Scope::UNIFIED_INBOX);
+    assert_eq!(MailTarget::of(&inbox_row), Some(MailTarget::Thread(1)));
+    reader_window::list_changed();
+    let own = reader_window::row(1).unwrap();
+    assert_eq!(MailTarget::of(&own), Some(MailTarget::Drafts(1)));
+    window(1).invoke_message_action("trash".into());
+    undone();
 }
 
 /// A read that began for the Inbox isn't the one Drafts waits for, as it opens
@@ -1632,6 +2022,41 @@ fn every_reader_tells_how_a_send_went() {
     let other = other.iter().find(|row| row.thread_id == Some(2)).unwrap();
     show_in_main(&inbox, other, 2);
     assert_eq!(changed(true), (Some(2), false));
+    reader_window::close_all();
+}
+
+/// A draft sent at once that may have gone out says so where it is read, and
+/// is read again when a send was tried (#1621).
+#[test]
+fn a_draft_that_may_be_out_says_so() {
+    let inbox = inbox();
+    add_two_drafts(&inbox);
+    write(
+        &inbox,
+        "INSERT INTO pending_actions (id,account_id,kind,message_id,payload,state,created_at)
+         VALUES (21,1,'send',3,'{\"uncertain\":true}','failed',1)",
+    );
+    let row = list(&inbox, Scope::UNIFIED_INBOX);
+    inbox.app.global::<ReaderWindows>().invoke_open(row.id);
+    let window = window(1);
+    let says = |id| {
+        show_in_window(&inbox, id);
+        let send = window.global::<SendLaterUi>();
+        assert_eq!(send.get_open_send_time(), "");
+        send.get_open_send_uncertain()
+    };
+    assert_eq!([3, 4, 1].map(says), [true, false, false]);
+    let nothing = HashSet::new();
+    let changed = ChangedMail {
+        threads: &nothing,
+        all: false,
+        send_tried: true,
+    };
+    show_in_main(&inbox, &row, 3);
+    assert_eq!(
+        reader_host::mail_changed(&inbox.state, &changed),
+        (Some(1), true)
+    );
     reader_window::close_all();
 }
 

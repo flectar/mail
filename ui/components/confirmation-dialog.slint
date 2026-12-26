@@ -4,6 +4,7 @@ import { InputShield } from "input-shield.slint";
 import { TypeScale } from "../typography.slint";
 import { AppTheme, DialogMetrics } from "../design-system.slint";
 import { DialogBack } from "../dialog-back.slint";
+import { FormFocus } from "../form-focus.slint";
 import { DialogSurface, QuestionWords, SystemAlert } from "../look.slint";
 import { QuestionAnswers } from "../look-parts.slint";
 
@@ -76,12 +77,25 @@ export component ConfirmationDialog inherits SystemAlert {
     changed asks-again => {
         if root.asks-again { root.open = true; }
     }
+    // Where FormFocus keeps the control it took the focus from, -1 while it
+    // has taken none.
+    private property <int> focus-taken: -1;
     // Narrow panels stack their buttons, three sooner than two.
     private property <bool> stacked: root.stacked-buttons || panel.width < answers.row-width + 2 * DialogMetrics.side;
+
+    // Called off, it leaves the focus where it was. What was confirmed says
+    // where the focus goes on.
+    function return-focus(give-back: bool) {
+        if root.focus-taken >= 0 {
+            FormFocus.question-closed(root.focus-taken, give-back);
+            root.focus-taken = -1;
+        }
+    }
 
     function cancel() {
         root.was-confirmed = false;
         root.open = false;
+        root.return-focus(true);
         root.cancelled();
     }
     // Android's back and a mouse's back button close an open dialog as
@@ -97,11 +111,13 @@ export component ConfirmationDialog inherits SystemAlert {
         }
         root.was-confirmed = true;
         root.open = false;
+        root.return-focus(false);
         root.confirmed();
     }
 
     function confirm-alternative() {
         root.open = false;
+        root.return-focus(false);
         root.alternative-confirmed();
     }
 
@@ -163,9 +179,13 @@ export component ConfirmationDialog inherits SystemAlert {
         if !root.system-alert-open && root.open {
             root.chosen = answers.default-answer;
             root.tabbed = false;
+            if root.focus-taken < 0 { root.focus-taken = FormFocus.question-opened(); }
             // Without it, keys would go to whatever opened it behind the
             // scrim.
             dialog-focus.focus();
+            FormFocus.took-focus();
+        } else if !root.open {
+            root.return-focus(true);
         }
     }
     system-alert-answered(answer) => {

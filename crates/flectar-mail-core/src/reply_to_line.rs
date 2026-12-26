@@ -455,11 +455,13 @@ mod tests {
             send_state: None,
             send_error: None,
             in_spam: false,
+            in_drafts: false,
             in_shared_mailbox: false,
             sender_blocked: false,
             receipt_request: None,
             returned_receipts: Vec::new(),
             shows_messages_inside: false,
+            text_repair: Default::default(),
         }
     }
 

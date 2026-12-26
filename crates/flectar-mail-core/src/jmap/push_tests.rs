@@ -449,3 +449,35 @@ async fn a_refused_sign_in_holds_the_connection() {
     assert!(hears_nothing(&mut listener).await);
     assert!(server.opened.try_recv().is_err());
 }
+
+/// Once the network is back, a connection that lives shows it by its next
+/// ping, and a dead one is replaced when that is overdue.
+#[tokio::test]
+async fn once_the_network_is_back_the_next_ping_is_waited_for() {
+    use crate::sync::outage::{settle, until};
+    let directory = tempfile::tempdir().unwrap();
+    let mut server = server().await;
+    let (core, owner) = owner(&directory, &server.origin).await;
+    let ctx = core.sync_ctx();
+    let mut listener = ctx.push_hubs.listen(&ctx, owner);
+    soon(server.opened.recv()).await.unwrap();
+    soon(listener.next()).await.unwrap();
+    let ping = "event: ping\ndata: {\"interval\": 30}\n\n";
+    server.next.send(Next::Send(ping.into())).unwrap();
+    tokio::time::pause();
+    settle().await;
+
+    ctx.pace.note_return(owner);
+    settle().await;
+    tokio::time::advance(Duration::from_secs(30)).await;
+    server.next.send(Next::Send(ping.into())).unwrap();
+    settle().await;
+    tokio::time::advance(Duration::from_secs(30)).await;
+    settle().await;
+    assert!(server.opened.is_empty());
+
+    ctx.pace.note_return(owner);
+    settle().await;
+    tokio::time::advance(Duration::from_secs(36)).await;
+    until(|| !server.left.is_empty()).await;
+}

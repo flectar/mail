@@ -36,6 +36,7 @@ pub mod rights;
 pub mod rules;
 pub mod search;
 pub mod sender_identities;
+pub mod sent_drafts;
 pub mod server_rules;
 pub mod settings;
 pub mod sign_ins;
@@ -43,6 +44,7 @@ pub mod snippets;
 pub mod snoozes;
 pub mod sync_failures;
 pub mod synced_sends;
+pub mod text_readings;
 pub mod threads;
 pub mod transfers;
 

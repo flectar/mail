@@ -14,6 +14,7 @@ mod calendar_mail;
 pub mod carddav;
 mod cleanup;
 pub mod config;
+pub mod connectivity;
 pub mod contact_name;
 pub mod db;
 pub mod device_sync;
@@ -85,8 +86,10 @@ pub mod signatures;
 pub mod smtp;
 pub mod start_over;
 pub mod sync;
+mod text_encoding;
 mod transfer;
 pub mod translate;
+pub mod unshared_drafts;
 pub mod unsubscribe;
 pub mod verification_code;
 mod waiting;
@@ -290,7 +293,7 @@ const UNREACHED_SEND_LIMIT_MS: i64 = 20_000;
 const DRAFT_TEXT_WAIT: std::time::Duration = std::time::Duration::from_secs(30);
 /// How long until that text is asked for again, if nothing downloads it.
 const DRAFT_TEXT_ASK_AGAIN: std::time::Duration = std::time::Duration::from_millis(500);
-/// What isn't found when the server doesn't send it.
+/// What isn't found when the server doesn't send it, or a file of the draft.
 pub const DRAFT_TEXT: &str = "message body";
 const SEND_STATUS_POLL_INTERVAL: std::time::Duration = std::time::Duration::from_millis(250);
 
@@ -1586,6 +1589,8 @@ pub struct Core {
     /// Whether downloading ahead of time waits on a metered connection
     /// (#253).
     metered: Arc<net::metered::Metered>,
+    /// What the system tells of the network and of sleep.
+    connectivity: Arc<connectivity::Connectivity>,
     /// The bodies the reader asked for that couldn't be downloaded (#1116).
     body_failures: Arc<sync::body_failures::BodyFailures>,
     /// The bodies the reader asked for that wait until their account's worker
@@ -1893,6 +1898,7 @@ impl Core {
             transfers: Arc::new(tokio::sync::Notify::new()),
             prefetch: Arc::new(tokio::sync::Notify::new()),
             metered,
+            connectivity: Arc::default(),
             body_failures: Arc::default(),
             waiting_bodies: Arc::default(),
             device_sync: Arc::new(device_sync::Service::new()),
@@ -2163,6 +2169,9 @@ impl Core {
             let c = core.clone();
             tokio::spawn(async move { c.device_sync_loop().await });
         }
+
+        // The accounts check for mail as soon as the network is back.
+        tokio::spawn(core.clone().connectivity_loop());
 
         // Trash and Junk emptied of what sat there too long, as the user set,
         // and finished actions forgotten after a week.
@@ -6318,6 +6327,11 @@ impl Core {
         events::sync_diagnostic("refresh", account_id, "requested");
         let receivers = {
             let handles = self.handles.read().await;
+            for id in handles.keys() {
+                if account_ids.is_none_or(|ids| ids.contains(id)) {
+                    self.pace.note_asked(*id);
+                }
+            }
             match account_ids {
                 Some(ids) => {
                     let receivers = ids
@@ -7028,12 +7042,8 @@ impl Core {
             let verification = self
                 .db
                 .write(move |conn| {
-                    let verification = repo::messages::vouched_for_message(
-                        conn,
-                        message_id,
-                        headers.authentication_stamp.as_ref(),
-                        headers.sender_verification,
-                    )?;
+                    let verification =
+                        repo::messages::vouched_for_message(conn, message_id, &headers)?;
                     repo::messages::set_sender_verification(conn, message_id, verification)?;
                     Ok(verification)
                 })
@@ -9293,7 +9303,7 @@ impl Core {
             true
         } else {
             self.db
-                .write(move |conn| repo::actions::try_cancel(conn, action_id))
+                .write(move |conn| repo::actions::take_back_send(conn, action_id))
                 .await?
         };
         if let Some((account_id, _)) = action {
@@ -9503,6 +9513,27 @@ impl Core {
             self.device_sync_now();
         }
         Ok(())
+    }
+
+    /// The drafts that may have been sent, until the user is told of each.
+    pub async fn untold_uncertain_sends(&self) -> Result<Vec<models::UncertainSend>> {
+        self.db
+            .read(|conn| repo::actions::untold_uncertain_sends(conn))
+            .await
+    }
+
+    /// The user knows that the message of this send may have been sent.
+    pub async fn told_of_uncertain_send(&self, action_id: i64) -> Result<()> {
+        self.db
+            .write(move |conn| repo::actions::told_of_uncertain_send(conn, action_id))
+            .await
+    }
+
+    /// Whether the draft may have been sent already.
+    pub async fn draft_may_be_out(&self, draft_id: i64) -> Result<bool> {
+        self.db
+            .read(move |conn| repo::actions::draft_may_be_out(conn, draft_id))
+            .await
     }
 
     /// Drafts waiting to be sent at a time the user chose, soonest first.
@@ -9749,7 +9780,9 @@ impl Core {
                         .query_row(
                             &format!(
                                 "SELECT kind, state, last_error, not_before,
-                                        {}, {}, account_id
+                                        {}, {}, account_id,
+                                        json_extract(payload, '$.uncertain') IS 1,
+                                        json_extract(payload, '$.unanswered') IS 1
                                  FROM pending_actions WHERE id = ?1",
                                 repo::actions::SEND_TAKEN,
                                 repo::graph_sends::WAITS_FOR_PERMISSION
@@ -9764,14 +9797,25 @@ impl Core {
                                     row.get::<_, bool>(4)?,
                                     row.get::<_, bool>(5)?,
                                     row.get::<_, i64>(6)?,
+                                    row.get::<_, bool>(7)?,
+                                    row.get::<_, bool>(8)?,
                                 ))
                             },
                         )
                         .optional()?)
                 })
                 .await?;
-            let Some((kind, state, last_error, not_before, taken, needs_permission, account_id)) =
-                status
+            let Some((
+                kind,
+                state,
+                last_error,
+                not_before,
+                taken,
+                needs_permission,
+                account_id,
+                uncertain,
+                unanswered,
+            )) = status
             else {
                 return Err(CoreError::NotFound("send action".into()));
             };
@@ -9787,9 +9831,12 @@ impl Core {
                 // only files it, and a failure there is no failure to send.
                 _ if taken => return Ok(()),
                 "failed" => {
-                    return Err(CoreError::Other(
-                        last_error.unwrap_or_else(|| "message delivery failed".into()),
-                    ));
+                    let error = last_error.unwrap_or_else(|| "message delivery failed".into());
+                    return Err(if uncertain {
+                        CoreError::SendUncertain(error)
+                    } else {
+                        CoreError::Other(error)
+                    });
                 }
                 "cancelled" => {
                     return Err(CoreError::Other("message delivery was cancelled".into()));
@@ -9816,6 +9863,9 @@ impl Core {
                     let tries_again = self.pace.account(account_id).is_send_unreached(action_id)
                         && next - *first_unreached.get_or_insert(now) <= UNREACHED_SEND_LIMIT_MS;
                     if !tries_again && self.cancel_send(action_id).await? {
+                        if unanswered {
+                            continue;
+                        }
                         return Err(CoreError::Other(last_error.unwrap()));
                     }
                 }
@@ -10096,6 +10146,7 @@ impl Core {
                 let mut left_thread = None;
                 let draft_id = match in_place {
                     Some(id) => {
+                        repo::sent_drafts::note_missing(tx, id)?;
                         let updated = tx.execute(
                             "UPDATE messages SET subject = ?2, to_json = ?3, cc_json = ?4,
                                     bcc_json = ?5, date = ?6, from_name = ?7, from_addr = ?8,
@@ -10273,6 +10324,7 @@ impl Core {
                     "UPDATE messages SET has_attachments = ?2 WHERE id = ?1",
                     rusqlite::params![draft_id, (!staged.is_empty()) as i64],
                 )?;
+                repo::sent_drafts::renew_if_changed(tx, draft_id)?;
                 if let Some(all_folder) = gmail_all_folder {
                     // A draft edited in Trash goes back to Drafts.
                     repo::messages::set_uid_and_folder(tx, draft_id, drafts_folder, None)?;
@@ -10488,6 +10540,38 @@ impl Core {
         }
     }
 
+    /// What a file of draft `draft_id` that fails with `error` says, as its
+    /// text does: what went wrong on this device, or that it can't be
+    /// downloaded.
+    async fn why_without_file(&self, draft_id: i64, error: CoreError) -> CoreError {
+        use sync::body_failures::BodyFailure;
+        if matches!(
+            error,
+            CoreError::Db(_)
+                | CoreError::StoreDamaged { .. }
+                | CoreError::Io(_)
+                | CoreError::CredentialStoreUnavailable(_)
+        ) {
+            return error;
+        }
+        let signed_out = self.db.read(move |conn| {
+            Ok(conn.query_row(
+                "SELECT a.sync_state IS 'needs_reauth' FROM messages m
+                 JOIN accounts a ON a.id = m.account_id WHERE m.id = ?1",
+                [draft_id],
+                |row| row.get::<_, bool>(0),
+            )?)
+        });
+        if signed_out.await.unwrap_or_default() {
+            return CoreError::NeedsReauth;
+        }
+        tracing::warn!(draft_id, %error, "a file of a draft could not be downloaded");
+        match BodyFailure::of(&error) {
+            BodyFailure::Unreachable => self.why_unreachable(draft_id).await,
+            BodyFailure::Failed => CoreError::NotFound(DRAFT_TEXT.into()),
+        }
+    }
+
     /// Load the complete editable state for a saved draft. Message detail omits
     /// Bcc and app-managed attachment paths, so reopening from the rendered
     /// message alone would silently lose both on the next save. A draft whose
@@ -10610,7 +10694,10 @@ impl Core {
             if shown.contains(&attachment_id) {
                 continue;
             }
-            let file_path = self.get_attachment(attachment_id).await?;
+            let file_path = match self.get_attachment(attachment_id).await {
+                Ok(file_path) => file_path,
+                Err(error) => return Err(self.why_without_file(draft_id, error).await),
+            };
             draft.attachments.push(crate::models::DraftAttachmentIn {
                 file_path,
                 // `stored_message` gives agents the same names.
@@ -11019,6 +11106,7 @@ impl Core {
                 };
                 if let Some(me) = &share_as {
                     let tx = conn.transaction()?;
+                    repo::sent_drafts::renew_if_changed(&tx, draft_id)?;
                     let action =
                         schedule_shared_send(&tx, &row, &policy, dispatch_at, me, uploads_drafts)?;
                     remind(&tx)?;
@@ -11026,6 +11114,7 @@ impl Core {
                     return Ok((action, row.account_id, row.thread_id, false));
                 }
                 let tx = conn.transaction()?;
+                repo::sent_drafts::renew_if_changed(&tx, draft_id)?;
                 remind(&tx)?;
                 let conn = &tx;
                 conn.execute(
@@ -16868,20 +16957,6 @@ impl Core {
         Ok(value)
     }
 
-    /// Tell how this device finds out whether its connection is metered,
-    /// such as a phone's mobile data (#253). Downloading ahead of time
-    /// waits on one when the device chose so.
-    pub async fn set_metered_probe(&self, probe: net::metered::Probe) {
-        self.metered.set_probe(probe);
-        self.downloads_may_go_on().await;
-    }
-
-    /// The platform says the connection changed between metered and not:
-    /// downloads that waited go on at once (#253).
-    pub async fn metered_changed(&self) {
-        self.downloads_may_go_on().await;
-    }
-
     /// Whether downloading ahead of time waits now, on a metered connection.
     pub fn downloads_wait(&self) -> bool {
         self.metered.downloads_wait()
@@ -18520,7 +18595,15 @@ fn schedule_shared_send(
             Some(repo::actions::HELD),
         )?,
     };
-    let sync_id = match repo::synced_sends::by_action(conn, action_id)? {
+    let mut shared = repo::synced_sends::by_action(conn, action_id)?;
+    // The draft was changed after it may have gone out, and is a message of
+    // its own now. The one before is nothing to send any more.
+    if let Some(send) = shared.take_if(|send| send.message_id != message_id) {
+        let cancelled = repo::synced_sends::CANCELLED;
+        repo::synced_sends::set_state(conn, &send.sync_id, cancelled, None, now)?;
+        repo::synced_sends::set_action(conn, &send.sync_id, None)?;
+    }
+    let sync_id = match shared {
         Some(send) => {
             repo::synced_sends::reschedule(conn, &send.sync_id, send_at, now)?;
             // An IMAP or POP3 message is shared again as it is now.
@@ -19249,6 +19332,16 @@ fn scopes(conn: &rusqlite::Connection, target: &ActionTarget) -> Result<Vec<Thre
             .into_iter()
             .map(|(thread_id, messages)| (thread_id, Some(messages)))
             .collect(),
+        ActionTarget::Drafts(thread_ids) => {
+            let mut scopes = Vec::with_capacity(thread_ids.len());
+            for thread_id in thread_ids {
+                let drafts = repo::threads::drafts_of(conn, *thread_id)?;
+                if !drafts.is_empty() {
+                    scopes.push((*thread_id, Some(drafts)));
+                }
+            }
+            scopes
+        }
     })
 }
 
@@ -19565,7 +19658,6 @@ fn archived_from(
             .map(|(folder, _)| *folder)
     };
     match from {
-        ArchiveFrom::Drafts => drafts(),
         ArchiveFrom::Folder(id) if protocol != MailProtocol::Gmail => {
             filed_by_user(&|folder| folder == id)
         }
@@ -19790,11 +19882,11 @@ pub(crate) fn apply_thread_action_in(
         |r| Ok((r.get(0)?, r.get(1)?)),
     )?;
 
-    // Most thread actions intentionally ignore drafts. Archive and Trash are
-    // exceptions: users can file or discard a draft from the Drafts view, and
-    // excluding it here made the optimistic removal snap back on reconciliation.
-    // Archive takes a draft out of Drafts from there alone (see `ArchiveFrom`).
-    // A draft chosen on its own is acted on like any other message.
+    // Most actions on a conversation leave its drafts alone. Trash and Delete
+    // permanently throw them away with it, and Archive takes those that
+    // somebody moved out of Drafts. Drafts chosen themselves are acted on like
+    // any other message, but for where those in Drafts can go
+    // (`stays_in_drafts`).
     let include_drafts = only.is_some()
         || matches!(
             kind,
@@ -19803,13 +19895,23 @@ pub(crate) fn apply_thread_action_in(
     let mut stmt = tx.prepare(&format!(
         "SELECT m.id, m.folder_id, m.uid, m.is_read, m.is_starred, COALESCE(f.role,''),
                 m.is_draft = 1 AND EXISTS(SELECT 1 FROM pending_actions pa
-                                          WHERE pa.message_id = m.id AND {})
+                                          WHERE pa.message_id = m.id AND {}),
+                m.is_draft
          FROM messages m LEFT JOIN folders f ON f.id = m.folder_id
          WHERE m.thread_id = ?1 AND (m.is_draft = 0 OR ?2 = 1)",
         repo::actions::WAITING_SEND
     ))?;
     #[allow(clippy::type_complexity)]
-    let rows: Vec<(i64, Option<i64>, Option<i64>, bool, bool, String, bool)> = stmt
+    let rows: Vec<(
+        i64,
+        Option<i64>,
+        Option<i64>,
+        bool,
+        bool,
+        String,
+        bool,
+        bool,
+    )> = stmt
         .query_map(rusqlite::params![thread_id, include_drafts], |r| {
             Ok((
                 r.get(0)?,
@@ -19819,6 +19921,7 @@ pub(crate) fn apply_thread_action_in(
                 r.get::<_, i64>(4)? != 0,
                 r.get(5)?,
                 r.get(6)?,
+                r.get(7)?,
             ))
         })?
         .collect::<rusqlite::Result<Vec<_>>>()?;
@@ -19826,17 +19929,45 @@ pub(crate) fn apply_thread_action_in(
     // A draft that waits to be sent stays where it is when the rest moves:
     // its send files it.
     let mut waiting = std::collections::HashSet::new();
+    let mut drafts = std::collections::HashSet::new();
     let mut msgs = Vec::with_capacity(rows.len());
-    for (id, folder, uid, is_read, is_starred, role, is_waiting) in rows {
+    for (id, folder, uid, is_read, is_starred, role, is_waiting, is_draft) in rows {
         if only.is_some_and(|only| !only.contains(&id)) {
             continue;
         }
         if is_waiting && kind.keeps_waiting_mail_out() {
             waiting.insert(id);
         }
+        if is_draft {
+            drafts.insert(id);
+        }
         msgs.push((id, folder, uid, is_read, is_starred, role));
     }
     let message_only = only.is_some();
+    // Drafts that go on their own leave the mail of their conversation as it
+    // is, and with it what the conversation waits for. One of drafts alone
+    // has no such mail.
+    let ends_waits = |applied: &Applied| -> Result<bool> {
+        Ok(!message_only
+            || msgs
+                .iter()
+                .any(|(id, ..)| !drafts.contains(id) && !applied.refused.contains(id))
+            || !tx.query_row(
+                "SELECT EXISTS (SELECT 1 FROM messages WHERE thread_id = ?1 AND is_draft = 0)",
+                [thread_id],
+                |row| row.get::<_, bool>(0),
+            )?)
+    };
+    // Nobody sent a draft that is in Drafts, so it goes neither to Archive nor
+    // to Spam. A folder is a label in Gmail, and a draft there has no other
+    // than Drafts (Gmail API, "Create and send drafts").
+    let stays_in_drafts = |id: i64, home: &str, target: Option<&str>| {
+        kind != ActionKind::Trash
+            && drafts.contains(&id)
+            && home == roles::DRAFTS
+            && (mail_protocol == MailProtocol::Gmail
+                || matches!(target, Some(roles::ARCHIVE | roles::ALL | roles::SPAM)))
+    };
     let one_by_one = message_only
         || (mail_protocol == MailProtocol::Gmail
             && repo::gmail::conversation_is_here(tx, thread_id)?);
@@ -20040,8 +20171,18 @@ pub(crate) fn apply_thread_action_in(
             let Some(target) = target else {
                 return without_folder(applied, target_role);
             };
+            let only_drafts = msgs.iter().all(|(id, ..)| drafts.contains(id));
+            let mut stayed = Vec::new();
             let mut places = Vec::with_capacity(msgs.len());
             for (id, f, u, _r, _s, role) in &msgs {
+                if stays_in_drafts(*id, role, Some(target_role)) {
+                    if waiting.contains(id) && (message_only || only_drafts) {
+                        applied.kept.push(*id);
+                    } else {
+                        stayed.push(*id);
+                    }
+                    continue;
+                }
                 places.push((*id, *u, filed_in(*id, *f, role)?));
             }
             let from = params.map(|p| p.archive_from).unwrap_or_default();
@@ -20092,6 +20233,11 @@ pub(crate) fn apply_thread_action_in(
                 )?;
                 applied.moved(*id, aid, account_id);
             }
+            // They stay without a word when other mail of their conversation is
+            // what was archived.
+            if message_only || only_drafts && applied.actions.is_empty() {
+                applied.refused.append(&mut stayed);
+            }
             if applied.nothing_allowed() {
                 return Ok(applied);
             }
@@ -20099,9 +20245,8 @@ pub(crate) fn apply_thread_action_in(
             // left the inbox.
             let whole = !message_only
                 && applied.refused.is_empty()
-                && !(kind == ActionKind::Archive
-                    && matches!(from, ArchiveFrom::Drafts | ArchiveFrom::Folder(_)));
-            if whole || !thread_in_inbox(tx, thread_id)? {
+                && !(kind == ActionKind::Archive && matches!(from, ArchiveFrom::Folder(_)));
+            if ends_waits(&applied)? && (whole || !thread_in_inbox(tx, thread_id)?) {
                 repo::snoozes::clear(tx, thread_id)?;
                 // A conversation back for want of a reply is done with once
                 // archived; deleted or junk mail waits for no reply at all.
@@ -20170,6 +20315,10 @@ pub(crate) fn apply_thread_action_in(
                     applied.kept.push(*id);
                     continue;
                 }
+                if stays_in_drafts(*id, role, target_folder.role.as_deref()) {
+                    applied.refused.push(*id);
+                    continue;
+                }
                 let aid = enqueue_move(
                     tx,
                     account_id,
@@ -20192,7 +20341,7 @@ pub(crate) fn apply_thread_action_in(
                 repo::folders::mark_moved_to(tx, target, now_ms())?;
             }
             let whole = !message_only && applied.refused.is_empty();
-            if whole || !thread_in_inbox(tx, thread_id)? {
+            if ends_waits(&applied)? && (whole || !thread_in_inbox(tx, thread_id)?) {
                 repo::reply_reminders::clear_thread(tx, thread_id, true)?;
             }
         }
@@ -20383,10 +20532,14 @@ mod sync_accounts_tests {
             asked
         };
 
+        // Their push connections learn of it too.
+        let (mut first, mut second) = (core.pace.asked(1), core.pace.asked(2));
         core.sync_accounts(Some(&[2])).await.unwrap();
         assert_eq!(take(), [2]);
+        assert!(!first.take() && second.take());
         core.sync_accounts(None).await.unwrap();
         assert_eq!(take(), [1, 2]);
+        assert!(first.take() && second.take());
         // An account still waiting for its sign-in has no worker to ask.
         core.sync_accounts(Some(&[1, 9])).await.unwrap();
         assert_eq!(take(), [1]);
@@ -20557,6 +20710,54 @@ mod replaced_worker_tests {
             core.get_draft(draft_id).await.unwrap().body_text,
             "Real text"
         );
+    }
+
+    /// A file of a draft that can't be downloaded is told of as its text is,
+    /// without the server's words.
+    #[tokio::test]
+    async fn a_draft_whose_file_cannot_be_downloaded_says_so() {
+        let (_tmp, core, _, draft_id) = core_with_message().await;
+        core.db
+            .write(move |conn| {
+                conn.execute("UPDATE messages SET is_draft = 1 WHERE id = ?1", [draft_id])?;
+                conn.execute(
+                    "INSERT INTO attachments (message_id, filename, mime_type, size, imap_section)
+                     VALUES (?1, 'plan.pdf', 'application/pdf', 5, '2')",
+                    [draft_id],
+                )?;
+                repo::messages::store_body(conn, draft_id, Some("Text"), None, None, false, None)
+            })
+            .await
+            .unwrap();
+        let (body_tx, mut asked) = mpsc::channel(8);
+        let answers = tokio::spawn(async move {
+            for words in [
+                "imap error: NO [SERVERBUG] Not available",
+                "imap error: connection closed",
+                "auth failed: no",
+            ] {
+                let Some(PriorityFetchCmd::Attachment { complete, .. }) = asked.recv().await else {
+                    panic!("the file is asked for");
+                };
+                complete.send(Err(words.into())).unwrap();
+            }
+        });
+        let handle = AccountHandle::for_test_bodies(1, body_tx, answers);
+        core.handles.write().await.insert(1, handle);
+
+        let error = core.get_draft(draft_id).await.unwrap_err();
+        assert!(
+            matches!(&error, CoreError::NotFound(what) if what == DRAFT_TEXT),
+            "{error}"
+        );
+        let error = core.get_draft(draft_id).await.unwrap_err();
+        assert!(matches!(error, CoreError::Offline), "{error}");
+        core.db
+            .write(|conn| Ok(conn.execute("UPDATE accounts SET sync_state = 'needs_reauth'", [])?))
+            .await
+            .unwrap();
+        let error = core.get_draft(draft_id).await.unwrap_err();
+        assert!(matches!(error, CoreError::NeedsReauth), "{error}");
     }
 
     /// The text of a draft can wait for others that download, and its request
@@ -22061,12 +22262,11 @@ mod move_action_validation_tests {
     /// there the user's own folders.
     #[test]
     fn archive_takes_the_mail_of_the_list_it_is_chosen_in() {
-        use ArchiveFrom::{Drafts, Folder, Inbox, Wherever};
+        use ArchiveFrom::{Folder, Inbox, Wherever};
         let filed = [1, 3, 4, 5, 6, 7, 8];
         for (from, after) in [
             (Inbox, [2, 3, 4, 5, 6, 7, 8]),
             (Folder(3), [1, 2, 4, 5, 6, 7, 8]),
-            (Drafts, [1, 3, 4, 5, 2, 7, 8]),
             (Wherever, [2, 3, 4, 5, 6, 7, 8]),
         ] {
             let (mut conn, thread, messages) = conversation_in(&filed);
@@ -22080,8 +22280,8 @@ mod move_action_validation_tests {
         assert_eq!(homes(&conn, &messages), [2, 2, 5, 6, 7, 8]);
 
         // A message chosen itself goes, and only that one. Mail in Sent, Trash
-        // or Spam stays.
-        for (index, after) in [2, 2, 2, 5, 2, 7, 8].into_iter().enumerate() {
+        // or Spam stays, and so does a draft in Drafts.
+        for (index, after) in [2, 2, 2, 5, 6, 7, 8].into_iter().enumerate() {
             let (mut conn, thread, messages) = conversation_in(&filed);
             archive_from(&mut conn, thread, Some(&[messages[index]]), Wherever);
             let mut expected = filed;
@@ -22149,10 +22349,6 @@ mod move_action_validation_tests {
             let tx = conn.transaction().unwrap();
             assert!(!thread_in_inbox(&tx, thread).unwrap());
         }
-        // Drafts archives the answer and leaves the rest.
-        let (mut conn, thread, messages) = conversation_in(&[1, 6]);
-        archive_from(&mut conn, thread, None, ArchiveFrom::Drafts);
-        assert_eq!(homes(&conn, &messages), [1, 2]);
     }
 
     /// Snoozed mail in the Inbox comes back also after other mail of its

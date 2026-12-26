@@ -174,6 +174,15 @@ pub(crate) async fn run(ctx: SyncCtx, mut config: AccountConfig, mut inputs: Inp
                     waiters.extend(complete);
                     next_sync = Some(next_sync.map_or_else(Instant::now, |at| retry.sooner(at)));
                 }
+                // An account whose password was refused, or that checks only
+                // when asked, goes on waiting. Each check opens a connection
+                // of its own.
+                Some(SyncCmd::NetworkBack) => {
+                    if !refused && let Some(at) = next_sync {
+                        next_sync = Some(retry.sooner(at));
+                        next_sync = respect_login_delay(&ctx, account_id, next_sync).await;
+                    }
+                }
                 // Bodies are stored with each message.
                 Some(SyncCmd::RunActions | SyncCmd::FetchBody { .. }) => {}
             },
@@ -1055,7 +1064,15 @@ async fn store(
     let arrival = candidate.news.arrival(reached);
     let live = candidate.news.live(reached);
     // Rules on any header read them from the original (#238).
-    let header_fields = arrival.then(|| crate::mime::header_fields(&raw));
+    let header_fields = if arrival {
+        let names = ctx
+            .db
+            .read(move |conn| crate::rules::header_names(conn, account_id))
+            .await?;
+        Some(crate::mime::header_fields(&raw, &names))
+    } else {
+        None
+    };
     drop(raw);
     let calendar_events = ingest::calendar_parts(&parsed);
     let path_string = path.to_string_lossy().into_owned();
@@ -1069,8 +1086,10 @@ async fn store(
             // A message the account already has stays where it is, such as
             // the Sent copy of mail the user sent to themselves.
             if let Some(message_id) = parsed.headers.message_id.as_deref()
-                && let Some(existing) = repo::messages::by_message_id(tx, account_id, message_id)?
+                && let Some(existing) =
+                    repo::messages::of_server_message(tx, account_id, message_id, false, None)?
             {
+                repo::sent_drafts::note_arrived(tx, existing.id)?;
                 repo::pop3::record_matched(tx, account_id, &uidl, size, sent_at, existing.id, now)?;
                 repo::pop3::record_retrieved(tx, account_id, &uidl, signed_in_at)?;
                 return Ok(None);
@@ -1160,6 +1179,8 @@ async fn store(
         tracing::warn!(account_id, message_id, %error, "could not record a POP3 message's invitations");
     }
     ctx.bus.emit(CoreEvent::MailUpdated { thread_ids });
+    // A copy of what may have gone out proves that it did.
+    crate::queue::arrived::end_sends(ctx, account_id).await;
     if !fresh.is_empty() {
         ctx.bus.emit(CoreEvent::MailNew {
             account_id,

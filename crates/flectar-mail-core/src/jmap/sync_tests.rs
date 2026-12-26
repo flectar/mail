@@ -6222,7 +6222,9 @@ fn flowed_text_parts_read_back_into_paragraphs() {
         }}
     }))
     .unwrap();
-    let (plain, html) = body_text(&email).unwrap();
+    let BodyText {
+        text: plain, html, ..
+    } = body_text(&email, &HashMap::new()).unwrap();
     assert_eq!(plain.as_deref(), Some("A paragraph that goes on.\r\n"));
     assert!(html.is_none());
     // A part whose Content-Type didn't come stays as it is.
@@ -6235,7 +6237,7 @@ fn flowed_text_parts_read_back_into_paragraphs() {
         }}
     }))
     .unwrap();
-    let (plain, _) = body_text(&email).unwrap();
+    let plain = body_text(&email, &HashMap::new()).unwrap().text;
     assert_eq!(plain.as_deref(), Some("A paragraph that \r\ngoes on.\r\n"));
 }
 
@@ -6254,7 +6256,9 @@ fn html_only_mail_reads_its_text_from_its_html() {
         }}
     }))
     .unwrap();
-    let (plain, html) = body_text(&email).unwrap();
+    let BodyText {
+        text: plain, html, ..
+    } = body_text(&email, &HashMap::new()).unwrap();
     // Search reads all of it, not just the preview.
     assert_eq!(plain.as_deref(), Some("Your order\nhas shipped\n"));
     assert_eq!(
@@ -6486,12 +6490,12 @@ async fn an_agents_save_gives_way_to_a_change_in_another_app() {
     let mut renamed = plans_draft("E2");
     renamed["messageId"] = json!(["plans-2@mail.example"]);
     let moved = plans("E1", "inbox-remote", json!({"$draft": true}));
-    for emails in [
-        vec![plans_draft("E2")],
-        vec![renamed],
-        vec![plans_sent("E1")],
-        vec![],
-        vec![moved],
+    for (emails, stays) in [
+        (vec![plans_draft("E2")], true),
+        (vec![renamed], false),
+        (vec![plans_sent("E1")], true),
+        (vec![], false),
+        (vec![moved], true),
     ] {
         let (_dir, ctx, config, mock, draft, save) = agents_draft(MockJmap {
             emails,
@@ -6505,9 +6509,129 @@ async fn an_agents_save_gives_way_to_a_change_in_another_app() {
         assert!(mock.calls("Email/import").is_empty());
         assert!(destroyed(&mock).is_empty());
         assert_eq!(action(&ctx, save).await.0, "done");
-        assert_eq!(agents(&ctx, draft).await, (false, "none".into()));
+        if stays {
+            assert_eq!(agents(&ctx, draft).await, (false, "none".into()));
+        } else {
+            assert!(shown_as(&ctx).await.is_empty());
+        }
         mock.task.abort();
     }
+}
+
+/// The messages here: the Email and the subject of each, the folder it is in
+/// and whether it is a draft.
+async fn shown_as(ctx: &SyncCtx) -> Vec<(Option<String>, String, String, bool)> {
+    let shown = ctx.db.read(|conn| {
+        let mut messages = conn.prepare(
+            "SELECT m.jmap_id, m.subject, f.role, m.is_draft
+             FROM messages m JOIN folders f ON f.id = m.folder_id ORDER BY m.id",
+        )?;
+        let messages = messages.query_map([], |row| {
+            Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?))
+        })?;
+        Ok(messages.collect::<rusqlite::Result<Vec<_>>>()?)
+    });
+    shown.await.unwrap()
+}
+
+/// A sync reads what the user did to an agent's draft in another app while the
+/// agent's next save waits, and leaves the draft as it is for that. Once the
+/// save gives way, the draft is as the server has it (#1127).
+#[tokio::test]
+async fn an_agents_draft_ends_up_as_the_user_left_it_in_another_app() {
+    let edited = |id: &str, message_id: &str| {
+        let mut email = plans_draft(id);
+        email["subject"] = json!("Changed plans");
+        email["messageId"] = json!([message_id]);
+        email
+    };
+    let moved = plans("E1", "inbox-remote", json!({"$draft": true}));
+    let as_it_was = moved["subject"].as_str().unwrap().to_owned();
+    let replaced = json!({"created": ["E2"], "updated": [], "destroyed": ["E1"]});
+    let updated = json!({"created": [], "updated": ["E1"], "destroyed": []});
+    let gone = json!({"created": [], "updated": [], "destroyed": ["E1"]});
+    let changed = || Some(("E2", "Changed plans", roles::DRAFTS, true));
+    for (emails, changes, left) in [
+        (
+            vec![edited("E2", "plans@mail.example")],
+            &replaced,
+            changed(),
+        ),
+        (
+            vec![edited("E2", "plans-2@mail.example")],
+            &replaced,
+            changed(),
+        ),
+        (
+            vec![moved],
+            &updated,
+            Some(("E1", as_it_was.as_str(), roles::INBOX, true)),
+        ),
+        (
+            vec![plans_sent("E1")],
+            &updated,
+            Some(("E1", as_it_was.as_str(), roles::SENT, false)),
+        ),
+        (vec![], &gone, None),
+    ] {
+        let (_dir, ctx, config, mock, _, save) = agents_draft(MockJmap {
+            emails,
+            changes: Some(changes.clone()),
+            ..MockJmap::default()
+        })
+        .await;
+        let stands = ctx.db.write(|conn| {
+            let sql = "UPDATE jmap_sync_state SET email_state = 'state-0'";
+            Ok(conn.execute(sql, [])?)
+        });
+        stands.await.unwrap();
+        run_sync(&ctx, &config, &mock.connected).await.unwrap();
+        execute_actions(&ctx, &config, &mock.connected)
+            .await
+            .unwrap();
+        assert_eq!(action(&ctx, save).await.0, "done", "{left:?}");
+        assert!(mock.calls("Email/import").is_empty(), "{left:?}");
+        let left = left.map(|(id, subject, role, draft)| {
+            (
+                Some(id.to_owned()),
+                subject.to_owned(),
+                role.to_owned(),
+                draft,
+            )
+        });
+        assert_eq!(shown_as(&ctx).await, Vec::from_iter(left));
+        mock.task.abort();
+    }
+}
+
+/// The server can't show the user's version. The agent's save waits for its
+/// next try, and nothing changes here.
+#[tokio::test]
+async fn an_agents_save_waits_until_the_users_version_is_read() {
+    let down = Arc::new(AtomicBool::new(true));
+    let (_dir, ctx, config, mock, draft, save) = agents_draft(MockJmap {
+        emails: vec![plans_draft("E2")],
+        fail_on: Some(("E2", Arc::clone(&down))),
+        ..MockJmap::default()
+    })
+    .await;
+    execute_actions(&ctx, &config, &mock.connected)
+        .await
+        .unwrap();
+    assert_eq!(action(&ctx, save).await.0, "pending");
+    assert_eq!(agents(&ctx, draft).await, (true, "cached".into()));
+    down.store(false, Ordering::SeqCst);
+    let due = ctx.db.write(|conn| {
+        let sql = "UPDATE pending_actions SET not_before = 0 WHERE state = 'pending'";
+        Ok(conn.execute(sql, [])?)
+    });
+    due.await.unwrap();
+    execute_actions(&ctx, &config, &mock.connected)
+        .await
+        .unwrap();
+    assert_eq!(action(&ctx, save).await.0, "done");
+    assert_eq!(agents(&ctx, draft).await, (false, "none".into()));
+    mock.task.abort();
 }
 
 /// While its Email is still in Drafts, an agent's save replaces it, and the
@@ -8702,6 +8826,40 @@ async fn a_jmap_account_is_back_soon_after_its_server() {
     ));
     server
         .passes(|| commands.try_send(SyncCmd::RunActions).unwrap())
+        .await;
+    worker.abort();
+}
+
+#[tokio::test]
+async fn a_jmap_account_tries_once_the_network_is_back() {
+    let server = crate::sync::outage::Outage::start().await;
+    let (_dir, ctx, mut config) = fixture().await;
+    credentials::store_async(
+        ctx.credentials.clone(),
+        config.id,
+        Slot::Password,
+        "example-password".into(),
+    )
+    .await
+    .unwrap();
+    config.jmap_url = format!("http://127.0.0.1:{}", server.port);
+    config.settings.push = false;
+    let (commands, rx) = mpsc::channel(8);
+    let (_contacts, contacts_rx) = mpsc::channel(1);
+    let (_settings, settings) = watch::channel(config.settings.clone());
+    let worker = tokio::spawn(actor(
+        ctx.clone(),
+        config,
+        rx,
+        settings,
+        FolderChecks::default(),
+        ContactRequests {
+            rx: contacts_rx,
+            waiting: Vec::new(),
+        },
+    ));
+    server
+        .is_tried_once_the_network_is_back(|| commands.try_send(SyncCmd::NetworkBack).unwrap())
         .await;
     worker.abort();
 }
@@ -11813,4 +11971,77 @@ async fn empty_trash_leaves_mail_whose_move_out_of_trash_waits() {
     assert_eq!(action(&ctx, moved).await.0, "pending");
     assert_eq!(action(&ctx, emptied).await.0, "done");
     assert_eq!(destroyed(&refusing), [json!("old")]);
+}
+
+const JAPANESE: &str =
+    "お世話になっております。一月分の請求書をお送りしますので、ご確認をお願いいたします。";
+
+/// An email in ISO-2022-JP without saying so, which its server couldn't
+/// decode: it leaves U+FFFD in place of the letters.
+fn undecoded(id: &str, at: chrono::DateTime<chrono::Utc>) -> Value {
+    let mut email = with_bodies(
+        received(email(id, &format!("thread-{id}")), at),
+        "\u{fffd}\u{fffd}\u{fffd}",
+        None,
+    );
+    email["bodyValues"]["10"]["isEncodingProblem"] = json!(true);
+    email
+}
+
+/// Where the server couldn't decode a text, the part's own bytes say it (RFC
+/// 8621, section 4.1.4). They are fetched for new mail, and for older mail
+/// once it's opened.
+#[tokio::test]
+async fn text_the_server_could_not_decode_is_read_from_its_own_bytes() {
+    let (_dir, ctx, config) = fixture().await;
+    let bytes = encoding_rs::ISO_2022_JP.encode(JAPANESE).0.into_owned();
+    let bytes: &'static str = String::leak(String::from_utf8(bytes).unwrap());
+    let now = chrono::Utc::now();
+    let mock = MockJmap {
+        emails: vec![
+            undecoded("email-new", now - chrono::Duration::minutes(1)),
+            undecoded("email-old", now - chrono::Duration::days(3)),
+        ],
+        max_objects_in_get: 500,
+        blobs: vec![("text-blob", bytes)],
+        ..MockJmap::default()
+    }
+    .start()
+    .await;
+    run_sync(&ctx, &config, &mock.connected).await.unwrap();
+    assert!(download_once(&ctx, &config, &mock.connected).await);
+
+    // The new one alone, and only its text, not the whole message.
+    assert_eq!(*mock.downloads.lock().unwrap(), ["text-blob"]);
+    let texts: Vec<_> = stored_bodies(&ctx)
+        .await
+        .into_iter()
+        .map(|(id, _, text, _, _)| (id, text.unwrap_or_default().trim().to_owned()))
+        .collect();
+    assert_eq!(
+        texts,
+        [
+            ("email-new".to_owned(), JAPANESE.to_owned()),
+            (
+                "email-old".to_owned(),
+                "\u{fffd}\u{fffd}\u{fffd}".to_owned()
+            ),
+        ]
+    );
+    let (new, old) = (
+        message_with(&ctx, "email-new").await.id,
+        message_with(&ctx, "email-old").await.id,
+    );
+    let waiting = ctx
+        .db
+        .read(move |conn| {
+            Ok([
+                repo::messages::body_to_read_again(conn, new)?.is_some(),
+                repo::messages::body_to_read_again(conn, old)?.is_some(),
+            ])
+        })
+        .await
+        .unwrap();
+    assert_eq!(waiting, [false, true]);
+    mock.task.abort();
 }

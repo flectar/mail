@@ -91,6 +91,8 @@ pub(crate) struct WarmStartMessage {
     #[serde(default)]
     pub(crate) from_trash: bool,
     #[serde(default)]
+    pub(crate) in_drafts: bool,
+    #[serde(default)]
     pub(crate) archivable: Archivable,
     #[serde(default)]
     pub(crate) archive_list: mail::ArchiveList,
@@ -128,6 +130,7 @@ impl From<&mail::MailMessage> for WarmStartMessage {
             rights: message.rights,
             in_trash: message.in_trash,
             from_trash: message.from_trash,
+            in_drafts: message.in_drafts,
             archivable: message.archivable,
             archive_list: message.archive_list,
         }
@@ -184,8 +187,10 @@ impl From<WarmStartMessage> for mail::MailMessage {
             can_unsubscribe: false,
             can_block: false,
             reply_list: None,
+            in_drafts: message.in_drafts,
             in_shared_mailbox: false,
             sender_blocked: false,
+            text_repair: Default::default(),
             invitation: None,
             receipt: None,
             returned_receipts: Vec::new(),
@@ -708,6 +713,8 @@ pub(crate) struct PendingCoreUpdates {
     /// A send was tried, so the Scheduled view shows how it went.
     pub(crate) send_tried: bool,
     pub(crate) send_permissions: Option<Vec<flectar_mail_core::SendPermissionRequest>>,
+    /// The mailboxes no longer shared whose unsent messages moved (#1494).
+    pub(crate) moved_drafts: Option<Vec<flectar_mail_core::unshared_drafts::MovedDrafts>>,
     /// What became of the latest mail copied or moved to other accounts.
     pub(crate) transfers: Option<TransferReport>,
     /// A sync counted older unread mail only on the server again.
@@ -926,6 +933,34 @@ pub(crate) fn spawn_core_event_listener(
             }
         };
         permissions().await;
+        // Nothing else tells of a send that the app's end cut off (#1621).
+        if let Some(core) = stores.upgrade() {
+            match core.untold_uncertain_sends().await {
+                Ok(sends) => {
+                    pending
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .send_uncertain |= !sends.is_empty()
+                }
+                Err(error) => tracing::warn!(%error, "could not read which sends may be out"),
+            }
+        }
+        // So does what a mailbox left that is no longer shared, until the user
+        // has closed the notice of it.
+        let moved_drafts = async || {
+            if let Some(core) = stores.upgrade() {
+                match core.moved_drafts().await {
+                    Ok(moved) => {
+                        pending
+                            .lock()
+                            .unwrap_or_else(|e| e.into_inner())
+                            .moved_drafts = Some(moved)
+                    }
+                    Err(error) => tracing::warn!(%error, "could not read which drafts moved"),
+                }
+            }
+        };
+        moved_drafts().await;
         wake.wake();
 
         // Core events come from database work: sync steps, new and changed
@@ -1095,6 +1130,7 @@ pub(crate) fn spawn_core_event_listener(
                 // the accounts and the mail lists are read again, quietly.
                 Ok(CoreEvent::SharedMailboxesChanged) => {
                     accounts_changed.note();
+                    moved_drafts().await;
                     let mut pending = pending
                         .lock()
                         .unwrap_or_else(|poisoned| poisoned.into_inner());
@@ -2057,8 +2093,10 @@ mod warm_start_tests {
             can_unsubscribe: false,
             can_block: false,
             reply_list: None,
+            in_drafts: false,
             in_shared_mailbox: false,
             sender_blocked: false,
+            text_repair: Default::default(),
             invitation: None,
             receipt: None,
             returned_receipts: Vec::new(),

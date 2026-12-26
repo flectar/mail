@@ -1725,7 +1725,7 @@ async fn mark_messages(
 }
 
 /// Why Archive leaves messages where they are.
-const NOT_ARCHIVED: &str = "only mail in the Inbox, in Drafts or in a folder of the user's own goes to the archive. \
+const NOT_ARCHIVED: &str = "only mail in the Inbox or in a folder of the user's own goes to the archive, and drafts stay in Drafts. \
      Gmail mail outside the Inbox is archived already.";
 
 /// Those of `messages` that Archive has something to do with.
@@ -1793,7 +1793,7 @@ async fn move_messages(
             ));
         }
     };
-    // Archive takes mail out of the Inbox, Drafts and the user's own folders.
+    // Archive takes mail out of the Inbox and the user's own folders.
     let asked = messages.len();
     let messages = match kind {
         ActionKind::Archive => archivable(core, messages).await?,
@@ -2429,8 +2429,8 @@ mod tests {
         assert_eq!(agent_name(&"x".repeat(200)).len(), 60);
     }
 
-    /// Archiving takes mail from the Inbox, Drafts and the user's own folders,
-    /// and the answer says what stayed.
+    /// Archiving takes mail from the Inbox and the user's own folders, and the
+    /// answer says what stayed, such as a draft in Drafts.
     #[tokio::test]
     async fn archiving_says_which_messages_stay() {
         use flectar_mail_core::accounts::credentials::DevelopmentFileCredentialStore;
@@ -2451,14 +2451,17 @@ mod tests {
                        'imap.example.test',993,'smtp.example.test',465,0,'imap',
                        '{\"connection\":{\"incomingSecurity\":\"tls\",\"smtpSecurity\":\"tls\"}}');
                      INSERT INTO folders (id,account_id,path,role) VALUES (1,1,'INBOX','inbox'),
-                       (2,1,'Archive','archive'),(3,1,'Projects',NULL),(4,1,'Sent','sent');
+                       (2,1,'Archive','archive'),(3,1,'Projects',NULL),(4,1,'Sent','sent'),
+                       (5,1,'Drafts','drafts');
                      INSERT INTO threads (id,account_id,subject_norm,last_message_at,message_count)
                        VALUES (1,1,'plans',4,3);
                      INSERT INTO messages (id,account_id,thread_id,folder_id,uid,subject,from_addr,
                        date,is_read,body_state)
                      VALUES (1,1,1,1,1,'Plans','ana@example.test',1,1,'cached'),
                        (3,1,1,3,3,'Plans','ana@example.test',3,1,'cached'),
-                       (4,1,1,4,4,'Plans','fixture@example.test',4,1,'cached');",
+                       (4,1,1,4,4,'Plans','fixture@example.test',4,1,'cached'),
+                       (5,1,1,5,5,'Plans','fixture@example.test',5,1,'cached');
+                     UPDATE messages SET is_draft = 1 WHERE id = 5;",
                 )?;
                 Ok(())
             })
@@ -2483,6 +2486,7 @@ mod tests {
         };
         let stayed = format!("1 message stayed in place: {NOT_ARCHIVED}");
         assert_eq!(archive(&[4]).await, stayed);
+        assert_eq!(archive(&[5]).await, stayed);
         let text = archive(&[1, 3, 4]).await;
         assert!(text.starts_with("Moved 2 messages to "), "{text}");
         assert!(text.contains(&stayed), "{text}");
@@ -2495,7 +2499,7 @@ mod tests {
             })
             .await
             .unwrap();
-        assert_eq!(homes, [2, 2, 4]);
+        assert_eq!(homes, [2, 2, 4, 5]);
     }
 
     #[test]
@@ -2572,11 +2576,13 @@ mod tests {
             send_state: None,
             send_error: None,
             in_spam: false,
+            in_drafts: false,
             in_shared_mailbox: false,
             sender_blocked: false,
             receipt_request: None,
             returned_receipts: Vec::new(),
             shows_messages_inside: false,
+            text_repair: Default::default(),
         }
     }
 

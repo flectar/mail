@@ -140,6 +140,10 @@ fn choose_signature(ui: &AccountMailPreferences<'_>, index: i32) {
         .ok()
         .and_then(|index| ui.get_signatures().row_data(index))
         .unwrap_or_default();
+    // A question about another signature asks no longer.
+    if ui.get_editing_id() != signature.id {
+        ui.set_asking_delete_signature(false);
+    }
     ui.set_editing_index(index);
     ui.set_editing_id(signature.id);
     ui.set_signature_text(signature.text);
@@ -1237,7 +1241,8 @@ async fn read_openpgp(
 ) -> (Option<i64>, Result<OpenedMessage, String>) {
     let message_id = match target {
         crate::mail::MailTarget::Message { id, .. } => id,
-        crate::mail::MailTarget::Thread(thread_id) => {
+        crate::mail::MailTarget::Thread(thread_id)
+        | crate::mail::MailTarget::Drafts(thread_id) => {
             match core.get_latest_thread_body(thread_id).await {
                 Ok(newest) => newest.id,
                 Err(e) => return (None, Err(e.to_string())),

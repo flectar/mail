@@ -1421,12 +1421,16 @@ pub(super) fn conversation_loaded(
         .take_if(|(conversation, _)| *conversation == id)
         .filter(|_| !again)
         .map(|(_, message)| message);
-    let selected_message_id = restored.or_else(|| {
-        state
-            .conversation_messages
-            .get(state.conversation_selected_index)
-            .map(|message| message.id)
-    });
+    let shown = state
+        .conversation_messages
+        .get(state.conversation_selected_index);
+    // Drafts goes on to the next draft once the one shown is sent.
+    let next_draft = shown
+        .filter(|_| again && lists_draft(state, id))
+        .and_then(|shown| next_draft(shown, &messages));
+    let selected_message_id = restored
+        .or(next_draft)
+        .or_else(|| shown.map(|message| message.id));
     // Messages kept open keep their bodies when the same conversation loads
     // again (#435).
     if again {
@@ -1449,6 +1453,42 @@ pub(super) fn conversation_loaded(
     if let Some(row) = state.messages.iter_mut().find(|row| row.id == id) {
         row.body_pending = any_body_pending;
     }
+}
+
+/// Whether row `id` is listed for the draft of its conversation.
+fn lists_draft(state: &InboxState, id: i32) -> bool {
+    state
+        .messages
+        .iter()
+        .any(|row| row.id == id && row.listed_for() == ListedFor::Draft)
+}
+
+/// The draft Drafts opens a conversation on: the newest there, before one in
+/// another folder.
+fn newest_draft(messages: &[MailMessage]) -> Option<i32> {
+    let drafts = || messages.iter().rev().filter(|message| message.is_draft());
+    drafts()
+        .find(|draft| draft.in_drafts)
+        .or_else(|| drafts().next())
+        .map(|draft| draft.id)
+}
+
+/// The draft to go on with once `shown`, a draft when it was read, is sent:
+/// what is left of `messages`, its conversation as it is now.
+pub(super) fn next_draft(shown: &MailMessage, messages: &[MailMessage]) -> Option<i32> {
+    let sent = |message: &MailMessage| message.id == shown.id && !message.is_draft();
+    (shown.is_draft() && messages.iter().any(sent))
+        .then(|| newest_draft(messages))
+        .flatten()
+}
+
+/// The message of row `id` that a tab opens again: the one the reader shows.
+/// None for the draft that Drafts opens by itself, as that may be sent before.
+pub(super) fn message_to_reopen(state: &InboxState, id: i32) -> Option<i32> {
+    let messages = &state.conversation_messages;
+    let shown = messages.get(state.conversation_selected_index)?.id;
+    let by_itself = lists_draft(state, id) && newest_draft(messages) == Some(shown);
+    (!by_itself).then_some(shown)
 }
 
 pub(super) fn select_thread_message(
@@ -3145,8 +3185,10 @@ mod tests {
             can_unsubscribe: false,
             can_block: false,
             reply_list: None,
+            in_drafts: false,
             in_shared_mailbox: false,
             sender_blocked: false,
+            text_repair: Default::default(),
             invitation: None,
             receipt: None,
             returned_receipts: Vec::new(),

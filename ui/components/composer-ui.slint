@@ -200,6 +200,7 @@ export global ComposerUi {
     in property <string> translate-failure: "";
     in property <string> translate-detail: "";
     callback translate-opened();
+    callback translate-cancelled();
     callback translate(int, string, int, int);
     // Improve writing (#241): see EmailComposer.
     in property <bool> improve-shown: false;
@@ -276,6 +277,7 @@ export component BoundComposer inherits EmailComposer {
     translate-failure: ComposerUi.translate-failure;
     translate-detail: ComposerUi.translate-detail;
     translate-opened => { ComposerUi.translate-opened(); }
+    translate-cancelled => { ComposerUi.translate-cancelled(); }
     translate-requested(index, body, anchor, cursor) => { ComposerUi.translate(index, body, anchor, cursor); }
     improve-shown: ComposerUi.improve-shown;
     ai-prompts: ComposerUi.ai-prompts;

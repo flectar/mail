@@ -1,3 +1,4 @@
+import { FormSurface } from "../components/form-surface.slint";
 import { AccountMailPreferences, AccountMailSection } from "../components/account-mail-preferences.slint";
 import { Tabs } from "../components/tabs.slint";
 import { CompanyDirectory } from "../company-directory.slint";
@@ -22,6 +23,7 @@ import { AgentAccessPage } from "../components/agent-access-page.slint";
 import { AppIconPicker } from "../components/app-icon-picker.slint";
 import { MessageColors } from "../message-colors.slint";
 import { MailAdvancedFields, MailPorts, MailSecurityFields, TrustedCertificateFields } from "../components/mail-security-fields.slint";
+import { FormFocus } from "../form-focus.slint";
 import { OAuthBrowserHelp } from "../components/oauth-browser-help.slint";
 import { OAuthSetupDialog } from "oauth-setup-dialog.slint";
 import { AboutSlint, HorizontalBox, VerticalBox } from "std-widgets.slint";
@@ -81,7 +83,7 @@ import { EventReminderSettings } from "../components/event-reminder-settings.sli
 import { InputShield } from "../components/input-shield.slint";
 import { EventReminders } from "../event-reminders.slint";
 import { FormCard } from "../components/form-card.slint";
-import { CardSurface, DialogSurface, Icons } from "../look.slint";
+import { CardSurface, Icons } from "../look.slint";
 import { FormAnswers, SettingsSwitch, ThreeAnswers } from "../look-parts.slint";
 import { ExchangeSetup } from "../exchange-setup.slint";
 
@@ -174,8 +176,19 @@ component WorkspaceLayoutChoice inherits FocusVisibleScope {
         layout-name := Text {
             x: 8px; y: 47px; width: parent.width - 16px; height: max(17px, self.preferred-height);
             text: root.name; color: root.selected ? AppTheme.accent-text : AppTheme.body;
-            font-size: TypeScale.caption; font-weight: root.selected ? 700 : 600;
+            // A name a little wider than its card gets smaller.
+            font-size: TypeScale.caption * clamp((root.width - 16px) / max(1px, layout-width.preferred-width), 0.75, 1);
+            font-weight: root.selected ? 700 : 600;
             horizontal-alignment: center; vertical-alignment: center; overflow: elide;
+        }
+        layout-width := Text {
+            x: 0px;
+            y: 0px;
+            visible: false;
+            text: root.name;
+            font-size: TypeScale.caption;
+            font-weight: 700;
+            accessible-role: none;
         }
         layout-hit := TouchArea { clicked => { root.pointer-activated(); root.chosen(); } mouse-cursor: ControlMetrics.press-cursor; }
     }
@@ -244,7 +257,7 @@ component StorageUsageCard inherits Rectangle {
         color: root.secondary-text;
         font-size: TypeScale.secondary;
         vertical-alignment: center;
-        overflow: elide;
+        wrap: word-wrap;
     }
     usage-bar := Rectangle {
         visible: root.loaded;
@@ -311,7 +324,7 @@ component StorageUsageCard inherits Rectangle {
                     : @tr("Settings and temporary data");
                 color: root.secondary-text;
                 font-size: TypeScale.caption;
-                overflow: elide;
+                wrap: word-wrap;
             }
             Text {
                 x: parent.width - 96px;
@@ -336,7 +349,7 @@ component StorageUsageCard inherits Rectangle {
             : @tr("Storage usage could not be refreshed. Try again.");
         color: root.secondary-text;
         font-size: TypeScale.caption;
-        overflow: elide;
+        wrap: word-wrap;
     }
 }
 
@@ -434,8 +447,8 @@ component SyncServiceCard inherits Rectangle {
                 padding: 0px;
                 spacing: 1px;
                 horizontal-stretch: 1;
-                Text { height: max(20px, self.preferred-height); text: @tr("Flectar Mail Sync"); color: SettingsMetrics.accent-headings ? AppTheme.accent-text : root.heading; font-size: TypeScale.subtitle; font-weight: SettingsMetrics.card-title-weight; letter-spacing: SettingsMetrics.card-title-tracking; vertical-alignment: center; overflow: elide; }
-                Text { height: max(17px, self.preferred-height); text: @tr("Your setup on every device"); color: root.faint-text; font-size: TypeScale.caption; vertical-alignment: center; overflow: elide; }
+                Text { height: max(20px, self.preferred-height); text: @tr("Flectar Mail Sync"); color: SettingsMetrics.accent-headings ? AppTheme.accent-text : root.heading; font-size: TypeScale.subtitle; font-weight: SettingsMetrics.card-title-weight; letter-spacing: SettingsMetrics.card-title-tracking; vertical-alignment: center; wrap: word-wrap; }
+                Text { height: max(17px, self.preferred-height); text: @tr("Your setup on every device"); color: root.faint-text; font-size: TypeScale.caption; vertical-alignment: center; wrap: word-wrap; }
             }
             VerticalLayout {
                 alignment: center;
@@ -520,8 +533,9 @@ component SyncServiceCard inherits Rectangle {
         HorizontalBox {
             padding: 0px;
             spacing: 16px;
-            height: 32px;
-            if !root.compact : Text { horizontal-stretch: 1; text: @tr("Your mail stays with your mail provider. Flectar Mail Sync carries your setup and sign-ins, and a scheduled message until it goes out."); color: root.faint-text; font-size: TypeScale.caption; vertical-alignment: center; overflow: elide; }
+            min-height: 32px;
+            cross-axis-alignment: center;
+            if !root.compact : Text { horizontal-stretch: 1; text: @tr("Your mail stays with your mail provider. Flectar Mail Sync carries your setup and sign-ins, and a scheduled message until it goes out."); color: root.faint-text; font-size: TypeScale.caption; vertical-alignment: center; wrap: word-wrap; }
             Button {
                 width: root.compact ? parent.width : max(140px, self.content-width);
                 text: root.on ? @tr("Manage") : @tr("Set up");
@@ -743,6 +757,8 @@ export component SettingsDialog inherits Rectangle {
     private property <bool> delete_account_device_mail: false;
     // The shared mailboxes that go with the account.
     private property <int> delete_account_shared_mailboxes: 0;
+    // Drafts or waiting messages go with it that are nowhere else.
+    private property <bool> delete_account_unsent;
     private property <bool> delete_local_mail_confirmation: false;
     private property <bool> withdraw_privacy_confirmation: false;
     // Some account keeps its mail only on this device (POP3).
@@ -830,6 +846,9 @@ export component SettingsDialog inherits Rectangle {
     callback sync_mail();
     callback sync_account(int);
     callback delete_account(int);
+    // Whether removing the account deletes drafts that are only on this
+    // device, or messages that wait to be sent.
+    callback account_has_unsent(int) -> bool;
     callback add_password_account(string, string, string, string, string, string, string, string, string);
     // Adds the Exchange account at the form's address, which signs in
     // through its organization's sign-in page (#809).
@@ -967,6 +986,7 @@ export component SettingsDialog inherits Rectangle {
         || root.sync-delete-confirmation
         || root.sync-remove-confirmation
         || root.reset-shortcuts-confirmation
+        || AccountMailPreferences.asking-delete-signature
         || RemoteImages.clearing;
     out property <DialogArea> dialog-area: {
         open: root.form-open || root.asking,
@@ -1347,7 +1367,7 @@ export component SettingsDialog inherits Rectangle {
             : section == "Rules"
             ? @tr("rules filters sort incoming new mail automatically move folder label mark read star archive trash spam junk conditions actions")
             : section == "Translation"
-            ? @tr("translation translate languages foreign deepl libretranslate ai model ollama lm studio always never")
+            ? @tr("translation translate languages foreign deepl microsoft azure libretranslate ai model ollama lm studio always never")
             : section == "AI"
             ? @tr("ai artificial intelligence assistant model server ollama lm studio openai summary summarize replies writing proofread prompts")
             : section == "Notifications"
@@ -1550,14 +1570,25 @@ export component SettingsDialog inherits Rectangle {
     // Or as the account this computer holds a Kerberos sign-in for, when it
     // holds one. Both take the address alone.
     private property <bool> account_offers_device_sign_in: root.account_offers_organization_sign_in && ExchangeSetup.device-account != "";
-    private property <bool> ready_without_password: root.account_email != "" && AccountDiscovery.ready;
-    private property <bool> account_form_valid: root.account_email != ""
-        && (root.account_password != "" || root.keeps_account_password)
+    // The account form's field an input method is still at a word in, or "".
+    private property <string> account_composing_field: "";
+    // The field may go with the form, or with another protocol.
+    private property <string> account_fields: root.account_form_open ? root.account_protocol : "";
+    changed account_fields => { root.account_composing_field = ""; }
+    private property <bool> ready_without_password: root.filled(root.account_email, "address") && AccountDiscovery.ready;
+    private property <bool> account_form_valid: root.filled(root.account_email, "address")
+        && (root.filled(root.account_password, "password") || root.keeps_account_password)
         && AccountDiscovery.ready
         && (!root.account_has_servers || (
-            root.incoming_host != ""
-            && root.incoming_port != ""
-            && (!root.account_sends_mail || (root.smtp_host != "" && root.smtp_port != ""))));
+            root.filled(root.incoming_host, "incoming-host")
+            && root.filled(root.incoming_port, "incoming-port")
+            && (!root.account_sends_mail || (root.filled(root.smtp_host, "smtp-host") && root.filled(root.smtp_port, "smtp-port")))));
+
+    // Whether a field that has to be filled is, with a word an input method
+    // is still at.
+    pure function filled(value: string, field: string) -> bool {
+        return value != "" || root.account_composing_field == field;
+    }
 
     // Accounts that sign in with a password edit it with their servers. The
     // others sign in again in the browser, or with the Kerberos sign-in this
@@ -1629,6 +1660,7 @@ export component SettingsDialog inherits Rectangle {
         root.delete_account_name = account.email;
         root.delete_account_device_mail = account.mail_protocol == "pop3";
         root.delete_account_shared_mailboxes = account.shared_mailbox_count;
+        root.delete_account_unsent = root.account_has_unsent(account.id);
         root.delete_account_confirmation = true;
     }
 
@@ -1698,12 +1730,6 @@ export component SettingsDialog inherits Rectangle {
     function edit-profile(profile: MailProfileRow) {
         root.prepare_profile_members(profile.id, -1);
         ProfileEditor.start(profile.id, profile.name, profile.color, !ProfilePalette.is-preset(profile.color));
-    }
-
-    // The question about its changes takes the focus with it as it closes.
-    private property <bool> asked: UnsavedChanges.asking;
-    changed asked => {
-        if !root.asked && ProfileEditor.open { profile-focus.focus(); }
     }
 
     function confirm-profile-removal(profile: MailProfileRow) {
@@ -1896,14 +1922,35 @@ export component SettingsDialog inherits Rectangle {
         || SharedMailboxes.account-id >= 0
         || root.question-open
         || root.oauth-setup-open;
-    // A closed overlay takes the focus with it, and a hidden focused item
-    // drops keys, so the page takes it back for Escape to keep working. The
-    // shortcut editor gives it to the row it was opened from instead.
+    // The focus goes back to the control that opened the overlay. Where that is
+    // gone too, the page takes the focus, since a hidden focused item drops
+    // keys and Escape has to keep working. The shortcut editor gives it to the
+    // row it was opened from itself.
     changed overlay-open => {
         if root.overlay-open {
             root.shortcut-return = "";
-        } else if root.shortcut-return == "" {
-            settings-keys.focus();
+        } else {
+            root.return-focus(root.shortcut-return == "");
+        }
+    }
+    // Counts the forms of the app's window that closed over Settings, such as
+    // the import.
+    in property <int> forms-closed;
+    changed forms-closed => {
+        if !root.overlay-open { root.return-focus(true); }
+    }
+    function return-focus(to-opener: bool) {
+        if !FormFocus.page-returned(to-opener) && to-opener { settings-keys.focus(); }
+        returned-check.running = true;
+    }
+    // What the form saved can replace the control that opened it, along with
+    // the rest of the page. That is seen once the page is laid out again.
+    returned-check := Timer {
+        interval: 100ms;
+        running: false;
+        triggered => {
+            self.running = false;
+            if !root.overlay-open && !FormFocus.page-has-focus() { settings-keys.focus(); }
         }
     }
 
@@ -2434,7 +2481,7 @@ export component SettingsDialog inherits Rectangle {
                                         HorizontalBox {
                                             spacing: 8px;
                                             Text { horizontal-stretch: 1; text: @tr("Unified Inbox"); color: root.body-text; font-size: TypeScale.body; wrap: word-wrap; }
-                                            Badge { text: @tr("DEFAULT"); tone: "accent"; }
+                                            Badge { min-width: self.preferred-width; text: @tr("DEFAULT"); tone: "accent"; }
                                         }
                                         Text { height: max(root.compact ? 34px : 17px, self.preferred-height); text: @tr("Combines incoming messages from every connected account."); color: root.faint-text; font-size: TypeScale.secondary; wrap: word-wrap; }
                                         Rectangle { height: SettingsMetrics.row-line-width; background: root.border-subtle; }
@@ -3037,19 +3084,30 @@ export component SettingsDialog inherits Rectangle {
                                             selected(index, value) => { root.select-notification-mode(index); }
                                         }
                                         if SystemNotifications.availability != "" : Rectangle { height: SettingsMetrics.row-line-width; background: root.border-subtle; }
-                                        HorizontalBox {
-                                            height: max(36px, sync-state.preferred-height + 16px);
-                                            spacing: 12px;
-                                            sync-state := Text {
+                                        sync-row := GridLayout {
+                                            // The button goes under a text it leaves too little room.
+                                            property <bool> stacked: root.compact && self.width - sync-now.content-width < 160px;
+                                            padding: 8px;
+                                            spacing-horizontal: 12px;
+                                            spacing-vertical: 8px;
+                                            Text {
+                                                row: 0;
+                                                col: 0;
                                                 horizontal-stretch: 1;
+                                                min-width: 0px;
+                                                min-height: max(20px, self.preferred-height);
                                                 text: root.sync_status == "" ? @tr("Provider synchronization is ready.") : root.sync_status;
                                                 color: root.faint-text;
                                                 font-size: TypeScale.caption;
                                                 vertical-alignment: center;
-                                                overflow: elide;
+                                                wrap: word-wrap;
                                             }
-                                            Button {
-                                                width: max(112px, self.content-width);
+                                            sync-now := Button {
+                                                row: sync-row.stacked ? 1 : 0;
+                                                col: sync-row.stacked ? 0 : 1;
+                                                horizontal-stretch: sync-row.stacked ? 1 : 0;
+                                                min-width: max(112px, self.content-width);
+                                                height: LayoutMetrics.medium-control-height;
                                                 text: root.sync_in_progress ? @tr("Syncing…") : @tr("Sync now");
                                                 enabled: !root.sync_in_progress;
                                                 clicked => { root.sync_mail(); }
@@ -3086,7 +3144,7 @@ export component SettingsDialog inherits Rectangle {
                                                 text: RendererSettings.error != "" ? RendererSettings.error : RendererSettings.gpu-failed ? @tr("GPU — WGPU could not start, so CPU — Low Memory is active.") : RendererSettings.restart-required ? @tr("Restart required. Your current renderer is still active.") : RendererSettings.active == "gpu" ? @tr("Active: GPU — WGPU") : @tr("Active: CPU — Low Memory");
                                                 color: root.faint-text;
                                                 font-size: TypeScale.caption;
-                                                overflow: elide;
+                                                wrap: word-wrap;
                                             }
                                         }
                                     }
@@ -3120,7 +3178,8 @@ export component SettingsDialog inherits Rectangle {
                                                         : root.download_directory;
                                                     color: root.faint-text;
                                                     font-size: TypeScale.caption;
-                                                    overflow: elide;
+                                                    // A path has no spaces to break at.
+                                                    wrap: root.download_directory == "" ? TextWrap.word-wrap : TextWrap.char-wrap;
                                                 }
                                             }
                                             Button {
@@ -3161,11 +3220,13 @@ export component SettingsDialog inherits Rectangle {
                                                 spacing: 8px;
                                                 Button {
                                                     horizontal-stretch: 1;
+                                                    preferred-width: 160px;
                                                     text: @tr("Choose folder…");
                                                     clicked => { root.choose_download_directory(); }
                                                 }
                                                 Button {
                                                     horizontal-stretch: 1;
+                                                    preferred-width: 160px;
                                                     text: @tr("Reset");
                                                     enabled: root.download_directory != "";
                                                     clicked => { root.clear_download_directory(); }
@@ -3291,17 +3352,22 @@ export component SettingsDialog inherits Rectangle {
                                         wrap: word-wrap;
                                     }
                                     HorizontalBox {
-                                        height: 36px;
+                                        // The labels wrap where a phone has no room for them.
+                                        height: self.preferred-height;
                                         spacing: 8px;
                                         Rectangle { horizontal-stretch: 1; }
                                         if root.clear-contact-suggestions-confirming : Button {
-                                            width: max(100px, self.content-width);
+                                            preferred-width: max(100px, self.content-width);
+                                            height: max(LayoutMetrics.medium-control-height, self.label-height + 8px);
+                                            wrap-label: true;
                                             horizontal-stretch: 0;
                                             text: @tr("Cancel");
                                             clicked => { root.clear-contact-suggestions-confirming = false; }
                                         }
                                         Button {
-                                            width: max(root.compact ? 180px : 220px, self.content-width);
+                                            preferred-width: max(root.compact ? 180px : 220px, self.content-width);
+                                            height: max(LayoutMetrics.medium-control-height, self.label-height + 8px);
+                                            wrap-label: true;
                                             horizontal-stretch: 0;
                                             text: root.clear-contact-suggestions-confirming ? @tr("Clear now") : @tr("Clear suggested people");
                                             clicked => {
@@ -3691,7 +3757,12 @@ export component SettingsDialog inherits Rectangle {
                                 font-size: TypeScale.secondary;
                             }
                             CardSurface {
-                                height: profiles-toggle.y + profiles-toggle.height + (root.compact ? 18px : 16px);
+                                // On a phone the button is beside the switch,
+                                // or below when the text would get too narrow.
+                                private property <bool> button-below: root.compact
+                                    && self.width - 106px - add-profile.content-width < 100px;
+                                height: profiles-toggle.y + profiles-toggle.height + (root.compact ? 18px : 16px)
+                                    + (self.button-below ? add-profile.height : 0px);
                                 fill: root.surface;
                                 border-radius: LayoutMetrics.container-radius;
                                 edge: root.border-subtle;
@@ -3716,19 +3787,21 @@ export component SettingsDialog inherits Rectangle {
                                     wrap: word-wrap;
                                     vertical-alignment: center;
                                 }
-                                if !root.compact : Button {
-                                    x: parent.width - self.width - 20px; y: 14px;
-                                    width: max(126px, self.content-width); height: LayoutMetrics.small-control-height;
+                                add-profile := Button {
+                                    x: parent.width - self.width - 20px;
+                                    y: !root.compact ? 14px : profiles-toggle.y + (parent.button-below ? profiles-toggle.height : 8px);
+                                    width: parent.button-below ? parent.width - 40px : max(root.compact ? 112px : 126px, self.content-width);
+                                    height: root.compact ? max(LayoutMetrics.touch-target, self.preferred-height) : LayoutMetrics.small-control-height;
                                     text: @tr("Add profile");
                                     icon: Icons.plus;
-                                    has-icon: true;
+                                    has-icon: !root.compact;
                                     primary: true;
                                     clicked => { root.open-new-profile(-1); }
                                 }
                                 profiles-toggle := HorizontalBox {
                                     x: 20px;
                                     y: profiles-description.y + profiles-description.height + (root.compact ? 7px : 13px);
-                                    width: parent.width - 40px;
+                                    width: parent.width - 40px - (root.compact && !parent.button-below ? add-profile.width + 2px : 0px);
                                     height: max(root.compact ? 70px : 34px, profiles-toggle-label.preferred-height + 16px);
                                     spacing: 10px;
                                     profiles-toggle-label := Text {
@@ -3746,12 +3819,6 @@ export component SettingsDialog inherits Rectangle {
                                             root.show_account_markers = self.checked;
                                             root.save_account_markers_visibility(self.checked);
                                         }
-                                    }
-                                    if root.compact : Button {
-                                        width: max(112px, self.content-width); height: LayoutMetrics.touch-target;
-                                        text: @tr("Add profile");
-                                        primary: true;
-                                        clicked => { root.open-new-profile(-1); }
                                     }
                                 }
                             }
@@ -3822,7 +3889,7 @@ export component SettingsDialog inherits Rectangle {
                                 }
                             }
                             providers := CardSurface {
-                                private property <bool> stacked: root.compact || self.width < 630px;
+                                private property <bool> stacked: root.compact || self.width < max(630px, 45rem);
                                 private property <bool> narrow: self.stacked ? self.width < 328px : self.width < 890px;
                                 private property <length> row-height: self.stacked ? 0px
                                     : max(gmail.row-height, outlook.row-height, other.row-height);
@@ -4101,10 +4168,10 @@ export component SettingsDialog inherits Rectangle {
                                                 }
                                             }
                                             account-email := Text { height: max(16px, self.preferred-height); text: account.email; color: root.secondary-text; font-size: TypeScale.caption; overflow: elide; }
-                                            account-state := Text { height: max(16px, self.preferred-height); text: account.status == "offline" ? @tr("Couldn't check mail · Retrying automatically") : account.status == "throttled" ? (account.resume_at == "" ? AccountStatusText.problem(AccountProblem.waiting) : @tr("two parts of a status line" => "{0} · {1}", AccountStatusText.problem(AccountProblem.waiting), AccountStatusText.checks-again(account.resume_day, account.resume_at))) : account.status == "needs_reauth" ? @tr("Sign-in required") : account.status == "syncing" ? @tr("Checking for new mail…") : account.status == "idle" ? (account.opened_with != "" ? @tr("Connected · Shared mailbox") : account.mail_protocol == "gmail" ? @tr("Connected · Gmail") : account.mail_protocol == "jmap" ? @tr("Connected · JMAP") : account.mail_protocol == "graph" ? @tr("Connected · Microsoft Graph") : account.mail_protocol == "exchange" ? @tr("Connected · Exchange") : account.mail_protocol == "pop3" ? (account.receive_only ? (drop-target.unencrypted ? @tr("Connected without encryption · POP3") : @tr("Connected · POP3")) : drop-target.unencrypted ? @tr("Connected without encryption · POP3 + SMTP") : @tr("Connected · POP3 + SMTP")) : account.receive_only ? (drop-target.unencrypted ? @tr("Connected without encryption · IMAP") : @tr("Connected · IMAP")) : drop-target.unencrypted ? @tr("Connected without encryption · IMAP + SMTP") : @tr("Connected · IMAP + SMTP")) : @tr("Account status: {}", account.status); color: account.status == "needs_reauth" ? AppTheme.destructive-text : account.status == "idle" && drop-target.unencrypted ? AppTheme.destructive-text : root.faint-text; font-size: TypeScale.caption; overflow: elide; }
+                                            account-state := Text { height: max(16px, self.preferred-height); text: account.status == "offline" ? @tr("Couldn't check mail · Retrying automatically") : account.status == "throttled" ? (account.resume_at == "" ? AccountStatusText.problem(AccountProblem.waiting) : @tr("two parts of a status line" => "{0} · {1}", AccountStatusText.problem(AccountProblem.waiting), AccountStatusText.checks-again(account.resume_day, account.resume_at))) : account.status == "needs_reauth" ? @tr("Sign-in required") : account.status == "syncing" ? @tr("Checking for new mail…") : account.status == "idle" ? (account.opened_with != "" ? @tr("Connected · Shared mailbox") : account.mail_protocol == "gmail" ? @tr("Connected · Gmail") : account.mail_protocol == "jmap" ? @tr("Connected · JMAP") : account.mail_protocol == "graph" ? @tr("Connected · Microsoft Graph") : account.mail_protocol == "exchange" ? @tr("Connected · Exchange") : account.mail_protocol == "pop3" ? (account.receive_only ? (drop-target.unencrypted ? @tr("Connected without encryption · POP3") : @tr("Connected · POP3")) : drop-target.unencrypted ? @tr("Connected without encryption · POP3 + SMTP") : @tr("Connected · POP3 + SMTP")) : account.receive_only ? (drop-target.unencrypted ? @tr("Connected without encryption · IMAP") : @tr("Connected · IMAP")) : drop-target.unencrypted ? @tr("Connected without encryption · IMAP + SMTP") : @tr("Connected · IMAP + SMTP")) : @tr("Account status: {}", account.status); color: account.status == "needs_reauth" ? AppTheme.destructive-text : account.status == "idle" && drop-target.unencrypted ? AppTheme.destructive-text : root.faint-text; font-size: TypeScale.caption; wrap: word-wrap; }
                                             // A shared mailbox names the account whose sign-in opens it.
-                                            if account.opened_with != "" : Text { height: max(16px, self.preferred-height); text: @tr("Opened with {}", account.opened_with); color: root.faint-text; font-size: TypeScale.caption; overflow: elide; }
-                                            if account.checked_at != "" : Text { height: max(16px, self.preferred-height); text: AccountStatusText.last-checked(account.checked_day, account.checked_at); color: root.faint-text; font-size: TypeScale.caption; overflow: elide; }
+                                            if account.opened_with != "" : Text { height: max(16px, self.preferred-height); text: @tr("Opened with {}", account.opened_with); color: root.faint-text; font-size: TypeScale.caption; wrap: word-wrap; }
+                                            if account.checked_at != "" : Text { height: max(16px, self.preferred-height); text: AccountStatusText.last-checked(account.checked_day, account.checked_at); color: root.faint-text; font-size: TypeScale.caption; wrap: word-wrap; }
                                         }
                                         // Same-sized ghost buttons, the opening one last. On a phone
                                         // the account's actions show with its settings, so its name
@@ -4384,7 +4451,7 @@ export component SettingsDialog inherits Rectangle {
                                                 folders-button := Button {
                                                     x: parent.width - self.width;
                                                     y: drop-target.plain-control-y;
-                                                    width: 136px;
+                                                    width: max(136px, self.content-width);
                                                     height: LayoutMetrics.medium-control-height;
                                                     text: @tr("Choose…");
                                                     clicked => { root.open-folder-roles(account, account-index); }
@@ -4461,7 +4528,7 @@ export component SettingsDialog inherits Rectangle {
                                                 shown-button := Button {
                                                     x: parent.width - self.width;
                                                     y: drop-target.plain-control-y;
-                                                    width: 136px;
+                                                    width: max(136px, self.content-width);
                                                     height: LayoutMetrics.medium-control-height;
                                                     text: @tr("Choose…");
                                                     clicked => { root.open-folders(account, account-index); }
@@ -4496,7 +4563,7 @@ export component SettingsDialog inherits Rectangle {
                                                 shared-button := Button {
                                                     x: parent.width - self.width;
                                                     y: drop-target.plain-control-y;
-                                                    width: 136px;
+                                                    width: max(136px, self.content-width);
                                                     height: LayoutMetrics.medium-control-height;
                                                     text: @tr("Add…");
                                                     accessible-label: @tr("Add a shared mailbox");
@@ -4528,16 +4595,20 @@ export component SettingsDialog inherits Rectangle {
                                                     : account.carddav_connected && account.carddav_status != "needs_reauth" && account.carddav_status != "offline"
                                                     ? account.carddav_status : "";
                                                 property <bool> shows-error: self.connect-error != "" || self.sync-error != "";
-                                                // Below the texts: an error, then, on phones, the buttons.
+                                                // Phones stack the buttons below the texts, as the calendars
+                                                // do, and so does a row that is too narrow for them.
+                                                property <bool> stacked: root.compact
+                                                    || self.width < 140px + contacts-switch.width + 12px + contacts-controls.width + 16px;
+                                                // Below the texts: an error, then the stacked buttons.
                                                 property <length> texts-end: contacts-description.y + contacts-description.height;
                                                 property <length> error-end: self.shows-error ? contacts-error.y + contacts-error.height : self.texts-end;
                                                 x: drop-target.content-x;
                                                 y: drop-target.shared-end + drop-target.gap - drop-target.plain-lead;
                                                 width: parent.width - self.x - 16px;
-                                                height: (root.compact ? contacts-actions.y + contacts-actions.height : self.error-end) + drop-target.plain-end;
+                                                height: (self.stacked ? contacts-actions.y + contacts-actions.height : self.error-end) + drop-target.plain-end;
                                                 contacts-label := Text {
                                                     x: 0px; y: drop-target.plain-top;
-                                                    width: parent.width - contacts-controls.width - 16px; height: max(20px, self.preferred-height);
+                                                    width: contacts-switch.x - 16px; height: max(20px, self.preferred-height);
                                                     text: @tr("Contacts");
                                                     color: root.body-text;
                                                     font-size: TypeScale.body;
@@ -4546,7 +4617,7 @@ export component SettingsDialog inherits Rectangle {
                                                 }
                                                 contacts-description := Text {
                                                     x: 0px; y: contacts-label.y + contacts-label.height + 1px;
-                                                    width: root.compact ? parent.width : contacts-label.width; height: max(18px, self.preferred-height);
+                                                    width: contacts-row.stacked ? parent.width : contacts-label.width; height: max(18px, self.preferred-height);
                                                     text: contacts-row.offers-provider ? (contacts-row.outlook
                                                             ? @tr("Sync personal contacts with Outlook and Microsoft 365.")
                                                             : @tr("Sync contacts with your Google account."))
@@ -4560,18 +4631,18 @@ export component SettingsDialog inherits Rectangle {
                                                         : account.carddav_url;
                                                     color: contacts-row.needs-sign-in ? AppTheme.destructive-text : root.faint-text;
                                                     font-size: TypeScale.caption;
-                                                    wrap: contacts-row.offers-provider ? TextWrap.word-wrap : TextWrap.no-wrap;
+                                                    wrap: word-wrap;
                                                     overflow: elide;
                                                     vertical-alignment: center;
                                                 }
                                                 // On the title's line: the switch, and the buttons beside
                                                 // it where they fit.
-                                                contacts-controls := HorizontalLayout {
-                                                    x: parent.width - self.width;
+                                                contacts-switch := HorizontalLayout {
+                                                    x: parent.width - self.width
+                                                        - (contacts-row.stacked || contacts-controls.width == 0px ? 0px : contacts-controls.width + 12px);
                                                     y: drop-target.plain-control-y;
                                                     width: self.preferred-width;
                                                     height: 34px;
-                                                    spacing: 12px;
                                                     cross-axis-alignment: center;
                                                     if account.carddav_connected : SettingsSwitch {
                                                         checked: account.carddav_enabled;
@@ -4583,6 +4654,15 @@ export component SettingsDialog inherits Rectangle {
                                                         control-label: @tr("Contacts");
                                                         toggled => { root.set_account_jmap_contacts_enabled(account.id, self.checked); }
                                                     }
+                                                }
+                                                contacts-controls := HorizontalLayout {
+                                                    visible: !contacts-row.stacked;
+                                                    x: parent.width - self.width;
+                                                    y: drop-target.plain-control-y;
+                                                    width: self.preferred-width;
+                                                    height: 34px;
+                                                    spacing: 12px;
+                                                    cross-axis-alignment: center;
                                                     if !root.compact && contacts-row.asks-provider : Button {
                                                         width: max(136px, self.content-width);
                                                         height: LayoutMetrics.medium-control-height;
@@ -4628,39 +4708,42 @@ export component SettingsDialog inherits Rectangle {
                                                     text-color: AppTheme.destructive-text;
                                                     font-size: TypeScale.caption;
                                                 }
-                                                // Phones stack the buttons below the texts, as the
-                                                // calendars do.
                                                 contacts-actions := VerticalLayout {
-                                                    visible: root.compact;
+                                                    visible: contacts-row.stacked;
                                                     x: 0px; y: contacts-row.error-end + 10px;
                                                     width: parent.width;
                                                     height: self.preferred-height;
                                                     spacing: 8px;
                                                     if contacts-row.asks-provider : Button {
-                                                        height: LayoutMetrics.touch-target;
+                                                        height: max(root.compact ? LayoutMetrics.touch-target : LayoutMetrics.medium-control-height, self.label-height + 8px);
+                                                        wrap-label: true;
                                                         text: contacts-row.connect-label;
                                                         enabled: contacts-row.sign-in-free;
                                                         clicked => { root.connect_provider_contacts(account.id, contacts-row.outlook); }
                                                     }
                                                     if contacts-row.connected-provider : Button {
-                                                        height: LayoutMetrics.touch-target;
+                                                        height: max(root.compact ? LayoutMetrics.touch-target : LayoutMetrics.medium-control-height, self.label-height + 8px);
+                                                        wrap-label: true;
                                                         text: @tr("Disconnect");
                                                         clicked => { root.disconnect_carddav(account.id); }
                                                     }
                                                     if !contacts-row.connected-provider && !contacts-row.jmap-syncs : Button {
-                                                        height: LayoutMetrics.touch-target;
+                                                        height: max(root.compact ? LayoutMetrics.touch-target : LayoutMetrics.medium-control-height, self.label-height + 8px);
+                                                        wrap-label: true;
                                                         text: contacts-row.offers-provider || contacts-row.jmap ? @tr("Connect CardDAV")
                                                             : !account.carddav_connected ? @tr("Connect")
                                                             : account.carddav_status == "" ? @tr("Manage") : @tr("Fix CardDAV");
                                                         clicked => { root.open-carddav-settings(account); }
                                                     }
                                                     if contacts-row.offers-jmap : Button {
-                                                        height: LayoutMetrics.touch-target;
+                                                        height: max(root.compact ? LayoutMetrics.touch-target : LayoutMetrics.medium-control-height, self.label-height + 8px);
+                                                        wrap-label: true;
                                                         text: @tr("Switch to JMAP");
                                                         clicked => { root.use_jmap_contacts(account.id); }
                                                     }
                                                     if contacts-row.jmap-syncs : Button {
-                                                        height: LayoutMetrics.touch-target;
+                                                        height: max(root.compact ? LayoutMetrics.touch-target : LayoutMetrics.medium-control-height, self.label-height + 8px);
+                                                        wrap-label: true;
                                                         text: @tr("Address books");
                                                         clicked => { root.open-address-books(account, account-index); }
                                                     }
@@ -4694,7 +4777,7 @@ export component SettingsDialog inherits Rectangle {
                                                 directory-button := Button {
                                                     x: parent.width - self.width;
                                                     y: drop-target.plain-control-y;
-                                                    width: 136px;
+                                                    width: max(136px, self.content-width);
                                                     height: LayoutMetrics.medium-control-height;
                                                     text: account.directory_enabled ? @tr("Manage…") : @tr("Set up…");
                                                     accessible-label: @tr("Manage company directory");
@@ -4705,11 +4788,14 @@ export component SettingsDialog inherits Rectangle {
                                                 x: drop-target.content-x;
                                                 y: drop-target.directory-end + drop-target.gap - (root.compact ? drop-target.plain-lead : 5px);
                                                 width: parent.width - self.x - 16px;
-                                                height: 12px + profile-label.height + profile-description.height;
+                                                // The button goes under texts it leaves too little room.
+                                                property <bool> stacked: self.width - profile-button.content-width - 16px < 10.5rem;
+                                                height: 12px + profile-label.height + profile-description.height
+                                                    + (self.stacked ? profile-button.height + 8px : 0px);
                                                 background: transparent;
                                                 profile-label := Text {
                                                     x: 0px; y: drop-target.plain-top;
-                                                    width: parent.width - 152px; height: max(20px, self.preferred-height);
+                                                    width: parent.width - (profile-row.stacked ? 0px : profile-button.width + 16px); height: max(20px, self.preferred-height);
                                                     text: @tr("Profile");
                                                     color: root.body-text;
                                                     font-size: TypeScale.body;
@@ -4718,7 +4804,7 @@ export component SettingsDialog inherits Rectangle {
                                                 }
                                                 profile-description := Text {
                                                     x: 0px; y: profile-label.y + profile-label.height + 1px;
-                                                    width: parent.width - 152px; height: max(18px, self.preferred-height);
+                                                    width: parent.width - (profile-row.stacked ? 0px : profile-button.width + 16px); height: max(18px, self.preferred-height);
                                                     text: account.has_profile
                                                         ? @tr("Uses the {} color in the mail list", account.profile_name)
                                                         : account.has_account_color
@@ -4726,20 +4812,25 @@ export component SettingsDialog inherits Rectangle {
                                                             : @tr("Uses a generated account color");
                                                     color: root.faint-text;
                                                     font-size: TypeScale.caption;
-                                                    overflow: elide;
+                                                    wrap: word-wrap;
                                                     vertical-alignment: center;
                                                 }
-                                                Button {
+                                                profile-button := Button {
                                                     x: parent.width - self.width;
-                                                    y: drop-target.plain-control-y;
-                                                    width: 136px;
+                                                    y: profile-row.stacked ? profile-description.y + profile-description.height + 8px : drop-target.plain-control-y;
+                                                    // A profile's name may be of any length.
+                                                    width: profile-row.stacked ? parent.width : clamp(self.content-width, 136px, 260px);
+                                                    label-overflow: elide;
+                                                    // Room for the color, drawn over it below.
+                                                    has-icon: true;
+                                                    icon-size: 10px;
                                                     height: LayoutMetrics.medium-control-height;
                                                     text: account.has_profile ? account.profile_name : @tr("No profile");
                                                     clicked => { root.open-account-profile-picker(account, account-index); }
                                                 }
                                                 Rectangle {
-                                                    x: parent.width - 126px;
-                                                    y: drop-target.plain-control-y + 12px;
+                                                    x: profile-button.x + max(0px, (profile-button.width - profile-button.content-width) / 2) + LayoutMetrics.button-padding;
+                                                    y: profile-button.y + (profile-button.height - self.height) / 2;
                                                     width: 10px; height: 10px;
                                                     border-radius: self.height / 2;
                                                     background: account.profile_color;
@@ -4872,12 +4963,12 @@ export component SettingsDialog inherits Rectangle {
 
                             Rectangle {
                                 visible: root.account-transfer-supported;
-                                height: root.account-transfer-supported ? snapshot-note.y + snapshot-note.height + (root.compact ? 74px : 22px) : 0px;
+                                height: root.account-transfer-supported ? snapshot-note.y + snapshot-note.height + (root.compact ? 38px + snapshot-button.height : 22px) : 0px;
                                 vertical-stretch: 0;
                                 snapshot-card := SettingsCard { title: @tr("Database snapshot"); description: @tr("Export verified copies of the mail and calendar databases with their schema versions."); surface: root.surface; card-border-color: root.border-subtle; heading: root.heading; secondary-text: root.faint-text; }
                                 Image { x: 20px; y: snapshot-note.y + (snapshot-note.height - self.height) / 2; width: LayoutMetrics.icon-size; height: LayoutMetrics.icon-size; source: Icons.database; colorize: root.accent; image-fit: contain; accessible-role: none; }
                                 snapshot-note := Text { x: 48px; y: snapshot-card.content-y + 14px; width: root.compact ? parent.width - 68px : snapshot-button.x - 70px; height: max(42px, self.preferred-height); text: @tr("The snapshot contains private local mail and settings, but not passwords or OAuth tokens. Store it securely."); color: root.secondary-text; font-size: TypeScale.caption; wrap: word-wrap; vertical-alignment: center; }
-                                snapshot-button := Button { x: root.compact ? 20px : parent.width - self.width - 20px; y: root.compact ? snapshot-note.y + snapshot-note.height + 25px : snapshot-note.y + (snapshot-note.height - self.height) / 2; width: root.compact ? parent.width - 40px : max(170px, self.content-width); text: @tr("Export snapshot"); icon: Icons.download; has-icon: true; clicked => { root.export_database_snapshot(); } }
+                                snapshot-button := Button { x: root.compact ? 20px : parent.width - self.width - 20px; y: root.compact ? snapshot-note.y + snapshot-note.height + 25px : snapshot-note.y + (snapshot-note.height - self.height) / 2; width: root.compact ? parent.width - 40px : max(170px, self.content-width); height: root.compact ? max(LayoutMetrics.medium-control-height, self.label-height + 8px) : LayoutMetrics.medium-control-height; wrap-label: root.compact; text: @tr("Export snapshot"); icon: Icons.download; has-icon: true; clicked => { root.export_database_snapshot(); } }
                             }
 
                             Rectangle {
@@ -4900,15 +4991,15 @@ export component SettingsDialog inherits Rectangle {
                             }
 
                             Rectangle {
-                                height: delete-note.y + delete-note.height + (root.compact ? 74px : 22px);
+                                height: delete-note.y + delete-note.height + (root.compact ? 38px + delete-button.height : 22px);
                                 vertical-stretch: 0;
                                 delete-card := SettingsCard { title: @tr("Delete all local data"); description: @tr("Remove accounts, downloaded mail, calendars, contacts, preferences, and credentials from this device."); surface: root.surface; card-border-color: root.border-subtle; heading: root.heading; secondary-text: root.faint-text; }
                                 Image { x: 20px; y: delete-note.y + (delete-note.height - self.height) / 2; width: LayoutMetrics.icon-size; height: LayoutMetrics.icon-size; source: Icons.trash; colorize: #d04a43; image-fit: contain; accessible-role: none; }
                                 delete-note := Text { x: 48px; y: delete-card.content-y + 14px; width: root.compact ? parent.width - 68px : delete-button.x - 70px; height: max(42px, self.preferred-height); text: LocalMailUi.account-id >= 0 ? @tr("Mail on this device and the mail of any POP3 account are stored only here. Nothing is deleted from Gmail, Outlook, or IMAP servers.") : root.has_device_mail ? @tr("POP3 mail is stored only on this device. Nothing is deleted from Gmail, Outlook, or IMAP servers.") : @tr("This does not delete anything from Gmail, Outlook, or your IMAP server."); color: root.secondary-text; font-size: TypeScale.caption; wrap: word-wrap; vertical-alignment: center; }
-                                delete-button := Button { x: root.compact ? 20px : parent.width - self.width - 20px; y: root.compact ? delete-note.y + delete-note.height + 25px : delete-note.y + (delete-note.height - self.height) / 2; width: root.compact ? parent.width - 40px : max(170px, self.content-width); text: @tr("Delete everything"); icon: Icons.trash; has-icon: true; clicked => { root.delete_data_confirmation = true; } }
+                                delete-button := Button { x: root.compact ? 20px : parent.width - self.width - 20px; y: root.compact ? delete-note.y + delete-note.height + 25px : delete-note.y + (delete-note.height - self.height) / 2; width: root.compact ? parent.width - 40px : max(170px, self.content-width); height: root.compact ? max(LayoutMetrics.medium-control-height, self.label-height + 8px) : LayoutMetrics.medium-control-height; wrap-label: root.compact; text: @tr("Delete everything"); icon: Icons.trash; has-icon: true; clicked => { root.delete_data_confirmation = true; } }
                             }
 
-                            if root.sync_status != "" : Text { height: max(22px, self.preferred-height); text: root.sync_status; color: root.secondary-text; font-size: TypeScale.caption; vertical-alignment: center; overflow: elide; }
+                            if root.sync_status != "" : Text { height: max(22px, self.preferred-height); text: root.sync_status; color: root.secondary-text; font-size: TypeScale.caption; vertical-alignment: center; wrap: word-wrap; }
                         }
                     }
 
@@ -5546,7 +5637,7 @@ export component SettingsDialog inherits Rectangle {
                                         height: root.compact ? withdraw-button.y + withdraw-button.height + 8px : max(withdraw-note.y + withdraw-note.height, withdraw-button.y + withdraw-button.height) + 8px;
                                         Image { x: 10px; y: withdraw-note.y + (withdraw-note.height - self.height) / 2; width: LayoutMetrics.icon-size; height: LayoutMetrics.icon-size; source: Icons.check-circle; colorize: root.accent; image-fit: contain; accessible-role: none; }
                                         withdraw-note := Text { x: 48px; y: 10px; width: root.compact ? parent.width - 48px : withdraw-button.x - 68px; height: max(42px, self.preferred-height); text: @tr("You agreed to this policy when you started Flectar Mail. Withdrawing consent closes the app until you agree again."); color: root.secondary-text; font-size: TypeScale.caption; wrap: word-wrap; vertical-alignment: center; }
-                                        withdraw-button := Button { x: root.compact ? 0px : parent.width - self.width; y: root.compact ? withdraw-note.y + withdraw-note.height + 12px : withdraw-note.y + (withdraw-note.height - self.height) / 2; width: root.compact ? parent.width : max(170px, self.content-width); text: @tr("Withdraw consent…"); clicked => { root.withdraw_privacy_confirmation = true; } }
+                                        withdraw-button := Button { x: root.compact ? 0px : parent.width - self.width; y: root.compact ? withdraw-note.y + withdraw-note.height + 12px : withdraw-note.y + (withdraw-note.height - self.height) / 2; width: root.compact ? parent.width : max(170px, self.content-width); height: root.compact ? max(LayoutMetrics.medium-control-height, self.label-height + 8px) : LayoutMetrics.medium-control-height; wrap-label: root.compact; text: @tr("Withdraw consent…"); clicked => { root.withdraw_privacy_confirmation = true; } }
                                     }
                                 }
                             }
@@ -5679,12 +5770,14 @@ export component SettingsDialog inherits Rectangle {
             height: parent.height;
             background: AppTheme.scrim;
             z: 900;
-            accessible-role: groupbox;
-            accessible-label: root.caldav_connection_id > 0 ? @tr("CalDAV settings") : @tr("Add CalDAV calendar");
 
             InputShield { clicked => { root.close-caldav-settings(); } }
 
             caldav-panel := FormCard {
+                name: root.caldav_connection_id > 0 ? @tr("CalDAV settings") : @tr("Add CalDAV calendar");
+                open: root.caldav_account_id > 0;
+                enter => { caldav-url-input.focus(); }
+                leave => { root.close-caldav-settings(); }
                 x: (parent.width - self.width) / 2;
                 y: (parent.height - self.height) / 2;
                 width: min(520px, parent.width - 24px);
@@ -5695,16 +5788,6 @@ export component SettingsDialog inherits Rectangle {
                 least-height: caldav-column.min-height;
                 form-foot: caldav-answers.foot;
                 edge: root.border-subtle;
-
-                caldav-focus := FocusScope {
-                    forward-focus: caldav-url-input;
-                    key-pressed(event) => {
-                        if event.text == Key.Escape {
-                            root.close-caldav-settings();
-                            return accept;
-                        }
-                        reject
-                    }
 
                     caldav-column := VerticalBox {
                         padding: 0px;
@@ -5810,12 +5893,11 @@ export component SettingsDialog inherits Rectangle {
                             cancel-room: 0px;
                             confirm-label: root.caldav_connecting ? @tr("Connecting…") : root.caldav_connection_id > 0 ? @tr("Reconnect") : @tr("Connect");
                             confirm-room: 0px;
-                            can-confirm: !root.caldav_connecting && root.caldav_url != "" && (root.caldav_connection_id > 0 || root.caldav_password != "") && (root.caldav_connection_id > 0 || DavLookup.ready(root.caldav_url));
+                            can-confirm: !root.caldav_connecting && caldav-url-input.has-text && (root.caldav_connection_id > 0 || caldav-password-input.has-text) && (root.caldav_connection_id > 0 || DavLookup.ready(root.caldav_url));
                             cancelled => { root.close-caldav-settings(); }
                             confirmed => { root.connect_caldav(root.caldav_account_id, root.caldav_connection_id, root.caldav_url, root.caldav_username, root.caldav_password); }
                         }
                     }
-                }
             }
         }
 
@@ -5826,12 +5908,15 @@ export component SettingsDialog inherits Rectangle {
             height: parent.height;
             background: AppTheme.scrim;
             z: 900;
-            accessible-role: groupbox;
-            accessible-label: root.carddav_manage_existing ? @tr("CardDAV settings") : @tr("Connect CardDAV");
 
             InputShield { clicked => { root.close-carddav-settings(); } }
 
             carddav-panel := FormCard {
+                name: root.carddav_manage_existing ? @tr("CardDAV settings") : @tr("Connect CardDAV");
+                // A new one starts with its address.
+                typing: !root.carddav_manage_existing;
+                enter => { carddav-url-input.focus(); }
+                leave => { root.close-carddav-settings(); }
                 x: (parent.width - self.width) / 2;
                 y: (parent.height - self.height) / 2;
                 width: min(520px, parent.width - 24px);
@@ -5845,16 +5930,6 @@ export component SettingsDialog inherits Rectangle {
 
                 // Catches clicks on the card so they don't close it.
                 TouchArea {}
-
-                FocusScope {
-                    init => { carddav-url-input.focus(); }
-                    key-pressed(event) => {
-                        if event.text == Key.Escape {
-                            root.close-carddav-settings();
-                            return accept;
-                        }
-                        reject
-                    }
 
                     carddav-column := VerticalBox {
                         padding: 0px;
@@ -5923,7 +5998,7 @@ export component SettingsDialog inherits Rectangle {
                                     placeholder: @tr("Usually your email address");
                                     label-color: root.secondary-text;
                                 }
-                                FormField {
+                                carddav-password-input := FormField {
                                     enabled: !root.carddav_connecting;
                                     height: self.preferred-height;
                                     label: @tr("App password");
@@ -5951,7 +6026,7 @@ export component SettingsDialog inherits Rectangle {
                             confirm-label: root.carddav_connecting ? @tr("Connecting…") : root.carddav_manage_existing ? @tr("Reconnect") : @tr("Connect");
                             confirm-room: 0px;
                             // The server needs the password again even to reconnect.
-                            can-confirm: !root.carddav_connecting && root.carddav_url != "" && root.carddav_password != "" && (root.carddav_manage_existing || DavLookup.ready(root.carddav_url));
+                            can-confirm: !root.carddav_connecting && carddav-url-input.has-text && carddav-password-input.has-text && (root.carddav_manage_existing || DavLookup.ready(root.carddav_url));
                             answered(answer) => {
                                 if answer == 2 {
                                     root.connect_carddav(root.carddav_account_id, root.carddav_url, root.carddav_username, root.carddav_password);
@@ -5964,7 +6039,6 @@ export component SettingsDialog inherits Rectangle {
                             }
                         }
                     }
-                }
             }
         }
 
@@ -5974,12 +6048,14 @@ export component SettingsDialog inherits Rectangle {
             height: parent.height;
             background: AppTheme.scrim;
             z: 900;
-            accessible-role: groupbox;
-            accessible-label: root.account_editing ? @tr("Edit mail account") : @tr("Connect a mail account");
 
             InputShield { clicked => { root.account_form_open = false; } }
 
             account-panel := FormCard {
+                name: root.account_editing ? @tr("Edit mail account") : @tr("Connect a mail account");
+                open: root.account_form_open;
+                enter => { account-start.focus(); }
+                leave => { root.account_form_open = false; }
                 x: (parent.width - self.width) / 2;
                 y: (parent.height - self.height) / 2;
                 width: min(640px, parent.width - 24px);
@@ -5994,15 +6070,6 @@ export component SettingsDialog inherits Rectangle {
                 // fit in half the row.
                 property <bool> buttons-stacked: root.compact && max(cancel-measure.content-width, save-measure.content-width) * 2 + 8px
                     > self.width - account-content.padding-left - account-content.padding-right;
-
-                account-focus := FocusScope {
-                    key-pressed(event) => {
-                        if event.text == Key.Escape {
-                            root.account_form_open = false;
-                            return accept;
-                        }
-                        reject
-                    }
 
                     account-content := VerticalBox {
                         padding: 0px;
@@ -6050,6 +6117,9 @@ export component SettingsDialog inherits Rectangle {
                             preferred-height: account-fields.preferred-height;
                             content-width: self.visible-width;
                             mouse-drag-pan-enabled: root.compact;
+                            // Passes the focus on to the first field that can
+                            // be changed, as Tab does.
+                            account-start := FocusScope { x: 0px; y: 0px; width: 0px; height: 0px; enabled: false; }
                             account-fields := VerticalBox {
                                 padding: 0px;
                                 width: max(0px, account-scroll.visible-width - 16px);
@@ -6077,18 +6147,18 @@ export component SettingsDialog inherits Rectangle {
                                     padding: 0px;
                                     height: self.preferred-height;
                                     spacing: 10px;
-                                    FormField { enabled: !root.account_setup_in_progress && !root.account_editing; horizontal-stretch: 1; label: @tr("Email address"); value <=> root.account_email; placeholder: @tr("name@example.com"); label-color: root.secondary-text; edited(value) => { root.suggest-servers(value); } }
+                                    FormField { enabled: !root.account_setup_in_progress && !root.account_editing; horizontal-stretch: 1; label: @tr("Email address"); value <=> root.account_email; changed composing => { root.account_composing_field = self.composing ? "address" : ""; } placeholder: @tr("name@example.com"); label-color: root.secondary-text; edited(value) => { root.suggest-servers(value); } }
                                     FormField { enabled: !root.account_setup_in_progress; horizontal-stretch: 1; label: @tr("Username"); value <=> root.account_username; placeholder: root.account_protocol == "exchange" ? @tr("Email address or DOMAIN\\name") : @tr("Usually your email address"); label-color: root.secondary-text; }
                                 }
                                 if root.compact : VerticalBox {
                                     padding: 0px;
                                     height: self.preferred-height;
                                     spacing: 10px;
-                                    FormField { enabled: !root.account_setup_in_progress && !root.account_editing; height: self.preferred-height; label: @tr("Email address"); value <=> root.account_email; placeholder: @tr("name@example.com"); label-color: root.secondary-text; edited(value) => { root.suggest-servers(value); } }
+                                    FormField { enabled: !root.account_setup_in_progress && !root.account_editing; height: self.preferred-height; label: @tr("Email address"); value <=> root.account_email; changed composing => { root.account_composing_field = self.composing ? "address" : ""; } placeholder: @tr("name@example.com"); label-color: root.secondary-text; edited(value) => { root.suggest-servers(value); } }
                                     FormField { enabled: !root.account_setup_in_progress; height: self.preferred-height; label: @tr("Username"); value <=> root.account_username; placeholder: root.account_protocol == "exchange" ? @tr("Email address or DOMAIN\\name") : @tr("Usually your email address"); label-color: root.secondary-text; }
                                 }
                                 if !root.account_editing && AccountDiscovery.state != "" : AccountDiscoveryNotice { enabled: !root.account_setup_in_progress; text-color: root.secondary-text; }
-                                FormField { enabled: !root.account_setup_in_progress; height: self.preferred-height; label: root.account_protocol == "jmap" ? @tr("Password, app password, or API token") : root.account_protocol == "exchange" ? @tr("Password") : @tr("Password or app password"); value <=> root.account_password; placeholder: root.keeps_account_password ? @tr("Leave blank to keep the current one") : @tr("Stored securely in your system keyring"); input-type: password; label-color: root.secondary-text; }
+                                FormField { enabled: !root.account_setup_in_progress; height: self.preferred-height; label: root.account_protocol == "jmap" ? @tr("Password, app password, or API token") : root.account_protocol == "exchange" ? @tr("Password") : @tr("Password or app password"); value <=> root.account_password; changed composing => { root.account_composing_field = self.composing ? "password" : ""; } placeholder: root.keeps_account_password ? @tr("Leave blank to keep the current one") : @tr("Stored securely in your system keyring"); input-type: password; label-color: root.secondary-text; }
                                 // POP3 mail exists only on this device, so an account
                                 // never switches to or from POP3. Nor, yet, to or
                                 // from Exchange.
@@ -6097,11 +6167,10 @@ export component SettingsDialog inherits Rectangle {
                                     property <bool> two-rows: root.compact && root.account_offers_exchange;
                                     property <length> button-height: root.compact ? LayoutMetrics.touch-target : LayoutMetrics.medium-control-height;
                                     spacing: 8px;
-                                    Button { row: 0; col: 0; horizontal-stretch: 1; height: parent.button-height; text: @tr("IMAP"); enabled: !root.account_setup_in_progress; primary: root.account_protocol == "imap"; clicked => { root.choose-protocol("imap"); } }
-                                    if !root.account_editing : Button { row: 0; col: 1; horizontal-stretch: 1; height: parent.button-height; text: @tr("POP3"); enabled: !root.account_setup_in_progress; primary: root.account_protocol == "pop3"; clicked => { root.choose-protocol("pop3"); } }
-                                    Button { row: parent.two-rows ? 1 : 0; col: parent.two-rows ? 0 : root.account_editing ? 1 : 2; horizontal-stretch: 1; height: parent.button-height; text: @tr("JMAP"); enabled: !root.account_setup_in_progress; primary: root.account_protocol == "jmap"; clicked => { root.choose-protocol("jmap"); } }
-                                    // The longest label, kept whole in one row.
-                                    if root.account_offers_exchange : Button { row: parent.two-rows ? 1 : 0; col: parent.two-rows ? 1 : 3; horizontal-stretch: 1; min-width: parent.two-rows ? 64px : max(64px, self.content-width); height: parent.button-height; text: @tr("Exchange"); enabled: !root.account_setup_in_progress; primary: root.account_protocol == "exchange"; clicked => { root.choose-protocol("exchange"); } }
+                                    Button { row: 0; col: 0; horizontal-stretch: 1; preferred-width: 160px; height: parent.button-height; text: @tr("IMAP"); enabled: !root.account_setup_in_progress; primary: root.account_protocol == "imap"; clicked => { root.choose-protocol("imap"); } }
+                                    if !root.account_editing : Button { row: 0; col: 1; horizontal-stretch: 1; preferred-width: 160px; height: parent.button-height; text: @tr("POP3"); enabled: !root.account_setup_in_progress; primary: root.account_protocol == "pop3"; clicked => { root.choose-protocol("pop3"); } }
+                                    Button { row: parent.two-rows ? 1 : 0; col: parent.two-rows ? 0 : root.account_editing ? 1 : 2; horizontal-stretch: 1; preferred-width: 160px; height: parent.button-height; text: @tr("JMAP"); enabled: !root.account_setup_in_progress; primary: root.account_protocol == "jmap"; clicked => { root.choose-protocol("jmap"); } }
+                                    if root.account_offers_exchange : Button { row: parent.two-rows ? 1 : 0; col: parent.two-rows ? 1 : 3; horizontal-stretch: 1; preferred-width: 160px; height: parent.button-height; text: @tr("Exchange"); enabled: !root.account_setup_in_progress; primary: root.account_protocol == "exchange"; clicked => { root.choose-protocol("exchange"); } }
                                 }
                                 if !root.account_editing && root.account_has_servers && root.account_sends_mail : NewSenderNameField {
                                     enabled: !root.account_setup_in_progress;
@@ -6136,15 +6205,15 @@ export component SettingsDialog inherits Rectangle {
                                     padding: 0px;
                                     height: self.preferred-height;
                                     spacing: 10px;
-                                    FormField { enabled: !root.account_setup_in_progress; horizontal-stretch: 1; label: root.account_protocol == "pop3" ? @tr("POP3 server") : @tr("IMAP server"); value <=> root.incoming_host; placeholder: root.account_protocol == "pop3" ? @tr("pop.example.com") : @tr("imap.example.com"); label-color: root.secondary-text; }
-                                    FormField { enabled: !root.account_setup_in_progress; width: 88px; label: @tr("Port"); value <=> root.incoming_port; placeholder: MailPorts.incoming(root.account_protocol, root.incoming_security); label-color: root.secondary-text; }
+                                    FormField { enabled: !root.account_setup_in_progress; horizontal-stretch: 1; label: root.account_protocol == "pop3" ? @tr("POP3 server") : @tr("IMAP server"); value <=> root.incoming_host; changed composing => { root.account_composing_field = self.composing ? "incoming-host" : ""; } placeholder: root.account_protocol == "pop3" ? @tr("pop.example.com") : @tr("imap.example.com"); label-color: root.secondary-text; }
+                                    FormField { enabled: !root.account_setup_in_progress; width: 88px; label: @tr("Port"); value <=> root.incoming_port; changed composing => { root.account_composing_field = self.composing ? "incoming-port" : ""; } placeholder: MailPorts.incoming(root.account_protocol, root.incoming_security); label-color: root.secondary-text; }
                                 }
                                 if root.account_has_servers && root.account_sends_mail : HorizontalBox {
                                     padding: 0px;
                                     height: self.preferred-height;
                                     spacing: 10px;
-                                    FormField { enabled: !root.account_setup_in_progress; horizontal-stretch: 1; label: @tr("SMTP server"); value <=> root.smtp_host; placeholder: @tr("smtp.example.com"); label-color: root.secondary-text; }
-                                    FormField { enabled: !root.account_setup_in_progress; width: 88px; label: @tr("Port"); value <=> root.smtp_port; placeholder: MailPorts.smtp(root.smtp_security); label-color: root.secondary-text; }
+                                    FormField { enabled: !root.account_setup_in_progress; horizontal-stretch: 1; label: @tr("SMTP server"); value <=> root.smtp_host; changed composing => { root.account_composing_field = self.composing ? "smtp-host" : ""; } placeholder: @tr("smtp.example.com"); label-color: root.secondary-text; }
+                                    FormField { enabled: !root.account_setup_in_progress; width: 88px; label: @tr("Port"); value <=> root.smtp_port; changed composing => { root.account_composing_field = self.composing ? "smtp-port" : ""; } placeholder: MailPorts.smtp(root.smtp_security); label-color: root.secondary-text; }
                                 }
                                 if MailProviders.bridge-available && root.account_protocol == "imap" : Text {
                                     text: @tr("Proton Bridge: use the local servers, ports and password shown in Bridge, and match its encryption settings.");
@@ -6291,7 +6360,6 @@ export component SettingsDialog inherits Rectangle {
                             Button { height: max(LayoutMetrics.touch-target, self.label-height); wrap-label: true; text: @tr("Cancel"); clicked => { root.account_form_open = false; } }
                         }
                     }
-                }
                 // The two labels whole, as the face measures them. Hidden, so
                 // they are in no focus chain and no screen reader reads them.
                 HorizontalLayout {
@@ -6308,12 +6376,14 @@ export component SettingsDialog inherits Rectangle {
             height: parent.height;
             background: AppTheme.scrim;
             z: 950;
-            accessible-role: groupbox;
-            accessible-label: ProfileEditor.id == "" ? @tr("Create profile") : @tr("Edit profile");
 
             InputShield { clicked => { ProfileEditor.leave(); } }
 
-            profile-panel := DialogSurface {
+            profile-panel := FormSurface {
+                name: ProfileEditor.id == "" ? @tr("Create profile") : @tr("Edit profile");
+                open: ProfileEditor.open;
+                enter => { profile-name-field.focus(); }
+                leave => { ProfileEditor.leave(); }
                 x: (parent.width - self.width) / 2;
                 y: (parent.height - self.height) / 2;
                 width: min(480px, parent.width - 24px);
@@ -6325,15 +6395,6 @@ export component SettingsDialog inherits Rectangle {
                 edge: root.border-subtle;
                 clip: true;
 
-                profile-focus := FocusScope {
-                    forward-focus: profile-name-field;
-                    key-pressed(event) => {
-                        if event.text == Key.Escape {
-                            ProfileEditor.leave();
-                            return accept;
-                        }
-                        reject
-                    }
                     profile-scroll := ScrollView {
                         width: parent.width;
                         height: parent.height;
@@ -6430,7 +6491,7 @@ export component SettingsDialog inherits Rectangle {
                             button-height: root.compact ? LayoutMetrics.touch-target : LayoutMetrics.medium-control-height;
                             cancel-label: @tr("Cancel");
                             confirm-label: ProfileEditor.id == "" ? @tr("Create profile") : @tr("Save profile");
-                            can-confirm: ProfileEditor.name != "";
+                            can-confirm: profile-name-field.has-text;
                             cancelled => { ProfileEditor.leave(); }
                             confirmed => {
                                 let saved-id = root.save_mail_profile(ProfileEditor.id, ProfileEditor.name, ProfileEditor.color);
@@ -6443,7 +6504,6 @@ export component SettingsDialog inherits Rectangle {
                         }
                     }
                     }
-                }
             }
         }
 
@@ -6452,8 +6512,6 @@ export component SettingsDialog inherits Rectangle {
             height: parent.height;
             background: AppTheme.scrim;
             z: 950;
-            accessible-role: groupbox;
-            accessible-label: MailRules.editing-id == 0 ? @tr("New rule") : @tr("Edit rule");
 
             // A click beside the editor keeps what is written.
             InputShield { }
@@ -6473,8 +6531,6 @@ export component SettingsDialog inherits Rectangle {
             height: parent.height;
             background: AppTheme.scrim;
             z: 950;
-            accessible-role: groupbox;
-            accessible-label: @tr("Choose a profile for {}", root.account-profile-picker-account.name);
 
             InputShield { clicked => { root.close-account-profile-picker(); } }
             AccountProfilePicker {
@@ -6537,8 +6593,6 @@ export component SettingsDialog inherits Rectangle {
             height: parent.height;
             background: AppTheme.scrim;
             z: 950;
-            accessible-role: groupbox;
-            accessible-label: @tr("Folders of {}", root.folders-account.email);
 
             InputShield { clicked => { root.close-folders(); } }
             FoldersDialog {
@@ -6557,8 +6611,6 @@ export component SettingsDialog inherits Rectangle {
             height: parent.height;
             background: AppTheme.scrim;
             z: 950;
-            accessible-role: groupbox;
-            accessible-label: @tr("Shortcut for {}", Shortcuts.title(root.shortcut-action));
 
             InputShield { clicked => { root.close-shortcut-editor(true); } }
             ShortcutEditor {
@@ -6579,8 +6631,6 @@ export component SettingsDialog inherits Rectangle {
             height: parent.height;
             background: AppTheme.scrim;
             z: 950;
-            accessible-role: groupbox;
-            accessible-label: @tr("Special folders of {}", root.folder-roles-account.email);
 
             InputShield { clicked => { root.close-folder-roles(); } }
             FolderRolesDialog {
@@ -6600,8 +6650,6 @@ export component SettingsDialog inherits Rectangle {
             height: parent.height;
             background: AppTheme.scrim;
             z: 950;
-            accessible-role: groupbox;
-            accessible-label: @tr("Address books of {}", root.address-books-account.email);
 
             InputShield { clicked => { root.close-address-books(); } }
             AddressBooksDialog {
@@ -6646,8 +6694,6 @@ export component SettingsDialog inherits Rectangle {
             height: parent.height;
             background: AppTheme.scrim;
             z: 950;
-            accessible-role: groupbox;
-            accessible-label: @tr("Calendars of {}", root.calendars-account.email);
 
             InputShield { clicked => { root.close-calendars(); } }
             CalendarsDialog {
@@ -6699,8 +6745,6 @@ export component SettingsDialog inherits Rectangle {
             height: parent.height;
             background: AppTheme.scrim;
             z: 950;
-            accessible-role: groupbox;
-            accessible-label: @tr("Add a shared mailbox");
 
             InputShield { clicked => { root.close-shared-mailbox(); } }
             SharedMailboxDialog {
@@ -6790,9 +6834,10 @@ export component SettingsDialog inherits Rectangle {
             description: root.delete_account_shared_mailboxes > 0
                 ? @tr("Remove this account and its downloaded mail from this device, with the shared mailbox it opens." | "Remove this account and its downloaded mail from this device, with the {n} shared mailboxes it opens." % root.delete_account_shared_mailboxes)
                 : @tr("Remove this account and its downloaded mail from this device.");
-            detail: root.delete_account_device_mail
+            detail: (root.delete_account_device_mail
                 ? @tr("This account's mail is stored only on this device. Export it first to keep a copy.")
-                : @tr("Messages on the mail server will not be deleted.");
+                : @tr("Messages on the mail server will not be deleted."))
+                + (root.delete_account_unsent ? " " + @tr("Drafts that are only on this device and messages waiting to be sent will be deleted.") : "");
             action-label: root.delete_account_device_mail ? @tr("Export mail…") : "";
             action-status: root.mail_export_status;
             action-enabled: !root.mail_export_running;
@@ -6943,6 +6988,17 @@ export component SettingsDialog inherits Rectangle {
             body-color: root.body-text;
             muted-color: root.secondary-text;
             confirmed => { SyncUi.remove-device(root.sync-remove-id); }
+        }
+
+        // Built only while it asks, like the Sync dialogs above.
+        if AccountMailPreferences.asking-delete-signature : DeleteQuestion {
+            z: 1000;
+            width: parent.width;
+            height: parent.height;
+            open <=> AccountMailPreferences.asking-delete-signature;
+            item-kind: "signature";
+            name: AccountMailPreferences.signature-names[AccountMailPreferences.editing-index];
+            confirmed => { AccountMailPreferences.delete-signature(); }
         }
 
         // Built only while it asks, like the Sync dialogs above.

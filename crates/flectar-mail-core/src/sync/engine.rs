@@ -179,6 +179,11 @@ pub enum SyncCmd {
         message_id: i64,
     },
     RunActions,
+    /// The device's network came back, or this account couldn't reach its
+    /// server and something about the network changed: the account checks
+    /// its connection and looks for mail. Neither ends a wait the server
+    /// named, nor does it try a refused sign-in again.
+    NetworkBack,
     Shutdown,
 }
 
@@ -258,16 +263,20 @@ const SERVER_SEARCH_TIMEOUT: std::time::Duration = std::time::Duration::from_sec
 pub(crate) const SERVER_SEARCH_PAGES: usize = 20;
 
 impl AccountHandle {
+    /// Have the account's sends that are due go out, where another worker
+    /// than its sync makes them. Whether one runs.
+    pub(crate) fn wake_sender(&self) -> bool {
+        self.send_tx
+            .as_ref()
+            .is_some_and(|tx| match tx.try_send(()) {
+                Ok(()) | Err(mpsc::error::TrySendError::Full(())) => true,
+                Err(mpsc::error::TrySendError::Closed(())) => false,
+            })
+    }
+
     pub fn send(&self, cmd: SyncCmd) -> bool {
-        let wakes_sender = matches!(&cmd, SyncCmd::RunActions);
-        let sender_woken = wakes_sender
-            && self
-                .send_tx
-                .as_ref()
-                .is_some_and(|tx| match tx.try_send(()) {
-                    Ok(()) | Err(mpsc::error::TrySendError::Full(())) => true,
-                    Err(mpsc::error::TrySendError::Closed(())) => false,
-                });
+        let wakes_sender = matches!(&cmd, SyncCmd::RunActions | SyncCmd::NetworkBack);
+        let sender_woken = wakes_sender && self.wake_sender();
         // Route priority body fetches to the dedicated reader connection;
         // everything else drives the bulk sync actor.
         let primary_woken = match cmd {
@@ -785,6 +794,8 @@ async fn run_send_dispatcher(
 ) {
     let account_id = config.id;
     tracing::debug!(account_id, "SMTP dispatcher started");
+    // The app may have stopped between a copy's arrival and the end of its send.
+    queue::arrived::end_sends(&ctx, account_id).await;
     loop {
         match large_step(queue::execute_due_sends(&ctx, &config)).await {
             Ok(result) => {
@@ -872,6 +883,9 @@ async fn run_body_fetcher(
     let account_id = config.id;
     let mut session: Option<Session> = None;
     let mut deferred = std::collections::VecDeque::new();
+    // Not the account's turn, which can be half a minute later: people open
+    // mail right after waking.
+    let mut returned = ctx.pace.network_returned();
     loop {
         let command = match deferred.pop_front() {
             Some(command) => command,
@@ -880,6 +894,14 @@ async fn run_body_fetcher(
                 None => break,
             },
         };
+        // A connection from before the network came back may be dead, which
+        // the reader would only see after a long wait.
+        if returned.take()
+            && let Some(open) = session.as_mut()
+            && imap::answers(open).await.is_err()
+        {
+            session = None;
+        }
         let first = match command {
             PriorityFetchCmd::Attachment {
                 attachment_id,
@@ -1453,8 +1475,9 @@ async fn run_actor(
                     for waiter in sync_waiters.drain(..) {
                         let _ = waiter.send(Err("authentication required".into()));
                     }
-                    // Wait for an external nudge before retrying auth.
-                    match rx.recv().await {
+                    // Wait for an external nudge before retrying auth. The
+                    // same sign-in is refused on any network.
+                    match recv_while_refused(&mut rx).await {
                         None | Some(SyncCmd::Shutdown) => return,
                         Some(SyncCmd::SyncNow { complete }) => {
                             if let Some(complete) = complete {
@@ -1513,7 +1536,7 @@ async fn run_actor(
                     }
                     return;
                 }
-                SyncCmd::RunActions => {}
+                SyncCmd::RunActions | SyncCmd::NetworkBack => {}
                 // AccountHandle routes these to the dedicated reader; keep the
                 // arm defensive for direct/internal senders.
                 SyncCmd::FetchBody { .. } => {}
@@ -1585,6 +1608,10 @@ async fn run_actor(
         let next_check =
             || interval.map(|interval| tokio::time::Instant::now() + pacing::varied(interval));
         let mut rerun_immediately = false;
+        let refused = matches!(
+            cycle_result,
+            Err(CoreError::NeedsReauth | CoreError::Auth(_))
+        );
         match cycle_result {
             Ok(work_remaining) => {
                 retry.reset();
@@ -1702,7 +1729,9 @@ async fn run_actor(
                                     max_secs = max.as_secs(),
                                     "receive: waiting in IDLE for new mail",
                                 );
-                                match imap::idle_wait(s, &mut rx, max).await {
+                                let returns =
+                                    |command: &SyncCmd| matches!(command, SyncCmd::NetworkBack);
+                                match imap::idle_wait(s, &mut rx, max, returns).await {
                                     Ok((again, imap::IdleOutcome::Timeout))
                                         if cycle_due.is_none_or(|due| {
                                             due > tokio::time::Instant::now()
@@ -1731,7 +1760,9 @@ async fn run_actor(
                                         // Backstop timeout or a sync/action
                                         // nudge: next iteration runs a cycle.
                                         imap::IdleOutcome::Timeout
-                                        | imap::IdleOutcome::Command(SyncCmd::RunActions) => {}
+                                        | imap::IdleOutcome::Command(
+                                            SyncCmd::RunActions | SyncCmd::NetworkBack,
+                                        ) => {}
                                         imap::IdleOutcome::Command(SyncCmd::SyncNow {
                                             complete,
                                         }) => {
@@ -1816,6 +1847,7 @@ async fn run_actor(
             }
             let waiting_since = tokio::time::Instant::now();
             let mut deadline = cycle_due;
+            let mut returned = false;
             loop {
                 let next = async {
                     match deadline {
@@ -1839,6 +1871,14 @@ async fn run_actor(
                             sync_waiters.push(complete);
                         }
                         break;
+                    }
+                    Ok(Some(SyncCmd::NetworkBack)) => {
+                        // An account that checks only when asked, or whose
+                        // sign-in was refused, goes on waiting.
+                        if !refused && cycle_due.is_some() {
+                            returned = true;
+                            break;
+                        }
                     }
                     Ok(Some(SyncCmd::RunActions)) => {
                         // Commands need a full cycle (folder sync / action replay).
@@ -1865,9 +1905,13 @@ async fn run_actor(
             // The server may have dropped a connection that waited a while.
             // Finding out now replaces it quietly instead of failing the
             // check.
-            if waiting_since.elapsed() >= STALE_AFTER
+            if (returned || waiting_since.elapsed() >= STALE_AFTER)
                 && let Some(s) = session.as_mut()
-                && let Err(error) = imap::noop(s).await
+                && let Err(error) = if returned {
+                    imap::answers(s).await
+                } else {
+                    imap::noop(s).await
+                }
             {
                 tracing::info!(account_id, %error, "receive: the connection closed while waiting");
                 session = None;
@@ -1951,8 +1995,9 @@ pub(crate) async fn wait_out_pause(
                     }
                 }
             },
-            // Queued actions keep until the wait is over.
-            Ok(Some(SyncCmd::RunActions | SyncCmd::FetchBody { .. })) => {}
+            // Queued actions keep until the wait is over. After the device
+            // slept, it may be.
+            Ok(Some(SyncCmd::RunActions | SyncCmd::NetworkBack | SyncCmd::FetchBody { .. })) => {}
         }
     }
 }
@@ -1972,7 +2017,7 @@ async fn wait_to_try_again(
             Err(_) => return true,
             Ok(None | Some(SyncCmd::Shutdown)) => return false,
             Ok(Some(SyncCmd::SyncNow { complete })) => waiters.extend(complete),
-            Ok(Some(SyncCmd::RunActions | SyncCmd::FetchBody { .. })) => {}
+            Ok(Some(SyncCmd::RunActions | SyncCmd::NetworkBack | SyncCmd::FetchBody { .. })) => {}
         }
         due = retry.sooner(due);
     }
@@ -1990,12 +2035,27 @@ pub(crate) async fn wait_for_turn(
     let Some(start) = ctx.pace.account(account_id).take_start() else {
         return true;
     };
-    match tokio::time::timeout_at(start, rx.recv()).await {
-        Err(_) | Ok(Some(SyncCmd::RunActions | SyncCmd::FetchBody { .. })) => true,
-        Ok(None | Some(SyncCmd::Shutdown)) => false,
-        Ok(Some(SyncCmd::SyncNow { complete })) => {
-            waiters.extend(complete);
-            true
+    loop {
+        return match tokio::time::timeout_at(start, rx.recv()).await {
+            // Its turn comes in any case.
+            Ok(Some(SyncCmd::NetworkBack)) => continue,
+            Err(_) | Ok(Some(SyncCmd::RunActions | SyncCmd::FetchBody { .. })) => true,
+            Ok(None | Some(SyncCmd::Shutdown)) => false,
+            Ok(Some(SyncCmd::SyncNow { complete })) => {
+                waiters.extend(complete);
+                true
+            }
+        };
+    }
+}
+
+/// The next command of an account whose sign-in the server refused, which
+/// the network's return doesn't change.
+pub(crate) async fn recv_while_refused(rx: &mut mpsc::Receiver<SyncCmd>) -> Option<SyncCmd> {
+    loop {
+        match rx.recv().await {
+            Some(SyncCmd::NetworkBack) => {}
+            command => return command,
         }
     }
 }
@@ -4189,7 +4249,8 @@ async fn store_headers(
     let folder_id = folder.id;
     let folder_role = folder.role.clone();
 
-    ctx.db
+    let stored = ctx
+        .db
         .write(move |conn| {
             let tx = conn.transaction()?;
             let mut importer = super::ingest::Importer::new(&tx, account_id)?;
@@ -4227,7 +4288,17 @@ async fn store_headers(
                     continue;
                 }
 
-                let parsed = match crate::mime::parse_header_block(&fh.header_bytes) {
+                // A sender or a subject that names no encoding is in that of
+                // the text, which the plan may name.
+                let named = fh
+                    .mime_plan
+                    .as_ref()
+                    .and_then(|plan| plan.text_sections.first()?.charset.as_deref())
+                    .and_then(crate::mime::TextEncoding::named);
+                let parsed = match crate::mime::parse_header_block_with(
+                    &fh.header_bytes,
+                    named.as_ref(),
+                ) {
                     Ok(p) => p,
                     Err(_) if new_headers == NewHeaders::Skip => continue,
                     Err(e) => {
@@ -4253,14 +4324,23 @@ async fn store_headers(
 
                 // Dedupe: same Message-ID already stored (e.g. our own sent
                 // message APPENDed earlier, or Gmail label duplication).
+                let in_sent = folder_role.as_deref() == Some(roles::SENT);
+                let is_draft = !in_sent
+                    && (fh.flags.draft || folder_role.as_deref() == Some(roles::DRAFTS));
                 let mut existing = match &parsed.message_id {
-                    Some(mid) => repo::messages::by_message_id(&tx, account_id, mid)?,
+                    Some(mid) => repo::messages::of_server_message(
+                        &tx,
+                        account_id,
+                        mid,
+                        is_draft,
+                        (!in_sent).then_some(folder_id),
+                    )?,
                     None => None,
                 };
                 // A stable client marker survives providers rewriting Message-ID.
                 // Never guess identity from a subject or a timestamp.
                 if existing.is_none()
-                    && folder_role.as_deref() == Some(roles::SENT)
+                    && in_sent
                     && let Some(submission_id) = parsed.submission_id.as_deref()
                 {
                     existing = repo::messages::outgoing_sent_adoption_candidate(
@@ -4270,13 +4350,18 @@ async fn store_headers(
                 if let Some(existing) = existing {
                     // SMTP and IMAP workers run concurrently: the server copy
                     // can arrive before send_action commits local completion.
-                    let sending = folder_role.as_deref() == Some(roles::SENT)
+                    let sending = in_sent
                         && existing.raw_path.is_some()
                         && tx.query_row(
                             "SELECT EXISTS(SELECT 1 FROM pending_actions a JOIN messages m ON m.id=a.message_id
                              WHERE a.message_id=?1 AND a.kind='send' AND a.state='inflight' AND m.is_draft=1)",
                             [existing.id], |r| r.get::<_, bool>(0),
                         )?;
+                    // A copy in another folder can be the draft itself, moved
+                    // there by another app.
+                    if in_sent || (!is_draft && folder_role.as_deref() == Some(roles::INBOX)) {
+                        repo::sent_drafts::note_arrived(&tx, existing.id)?;
+                    }
                     let linked = (existing.uid.is_none() || sending)
                         && !repo::actions::has_active_move_from(&tx, existing.id, folder_id)?;
                     if linked {
@@ -4338,6 +4423,17 @@ async fn store_headers(
                     },
                 )?;
                 let msg_id = imported.message_id;
+                let repaired = repo::text_readings::was_repaired(
+                    &tx,
+                    account_id,
+                    parsed.message_id.as_deref(),
+                )?;
+                let repairable = parsed.repair_differs
+                    && crate::mime::repaired_header_block(&fh.header_bytes, None)
+                        .is_ok_and(|other| !other.reads_as(&parsed));
+                if repaired || repairable || parsed.reread && named.is_none() {
+                    repo::text_readings::hold_header(&tx, msg_id, &fh.header_bytes)?;
+                }
                 if let Some(plan) = fh.mime_plan.as_ref() {
                     repo::messages::set_mime_plan(&tx, msg_id, Some(plan))?;
                     repo::messages::upsert_planned_attachments(&tx, msg_id, &plan.attachments)?;
@@ -4358,7 +4454,7 @@ async fn store_headers(
                         &tx,
                         msg_id,
                         crate::rules::Arrival {
-                            headers: Some(crate::mime::header_fields(&fh.header_bytes)),
+                            headers: Some(sorter.header_fields(&fh.header_bytes)),
                             text: None,
                             // The attachments are known with the body.
                             attachments_known: false,
@@ -4413,7 +4509,12 @@ async fn store_headers(
             }
             Ok((thread_ids, fresh_ids))
         })
-        .await
+        .await?;
+    // A copy of what may have gone out proves that it did.
+    if matches!(folder.role.as_deref(), Some(roles::SENT | roles::INBOX)) {
+        queue::arrived::end_sends(ctx, account_id).await;
+    }
+    Ok(stored)
 }
 
 /// Reconcile read/star flags for the most recent window of UIDs.
@@ -4835,18 +4936,90 @@ struct PlannedBodyFetch {
     message_id: i64,
     uid: u32,
     plan: crate::mime::MimePlan,
+    /// The sender's country ([`crate::mime::country_of`]).
+    country: Option<String>,
 }
 
 struct DecodedSelectiveContent {
     message_id: i64,
     uid: u32,
     plan: crate::mime::MimePlan,
+    text: SelectiveText,
+    /// The text as a repair of its encoding reads it, when that's another way.
+    repaired: Option<SelectiveText>,
+    calendar_parts: Vec<String>,
+}
+
+/// The text of a message, from its sections.
+struct SelectiveText {
     text_body: Option<String>,
     html_body: Option<String>,
     /// See [`crate::mime::ParsedBody::written`].
     written: Option<crate::mime::WrittenBody>,
-    calendar_parts: Vec<String>,
     snippet: String,
+    /// The encoding the message's own text is in, when that shows.
+    encoding: Option<crate::mime::TextEncoding>,
+    /// The one its letters show, for a repair.
+    encoding_shown: Option<crate::mime::TextEncoding>,
+}
+
+impl SelectiveText {
+    /// `sections` hold each text with the message of the plan it is in, if
+    /// it's in one the message carries. `repaired` takes them as a repair of
+    /// their encoding reads them.
+    fn of(
+        plan: &crate::mime::MimePlan,
+        sections: &[(Option<u16>, crate::mime::DecodedTextSection)],
+        repaired: bool,
+    ) -> Self {
+        let mut plain = Vec::new();
+        let mut html = Vec::new();
+        let (mut encoding, mut encoding_shown) = (None, None);
+        // The text of each message the body shows (#455), as `plain` and
+        // `html` are the message's own.
+        let mut shown = vec![(Vec::new(), Vec::new()); plan.messages.len()];
+        for (message, section) in sections {
+            let section = match &section.repaired {
+                Some(other) if repaired => other.as_ref(),
+                _ => section,
+            };
+            let (texts, htmls) = match message.and_then(|index| shown.get_mut(usize::from(index))) {
+                Some((texts, htmls)) => (texts, htmls),
+                None => {
+                    let found = section.encoding.as_ref();
+                    encoding = encoding.or_else(|| found.cloned());
+                    encoding_shown =
+                        encoding_shown.or_else(|| found.filter(|found| found.is_shown()).cloned());
+                    (&mut plain, &mut html)
+                }
+            };
+            match section.kind {
+                crate::mime::TextSectionKind::Plain => texts.push(section.content.clone()),
+                crate::mime::TextSectionKind::Html => htmls.push(section.content.clone()),
+                crate::mime::TextSectionKind::Calendar => {}
+            }
+        }
+        let html_body = (!html.is_empty()).then(|| html.join("\n"));
+        // Mail without a plain part reads as its HTML, as a whole message does.
+        let text_body = (!plain.is_empty())
+            .then(|| plain.join("\n\n"))
+            .or_else(|| html_body.as_deref().map(crate::mime::html_to_text));
+        let messages = crate::mime::planned_messages(&plan.messages, shown);
+        let written = (!messages.is_empty()).then(|| crate::mime::WrittenBody {
+            text: text_body.clone(),
+            html: html_body.clone(),
+        });
+        let (text_body, html_body) = crate::mime::with_messages(text_body, html_body, &messages);
+        let snippet = crate::mime::make_body_snippet(text_body.as_deref(), html_body.as_deref());
+        Self {
+            text_body,
+            html_body,
+            written,
+            snippet,
+            encoding,
+            encoding_shown,
+        }
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -4995,6 +5168,7 @@ mod content_batch_tests {
                 message_id: 1,
                 uid: 7,
                 plan,
+                country: None,
             },
             vec![
                 section("1", "Content-Type: text/plain", "Outer body."),
@@ -5013,7 +5187,7 @@ mod content_batch_tests {
         )
         .unwrap();
         assert_eq!(
-            content.text_body.as_deref(),
+            content.text.text_body.as_deref(),
             Some(
                 "Outer body.\n\n---------- Forwarded message ----------\n\
                  From: original@example.com\n\
@@ -5022,14 +5196,14 @@ mod content_batch_tests {
                  Forwarded body."
             )
         );
-        let html = content.html_body.unwrap();
+        let html = content.text.html_body.unwrap();
         let outer = html.find("Outer body.").unwrap();
         let block = html.find("flectar-embedded-message").unwrap();
         let body = html.find("<p>Forwarded <b>body</b>.</p>").unwrap();
         assert!(outer < block && block < body, "{html}");
-        assert!(content.snippet.starts_with("Outer body."));
+        assert!(content.text.snippet.starts_with("Outer body."));
         // What a reply quotes, and what a forward and a draft take (#257).
-        let written = content.written.unwrap();
+        let written = content.text.written.unwrap();
         assert_eq!(written.text.as_deref(), Some("Outer body."));
         assert_eq!(written.html, None);
     }
@@ -5046,6 +5220,7 @@ mod content_batch_tests {
                 message_id: 1,
                 uid: 7,
                 plan,
+                country: None,
             },
             vec![imap::FetchedSection {
                 section,
@@ -5056,10 +5231,10 @@ mod content_batch_tests {
         .unwrap();
         // Search reads all of it, not just the preview.
         assert_eq!(
-            content.text_body.as_deref(),
+            content.text.text_body.as_deref(),
             Some("Your order\nhas shipped\n")
         );
-        assert_eq!(content.snippet, "Your order has shipped");
+        assert_eq!(content.text.snippet, "Your order has shipped");
     }
 
     #[test]
@@ -5089,6 +5264,7 @@ mod content_batch_tests {
                 message_id: 1,
                 uid: 7,
                 plan,
+                country: None,
             },
             vec![
                 section(
@@ -5107,10 +5283,10 @@ mod content_batch_tests {
             ],
         )
         .unwrap();
-        assert_eq!(content.text_body.as_deref(), Some("Your order."));
+        assert_eq!(content.text.text_body.as_deref(), Some("Your order."));
         assert_eq!(content.calendar_parts, [ticket]);
         // Its body shows no message, and is as it was written.
-        assert_eq!(content.written, None);
+        assert_eq!(content.text.written, None);
     }
 
     #[test]
@@ -5345,6 +5521,7 @@ mod content_batch_tests {
                 attachments: Vec::new(),
                 messages: Vec::new(),
             },
+            country: None,
         }
     }
 
@@ -6093,19 +6270,23 @@ async fn prepare_body_fetches(
 
     // Plan discovery is a network round trip. Re-check every row afterward so
     // moved, expunged, reset, or priority-claimed messages are silent skips.
-    loaded = ctx
+    let (loaded, mut countries) = ctx
         .db
         .read(move |conn| {
+            let mut countries = std::collections::HashMap::new();
             let mut current_rows = Vec::with_capacity(loaded.len());
             for (message_id, uid, plan) in loaded {
                 let Some(current) = current_body_row(conn, message_id)? else {
                     continue;
                 };
                 if is_current_background_row(&current, folder_id, uid) {
+                    if let Some(country) = repo::messages::sender_country(conn, message_id)? {
+                        countries.insert(message_id, country);
+                    }
                     current_rows.push((message_id, uid, plan));
                 }
             }
-            Ok(current_rows)
+            Ok((current_rows, countries))
         })
         .await?;
 
@@ -6121,6 +6302,7 @@ async fn prepare_body_fetches(
                 message_id,
                 uid,
                 plan,
+                country: countries.remove(&message_id),
             }),
             None => failures.push((
                 message_id,
@@ -6255,12 +6437,8 @@ fn decode_selective_content(
         .into_iter()
         .map(|section| (section.section.clone(), section))
         .collect();
-    let mut plain = Vec::new();
-    let mut html = Vec::new();
+    let mut sections = Vec::new();
     let mut calendars = crate::mime::Calendars::default();
-    // The text of each message the body shows (#455), as `plain` and `html`
-    // are the message's own.
-    let mut shown = vec![(Vec::new(), Vec::new()); item.plan.messages.len()];
     for planned in &item.plan.text_sections {
         let section = fetched_by_section.get(&planned.section).ok_or_else(|| {
             CoreError::Mime(format!(
@@ -6277,6 +6455,7 @@ fn decode_selective_content(
             planned,
             &section.mime_header,
             &section.body,
+            item.country.as_deref(),
         ) {
             Ok(decoded) => decoded,
             // A file that can't be decoded is no calendar, and leaves the
@@ -6291,42 +6470,19 @@ fn decode_selective_content(
             calendars.add(calendar, decoded.content);
             continue;
         }
-        let (texts, htmls) = match planned
-            .message
-            .and_then(|index| shown.get_mut(usize::from(index)))
-        {
-            Some((texts, htmls)) => (texts, htmls),
-            None => (&mut plain, &mut html),
-        };
-        match decoded.kind {
-            crate::mime::TextSectionKind::Plain => texts.push(decoded.content),
-            crate::mime::TextSectionKind::Html => htmls.push(decoded.content),
-            crate::mime::TextSectionKind::Calendar => {}
-        }
+        sections.push((planned.message, decoded));
     }
-    let calendar_parts = calendars.into_vec();
-
-    let html_body = (!html.is_empty()).then(|| html.join("\n"));
-    // Mail without a plain part reads as its HTML, as a whole message does.
-    let text_body = (!plain.is_empty())
-        .then(|| plain.join("\n\n"))
-        .or_else(|| html_body.as_deref().map(crate::mime::html_to_text));
-    let messages = crate::mime::planned_messages(&item.plan.messages, shown);
-    let written = (!messages.is_empty()).then(|| crate::mime::WrittenBody {
-        text: text_body.clone(),
-        html: html_body.clone(),
-    });
-    let (text_body, html_body) = crate::mime::with_messages(text_body, html_body, &messages);
-    let snippet = crate::mime::make_body_snippet(text_body.as_deref(), html_body.as_deref());
+    let repaired = sections
+        .iter()
+        .any(|(_, section)| section.repaired.is_some())
+        .then(|| SelectiveText::of(&item.plan, &sections, true));
     Ok(DecodedSelectiveContent {
         message_id: item.message_id,
         uid: item.uid,
+        text: SelectiveText::of(&item.plan, &sections, false),
+        repaired,
         plan: item.plan,
-        text_body,
-        html_body,
-        written,
-        calendar_parts,
-        snippet,
+        calendar_parts: calendars.into_vec(),
     })
 }
 
@@ -6458,11 +6614,16 @@ async fn fetch_selective_content(
         let fetched =
             imap::fetch_content_sections(session.as_mut().ok_or(CoreError::Offline)?, uid, &parts)
                 .await?;
+        let country = ctx
+            .db
+            .read(move |conn| repo::messages::sender_country(conn, message_id))
+            .await?;
         decode_selective_content(
             PlannedBodyFetch {
                 message_id,
                 uid,
                 plan: plan.clone(),
+                country,
             },
             fetched,
         )
@@ -6594,16 +6755,49 @@ async fn persist_selective_batch(
                     message_id,
                     &content.plan.attachments,
                 )?;
+                let repaired = repo::text_readings::is_repaired(&tx, message_id)?;
+                let as_repaired = content.repaired.as_ref().unwrap_or(&content.text);
+                let text = if repaired { as_repaired } else { &content.text };
+                // Its header came first, and couldn't say which encoding it
+                // is in.
+                let mut header = None;
+                let mut repairable = content.repaired.is_some();
+                if let Some(held) = repo::text_readings::held_header(&tx, message_id)? {
+                    let named =
+                        crate::mime::parse_header_block_with(&held, content.text.encoding.as_ref());
+                    let other = crate::mime::repaired_header_block(
+                        &held,
+                        as_repaired.encoding_shown.as_ref(),
+                    );
+                    if let (Ok(named), Ok(other)) = (named, other) {
+                        repairable |= !other.reads_as(&named);
+                        header = Some(if repaired { other } else { named });
+                    }
+                }
+                if let Some(headers) = &header {
+                    repo::text_readings::store_header(&tx, message_id, headers)?;
+                }
+                let own_header =
+                    header.is_some() || repo::text_readings::has_own_header(&tx, message_id)?;
+                repo::text_readings::note(
+                    &tx,
+                    message_id,
+                    repo::text_readings::TextReading {
+                        repairable,
+                        repaired,
+                        own_header,
+                    },
+                )?;
                 repo::messages::store_body(
                     &tx,
                     message_id,
-                    content.text_body.as_deref(),
-                    content.html_body.as_deref(),
+                    text.text_body.as_deref(),
+                    text.html_body.as_deref(),
                     None,
                     content.plan.has_file_attachments(),
-                    Some(&content.snippet),
+                    Some(&text.snippet),
                 )?;
-                if let Some(written) = &content.written {
+                if let Some(written) = &text.written {
                     repo::messages::store_written_body(&tx, message_id, written)?;
                 }
                 repo::search::index_message(&tx, message_id)?;
@@ -6741,6 +6935,10 @@ mod mime_recovery_tests;
 #[path = "sync_cycle_tests.rs"]
 mod sync_cycle_tests;
 
+#[cfg(all(test, desktop))]
+#[path = "network_return_tests.rs"]
+mod network_return_tests;
+
 #[cfg(test)]
 mod sent_identity_tests {
     use super::*;
@@ -6836,6 +7034,400 @@ mod sent_identity_tests {
             .unwrap();
         assert_eq!(row.uid, Some(99));
         assert_eq!(row.folder_id, Some(1));
+    }
+
+    /// The server filed a copy of a message whose send ended without a
+    /// confirmation. The copy shows in Sent as a message of its own, which is
+    /// what a change to it and later syncs reach. The draft stays where it is,
+    /// whether it is on the server or only here (#1621).
+    #[tokio::test]
+    async fn a_copy_in_sent_leaves_the_draft_of_a_send_that_may_be_out() {
+        for draft_uid in [None, Some(12_i64)] {
+            let (_temp, core, config, action) = local_outgoing().await;
+            let draft = action.message_id.unwrap();
+            core.db
+                .write(move |c| {
+                    c.execute(
+                        "INSERT INTO folders(id,account_id,path,role) VALUES (2,1,'Drafts','drafts')",
+                        [],
+                    )?;
+                    c.execute(
+                        "UPDATE messages SET is_outgoing=0, is_draft=1, folder_id=2, uid=?2 WHERE id=?1",
+                        rusqlite::params![draft, draft_uid],
+                    )?;
+                    c.execute("UPDATE pending_actions SET kind='send'", [])?;
+                    repo::actions::fail_uncertain(c, action.id, "no reply")
+                })
+                .await
+                .unwrap();
+            let arrives = async |uid: u32| {
+                let folder = core.db.read(|c| repo::folders::get(c, 1)).await.unwrap();
+                let header = FetchedHeader {
+                    uid,
+                    flags: Default::default(),
+                    internal_date_ms: None,
+                    size: None,
+                    header_bytes: b"Message-ID: <submission@test.dev>\r\nX-Flectar-Submission-ID: submission@test.dev\r\nSubject: Status\r\n\r\n".to_vec(),
+                    has_attachments: false,
+                    mime_plan: None,
+                };
+                store_headers(
+                    &core.sync_ctx(),
+                    &config,
+                    &folder.unwrap(),
+                    vec![header],
+                    None,
+                    NewHeaders::Insert,
+                )
+                .await
+                .unwrap();
+            };
+            // Every message, as folder, UID and whether it is a draft.
+            let stored = async || {
+                core.db
+                    .read(|c| {
+                        let mut rows =
+                            c.prepare("SELECT folder_id, uid, is_draft FROM messages ORDER BY id")?;
+                        let rows = rows.query_map([], |row| {
+                            Ok((
+                                row.get::<_, i64>(0)?,
+                                row.get::<_, Option<i64>>(1)?,
+                                row.get::<_, bool>(2)?,
+                            ))
+                        })?;
+                        Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+                    })
+                    .await
+                    .unwrap()
+            };
+            arrives(99).await;
+            let kept = (2, draft_uid, true);
+            assert_eq!(stored().await, [kept, (1, Some(99), false)]);
+            let copy = core
+                .db
+                .read(|c| repo::messages::by_message_id(c, 1, "submission@test.dev"))
+                .await
+                .unwrap()
+                .unwrap();
+            assert_ne!(copy.id, draft);
+
+            // The next sync, and one after the server numbered Sent anew.
+            arrives(99).await;
+            assert_eq!(stored().await, [kept, (1, Some(99), false)]);
+            let copy = copy.id;
+            core.db
+                .write(move |c| {
+                    c.execute(
+                        "UPDATE messages SET uid=NULL, relink_pending=1 WHERE id=?1",
+                        [copy],
+                    )?;
+                    Ok(())
+                })
+                .await
+                .unwrap();
+            arrives(7).await;
+            assert_eq!(stored().await, [kept, (1, Some(7), false)]);
+        }
+    }
+
+    /// Sent is folder 1, Drafts is folder 2, and the Inbox is folder 3.
+    struct MayBeOut {
+        _temp: tempfile::TempDir,
+        core: crate::Core,
+        config: AccountConfig,
+        send: i64,
+        draft: i64,
+    }
+
+    impl MayBeOut {
+        /// A draft whose message was handed to the server, and whose send is
+        /// still under way.
+        async fn sending(draft_uid: Option<i64>) -> Self {
+            let (_temp, core, config, action) = local_outgoing().await;
+            let (send, draft) = (action.id, action.message_id.unwrap());
+            core.db
+                .write(move |c| {
+                    c.execute(
+                        "INSERT INTO folders(id,account_id,path,role)
+                         VALUES (2,1,'Drafts','drafts'), (3,1,'INBOX','inbox')",
+                        [],
+                    )?;
+                    c.execute(
+                        "UPDATE messages SET is_outgoing=0, is_draft=1, folder_id=2, uid=?2, date=50
+                         WHERE id=?1",
+                        rusqlite::params![draft, draft_uid],
+                    )?;
+                    c.execute(
+                        "UPDATE pending_actions SET kind='send', state='inflight'",
+                        [],
+                    )?;
+                    repo::sent_drafts::note_started(c, send)?;
+                    repo::actions::note_end_of_data(c, send)
+                })
+                .await
+                .unwrap();
+            Self {
+                _temp,
+                core,
+                config,
+                send,
+                draft,
+            }
+        }
+
+        /// The app starts again before the server's reply came.
+        async fn stopped(&self) {
+            self.core
+                .db
+                .write(|c| repo::actions::recover_inflight(c))
+                .await
+                .unwrap();
+        }
+
+        async fn copy_arrives(&self) {
+            self.copy_arrives_in(1).await;
+        }
+
+        async fn copy_arrives_in(&self, folder: i64) {
+            let folder = self
+                .core
+                .db
+                .read(move |c| repo::folders::get(c, folder))
+                .await;
+            let header = FetchedHeader {
+                uid: 99,
+                flags: Default::default(),
+                internal_date_ms: None,
+                size: None,
+                header_bytes: b"Message-ID: <submission@test.dev>\r\nSubject: Status\r\n\r\n"
+                    .to_vec(),
+                has_attachments: false,
+                mime_plan: None,
+            };
+            store_headers(
+                &self.core.sync_ctx(),
+                &self.config,
+                &folder.unwrap().unwrap(),
+                vec![header],
+                None,
+                NewHeaders::Insert,
+            )
+            .await
+            .unwrap();
+        }
+
+        async fn end_sends(&self) -> Vec<i64> {
+            queue::arrived::end_sends(&self.core.sync_ctx(), 1).await
+        }
+
+        /// Every message, as folder, UID and whether it is a draft.
+        async fn stored(&self) -> Vec<(i64, Option<i64>, bool)> {
+            self.core
+                .db
+                .read(|c| {
+                    let mut rows =
+                        c.prepare("SELECT folder_id, uid, is_draft FROM messages ORDER BY id")?;
+                    let rows =
+                        rows.query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))?;
+                    Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+                })
+                .await
+                .unwrap()
+        }
+
+        /// The state of the send, and how many the user is to be told of.
+        async fn state(&self) -> (String, usize) {
+            let send = self.send;
+            self.core
+                .db
+                .read(move |c| {
+                    Ok((
+                        repo::actions::get(c, send)?.unwrap().state,
+                        repo::actions::untold_uncertain_sends(c)?.len(),
+                    ))
+                })
+                .await
+                .unwrap()
+        }
+
+        /// Every queued action, as kind and state, and how many sends the
+        /// user is to be told of.
+        async fn actions(&self) -> (Vec<(String, String)>, usize) {
+            self.core
+                .db
+                .read(|c| {
+                    let mut rows =
+                        c.prepare("SELECT kind, state FROM pending_actions ORDER BY id")?;
+                    let rows = rows.query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?;
+                    Ok((
+                        rows.collect::<rusqlite::Result<Vec<_>>>()?,
+                        repo::actions::untold_uncertain_sends(c)?.len(),
+                    ))
+                })
+                .await
+                .unwrap()
+        }
+
+        async fn assert_sent(&self) {
+            assert_eq!(self.stored().await, [(1, Some(99), false)]);
+            assert_eq!(
+                self.actions().await,
+                (vec![("send".into(), "done".into())], 0)
+            );
+        }
+
+        async fn assert_may_be_out(&self) {
+            let kept = [(2, None, true), (1, Some(99), false)];
+            assert_eq!(self.stored().await, kept);
+            assert_eq!(self.state().await, ("failed".into(), 1));
+        }
+    }
+
+    /// A copy in Sent proves that the message went out, so its draft goes as
+    /// after any send, and the send ends (#1621).
+    #[tokio::test]
+    async fn a_copy_in_sent_ends_a_send_that_may_be_out() {
+        for draft_uid in [None, Some(12)] {
+            let mail = MayBeOut::sending(draft_uid).await;
+            mail.stopped().await;
+            assert_eq!(mail.state().await.1, 1);
+            let mut events = mail.core.bus.subscribe();
+            mail.copy_arrives().await;
+            mail.assert_sent().await;
+            let mut told = Vec::new();
+            while let Ok(event) = events.try_recv() {
+                if let CoreEvent::ActionState {
+                    action_id, state, ..
+                } = event
+                {
+                    told.push((action_id, state));
+                }
+            }
+            assert_eq!(told, [(mail.send, "done".to_owned())]);
+            assert!(mail.end_sends().await.is_empty());
+        }
+    }
+
+    /// The copy arrives while the send still waits for the server's reply,
+    /// which then never comes. The draft is the copy by then.
+    #[tokio::test]
+    async fn a_copy_that_came_before_its_send_ended_ends_it_too() {
+        let mail = MayBeOut::sending(None).await;
+        mail.copy_arrives().await;
+        assert_eq!(mail.stored().await, [(1, Some(99), true)]);
+        assert!(mail.end_sends().await.is_empty());
+        mail.stopped().await;
+        assert_eq!(mail.end_sends().await, [mail.send]);
+        mail.assert_sent().await;
+        let draft = mail.draft;
+        let sent = mail
+            .core
+            .db
+            .read(move |c| {
+                let sql = "SELECT is_outgoing FROM messages WHERE id = ?1";
+                Ok(c.query_row(sql, [draft], |row| row.get::<_, bool>(0))?)
+            })
+            .await;
+        assert!(sent.unwrap());
+    }
+
+    #[tokio::test]
+    async fn a_copy_in_sent_leaves_a_draft_that_changed() {
+        let mail = MayBeOut::sending(None).await;
+        mail.stopped().await;
+        let draft = mail.draft;
+        let changed = mail.core.db.write(move |c| {
+            c.execute("UPDATE messages SET subject = 'New' WHERE id = ?1", [draft])?;
+            Ok(())
+        });
+        changed.await.unwrap();
+        mail.copy_arrives().await;
+        mail.assert_may_be_out().await;
+    }
+
+    #[tokio::test]
+    async fn a_copy_in_sent_leaves_a_draft_that_is_open() {
+        let mail = MayBeOut::sending(None).await;
+        mail.stopped().await;
+        let open = mail.core.hold_draft(mail.draft);
+        mail.copy_arrives().await;
+        mail.assert_may_be_out().await;
+        // Closed as it was, it goes with the next look at Sent.
+        drop(open);
+        assert_eq!(mail.end_sends().await, [mail.send]);
+        mail.assert_sent().await;
+    }
+
+    /// The draft was changed and sent again. The copy is of the version before.
+    #[tokio::test]
+    async fn a_copy_in_sent_leaves_a_draft_sent_in_another_version() {
+        let mail = MayBeOut::sending(None).await;
+        mail.stopped().await;
+        let (send, draft) = (mail.send, mail.draft);
+        let again = mail.core.db.write(move |c| {
+            c.execute("UPDATE messages SET subject = 'New' WHERE id = ?1", [draft])?;
+            repo::sent_drafts::renew_if_changed(c, draft)?;
+            c.execute(
+                "UPDATE messages SET message_id = 'new@test.dev' WHERE id = ?1",
+                [draft],
+            )?;
+            let payload = serde_json::json!({ "draftId": draft });
+            repo::actions::queue_send_again(c, send, 0, &payload)?;
+            repo::actions::claim(c, send)?.unwrap();
+            repo::actions::note_end_of_data(c, send)
+        });
+        again.await.unwrap();
+        mail.stopped().await;
+        mail.copy_arrives().await;
+        mail.assert_may_be_out().await;
+    }
+
+    /// Another app moves the draft to Trash while it is sent. That copy is no
+    /// proof that the message went out.
+    #[tokio::test]
+    async fn a_copy_in_trash_leaves_the_draft() {
+        for draft_uid in [None, Some(12)] {
+            let mail = MayBeOut::sending(draft_uid).await;
+            let trash = mail.core.db.write(|c| {
+                c.execute(
+                    "INSERT INTO folders(id,account_id,path,role) VALUES (4,1,'Trash','trash')",
+                    [],
+                )?;
+                Ok(())
+            });
+            trash.await.unwrap();
+            mail.copy_arrives_in(4).await;
+            mail.stopped().await;
+            assert!(mail.end_sends().await.is_empty(), "{draft_uid:?}");
+            let stored = mail.stored().await;
+            assert!(
+                stored.iter().all(|(_, _, is_draft)| *is_draft),
+                "{stored:?}"
+            );
+            assert_eq!(mail.state().await.0, "failed");
+        }
+    }
+
+    /// A message to oneself shows in the Inbox first. Its draft becomes the
+    /// message in Sent.
+    #[tokio::test]
+    async fn a_copy_in_the_inbox_ends_a_send_that_may_be_out() {
+        let mail = MayBeOut::sending(None).await;
+        mail.stopped().await;
+        mail.copy_arrives_in(3).await;
+        let both = [(1, None, false), (3, Some(99), false)];
+        assert_eq!(mail.stored().await, both);
+        assert_eq!(mail.state().await, ("done".into(), 0));
+
+        // During the send, whether the draft is on the server too or not.
+        for draft_uid in [None, Some(12)] {
+            let mail = MayBeOut::sending(draft_uid).await;
+            mail.copy_arrives_in(3).await;
+            mail.stopped().await;
+            assert_eq!(mail.end_sends().await, [mail.send]);
+            assert_eq!(mail.stored().await, [(1, None, false)]);
+            assert_eq!(mail.state().await, ("done".into(), 0));
+        }
     }
 }
 

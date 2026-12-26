@@ -229,8 +229,8 @@ Operators narrow a search, as in Gmail:
 - `in:inbox`, `in:sent`, `in:drafts`, `in:archive`, `in:spam` and `in:trash`
   search one kind of folder. Trash and Spam, with the folders inside them, are
   left out unless a search names them, and `in:anywhere` takes them in too. A
-  search started in Trash or Spam looks in that folder, and `in:anywhere` or
-  another `in:` looks elsewhere.
+  search started in Trash, Spam or Drafts looks in that folder, and
+  `in:anywhere` or another `in:` looks elsewhere.
 - `after:2026/01/31` and `before:2026/02/28` keep mail received from the start
   of that day, or before it, in your time zone. `newer_than:7d` and
   `older_than:1y` count back from now in days (`d`), months (`m`) or years
@@ -334,6 +334,16 @@ choice. Windows tells from the connection's data plan, macOS and iOS from
 cellular data, a hotspot or Low Data Mode, Android and HarmonyOS from mobile
 data or a network marked as metered, and Linux from the desktop portal or
 NetworkManager.
+
+When a computer wakes from sleep, or the network comes back or changes to
+another one, accounts check their connection within seconds, look for new mail
+and send what waited for the network. Calendars, contacts, files and Flectar
+Mail Sync do the same. With many accounts, a few go at once and the others
+follow within half a minute. A phone does this when Flectar Mail comes back to
+the front after a minute or more, and on Android and iOS also when the network
+changes while it is there. Accounts that check only when asked still wait for
+you. Where the system doesn't report its network, accounts find out by
+themselves at their next check.
 
 A server can ask Flectar Mail to slow down, when an account has too many
 connections open or makes too many requests, or while another app is using a
@@ -690,7 +700,9 @@ addressed to, or else from the account the mailbox opens with.
 Calendars and address books shared along with the mail open with the mailbox.
 Its events show in the calendar and its contacts among yours. They go from this
 device once they're no longer shared, but for new events and contacts, and
-changes, that never reached the server, which stay on this device.
+changes, that never reached the server, which stay on this device. Drafts that
+never reached the server, and messages still waiting to be sent, move to the
+Drafts of the account the mailbox opened with, and nothing sends them by itself.
 **Calendars** and **Address books** on the mailbox's card choose which ones
 sync. Some servers, such as Stalwart, keep another person's calendars and
 address books, and a team's address book, turned off until you turn them on
@@ -972,6 +984,16 @@ shows the text a sender wrote beside the HTML, or else the HTML's text. **View
 plain text** in a message's menu switches one message, and **Show formatted
 message** switches it back. A reply to a message shown as plain text quotes
 its text as it was written, quote marks included.
+
+A message that doesn't say which text encoding it is in is read in the one its
+letters show, and so are its sender and its subject. One that names the wrong
+encoding shows other letters in place of the accented ones. **Repair text
+encoding** in its menu reads it again by its letters alone and keeps the result,
+so the list, search, replies and translations have it too.
+**Undo text encoding repair** in the same place takes that back. The menu has
+the entry only where a repair could change something, and it needs a connection
+when the original message isn't on the device.
+
 To temporarily show the sender's original colors, use the contrast icon between
 Find and Reader mode in the desktop message toolbar, or choose **Show original
 colors** from the message's three-dot menu on any screen size.
@@ -1069,7 +1091,9 @@ background and start at sign-in through the desktop's Background portal.
 **Make default** under **Default email app** has Flectar Mail open the email
 links in browsers and other apps, as a new message for you to review. Windows
 opens Default apps in Windows Settings for you to choose Flectar Mail there, and
-macOS asks you to confirm the change.
+macOS asks you to confirm the change. On Android, choose Flectar Mail when you
+tap an email link, or share text, photos and files to it from another app. Each
+opens as a new message too, and nothing is sent until you send it.
 
 ## Calendar, contacts, and files
 
@@ -1669,8 +1693,10 @@ out once however many devices you have: a device sends only in its turn, and
 one that takes over a send another device may have started first makes sure
 it didn't go out already. When a mail server never confirms that it took a
 message, Flectar Mail doesn't send it again by itself, and the message shows
-**May have gone out. Check Sent first.** Look in Sent, then send it again or
-cancel it.
+**May already have been sent**. If you send it again, it may arrive twice. On
+accounts whose server keeps a copy of what goes out, such as Gmail and
+Outlook, the message is in Sent if it went out. On other accounts, a message
+that isn't in Sent may still have gone out.
 
 ## Reply reminders
 
@@ -1973,10 +1999,18 @@ link, shows its own title, place and link in its details and its reminder, and
 ## Translation
 
 Flectar Mail translates messages in other languages through a service you
-choose in Settings → Translation. DeepL works with your own API key,
-LibreTranslate with your own server or libretranslate.com, and a model with the
-AI server you set up in Settings → AI. Nothing is sent anywhere until you
-translate a message, or ask for a language to be translated always.
+choose in Settings → Translation. DeepL works with your own API key, Microsoft
+Translator with the key of your own Azure Translator resource, LibreTranslate
+with your own server or libretranslate.com, and a model with the AI server you
+set up in Settings → AI. None of your mail is sent anywhere until you translate
+a message, or ask for a language to be translated always.
+
+For Microsoft Translator, create a Translator resource in the Azure portal and
+copy one of its keys. Azure has a free tier. Enter the resource's region too,
+such as `eastus`, unless the resource is global. **Save** checks both with the
+word "hello", which Microsoft doesn't count toward your characters. Azure in
+China, Azure for the US government and resources with network rules aren't
+supported, as they need an address of their own.
 
 When a message is in a language you don't read, a bar above it offers to
 translate it. Flectar Mail finds the language on your device, and counts the
@@ -1986,6 +2020,10 @@ in a message's menu works on any message. The translation shows in place of
 the message, links and formatting included, and **Show original** brings the
 message back. Translations stay on your device for 15 days, so a message opened
 again isn't sent again, and search never sees them.
+
+When the service leaves out parts of a message, those stay as they were and
+the bar says so. **Try again** asks only for the missing parts. A translation
+with parts missing isn't kept on your device.
 
 In the composer, **Translate** in the toolbar translates the selected text, or
 the whole message when nothing is selected, into the language you pick. A
@@ -1997,9 +2035,12 @@ composer's writing tools menu instead.
 With a free DeepL key, DeepL's terms let it keep the text it translates, and
 don't allow personal data, which mail usually holds. With a paid key, DeepL
 keeps the text only as long as it needs to translate it, and doesn't use it to
-improve its services. A
-LibreTranslate server or the AI server receives the text of what you
-translate.
+improve its services.
+
+Microsoft Translator receives the text you translate, but not the message's
+subject, at the closest Azure data center that is available. Microsoft doesn't
+store the text or use it for training. A LibreTranslate server or the AI server
+receives the text of what you translate.
 
 ## AI
 

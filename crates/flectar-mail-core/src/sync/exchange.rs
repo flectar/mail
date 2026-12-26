@@ -323,6 +323,11 @@ async fn actor(
                 SyncCmd::SyncNow {
                     complete: Some(done),
                 } => waiters.push(done),
+                // A connection from before may be dead.
+                SyncCmd::NetworkBack => {
+                    session = None;
+                    scope = Scope::Everything;
+                }
                 SyncCmd::RunActions => {}
                 _ => scope = Scope::Everything,
             }
@@ -389,6 +394,7 @@ async fn actor(
         // The next check as the account's settings say, varied a little so
         // accounts don't check together; none when it checks only when asked.
         let interval = check_interval(&ctx.db, &config.settings).await;
+        let refused = matches!(outcome, Err(CoreError::Auth(_) | CoreError::NeedsReauth));
         let (mut connected, delay) = match outcome {
             Ok((session, pass)) => {
                 retry.reset();
@@ -483,6 +489,8 @@ async fn actor(
         // Bodies download in idle time, one at a time, and give way as soon
         // as anything else needs the worker.
         let mut downloading = connected.is_some();
+        // The network came back, so the connection may be dead.
+        let mut fresh = false;
         loop {
             let wake = next_wake(
                 &mut rx,
@@ -509,8 +517,21 @@ async fn actor(
                 },
                 _ => wake.await,
             };
+            // An account that checks only when asked, or whose sign-in was
+            // refused, goes on waiting. Its next pass connects again.
+            if matches!(wake, Wake::Returned)
+                && (refused || (interval.is_none() && connected.is_some()))
+            {
+                fresh = true;
+                continue;
+            }
             // After a pass that failed, what wants the next one waits a moment.
-            if connected.is_none() && matches!(wake, Wake::Sync | Wake::Pushed | Wake::Actions) {
+            if connected.is_none()
+                && matches!(
+                    wake,
+                    Wake::Sync | Wake::Returned | Wake::Pushed | Wake::Actions
+                )
+            {
                 let at = retry.sooner(deadline.deadline());
                 if at > tokio::time::Instant::now() {
                     deadline.as_mut().reset(at);
@@ -520,6 +541,10 @@ async fn actor(
             match wake {
                 Wake::Shutdown => return,
                 Wake::Sync => break,
+                Wake::Returned => {
+                    fresh = true;
+                    break;
+                }
                 // What the last pass left to read, or everything when the
                 // account's interval is up.
                 Wake::Due => {
@@ -562,7 +587,7 @@ async fn actor(
                 },
             }
         }
-        session = connected;
+        session = connected.filter(|_| !fresh);
     }
 }
 
@@ -570,6 +595,8 @@ enum Wake {
     Shutdown,
     /// Someone asked for a check, or the account's settings changed.
     Sync,
+    /// The network came back.
+    Returned,
     /// The time the last pass set for the next one came.
     Due,
     /// The server's events named folders that changed.
@@ -637,6 +664,7 @@ async fn next_wake(
                 Wake::Sync
             }
             Some(SyncCmd::RunActions) => Wake::Actions,
+            Some(SyncCmd::NetworkBack) => Wake::Returned,
             Some(_) => Wake::Sync,
         },
         _ = settings.changed() => Wake::Sync,
@@ -1389,6 +1417,9 @@ async fn apply_page(
     let folder = folder.clone();
     let places = places.clone();
     let live = !folder.listing;
+    let proves = places
+        .get(&folder.ews_id)
+        .is_some_and(|(_, role)| matches!(role.as_deref(), Some(roles::SENT | roles::INBOX)));
     let (thread_ids, notified, paths, waiting) = ctx
         .db
         .write(move |conn| {
@@ -1485,6 +1516,7 @@ async fn apply_page(
                                         )
                                     })?
                         {
+                            repo::sent_drafts::note_arrived(&tx, original)?;
                             repo::ews::set_message_id(&tx, original, &id)?;
                             if let Some(kept) = repo::ews::message(&tx, account_id, &id)? {
                                 repo::ews::keep_message(
@@ -1540,7 +1572,7 @@ async fn apply_page(
                                     headers: item
                                         .transport_headers
                                         .as_deref()
-                                        .map(|block| crate::mime::header_fields(block.as_bytes())),
+                                        .map(|block| sorter.header_fields(block.as_bytes())),
                                     text: None,
                                     // The server says whether it has files.
                                     attachments_known: true,
@@ -1614,6 +1646,10 @@ async fn apply_page(
         })
         .await?;
     publish(ctx, thread_ids, paths).await;
+    // A copy of what may have gone out proves that it did.
+    if proves {
+        crate::queue::arrived::end_sends(ctx, account_id).await;
+    }
     if !notified.is_empty() {
         ctx.bus.emit(CoreEvent::MailNew {
             account_id,

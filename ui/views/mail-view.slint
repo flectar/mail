@@ -70,6 +70,7 @@ export component MailView inherits FocusScope {
     in property <int> next-email-id: -1;
     in property <bool> monochrome_sidebar_icons: false;
     in property <bool> print_supported: true;
+    in property <bool> browser_supported: true;
     in-out property <bool> mail_sidebar_collapsed: false;
     // Settings replaces this view, showing the given page.
     callback open-settings(string);
@@ -575,6 +576,7 @@ export component MailView inherits FocusScope {
             // every pixel reclaimed from a collapsing sidebar belongs to it.
             reading-pane := BoundReadingPane {
                 print_supported: root.print_supported;
+                browser_supported: root.browser_supported;
                 full-width: root.single-pane;
                 show-avatars: root.show-avatars;
                 visible: !root.single-pane || root.compact-page == "message";

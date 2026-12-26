@@ -48,10 +48,11 @@ const COSTLY_LIST_EVERY_MS: i64 = 60 * 60_000;
 /// The largest list, in bytes, that every check reads.
 const LARGE_LIST: usize = 100_000;
 
-/// Milliseconds on a clock that nobody sets.
+/// Milliseconds on a clock that nobody sets, and that goes on while the
+/// device sleeps.
 pub(super) fn clock() -> i64 {
     static START: LazyLock<Instant> = LazyLock::new(Instant::now);
-    START.elapsed().as_millis() as i64
+    (START.elapsed() + crate::net::slept()).as_millis() as i64
 }
 
 /// How long what failed isn't asked for again, for [`clock`].

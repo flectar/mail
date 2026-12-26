@@ -1152,14 +1152,21 @@ export component ComposerAttachments inherits Rectangle {
 export component ComposerNotice inherits Rectangle {
     in property <string> notice: "";
     in property <bool> notice-is-error: false;
+    // Where there is little room, a line has to do.
+    in property <bool> one-line: false;
     in property <color> accent-background;
     in property <color> accent-color;
 
             visible: root.notice != "";
-            height: root.notice == "" ? 0px : 24px;
+            // One too long for a line, as on a phone, takes up to three.
+            height: root.notice == "" ? 0px
+                : root.one-line ? 24px
+                : max(24px, min(message.preferred-height, 3 * line-probe.preferred-height) + 8px);
             background: root.notice-is-error ? AppTheme.destructive-text.with-alpha(0.125) : root.accent-background;
 
-            Text {
+            line-probe := Text { visible: false; text: "Ag"; font-size: TypeScale.caption; font-weight: 600; }
+
+            message := Text {
                 x: 14px;
                 width: parent.width - 28px;
                 height: parent.height;
@@ -1168,6 +1175,7 @@ export component ComposerNotice inherits Rectangle {
                 font-size: TypeScale.caption;
                 font-weight: 600;
                 vertical-alignment: center;
+                wrap: root.one-line ? no-wrap : word-wrap;
                 overflow: elide;
             }
 }
@@ -1763,14 +1771,15 @@ export component ImageAltEditor inherits Rectangle {
     z: 6000;
     InputShield { }
 
-    changed open => {
-        if (root.open) {
+    FormCard {
+        name: alt-heading.text;
+        open: root.open;
+        typing: true;
+        enter => {
             alt-input.focus();
             alt-input.select-all();
         }
-    }
-
-    FormCard {
+        leave => { root.cancel(); }
         x: (parent.width - self.width) / 2;
         y: (parent.height - self.height) / 2;
         width: root.compact ? min(380px, parent.width - 32px) : 420px;
@@ -1802,22 +1811,11 @@ export component ImageAltEditor inherits Rectangle {
             wrap: word-wrap;
         }
 
-        // Escape leaves the editor from the field too.
-        alt-field := FocusScope {
+        alt-field := Rectangle {
             x: 20px;
             y: alt-note.y + alt-note.height + 10px;
             width: parent.width - 40px;
             height: LayoutMetrics.medium-control-height;
-            focus-on-click: false;
-            focus-on-tab-navigation: false;
-            capture-key-pressed(event) => {
-                if event.text == Key.Escape {
-                    root.cancel();
-                    return accept;
-                }
-                reject
-            }
-
             alt-input := LineEdit {
                 text <=> root.alt;
                 placeholder-text: @tr("Describe the image");
@@ -1864,75 +1862,66 @@ export component LayoutHtmlEditor inherits Rectangle {
         background: AppTheme.scrim;
         InputShield { }
 
-        FocusScope {
-            capture-key-pressed(event) => {
-                if (event.text == Key.Escape) {
-                    root.cancel();
-                    return accept;
-                }
-                reject
+        html-card := FormCard {
+            name: html-heading.text;
+            typing: true;
+            enter => { html-input.focus(); }
+            leave => { root.cancel(); }
+            x: (parent.width - self.width) / 2;
+            y: (parent.height - self.height) / 2;
+            width: root.compact ? parent.width - 32px : min(680px, parent.width - 64px);
+            // Beside the keyboard of a phone held sideways, it takes nearly all there is.
+            height: root.compact ? parent.height - (parent.height < 240px ? 16px : 48px) : min(520px, parent.height - 64px);
+            // A few lines of it, with what is around them.
+            form-height: html-input.y + 120px + html-answers.above + html-answers.height + html-answers.below;
+            form-foot: html-answers.foot;
+            edge: root.frame-border-color;
+            corner: LayoutMetrics.container-radius;
+            flat: true;
+
+            html-heading := FormTitle {
+                x: 20px;
+                y: 18px;
+                width: parent.width - 40px;
+                height: max(24px, self.preferred-height);
+                text: @tr("Edit HTML");
+                color: root.title-color;
+                size: TypeScale.heading-small;
             }
-            init => {
-                html-input.focus();
+
+            html-note := Text {
+                x: 20px;
+                y: html-heading.y + html-heading.height + 6px;
+                width: parent.width - 40px;
+                height: max(20px, self.preferred-height);
+                text: @tr("Its own pictures show as cid:picture references. Pictures it links from the web are downloaded into it when you save, and scripts and anything else that would load from the web are left out.");
+                color: root.muted-color;
+                font-size: TypeScale.secondary;
+                wrap: word-wrap;
             }
 
-            html-card := FormCard {
-                x: (parent.width - self.width) / 2;
-                y: (parent.height - self.height) / 2;
-                width: root.compact ? parent.width - 32px : min(680px, parent.width - 64px);
-                // Beside the keyboard of a phone held sideways, it takes nearly all there is.
-                height: root.compact ? parent.height - (parent.height < 240px ? 16px : 48px) : min(520px, parent.height - 64px);
-                // A few lines of it, with what is around them.
-                form-height: html-input.y + 120px + html-answers.above + html-answers.height + html-answers.below;
-                form-foot: html-answers.foot;
-                edge: root.frame-border-color;
-                corner: LayoutMetrics.container-radius;
-                flat: true;
+            html-input := TextEdit {
+                x: 20px;
+                y: html-note.y + html-note.height + 10px;
+                width: parent.width - 40px;
+                height: html-answers.y - self.y - html-answers.above;
+                text <=> root.html;
+                input-label: html-heading.text;
+                font-size: TypeScale.secondary;
+            }
 
-                html-heading := FormTitle {
-                    x: 20px;
-                    y: 18px;
-                    width: parent.width - 40px;
-                    height: max(24px, self.preferred-height);
-                    text: @tr("Edit HTML");
-                    color: root.title-color;
-                    size: TypeScale.heading-small;
-                }
-
-                html-note := Text {
-                    x: 20px;
-                    y: html-heading.y + html-heading.height + 6px;
-                    width: parent.width - 40px;
-                    height: max(20px, self.preferred-height);
-                    text: @tr("Its own pictures show as cid:picture references. Pictures it links from the web are downloaded into it when you save, and scripts and anything else that would load from the web are left out.");
-                    color: root.muted-color;
-                    font-size: TypeScale.secondary;
-                    wrap: word-wrap;
-                }
-
-                html-input := TextEdit {
-                    x: 20px;
-                    y: html-note.y + html-note.height + 10px;
-                    width: parent.width - 40px;
-                    height: html-answers.y - self.y - html-answers.above;
-                    text <=> root.html;
-                    input-label: html-heading.text;
-                    font-size: TypeScale.secondary;
-                }
-
-                html-answers := FormAnswers {
-                    x: 20px;
-                    y: html-card.inner-height - self.height - self.below;
-                    width: parent.width - 40px;
-                    height: self.preferred-height;
-                    above: 14px;
-                    below: 18px;
-                    button-height: root.compact ? LayoutMetrics.touch-target : LayoutMetrics.medium-control-height;
-                    cancel-label: @tr("Cancel");
-                    confirm-label: @tr("Save");
-                    cancelled => { root.cancel(); }
-                    confirmed => { root.apply(root.html); }
-                }
+            html-answers := FormAnswers {
+                x: 20px;
+                y: html-card.inner-height - self.height - self.below;
+                width: parent.width - 40px;
+                height: self.preferred-height;
+                above: 14px;
+                below: 18px;
+                button-height: root.compact ? LayoutMetrics.touch-target : LayoutMetrics.medium-control-height;
+                cancel-label: @tr("Cancel");
+                confirm-label: @tr("Save");
+                cancelled => { root.cancel(); }
+                confirmed => { root.apply(root.html); }
             }
         }
     }
@@ -1955,14 +1944,15 @@ export component LinkEditor inherits Rectangle {
     z: 6000;
     InputShield { }
 
-    changed open => {
-        if (root.open) {
+    FormCard {
+        name: link-heading.text;
+        open: root.open;
+        typing: true;
+        enter => {
             link-input.focus();
             link-input.select-all();
         }
-    }
-
-    FormCard {
+        leave => { root.cancel(); }
         x: (parent.width - self.width) / 2;
         y: (parent.height - self.height) / 2;
         width: root.compact ? min(380px, parent.width - 32px) : 420px;
@@ -1994,22 +1984,11 @@ export component LinkEditor inherits Rectangle {
             wrap: word-wrap;
         }
 
-        // Escape leaves the editor from the field too.
-        link-field := FocusScope {
+        link-field := Rectangle {
             x: 20px;
             y: link-note.y + link-note.height + 10px;
             width: parent.width - 40px;
             height: LayoutMetrics.medium-control-height;
-            focus-on-click: false;
-            focus-on-tab-navigation: false;
-            capture-key-pressed(event) => {
-                if event.text == Key.Escape {
-                    root.cancel();
-                    return accept;
-                }
-                reject
-            }
-
             link-input := LineEdit {
                 text <=> root.url;
                 placeholder-text: @tr("https://example.com");
@@ -2032,7 +2011,7 @@ export component LinkEditor inherits Rectangle {
             other-room: 104px;
             confirm-label: @tr("Apply");
             confirm-room: 82px;
-            can-confirm: root.url != "";
+            can-confirm: link-input.has-text;
             answered(answer) => {
                 if answer == 2 {
                     root.apply(root.url);
@@ -2077,6 +2056,10 @@ export component TranslateEditor inherits Rectangle {
     InputShield { }
 
     FormCard {
+        name: translate-heading.text;
+        open: root.open;
+        enter => { translate-into.focus(); }
+        leave => { root.cancel(); }
         x: (parent.width - self.width) / 2;
         y: (parent.height - self.height) / 2;
         width: root.compact ? min(380px, parent.width - 32px) : 420px;

@@ -5,19 +5,23 @@
 //! for when the server named the wait, of which a day counts at most. One
 //! that refused the sign-in is asked again as seldom as mail signs in then,
 //! unless someone asks: servers block an address for a password that fails
-//! too often. Where the system wakes the app in the background, nothing is
-//! tried again until the app is in front.
+//! too often. The time a device sleeps counts as waited. Where the system
+//! wakes the app in the background, nothing is tried again until the app is in
+//! front.
 
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use tokio::time::Instant;
 
-use super::pacing::{NAMED_MOST, REFUSED_FIRST, REFUSED_MOST, Retry, doubled};
+use super::pacing::{NAMED_MOST, REFUSED_FIRST, REFUSED_MOST, Retry, doubled, earlier};
 use crate::error::{CoreError, Result};
 
-/// The time that waits go by, here and in [`crate::net::retry_after`].
+/// The time by a clock that goes on while the device sleeps. It is only for
+/// comparing with itself: a timer set to it would wait for the time slept.
 pub(crate) fn now() -> Instant {
-    Instant::now()
+    Instant::now() + crate::net::slept()
 }
 
 /// Why a check runs.
@@ -28,10 +32,45 @@ pub(crate) enum Check {
     Asked,
     /// The app found a reason by itself, such as a change to send again.
     Woken,
+    /// The network came back or changed.
+    Returned,
     /// The time between checks is over.
     Due,
     /// A connection that failed is to be tried again.
     Again,
+}
+
+/// Why a task was nudged, as a nudge itself doesn't say: several that come
+/// together are one.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct Reasons {
+    asked: Arc<AtomicBool>,
+    returned: Arc<AtomicBool>,
+}
+
+impl Reasons {
+    /// Someone asked for the check, see [`Check::Asked`].
+    pub fn note_asked(&self) {
+        self.asked.store(true, Ordering::Relaxed);
+    }
+
+    /// The network came back, see [`Check::Returned`].
+    pub fn note_return(&self) {
+        self.returned.store(true, Ordering::Relaxed);
+    }
+
+    /// Why the check runs that comes now, for `check` unless someone asked
+    /// for it or the network came back. None of it is left for a later one.
+    pub fn take(&self, check: Check) -> Check {
+        let returned = self.returned.swap(false, Ordering::Relaxed);
+        if self.asked.swap(false, Ordering::Relaxed) || check == Check::Asked {
+            Check::Asked
+        } else if returned {
+            Check::Returned
+        } else {
+            check
+        }
+    }
 }
 
 /// How the last try of a connection went, and when the next is due.
@@ -40,6 +79,8 @@ pub(crate) struct ServerWait {
     retry: Retry,
     next: Option<Next>,
     refused: Option<Refused>,
+    /// How long the device had slept when that was last looked at.
+    slept: Duration,
 }
 
 /// The server refused the sign-in.
@@ -63,6 +104,7 @@ impl ServerWait {
     /// Keep how a try went. After a server answered, the next check comes in
     /// its time.
     pub fn tried<T>(&mut self, result: &Result<T>) {
+        self.count_sleep();
         let Err(error) = result else {
             return self.reached();
         };
@@ -78,10 +120,28 @@ impl ServerWait {
         self.next = Some(Next {
             // A try that came before its time leaves the wait as it was, but
             // the server may have named a longer one.
-            at: named.map_or(at, |wait| at.max(now() + wait.min(NAMED_MOST))),
+            at: named.map_or(at, |wait| at.max(Instant::now() + wait.min(NAMED_MOST))),
             limited: matches!(error, CoreError::RateLimited { .. }),
             named: named.is_some(),
         });
+    }
+
+    /// The time the device slept since counts as waited, which the timers
+    /// miss.
+    fn count_sleep(&mut self) {
+        let slept = crate::net::slept();
+        let missed = slept.saturating_sub(self.slept);
+        self.slept = slept;
+        if missed.is_zero() {
+            return;
+        }
+        self.retry.count_sleep(missed);
+        if let Some(next) = &mut self.next {
+            next.at = earlier(next.at, missed);
+        }
+        if let Some(refused) = &mut self.refused {
+            refused.again = earlier(refused.again, missed);
+        }
     }
 
     fn reached(&mut self) {
@@ -95,12 +155,12 @@ impl ServerWait {
         self.next = None;
         self.refused = Some(match self.refused {
             // Someone asked before its time: the wait goes on.
-            Some(refused) if refused.again > now() => refused,
+            Some(refused) if refused.again > Instant::now() => refused,
             before => {
                 let times = before.map_or(0, |refused| refused.times);
                 Refused {
                     times: times.saturating_add(1),
-                    again: now() + doubled(REFUSED_FIRST, REFUSED_MOST, times),
+                    again: Instant::now() + doubled(REFUSED_FIRST, REFUSED_MOST, times),
                 }
             }
         });
@@ -116,14 +176,17 @@ impl ServerWait {
 
     /// Whether the server named a wait that goes on.
     pub fn is_named(&self) -> bool {
-        self.next.is_some_and(|next| next.named && next.at > now())
+        self.next
+            .is_some_and(|next| next.named && next.at > Instant::now())
     }
 
     /// Whether `check` leaves the connection out. One that is asked for
     /// brings the next try forward, though not to a moment after the last, as
     /// it does for mail (see [`Retry::sooner`]).
     pub fn sits_out(&mut self, check: Check) -> bool {
-        if check != Check::Asked && self.refused.is_some_and(|refused| refused.again > now()) {
+        self.count_sleep();
+        let now = Instant::now();
+        if check != Check::Asked && self.refused.is_some_and(|refused| refused.again > now) {
             return true;
         }
         if matches!(check, Check::Asked | Check::Woken)
@@ -132,10 +195,12 @@ impl ServerWait {
         {
             next.at = self.retry.sooner(next.at);
         }
-        let waits = |next: Next| next.at > now();
+        let waits = |next: Next| next.at > now;
         match check {
             Check::Asked | Check::Woken => self.next.is_some_and(waits),
-            Check::Due => self.next.is_some_and(|next| next.limited && waits(next)),
+            Check::Due | Check::Returned => {
+                self.next.is_some_and(|next| next.limited && waits(next))
+            }
             Check::Again => self.next.is_none_or(waits),
         }
     }
@@ -333,6 +398,65 @@ mod tests {
         wait.tried(&limited(Some(Duration::from_secs(3600))));
         assert!(wait.again_at().unwrap() - Instant::now() >= Duration::from_secs(3600));
         assert!(wait.sits_out(Check::Asked));
+    }
+
+    /// A server that asked to wait or refused the sign-in isn't asked sooner
+    /// because the network is back, and one that wasn't reached is.
+    #[tokio::test(start_paused = true)]
+    async fn the_network_s_return_ends_only_waits_for_the_network() {
+        let mut wait = ServerWait::default();
+        wait.tried(&limited(None));
+        tokio::time::advance(Duration::from_secs(5)).await;
+        assert!(wait.sits_out(Check::Returned));
+        assert!(!wait.sits_out(Check::Asked));
+
+        let mut wait = ServerWait::default();
+        wait.tried::<()>(&Err(CoreError::NeedsReauth));
+        assert!(wait.sits_out(Check::Returned));
+
+        let mut wait = ServerWait::default();
+        wait.tried::<()>(&Err(CoreError::Offline));
+        assert!(!wait.sits_out(Check::Returned));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn time_asleep_counts_as_waited() {
+        // What it slept before the wait doesn't.
+        crate::net::sleep_for(Duration::from_secs(8 * 3600));
+        let hour = Duration::from_secs(3600);
+        let mut wait = ServerWait::default();
+        wait.tried(&limited(Some(hour)));
+        let left = wait.again_at().unwrap() - Instant::now();
+        assert!(left >= hour && left < hour * 2, "{left:?}");
+        assert!(wait.sits_out(Check::Returned) && wait.is_named());
+        crate::net::sleep_for(hour / 2);
+        assert!(wait.sits_out(Check::Returned));
+        crate::net::sleep_for(hour);
+        assert!(!wait.sits_out(Check::Returned));
+        assert!(wait.again_at().unwrap() <= Instant::now());
+        assert!(!wait.is_named());
+
+        let mut wait = ServerWait::default();
+        wait.tried::<()>(&Err(CoreError::NeedsReauth));
+        assert!(wait.sits_out(Check::Due));
+        crate::net::sleep_for(REFUSED_FIRST);
+        assert!(!wait.sits_out(Check::Due));
+    }
+
+    #[test]
+    fn a_check_runs_for_the_strongest_reason_and_leaves_none_behind() {
+        let reasons = Reasons::default();
+        assert_eq!(reasons.take(Check::Woken), Check::Woken);
+        reasons.note_return();
+        assert_eq!(reasons.take(Check::Again), Check::Returned);
+        reasons.note_return();
+        reasons.note_asked();
+        assert_eq!(reasons.take(Check::Woken), Check::Asked);
+        assert_eq!(reasons.take(Check::Due), Check::Due);
+        // A check someone asked for stays one, whatever comes behind it.
+        reasons.note_return();
+        assert_eq!(reasons.take(Check::Asked), Check::Asked);
+        assert_eq!(reasons.take(Check::Woken), Check::Woken);
     }
 
     #[tokio::test(start_paused = true)]

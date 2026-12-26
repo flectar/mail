@@ -48,7 +48,22 @@ impl BodyFailure {
             {
                 Self::Unreachable
             }
+            // A worker's error, which comes as its words.
+            CoreError::Other(words) => Self::of_words(words),
             _ => Self::Failed,
+        }
+    }
+
+    fn of_words(words: &str) -> Self {
+        let unreachable = match words.split_once(" error: ") {
+            Some(("network", reason)) => never_answered(reason),
+            Some(("imap" | "jmap", reason)) => crate::queue::is_connection_failure(reason),
+            _ => words == CoreError::Offline.to_string(),
+        };
+        if unreachable {
+            Self::Unreachable
+        } else {
+            Self::Failed
         }
     }
 
@@ -527,6 +542,8 @@ mod tests {
             ),
         ] {
             assert_eq!(BodyFailure::of(&error), BodyFailure::Unreachable, "{error}");
+            let words = CoreError::Other(error.to_string());
+            assert_eq!(BodyFailure::of(&words), BodyFailure::Unreachable, "{error}");
         }
         // A server that answered, if only to say to ask again later.
         for error in [
@@ -544,6 +561,8 @@ mod tests {
             CoreError::Network("mail.test.dev closed the connection before answering".into()),
         ] {
             assert_eq!(BodyFailure::of(&error), BodyFailure::Failed, "{error}");
+            let words = CoreError::Other(error.to_string());
+            assert_eq!(BodyFailure::of(&words), BodyFailure::Failed, "{error}");
         }
     }
 
