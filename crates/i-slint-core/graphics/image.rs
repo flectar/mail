@@ -771,6 +771,12 @@ impl ImageInner {
                 || format.as_slice() == b"svgz"
                 || (format.is_empty() && (data.starts_with(b"<?xml") || data.starts_with(b"<svg")))
             {
+                #[cfg(feature = "drawn-images")]
+                if let ImageData::Static(data) = data
+                    && let Some(svg) = svg::load_embedded(data, &cache_key)
+                {
+                    return Some(ImageInner::Svg(vtable::VRc::new(svg)));
+                }
                 return Some(ImageInner::Svg(vtable::VRc::new(
                     svg::load_from_data(&data, cache_key).map_or_else(
                         |svg_err| {
