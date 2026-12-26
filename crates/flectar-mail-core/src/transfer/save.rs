@@ -34,22 +34,31 @@ impl crate::Core {
     /// encryption included, from where this app keeps the whole message and
     /// otherwise from its server. A name that another of them or a file in
     /// the folder has gets a number, so nothing is replaced. A message that
-    /// can't be had doesn't keep the others from being saved.
+    /// can't be had doesn't keep the others from being saved. Once `stop`
+    /// ends, no more are saved.
     pub async fn save_messages(
         &self,
         messages: Vec<(i64, String)>,
         folder: &Path,
+        stop: impl Future<Output = ()>,
     ) -> SavedMessages {
         self.credentials.ask_again();
         let mut run = Run::default();
         let mut servers = Servers::default();
         let mut names = FileNames::default();
         let mut saved = SavedMessages::default();
+        let mut stop = std::pin::pin!(stop);
         for (message_id, name) in messages {
-            let raw = match self
-                .original_to_save(&mut run, &mut servers, message_id)
-                .await
-            {
+            let original = tokio::select! {
+                biased;
+                () = &mut stop => {
+                    // Their servers may be in the middle of an answer.
+                    run.imap.clear();
+                    break;
+                }
+                original = self.original_to_save(&mut run, &mut servers, message_id) => original,
+            };
+            let raw = match original {
                 Ok(raw) => raw,
                 Err(error) => {
                     tracing::warn!(message_id, %error, "a message to save could not be had");

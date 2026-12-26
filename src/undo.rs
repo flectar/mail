@@ -5,11 +5,13 @@
 //! (src/composer.rs).
 
 mod permission;
+mod saves;
 #[cfg(all(test, desktop))]
 mod tests;
 
 use permission::Request;
 pub(super) use permission::set_permissions;
+pub(super) use saves::{Ended, ended, saving};
 
 use super::*;
 use crate::mail_work::UndoableBatch;
@@ -79,6 +81,10 @@ enum Shown {
     Permission(Request),
     /// An action on a lot of mail still runs.
     Working,
+    /// Messages are being saved as files.
+    Saving,
+    /// How that ended.
+    Saved,
     /// A draft is on its way from the server.
     Loading,
     /// The server didn't make a change.
@@ -105,6 +111,7 @@ struct Undo {
     failed: RefCell<startup::FailedChanges>,
     /// The notice of them waits until the one that shows is gone.
     untold: Cell<bool>,
+    saves: RefCell<saves::Saves>,
     /// Counts the notices shown, so that a timer hides only its own.
     serial: Cell<u64>,
     hide: slint::Timer,
@@ -143,6 +150,7 @@ pub(super) fn install(
             shown: RefCell::default(),
             failed: RefCell::default(),
             untold: Cell::new(false),
+            saves: RefCell::default(),
             serial: Cell::new(0),
             hide: slint::Timer::default(),
             working: slint::Timer::default(),
@@ -648,7 +656,8 @@ impl Undo {
 
     fn hide_notice(self: &Rc<Self>) {
         self.hide.stop();
-        *self.shown.borrow_mut() = None;
+        let gone = self.shown.take();
+        self.saves_read(gone.as_ref());
         if let Some(app) = self.app.upgrade() {
             app.global::<Notice>().set_shown(false);
             if self.untold.get() {
@@ -656,6 +665,7 @@ impl Undo {
             } else {
                 self.failed.borrow_mut().action_ids.clear();
                 self.ask_again(&app);
+                self.show_saves();
             }
         }
     }
@@ -668,6 +678,7 @@ impl Undo {
                 self.cancel_allow()
             }
             Some(Shown::Permission(request)) => self.decline(request),
+            Some(Shown::Saving) => self.close_saves(),
             _ => self.hide_notice(),
         }
     }
@@ -702,6 +713,7 @@ impl Undo {
             }
             ("allow-send", Shown::Permission(request)) => self.allow(&app, request),
             ("cancel-allow", Shown::Permission(_)) => self.cancel_allow(),
+            ("cancel-save", Shown::Saving) => self.cancel_saves(),
             _ => {}
         }
     }

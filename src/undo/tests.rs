@@ -259,3 +259,86 @@ fn undo_tells_in_plain_words_why_it_could_not() {
         "Could not undo: disk"
     );
 }
+
+/// Messages being saved as files have a notice of their own (#1672). It comes
+/// back after others, and no notice keeps the user from hearing how it ended.
+#[test]
+fn a_save_is_told_of_beside_everything_else() {
+    use tokio::sync::oneshot::{Receiver, channel, error::TryRecvError};
+    let inbox = open_app();
+    let app = &inbox.app;
+    let notice = app.global::<Notice>();
+    let begin = || {
+        let (stop, stopped) = channel();
+        let number = saving(stop);
+        with_undo(|undo| undo.saves_take_long());
+        (number, stopped)
+    };
+    let runs = |stopped: &mut Receiver<()>| stopped.try_recv() == Err(TryRecvError::Empty);
+    let says = || {
+        assert!(notice.get_shown());
+        notice.get_message().key.to_string()
+    };
+    let end = |number, stays| {
+        let text = UiMessage::detail("{} messages saved.", 2);
+        let note = UiMessage::detail("Could not save the rest: {}", "full");
+        ended(number, vec![Ended { text, note, stays }]);
+    };
+    let block = || blocked(app, "ana@example.org".into(), Vec::new());
+
+    let (save, mut stopped) = begin();
+    assert_eq!(says(), "Saving…");
+    block();
+    assert!(offers(app));
+    notice.invoke_dismiss();
+    assert_eq!(says(), "Saving…");
+    // Another action on a lot of mail starts and ends meanwhile.
+    working();
+    worked();
+    assert_eq!(says(), "Saving…");
+    with_undo(|undo| {
+        let text = UiMessage::plain("Working…");
+        undo.show(app, Shown::Working, text, "", None);
+    });
+    worked();
+    assert_eq!(says(), "Saving…");
+    assert!(runs(&mut stopped));
+
+    // The end waits for an Undo, and is told again if another notice took its
+    // place.
+    block();
+    end(save, true);
+    assert!(offers(app));
+    notice.invoke_dismiss();
+    assert_eq!(says(), "{} messages saved.");
+    assert_eq!(notice.get_note_message().key, "Could not save the rest: {}");
+    block();
+    assert_eq!(notice.get_note_message().key, "");
+    notice.invoke_dismiss();
+    assert_eq!(says(), "{} messages saved.");
+    notice.invoke_dismiss();
+    assert!(!notice.get_shown());
+
+    // Close hides it, and the save goes on.
+    let (save, mut stopped) = begin();
+    notice.invoke_dismiss();
+    assert!(!notice.get_shown());
+    assert!(runs(&mut stopped));
+    end(save, false);
+    assert_eq!(says(), "{} messages saved.");
+    notice.invoke_dismiss();
+
+    // Two at once share it. Cancel ends both, and each is told.
+    let ((one, mut first), (two, mut second)) = (begin(), begin());
+    assert_eq!(notice.get_action(), "cancel-save");
+    notice.invoke_act();
+    assert!(!notice.get_shown());
+    assert!(!runs(&mut first) && !runs(&mut second));
+    end(one, false);
+    end(two, false);
+    for _ in 0..2 {
+        assert_eq!(says(), "{} messages saved.");
+        notice.invoke_dismiss();
+    }
+    assert!(!notice.get_shown());
+}

@@ -809,6 +809,7 @@ async fn messages_save_as_they_arrived_and_replace_nothing() {
                 (receipt, "Trip.eml".into()),
             ],
             folder.path(),
+            std::future::pending(),
         )
         .await;
 
@@ -846,7 +847,10 @@ async fn a_message_that_cannot_be_had_leaves_the_rest_saved() {
         (i64::MAX, "Deleted.eml".into()),
         (itinerary, "Itinerary.eml".into()),
     ];
-    let saved = accounts.core.save_messages(messages, folder.path()).await;
+    let saved = accounts
+        .core
+        .save_messages(messages, folder.path(), std::future::pending())
+        .await;
 
     assert_eq!(saved.missing, [receipt, i64::MAX]);
     assert!(saved.stopped.is_none());
@@ -864,7 +868,10 @@ async fn a_folder_that_takes_no_files_ends_the_save() {
         (receipt, "Receipt.eml".into()),
         (i64::MAX, "Next.eml".into()),
     ];
-    let saved = accounts.core.save_messages(messages, &gone).await;
+    let saved = accounts
+        .core
+        .save_messages(messages, &gone, std::future::pending())
+        .await;
 
     assert!(saved.stopped.is_some());
     assert!(saved.files.is_empty());
@@ -1008,7 +1015,7 @@ async fn a_folder_the_server_refuses_leaves_the_others_saved() {
         .map(|(id, name)| (id, name.to_owned()));
     let saved = accounts
         .core
-        .save_messages(messages.into(), folder.path())
+        .save_messages(messages.into(), folder.path(), std::future::pending())
         .await;
     assert_eq!(saved.missing, [itinerary]);
     assert_eq!(names_in(folder.path()), ["1.eml", "3.eml"]);
@@ -1025,7 +1032,11 @@ async fn a_message_the_server_fails_at_leaves_the_others_saved() {
     let (port, fetches) = imap_server(&[2]).await;
     on_an_imap_server(&accounts, port, vec![receipt, itinerary]).await;
     let folder = tempfile::tempdir().unwrap();
-    let save = |messages| accounts.core.save_messages(messages, folder.path());
+    let save = |messages| {
+        accounts
+            .core
+            .save_messages(messages, folder.path(), std::future::pending())
+    };
 
     let messages = [(itinerary, "2.eml"), (receipt, "1.eml")];
     let saved = save(messages.map(|(id, name)| (id, name.to_owned())).into()).await;
@@ -1036,6 +1047,42 @@ async fn a_message_the_server_fails_at_leaves_the_others_saved() {
     let saved = save(vec![(itinerary, "2.eml".to_owned()); 20]).await;
     assert_eq!(saved.missing.len(), 20);
     assert_eq!(fetches.load(Ordering::SeqCst), 9);
+}
+
+/// Cancel ends the wait for a server that doesn't answer. What is saved by
+/// then stays.
+#[tokio::test]
+async fn a_stopped_save_keeps_what_it_has() {
+    let accounts = accounts(tempfile::tempdir().unwrap()).await;
+    let receipt = accounts.message(accounts.pop3, "Receipt").await.unwrap();
+    let itinerary = accounts.message(accounts.pop3, "Itinerary").await.unwrap();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
+    tokio::spawn(async move {
+        let _silent = listener.accept().await;
+        drop(stop);
+        std::future::pending::<()>().await;
+    });
+    on_an_imap_server(&accounts, port, vec![receipt]).await;
+    let folder = tempfile::tempdir().unwrap();
+
+    let messages = vec![
+        (itinerary, "Itinerary.eml".into()),
+        (receipt, "Receipt.eml".into()),
+        (itinerary, "Next.eml".into()),
+    ];
+    let stop = async {
+        let _ = stopped.await;
+    };
+    let save = accounts.core.save_messages(messages, folder.path(), stop);
+    let saved = tokio::time::timeout(Duration::from_secs(20), save)
+        .await
+        .expect("it went on waiting");
+
+    assert_eq!(saved.files.len(), 1);
+    assert!(saved.missing.is_empty() && saved.stopped.is_none());
+    assert_eq!(names_in(folder.path()), ["Itinerary.eml"]);
 }
 
 /// With a lot of mail to save, a server that is away isn't waited for again
@@ -1057,7 +1104,11 @@ async fn a_server_that_is_away_is_given_up_on_once() {
     });
     on_an_imap_server(&accounts, port, vec![receipt]).await;
     let folder = tempfile::tempdir().unwrap();
-    let save = |messages| accounts.core.save_messages(messages, folder.path());
+    let save = |messages| {
+        accounts
+            .core
+            .save_messages(messages, folder.path(), std::future::pending())
+    };
 
     let saved = save(vec![(receipt, "Receipt.eml".into())]).await;
     assert_eq!(saved.missing, [receipt]);

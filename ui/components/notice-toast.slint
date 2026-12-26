@@ -44,7 +44,7 @@ export component NoticeToast inherits NoticeSurface {
     private property <string> action-label: Notice.action == "undo" ? @tr("Undo")
         : Notice.action == "open-draft" ? @tr("Open draft")
         : Notice.action == "allow-send" ? @tr("Allow")
-        : Notice.action == "cancel-allow" ? @tr("Cancel")
+        : Notice.action == "cancel-allow" || Notice.action == "cancel-save" ? @tr("Cancel")
         : "";
 
     height: max(48px, layout.preferred-height);

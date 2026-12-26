@@ -5,6 +5,7 @@
 use super::*;
 use crate::date_format::{self, DateStyle};
 use crate::mail::{ListedFor, MailTarget};
+use crate::undo::Ended;
 use flectar_mail_core::models::{ActionTarget, ForwardedMessage};
 use flectar_mail_core::{Core, SavedMessages};
 
@@ -114,20 +115,28 @@ impl Env {
             return;
         };
         let source = core.clone();
-        let request: documents::DocumentFuture<Vec<u8>> = Box::pin(async move {
-            source
-                .message_original(message.message_id)
-                .await
-                .map_err(|error| error.to_string())
+        let (stop, mut stopped) = tokio::sync::oneshot::channel();
+        // None once the user chose Cancel.
+        let request: documents::DocumentFuture<Option<Vec<u8>>> = Box::pin(async move {
+            tokio::select! {
+                biased;
+                _ = &mut stopped => Ok(None),
+                bytes = source.message_original(message.message_id) => {
+                    bytes.map(Some).map_err(|error| error.to_string())
+                }
+            }
         });
         let env = Rc::clone(self);
         // From its server this can take a while.
-        crate::undo::working();
+        let number = crate::undo::saving(stop);
         documents::run_request(&self.runtime, request, move |bytes| {
-            crate::undo::worked();
-            let bytes = match bytes {
-                Ok(bytes) => bytes,
-                Err(error) => return env.failed(error),
+            let told = match &bytes {
+                Ok(_) => Vec::new(),
+                Err(error) => vec![not_saved(error)],
+            };
+            crate::undo::ended(number, told);
+            let Ok(Some(bytes)) = bytes else {
+                return;
             };
             let request =
                 message_source::export(Arc::clone(&env.documents), core, message.subject, bytes);
@@ -172,36 +181,27 @@ impl Env {
                     )
                 })
                 .collect();
-            let request: documents::DocumentFuture<SavedMessages> =
-                Box::pin(async move { Ok(core.save_messages(names, &folder).await) });
-            let runtime = env.runtime.clone();
-            crate::undo::working();
-            documents::run_request(&runtime, request, move |saved| {
-                crate::undo::worked();
-                match saved {
-                    Ok(saved) => env.report(&messages, &saved),
-                    Err(error) => env.failed(error),
-                }
+            let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
+            let request: documents::DocumentFuture<SavedMessages> = Box::pin(async move {
+                let stop = async {
+                    let _ = stopped.await;
+                };
+                Ok(core.save_messages(names, &folder, stop).await)
+            });
+            let number = crate::undo::saving(stop);
+            documents::run_request(&env.runtime, request, move |saved| {
+                let told = match saved {
+                    Ok(saved) => outcome(&messages, &saved),
+                    Err(error) => vec![not_saved(&error)],
+                };
+                crate::undo::ended(number, told);
             });
         });
     }
 
-    fn report(&self, chosen: &[ForwardedMessage], saved: &SavedMessages) {
-        let Some(app) = self.app.upgrade() else {
-            return;
-        };
-        let message = outcome(chosen, saved);
-        if saved.files.len() == chosen.len() {
-            crate::undo::tell(&app, message);
-        } else {
-            crate::undo::warn(&app, message);
-        }
-    }
-
     fn failed(&self, error: String) {
         if let Some(app) = self.app.upgrade() {
-            let message = UiMessage::failed("Could not save the message: {}", error);
-            crate::undo::warn(&app, message);
+            crate::undo::warn(&app, not_saved(&error).text);
         }
     }
 
@@ -212,26 +212,27 @@ impl Env {
     }
 }
 
+/// How many messages a notice names.
+const MAX_NAMES: usize = 3;
+
+fn not_saved(error: &str) -> Ended {
+    Ended {
+        text: UiMessage::failed("Could not save the message: {}", error),
+        note: UiMessage::EMPTY,
+        stays: true,
+    }
+}
+
 /// What became of the messages `chosen`: how many are saved, and which ones
-/// could not be had.
-fn outcome(chosen: &[ForwardedMessage], saved: &SavedMessages) -> UiMessage {
-    let count = saved.files.len();
-    if let Some(error) = &saved.stopped {
-        return UiMessage::arguments(
-            "{} messages saved. Could not save the rest: {}",
-            count,
-            error,
-        );
-    }
-    if saved.missing.is_empty() {
-        return UiMessage::detail("{} messages saved.", count);
-    }
+/// could not be had. What two lines don't hold goes into a second notice.
+fn outcome(chosen: &[ForwardedMessage], saved: &SavedMessages) -> Vec<Ended> {
+    let mut lines = Vec::new();
     let names: Vec<_> = chosen.iter().map(told_name).collect();
     let mut uses = HashMap::new();
     for name in &names {
         *uses.entry(name).or_insert(0) += 1;
     }
-    let missing: Vec<_> = chosen
+    let mut missing: Vec<_> = chosen
         .iter()
         .zip(&names)
         .filter(|(message, _)| saved.missing.contains(&message.message_id))
@@ -241,11 +242,34 @@ fn outcome(chosen: &[ForwardedMessage], saved: &SavedMessages) -> UiMessage {
             _ => name.clone(),
         })
         .collect();
-    UiMessage::arguments(
-        "{} messages saved. Could not fetch: {}",
-        count,
-        missing.join(", "),
-    )
+    if !missing.is_empty() {
+        let count = missing.len();
+        if count > MAX_NAMES {
+            missing.truncate(MAX_NAMES);
+            missing.push("…".to_owned());
+        }
+        lines.push(UiMessage::arguments(
+            "{} messages could not be fetched: {}",
+            count,
+            missing.join(", "),
+        ));
+    }
+    if let Some(error) = &saved.stopped {
+        lines.push(UiMessage::detail("Could not save the rest: {}", error));
+    }
+    let stays = !lines.is_empty();
+    if !saved.files.is_empty() || lines.is_empty() {
+        let count = saved.files.len();
+        lines.insert(0, UiMessage::detail("{} messages saved.", count));
+    }
+    lines
+        .chunks(2)
+        .map(|lines| Ended {
+            text: lines[0].clone(),
+            note: lines.get(1).cloned().unwrap_or_default(),
+            stays,
+        })
+        .collect()
 }
 
 /// How the notice names a message it couldn't save: by its subject, as its
@@ -293,39 +317,59 @@ mod tests {
             ..SavedMessages::default()
         };
         assert_eq!(
-            outcome(&chosen, &saved).english(),
-            format!("0 messages saved. Could not fetch: Re Plan ({second}), Lunch")
+            outcome(&chosen, &saved)[0].text.english(),
+            format!("2 messages could not be fetched: Re Plan ({second}), Lunch")
         );
     }
 
     #[test]
-    fn the_outcome_names_the_messages_that_could_not_be_had() {
-        let chosen = [message(1, "Invoice"), message(2, "Trip"), message(3, "Lunch")];
-        let file = |id: i64| (id, std::path::PathBuf::from(format!("{id}.eml")));
-        let all = SavedMessages {
-            files: vec![file(1), file(2), file(3)],
-            ..SavedMessages::default()
+    fn the_outcome_names_a_few_of_the_messages_that_could_not_be_had() {
+        let names = ["Invoice", "Trip", "Lunch", "Rent", "Plan"];
+        let chosen: Vec<_> = (1..)
+            .zip(names)
+            .map(|(id, name)| message(id, name))
+            .collect();
+        let told = |saved: &[i64], missing: &[i64], full: bool| {
+            let file = |id: &i64| (*id, std::path::PathBuf::new());
+            let saved = SavedMessages {
+                files: saved.iter().map(file).collect(),
+                missing: missing.to_vec(),
+                stopped: full
+                    .then(|| flectar_mail_core::error::CoreError::Other("the disk is full".into())),
+            };
+            outcome(&chosen, &saved)
+                .into_iter()
+                .map(|told| (told.text.english(), told.note.english(), told.stays))
+                .collect::<Vec<_>>()
         };
-        assert_eq!(outcome(&chosen, &all).english(), "3 messages saved.");
-        let some = SavedMessages {
-            files: vec![file(2)],
-            missing: vec![1, 3],
-            stopped: None,
-        };
+        let says = |text: &str, note: &str, stays| (text.to_owned(), note.to_owned(), stays);
+        let full = "Could not save the rest: the disk is full";
+
+        let all = [1, 2, 3, 4, 5];
         assert_eq!(
-            outcome(&chosen, &some).english(),
-            "1 messages saved. Could not fetch: Invoice, Lunch"
+            told(&all, &[], false),
+            [says("5 messages saved.", "", false)]
         );
-        let full = SavedMessages {
-            files: vec![file(1)],
-            missing: Vec::new(),
-            stopped: Some(flectar_mail_core::error::CoreError::Other(
-                "the disk is full".into(),
-            )),
-        };
+        // After Cancel.
         assert_eq!(
-            outcome(&chosen, &full).english(),
-            "1 messages saved. Could not save the rest: the disk is full"
+            told(&[], &[], false),
+            [says("0 messages saved.", "", false)]
+        );
+        let two = "2 messages could not be fetched: Invoice, Lunch";
+        assert_eq!(
+            told(&[2, 4, 5], &[1, 3], false),
+            [says("3 messages saved.", two, true)]
+        );
+        let most = "4 messages could not be fetched: Invoice, Trip, Lunch, …";
+        assert_eq!(
+            told(&[5], &[1, 2, 3, 4], false),
+            [says("1 messages saved.", most, true)]
+        );
+        assert_eq!(told(&[], &[1, 3], false), [says(two, "", true)]);
+        assert_eq!(told(&[], &[], true), [says(full, "", true)]);
+        assert_eq!(
+            told(&[2], &[1, 3], true),
+            [says("1 messages saved.", two, true), says(full, "", true)]
         );
     }
 }

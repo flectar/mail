@@ -1487,9 +1487,11 @@ reading as a file, as it arrived: an encrypted message stays encrypted, and a
 copy of mail sent from here keeps who it was blind copied to. On the desktop
 the list's **More** menu and right-click menu have it too. For more than one
 message it asks for a folder and saves a file for each, all the messages of a
-conversation included, while you go on. The files are named by their subjects,
-and one that would have the name of another gets a number. At the end a notice
-says how many were saved and which ones it couldn't get from their server.
+conversation included, while you go on. A notice says that it's saving, and
+**Cancel** there stops it and keeps the files saved so far. The files are named
+by their subjects, and one that would have the name of another gets a number. At
+the end a notice says how many were saved, how many it couldn't get from their
+server, and the names of the first three of those.
 
 A message that carries another message inside it, forwarded inline or as an
 attachment, or returned by a bounce, shows that message below its own text,

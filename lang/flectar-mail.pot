@@ -2337,22 +2337,27 @@ msgid "Could not save the message: {}"
 msgstr ""
 
 #: ui/app.slint
+#: ui/components/account-mail-preferences.slint
+#: ui/dialogs/oauth-setup-dialog.slint
+#: ui/network.slint
+msgid "Saving…"
+msgstr ""
+
+#: ui/app.slint
 msgid "{0} message saved."
 msgid_plural "{0} messages saved."
 msgstr[0] ""
 msgstr[1] ""
 
 #: ui/app.slint
-msgid "{0} message saved. Could not fetch: {1}"
-msgid_plural "{0} messages saved. Could not fetch: {1}"
+msgid "{0} message could not be fetched: {1}"
+msgid_plural "{0} messages could not be fetched: {1}"
 msgstr[0] ""
 msgstr[1] ""
 
 #: ui/app.slint
-msgid "{0} message saved. Could not save the rest: {1}"
-msgid_plural "{0} messages saved. Could not save the rest: {1}"
-msgstr[0] ""
-msgstr[1] ""
+msgid "Could not save the rest: {}"
+msgstr ""
 
 #: ui/app.slint
 msgid "This name is too long. Use up to {} characters."
@@ -5654,12 +5659,6 @@ msgstr ""
 
 #: ui/components/account-mail-preferences.slint
 msgid "Senders from other domains get no reply."
-msgstr ""
-
-#: ui/components/account-mail-preferences.slint
-#: ui/dialogs/oauth-setup-dialog.slint
-#: ui/network.slint
-msgid "Saving…"
 msgstr ""
 
 #: ui/components/account-mail-preferences.slint

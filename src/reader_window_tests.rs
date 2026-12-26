@@ -1821,11 +1821,13 @@ fn messages_save_as_files_from_the_readers_and_the_list() {
     message_files::save_chosen(targets);
     let notice = inbox.app.global::<Notice>();
     until(&inbox, &events, || {
-        notice.get_message().key == "{} messages saved. Could not fetch: {}"
+        notice.get_message().key == "{} messages saved."
     });
-    let told = notice.get_message();
-    assert_eq!(told.argument, "2");
-    assert_eq!(told.second_argument, "Lunch on Friday");
+    assert_eq!(notice.get_message().argument, "2");
+    let missing = notice.get_note_message();
+    assert_eq!(missing.key, "{} messages could not be fetched: {}");
+    assert_eq!(missing.argument, "1");
+    assert_eq!(missing.second_argument, "Lunch on Friday");
     for (id, name) in messages {
         assert_eq!(read(name), original(id));
     }
