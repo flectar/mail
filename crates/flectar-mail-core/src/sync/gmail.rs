@@ -4773,7 +4773,7 @@ async fn send_prepared_draft(
     }
     let message_id = prepared.message_id.clone();
     ctx.db
-        .write(move |conn| repo::sent_drafts::note_handed(conn, action_id, &message_id))
+        .write_durable(move |tx| repo::sent_drafts::note_handed(tx, action_id, &message_id))
         .await?;
     let sent = send_out(
         api,
