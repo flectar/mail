@@ -178,7 +178,8 @@ import { ThemeDraft } from "components/theme-editor.slint";
 import { MailView } from "views/mail-view.slint";
 export { MessageColors } from "message-colors.slint";
 import { MessageColors } from "message-colors.slint";
-export { FilesUi, FileRow, OperationRow } from "views/files-view.slint";
+export { FilesUi, FileRow } from "views/files-view.slint";
+export { OperationRow } from "views/transfers-page.slint";
 export { FileDay, FileWords } from "file-words.slint";
 import { FilesView, FilesUi } from "views/files-view.slint";
 import { ContactsView } from "views/contacts-view.slint";
@@ -1291,7 +1292,7 @@ export global I18n {
         if (key == "{} attachments · synchronized mail") { return @tr("{n} attachment · synchronized mail" | "{n} attachments · synchronized mail" % round(argument.to-float())); }
         if (key == "{} items · search covers this folder") { return @tr("{n} item · search covers this folder" | "{n} items · search covers this folder" % round(argument.to-float())); }
         if (key == "{} items") { return @tr("{n} item" | "{n} items" % round(argument.to-float())); }
-        if (key == "Queued operation #{}. Reconnect and review it in Transfers.") { return @tr("Queued operation #{}. Reconnect and review it in Transfers.", argument); }
+        if (key == "This change waits for a connection. Once you are online again, resume it in Transfers.") { return @tr("This change waits for a connection. Once you are online again, resume it in Transfers."); }
         if (key == "Indexed {} cached text attachments. Text, JSON and XML up to 1 MiB are supported; other formats remain searchable by metadata.") { return @tr("Indexed {n} cached text attachment. Text, JSON and XML up to 1 MiB are supported; other formats remain searchable by metadata." | "Indexed {n} cached text attachments. Text, JSON and XML up to 1 MiB are supported; other formats remain searchable by metadata." % round(argument.to-float())); }
         if (key == "Offline copy may now be removed when cache space is needed.") { return @tr("Offline copy may now be removed when cache space is needed."); }
         if (key == "File is available offline.") { return @tr("File is available offline."); }
@@ -1303,6 +1304,11 @@ export global I18n {
         if (key == "File copied to the selected storage space.") { return @tr("File copied to the selected storage space."); }
         if (key == "File updated.") { return @tr("File updated."); }
         if (key == "Cancelled. Refresh storage before retrying; a server change may have completed.") { return @tr("Cancelled. Refresh storage before retrying; a server change may have completed."); }
+        if (key == "The storage has changed in the meantime. Dismiss this and make the change again.") { return @tr("The storage has changed in the meantime. Dismiss this and make the change again."); }
+        if (key == "Files couldn't check what is in this folder now. Dismiss this and delete the folder while connected.") { return @tr("Files couldn't check what is in this folder now. Dismiss this and delete the folder while connected."); }
+        if (key == "The app was closed before the server answered.") { return @tr("The app was closed before the server answered."); }
+        if (key == "Cancelled before the server answered.") { return @tr("Cancelled before the server answered."); }
+        if (key == "The upload was interrupted before it was sent. Choose the file again.") { return @tr("The upload was interrupted before it was sent. Choose the file again."); }
         if (key == "Mail is still starting. Try again shortly.") { return @tr("Mail is still starting. Try again shortly."); }
         if (key == "Enter file sizes as whole bytes between 0 and 4294967295.") { return @tr("Enter file sizes as whole bytes between 0 and 4294967295."); }
         if (key == "This file is too large to preview. Download it to view locally.") { return @tr("This file is too large to preview. Download it to view locally."); }
@@ -2235,6 +2241,9 @@ export component AppWindow inherits Window {
     private property <color> page-bg: AppTheme.page-bg;
     private property <color> surface: AppTheme.surface;
     private property <color> surface-raised: AppTheme.surface-raised;
+    // What the cards of Settings and of the files' transfers stand on.
+    private property <color> card-ground: SettingsMetrics.boxed-cards ? root.surface : root.surface-raised;
+    private property <bool> transfers-shown: root.active_view == "files" && FilesUi.transfers-open;
     private property <color> sidebar-bg: AppTheme.sidebar-bg;
     private property <color> control-bg: AppTheme.control-bg;
     private property <color> muted-control-bg: AppTheme.muted-control-bg;
@@ -4618,12 +4627,12 @@ export component AppWindow inherits Window {
             : root.display_scope_title;
         background-color: root.tab-strip-bg;
         // The active tab opens into what lies under the strip: the raised
-        // surface across Settings, the plain one across every workspace, and
-        // the layer of a look that has one of its own there. The transfers
-        // of the files cover that layer as they cover the workspace.
+        // surface across Settings and the transfers of the files, the plain
+        // one across every workspace, and the layer of a look that has one of
+        // its own there, which the transfers cover.
         active-tab-background: TabStripMetrics.layered
-            ? (root.active_view == "files" && FilesUi.transfers-open ? root.surface : TabStripMetrics.layer)
-            : root.settings-open ? (SettingsMetrics.boxed-cards ? root.surface : root.surface-raised) : root.surface;
+            ? (root.transfers-shown ? root.card-ground : TabStripMetrics.layer)
+            : root.settings-open || root.transfers-shown ? root.card-ground : root.surface;
         // Tabs that stand in a track of the look's own take the fill under
         // the pointer and the rule between two tabs from the look, which
         // knows what shows on its track.

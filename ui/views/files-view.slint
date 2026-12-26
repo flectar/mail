@@ -28,6 +28,7 @@ import { FormCard } from "../components/form-card.slint";
 import { FormTitle, Icons, PressSurface } from "../look.slint";
 import { FormAnswers } from "../look-parts.slint";
 import { FileDay, FileWords } from "../file-words.slint";
+import { OperationRow, TransfersPage } from "transfers-page.slint";
 import { OAuthBrowserHelp } from "../components/oauth-browser-help.slint";
 
 export struct FileRow {
@@ -50,16 +51,18 @@ export struct FileRow {
     shortcut: bool, foreign: bool,
     created: string, modified: string, accessed: string, executable: bool, subscribed: bool,
 }
-// A change to stored files, as Transfers lists it. `action` and `state` are
-// codes that FileWords puts into words, and `description` names the folder
-// and the file.
-export struct OperationRow {id:string,action:string,description:string,state:string,error:string,bytes:string}
 export global FilesUi {
     in-out property <bool> setup-open: false;
     in-out property <bool> navigation-open: false;
     callback context-changed;
     in-out property <[OperationRow]> operations;
     in-out property <bool> transfers-open: false;
+    // One of them needs review.
+    in-out property <bool> review-needed: false;
+    // The change whose buttons get the focus once the number rises, or none
+    // for the page itself.
+    in-out property <string> transfer-focus;
+    in-out property <int> transfer-focus-revision: 0;
     in-out property <int> collision:0;
     in-out property <int> file-kind:0;
     in-out property <int> file-sort:0;
@@ -117,6 +120,9 @@ export global FilesUi {
     in-out property <bool> preview-is-image: false;
     in-out property <bool> preview-open: false;
     in-out property <bool> activity-open: false;
+    // Details and previews share the detail pane; this decides which one the
+    // details toggle in its title row switches to.
+    in-out property <bool> showing-details: false;
     in-out property <string> dialog;
     // How many waiting changes disconnecting OneDrive would drop, which the
     // "disconnect" dialog asks about.
@@ -337,9 +343,6 @@ export component FilesView inherits Rectangle {
     );
     private property <bool> list-visible: !root.single-surface || !FilesUi.preview-open;
     private property <bool> detail-visible: !root.single-surface || FilesUi.preview-open;
-    // Details and previews share the detail pane; this decides which one the
-    // details toggle in its title row switches to.
-    private property <bool> showing-details: false;
     private property <string> search-text: FilesUi.query;
     private property <bool> search-pending: false;
     // A phone's navigation along the bottom of the window covers the bottom
@@ -404,7 +407,7 @@ export component FilesView inherits Rectangle {
         }
     }
     function show(action: string, index: string) {
-        root.showing-details = action == "details";
+        FilesUi.showing-details = action == "details";
         FilesUi.command(action, index, "");
     }
     // The line under a file's name.
@@ -515,8 +518,8 @@ export component FilesView inherits Rectangle {
         key-pressed(event) => {
             if event.text == Key.Escape {
                 if root.navigation-open { root.navigation-open = false; return accept; }
-                if FilesUi.preview-open { FilesUi.preview-open = false; if FilesUi.busy { FilesUi.command("cancel", "", ""); } FilesUi.command("release-preview", "", ""); return accept; }
                 if FilesUi.transfers-open { FilesUi.transfers-open = false; return accept; }
+                if FilesUi.preview-open { FilesUi.preview-open = false; if FilesUi.busy { FilesUi.command("cancel", "", ""); } FilesUi.command("release-preview", "", ""); return accept; }
                 if FilesUi.dialog != "" { FilesUi.dialog = ""; return accept; }
                 if root.setup { root.setup = false; return accept; }
             }
@@ -818,7 +821,7 @@ export component FilesView inherits Rectangle {
                 }
                 // On phones, Upload and New folder leave the toolbar for one
                 // floating "+", like the mail and contacts create actions.
-                if root.compact && !FilesUi.attachments : Rectangle {
+                if root.compact && !FilesUi.attachments && FilesUi.connected : Rectangle {
                     x: parent.width - self.width - 16px;
                     // Above the status line, riding along as the navigation
                     // slides.
@@ -902,7 +905,7 @@ export component FilesView inherits Rectangle {
                     leading-clicked => { FilesUi.preview-open = false; if FilesUi.busy { FilesUi.command("cancel", "", ""); } FilesUi.command("release-preview", "", ""); }
                     if !FilesUi.activity-open && root.selected-row.directory : Button { width: self.content-width; text: @tr("Open folder"); enabled: !FilesUi.busy && root.selected-row.readable; clicked => { FilesUi.command("enter", "", ""); } }
                     if !FilesUi.activity-open && !root.selected-row.directory : ToolbarIconButton { grouped: !root.compact; joined-after: true; group-spacing: ToolbarMetrics.spacing; icon-color: AppTheme.secondary; icon: Icons.download; tooltip-text: @tr("Download"); interactive: !FilesUi.busy && root.selected-row.readable; clicked => { FilesUi.command("download", "", ""); } }
-                    if !FilesUi.activity-open && FilesUi.attachments && !root.selected-row.directory : ToolbarIconButton { grouped: !root.compact; joined-before: true; group-spacing: ToolbarMetrics.spacing; icon-color: AppTheme.secondary; icon: Icons.info; tooltip-text: root.showing-details ? @tr("Preview") : @tr("Details"); active: root.showing-details; interactive: !FilesUi.busy; clicked => { root.show(root.showing-details ? "preview" : "details", ""); } }
+                    if !FilesUi.activity-open && FilesUi.attachments && !root.selected-row.directory : ToolbarIconButton { grouped: !root.compact; joined-before: true; group-spacing: ToolbarMetrics.spacing; icon-color: AppTheme.secondary; icon: Icons.info; tooltip-text: FilesUi.showing-details ? @tr("Preview") : @tr("Details"); active: FilesUi.showing-details; interactive: !FilesUi.busy; clicked => { root.show(FilesUi.showing-details ? "preview" : "details", ""); } }
                     if !FilesUi.activity-open && !FilesUi.attachments : ToolbarIconButton { grouped: !root.compact; joined-before: !root.selected-row.directory; group-spacing: ToolbarMetrics.spacing; icon-color: AppTheme.secondary; icon: Icons.kebab-horizontal; tooltip-text: @tr("Manage"); interactive: !FilesUi.busy; clicked => { FilesUi.dialog = "manage"; } }
                     if !root.single-surface : ToolbarIconButton { grouped: true; icon-color: AppTheme.secondary; icon: Icons.x; tooltip-text: @tr("Close"); clicked => { FilesUi.preview-open = false; if FilesUi.busy { FilesUi.command("cancel", "", ""); } FilesUi.command("release-preview", "", ""); } }
                 }
@@ -1183,7 +1186,18 @@ export component FilesView inherits Rectangle {
                 }
                 if !FilesUi.account-is-microsoft : VerticalBox {
                     alignment: start; padding: 0px; spacing: 8px;
-                    Select { height: LayoutMetrics.medium-control-height; vertical-stretch: 0; accessible-label: @tr("Server storage"); model: ["JMAP", "WebDAV"]; current-index: FilesUi.webdav ? 1 : 0; enabled: !FilesUi.busy; selected(value) => { FilesUi.webdav = self.current-index == 1; } }
+                    Select {
+                        height: LayoutMetrics.medium-control-height; vertical-stretch: 0;
+                        accessible-label: @tr("Server storage");
+                        model: ["JMAP", "WebDAV"];
+                        current-index: FilesUi.webdav ? 1 : 0;
+                        enabled: !FilesUi.busy;
+                        // A choice ends the binding above, and another account
+                        // can have another storage.
+                        property <bool> webdav: FilesUi.webdav;
+                        changed webdav => { self.current-index = self.webdav ? 1 : 0; }
+                        selected(value) => { FilesUi.webdav = self.current-index == 1; }
+                    }
                     LineEdit { text <=> FilesUi.endpoint; input-label: @tr("Storage URL"); placeholder-text: FilesUi.webdav ? "https://mail.example.com/dav/file/username/" : "https://mail.example.com"; enabled: !FilesUi.busy; horizontal-stretch: 1; }
                 }
             }
@@ -1237,34 +1251,22 @@ export component FilesView inherits Rectangle {
             FilesUi.dialog = "";
         }
     }
-    if FilesUi.transfers-open : Rectangle {
+    if FilesUi.transfers-open : TransfersPage {
         y: 0px; height: parent.height - root.navigation-cover;
-        background: AppTheme.surface;
-        InputShield { }
-        if WindowChrome.controls-visible : WindowDragArea { y: 0px; width: parent.width; height: WindowChrome.band-height; }
-        VerticalBox {
-            padding: 16px; padding-bottom: 16px + root.end-cover - root.navigation-cover; spacing: 12px;
-            HorizontalBox {Text {text:@tr("Transfers and operations");color:AppTheme.heading;font-size:TypeScale.title;wrap:word-wrap;horizontal-stretch:1;} Button {text:@tr("Close");clicked=>{FilesUi.transfers-open=false;}}}
-            Text {text:@tr("Interrupted changes need review before retrying. Refresh storage and inspect the destination first.");wrap:word-wrap;color:AppTheme.secondary;}
-            ListView {
-                for operation in FilesUi.operations : VerticalBox {
-                    padding: 8px; spacing: 8px;
-                    Text {text:FileWords.operation-line(operation.id, operation.action, operation.description, operation.state, operation.bytes);color:AppTheme.heading;wrap:word-wrap;}
-                    Text {text:operation.error;wrap:word-wrap;color:AppTheme.secondary;}
-                    if operation.state=="queued" : ActionButtons {
-                        compact: root.compact;
-                        actions: [{text:@tr("Resume"),primary:false,enabled:!FilesUi.busy},{text:@tr("Dismiss"),primary:false,enabled:!FilesUi.busy}];
-                        clicked(index)=>{FilesUi.command(index==0?"retry-operation":"cancel-operation",operation.id,"");}
-                    }
-                    if operation.state=="uncertain" : ActionButtons {
-                        compact: root.compact;
-                        actions: [{text:@tr("Dismiss"),primary:false,enabled:!FilesUi.busy},{text:@tr("Reviewed as completed"),primary:false,enabled:!FilesUi.busy}];
-                        clicked(index)=>{FilesUi.command(index==0?"cancel-operation":"resolve-operation",operation.id,"");}
-                    }
-                }
-            }
-            Text {text:FilesUi.status;wrap:word-wrap;color:AppTheme.secondary;}
+        compact: root.compact;
+        end-room: root.end-cover - root.navigation-cover;
+        operations: FilesUi.operations;
+        review-needed: FilesUi.review-needed;
+        busy: FilesUi.busy;
+        progress: FilesUi.transfer-status;
+        focus-entry: FilesUi.transfer-focus;
+        focus-revision: FilesUi.transfer-focus-revision;
+        command(action, id) => {
+            FilesUi.command(action, id, "");
+            // Then the entry says that it needs review.
+            if action == "cancel" { FilesUi.command("transfers", id, ""); }
         }
+        close => { FilesUi.transfers-open = false; files-focus.focus(); }
     }
     }
 }

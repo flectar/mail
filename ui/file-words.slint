@@ -81,12 +81,12 @@ export global FileWords {
         return state;
     }
 
-    // A change's line in Transfers: its number, what it is, the folder and
-    // the file, where it stands, and how much of it was sent (`bytes` is
-    // empty before any was).
-    public pure function operation-line(id: string, action: string, description: string, state: string, bytes: string) -> string {
-        let line = @tr("a change to stored files in the list of transfers: its number, what it is, the file, and where it stands" => "#{0} · {1} · {2} · {3}", id, FileWords.operation(action), description, FileWords.operation-state(state));
-        if bytes == "" { return line; }
-        return @tr("a change's line in the list of transfers, then how much of it was sent" => "{0} · {1}", line, bytes);
+    // What stands under a file's name in Transfers: what the change is, its
+    // folder and where it stands, and how much of it was sent (`sent` is empty
+    // before any was).
+    public pure function operation-line(action: string, folder: string, state: string, sent: string) -> string {
+        let line = @tr("a change to stored files in the list of transfers: what it is, the folder, and where it stands" => "{0} · {1} · {2}", FileWords.operation(action), folder, FileWords.operation-state(state));
+        if sent == "" { return line; }
+        return @tr("a change's line in the list of transfers, then how much of it was sent" => "{0} · {1}", line, sent);
     }
 }

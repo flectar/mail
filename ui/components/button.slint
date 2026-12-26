@@ -53,6 +53,8 @@ export component Button inherits Rectangle {
     out property <bool> focus-visible: keyboard.focus-visible;
     out property <bool> has-focus: keyboard.has-focus;
     callback clicked;
+    // After a `focus()` that follows a click (focus-visible-scope.slint).
+    public function pointer-activated() { keyboard.pointer-activated(); }
 
     height: LayoutMetrics.medium-control-height;
     // A layout gives it room for its whole label, unless the label may wrap or

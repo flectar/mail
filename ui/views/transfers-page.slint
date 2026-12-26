@@ -1,0 +1,326 @@
+import { ScrollView } from "../scroll-view.slint";
+import { AppTheme, LayoutMetrics, SettingsMetrics, ToolbarMetrics } from "../design-system.slint";
+import { TypeScale } from "../typography.slint";
+import { Button } from "../components/button.slint";
+import { ToolbarIconButton } from "../components/controls.slint";
+import { InputShield } from "../components/input-shield.slint";
+import { WorkspaceTitleRow } from "../components/workspace-layout.slint";
+import { WindowChrome, WindowDragArea } from "../window-chrome.slint";
+import { CardSurface, Icons } from "../look.slint";
+import { FileWords } from "../file-words.slint";
+
+// A change to stored files, as Transfers lists it. `action` and `state` are
+// codes that FileWords puts into words, and `error` says why it still waits
+// or didn't go through.
+export struct OperationRow {
+    id: string, action: string, folder: string, name: string,
+    state: string, error: string, bytes: string,
+}
+
+// What can be done with a change: its label, and its command in
+// src/files_controller.rs.
+struct TransferAction { label: string, command: string }
+
+global TransferActions {
+    public pure function of(state: string) -> [TransferAction] {
+        if state == "queued" { return [{ label: @tr("Dismiss"), command: "cancel-operation" }, { label: @tr("Resume"), command: "retry-operation" }]; }
+        if state == "uncertain" { return [{ label: @tr("Dismiss"), command: "cancel-operation" }, { label: @tr("Reviewed as completed"), command: "resolve-operation" }]; }
+        if state == "running" { return [{ label: @tr("Cancel"), command: "cancel" }]; }
+        return [];
+    }
+    public pure function offers(state: string, command: string) -> bool {
+        return command != "" && (root.of(state)[0].command == command || root.of(state)[1].command == command);
+    }
+}
+
+// One of a change's buttons.
+component ActionButton inherits Button {
+    in property <TransferAction> action;
+    // The file or folder the change is about.
+    in property <string> name;
+    in property <bool> takes-focus;
+    // The focus comes from a click, which leaves no ring.
+    in property <bool> quietly;
+    callback focus-taken;
+    callback picked(by-pointer: bool);
+    text: root.action.label;
+    // A screen reader hears which file it is for.
+    accessible-label: root.name == "" ? root.action.label : @tr("{}, {}", root.action.label, root.name);
+    // A new list replaces the buttons, maybe only after the old one here has
+    // taken the focus. So only a new one says that it has it.
+    init => { if root.takes-focus { root.take-focus(); root.focus-taken(); } }
+    changed takes-focus => { if root.takes-focus { root.take-focus(); } }
+    clicked => { root.picked(root.has-focus && !root.focus-visible); }
+
+    function take-focus() {
+        root.focus();
+        if root.quietly { root.pointer-activated(); }
+    }
+}
+
+// A change's buttons at the end of its text, each as wide as its label.
+component ActionsBeside inherits HorizontalLayout {
+    in property <OperationRow> operation;
+    in property <bool> enabled;
+    // The focus comes to the button for `focus-command`, or else to the first.
+    in property <bool> takes-focus;
+    in property <string> focus-command;
+    in property <bool> quietly;
+    callback chosen(command: string, by-pointer: bool);
+    callback focus-taken;
+
+    spacing: 8px;
+    for action[index] in TransferActions.of(root.operation.state) : ActionButton {
+        width: max(self.min-width, self.content-width);
+        action: action;
+        name: root.operation.name;
+        enabled: root.enabled || action.command == "cancel";
+        takes-focus: root.takes-focus && (root.focus-command == "" ? index == 0 : action.command == root.focus-command);
+        focus-taken => { root.focus-taken(); }
+        quietly: root.quietly;
+        picked(by-pointer) => { root.chosen(action.command, by-pointer); }
+    }
+}
+
+// A change's buttons below its text on a phone. They share the width while
+// their labels fit, and stand one under another when they don't, with the
+// last one on top.
+component ActionsBelow inherits Rectangle {
+    in property <OperationRow> operation;
+    in property <bool> enabled;
+    in property <bool> takes-focus;
+    in property <string> focus-command;
+    in property <bool> quietly;
+    callback chosen(command: string, by-pointer: bool);
+    callback focus-taken;
+
+    private property <[TransferAction]> actions: TransferActions.of(root.operation.state);
+    private property <length> widest: max(first-label.preferred-width, last-label.preferred-width) + 2 * LayoutMetrics.button-padding;
+    private property <bool> stacked: root.width < root.actions.length * (root.widest + 8px) - 8px;
+
+    height: root.stacked ? root.actions.length * (LayoutMetrics.touch-target + 8px) - 8px : LayoutMetrics.touch-target;
+
+    first-label := Text { visible: false; text: root.actions[0].label; font-size: TypeScale.body; font-weight: 600; accessible-role: none; }
+    last-label := Text { visible: false; text: root.actions[root.actions.length - 1].label; font-size: TypeScale.body; font-weight: 600; accessible-role: none; }
+
+    if !root.stacked : HorizontalLayout {
+        width: root.width;
+        spacing: 8px;
+        for action[index] in root.actions : ActionButton {
+            width: (root.width + 8px) / root.actions.length - 8px;
+            height: LayoutMetrics.touch-target;
+            action: action;
+            name: root.operation.name;
+            enabled: root.enabled || action.command == "cancel";
+            takes-focus: root.takes-focus && (root.focus-command == "" ? index == 0 : action.command == root.focus-command);
+            focus-taken => { root.focus-taken(); }
+            quietly: root.quietly;
+            picked(by-pointer) => { root.chosen(action.command, by-pointer); }
+        }
+    }
+    if root.stacked : VerticalLayout {
+        width: root.width;
+        spacing: 8px;
+        for place in root.actions.length : ActionButton {
+            height: LayoutMetrics.touch-target;
+            action: root.actions[root.actions.length - 1 - place];
+            name: root.operation.name;
+            enabled: root.enabled || self.action.command == "cancel";
+            takes-focus: root.takes-focus && (root.focus-command == "" ? place == 0 : self.action.command == root.focus-command);
+            focus-taken => { root.focus-taken(); }
+            quietly: root.quietly;
+            picked(by-pointer) => { root.chosen(self.action.command, by-pointer); }
+        }
+    }
+}
+
+// The changes to stored files that went to their server, and those that still
+// wait or need a look, over the whole view.
+export component TransfersPage inherits Rectangle {
+    in property <bool> compact;
+    in property <length> end-room;
+    in property <[OperationRow]> operations;
+    // An interrupted change may have happened, so the page says what to do.
+    in property <bool> review-needed;
+    in property <bool> busy;
+    // How far the change being sent has come.
+    in property <string> progress;
+    // The entry the focus goes to once `focus-revision` rises, or none for
+    // the page itself.
+    in property <string> focus-entry;
+    in property <int> focus-revision;
+    callback command(action: string, id: string);
+    callback close;
+
+    private property <length> side: root.compact ? 16px : 24px;
+    private property <length> column-width: root.compact ? root.width - 2 * root.side : min(920px, root.width - 2 * root.side);
+    private property <string> wanted;
+    // The button that was pressed last.
+    private property <string> pressed-command;
+    private property <string> pressed-id;
+    private property <bool> pressed-by-pointer;
+
+    // The ground a page of Settings has behind its cards.
+    background: SettingsMetrics.boxed-cards ? AppTheme.surface : AppTheme.surface-raised;
+
+    changed focus-revision => {
+        root.wanted = root.focus-entry;
+        if root.wanted == "" { page.focus(); }
+    }
+
+    InputShield { }
+    if WindowChrome.controls-visible : WindowDragArea { y: 0px; width: parent.width; height: WindowChrome.band-height; }
+    page := FocusScope {
+        init => { self.focus(); }
+        // A key that is held down stops at the button it was meant for.
+        capture-key-pressed(event) => {
+            root.wanted = "";
+            if event.repeat && (event.text == Key.Return || event.text == Key.Space) { return accept; }
+            reject
+        }
+        key-pressed(event) => {
+            if event.text == Key.Escape { root.close(); return accept; }
+            reject
+        }
+
+        VerticalLayout {
+            padding-top: root.compact ? 12px
+                : ToolbarMetrics.capsules ? (LayoutMetrics.desktop-mail-toolbar-height - LayoutMetrics.touch-target) / 2 : 24px;
+            spacing: 16px;
+
+            Rectangle {
+                height: LayoutMetrics.touch-target;
+                WorkspaceTitleRow {
+                    width: root.column-width;
+                    title: @tr("Transfers and operations");
+                    show-leading: root.compact;
+                    grouped: !root.compact;
+                    leading-icon: Icons.arrow-left;
+                    leading-tooltip: @tr("Back to files");
+                    leading-clicked => { root.close(); }
+                    if !root.compact : ToolbarIconButton {
+                        grouped: true;
+                        icon-color: AppTheme.secondary;
+                        icon: Icons.x;
+                        tooltip-text: @tr("Close");
+                        clicked => { root.close(); }
+                    }
+                }
+            }
+
+            if root.operations.length == 0 : VerticalLayout {
+                vertical-stretch: 1;
+                alignment: center;
+                padding: 24px;
+                padding-bottom: 24px + root.end-room;
+                spacing: 12px;
+                Image { source: Icons.history; height: 40px; image-fit: contain; colorize: AppTheme.muted; }
+                Text { text: @tr("No transfers yet"); color: AppTheme.heading; font-weight: 600; font-size: TypeScale.body; horizontal-alignment: center; wrap: word-wrap; }
+            }
+
+            if root.operations.length > 0 : scroll := ScrollView {
+                mouse-drag-pan-enabled: root.compact;
+                content-width: self.visible-width;
+                VerticalLayout {
+                    x: (scroll.visible-width - self.width) / 2;
+                    width: root.column-width;
+                    alignment: start;
+                    padding-bottom: 24px + root.end-room;
+                    spacing: 16px;
+                    if root.review-needed : Text {
+                        text: @tr("A change that needs review may have gone through. Look in your storage before you make it again.");
+                        color: AppTheme.secondary;
+                        font-size: TypeScale.secondary;
+                        wrap: word-wrap;
+                    }
+                    CardSurface {
+                        height: entries.preferred-height;
+                        fill: AppTheme.surface;
+                        edge: SettingsMetrics.boxed-cards ? AppTheme.border : AppTheme.border-subtle;
+                        entries := VerticalLayout {
+                            padding-top: 4px;
+                            padding-bottom: 4px;
+                            for operation[index] in root.operations : entry := VerticalLayout {
+                                property <bool> sending: operation.state == "running";
+                                if index > 0 : Rectangle { height: SettingsMetrics.row-line-width; background: AppTheme.border-subtle; }
+                                HorizontalLayout {
+                                    padding-left: 16px;
+                                    padding-right: 16px;
+                                    padding-top: 12px;
+                                    padding-bottom: 12px;
+                                    spacing: 16px;
+                                    VerticalLayout {
+                                        horizontal-stretch: 1;
+                                        alignment: center;
+                                        spacing: 2px;
+                                        Text {
+                                            text: operation.name == "" ? FileWords.operation(operation.action) : operation.name;
+                                            color: AppTheme.heading;
+                                            font-size: TypeScale.body;
+                                            font-weight: 600;
+                                            overflow: elide;
+                                        }
+                                        Text {
+                                            text: FileWords.operation-line(operation.action, operation.folder, operation.state, entry.sending ? root.progress : operation.bytes);
+                                            color: AppTheme.secondary;
+                                            font-size: TypeScale.caption;
+                                            wrap: word-wrap;
+                                        }
+                                        if operation.error != "" : Text {
+                                            text: operation.error;
+                                            color: AppTheme.heading;
+                                            font-size: TypeScale.caption;
+                                            wrap: word-wrap;
+                                        }
+                                        if root.compact && TransferActions.of(operation.state).length > 0 : VerticalLayout {
+                                            padding-top: 10px;
+                                            ActionsBelow {
+                                                width: root.column-width - 32px;
+                                                operation: operation;
+                                                enabled: !root.busy;
+                                                takes-focus: !root.busy && root.wanted == operation.id;
+                                                focus-command: root.pressed-again(operation);
+                                                quietly: root.pressed-by-pointer;
+                                                focus-taken => { root.wanted = ""; }
+                                                chosen(command, by-pointer) => { root.choose(command, operation.id, by-pointer); }
+                                            }
+                                        }
+                                    }
+                                    if !root.compact && TransferActions.of(operation.state).length > 0 : VerticalLayout {
+                                        alignment: center;
+                                        ActionsBeside {
+                                            operation: operation;
+                                            enabled: !root.busy;
+                                            takes-focus: !root.busy && root.wanted == operation.id;
+                                            focus-command: root.pressed-again(operation);
+                                            quietly: root.pressed-by-pointer;
+                                            focus-taken => { root.wanted = ""; }
+                                            chosen(command, by-pointer) => { root.choose(command, operation.id, by-pointer); }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // A change that still waits, such as one that was refused, has the focus
+    // where it was, and not on Dismiss.
+    pure function pressed-again(operation: OperationRow) -> string {
+        return operation.id == root.pressed-id && TransferActions.offers(operation.state, root.pressed-command) ? root.pressed-command : "";
+    }
+
+    // The button goes away with what it does, so the page has the focus until
+    // the list is back.
+    function choose(command: string, id: string, by-pointer: bool) {
+        root.pressed-command = command;
+        root.pressed-id = id;
+        root.pressed-by-pointer = by-pointer;
+        root.wanted = "";
+        page.focus();
+        root.command(command, id);
+    }
+}

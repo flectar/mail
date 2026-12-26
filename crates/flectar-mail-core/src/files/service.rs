@@ -18,12 +18,12 @@ pub enum Output {
 pub enum Status {
     /// Nothing, which clears what was said before.
     Quiet,
-    /// How many mail attachments are listed.
+    /// How many mail attachments the list has.
     Attachments(usize),
-    /// How many items a WebDAV folder lists. Its search covers that folder
+    /// How many items a WebDAV folder has. Its search covers that folder
     /// alone.
     FolderItems(usize),
-    /// How many items are listed.
+    /// How many items the list has.
     Items(usize),
     /// A change made offline waits as this operation, in Transfers.
     Queued(i64),
@@ -99,7 +99,6 @@ pub struct FilesService {
     pub offline: bool,
     pub cached_space: Option<i64>,
     pub cached_spaces: Vec<(i64, String, String)>,
-    pub active_operation: Option<i64>,
     pub accounts: Vec<(i64, String)>,
     pub account: usize,
     /// The account has a OneDrive that Files can open, connected or not.
@@ -113,6 +112,8 @@ pub struct FilesService {
     pub entries: Vec<Entry>,
     pub query: String,
     pub next: Option<usize>,
+    /// How many items the whole list has, where the storage says it.
+    pub total: Option<usize>,
     pub next_link: Option<String>,
     pub before: Option<i64>,
     /// What the list was read from: a search's or a folder's state, or where
@@ -126,6 +127,9 @@ pub struct FilesService {
     pub quota_total: Option<u64>,
     pub notification_ids: Vec<String>,
     pub notification_state: Option<String>,
+    /// The file the last action moved, as it was before and as it is now, where
+    /// the storage takes it for another one: WebDAV knows a file by its path.
+    pub moved: Option<(String, String)>,
 }
 impl FilesService {
     pub fn account_id(&self) -> Option<i64> {
@@ -207,6 +211,172 @@ impl FilesService {
         }
         Ok(())
     }
+    /// Everything a waiting change needs before the server is asked for it, or
+    /// why it can't be sent now.
+    async fn prepare(
+        &self,
+        core: &Core,
+        account: i64,
+        id: i64,
+        kind: &str,
+        payload: &str,
+        space: Option<i64>,
+    ) -> Result<(Self, serde_json::Value, Option<PathBuf>)> {
+        let payload: serde_json::Value =
+            serde_json::from_str(payload).map_err(|e| e.to_string())?;
+        // Earlier versions kept a copy's destination as its place in
+        // the list, which can be another storage by now.
+        if kind == "copy-space" && payload["storageById"] != true {
+            return Err(CHANGED_SINCE.into());
+        }
+        // Every waiting change has the view's last choice with it.
+        let (collision, case_insensitive) = name_choice(
+            kind,
+            serde_json::from_value(payload["collision"].clone()).unwrap_or_default(),
+            payload["caseInsensitive"].as_bool().unwrap_or(false),
+        );
+        let mut pending = FilesService {
+            accounts: self.accounts.clone(),
+            account: self.account,
+            settings: self.settings.clone(),
+            collision,
+            case_insensitive,
+            attachments: false,
+            ..Default::default()
+        };
+        pending.connect(core).await?;
+        if let (Some(space), Some(FileClient::Jmap(client))) = (space, pending.client.as_mut()) {
+            let remote = remote_id(core, space).await?;
+            client.select_account(&remote).map_err(|e| e.to_string())?;
+            let current = client
+                .list(None, "", 0)
+                .await
+                .map_err(|e| e.to_string())?
+                .state;
+            // Without the state it was made in, only an upload is
+            // safe, since it touches nothing that is there.
+            if payload["state"]
+                .as_str()
+                .map_or(kind != "upload", |seen| seen != current)
+            {
+                return Err(CHANGED_SINCE.into());
+            }
+            // The storage a copy goes to is read afresh, so its
+            // state can't tell that something newer went there.
+            if kind == "copy-space"
+                && matches!(
+                    collision,
+                    super::CollisionPolicy::Replace | super::CollisionPolicy::Newest
+                )
+                && let Some((target, _)) = payload["b"].as_str().and_then(|b| b.split_once('|'))
+                && target != remote
+                && super::store::changed_later(&core.files_db, account, id, target.into())
+                    .await
+                    .map_err(|e| e.to_string())?
+            {
+                return Err(CHANGED_SINCE.into());
+            }
+        }
+        // The account can lead to another drive by now.
+        if let (Some(space), Some(FileClient::OneDrive(client))) = (space, &pending.client)
+            && remote_id(core, space).await? != client.drive_id
+        {
+            return Err(CHANGED_SINCE.into());
+        }
+        if let Some(FileClient::OneDrive(client)) = &pending.client
+            && matches!(kind, "rename" | "move" | "delete")
+        {
+            let node =
+                serde_json::from_value(payload["node"].clone()).map_err(|e| e.to_string())?;
+            if !client
+                .still_fits(kind, &node)
+                .await
+                .map_err(|e| e.to_string())?
+            {
+                return Err(CHANGED_SINCE.into());
+            }
+        }
+        // The deletion of a WebDAV folder takes all that is in it.
+        if let Some(FileClient::Dav(client)) = &pending.client
+            && kind == "delete"
+        {
+            let node: FileNode =
+                serde_json::from_value(payload["node"].clone()).map_err(|e| e.to_string())?;
+            if node.is_directory() {
+                // Earlier versions kept nothing of what was in it.
+                let known =
+                    serde_json::from_value::<super::dav::Contents>(payload["contents"].clone())
+                        .map_err(|_| CANNOT_TELL)?;
+                let look = client.still_holds(&node.id, &known);
+                let unchanged = tokio::time::timeout(LISTING_LIMIT, look)
+                    .await
+                    .map_err(|_| CANNOT_TELL)?
+                    .map_err(|e| e.to_string())?
+                    .ok_or(CANNOT_TELL)?;
+                if !unchanged {
+                    return Err(CHANGED_SINCE.into());
+                }
+            }
+        }
+        pending.history =
+            serde_json::from_value(payload["history"].clone()).map_err(|e| e.to_string())?;
+        pending.cached_space = space;
+        if !payload["node"].is_null() {
+            pending.entries.push(Entry::Remote(
+                serde_json::from_value(payload["node"].clone()).map_err(|e| e.to_string())?,
+            ));
+        }
+        pending.can_create = true; // Current protocol permissions/preconditions are checked below.
+        let path = payload["stagedName"]
+            .as_str()
+            .map(|name| {
+                files::validate_name(name).map_err(|e| e.to_string())?;
+                Ok::<_, String>(
+                    core.paths
+                        .files_staging_dir(account)
+                        .join(id.to_string())
+                        .join(name),
+                )
+            })
+            .transpose()?;
+        if matches!(kind, "upload" | "replace") && path.is_none() {
+            return Err(super::store::NOT_COMPLETE.into());
+        }
+        if let Some(FileClient::Jmap(c)) = &mut pending.client {
+            c.collision = collision;
+            c.compare_case_insensitively = case_insensitive;
+        } else if let Some(FileClient::OneDrive(c)) = &mut pending.client {
+            c.collision = collision;
+        }
+        Ok((pending, payload, path))
+    }
+
+    /// How many items the whole list has. Nothing while there are more to load
+    /// and the storage doesn't say how many.
+    fn counted(&self) -> Status {
+        let count = match self.next {
+            None => self.entries.len(),
+            Some(_) => match self.total {
+                Some(total) => total,
+                None => return Status::Quiet,
+            },
+        };
+        if self.attachments {
+            Status::Attachments(count)
+        } else if self.settings.webdav {
+            Status::FolderItems(count)
+        } else {
+            Status::Items(count)
+        }
+    }
+
+    async fn listed(&self, core: &Core, account: i64) -> Result<Output> {
+        super::store::operations(&core.files_db, account)
+            .await
+            .map(Output::Operations)
+            .map_err(|e| e.to_string())
+    }
+
     /// The changes that still wait were made for the storage as it was before
     /// `operation`. The list can fail to load after a change that went through,
     /// so this doesn't depend on the result.
@@ -293,6 +463,7 @@ impl FilesService {
         local_path: Option<PathBuf>,
         local_name: Option<&str>,
     ) -> Result<Output> {
+        self.moved = None;
         // Mail metadata reads must remain responsive during a large remote
         // tree scan. They use Mail's own SQLite queue and do not touch file
         // content or remote mutations. Other commands share the lifecycle gate.
@@ -319,20 +490,9 @@ impl FilesService {
             Some(core.file_work_lock.lock().await)
         };
         if !metadata_only {
-            core.files_db.write(|c|{c.execute("UPDATE operations SET state='failed',error='Upload staging was interrupted. Select the source again.' WHERE state='preparing'",[])?;Ok(())}).await.map_err(|e|e.to_string())?;
-        }
-        if let Some(id) = self.active_operation.take() {
-            super::store::finish(
-                &core.files_db,
-                id,
-                "uncertain",
-                Some(
-                    "Cancelled while contacting storage. Inspect the destination before retrying."
-                        .into(),
-                ),
-            )
-            .await
-            .map_err(|e| e.to_string())?;
+            super::store::interrupted(&core.files_db)
+                .await
+                .map_err(|e| e.to_string())?;
         }
         if matches!(
             action,
@@ -341,152 +501,27 @@ impl FilesService {
             let account = self.account_id().ok_or("Select an account.")?;
             if action != "transfers" {
                 let id = a.parse::<i64>().map_err(|_| "Invalid operation.")?;
-                let (kind,state,payload,space)=core.files_db.read(move |c|Ok(c.query_row("SELECT action,state,payload_json,space_id FROM operations WHERE id=?1 AND account_id=?2",rusqlite::params![id,account],|r|Ok((r.get::<_,String>(0)?,r.get::<_,String>(1)?,r.get::<_,String>(2)?,r.get::<_,Option<i64>>(3)?)))?)).await.map_err(|e|e.to_string())?;
+                let (kind,state,payload,space,error)=core.files_db.read(move |c|Ok(c.query_row("SELECT action,state,payload_json,space_id,error FROM operations WHERE id=?1 AND account_id=?2",rusqlite::params![id,account],|r|Ok((r.get::<_,String>(0)?,r.get::<_,String>(1)?,r.get::<_,String>(2)?,r.get::<_,Option<i64>>(3)?,r.get::<_,Option<String>>(4)?)))?)).await.map_err(|e|e.to_string())?;
                 if action == "retry-operation" {
                     if state != "queued" {
                         return Err("Only operations that have not contacted the server may be resumed. Inspect uncertain changes and mark them reviewed.".into());
                     }
-                    let payload: serde_json::Value =
-                        serde_json::from_str(&payload).map_err(|e| e.to_string())?;
-                    // Earlier versions kept a copy's destination as its place in
-                    // the list, which can be another storage by now.
-                    if kind == "copy-space" && payload["storageById"] != true {
-                        return Err(CHANGED_SINCE.into());
-                    }
-                    // Every waiting change has the view's last choice with it.
-                    let (collision, case_insensitive) = name_choice(
-                        &kind,
-                        serde_json::from_value(payload["collision"].clone()).unwrap_or_default(),
-                        payload["caseInsensitive"].as_bool().unwrap_or(false),
-                    );
-                    let mut pending = FilesService {
-                        accounts: self.accounts.clone(),
-                        account: self.account,
-                        settings: self.settings.clone(),
-                        collision,
-                        case_insensitive,
-                        attachments: false,
-                        ..Default::default()
-                    };
-                    pending.connect(core).await?;
-                    if let (Some(space), Some(FileClient::Jmap(client))) =
-                        (space, pending.client.as_mut())
-                    {
-                        let remote = remote_id(core, space).await?;
-                        client.select_account(&remote).map_err(|e| e.to_string())?;
-                        let current = client
-                            .list(None, "", 0)
-                            .await
-                            .map_err(|e| e.to_string())?
-                            .state;
-                        // Without the state it was made in, only an upload is
-                        // safe, since it touches nothing that is there.
-                        if payload["state"]
-                            .as_str()
-                            .map_or(kind != "upload", |seen| seen != current)
-                        {
-                            return Err(CHANGED_SINCE.into());
-                        }
-                        // The storage a copy goes to is read afresh, so its
-                        // state can't tell that something newer went there.
-                        if kind == "copy-space"
-                            && matches!(
-                                collision,
-                                super::CollisionPolicy::Replace | super::CollisionPolicy::Newest
-                            )
-                            && let Some((target, _)) =
-                                payload["b"].as_str().and_then(|b| b.split_once('|'))
-                            && target != remote
-                            && super::store::changed_later(
-                                &core.files_db,
-                                account,
-                                id,
-                                target.into(),
-                            )
-                            .await
-                            .map_err(|e| e.to_string())?
-                        {
-                            return Err(CHANGED_SINCE.into());
-                        }
-                    }
-                    // The account can lead to another drive by now.
-                    if let (Some(space), Some(FileClient::OneDrive(client))) =
-                        (space, &pending.client)
-                        && remote_id(core, space).await? != client.drive_id
-                    {
-                        return Err(CHANGED_SINCE.into());
-                    }
-                    if let Some(FileClient::OneDrive(client)) = &pending.client
-                        && matches!(kind.as_str(), "rename" | "move" | "delete")
-                    {
-                        let node = serde_json::from_value(payload["node"].clone())
-                            .map_err(|e| e.to_string())?;
-                        if !client
-                            .still_fits(&kind, &node)
-                            .await
-                            .map_err(|e| e.to_string())?
-                        {
-                            return Err(CHANGED_SINCE.into());
-                        }
-                    }
-                    // The deletion of a WebDAV folder takes all that is in it.
-                    if let Some(FileClient::Dav(client)) = &pending.client
-                        && kind == "delete"
-                    {
-                        let node: FileNode = serde_json::from_value(payload["node"].clone())
-                            .map_err(|e| e.to_string())?;
-                        if node.is_directory() {
-                            // Earlier versions kept nothing of what was in it.
-                            let known = serde_json::from_value::<super::dav::Contents>(
-                                payload["contents"].clone(),
-                            )
-                            .map_err(|_| CANNOT_TELL)?;
-                            let look = client.still_holds(&node.id, &known);
-                            let unchanged = tokio::time::timeout(LISTING_LIMIT, look)
+                    let prepared = self
+                        .prepare(core, account, id, &kind, &payload, space)
+                        .await;
+                    // The entry says why it still waits, also after a restart.
+                    let (mut pending, payload, path) = match prepared {
+                        Ok(prepared) => prepared,
+                        Err(reason) => {
+                            super::store::finish(&core.files_db, id, "queued", Some(reason))
                                 .await
-                                .map_err(|_| CANNOT_TELL)?
-                                .map_err(|e| e.to_string())?
-                                .ok_or(CANNOT_TELL)?;
-                            if !unchanged {
-                                return Err(CHANGED_SINCE.into());
-                            }
+                                .map_err(|e| e.to_string())?;
+                            return self.listed(core, account).await;
                         }
-                    }
-                    pending.history = serde_json::from_value(payload["history"].clone())
-                        .map_err(|e| e.to_string())?;
-                    pending.cached_space = space;
-                    if !payload["node"].is_null() {
-                        pending.entries.push(Entry::Remote(
-                            serde_json::from_value(payload["node"].clone())
-                                .map_err(|e| e.to_string())?,
-                        ));
-                    }
-                    pending.can_create = true; // Current protocol permissions/preconditions are checked below.
-                    let path = payload["stagedName"]
-                        .as_str()
-                        .map(|name| {
-                            files::validate_name(name).map_err(|e| e.to_string())?;
-                            Ok::<_, String>(
-                                core.paths
-                                    .files_staging_dir(account)
-                                    .join(id.to_string())
-                                    .join(name),
-                            )
-                        })
-                        .transpose()?;
-                    if matches!(kind.as_str(), "upload" | "replace") && path.is_none() {
-                        return Err("The queued upload has no complete staging data. Dismiss it and select the source again.".into());
-                    }
-                    if let Some(FileClient::Jmap(c)) = &mut pending.client {
-                        c.collision = collision;
-                        c.compare_case_insensitively = case_insensitive;
-                    } else if let Some(FileClient::OneDrive(c)) = &mut pending.client {
-                        c.collision = collision;
-                    }
-                    super::store::finish(&core.files_db, id, "running", None)
+                    };
+                    super::store::start(&core.files_db, id)
                         .await
                         .map_err(|e| e.to_string())?;
-                    self.active_operation = Some(id);
                     let node = pending.selection(0);
                     let result = perform(
                         &mut pending,
@@ -511,35 +546,27 @@ impl FilesService {
                     )
                     .await
                     .map_err(|e| e.to_string())?;
-                    self.active_operation = None;
-                    result?;
-                } else {
-                    if state == "running" {
-                        return Err("Cancel the active operation first.".into());
+                    // The entry has the reason, and keeps the upload.
+                    if result.is_err() {
+                        return self.listed(core, account).await;
                     }
-                    super::store::finish(
-                        &core.files_db,
-                        id,
-                        if action == "resolve-operation" {
-                            "completed"
-                        } else {
-                            "cancelled"
-                        },
-                        None,
-                    )
-                    .await
-                    .map_err(|e| e.to_string())?;
+                } else {
+                    let (now, why) = match action {
+                        "resolve-operation" => ("completed", None),
+                        // It may have gone through, which the reason says.
+                        _ if state == "uncertain" => ("cancelled", error),
+                        _ => ("cancelled", None),
+                    };
+                    super::store::finish(&core.files_db, id, now, why)
+                        .await
+                        .map_err(|e| e.to_string())?;
                 }
                 let _ = tokio::fs::remove_dir_all(
                     core.paths.files_staging_dir(account).join(id.to_string()),
                 )
                 .await;
             }
-            return Ok(Output::Operations(
-                super::store::operations(&core.files_db, account)
-                    .await
-                    .map_err(|e| e.to_string())?,
-            ));
+            return self.listed(core, account).await;
         }
         let (collision, case_insensitive) =
             name_choice(action, self.collision, self.case_insensitive);
@@ -681,10 +708,9 @@ impl FilesService {
             if self.offline {
                 return Ok(Output::Status(Status::Queued(id)));
             }
-            super::store::finish(&core.files_db, id, "running", None)
+            super::store::start(&core.files_db, id)
                 .await
                 .map_err(|e| e.to_string())?;
-            self.active_operation = Some(id);
             Some(id)
         } else {
             None
@@ -708,7 +734,6 @@ impl FilesService {
             )
             .await
             .map_err(|e| e.to_string())?;
-            self.active_operation = None;
             if result.is_ok()
                 && let Some(account) = self.account_id()
             {
@@ -772,6 +797,7 @@ impl FilesService {
         if !more {
             self.entries.clear();
             self.next = None;
+            self.total = None;
             self.next_link = None;
             self.before = None;
             self.query_state = None;
@@ -878,6 +904,7 @@ impl FilesService {
                     }
                     self.query_state = Some(page.query_state.clone());
                     self.next = page.next_position;
+                    self.total = page.total;
                     self.can_create = self.query.is_empty()
                         && !client.read_only()
                         && self
@@ -1122,8 +1149,18 @@ impl FilesService {
     }
 }
 
+/// What the entry of a change can say in the app's own words. Anything else
+/// there comes from the server or the connection.
+pub const REASONS: [&str; 5] = [
+    CHANGED_SINCE,
+    CANNOT_TELL,
+    super::store::CANCELLED,
+    super::store::CLOSED,
+    super::store::NOT_COMPLETE,
+];
 /// Why a waiting change isn't sent any more.
-const CHANGED_SINCE: &str = "Storage changed since this operation was queued. Dismiss it and repeat the action from a refreshed view.";
+const CHANGED_SINCE: &str =
+    "The storage has changed in the meantime. Dismiss this and make the change again.";
 
 /// Why the deletion of a folder isn't sent when nobody can say whether
 /// something in it changed.
@@ -1420,7 +1457,7 @@ async fn perform(
                     .iter()
                     .all(|k| changes[*k].as_array().is_some_and(Vec::is_empty))
             {
-                return Ok(Output::Status(Status::Items(dir.entries.len())));
+                return Ok(Output::Status(dir.counted()));
             }
             // The sync worker asks a OneDrive for its changes.
             if let (Some(FileClient::OneDrive(_)), Some(space)) = (&dir.client, dir.cached_space)
@@ -1429,7 +1466,7 @@ async fn perform(
                         .await
                         .map_err(|e| e.to_string())?
             {
-                return Ok(Output::Status(Status::Items(dir.entries.len())));
+                return Ok(Output::Status(dir.counted()));
             }
         }
         "preview" | "download" | "details" | "keep-offline" | "release-offline" => {
@@ -1712,6 +1749,7 @@ async fn perform(
             } else {
                 dir.parent()
             };
+            let mut place = None;
             match dir.client.as_mut().ok_or("Storage is disconnected.")? {
                 FileClient::Jmap(c) => {
                     match action {
@@ -1743,8 +1781,8 @@ async fn perform(
                     }.map_err(|e|e.to_string())?;
                 }
                 FileClient::Dav(c) => match action {
-                    "rename" | "move" | "copy" => {
-                        c.relocate_with_policy(
+                    "rename" | "move" | "copy" => c
+                        .relocate_with_policy(
                             &node,
                             parent.as_deref().unwrap_or(&c.root),
                             a,
@@ -1752,7 +1790,7 @@ async fn perform(
                             dir.collision,
                         )
                         .await
-                    }
+                        .map(|now| place = (action != "copy").then_some(now)),
                     "delete" => c.delete(&node).await,
                     "metadata" | "remove-property" => {
                         let (namespace, name) = b
@@ -1844,6 +1882,11 @@ async fn perform(
                     _ => unreachable!(),
                 },
             }
+            if let Some(now) = place {
+                let was = dir.identity(&Entry::Remote(node.clone()));
+                let now = dir.identity(&Entry::Remote(FileNode { id: now, ..node }));
+                dir.moved = Some((was, now));
+            }
             status = Some(Status::Updated);
         }
         "refresh" | "more" => {}
@@ -1860,17 +1903,18 @@ async fn perform(
         }
         return Ok(Output::Status(Status::ListNotRead));
     }
+    // The list goes on for as long as it did before the change.
+    let loaded = shown.map_or(0, |entries| entries.len());
+    while dir.next.is_some() && dir.entries.len() < loaded {
+        let before = dir.entries.len();
+        if dir.refresh(core, true).await.is_err() || dir.entries.len() == before {
+            break;
+        }
+    }
     if dir.awaits_onedrive() {
         return Ok(Output::Status(Status::Quiet));
     }
-    let listed = dir.entries.len();
-    Ok(Output::Status(status.unwrap_or(if dir.attachments {
-        Status::Attachments(listed)
-    } else if dir.settings.webdav {
-        Status::FolderItems(listed)
-    } else {
-        Status::Items(listed)
-    })))
+    Ok(Output::Status(status.unwrap_or_else(|| dir.counted())))
 }
 async fn read_bounded(path: &Path, limit: usize) -> Result<Vec<u8>> {
     use tokio::io::AsyncReadExt;

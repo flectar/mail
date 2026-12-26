@@ -1,9 +1,9 @@
 //! Deletions of WebDAV folders that waited for a connection, with a small
 //! server that lists one level at a time.
 use super::{
-    ConnectionSettings, FileNode,
+    CollisionPolicy, ConnectionSettings, FileNode,
     dav::Contents,
-    service::{FilesService, Output, Status},
+    service::{Entry, FilesService, Output, Status},
     store, sync,
 };
 use crate::{
@@ -59,6 +59,19 @@ impl Server {
             "DELETE" => {
                 self.items.retain(|item, _| !item.starts_with(path));
                 (204, String::new())
+            }
+            "MOVE" | "COPY" => {
+                let to = head.lines().find_map(|line| {
+                    let (name, value) = line.split_once(": ")?;
+                    let url = name.eq_ignore_ascii_case("destination").then_some(value)?;
+                    Some(url::Url::parse(url).unwrap().path().to_owned())
+                });
+                let version = self.items[path];
+                if method == "MOVE" {
+                    self.items.remove(path);
+                }
+                self.items.insert(to.unwrap(), version);
+                (201, String::new())
             }
             "PROPFIND" if self.closed == Some(path) => (403, String::new()),
             "PROPFIND" => {
@@ -233,26 +246,30 @@ impl Profile {
             .await
             .unwrap();
         assert!(!self.server.lock().unwrap().has_reports());
-        assert_eq!(self.state(id).await, "completed");
+        assert_eq!(self.entry(id).await, ("completed".into(), String::new()));
     }
 
     async fn assert_kept(&mut self, id: i64, reason: &str) {
         let before = self.server.lock().unwrap().items.clone();
-        let resumed = self.run("retry-operation", &id.to_string(), "").await;
-        let error = resumed.err().unwrap();
+        self.run("retry-operation", &id.to_string(), "")
+            .await
+            .unwrap();
+        let (state, error) = self.entry(id).await;
         assert!(error.contains(reason), "{error}");
         assert_eq!(self.server.lock().unwrap().items, before);
-        assert_eq!(self.state(id).await, "queued");
+        assert_eq!(state, "queued");
     }
 
-    async fn state(&self, id: i64) -> String {
+    /// Where it stands and why.
+    async fn entry(&self, id: i64) -> (String, String) {
         let listed = store::operations(&self.core.files_db, 1).await.unwrap();
         let mut listed = listed.into_iter();
-        listed.find(|operation| operation.id == id).unwrap().state
+        let entry = listed.find(|operation| operation.id == id).unwrap();
+        (entry.state, entry.error)
     }
 }
 
-const CHANGED: &str = "Storage changed";
+const CHANGED: &str = "storage has changed";
 const UNKNOWN: &str = "couldn't check";
 const ITEMS: [&str; 5] = [
     "a%20plan.txt",
@@ -393,4 +410,77 @@ async fn a_folder_that_grew_is_not_listed_to_its_end() {
     }
     profile.assert_kept(id, CHANGED).await;
     assert_eq!(profile.server.lock().unwrap().listed, [REPORTS]);
+}
+
+#[tokio::test]
+async fn a_webdav_file_is_followed_to_its_new_name() {
+    let mut profile = Profile::new(Says::Tag, &["a.txt"]).await;
+    profile.run("enter", "", "").await.unwrap();
+    let first = |profile: &Profile| profile.files.selection(0).unwrap().identity;
+    let names = |profile: &Profile| {
+        let entries = profile.files.entries.iter();
+        let names = entries.map(|entry| match entry {
+            Entry::Remote(node) => node.name.clone(),
+            Entry::Attachment(_) => panic!("an attachment"),
+        });
+        names.collect::<Vec<_>>()
+    };
+    let was = first(&profile);
+    profile.run("rename", "a plan.txt", "").await.unwrap();
+    assert_eq!(names(&profile), ["a plan.txt"]);
+    assert_ne!(first(&profile), was);
+    assert_eq!(profile.files.moved, Some((was, first(&profile))));
+
+    // With both files kept it has another name than the one asked for.
+    profile.server.lock().unwrap().put("b.txt", 1);
+    let was = first(&profile);
+    profile.files.collision = CollisionPolicy::Rename;
+    profile.run("rename", "b.txt", "").await.unwrap();
+    assert_eq!(names(&profile), ["b (1).txt", "b.txt"]);
+    assert_eq!(profile.files.moved, Some((was, first(&profile))));
+
+    // A copy leaves it where it is.
+    profile.run("copy", "c.txt", "").await.unwrap();
+    assert_eq!(names(&profile).len(), 3);
+    assert_eq!(profile.files.moved, None);
+}
+
+#[tokio::test]
+async fn a_large_webdav_folder_is_counted_to_its_end() {
+    let mut profile = Profile::new(Says::Tag, &[]).await;
+    for number in 0..150 {
+        let name = format!("{number}.txt");
+        profile.server.lock().unwrap().put(&name, 1);
+    }
+    let Ok(Output::Status(status)) = profile.run("enter", "", "").await else {
+        panic!("no status");
+    };
+    assert_eq!(status, Status::FolderItems(150));
+    assert_eq!(profile.files.entries.len(), 150);
+}
+
+#[tokio::test]
+async fn attachments_are_counted_once_all_are_listed() {
+    let mut profile = Profile::new(Says::Tag, &[]).await;
+    let write = profile.core.db.write(|c| {
+        let (_, message) = testutil::seed_message(c, "maria@example.com", "Forecast", false);
+        for number in 0..150 {
+            c.execute(
+                "INSERT INTO attachments(message_id,filename) VALUES (?1,?2)",
+                rusqlite::params![message, format!("{number}.pdf")],
+            )?;
+        }
+        Ok(())
+    });
+    write.await.unwrap();
+    for (action, loaded, says) in [
+        ("account-id", 100, Status::Quiet),
+        ("more", 150, Status::Attachments(150)),
+    ] {
+        let Ok(Output::Status(status)) = profile.run(action, "1", "attachments").await else {
+            panic!("no status after {action}");
+        };
+        assert_eq!(status, says);
+        assert_eq!(profile.files.entries.len(), loaded);
+    }
 }
