@@ -2046,6 +2046,7 @@ impl Composers {
             mode: draft.mode,
             in_reply_to_message_id: draft.in_reply_to_message_id,
             in_reply_to_header: draft.in_reply_to_header,
+            answered_file: None,
             draft_id: draft.draft_id,
         };
         *session.draft_hold.borrow_mut() = draft

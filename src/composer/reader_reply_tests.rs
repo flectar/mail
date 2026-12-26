@@ -956,3 +956,72 @@ fn a_reply_that_goes_on_elsewhere_has_one_button() {
     let main = app.global::<ComposerUi>();
     assert!(main.get_body().starts_with("Yes, please."));
 }
+
+/// No account has a message from a file, so its Message-ID says which reply
+/// is its own: the open one, the saved one, and in every window it's open in.
+#[test]
+fn a_reply_to_a_message_from_a_file_is_found_again() {
+    let reading = reading();
+    let shown = windows::open_message_file(&reading.inbox, windows::MESSAGE_FILE);
+    let field = shown.global::<QuickReply>();
+    type_in(&field, "See you on Friday.");
+    let session = reading.session();
+    assert!(session.is_under_message());
+    field.invoke_go_on(0, 0);
+    assert!(!session.is_under_message());
+    // Before the field knows, and after.
+    type_in(&field, "See you on Friday.\n");
+    assert_eq!(reading.sessions().len(), 1);
+    reading.until(|| field.get_continues());
+    assert!(field.get_draft().starts_with("See you on Friday."));
+
+    session.save_to_drafts();
+    reading.until(|| reading.sessions().is_empty());
+    reading.turn();
+    reading.until(|| field.get_continues());
+    assert!(field.get_draft().starts_with("See you on Friday."));
+
+    windows::open_message_file(&reading.inbox, windows::MESSAGE_FILE);
+    let again = windows::window(2);
+    let other = again.global::<QuickReply>();
+    reading.until(|| other.get_continues());
+    other.invoke_go_on(0, 0);
+    reading.until(|| reading.sessions().len() == 1);
+    type_in(&field, "Yes.");
+    type_in(&other, "Yes.");
+    assert_eq!(reading.sessions().len(), 1);
+    assert!(field.get_continues() && other.get_continues());
+    assert_eq!(reading.drafts().len(), 1);
+}
+
+#[test]
+fn a_reply_written_in_one_window_of_a_file_goes_on_from_the_other() {
+    let reading = reading();
+    let shown = windows::open_message_file(&reading.inbox, windows::MESSAGE_FILE);
+    windows::open_message_file(&reading.inbox, windows::MESSAGE_FILE);
+    let again = windows::window(2);
+    type_in(&shown.global::<QuickReply>(), "See you on Friday.");
+    let session = reading.session();
+    let other = again.global::<QuickReply>();
+    type_in(&other, "Yes.");
+    assert_eq!(reading.sessions().len(), 1);
+    assert!(other.get_continues());
+    other.invoke_go_on(0, 0);
+    assert!(!session.is_under_message());
+    reading.until(|| shown.global::<QuickReply>().get_continues());
+}
+
+#[test]
+fn a_reply_to_a_file_without_a_message_id_is_found_while_it_is_open() {
+    let reading = reading();
+    let file = windows::MESSAGE_FILE.replace("Message-ID: <offer@example.com>\r\n", "");
+    let shown = windows::open_message_file(&reading.inbox, &file);
+    let field = shown.global::<QuickReply>();
+    type_in(&field, "See you on Friday.");
+    let session = reading.session();
+    field.invoke_go_on(0, 0);
+    assert!(!session.is_under_message());
+    type_in(&field, "Yes.");
+    assert_eq!(reading.sessions().len(), 1);
+    assert!(field.get_continues());
+}
