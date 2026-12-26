@@ -141,6 +141,8 @@ async fn a_message_without_a_good_answer_is_left_out_of_its_page() {
     let rows = || {
         let mut rows = ids.map(|id| json!({"id":id})).to_vec();
         rows.push(whole("whole"));
+        // New, and then read.
+        rows.extend([whole("twice"), json!({"id":"twice","isRead":true})]);
         rows
     };
     // Each is asked for once, and those the server has a fault with again.
@@ -152,6 +154,7 @@ async fn a_message_without_a_good_answer_is_left_out_of_its_page() {
             status(500),
             Reply::json(json!({"id":"short"})),
             status(404),
+            status(403),
             status(503),
             status(504),
             Reply::json(whole("slow")),
@@ -175,11 +178,12 @@ async fn a_message_without_a_good_answer_is_left_out_of_its_page() {
         other => panic!("{other:?}"),
     };
     let changes = read.page.changes.iter().map(named).collect::<Vec<_>>();
-    assert_eq!(changes, ["slow", "-gone", "whole"]);
-    assert_eq!(read.left_out, ["denied", "refused", "short", "faulty"]);
+    assert_eq!(changes, ["slow", "-gone", "whole", "twice"]);
+    let left_out = ["denied", "refused", "short", "twice", "faulty"];
+    assert_eq!(read.left_out, left_out);
     let newest = mail.newest("abc", None).await.unwrap().unwrap();
     let newest = newest.items.into_iter().map(|item| item.id);
-    assert_eq!(newest.collect::<Vec<_>>(), ["slow", "whole"]);
+    assert_eq!(newest.collect::<Vec<_>>(), ["slow", "whole", "twice"]);
     assert!(matches!(
         mail.messages("abc", None, false).await,
         Err(CoreError::RateLimited { .. })

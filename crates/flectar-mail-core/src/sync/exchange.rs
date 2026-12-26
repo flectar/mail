@@ -1996,8 +1996,9 @@ enum Feed {
 }
 
 /// Applies a page of changes to `folder`'s mail and keeps the page's state
-/// with them, if it has one. False, with nothing kept, if the folder's listing started over
-/// since `folder` was read: another worker does that while a sync runs.
+/// with them, if it has one. False, with nothing kept, if the folder's listing
+/// started over since `folder` was read: another worker does that while a sync
+/// runs.
 #[allow(clippy::too_many_arguments)]
 async fn apply_page(
     ctx: &SyncCtx,

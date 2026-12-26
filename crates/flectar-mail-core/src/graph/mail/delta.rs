@@ -565,6 +565,15 @@ impl Mail {
         }
         let read = self.read_each(partial).await?;
         items.extend(read.items);
+        // New mail can come whole and then again with only what changed since.
+        // Without a good answer the whole row does until the next question.
+        for id in &read.left_out {
+            let rows = result.value.iter().rev();
+            let mut rows = rows.filter(|row| row["id"] == id.as_str());
+            if let Some(item) = rows.find_map(|row| message(row).ok()) {
+                items.insert(id.clone(), item);
+            }
+        }
         for (id, row) in latest {
             if row.get("@removed").is_some() || read.gone.contains(&id) {
                 changes.push(ItemChange::Deleted { id });
