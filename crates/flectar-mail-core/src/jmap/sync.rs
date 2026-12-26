@@ -3873,7 +3873,7 @@ async fn execute_claimed(
         Err(
             error @ CoreError::RateLimited {
                 kind: LimitKind::Connections,
-                retry_after: None,
+                ..
             },
         ) if beside => {
             note_each(ctx, &[action_id], |conn, id| {

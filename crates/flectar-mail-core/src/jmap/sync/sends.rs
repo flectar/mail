@@ -250,7 +250,7 @@ async fn go_out(
                 // It waits as it did, and goes out once the work is done.
                 Err(CoreError::RateLimited {
                     kind: LimitKind::Connections,
-                    retry_after: None,
+                    ..
                 }) if ends.is_none() => {
                     refused = true;
                     continue;
