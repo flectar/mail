@@ -1177,7 +1177,7 @@ fn drafts_opens_on_a_draft_that_is_there() {
     // Gmail keeps the label Drafts on a draft in Trash.
     write(
         &inbox,
-        "UPDATE accounts SET mail_protocol='gmail';
+        "UPDATE accounts SET mail_protocol='gmail', provider='gmail';
          INSERT INTO message_folders (message_id,folder_id) VALUES (4,3), (4,4);",
     );
     assert_eq!(opened_from(&inbox, drafts), everywhere);
@@ -1237,7 +1237,10 @@ fn drafts_offers_only_where_a_draft_can_go() {
     assert!(!inbox.app.global::<Notice>().get_shown());
     assert_eq!(list(&inbox, drafts).id, row.id);
 
-    write(&inbox, "UPDATE accounts SET mail_protocol='gmail'");
+    write(
+        &inbox,
+        "UPDATE accounts SET mail_protocol='gmail', provider='gmail'",
+    );
     let row = list(&inbox, drafts);
     let limits = crate::mail_limits::of(&row);
     assert!(limits.no_moving && !limits.no_trash);

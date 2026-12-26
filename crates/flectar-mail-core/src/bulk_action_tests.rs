@@ -239,8 +239,11 @@ async fn seed_answers(core: &Core) -> (i64, [i64; 4]) {
             let mut mail = [received; 4];
             for (draft, folder) in mail[1..].iter_mut().zip([4, 4, 5]) {
                 let (other, id) = testutil::seed_message(conn, "me@test.dev", "Re: Plan", false);
+                // The next conversation gets the number of the one deleted here,
+                // and `seed_message` makes the UID and the Message-ID of it.
                 conn.execute(
-                    "UPDATE messages SET thread_id = ?1, folder_id = ?2, is_draft = 1
+                    "UPDATE messages SET thread_id = ?1, folder_id = ?2, is_draft = 1,
+                            uid = 100 + id, message_id = 'draft-' || id
                      WHERE id = ?3",
                     [thread, folder, id],
                 )?;
@@ -501,7 +504,7 @@ async fn a_draft_in_gmail_moves_to_no_label() {
     core.db
         .write(|conn| {
             Ok(conn.execute(
-                "UPDATE accounts SET mail_protocol = 'gmail' WHERE id = 1",
+                "UPDATE accounts SET mail_protocol = 'gmail', provider = 'gmail' WHERE id = 1",
                 [],
             )?)
         })

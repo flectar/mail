@@ -2257,8 +2257,12 @@ mod tests {
             ("gmail", [2, 3], [true, true], kept, labeled),
         ];
         for (protocol, folders, drafts, conversation, row) in cases {
-            conn.execute("UPDATE accounts SET mail_protocol = ?1", [protocol])
-                .unwrap();
+            conn.execute(
+                "UPDATE accounts SET mail_protocol = ?1,
+                        provider = CASE ?1 WHEN 'gmail' THEN 'gmail' ELSE 'generic' END",
+                [protocol],
+            )
+            .unwrap();
             for (message, (folder, draft)) in [first, second].iter().zip(folders.iter().zip(drafts))
             {
                 conn.execute(
