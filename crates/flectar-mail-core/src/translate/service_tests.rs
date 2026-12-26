@@ -753,6 +753,23 @@ async fn a_small_request_too_slow_without_json_mode_too_ends_the_try() {
     assert_eq!(asked_for(&requests), [(true, 5), (false, 5), (false, 5)]);
 }
 
+/// A gateway may wait so long that the try is over when it gives up.
+#[tokio::test]
+async fn a_small_request_that_used_up_the_time_is_not_asked_again() {
+    let progress = std::sync::Arc::new(Progress::default());
+    let clock = std::sync::Arc::clone(&progress);
+    let (origin, requests) = server(move |_, _| {
+        clock.wait_out();
+        (504, Vec::new(), "{}".to_owned())
+    })
+    .await;
+    let got = small_model(origin)
+        .translate_rest(&hundred_bytes_each(5), "en", "English", "", &progress)
+        .await;
+    assert_eq!(got.unwrap_err(), TranslationError::TooMany);
+    assert_eq!(asked_for(&requests), [(true, 5)]);
+}
+
 /// The model may still be busy with a large request.
 #[tokio::test]
 async fn a_large_request_that_took_too_long_is_not_asked_twice() {
@@ -980,6 +997,15 @@ fn a_model_text_is_not_cut_at_a_curly_quote() {
         ),
         (r#""代码{“a”: “b”},"#, "a brace of the text"),
         (r#""错误\d。”},"#, "an unknown escape"),
+        (r#""字段“name”, "id" 必填。"},"#, "a quoted id"),
+        (
+            r#""Felder “name”, "id" und "text" sind Pflicht."},"#,
+            "a quoted id and text",
+        ),
+        (
+            r#""Maße in 27", "id" fehlt."},"#,
+            "a quoted id after an inch mark",
+        ),
     ] {
         let answer = format!(r#"{{"texts":[{{"id":1,"text":{first}{{"id":2,"text":"Zwei"}}]}}"#);
         assert_eq!(

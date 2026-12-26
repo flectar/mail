@@ -974,15 +974,12 @@ fn answer_entries(content: &str, count: usize) -> Vec<(usize, String)> {
     // pair in the content. An entry that can't be read leaves the ones after
     // it alone. In a text the quotes around "id" are escaped, so a pair
     // written in a translation is never taken for an entry.
-    for (at, id) in content.match_indices("\"id\"") {
+    for (at, _) in content.match_indices("\"id\"") {
         if !content[..at].trim_end().ends_with(['{', ',']) {
             continue;
         }
-        let rest = &content[at + id.len()..];
-        if let Some((id, after_id)) = json_digits_after(rest, ':')
-            && let Some((key, after_key)) = json_string_after(&rest[after_id..], ',')
-            && key == "text"
-            && let Some(text) = entry_text(&rest[after_id + after_key..])
+        if let Some((id, rest)) = entry_start(&content[at..])
+            && let Some(text) = entry_text(rest)
             && let Ok(id) = id.parse()
         {
             found.push((id, text));
@@ -1003,10 +1000,20 @@ fn answer_entries(content: &str, count: usize) -> Vec<(usize, String)> {
     entries
 }
 
-/// The text of an entry, after the colon that `rest` starts with, if it is
-/// whole.
+/// The number of the entry whose `"id": N, "text":` starts `rest`, and what
+/// follows. An `"id"` without all of that may be a word of a text, in quotes
+/// that a model forgot to escape.
+fn entry_start(rest: &str) -> Option<(String, &str)> {
+    let rest = rest.strip_prefix("\"id\"")?;
+    let (id, after_id) = json_digits_after(rest, ':')?;
+    let (key, after_key) = json_string_after(&rest[after_id..], ',')?;
+    let rest = rest[after_id + after_key..].trim_start();
+    (key == "text").then_some((id, rest.strip_prefix(':')?))
+}
+
+/// The text of the entry whose string literal starts `rest`, if it is whole.
 fn entry_text(rest: &str) -> Option<String> {
-    let literal = rest.trim_start().strip_prefix(':')?.trim_start();
+    let literal = rest.trim_start();
     match json_literal(literal, 0) {
         Some((text, end)) if ends_entry(&literal[end..]) => Some(text),
         _ => curly_ended(literal),
@@ -1016,13 +1023,13 @@ fn entry_text(rest: &str) -> Option<String> {
 /// The text of the string literal at the start of `rest` that ends with a ”
 /// in place of its closing quote, as Index-Translate-2B writes some Chinese
 /// ones. Only what closes the entry and opens the next one may follow, up to
-/// the next `"id"` or the end of the answer, so no words of it are lost.
+/// the next one's `"id"` or the end of the answer, so no words of it are lost.
 fn curly_ended(rest: &str) -> Option<String> {
     let (literal, next) = match json_literal(rest, 0) {
         Some((_, end)) => rest.split_at(end - 1),
         None => (rest, ""),
     };
-    if !next.is_empty() && !next.starts_with("\"id\"") {
+    if !next.is_empty() && entry_start(next).is_none() {
         return None;
     }
     let ended = literal.trim_end_matches(|c: char| c.is_whitespace() || "{}],`".contains(c));
@@ -1049,7 +1056,7 @@ fn ends_entry(rest: &str) -> bool {
         return after.is_empty() || after.starts_with([',', ']', '}', '{']);
     }
     rest.strip_prefix(',')
-        .is_some_and(|after| after.trim_start().starts_with("\"id\""))
+        .is_some_and(|after| entry_start(after.trim_start()).is_some())
 }
 
 /// The id of an answer item: a number, or a number written as a string.
