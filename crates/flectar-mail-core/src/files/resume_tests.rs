@@ -996,6 +996,16 @@ async fn an_entry_says_what_kept_it_from_an_answer() {
     let cancelled = "Cancelled before the server answered.";
     assert_eq!(reason().await, ("uncertain".into(), cancelled.into()));
 
+    // Dismissed, it still says that it may have gone through.
+    let entry = id.to_string();
+    profile.run("cancel-operation", &entry, "").await.unwrap();
+    assert_eq!(reason().await, ("cancelled".into(), cancelled.into()));
+    store::finish(&files_db, id, "queued", Some("refused".into()))
+        .await
+        .unwrap();
+    profile.run("cancel-operation", &entry, "").await.unwrap();
+    assert_eq!(reason().await, ("cancelled".into(), String::new()));
+
     // The file wasn't kept yet, so there is nothing to send.
     let missing = "The upload was interrupted before it was sent. Choose the file again.";
     store::finish(&files_db, id, "preparing", None)
