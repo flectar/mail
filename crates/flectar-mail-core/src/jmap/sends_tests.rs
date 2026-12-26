@@ -390,3 +390,54 @@ async fn issue_1704_an_account_removed_during_both_leaves_nothing_behind() {
     assert_eq!(left.await.unwrap(), 0);
     mock.task.abort();
 }
+
+/// A star and a move that were planned before the draft went out change the
+/// Email that it is by then, and the message stays (#1704).
+#[tokio::test]
+async fn issue_1704_changes_planned_before_a_send_reach_the_sent_message() {
+    let (_dir, ctx, config, mock, draft) = with_mail(MockJmap {
+        imported: Some(Arc::default()),
+        ..MockJmap::default()
+    })
+    .await;
+    let queue = |kind: &'static str| {
+        ctx.db.write(move |conn| {
+            let drafts = repo::folders::by_jmap_role(conn, 1, roles::DRAFTS)?.unwrap();
+            let payload = json!({"srcFolderId": drafts.id, "targetFolderId": 1});
+            repo::actions::enqueue(conn, 1, kind, Some(draft), Some(40), &payload, None)
+        })
+    };
+    let star = queue("star").await.unwrap();
+    let send = send_of(&ctx, draft, json!({})).await;
+    let moved = queue("move").await.unwrap();
+    let mut plan = ctx.db.read(|conn| changes::plan(conn, 1)).await.unwrap();
+
+    let claimed = ctx
+        .db
+        .write(|conn| repo::actions::claim_independent_send(conn, 1, now_ms()))
+        .await
+        .unwrap()
+        .expect("neither holds the send up");
+    execute_claimed(&ctx, &config, &mock.connected, claimed, true)
+        .await
+        .unwrap();
+    assert_eq!(action(&ctx, send).await.0, "done");
+    let email = "E-uploaded-1";
+    assert!(is_here(&ctx, email).await);
+
+    let ends = Instant::now() + Duration::from_secs(60);
+    changes::send(&ctx, 1, &mock.connected, &mut plan, ends)
+        .await
+        .unwrap();
+    assert_eq!(action(&ctx, star).await.0, "done");
+    assert_eq!(action(&ctx, moved).await.0, "done");
+    assert!(is_here(&ctx, email).await, "the sent message is gone");
+    let place = mock.places.lock().unwrap()[email].clone();
+    assert_eq!(place["keywords"]["$flagged"], true);
+    let changed = mock.calls("Email/set");
+    let old = changed
+        .iter()
+        .filter(|call| !call["update"]["E1"].is_null());
+    assert_eq!(old.count(), 0, "{changed:?}");
+    mock.task.abort();
+}
