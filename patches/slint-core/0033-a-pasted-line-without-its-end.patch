@@ -1,0 +1,16 @@
+diff --git a/crates/i-slint-core/items/text.rs b/crates/i-slint-core/items/text.rs
+index a8eaa87e0..288d8caa2 100644
+--- a/crates/i-slint-core/items/text.rs
++++ b/crates/i-slint-core/items/text.rs
+@@ -2531,7 +2531,10 @@ impl TextInput {
+             .clipboard_text(clipboard)
+         {
+             self.preedit_text.set(Default::default());
+-            self.insert(&text, window_adapter, self_rc);
++            // A line that was copied whole ends with its line break, which is no space here
++            let is_break = |c| matches!(c, '\n'..='\r' | '\u{85}' | '\u{2028}' | '\u{2029}');
++            let text = if self.single_line() { text.trim_matches(is_break) } else { &text };
++            self.insert(text, window_adapter, self_rc);
+         }
+     }
+ 

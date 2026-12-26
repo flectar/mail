@@ -3,6 +3,7 @@ import { AccountRow, ComposeContact } from "../models.slint";
 import { Avatar } from "avatar.slint";
 import { IconButton, ToolbarIconButton } from "controls.slint";
 import { ModeButton, RecipientRow } from "composer-controls.slint";
+import { FindInText } from "composer-find.slint";
 import { MenuPlace } from "menu-entry.slint";
 import { PopupMenuSpace } from "popup-menu.slint";
 import { TypeScale } from "../typography.slint";
@@ -1081,5 +1082,12 @@ export component ComposerSubject inherits Rectangle {
                 single-line: true;
                 vertical-alignment: center;
                 accepted => { root.finished(); }
+                key-pressed(event) => {
+                    if self.preedit-text == "" && FindInText.is-asked-by(event) {
+                        FindInText.show();
+                        return accept;
+                    }
+                    reject
+                }
             }
 }

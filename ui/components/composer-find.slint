@@ -16,6 +16,8 @@ export global FindInText {
     in property <int> places;
     // How many were just replaced at once.
     in property <int> replaced;
+    // The text these are for, as the composer's `text-revision` has it.
+    in property <int> text-revision;
     // Whether the cursor is in one of the bar's fields.
     in-out property <bool> has-cursor;
     // Counts up for the cursor to go to the field for what to find.
@@ -25,6 +27,12 @@ export global FindInText {
     callback find(/* sought */ string, /* direction */ int);
     callback replace(/* sought */ string, /* with */ string);
     callback replace-all(/* sought */ string, /* with */ string);
+
+    // Ctrl+F, as for a message being read. A Mac's own Control+F moves the cursor.
+    public pure function is-asked-by(event: KeyEvent) -> bool {
+        event.modifiers.control && !event.modifiers.shift && !event.modifiers.alt
+            && event.text.to-lowercase() == "f"
+    }
 
     public function show() {
         root.opening();
@@ -40,10 +48,13 @@ export component ComposerFind inherits FocusScope {
     in property <bool> short;
     // The message is on its way and can't change.
     in property <bool> sending;
+    // Changes with the text. What the bar says of it goes then.
+    in property <int> text-revision;
     callback closed();
 
     private property <bool> replacing;
-    private property <string> status: FindInText.replaced > 0
+    private property <string> status: FindInText.text-revision != root.text-revision ? ""
+        : FindInText.replaced > 0
         ? @tr("One match replaced" | "{n} matches replaced" % FindInText.replaced)
         : FindInText.query == "" ? ""
         : FindInText.places == 0 ? @tr("No matches")
@@ -77,9 +88,7 @@ export component ComposerFind inherits FocusScope {
             root.find(-1);
             return accept;
         }
-        // A Mac's own Control+F moves the cursor in the field.
-        if event.modifiers.control && !event.modifiers.shift && !event.modifiers.alt
-            && event.text.to-lowercase() == "f" {
+        if FindInText.is-asked-by(event) {
             root.start();
             return accept;
         }

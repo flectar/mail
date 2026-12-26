@@ -2531,7 +2531,10 @@ impl TextInput {
             .clipboard_text(clipboard)
         {
             self.preedit_text.set(Default::default());
-            self.insert(&text, window_adapter, self_rc);
+            // A line that was copied whole ends with its line break, which is no space here
+            let is_break = |c| matches!(c, '\n'..='\r' | '\u{85}' | '\u{2028}' | '\u{2029}');
+            let text = if self.single_line() { text.trim_matches(is_break) } else { &text };
+            self.insert(text, window_adapter, self_rc);
         }
     }
 

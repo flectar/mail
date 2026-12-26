@@ -879,6 +879,24 @@ fn a_tapped_line_stays_above_a_phones_keyboard() {
     }
 }
 
+/// The match that the find bar shows does as well, as the keyboard opens for the bar.
+#[test]
+fn a_match_stays_above_the_keyboard_of_the_find_bar() {
+    OPERATING_SYSTEM_OVERRIDE.set(Some(OperatingSystemType::Android));
+    let phone = Harness::phone(375, 667);
+    phone.write_a_long_message();
+    phone.scroll_to(700.0);
+    phone.tap_at(phone.view().end - 1.5 * LINE);
+    phone.ui.global::<FindInText>().invoke_show();
+    phone.frame();
+    phone.assert_cursor_in("Find in message");
+    phone.frame();
+    for keyboard in (10..=300).step_by(10) {
+        phone.raise_keyboard(keyboard);
+        phone.assert_line_in_view();
+    }
+}
+
 /// Someone who has scrolled away from the cursor to read stays there as the
 /// keyboard changes its height and closes.
 #[test]

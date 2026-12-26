@@ -14,7 +14,7 @@ fn places_of(text: &str, sought: &str) -> Vec<Range<usize>> {
         let says = &text[start..line.end];
         // A placeholder stands for a picture, and no two are the same.
         places.extend(
-            text_search::places(says, says.char_indices(), &sought)
+            text_search::places(says, says.char_indices(), &sought, false)
                 .map(|place| start + place.start..start + place.end)
                 .filter(|place| !text[place.clone()].contains(OBJECT_PLACEHOLDER)),
         );
@@ -82,14 +82,15 @@ impl RichComposeDocument {
     /// goes on to the next place, as [`Self::find`] does.
     pub(crate) fn replace_found(&mut self, sought: &str, with: &str) -> Option<(usize, usize)> {
         let selection = self.selected_range();
-        if places_of(&self.text, sought).contains(&selection) {
-            self.replace_places(vec![selection], with);
+        let is_place = places_of(&self.text, sought).contains(&selection);
+        if is_place && self.replace_places(vec![selection], with) == 0 {
+            return self.find(sought, 1);
         }
         self.find(sought, 0)
     }
 
     /// Puts `with` in every place that says `sought`, as one undoable edit, and gives how many
-    /// those were. What others wrote stays as they wrote it, and so does the `signature`.
+    /// of them changed. What others wrote stays as they wrote it, and so does the `signature`.
     pub(crate) fn replace_all(
         &mut self,
         sought: &str,
@@ -102,9 +103,7 @@ impl RichComposeDocument {
             let end = places.partition_point(|place| place.start < kept.end);
             places.drain(first..end.max(first));
         }
-        let count = places.len();
-        self.replace_places(places, with);
-        count
+        self.replace_places(places, with)
     }
 
     /// The selected words, to look for more of them.
@@ -114,17 +113,21 @@ impl RichComposeDocument {
         (!words.trim().is_empty() && is_one_line).then_some(words)
     }
 
-    fn replace_places(&mut self, places: Vec<Range<usize>>, with: &str) {
-        let (Some(first), Some(last)) = (places.first(), places.last()) else {
-            return;
-        };
-        let range = first.start..last.end;
+    /// Gives how many changed. One that reads like `with` as it is stays out of the undo history.
+    fn replace_places(&mut self, mut places: Vec<Range<usize>>, with: &str) -> usize {
         let with = with_lf_line_breaks(with).replace(OBJECT_PLACEHOLDER, "");
+        places.retain(|place| self.text[place.clone()] != with);
+        let (Some(first), Some(last)) = (places.first(), places.last()) else {
+            return 0;
+        };
+        let count = places.len();
+        let range = first.start..last.end;
         let pieces = places
             .into_iter()
             .map(|place| (place, with.clone()))
             .collect();
         self.replace_pieces(range, pieces, false);
+        count
     }
 
     pub(super) fn selected_range(&self) -> Range<usize> {
@@ -193,6 +196,80 @@ mod tests {
         assert_eq!(document.replace_found("cat", "catkin"), Some((2, 3)));
         assert_eq!(document.text(), "catkin, Cat, cat");
         assert_eq!(selected(&document), "Cat");
+    }
+
+    #[test]
+    fn a_place_that_reads_like_the_new_text_is_no_edit() {
+        let mut document = RichComposeDocument::default();
+        document.load("Ann, ann, Ann", 0, 0);
+        document.synchronize("Ann, ann, Ann!", 14, 14);
+        document.history("undo").unwrap();
+        assert_eq!(document.text(), "Ann, ann, Ann");
+        let revision = document.revision();
+        document.find("ann", 0);
+        assert_eq!(document.replace_found("ann", "Ann"), Some((2, 3)));
+        assert_eq!(document.revision(), revision);
+        document.history("redo").expect("the redo is still there");
+        assert_eq!(document.text(), "Ann, ann, Ann!");
+
+        assert_eq!(document.replace_all("ann", "Ann", None), 1);
+        assert_eq!(document.text(), "Ann, Ann, Ann!");
+        assert_eq!(document.replace_all("ann", "Ann", None), 0);
+        document.history("undo").unwrap();
+        assert_eq!(document.text(), "Ann, ann, Ann!");
+    }
+
+    /// The new text has the look of the first letter it replaces.
+    #[test]
+    fn new_text_takes_one_look() {
+        for (bold, is_bold) in [((0, 2), true), ((2, 4), false)] {
+            let mut document = written("cats");
+            document.format("bold", "cats", bold.0, bold.1);
+            assert_eq!(document.replace_all("cats", "dogs", None), 1);
+            document.update_selection(0, 4);
+            assert_eq!(document.active_marks().bold, is_bold, "all of it");
+            assert_eq!(document.style_runs().len(), 1);
+        }
+    }
+
+    #[test]
+    fn a_link_keeps_its_target_as_its_words_are_replaced() {
+        const TARGET: &str = "https://example.org/";
+        let link_at = |document: &mut RichComposeDocument, start, end| {
+            document.update_selection(start, end);
+            document.active_link().map(str::to_owned)
+        };
+        let linked = |start, end| {
+            let mut document = written("our old page");
+            document.set_link(TARGET, "our old page", start, end);
+            document
+        };
+        let mut document = linked(0, 12);
+        document.replace_all("old", "newest", None);
+        assert_eq!(document.text(), "our newest page");
+        assert_eq!(link_at(&mut document, 0, 15).as_deref(), Some(TARGET));
+
+        // Only its beginning is in the link, which has all of the new text then.
+        let mut document = linked(0, 7);
+        document.replace_all("old page", "site", None);
+        assert_eq!(document.text(), "our site");
+        assert_eq!(link_at(&mut document, 0, 8).as_deref(), Some(TARGET));
+
+        // Only its end is, and the link keeps the rest.
+        let mut document = linked(4, 12);
+        document.replace_all("our old", "a", None);
+        assert_eq!(document.text(), "a page");
+        assert_eq!(link_at(&mut document, 0, 1), None);
+        assert_eq!(link_at(&mut document, 1, 6).as_deref(), Some(TARGET));
+
+        // An address that was made a link by itself leads where it says.
+        let mut document = written("see https://old.example/a now");
+        document.replace_all("old.example", "new.example", None);
+        assert_eq!(document.text(), "see https://new.example/a now");
+        assert_eq!(
+            link_at(&mut document, 4, 25).as_deref(),
+            Some("https://new.example/a")
+        );
     }
 
     #[test]

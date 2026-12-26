@@ -416,7 +416,8 @@ impl GpuEmailRenderer {
                 Searchable::Hidden { details, blocks } => {
                     for block in blocks {
                         let found =
-                            text_search::places(&block, block.char_indices(), &sought).count();
+                            text_search::places(&block, block.char_indices(), &sought, true)
+                                .count();
                         self.find_matches
                             .extend(std::iter::repeat_n(FindMatch::Hidden(details), found));
                     }
