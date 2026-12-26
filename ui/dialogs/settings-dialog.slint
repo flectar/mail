@@ -5608,6 +5608,18 @@ export component SettingsDialog inherits Rectangle {
                                         hover-background: root.accent-soft;
                                         clicked => { root.open-link("https://flectar.com"); }
                                     }
+                                    // Starts a message to it.
+                                    SettingsLinkRow {
+                                        text: @tr("Contact us");
+                                        description: "hello@flectar.com";
+                                        icon: Icons.mail;
+                                        external: false;
+                                        accent: root.accent;
+                                        body-text: root.body-text;
+                                        muted-text: root.faint-text;
+                                        hover-background: root.accent-soft;
+                                        clicked => { root.open-link("mailto:hello@flectar.com"); }
+                                    }
                                     SettingsLinkRow {
                                         text: @tr("Open-source contributors");
                                         description: @tr("Meet the people who have contributed on GitHub");

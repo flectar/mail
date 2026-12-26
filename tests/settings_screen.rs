@@ -1183,6 +1183,28 @@ fn the_sync_page_has_no_server_field() {
     app.hide().unwrap();
 }
 
+/// About names an address to write to, and choosing it starts a message.
+#[test]
+fn about_writes_to_the_contact_address() {
+    let (app, window) = window(1320, 800);
+    let opened = Rc::new(RefCell::new(Vec::new()));
+    let links = opened.clone();
+    app.on_open_email_link(move |url| links.borrow_mut().push(url.to_string()));
+    app.set_settings_tab("About".into());
+    app.invoke_open_settings();
+    show(&window, &app)();
+    let contact = labelled(&app, "Contact us");
+    assert_eq!(
+        contact
+            .accessible_string_property(AccessibleStringProperty::Description)
+            .as_deref(),
+        Some("hello@flectar.com")
+    );
+    contact.accessible_action(&AccessibilityAction::Default);
+    assert_eq!(*opened.borrow(), ["mailto:hello@flectar.com"]);
+    app.hide().unwrap();
+}
+
 /// A build without AI features has no pages for them.
 #[test]
 fn a_build_without_ai_has_no_pages_for_it() {

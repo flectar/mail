@@ -13975,6 +13975,10 @@ msgid "Company website"
 msgstr ""
 
 #: ui/dialogs/settings-dialog.slint
+msgid "Contact us"
+msgstr ""
+
+#: ui/dialogs/settings-dialog.slint
 msgid "Open-source contributors"
 msgstr ""
 
