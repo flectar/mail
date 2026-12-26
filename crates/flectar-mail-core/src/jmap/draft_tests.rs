@@ -1160,6 +1160,54 @@ async fn in_doubt(ctx: &SyncCtx, draft: i64) -> bool {
     newer.await.unwrap()
 }
 
+/// While a save of the draft runs, the record of its schedule says that the
+/// message went out from another device. The person is asked once, and the text
+/// here is saved again with a Message-ID of its own.
+#[tokio::test]
+async fn a_schedule_that_ends_during_a_save_has_the_draft_saved_again() {
+    let (_dir, ctx, config, mock, draft, saves) = with_save(MockJmap {
+        // Long enough to end the schedule before the answer.
+        delay: Some(|method, _| (method == "Email/import").then_some(Duration::from_secs(1))),
+        ..MockJmap::default()
+    })
+    .await;
+    written_since(&ctx, draft).await;
+    let send = send_of(&ctx, draft, json!({"scheduled": true})).await;
+    let later = "UPDATE pending_actions SET not_before = 99999999999999 WHERE id = ?1";
+    run_sql(&ctx, later, send).await;
+    let ends = async {
+        while mock.calls("Email/import").is_empty() {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        assert_eq!(action(&ctx, saves).await.0, "inflight");
+        let ended = ctx
+            .db
+            .write(move |conn| crate::device_sync::end_newer(conn, send));
+        assert!(ended.await.unwrap());
+        message_id_of(&ctx, draft).await
+    };
+    let (ran, own) = tokio::join!(execute_actions(&ctx, &config, &mock.connected), ends);
+    ran.unwrap();
+    assert_ne!(own.as_deref(), Some("plans@mail.example"));
+    run_due(&ctx, &config, &mock).await;
+    let (state, _, payload) = action(&ctx, send).await;
+    assert_eq!(
+        (state.as_str(), &payload["uncertain"]),
+        ("failed", &json!(true))
+    );
+    assert_eq!(mock.calls("Email/import").len(), 2);
+    assert_eq!(there(&mock), ["E-uploaded-2"]);
+    assert_eq!(here(&ctx).await, emails(&["E-uploaded-2"]));
+    assert_eq!(message_id_of(&ctx, draft).await, own);
+    assert!(!in_doubt(&ctx, draft).await);
+
+    let again = send_of(&ctx, draft, json!({})).await;
+    run_due(&ctx, &config, &mock).await;
+    assert_eq!(action(&ctx, again).await.0, "done");
+    assert_eq!(submitted(&mock).len(), 1);
+    mock.task.abort();
+}
+
 /// Another app replaces the Email of a scheduled draft with one of its own and
 /// sends that, with the same Message-ID, before the newer text here goes up.
 /// Whether a sync tells of it after that, or the send that checks first, it

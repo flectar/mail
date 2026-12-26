@@ -873,8 +873,9 @@ fn uncertain(conn: &Connection, action: i64) -> Result<bool> {
 /// End this device's send whose message went out from elsewhere, when that one
 /// may have an older text than the draft here: the server hadn't got the newer
 /// one. The draft and its schedule end as
-/// [`repo::sent_drafts::end_waiting`] says. Returns whether it did.
-fn end_newer(conn: &Connection, action: i64) -> Result<bool> {
+/// [`repo::sent_drafts::end_waiting`] says, and a save that runs meanwhile is
+/// followed by another. Returns whether it did.
+pub(crate) fn end_newer(conn: &Connection, action: i64) -> Result<bool> {
     let draft: Option<i64> = conn.query_row(
         "SELECT message_id FROM pending_actions WHERE id = ?1",
         params![action],
@@ -883,8 +884,12 @@ fn end_newer(conn: &Connection, action: i64) -> Result<bool> {
     let Some(draft) = draft else {
         return Ok(false);
     };
-    Ok(repo::actions::may_have_newer_text(conn, draft)?
-        && repo::sent_drafts::end_waiting(conn, draft)?.is_some())
+    let ended = repo::actions::may_have_newer_text(conn, draft)?
+        && repo::sent_drafts::end_waiting(conn, draft)?.is_some();
+    if ended {
+        repo::actions::save_after_running(conn, draft)?;
+    }
+    Ok(ended)
 }
 
 /// This device is no longer sending: what it tried is known not to have
@@ -2376,7 +2381,7 @@ mod tests {
     /// The server never got the text here, so that one is an older text.
     #[test]
     fn a_newer_text_does_not_count_as_the_message_that_went_out() {
-        for state in ["pending", "cancelled", "failed", "anew"] {
+        for state in ["pending", "inflight", "cancelled", "failed", "anew"] {
             let (conn, sync_id, action) = scheduled_with_a_save(state);
             conn.execute(
                 "INSERT INTO messages (thread_id, account_id, folder_id, message_id, subject,
@@ -2421,7 +2426,7 @@ mod tests {
         let sent = "INSERT INTO messages (thread_id, account_id, folder_id, message_id, subject,
                                           from_addr, date, is_read, is_draft)
                     VALUES (5, 1, 1, 'plans@example.com', 'Plans', 'me@test.dev', 2, 1, 0)";
-        for state in ["pending", "cancelled", "failed", "anew"] {
+        for state in ["pending", "inflight", "cancelled", "failed", "anew"] {
             for (last, syncs, rejoined) in [
                 (None, false, false),
                 (None, true, true),

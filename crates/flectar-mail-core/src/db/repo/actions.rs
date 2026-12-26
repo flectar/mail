@@ -1852,6 +1852,21 @@ pub fn save_again(conn: &Connection, draft_id: i64) -> Result<bool> {
     queue_save_of(conn, draft_id)
 }
 
+/// Queue a save of a draft that got another Message-ID while one runs. What that
+/// one takes to the server may still have the Message-ID from before.
+pub fn save_after_running(conn: &Connection, draft_id: i64) -> Result<()> {
+    let only_running: bool = conn.query_row(
+        "SELECT COUNT(*) > 0 AND MIN(state = 'inflight') FROM pending_actions
+         WHERE message_id = ?1 AND kind = 'save_draft' AND state IN ('pending', 'inflight')",
+        params![draft_id],
+        |row| row.get(0),
+    )?;
+    if only_running {
+        queue_save_of(conn, draft_id)?;
+    }
+    Ok(())
+}
+
 /// Queue a save of the draft if its account uploads drafts. Returns whether it
 /// does.
 fn queue_save_of(conn: &Connection, draft_id: i64) -> Result<bool> {
