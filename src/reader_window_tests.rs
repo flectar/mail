@@ -1494,13 +1494,13 @@ fn nothing_read_at_the_start_outlives_deleting_all_data() {
     let asks = MailMessage {
         id: 2,
         html_part: true,
-        receipt: Some(mail::ReceiptAsk {
+        receipt: Some(Box::new(mail::ReceiptAsk {
             message_id: 2,
             request: flectar_mail_core::models::ReceiptRequest {
                 to: Vec::new(),
                 needs_confirmation: true,
             },
-        }),
+        })),
         ..Default::default()
     };
     read_receipts::project(&main, &asks);
