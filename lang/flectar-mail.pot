@@ -11414,6 +11414,12 @@ msgid ""
 msgstr ""
 
 #: ui/dialogs/oauth-setup-dialog.slint
+msgid ""
+"To connect your calendar, enable the Google Calendar API and the CalDAV API "
+"too."
+msgstr ""
+
+#: ui/dialogs/oauth-setup-dialog.slint
 msgid "Package name"
 msgstr ""
 
