@@ -2838,6 +2838,11 @@ msgid "The AI server found nothing to change."
 msgstr ""
 
 #: ui/app.slint
+msgid ""
+"Translated into {}. Check it before you send it. Undo restores your text."
+msgstr ""
+
+#: ui/app.slint
 msgid "System language"
 msgstr ""
 
@@ -7345,6 +7350,10 @@ msgid "Remind me if no reply…"
 msgstr ""
 
 #: ui/components/composer-actions.slint
+msgid "Find and replace…"
+msgstr ""
+
+#: ui/components/composer-actions.slint
 msgid "Request a read receipt"
 msgstr ""
 
@@ -7599,6 +7608,54 @@ msgstr ""
 
 #: ui/components/composer-fields.slint
 msgid "What is this email about?"
+msgstr ""
+
+#: ui/components/composer-find.slint
+msgid "One match replaced"
+msgid_plural "{n} matches replaced"
+msgstr[0] ""
+msgstr[1] ""
+
+#: ui/components/composer-find.slint
+msgid "No matches"
+msgstr ""
+
+#: ui/components/composer-find.slint
+msgid "Find and replace"
+msgstr ""
+
+#: ui/components/composer-find.slint
+#: ui/menu-bar.slint
+#: ui/shortcuts.slint
+#: ui/views/mail-reading-pane.slint
+msgid "Find in message"
+msgstr ""
+
+#: ui/components/composer-find.slint
+#: ui/views/mail-reading-pane.slint
+msgid "Previous match"
+msgstr ""
+
+#: ui/components/composer-find.slint
+#: ui/views/mail-reading-pane.slint
+msgid "Next match"
+msgstr ""
+
+#: ui/components/composer-find.slint
+#: ui/views/mail-reading-pane.slint
+msgid "Close find"
+msgstr ""
+
+#: ui/components/composer-find.slint
+msgid "Replace with"
+msgstr ""
+
+#: ui/components/composer-find.slint
+msgid "Replace"
+msgstr ""
+
+#: ui/components/composer-find.slint
+msgid "Replace all"
 msgstr ""
 
 #: ui/components/confirmation-dialog.slint
@@ -15716,12 +15773,6 @@ msgstr ""
 
 #: ui/menu-bar.slint
 #: ui/shortcuts.slint
-#: ui/views/mail-reading-pane.slint
-msgid "Find in message"
-msgstr ""
-
-#: ui/menu-bar.slint
-#: ui/shortcuts.slint
 #: ui/views/mail-list-pane.slint
 msgid "Search mail"
 msgstr ""
@@ -17625,18 +17676,6 @@ msgstr ""
 
 #: ui/views/mail-reading-pane.slint
 msgid "Create label…"
-msgstr ""
-
-#: ui/views/mail-reading-pane.slint
-msgid "Previous match"
-msgstr ""
-
-#: ui/views/mail-reading-pane.slint
-msgid "Next match"
-msgstr ""
-
-#: ui/views/mail-reading-pane.slint
-msgid "Close find"
 msgstr ""
 
 #: ui/views/mail-reading-pane.slint

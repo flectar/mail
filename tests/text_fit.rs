@@ -19,13 +19,13 @@ use flectar_mail::{
     CalendarAgendaRow, CalendarBar, CalendarConnectionRow, CalendarDay, CalendarEditorForm,
     CalendarEditorTimes, CalendarEventRow, CalendarFiles, CalendarSourceRow, CalendarTimedBlock,
     CalendarWeekDay, ComposerUi, ContactAccountRow, ContactNameForm, ContactRow, ContactSidebarRow,
-    ContactSidebarRowKind, ContactSyncState, ContactValueRow, EmailRow, FilesUi, ImportAccountRow,
-    ImportFailureRow, ImportFindingRow, ImportProfileRow, LocalizedMessage, MailAttachment,
-    MailAttachments, MailLabelRow, MailListEntry, MailProfileRow, MailboxRole, MailboxRow,
-    MessageDetails, MessagePerson, MotionSettings, OperationRow, ProfileEditor, ProfileMemberRow,
-    ProfileMenu, ReaderUi, SidebarRow, SidebarRowKind, SidebarViewChoice, SidebarViewsUi,
-    SidebarVisibility, StorageUsageRow, SyncDeviceRow, SyncUi, TabsUi, ThreadMessageRow,
-    UnsavedChanges, UnsavedForm,
+    ContactSidebarRowKind, ContactSyncState, ContactValueRow, EmailRow, FilesUi, FindInText,
+    ImportAccountRow, ImportFailureRow, ImportFindingRow, ImportProfileRow, LocalizedMessage,
+    MailAttachment, MailAttachments, MailLabelRow, MailListEntry, MailProfileRow, MailboxRole,
+    MailboxRow, MessageDetails, MessagePerson, MotionSettings, OperationRow, ProfileEditor,
+    ProfileMemberRow, ProfileMenu, ReaderUi, SidebarRow, SidebarRowKind, SidebarViewChoice,
+    SidebarViewsUi, SidebarVisibility, StorageUsageRow, SyncDeviceRow, SyncUi, TabsUi,
+    ThreadMessageRow, UnsavedChanges, UnsavedForm,
 };
 use i_slint_core::accessibility::{
     AccessibilityAction, AccessibleStringProperty, SupportedAccessibilityAction,
@@ -847,6 +847,8 @@ fn reset(app: &AppWindow) {
     app.set_settings_tab("General".into());
     app.set_settings_general_tab(0);
     app.global::<ComposerUi>().set_open(false);
+    app.global::<FindInText>().set_open(false);
+    app.global::<FindInText>().set_replaced(0);
     app.set_calendar_editor_open(false);
     app.global::<CalendarFiles>().set_stage("".into());
     show_agenda(app, &calendar_events());
@@ -1375,6 +1377,16 @@ fn states() -> Vec<State> {
             composer.set_subject("Re: Quarterly planning notes".into());
             composer.set_from_label("alex@flectar.com".into());
             composer.set_open(true);
+        }),
+        state("compose find", |app| {
+            let composer = app.global::<ComposerUi>();
+            composer.set_to("jamie.rivera@example.com".into());
+            composer.set_subject("Re: Quarterly planning notes".into());
+            composer.set_open(true);
+            let find = app.global::<FindInText>();
+            find.set_query("the quarterly budget".into());
+            find.set_replaced(5_000);
+            find.set_open(true);
         }),
         state("rendering info", |app| {
             app.global::<ReaderUi>().set_rendering_info_open(true)

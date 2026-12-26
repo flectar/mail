@@ -133,6 +133,7 @@ import { RemoteImages, RemoteImageDialog } from "remote-images.slint";
 import { BoundComposer, ComposerUi } from "components/composer-ui.slint";
 import { ComposerText } from "components/composer-fields.slint";
 export { ComposerUi } from "components/composer-ui.slint";
+export { FindInText } from "components/composer-find.slint";
 import { DeleteQuestion } from "dialogs/delete-question.slint";
 import { FolderDialog } from "dialogs/folder-dialog.slint";
 import { SavedSearchDialog } from "dialogs/saved-search-dialog.slint";
@@ -892,6 +893,7 @@ export global I18n {
         if (key == "The text changed while the AI server worked, so it stays as it is.") { return @tr("The text changed while the AI server worked, so it stays as it is."); }
         if (key == "Changed by AI. Check it before you send it. Undo restores your text.") { return @tr("Changed by AI. Check it before you send it. Undo restores your text."); }
         if (key == "The AI server found nothing to change.") { return @tr("The AI server found nothing to change."); }
+        if (key == "Translated into {}. Check it before you send it. Undo restores your text.") { return @tr("Translated into {}. Check it before you send it. Undo restores your text.", argument); }
         // Display language: the first choice, which follows the system.
         if (key == "System language") { return @tr("System language"); }
         // Translate into: the language translations go into until one is chosen.

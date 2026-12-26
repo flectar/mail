@@ -430,9 +430,14 @@ fn the_composers_tools_show_what_the_text_has() {
     assert_eq!(commands.get_command(), "format");
     assert_eq!(commands.get_argument(), "size:huge");
 
+    // Find is for what is being written here, not for a message that is read.
+    (menus.command(Some(&front), "find").unwrap().run)();
+    assert_eq!(commands.get_command(), "find-in-text");
+
     // Something asks about the message, over it.
     commands.set_composer_asks(true);
     assert_eq!(checked("format:bold"), None);
+    assert_eq!(checked("find"), None);
     commands.set_composer_asks(false);
 
     // A plain-text message has files and no formats.

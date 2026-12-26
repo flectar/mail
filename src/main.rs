@@ -58,6 +58,7 @@ mod default_email_app;
 mod document_preview;
 pub mod documents;
 mod email_document;
+mod emoji_font;
 mod event_from_message;
 mod event_reminder_choice;
 mod exchange_setup;
@@ -218,6 +219,7 @@ mod tabs;
 mod tall_surface_tests;
 mod text_encoding;
 mod text_links;
+mod text_search;
 mod text_size;
 mod theme;
 mod tile_rows;
@@ -2623,7 +2625,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
 
     // Register the deterministic emoji face and the Han fallback before any
     // initial text is measured.
-    configure_emoji_font_fallback()?;
+    emoji_font::use_for_emoji()?;
     let mut fonts = slint::fontique_012::shared_collection();
     han_fallback::install_ui(&mut fonts);
     renderer::share_system_fonts(&fonts);
@@ -10273,31 +10275,6 @@ async fn send_contact_connections(core: &CoreMailSource, updates: &UiSender<Star
             })
             .await;
     }
-}
-
-/// The bundled outline emoji font, for the UI and a phone's composer.
-static NOTO_EMOJI: &[u8] = include_bytes!(concat!(
-    env!("CARGO_MANIFEST_DIR"),
-    "/resources/fonts/noto-emoji/NotoEmoji[wght].ttf"
-));
-
-/// Put the bundled outline emoji face in Parley's dedicated emoji slot.
-///
-/// Slint's software renderer does not reliably rasterize the color emoji fonts
-/// supplied by every platform. Parley already detects emoji clusters while
-/// shaping mixed text, so configuring its generic family keeps the normal UI
-/// font and emoji font separate without rewriting folder names into image runs.
-fn configure_emoji_font_fallback() -> Result<(), Box<dyn std::error::Error>> {
-    use slint::fontique_012::fontique::{Blob, GenericFamily};
-
-    let mut fonts = slint::fontique_012::shared_collection();
-    let noto_emoji = fonts
-        .register_fonts(Blob::new(Arc::new(NOTO_EMOJI)), None)
-        .first()
-        .map(|(family, _)| *family)
-        .ok_or_else(|| std::io::Error::other("bundled Noto Emoji font is invalid"))?;
-    fonts.set_generic_families(GenericFamily::Emoji, std::iter::once(noto_emoji));
-    Ok(())
 }
 
 /// Failed loads leave the editor closed and use a persistent main-window

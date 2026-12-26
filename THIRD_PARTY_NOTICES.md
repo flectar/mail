@@ -319,8 +319,8 @@ The bundled Noto Emoji font is distributed under the SIL Open Font License
 1.1. Its license, provenance, and checksum are retained in
 [`resources/fonts/noto-emoji`](resources/fonts/noto-emoji).
 
-Renderer regression tests also use a subset of Noto Color Emoji under SIL OFL
-1.1. Its license and reproduction instructions are retained in
+Renderer and composer tests also use subsets of Noto Color Emoji under SIL OFL
+1.1. Their license and reproduction instructions are retained in
 [`resources/test-fonts`](resources/test-fonts).
 
 ## Noto Sans KR

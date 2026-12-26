@@ -134,6 +134,13 @@ export global ComposerUi {
     // The original, drawn read-only by the reader's renderer.
     in property <[ComposeEditorTile]> quote-tiles: [];
     in property <float> quote-height: 0;
+    // Goes up when the text changed from outside the field: its cursor then goes to the
+    // selection above. The view stays where it is while `view-stays` and the caret is at
+    // `view-stays-at`, moving only with the text, by `view-shift`.
+    in property <int> cursor-moves: 0;
+    in property <bool> view-stays: false;
+    in property <float> view-stays-at: 0;
+    in property <float> view-shift: 0;
     // Published by the editor surface for the Rust layout.
     in-out property <length> editor-width;
     in-out property <length> editor-viewport-height;
@@ -295,6 +302,10 @@ export component BoundComposer inherits EmailComposer {
     notice-is-error: ComposerUi.notice-is-error;
     selection-start: ComposerUi.selection-start;
     selection-end: ComposerUi.selection-end;
+    cursor-moves: ComposerUi.cursor-moves;
+    view-stays: ComposerUi.view-stays;
+    view-stays-at: ComposerUi.view-stays-at;
+    view-shift: ComposerUi.view-shift;
     editor-tiles: ComposerUi.editor-tiles;
     editor-content-height: ComposerUi.editor-content-height;
     editor-caret-x: ComposerUi.editor-caret-x;

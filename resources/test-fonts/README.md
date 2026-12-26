@@ -51,6 +51,30 @@ vanish; Vello GPU paints them with emoji metrics and excessive spacing.
 The tests verify that text uses the regular fallback while real emoji still
 select the emoji family.
 
+## The same font with vector colors
+
+`NotoColorEmoji-COLRv1.ttf` is a test-only subset of the Noto Color Emoji that
+has its colors in version 1 of the `COLR` table and no outlines or bitmaps of
+its own for them, under the same license. It holds the grinning face, the heart,
+and the woman and the laptop with the one emoji they join into. The heart is
+changed to use palette entry 0xFFFF, the color of the text, for all it draws.
+
+Source: https://github.com/googlefonts/noto-emoji/blob/3f09871afd5de7289104b2feb6192f5c196af32a/2D/fonts/Noto-COLRv1.ttf
+
+Original SHA-256: `b8e25ea68db82f9e4d0aee921f4420be2be39887bd5c893a2ad98710531f9d0c`
+
+Reproduce with FontTools 4.59.1:
+
+```sh
+python3 scripts/make-colrv1-test-font.py Noto-COLRv1.ttf
+echo '61dfa9d2d4b9a2c499db8829f5aa452ef3b1860e5e9b8647e354694f6408fa11  NotoColorEmoji-COLRv1.ttf' | sha256sum --check
+```
+
+Some Linux systems have such a font as their only one for emoji. swash draws
+nothing for it, so an emoji was invisible in a message being written (#1388).
+The tests check that the composer draws it, and that the recipients and the
+subject use the outline font the app brings.
+
 # Bitmap strike regression fixtures
 
 `BitmapStrikes-EBDT.ttf` and `BitmapStrikes-CBDT.ttf` are test-only fonts

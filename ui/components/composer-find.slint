@@ -1,0 +1,201 @@
+import { Button } from "button.slint";
+import { IconButton, LineEdit } from "controls.slint";
+import { AppTheme, LayoutMetrics } from "../design-system.slint";
+import { Icons } from "../look.slint";
+import { TypeScale } from "../typography.slint";
+
+// Finding text in the message being written, and replacing it
+// (src/composer/find.rs).
+export global FindInText {
+    in-out property <bool> open;
+    in-out property <string> query;
+    in-out property <string> substitute;
+    // Which of the places that say `query` is selected, from 1, and how many
+    // there are.
+    in property <int> place;
+    in property <int> places;
+    // How many were just replaced at once.
+    in property <int> replaced;
+    // Whether the cursor is in one of the bar's fields.
+    in-out property <bool> has-cursor;
+    // Counts up for the cursor to go to the field for what to find.
+    in-out property <int> asked;
+    // Takes the words that are selected in the message as `query`.
+    callback opening();
+    callback find(/* sought */ string, /* direction */ int);
+    callback replace(/* sought */ string, /* with */ string);
+    callback replace-all(/* sought */ string, /* with */ string);
+
+    public function show() {
+        root.opening();
+        root.open = true;
+        root.asked += 1;
+    }
+}
+
+// The bar for it, between the composer's toolbar and the text.
+export component ComposerFind inherits FocusScope {
+    in property <bool> compact;
+    // There is room for one row only, which is the one with the cursor.
+    in property <bool> short;
+    // The message is on its way and can't change.
+    in property <bool> sending;
+    callback closed();
+
+    private property <bool> replacing;
+    private property <string> status: FindInText.replaced > 0
+        ? @tr("One match replaced" | "{n} matches replaced" % FindInText.replaced)
+        : FindInText.query == "" ? ""
+        : FindInText.places == 0 ? @tr("No matches")
+        : FindInText.place + "/" + FindInText.places;
+    private property <length> control-size: root.compact ? 44px : LayoutMetrics.medium-control-height;
+
+    focus-on-tab-navigation: false;
+    height: rows.preferred-height;
+    accessible-role: groupbox;
+    accessible-label: @tr("Find and replace");
+
+    init => { root.start(); }
+    private property <int> asked: FindInText.asked;
+    changed asked => { root.start(); }
+
+    function start() {
+        sought.focus();
+        sought.select-all();
+    }
+    function find(direction: int) {
+        FindInText.find(FindInText.query, direction);
+    }
+    function replace() {
+        if !root.sending {
+            FindInText.replace(FindInText.query, FindInText.substitute);
+        }
+    }
+
+    capture-key-pressed(event) => {
+        if event.text == Key.Return && event.modifiers.shift && sought.has-focus && !sought.composing {
+            root.find(-1);
+            return accept;
+        }
+        // A Mac's own Control+F moves the cursor in the field.
+        if event.modifiers.control && !event.modifiers.shift && !event.modifiers.alt
+            && event.text.to-lowercase() == "f" {
+            root.start();
+            return accept;
+        }
+        reject
+    }
+    key-pressed(event) => {
+        if event.text == Key.Escape {
+            root.closed();
+            return accept;
+        }
+        reject
+    }
+
+    rows := VerticalLayout {
+        padding: root.short ? 4px : 8px;
+        padding-left: 18px;
+        padding-right: root.compact ? 8px : 18px;
+        spacing: root.short ? 0px : 6px;
+
+        Rectangle {
+            visible: !root.short || !root.replacing;
+            height: self.visible ? root.control-size : 0px;
+
+            HorizontalLayout {
+                spacing: root.compact ? 4px : 8px;
+
+                sought := LineEdit {
+                    horizontal-stretch: 1;
+                    height: root.control-size;
+                    text <=> FindInText.query;
+                    placeholder-text: @tr("Find in message");
+                    input-label: self.placeholder-text;
+                    input-description: root.status;
+                    edited => { root.find(0); }
+                    accepted => { root.find(1); }
+                    changed has-focus => {
+                        FindInText.has-cursor = self.has-focus || substitute.has-focus;
+                        if self.has-focus { root.replacing = false; }
+                    }
+                }
+                Text {
+                    min-width: 48px;
+                    // On a phone what was replaced goes on two lines beside the field.
+                    max-width: root.compact ? 96px : 1000px;
+                    text: root.status;
+                    accessible-live-region: polite;
+                    color: AppTheme.secondary;
+                    font-size: TypeScale.secondary;
+                    horizontal-alignment: center;
+                    vertical-alignment: center;
+                    wrap: root.compact ? word-wrap : no-wrap;
+                    overflow: elide;
+                }
+                IconButton {
+                    width: root.control-size;
+                    height: root.control-size;
+                    icon: Icons.chevron-up;
+                    icon-color: AppTheme.secondary;
+                    hover-background: AppTheme.muted-control-bg;
+                    tooltip-text: @tr("Previous match");
+                    clicked => { root.find(-1); }
+                }
+                IconButton {
+                    width: root.control-size;
+                    height: root.control-size;
+                    icon: Icons.chevron-down;
+                    icon-color: AppTheme.secondary;
+                    hover-background: AppTheme.muted-control-bg;
+                    tooltip-text: @tr("Next match");
+                    clicked => { root.find(1); }
+                }
+                IconButton {
+                    width: root.control-size;
+                    height: root.control-size;
+                    icon: Icons.x;
+                    icon-color: AppTheme.secondary;
+                    hover-background: AppTheme.muted-control-bg;
+                    tooltip-text: @tr("Close find");
+                    clicked => { root.closed(); }
+                }
+            }
+        }
+        Rectangle {
+            visible: !root.short || root.replacing;
+            height: self.visible ? root.control-size : 0px;
+
+            HorizontalLayout {
+                spacing: 8px;
+
+                substitute := LineEdit {
+                    horizontal-stretch: 1;
+                    height: root.control-size;
+                    text <=> FindInText.substitute;
+                    placeholder-text: @tr("Replace with");
+                    input-label: self.placeholder-text;
+                    accepted => { root.replace(); }
+                    changed has-focus => {
+                        FindInText.has-cursor = self.has-focus || sought.has-focus;
+                        if self.has-focus { root.replacing = true; }
+                    }
+                }
+                Button {
+                    width: max(64px, self.content-width);
+                    height: root.control-size;
+                    enabled: !root.sending;
+                    text: @tr("Replace");
+                    clicked => { root.replace(); }
+                }
+                Button {
+                    width: max(64px, self.content-width);
+                    height: root.control-size;
+                    enabled: !root.sending;
+                    text: @tr("Replace all");
+                    clicked => { FindInText.replace-all(FindInText.query, FindInText.substitute); }
+                }
+            }
+        }
+    }
+}
