@@ -5,6 +5,7 @@
 use super::*;
 use crate::mail::MailTarget;
 use crate::reader_host::{row, shown_conversation_message};
+use flectar_mail_core::tasks::SpawnTask as _;
 use flectar_mail_core::{
     Core,
     error::CoreError,
@@ -232,7 +233,7 @@ impl Env {
         apply: impl FnOnce(ReaderRef, Result<T, String>) + 'static,
     ) {
         let host = host.clone();
-        let task = self.runtime.spawn(work);
+        let task = self.runtime.spawn_task(work);
         let abort = task.abort_handle();
         if slint::spawn_local(async move {
             let result = match task.await {

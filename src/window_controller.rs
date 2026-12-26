@@ -10,6 +10,8 @@ use super::*;
 use crate::autostart::Occasion;
 use crate::tray_ui::FlectarTray;
 use flectar_mail_core::models::BackgroundSettings;
+#[cfg(desktop)]
+use flectar_mail_core::tasks::SpawnTask as _;
 
 #[cfg(target_os = "macos")]
 mod macos;
@@ -351,7 +353,7 @@ pub(super) fn follow_answers(changes: &UnsavedChanges<'_>, app: slint::Weak<AppW
 #[cfg(feature = "flatpak")]
 pub(super) fn describe_background(app: &AppWindow, runtime: &tokio::runtime::Handle) {
     let status = app.global::<I18n>().invoke_background_status().to_string();
-    runtime.spawn(crate::autostart::set_background_status(status));
+    runtime.spawn_task(crate::autostart::set_background_status(status));
 }
 
 pub(super) fn prepare_for_tray(app: &AppWindow) {
@@ -985,7 +987,7 @@ fn request_background(
     app.set_sync_status(UiMessage::plain("Saving close behavior…"));
     let app = app.as_weak();
     let save_runtime = runtime.clone();
-    runtime.spawn(async move {
+    runtime.spawn_task(async move {
         let refusal = background_refusal().await;
         let _ = app.upgrade_in_event_loop(move |app| {
             app.set_background_busy(false);
@@ -1006,7 +1008,7 @@ fn request_background(
 /// tell the user when it does not.
 #[cfg(feature = "flatpak")]
 async fn background_refusal() -> Option<UiMessage> {
-    match tokio::task::spawn_blocking(crate::autostart::allow_background).await {
+    match flectar_mail_core::tasks::spawn_blocking(crate::autostart::allow_background).await {
         Ok(Ok(true)) => None,
         Ok(Ok(false)) => Some(UiMessage::plain(
             "Your desktop did not allow Flectar Mail to run in the background.",
@@ -1121,7 +1123,7 @@ impl LaunchAtLogin {
         let requests = self.requests.load(Ordering::SeqCst);
         let this = self.clone();
         let app = app.as_weak();
-        self.runtime.spawn_blocking(move || {
+        self.runtime.spawn_blocking_task(move || {
             let _guard = this
                 .lock
                 .lock()
@@ -1141,7 +1143,7 @@ impl LaunchAtLogin {
         use std::sync::atomic::Ordering;
         let request = self.requests.fetch_add(1, Ordering::SeqCst) + 1;
         let this = self.clone();
-        self.runtime.spawn_blocking(move || {
+        self.runtime.spawn_blocking_task(move || {
             let _guard = this
                 .lock
                 .lock()

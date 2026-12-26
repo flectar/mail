@@ -148,7 +148,7 @@ impl PushHubs {
             _stop: stop,
         });
         hubs.insert(owner, Arc::downgrade(&hub));
-        tokio::spawn(run(
+        crate::tasks::spawn(run(
             ctx.clone(),
             owner,
             heard,

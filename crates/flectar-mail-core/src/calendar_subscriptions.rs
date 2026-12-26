@@ -82,7 +82,7 @@ impl Core {
         })?;
         // Someone may give up while the file comes. From here on it finishes.
         let core = self.clone();
-        tokio::spawn(async move { core.keep_subscription(address, name, published).await })
+        crate::tasks::spawn(async move { core.keep_subscription(address, name, published).await })
             .await
             .map_err(|error| CoreError::Other(error.to_string()))?
     }
@@ -383,7 +383,7 @@ fn text(bytes: Vec<u8>, content_type: &str) -> String {
 }
 
 async fn parse(text: String) -> Result<CalendarFile> {
-    tokio::task::spawn_blocking(move || file::read(&text))
+    crate::tasks::spawn_blocking(move || file::read(&text))
         .await
         .map_err(|error| CoreError::Other(error.to_string()))?
 }

@@ -241,7 +241,7 @@ pub async fn store_async(
     slot: Slot,
     secret: String,
 ) -> Result<()> {
-    tokio::task::spawn_blocking(move || store.store(account_id, slot, &secret))
+    crate::tasks::spawn_blocking(move || store.store(account_id, slot, &secret))
         .await
         .map_err(|e| CoreError::Other(e.to_string()))?
 }
@@ -251,25 +251,25 @@ pub async fn load_async(
     account_id: i64,
     slot: Slot,
 ) -> Result<String> {
-    tokio::task::spawn_blocking(move || store.load(account_id, slot))
+    crate::tasks::spawn_blocking(move || store.load(account_id, slot))
         .await
         .map_err(|e| CoreError::Other(e.to_string()))?
 }
 
 pub async fn delete_all_async(store: CredentialStoreHandle, account_id: i64) -> Result<()> {
-    tokio::task::spawn_blocking(move || store.delete_all(account_id))
+    crate::tasks::spawn_blocking(move || store.delete_all(account_id))
         .await
         .map_err(|e| CoreError::Other(e.to_string()))?
 }
 
 pub async fn delete_async(store: CredentialStoreHandle, account_id: i64, slot: Slot) -> Result<()> {
-    tokio::task::spawn_blocking(move || store.delete(account_id, slot))
+    crate::tasks::spawn_blocking(move || store.delete(account_id, slot))
         .await
         .map_err(|e| CoreError::Other(e.to_string()))?
 }
 
 pub async fn check_available_async(store: CredentialStoreHandle) -> Result<()> {
-    tokio::task::spawn_blocking(move || store.check_available())
+    crate::tasks::spawn_blocking(move || store.check_available())
         .await
         .map_err(|e| CoreError::Other(e.to_string()))?
 }

@@ -24,6 +24,7 @@ mod windows;
 pub use hunspell::run_index_worker_if_requested;
 
 use crate::rich_compose::{CODE, ComposeStyleRun, QUOTE_MARKER};
+use flectar_mail_core::tasks::SpawnTask as _;
 use std::cell::{Cell, RefCell};
 use std::ops::Range;
 use std::path::{Path, PathBuf};
@@ -313,7 +314,7 @@ pub(crate) fn settings_shown(found: impl FnOnce(bool) + Send + 'static) {
         return;
     };
     let host = spelling.host.clone();
-    spelling.runtime.spawn_blocking(move || {
+    spelling.runtime.spawn_blocking_task(move || {
         found(match host {
             Some(host) => host.available(),
             None => has_dictionaries(),
@@ -376,7 +377,10 @@ impl Spelling {
     /// checker's own process.
     pub(crate) fn list_languages(&self) -> Option<tokio::task::JoinHandle<Vec<Language>>> {
         let checker = self.checker()?;
-        Some(self.runtime.spawn_blocking(move || checker.languages()))
+        Some(
+            self.runtime
+                .spawn_blocking_task(move || checker.languages()),
+        )
     }
 
     /// The installed languages, each with whether it is checked.
@@ -424,7 +428,7 @@ impl Spelling {
         let chosen = self.chosen.borrow().clone();
         let mut ignored = ignored;
         ignored.extend(self.added.borrow().iter().cloned());
-        Some(self.runtime.spawn_blocking(move || {
+        Some(self.runtime.spawn_blocking_task(move || {
             let installed = if relist {
                 checker.languages()
             } else {
@@ -452,7 +456,7 @@ impl Spelling {
         let languages = self.active_languages();
         Some(
             self.runtime
-                .spawn_blocking(move || checker.suggest(&word, &languages)),
+                .spawn_blocking_task(move || checker.suggest(&word, &languages)),
         )
     }
 
@@ -471,7 +475,7 @@ impl Spelling {
             return;
         };
         self.added.borrow_mut().push(word.clone());
-        self.runtime.spawn_blocking(move || {
+        self.runtime.spawn_blocking_task(move || {
             if let Err(error) = checker.add_word(&word, &language) {
                 tracing::warn!(%error, "could not add a word to the personal dictionary");
             }

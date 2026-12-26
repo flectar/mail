@@ -63,7 +63,7 @@ pub struct DatabaseSnapshotManifest {
 /// database was captured. Return whether any originals were copied.
 async fn copy_device_mail(snapshot_db: &Path, staging: &Path) -> Result<bool> {
     let db = snapshot_db.to_owned();
-    let originals = tokio::task::spawn_blocking(move || -> Result<Vec<(i64, String)>> {
+    let originals = crate::tasks::spawn_blocking(move || -> Result<Vec<(i64, String)>> {
         let conn = Connection::open_with_flags(&db, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
         let mut statement = conn.prepare(
             "SELECT m.account_id, m.raw_path
@@ -229,7 +229,7 @@ pub async fn create(
     }
     drop(ready_tx);
     drop(done_tx);
-    let coordinator = tokio::task::spawn_blocking(move || -> Result<()> {
+    let coordinator = crate::tasks::spawn_blocking(move || -> Result<()> {
         for _ in 0..3 {
             ready_rx
                 .recv_timeout(GATE_TIMEOUT)

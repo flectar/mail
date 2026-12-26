@@ -13,6 +13,7 @@
 
 use crate::mail::{CoreMailSource, ListedFor, MailConversation, MailMessage};
 use crate::renderer::render_timings_enabled;
+use flectar_mail_core::tasks::SpawnTask as _;
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 
@@ -163,7 +164,7 @@ pub(crate) fn load(core: &CoreMailSource, runtime: &tokio::runtime::Handle, rows
             continue;
         };
         let core = core.clone();
-        runtime.spawn(async move {
+        runtime.spawn_task(async move {
             let result = core
                 .load_stored_conversation(&row, crate::mail::REPEATED_END_WAIT)
                 .await;

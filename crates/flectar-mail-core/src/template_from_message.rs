@@ -88,7 +88,7 @@ impl Core {
             return Ok(None);
         }
         // A long message takes a while to read, and the database has one reader.
-        tokio::task::spawn_blocking(move || Some(made_from(&message, references, &signatures)))
+        crate::tasks::spawn_blocking(move || Some(made_from(&message, references, &signatures)))
             .await
             .map_err(|error| CoreError::Other(error.to_string()))
     }

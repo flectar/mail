@@ -75,7 +75,7 @@ where
 {
     // In a box for the same reason as in `tasks`.
     let work: crate::tasks::Work<F::Output> = Box::pin(work);
-    tokio::spawn(inherit(work))
+    crate::tasks::spawn(inherit(work))
 }
 
 /// [`spawn`] for a function that starts several large tasks, see

@@ -1061,7 +1061,7 @@ async fn store(
     signed_in_at: i64,
     originals: &crate::mail_files::Originals,
 ) -> Result<()> {
-    let (parsed, raw) = tokio::task::spawn_blocking(move || (ingest::parse_or_text(&raw), raw))
+    let (parsed, raw) = crate::tasks::spawn_blocking(move || (ingest::parse_or_text(&raw), raw))
         .await
         .map_err(|error| CoreError::Other(error.to_string()))?;
     let path = originals

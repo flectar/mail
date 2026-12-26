@@ -607,7 +607,7 @@ pub async fn ensure_model(models_dir: &Path, spec: &ModelSpec) -> Result<PathBuf
     let dir = model_dir(models_dir, spec.key);
     let existing_dir = dir.clone();
     let existing_spec = *spec;
-    let existing_valid = tokio::task::spawn_blocking(move || {
+    let existing_valid = crate::tasks::spawn_blocking(move || {
         verify_model_files(&existing_dir, &existing_spec).is_ok()
     })
     .await
@@ -651,7 +651,7 @@ pub async fn ensure_model(models_dir: &Path, spec: &ModelSpec) -> Result<PathBuf
         }
         let verified_dir = staging.clone();
         let verified_spec = *spec;
-        tokio::task::spawn_blocking(move || verify_model_files(&verified_dir, &verified_spec))
+        crate::tasks::spawn_blocking(move || verify_model_files(&verified_dir, &verified_spec))
             .await
             .map_err(|error| CoreError::Other(format!("model verification task: {error}")))??;
         Ok::<(), CoreError>(())

@@ -11,6 +11,7 @@
 //! conversation windows everywhere. A window closed in full screen comes back maximized, so the app
 //! never starts covering the whole screen.
 
+use flectar_mail_core::tasks::SpawnTask as _;
 use serde::{Deserialize, Serialize};
 use slint::{ComponentHandle, Timer, TimerMode};
 use std::cell::{Cell, RefCell};
@@ -330,7 +331,7 @@ impl Places {
         if blocking {
             write();
         } else {
-            self.runtime.spawn_blocking(write);
+            self.runtime.spawn_blocking_task(write);
         }
     }
 }

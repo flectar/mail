@@ -9,6 +9,7 @@ use super::*;
 use flectar_mail_core::Core;
 use flectar_mail_core::error::CoreError;
 use flectar_mail_core::models::TranslationSettings;
+use flectar_mail_core::tasks::SpawnTask as _;
 use flectar_mail_core::translate::{
     DEEPL, GOOGLE, LIBRETRANSLATE, LanguageChoice, MICROSOFT, MODEL, MessageTranslation,
     ReaderLanguages, TranslationError,
@@ -276,7 +277,7 @@ fn ask_offer(key: ReaderKey, message_id: i64) {
         let Some(core) = core(&env.state) else { return };
         let app = env.app.clone();
         let languages = reader_languages();
-        env.runtime.spawn(async move {
+        env.runtime.spawn_task(async move {
             let offer = core.translation_offer(message_id, languages).await;
             let always = core
                 .translation_settings()
@@ -345,7 +346,7 @@ fn translate(message_id: i64, asked: bool) {
         }
         let weak = env.app.clone();
         let languages = reader_languages();
-        let task = env.runtime.spawn(async move {
+        let task = env.runtime.spawn_task(async move {
             let result = core.translate_message(message_id, languages).await;
             let task = tokio::task::id();
             let _ = weak.upgrade_in_event_loop(move |_| ended(message_id, task, result));
@@ -533,7 +534,7 @@ fn choose(reader: &ReaderRef, choice: &str) {
         let Some(env) = env else { return };
         let Some(core) = core(&env.state) else { return };
         let weak = env.app.clone();
-        env.runtime.spawn(async move {
+        env.runtime.spawn_task(async move {
             let result = core.set_language_choice(language, choice).await;
             let _ = weak.upgrade_in_event_loop(move |app| {
                 if let Err(error) = result {
@@ -738,7 +739,7 @@ pub(super) fn refresh() {
         let Some(env) = env else { return };
         let Some(core) = core(&env.state) else { return };
         let weak = env.app.clone();
-        env.runtime.spawn(async move {
+        env.runtime.spawn_task(async move {
             let Ok(settings) = core.translation_settings().await else {
                 return;
             };
@@ -790,7 +791,7 @@ fn save_settings_quietly(change: impl FnOnce(&mut TranslationSettings)) {
     ENV.with_borrow(|env| {
         let Some(env) = env else { return };
         let Some(core) = core(&env.state) else { return };
-        env.runtime.spawn(async move {
+        env.runtime.spawn_task(async move {
             if let Err(error) = core.set_translation_settings(settings).await {
                 tracing::warn!(%error, "saving the translation settings failed");
             }
@@ -804,7 +805,7 @@ pub(super) fn core_ready(core: Arc<Core>) {
     ENV.with_borrow(|env| {
         let Some(env) = env else { return };
         let weak = env.app.clone();
-        env.runtime.spawn(async move {
+        env.runtime.spawn_task(async move {
             let Ok(settings) = core.translation_settings().await else {
                 return;
             };
@@ -827,7 +828,7 @@ fn save_settings(change: impl FnOnce(&mut TranslationSettings)) {
         let Some(env) = env else { return };
         let Some(core) = core(&env.state) else { return };
         let weak = env.app.clone();
-        env.runtime.spawn(async move {
+        env.runtime.spawn_task(async move {
             let result = core.set_translation_settings(settings).await;
             let _ = weak.upgrade_in_event_loop(move |app| {
                 if let Err(error) = result {
@@ -858,7 +859,7 @@ fn save_service(app: &AppWindow, key: String) {
         let Some(env) = env else { return };
         let Some(core) = core(&env.state) else { return };
         let weak = env.app.clone();
-        env.runtime.spawn(async move {
+        env.runtime.spawn_task(async move {
             let service = settings.service.clone();
             let mut result = core.set_translation_settings(settings).await;
             if result.is_ok() && !key.trim().is_empty() {
@@ -895,7 +896,7 @@ fn remove_key() {
         let Some(env) = env else { return };
         let Some(core) = core(&env.state) else { return };
         let weak = env.app.clone();
-        env.runtime.spawn(async move {
+        env.runtime.spawn_task(async move {
             let result = core.set_translation_key(service, String::new()).await;
             let _ = weak.upgrade_in_event_loop(move |app| {
                 if let Err(error) = result {

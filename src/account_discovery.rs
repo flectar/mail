@@ -10,6 +10,7 @@ use flectar_mail_core::accounts::autoconfig::{self, Discovery, Source};
 use flectar_mail_core::models::{
     AccountSettings, AuthKind, ConnectionSecurity, MailConnectionSettings,
 };
+use flectar_mail_core::tasks::SpawnTask as _;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 /// How long an address has to stay unchanged before it's looked up, so
@@ -96,7 +97,7 @@ pub(super) fn suggest(
     notice.set_state("looking".into());
     let window = app.as_weak();
     let address = email.trim().to_owned();
-    runtime.spawn(async move {
+    runtime.spawn_task(async move {
         tokio::time::sleep(SETTLE).await;
         if GENERATION.load(Ordering::SeqCst) != generation {
             return;

@@ -5,6 +5,7 @@
 use super::*;
 use crate::reader_host::{shown_conversation_message, with_messages};
 use flectar_mail_core::models::TextRepair;
+use flectar_mail_core::tasks::SpawnTask as _;
 
 struct Env {
     state: Rc<RefCell<InboxState>>,
@@ -65,7 +66,7 @@ fn change(host: &ReaderHost, env: &Rc<Env>) {
     let undo = ui.get_repaired();
     let task = env
         .runtime
-        .spawn(async move { change_stored(&core, &row, id, undo).await });
+        .spawn_task(async move { change_stored(&core, &row, id, undo).await });
     let abort = task.abort_handle();
     let (host, env) = (host.clone(), Rc::clone(env));
     let spawned = slint::spawn_local(async move {

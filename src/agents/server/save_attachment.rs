@@ -72,11 +72,12 @@ pub(super) async fn save_attachment(
         path,
         changes,
     } = destination;
-    let saved = tokio::task::spawn_blocking(move || folder.save_new(&name, &mut source))
-        .await
-        .map_err(|error| {
-            Failure::Failed(format!("Flectar Mail can't save the attachment: {error}"))
-        })?;
+    let saved =
+        flectar_mail_core::tasks::spawn_blocking(move || folder.save_new(&name, &mut source))
+            .await
+            .map_err(|error| {
+                Failure::Failed(format!("Flectar Mail can't save the attachment: {error}"))
+            })?;
     let size = match saved {
         Ok(size) => size,
         Err(error) if error.kind() == ErrorKind::AlreadyExists => {
@@ -247,7 +248,7 @@ async fn new_file(core: &Core, path: &str) -> Result<Destination, Failure> {
     };
     let opened = {
         let name = name.to_owned();
-        tokio::task::spawn_blocking(move || {
+        flectar_mail_core::tasks::spawn_blocking(move || {
             let folder = Folder::open(&resolved)?;
             let entry = folder.entry(&name)?;
             let shared = sandbox::shares(folder.path());

@@ -9,6 +9,7 @@ use crate::mail_scope::{category_role, label_category, label_role};
 use chrono::{Datelike, Timelike};
 use flectar_mail_core::autolabel::Category;
 use std::collections::BTreeSet;
+use flectar_mail_core::tasks::SpawnTask as _;
 
 pub(super) fn refresh_from_source(
     app: &AppWindow,
@@ -2651,7 +2652,7 @@ pub(super) fn schedule_favicon_fetches(
     for domain in to_fetch {
         let loader = loader.clone();
         let tx = tx.clone();
-        runtime.spawn(async move {
+        runtime.spawn_task(async move {
             let result = loader.load(&domain, pixel_sides.0, pixel_sides.1).await;
             let _ = tx
                 .send(FaviconUpdate {
@@ -2716,7 +2717,7 @@ pub(super) fn schedule_profile_avatar_fetches(
     for (account_id, source_url) in to_fetch {
         let loader = loader.clone();
         let tx = tx.clone();
-        runtime.spawn(async move {
+        runtime.spawn_task(async move {
             let images = loader.load(&source_url, pixel_sides.0, pixel_sides.1).await;
             let _ = tx
                 .send(ProfileAvatarUpdate {

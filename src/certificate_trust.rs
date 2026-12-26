@@ -27,11 +27,13 @@ pub(super) struct Consent {
     servers: Vec<Server>,
 }
 
+/// The certificate the form shows for the user's choice, and the account's
+/// other servers it names.
+type Pending = (CertificateMismatch, Vec<Server>);
+
 thread_local! {
-    /// The certificate the form shows for the user's choice, and the
-    /// account's other servers it names.
-    static PENDING: RefCell<Option<Box<(CertificateMismatch, Vec<Server>)>>> =
-        const { RefCell::new(None) };
+    /// What waits for the user's choice.
+    static PENDING: RefCell<Option<Box<Pending>>> = const { RefCell::new(None) };
     /// The choice to trust it, until the form connects again with it.
     static CONSENT: RefCell<Option<Consent>> = const { RefCell::new(None) };
 }

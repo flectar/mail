@@ -102,7 +102,7 @@ impl Core {
             })?;
         let store = self.paths.db_file();
         // On a connection of its own, as the app's reads would wait for it.
-        tokio::task::spawn_blocking(move || {
+        crate::tasks::spawn_blocking(move || {
             // The count goes on when nobody waits for it any more.
             let _turn = turn;
             let conn = crate::db::pinned_reader(&store)?;
@@ -245,7 +245,7 @@ impl Core {
             }
         }
         let path = path.to_owned();
-        tokio::task::spawn_blocking(move || is_in_one_of(&folders, &path))
+        crate::tasks::spawn_blocking(move || is_in_one_of(&folders, &path))
             .await
             .unwrap_or(true)
     }

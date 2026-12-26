@@ -2,6 +2,7 @@
 //! export completed files; content-provider URIs never reach filesystem APIs.
 #[cfg(windows)]
 use flectar_mail_core::new_file::mark_of_the_web;
+use flectar_mail_core::tasks::SpawnTask as _;
 use std::{
     future::Future,
     path::{Path, PathBuf},
@@ -181,7 +182,7 @@ pub(crate) fn run_request<T: Send + 'static>(
     request: DocumentFuture<T>,
     on_ready: impl FnOnce(Result<T, String>) + 'static,
 ) {
-    let request = runtime.spawn(request);
+    let request = runtime.spawn_task(request);
     let abort = request.abort_handle();
     let on_ready = std::rc::Rc::new(std::cell::Cell::new(Some(on_ready)));
     let pending = std::rc::Rc::clone(&on_ready);

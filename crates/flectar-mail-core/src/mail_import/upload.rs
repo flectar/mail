@@ -206,7 +206,7 @@ impl crate::Core {
         let (sender, mut receiver) = mpsc::channel(READ_AHEAD);
         let reader = {
             let stop = stop.clone();
-            tokio::task::spawn_blocking(move || read_folders(&source, &chosen, &sender, &stop))
+            crate::tasks::spawn_blocking(move || read_folders(&source, &chosen, &sender, &stop))
         };
         let result: Result<()> = async {
             while let Some(item) = receiver.recv().await {

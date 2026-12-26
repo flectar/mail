@@ -12,6 +12,7 @@ use crate::calendar_editor::EditorFields;
 use crate::date_format::finder::{self, FoundTime};
 use chrono::NaiveDateTime;
 use flectar_mail_core::models::{Address, EventFromMessage, LinkedMessage};
+use flectar_mail_core::tasks::SpawnTask as _;
 
 /// How long an event lasts when the message gives no end, as Thunderbird's
 /// events made from a message do.
@@ -100,7 +101,7 @@ impl Controller {
         let host = host.clone();
         let task = self
             .runtime
-            .spawn(async move { core.event_from_message(target).await });
+            .spawn_task(async move { core.event_from_message(target).await });
         let abort = task.abort_handle();
         if slint::spawn_local(async move {
             let result = task.await.unwrap_or_else(|error| Err(error.to_string()));
@@ -207,7 +208,7 @@ impl Controller {
         let typed = text.to_lowercase();
         let task = self
             .runtime
-            .spawn(async move { core.list_contacts(query, account_id, SUGGESTIONS).await });
+            .spawn_task(async move { core.list_contacts(query, account_id, SUGGESTIONS).await });
         let abort = task.abort_handle();
         if slint::spawn_local(async move {
             let result = task.await.unwrap_or_else(|error| Err(error.to_string()));
@@ -284,7 +285,7 @@ impl Controller {
         let weak = app.as_weak();
         let task = self
             .runtime
-            .spawn(async move { core.message_for_link(link, account_id).await });
+            .spawn_task(async move { core.message_for_link(link, account_id).await });
         let abort = task.abort_handle();
         if slint::spawn_local(async move {
             let result = task.await.unwrap_or_else(|error| Err(error.to_string()));

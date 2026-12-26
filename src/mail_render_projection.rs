@@ -2,6 +2,7 @@
 
 use super::*;
 use crate::email_document::ScannedHtml;
+use flectar_mail_core::tasks::SpawnTask as _;
 
 /// Account headings and standard mailboxes for fixture rows. Fixtures carry
 /// folder names rather than folder ids, so custom folders are not projected.
@@ -200,7 +201,7 @@ pub(super) fn retry_body(
         return;
     };
     host.email().set_body_failure("".into());
-    runtime.spawn(async move { core.retry_body(i64::from(message_id)).await });
+    runtime.spawn_task(async move { core.retry_body(i64::from(message_id)).await });
 }
 
 /// `address` shortened for a menu (flectar_mail_core::link_safety).

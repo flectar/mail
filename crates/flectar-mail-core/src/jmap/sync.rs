@@ -753,7 +753,7 @@ impl Interest {
 /// await here finished, which would lose the push it took.
 fn wake_calendars(calendars: &crate::caldav::task::CalTasks, account_id: i64) {
     let calendars = calendars.clone();
-    tokio::spawn(async move { calendars.wake(account_id).await });
+    crate::tasks::spawn(async move { calendars.wake(account_id).await });
 }
 
 /// What a push of changed states told of that a worker follows: mail,

@@ -17,7 +17,7 @@ async fn in_one_go<T: Send + 'static>(
     context: &'static str,
     work: impl FnOnce() -> Result<T> + Send + 'static,
 ) -> Result<T> {
-    tokio::task::spawn_blocking(work)
+    crate::tasks::spawn_blocking(work)
         .await
         .map_err(|error| CoreError::Other(format!("{context}: {error}")))?
 }

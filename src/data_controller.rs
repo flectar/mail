@@ -11,6 +11,7 @@ use flectar_mail_core::accounts::{backup as account_backup, mailbox_key};
 use flectar_mail_core::models::{
     MailExport, Settings, normalized_workspace_list_pane_width, normalized_workspace_sidebar_width,
 };
+use flectar_mail_core::tasks::SpawnTask as _;
 use serde::{Deserialize, Serialize};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
@@ -847,7 +848,7 @@ async fn stage_database_snapshot(
         let name = format!("{name}.zip");
         let archive = root.join(&name);
         let archive_for_zip = archive.clone();
-        tokio::task::spawn_blocking(move || {
+        flectar_mail_core::tasks::spawn_blocking(move || {
             archive_directory(
                 &directory,
                 &archive_for_zip,
@@ -1036,7 +1037,7 @@ async fn stage_mail_export(
         let name = format!("{name}.zip");
         let archive = root.join(&name);
         let archive_for_zip = archive.clone();
-        tokio::task::spawn_blocking(move || {
+        flectar_mail_core::tasks::spawn_blocking(move || {
             archive_directory(
                 &directory,
                 &archive_for_zip,
@@ -1164,9 +1165,10 @@ fn register_mail_export(
                 app.set_mail_export_running(true);
                 app.set_mail_export_status(UiMessage::plain("Exporting mail…"));
                 #[cfg(desktop)]
-                let task = runtime.spawn(export_device_mail(core, destination.clone(), accounts));
+                let task =
+                    runtime.spawn_task(export_device_mail(core, destination.clone(), accounts));
                 #[cfg(mobile)]
-                let task = runtime.spawn(stage_mail_export(
+                let task = runtime.spawn_task(stage_mail_export(
                     core,
                     paths.clone(),
                     Arc::clone(&staging),
@@ -1499,7 +1501,7 @@ pub(super) fn register_data_management_callbacks(
     #[cfg(mobile)]
     if let Ok(root) = export_staging_root(paths) {
         let staging = Arc::clone(&export_staging);
-        runtime.spawn(async move {
+        runtime.spawn_task(async move {
             let _staging = staging.lock().await;
             let _ = tokio::fs::remove_dir_all(root).await;
         });
@@ -1572,7 +1574,7 @@ pub(super) fn register_data_management_callbacks(
                 snapshot_running.store(true, Ordering::Release);
                 app.set_sync_status(UiMessage::plain("Creating verified database snapshot…"));
                 let running = SnapshotRunning(snapshot_running);
-                runtime.spawn(async move {
+                runtime.spawn_task(async move {
                     let display_path = path.display().to_string();
                     let message = match core.create_database_snapshot(path).await {
                         Ok(_) => {
@@ -1606,7 +1608,7 @@ pub(super) fn register_data_management_callbacks(
             database_snapshot_running.store(true, Ordering::Release);
             app.set_sync_status(UiMessage::plain("Creating verified database snapshot…"));
             let running = SnapshotRunning(Arc::clone(&database_snapshot_running));
-            let staged = runtime_for_database_snapshot.spawn(stage_database_snapshot(
+            let staged = runtime_for_database_snapshot.spawn_task(stage_database_snapshot(
                 core,
                 paths_for_database_snapshot.clone(),
                 Arc::clone(&snapshot_staging),
@@ -1788,7 +1790,7 @@ pub(super) fn register_data_management_callbacks(
         };
         app.set_sync_status(UiMessage::plain("Deleting local accounts and cached data…"));
         let updates = data_reset_tx.clone();
-        runtime_for_data_reset.spawn(async move {
+        runtime_for_data_reset.spawn_task(async move {
             let result = core.delete_all_local_data().await;
             #[cfg(desktop)]
             crate::app_log::delete();

@@ -19,6 +19,7 @@ use crate::{
     AppWindow, DefaultEmailApp,
     ui_message::{AppWindowMessages, UiMessage},
 };
+use flectar_mail_core::tasks::SpawnTask as _;
 use slint::ComponentHandle;
 use std::{
     cell::RefCell,
@@ -164,7 +165,7 @@ impl DefaultEmailAppRow {
         #[cfg(target_os = "windows")]
         {
             let lock = Arc::clone(&row.lock);
-            row.runtime.spawn_blocking(move || {
+            row.runtime.spawn_blocking_task(move || {
                 let _guard = lock.lock().unwrap_or_else(PoisonError::into_inner);
                 if let Err(error) = platform::repair() {
                     eprintln!("could not update the email link registration: {error}");
@@ -186,7 +187,7 @@ impl DefaultEmailAppRow {
     pub(crate) fn refresh(&self, app: &AppWindow) {
         let app = app.as_weak();
         let lock = Arc::clone(&self.lock);
-        self.runtime.spawn_blocking(move || {
+        self.runtime.spawn_blocking_task(move || {
             let _guard = lock.lock().unwrap_or_else(PoisonError::into_inner);
             show(&app, platform::state());
         });
@@ -199,7 +200,7 @@ impl DefaultEmailAppRow {
         window.global::<DefaultEmailApp>().set_busy(true);
         let lock = Arc::clone(&self.lock);
         let awaiting_system = Arc::clone(&self.awaiting_system);
-        self.runtime.spawn_blocking(move || {
+        self.runtime.spawn_blocking_task(move || {
             let _guard = lock.lock().unwrap_or_else(PoisonError::into_inner);
             let finished = app.clone();
             platform::make_default(Box::new(move |result| {
@@ -233,7 +234,7 @@ impl DefaultEmailAppRow {
 
     fn remove(&self, app: slint::Weak<AppWindow>) {
         let lock = Arc::clone(&self.lock);
-        self.runtime.spawn_blocking(move || {
+        self.runtime.spawn_blocking_task(move || {
             let _guard = lock.lock().unwrap_or_else(PoisonError::into_inner);
             let result = platform::remove();
             show(&app, platform::state());

@@ -7,6 +7,7 @@
 //! page, and only for a list that shows it.
 
 use super::*;
+use flectar_mail_core::tasks::SpawnTask as _;
 
 const SUBJECT: &str = "subject";
 /// Names the people a row does, as every list has it: who wrote the mail, and
@@ -349,7 +350,7 @@ fn save(
     saving: impl Future<Output = Result<(), String>> + Send + 'static,
 ) {
     let app = app.clone();
-    runtime.spawn(async move {
+    runtime.spawn_task(async move {
         if let Err(error) = saving.await {
             let _ = app.upgrade_in_event_loop(move |app| {
                 undo::warn(

@@ -9,6 +9,7 @@ use super::*;
 use flectar_mail_core::Core;
 use flectar_mail_core::error::CoreError;
 use flectar_mail_core::models::{AiPrompt, AiSettings};
+use flectar_mail_core::tasks::SpawnTask as _;
 use slint::SharedString;
 
 struct Env {
@@ -140,7 +141,7 @@ fn with_core<T: Send + 'static>(
         let Some(core) = core(&env.state) else { return };
         let weak = env.app.clone();
         let future = work(core);
-        env.runtime.spawn(async move {
+        env.runtime.spawn_task(async move {
             let result = future.await;
             let _ = weak.upgrade_in_event_loop(move |app| then(&app, result));
         });

@@ -6,6 +6,7 @@
 
 use super::*;
 use flectar_mail_core::accounts::autoconfig::{self, DavDiscovery, DavService, DavSource, Source};
+use flectar_mail_core::tasks::SpawnTask as _;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 /// Counts the lookups, so one for a dialog that has since closed or moved
@@ -56,7 +57,7 @@ pub(super) fn install(
         notice.set_domain(domain.as_str().into());
         notice.set_state("looking".into());
         let window = app.as_weak();
-        runtime.spawn(async move {
+        runtime.spawn_task(async move {
             let found = autoconfig::discover_dav(&email, service).await;
             let _ = window.upgrade_in_event_loop(move |app| {
                 if GENERATION.load(Ordering::SeqCst) == generation {
