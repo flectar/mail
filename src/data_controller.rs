@@ -1710,6 +1710,7 @@ pub(super) fn register_data_management_callbacks(
                             core.repeated_ends.forget_messages();
                         }
                         state.list_order = state.list_order_for_view();
+                        crate::sidebar_state::reset(&mut state);
                     }
                     crate::translation::forget_messages();
                     crate::plain_text_view::forget_messages();
