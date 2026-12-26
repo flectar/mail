@@ -4937,7 +4937,8 @@ pub(super) async fn send_action(
         || super::held::standing(ctx, config.id, c, &remote_email, &drafts).await?
             == Standing::Sent;
     if !already_submitted {
-        // The upload before this can outlast the device's turn to send.
+        let (sender_email, identity_id) = draft_sending_identity(ctx, c, draft_id).await?;
+        // What came before this can outlast the device's turn to send.
         let action_id = action.id;
         if !ctx
             .db
@@ -4946,7 +4947,6 @@ pub(super) async fn send_action(
         {
             return Err(CoreError::Network("scheduled send claim expired".into()));
         }
-        let (sender_email, identity_id) = draft_sending_identity(ctx, c, draft_id).await?;
         let (request, create_id) = submission_request(
             c,
             &remote_email,
