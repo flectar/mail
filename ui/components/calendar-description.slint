@@ -248,7 +248,7 @@ export component CalendarDescriptionEditor inherits VerticalLayout {
                 pointed(kind,at,event) => {
                     CalendarDescription.pointer(at.x / 1px,at.y / 1px,kind,event.modifiers.shift);
                     // Placing the cursor would scroll back to it.
-                    if kind != "cancel" {
+                    if kind != "cancel" && kind != "land" {
                         input.set-selection-offsets(CalendarDescription.anchor,CalendarDescription.cursor);
                     }
                 }

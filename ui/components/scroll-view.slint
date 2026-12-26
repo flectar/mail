@@ -288,6 +288,11 @@ export component ScrollView {
     preferred-height: 100%;
     preferred-width: 100%;
 
+    // As a Flickable's.
+    public function scroll-to(pos: Point, behavior: ScrollBehavior) {
+        flickable.scroll-to(pos, behavior);
+    }
+
     flickable := Flickable {
         mouse-drag-pan-enabled: false;
         x: 0px;

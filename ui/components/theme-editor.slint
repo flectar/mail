@@ -361,6 +361,7 @@ export component RuntimeColorPicker inherits Rectangle {
                 horizontal-stretch: 1;
                 height: LayoutMetrics.small-control-height;
                 text <=> root.hex-value;
+                text-kind: verbatim;
                 invalid: !root.hex-valid;
                 placeholder-text: "#RRGGBB";
                 edited(value) => {
