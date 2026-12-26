@@ -2314,6 +2314,8 @@ async fn persist_emails(
                     && changed_here(&tx, existing.id)?
                 {
                     // Its text, subject and recipients are only here (#1632).
+                    // An agent's draft whose save failed for good keeps its
+                    // text here too.
                     (pending_keywords, _) =
                         repo::actions::jmap_reconciliation_guards(&tx, existing.id)?;
                     folder_ids = with_queued_moves(&tx, existing.id, &folders)?;
