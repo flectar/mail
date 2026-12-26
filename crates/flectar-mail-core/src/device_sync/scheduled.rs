@@ -2299,6 +2299,78 @@ mod tests {
         }
     }
 
+    /// Another app's version has the Message-ID of a draft that is one of its
+    /// own now. The schedule ends as the send did, for every device, and that
+    /// version doesn't go out in its place.
+    #[test]
+    fn a_draft_set_apart_ends_its_schedule() {
+        let refused = "Gmail refused it";
+        for (state, unsure, ends, error) in [
+            ("failed", false, FAILED, Some(refused)),
+            ("failed", true, FAILED, Some(MAYBE_SENT)),
+            ("cancelled", false, CANCELLED, None),
+        ] {
+            let conn = setup("E1");
+            conn.execute("UPDATE accounts SET mail_protocol = 'gmail'", [])
+                .unwrap();
+            let (sync_id, action) = scheduled_here(&conn);
+            server_took(&conn, &sync_id);
+            theirs_beside(&conn);
+            repo::actions::set_state(&conn, action, state, Some(refused)).unwrap();
+            if unsure {
+                repo::actions::fail_uncertain(&conn, action, refused).unwrap();
+            }
+            assert!(repo::messages::set_apart_unless_sending(&conn, 9).unwrap());
+
+            let driven = drive(&conn, ORIGIN, AT + 5, Reach::Usable).unwrap();
+            assert!(driven.nudge.is_empty(), "{state}");
+            let send = synced_sends::get(&conn, &sync_id).unwrap().unwrap();
+            assert_eq!((send.state.as_str(), send.action_id), (ends, None));
+            assert_eq!(send.error.as_deref(), error);
+            assert_eq!(sends_of(&conn, 10), 0, "{state}");
+        }
+    }
+
+    /// The user schedules the draft while its save looks at the server.
+    #[test]
+    fn a_draft_scheduled_meanwhile_is_not_set_apart() {
+        let conn = setup("E1");
+        conn.execute("UPDATE accounts SET mail_protocol = 'gmail'", [])
+            .unwrap();
+        let (sync_id, action) = scheduled_here(&conn);
+        server_took(&conn, &sync_id);
+        theirs_beside(&conn);
+        assert!(!repo::messages::set_apart_unless_sending(&conn, 9).unwrap());
+        drive(&conn, ORIGIN, AT - 1, Reach::Usable).unwrap();
+        let send = synced_sends::get(&conn, &sync_id).unwrap().unwrap();
+        assert_eq!(
+            (send.state.as_str(), send.action_id),
+            (SCHEDULED, Some(action))
+        );
+        assert_eq!(sends_of(&conn, 10), 0);
+    }
+
+    /// Another app's version of the draft, as message 10.
+    fn theirs_beside(conn: &Connection) {
+        conn.execute(
+            "INSERT INTO messages (id, thread_id, account_id, folder_id, message_id, subject,
+                                   from_addr, date, is_read, is_draft, gm_msgid, gmail_draft_id)
+             VALUES (10, 5, 1, 1, 'plans@example.com', 'Theirs', 'me@test.dev', 2, 1, 1,
+                     'M2', 'D')",
+            [],
+        )
+        .unwrap();
+    }
+
+    fn sends_of(conn: &Connection, draft: i64) -> i64 {
+        conn.query_row(
+            "SELECT COUNT(*) FROM pending_actions WHERE kind = 'send' AND message_id = ?1",
+            params![draft],
+            |row| row.get(0),
+        )
+        .unwrap()
+    }
+
     #[test]
     fn a_send_finished_elsewhere_stops_here() {
         let conn = setup("E1");

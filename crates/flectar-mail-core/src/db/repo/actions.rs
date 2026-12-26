@@ -1197,6 +1197,15 @@ pub fn queue_send_again(
     if let Some(sent) = super::sent_drafts::kept(conn, id)? {
         payload["sent"] = sent;
     }
+    // One that failed before the server got the text: another app may have
+    // changed the draft there since (see [`sends_beside`]).
+    conn.execute(
+        "UPDATE pending_actions SET payload = json_set(payload, '$.beside', json('true'))
+         WHERE kind = 'save_draft' AND state = 'cancelled'
+           AND message_id = (SELECT message_id FROM pending_actions
+                             WHERE id = ?1 AND state = 'failed')",
+        params![id],
+    )?;
     conn.execute(
         "UPDATE pending_actions SET state = 'pending', not_before = ?2, attempts = 0,
                 last_error = NULL, finished_at = NULL,
@@ -1434,13 +1443,24 @@ pub fn hold_on_server(
          WHERE id = ?1",
         params![id, submission_id, email_id, HELD],
     )?;
-    // The server has the draft's text with it, so the save that made way for
-    // the send is done.
+    let draft: Option<i64> = conn.query_row(
+        "SELECT message_id FROM pending_actions WHERE id = ?1",
+        params![id],
+        |row| row.get(0),
+    )?;
+    match draft {
+        Some(draft) => saves_are_up(conn, draft),
+        None => Ok(()),
+    }
+}
+
+/// The server got the draft's text with its send, so the saves that failed or
+/// made way for the send are done.
+pub fn saves_are_up(conn: &Connection, draft_id: i64) -> Result<()> {
     conn.execute(
         "UPDATE pending_actions SET state = 'done'
-         WHERE kind = 'save_draft' AND state IN ('cancelled', 'failed')
-           AND message_id = (SELECT message_id FROM pending_actions WHERE id = ?1)",
-        params![id],
+         WHERE message_id = ?1 AND kind = 'save_draft' AND state IN ('cancelled', 'failed')",
+        params![draft_id],
     )?;
     Ok(())
 }
@@ -1714,6 +1734,47 @@ pub fn send_waits(conn: &Connection, draft_id: i64) -> Result<bool> {
         params![draft_id],
         |row| row.get(0),
     )?)
+}
+
+/// Whether the send of a draft leaves another app's version of it beside: the
+/// save that made way for it would have, or failed (see [`queue_save`]).
+pub fn sends_beside(conn: &Connection, draft_id: i64) -> Result<bool> {
+    Ok(conn
+        .query_row(
+            "SELECT state = 'failed'
+                    OR (state = 'cancelled' AND json_extract(payload, '$.beside') IS 1)
+             FROM pending_actions WHERE message_id = ?1 AND kind = 'save_draft'
+             ORDER BY id DESC LIMIT 1",
+            params![draft_id],
+            |row| row.get(0),
+        )
+        .optional()?
+        .unwrap_or(false))
+}
+
+/// The message on the server that a waiting send of the draft put aside: the
+/// one that another app wrote in the draft.
+pub fn put_aside(conn: &Connection, draft_id: i64) -> Result<Option<String>> {
+    Ok(conn
+        .query_row(
+            "SELECT json_extract(payload, '$.putAside') FROM pending_actions
+             WHERE message_id = ?1 AND kind = 'send' AND state IN ('pending', 'inflight')
+             ORDER BY id DESC LIMIT 1",
+            params![draft_id],
+            |row| row.get(0),
+        )
+        .optional()?
+        .flatten())
+}
+
+/// Note `message` for [`put_aside`].
+pub fn note_put_aside(conn: &Connection, draft_id: i64, message: &str) -> Result<()> {
+    conn.execute(
+        "UPDATE pending_actions SET payload = json_set(payload, '$.putAside', ?2)
+         WHERE message_id = ?1 AND kind = 'send' AND state IN ('pending', 'inflight')",
+        params![draft_id, message],
+    )?;
+    Ok(())
 }
 
 /// Queue the save of a draft, not before `not_before`. Its earlier ones that wait make way, and so do
@@ -2694,6 +2755,36 @@ mod tests {
                 );
             }
         }
+    }
+
+    /// A send leaves the other version after a save that failed or that was to
+    /// leave it, and after a send that failed before the server got the text.
+    #[test]
+    fn a_send_after_one_that_never_got_there_stays_beside_the_servers() {
+        let conn = testutil::conn();
+        let draft = draft_with_saves(&conn, "gmail", &["done"]);
+        let payload = serde_json::json!({ "draftId": draft });
+        let stopped = || {
+            let save = queue_save(&conn, 1, draft, None, None).unwrap();
+            set_state(&conn, save, "cancelled", None).unwrap();
+        };
+        assert!(!sends_beside(&conn, draft).unwrap());
+        stopped();
+        assert!(!sends_beside(&conn, draft).unwrap());
+        let send = enqueue(&conn, 1, "send", Some(draft), None, &payload, None).unwrap();
+        queue_send_again(&conn, send, 0, &payload).unwrap();
+        assert!(!sends_beside(&conn, draft).unwrap(), "only moved");
+        set_state(&conn, send, "failed", None).unwrap();
+        queue_send_again(&conn, send, 0, &payload).unwrap();
+        assert!(sends_beside(&conn, draft).unwrap());
+        saves_are_up(&conn, draft).unwrap();
+        assert!(!sends_beside(&conn, draft).unwrap());
+
+        let save = queue_save(&conn, 1, draft, None, None).unwrap();
+        set_state(&conn, save, "failed", None).unwrap();
+        assert!(sends_beside(&conn, draft).unwrap());
+        stopped();
+        assert!(sends_beside(&conn, draft).unwrap());
     }
 
     #[test]

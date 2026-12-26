@@ -111,16 +111,42 @@ pub fn remove_gone(conn: &Connection, account_id: i64, ids: &[String]) -> Result
         })?
         .collect::<rusqlite::Result<Vec<(i64, Option<i64>)>>>()?;
     let mut threads = std::collections::BTreeSet::new();
+    let mut kept = Vec::new();
     for (id, thread_id) in gone {
-        if !super::messages::keep_unsaved(conn, id)? {
+        if super::messages::keep_unsaved(conn, id)? {
+            kept.extend(thread_id);
+        } else {
             super::messages::delete(conn, id)?;
         }
         threads.extend(thread_id);
+    }
+    for thread_id in kept {
+        let there: bool = conn.query_row(
+            "SELECT EXISTS (SELECT 1 FROM messages
+                            WHERE thread_id = ?1 AND gm_msgid IS NOT NULL)",
+            params![thread_id],
+            |row| row.get(0),
+        )?;
+        if !there {
+            forget_conversation(conn, thread_id)?;
+        }
     }
     for thread_id in &threads {
         super::threads::recompute(conn, *thread_id)?;
     }
     Ok(threads.into_iter().collect())
+}
+
+/// Forgets which of Gmail's conversations this one was, as it isn't there any
+/// more. A draft that stays here and is saved again would name it.
+pub fn forget_conversation(conn: &Connection, thread_id: i64) -> Result<()> {
+    for sql in [
+        "UPDATE threads SET gm_thrid = NULL WHERE id = ?1",
+        "UPDATE messages SET gm_thrid = NULL WHERE thread_id = ?1 AND gm_msgid IS NULL",
+    ] {
+        conn.execute(sql, params![thread_id])?;
+    }
+    Ok(())
 }
 
 /// A page of the full sync with the number `generation` is stored, the last
