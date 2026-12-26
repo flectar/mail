@@ -3025,7 +3025,7 @@ impl Core {
     /// keeps the mail it has. The Inbox, Sent, Drafts and Scheduled always
     /// sync.
     pub async fn set_folder_synced(&self, folder_id: i64, synced: bool) -> Result<()> {
-        let (account_id, settings, unmarked) = self
+        let (account_id, settings, unmarked, recounted) = self
             .db
             .write(move |conn| {
                 let tx = conn.transaction()?;
@@ -3044,23 +3044,32 @@ impl Core {
                         "the Inbox, Sent, Drafts and Scheduled always sync".into(),
                     ));
                 }
+                let mut recounted = false;
                 // Leaving a folder out drops what the server said of it, as
                 // the app stops checking it on its own (#979).
                 let unmarked = if synced {
                     repo::folders::sync_again(&tx, &folder, &mut config.settings.unsynced_folders)?;
                     false
                 } else {
+                    // Nor does JMAP catch up on it any more.
+                    if config.mail_protocol == MailProtocol::Jmap && !folder.backfill_done {
+                        recounted = repo::folders::set_backfill(&tx, folder_id, None, true)?;
+                    }
                     config.settings.unsynced_folders.insert(folder.path);
                     repo::folders::set_sync_refused(&tx, folder_id, None)?
                 };
                 repo::accounts::set_settings(&tx, folder.account_id, &config.settings)?;
                 tx.commit()?;
-                Ok((folder.account_id, config.settings, unmarked))
+                Ok((folder.account_id, config.settings, unmarked, recounted))
             })
             .await?;
         if unmarked {
             self.bus
                 .emit(CoreEvent::FolderRefusalsChanged { account_id });
+        }
+        if recounted {
+            self.bus
+                .emit(CoreEvent::ServerOnlyUnreadChanged { account_id });
         }
         // The worker syncs as the settings now say, catching a folder synced
         // again up at once.
@@ -25664,6 +25673,12 @@ mod hidden_folder_tests {
         assert!(!caught_up(None).await.unwrap());
         assert!(caught_up(Some(true)).await.unwrap());
         core.set_folder_synced(lists, true).await.unwrap();
+        assert!(caught_up(None).await.unwrap());
+        // Left out again before it caught up, it has nothing to catch up.
+        core.set_folder_synced(lists, false).await.unwrap();
+        core.set_folder_synced(lists, true).await.unwrap();
+        assert!(!caught_up(None).await.unwrap());
+        core.set_folder_synced(lists, false).await.unwrap();
         assert!(caught_up(None).await.unwrap());
 
         protocol("pop3").await.unwrap();
