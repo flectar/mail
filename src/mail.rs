@@ -197,9 +197,9 @@ pub struct MailMessage {
     pub text_repair: flectar_mail_core::models::TextRepair,
     /// The calendar the message carries, as the card above it shows it
     /// (#228). Loaded with the message's body.
-    pub invitation: Option<flectar_mail_core::models::InvitationCard>,
+    pub invitation: Option<Box<flectar_mail_core::models::InvitationCard>>,
     /// The read receipt it asks for, when one may still be sent (RFC 8098).
-    pub receipt: Option<ReceiptAsk>,
+    pub receipt: Option<Box<ReceiptAsk>>,
     /// For a message the user sent, the read receipts that came back.
     pub returned_receipts: Vec<flectar_mail_core::models::ReturnedReceipt>,
     /// The one-time code the message asks its reader to enter.
@@ -227,6 +227,13 @@ pub struct MailMessage {
     /// reads. Only the list's last row is ever this.
     pub detached: bool,
 }
+
+/// Every loaded row of a list is one of these, so what only an open message
+/// has goes in a `Box` when it is large.
+const _: () = assert!(
+    std::mem::size_of::<MailMessage>() <= 1024,
+    "box the large part of MailMessage"
+);
 
 impl MailMessage {
     /// Its body is here, or what there was of it before.
@@ -2422,7 +2429,7 @@ impl CoreMailSource {
             let sends = self.sends_for(slice::from_ref(&message), sends).await?;
             let mut message = detail_to_conversation_message(row, &message, &sends, true)
                 .ok_or_else(|| "message id is out of range".to_owned())?;
-            message.invitation = self.invitation_card(message_id).await;
+            message.invitation = self.invitation_card(message_id).await.map(Box::new);
             message.repeated_end = self
                 .repeated_ends
                 .result(message_id, search, repeated_end_wait, !stored_only)
@@ -2517,7 +2524,7 @@ impl CoreMailSource {
             .iter_mut()
             .find(|message| i64::from(message.id) == selected_message_id)
         {
-            message.invitation = card;
+            message.invitation = card.map(Box::new);
             message.reply_to_line = reply_to_line;
             message.repeated_end = repeated_end;
             message.reply_list = reply_list;
@@ -7004,9 +7011,11 @@ fn detail_to_message(
         sender_blocked: message.sender_blocked,
         text_repair: message.text_repair,
         invitation: None,
-        receipt: message.receipt_request.clone().map(|request| ReceiptAsk {
-            message_id: message.id,
-            request,
+        receipt: message.receipt_request.clone().map(|request| {
+            Box::new(ReceiptAsk {
+                message_id: message.id,
+                request,
+            })
         }),
         returned_receipts: message.returned_receipts.clone(),
         verification_code: row.verification_code.clone(),
