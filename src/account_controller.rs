@@ -857,6 +857,46 @@ pub(super) fn sending_accounts(app: &AppWindow) -> ModelRc<AccountRow> {
     ))
 }
 
+/// Builds the cards of the accounts in Settings again as the answer to what
+/// the user chose there arrives. A control keeps what the user chose, and no
+/// longer follows its account, so one whose choice was refused would go on
+/// showing it.
+pub(super) fn renew_account_rows(app: &AppWindow) {
+    app.set_connected_accounts(ModelRc::new(VecModel::from(connected_account_rows(app))));
+}
+
+/// Changes only the rows that differ while the accounts and their order stay,
+/// so Settings keeps the cards it built, with a name being typed in one.
+fn show_account_rows(app: &AppWindow, shown: &[AccountRow], mut rows: Vec<AccountRow>) {
+    let same_accounts = shown
+        .iter()
+        .map(|account| account.id)
+        .eq(rows.iter().map(|account| account.id));
+    if !same_accounts {
+        app.set_connected_accounts(ModelRc::new(VecModel::from(rows)));
+        return;
+    }
+    let model = app.get_connected_accounts();
+    for (index, (row, shown)) in rows.iter_mut().zip(shown).enumerate() {
+        // Models are equal only when they are the same one.
+        keep_equal_model(
+            &mut row.certificate_exceptions,
+            &shown.certificate_exceptions,
+        );
+        keep_equal_model(&mut row.dhe_servers, &shown.dhe_servers);
+        keep_equal_model(&mut row.calendar_connections, &shown.calendar_connections);
+        if *row != *shown {
+            model.set_row_data(index, std::mem::take(row));
+        }
+    }
+}
+
+fn keep_equal_model<T: PartialEq + 'static>(model: &mut ModelRc<T>, shown: &ModelRc<T>) {
+    if model.iter().eq(shown.iter()) {
+        *model = shown.clone();
+    }
+}
+
 pub(super) fn apply_connected_account_rows(app: &AppWindow, rows: Vec<AccountRow>) {
     let selected = rows
         .iter()
@@ -873,7 +913,7 @@ pub(super) fn apply_connected_account_rows(app: &AppWindow, rows: Vec<AccountRow
         set_compose_account(app, selected);
     }
     let before = connected_account_rows(app);
-    app.set_connected_accounts(ModelRc::new(VecModel::from(rows)));
+    show_account_rows(app, &before, rows);
     oauth_browser::accounts_changed(app, &before);
     crate::company_directory::accounts_changed(app);
     show_new_mail_accounts(app);
@@ -1786,6 +1826,52 @@ mod new_mail_account_tests {
             .collect()
     }
 
+    fn calendar(host: &str) -> ModelRc<crate::CalendarConnectionRow> {
+        ModelRc::new(VecModel::from(vec![crate::CalendarConnectionRow {
+            id: 1,
+            host: host.into(),
+            ..Default::default()
+        }]))
+    }
+
+    // One test, as a platform belongs to one thread.
+    fn accounts_that_stay_keep_their_model(app: &AppWindow) {
+        let rows = |second: &str, host: &str| {
+            let mut rows = vec![row(1, false), row(2, false)];
+            rows[0].calendar_connections = calendar(host);
+            rows[1].name = second.into();
+            rows
+        };
+        apply_connected_account_rows(app, rows("Second", "one.example.test"));
+        let model = app.get_connected_accounts();
+        let connections = model.row_data(0).unwrap().calendar_connections;
+
+        apply_connected_account_rows(app, rows("Renamed", "one.example.test"));
+        assert!(app.get_connected_accounts() == model);
+        assert_eq!(model.row_data(1).unwrap().name, "Renamed");
+        // Equal connections keep their model, which nothing builds again.
+        assert!(model.row_data(0).unwrap().calendar_connections == connections);
+
+        apply_connected_account_rows(app, rows("Renamed", "two.example.test"));
+        assert!(app.get_connected_accounts() == model);
+        let changed = model.row_data(0).unwrap().calendar_connections;
+        assert_eq!(changed.row_data(0).unwrap().host, "two.example.test");
+
+        // Another order, another account and the answer to a choice in
+        // Settings each make a new one.
+        let mut turned = rows("Renamed", "two.example.test");
+        turned.reverse();
+        apply_connected_account_rows(app, turned);
+        let turned = app.get_connected_accounts();
+        assert!(turned != model);
+        apply_connected_account_rows(app, vec![row(2, false)]);
+        let one = app.get_connected_accounts();
+        assert!(one != turned);
+        renew_account_rows(app);
+        assert!(app.get_connected_accounts() != one);
+        assert_eq!(app.get_connected_accounts().row_data(0).unwrap().id, 2);
+    }
+
     #[test]
     fn new_mail_starts_from_the_account_settings_or_the_view_names() {
         let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
@@ -1871,5 +1957,7 @@ mod new_mail_account_tests {
         assert_eq!(app.get_new_mail_account_index(), 0);
         remember_compose_account(&app, 4);
         assert_eq!(app.get_compose_account_id(), 4);
+
+        accounts_that_stay_keep_their_model(&app);
     }
 }

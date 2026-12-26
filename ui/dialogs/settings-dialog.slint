@@ -623,8 +623,8 @@ export component SettingsDialog inherits Rectangle {
     // shows, as the sidebar's Add shared mailbox asks.
     in-out property <int> add-shared-account: -1;
     // The tab the open card shows: General, Signatures, Composing, OpenPGP
-    // or Automatic replies. Cards are built again when the accounts change,
-    // so it's kept here, and a card opens on General.
+    // or Automatic replies. Cards are built again when an account comes or
+    // goes or a choice is saved, so it's kept here, and a card opens on General.
     private property <int> account-tab: 0;
     changed open-account => {
         root.account-tab = 0;
