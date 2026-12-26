@@ -222,6 +222,7 @@ fn import(
         .map(|calendar| InOutlook::of(&tx, calendar.id, file))
         .transpose()?;
     let mut added = Vec::new();
+    let mut went_to = HashSet::new();
     let mut goes_up = None;
     for (event, copy) in &file.events {
         let there = in_outlook.as_mut().and_then(|outlook| outlook.take(event));
@@ -327,9 +328,14 @@ fn import(
             goes_up.get_or_insert((account_id, id));
         }
         added.push(id);
+        went_to.insert(calendar_id);
     }
     if let Some((account_id, id)) = goes_up {
         queue_one(&tx, account_id, "cal_put", id)?;
+    }
+    // What came in is to be seen where it was put.
+    for calendar_id in went_to {
+        repo::caldav::set_calendar_in_view(&tx, calendar_id, true)?;
     }
     tx.commit()?;
     let account_id = calendar.map_or(0, |calendar| calendar.account_id);
@@ -596,6 +602,61 @@ END:VEVENT\r\nEND:VCALENDAR\r\n";
         assert_eq!(import(&mut conn, Some(work), &file).unwrap(), (1, there));
         assert_eq!(deleted(&conn), [false, false]);
         assert_eq!(uids_to_send(&conn).len(), 2);
+    }
+
+    /// An import that adds something shows the calendar it goes to, no other.
+    #[test]
+    fn an_import_shows_its_calendar_again() {
+        let mut conn = testutil::calendar_conn();
+        let connection = add_connection(&conn, 1, CalendarConnectionKind::Generic);
+        let calendar = |name: &str, read_only| {
+            let url = format!("https://dav.example.com/{name}/");
+            repo::caldav::upsert_calendar(&conn, &connection, &url, Some(name), None, read_only)
+                .unwrap()
+        };
+        let (work, shared) = (calendar("work", false), calendar("shared", true));
+        let hide = |conn: &Connection, id| {
+            repo::caldav::set_calendar_in_view(conn, id, false).unwrap();
+        };
+        let hidden = |conn: &Connection| repo::caldav::calendars_out_of_view(conn).unwrap();
+        for id in [Some(work), Some(shared), None] {
+            hide(&conn, id);
+        }
+        let file = collection::read(EXPORT.as_bytes());
+
+        assert!(import(&mut conn, Some(shared), &file).is_err());
+        assert_eq!(hidden(&conn).len(), 3);
+        import(&mut conn, Some(work), &file).unwrap();
+        assert_eq!(hidden(&conn), HashSet::from([Some(shared), None]));
+
+        // Nothing new comes in the second time.
+        hide(&conn, Some(work));
+        import(&mut conn, Some(work), &file).unwrap();
+        assert_eq!(hidden(&conn).len(), 3);
+        import(&mut conn, None, &file).unwrap();
+        assert_eq!(hidden(&conn), HashSet::from([Some(work), Some(shared)]));
+    }
+
+    /// Outlook can't take the series, which stays on this device.
+    #[test]
+    fn an_import_shows_the_calendars_its_events_went_to() {
+        let hidden_after = |file: &CalendarFile| {
+            let mut conn = testutil::calendar_conn();
+            let outlook = calendar(&conn, CalendarConnectionKind::Microsoft);
+            for id in [Some(outlook), None] {
+                repo::caldav::set_calendar_in_view(&conn, id, false).unwrap();
+            }
+            import(&mut conn, Some(outlook), file).unwrap();
+            let hidden = repo::caldav::calendars_out_of_view(&conn).unwrap();
+            (hidden, outlook)
+        };
+        let mut file = collection::read(EXPORT.as_bytes());
+        assert_eq!(hidden_after(&file).0, HashSet::new());
+
+        file.events
+            .retain(|(event, _)| event.uid == "planning@example.com");
+        let (hidden, outlook) = hidden_after(&file);
+        assert_eq!(hidden, HashSet::from([Some(outlook)]));
     }
 
     /// Outlook takes no new series with changed dates.
