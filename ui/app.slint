@@ -38,6 +38,7 @@ export { AndroidSigning } from "android-signing.slint";
 export { DefaultEmailApp } from "default-email-app.slint";
 export { SystemNotifications } from "system-notifications.slint";
 export { Updates } from "updates.slint";
+export { NewsProblem, ProductNews } from "product-news.slint";
 export { Diagnostics } from "diagnostics.slint";
 export { LabelKey, MenuCommands, Shortcut, ShortcutCheck, Shortcuts } from "shortcuts.slint";
 export { DigitKey, LabelKeys } from "label-keys.slint";
@@ -1971,6 +1972,12 @@ export component AppWindow inherits Window {
     }
     function toggle-settings() {
         if root.settings-open { root.close-settings(); } else { root.open-settings(); }
+    }
+    // The mail view with its list, which a phone may have left for a message.
+    public function show-mail-list() {
+        root.active_view = "mail";
+        root.mail-compact-page = "list";
+        root.mail-folders-open = false;
     }
     callback product-changed(string);
     out property <string> mail-compact-page: "list";

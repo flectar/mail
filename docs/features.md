@@ -46,6 +46,7 @@ A closer look at what the [README](../README.md) summarizes.
 - [Log and diagnostics](#log-and-diagnostics)
 - [Network and proxies](#network-and-proxies)
 - [Importing accounts and mail](#importing-accounts-and-mail)
+- [News about Flectar Mail](#news-about-flectar-mail)
 - [HTML rendering](#html-rendering)
 - [Smaller screens](#smaller-screens)
 
@@ -2473,6 +2474,17 @@ belongs to no account goes to **On this device**: folders kept only here, which
 Settings → Storage can export or delete. It can also go into a POP3 account's
 folders, or up to the server of an IMAP, JMAP or Gmail account, into a folder
 of its own there.
+
+## News about Flectar Mail
+
+Settings → About offers news about Flectar Mail by email. **Subscribe** sends
+the address in the field to flectar.com, and nothing else about you or your
+device. A link arrives at that address, and the news starts once you've opened
+it. Every email has a link to unsubscribe.
+
+This device remembers the address, to show where the news goes. **Use another
+address** offers the field again and leaves the first address on the list. The
+HarmonyOS app doesn't offer the news.
 
 ## HTML rendering
 

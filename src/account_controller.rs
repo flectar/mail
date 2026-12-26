@@ -649,6 +649,7 @@ pub(super) fn refresh_connected_accounts(app: &AppWindow, state: &Rc<RefCell<Inb
         &state.account_presentation,
         state.local_mail.is_some(),
     );
+    product_news::accounts_changed(app);
     let ui = app.global::<LocalMailUi>();
     ui.set_can_send(!state.connected_accounts.is_empty());
     ui.set_can_start(cfg!(desktop));

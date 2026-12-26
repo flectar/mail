@@ -1,0 +1,36 @@
+// News about Flectar Mail by email, which About in Settings offers. Nothing is
+// sent before the user presses Subscribe, and then only the address.
+export enum NewsProblem {
+    none,
+    // What the field holds isn't an email address.
+    address,
+    // flectar.com couldn't be reached, or didn't take the address.
+    unreachable,
+}
+
+export global ProductNews {
+    // This build offers the news.
+    in property <bool> offered;
+    // The addresses of the accounts. The first one is filled in.
+    in property <[string]> own-addresses;
+    // The request is on its way.
+    in property <bool> sending;
+    in property <NewsProblem> problem;
+    // Where the news goes once the link in that inbox is opened, or "" while
+    // this device hasn't asked for any. Only this device knows it: flectar.com
+    // is never asked who gets the news.
+    in property <string> address;
+    // The address was given since the app started, so the message with the link
+    // is the next thing to look for.
+    in property <bool> just-asked;
+    // That address is one of the accounts here.
+    in property <bool> inbox-here;
+    callback subscribe(address: string);
+    // The text in the field changed, so what was wrong with it is out of date.
+    callback edited();
+    // Shows the inbox the link was sent to.
+    callback open-inbox();
+    // Offers the field again. The other address stays on the list until its
+    // own unsubscribe link is used.
+    callback use-another();
+}
