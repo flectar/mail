@@ -11300,7 +11300,10 @@ impl Core {
                 .get(&row.account_id)
                 .cloned()
                 .ok_or_else(|| CoreError::NotFound(format!("account {}", row.account_id)))?;
-            (handle.fetch_attachment(attachment_id).await?, None)
+            (
+                handle.fetch_attachment(attachment_id, row.size).await?,
+                None,
+            )
         };
         self.store_attachment_file(
             attachment_id,

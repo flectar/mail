@@ -1921,7 +1921,10 @@ async fn fetch_body(
     }
     let raw = match (client, fetch) {
         (Mailbox::Graph(graph), BodyFetch::Background) => {
-            match graph.mime(&message.ews_id, LARGEST_AHEAD as usize).await {
+            match graph
+                .mime_ahead(&message.ews_id, LARGEST_AHEAD as usize)
+                .await
+            {
                 Err(CoreError::ResponseTooLarge { .. }) => {
                     // Remember a lower bound to avoid repeatedly fetching the
                     // same prefix. Opening the message records its exact size.

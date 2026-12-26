@@ -5,6 +5,7 @@
 //! ceiling and chunked responses are rejected before they can grow past it.
 
 use crate::error::{CoreError, Result};
+use std::time::Duration;
 
 pub(crate) async fn text(
     response: reqwest::Response,
@@ -21,9 +22,21 @@ pub(crate) async fn text(
 }
 
 pub(crate) async fn bytes(
+    response: reqwest::Response,
+    max_bytes: usize,
+    context: &'static str,
+) -> Result<Vec<u8>> {
+    bytes_within(response, max_bytes, context, Duration::MAX).await
+}
+
+/// [`bytes`] of a body that may take as long as it needs while it keeps
+/// coming, with no more than `pause` between two pieces. The request has to
+/// go without a timeout of its own, which would end the body too.
+pub(crate) async fn bytes_within(
     mut response: reqwest::Response,
     max_bytes: usize,
     context: &'static str,
+    pause: Duration,
 ) -> Result<Vec<u8>> {
     if response
         .content_length()
@@ -39,14 +52,18 @@ pub(crate) async fn bytes(
         .min(max_bytes)
         .min(64 * 1024);
     let mut body = Vec::with_capacity(capacity);
-    while let Some(chunk) = response.chunk().await.map_err(|error| {
-        if error.is_timeout() || error.is_connect() {
-            CoreError::Offline
-        } else {
-            // Pagination and upload URLs may contain opaque credentials.
-            CoreError::Network(format!("{context} read failed: {}", error.without_url()))
-        }
-    })? {
+    while let Some(chunk) = tokio::time::timeout(pause, response.chunk())
+        .await
+        .map_err(|_| CoreError::Offline)?
+        .map_err(|error| {
+            if error.is_timeout() || error.is_connect() {
+                CoreError::Offline
+            } else {
+                // Pagination and upload URLs may contain opaque credentials.
+                CoreError::Network(format!("{context} read failed: {}", error.without_url()))
+            }
+        })?
+    {
         append_bounded(&mut body, &chunk, max_bytes, context)?;
     }
     Ok(body)

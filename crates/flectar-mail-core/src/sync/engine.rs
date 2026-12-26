@@ -421,7 +421,13 @@ impl AccountHandle {
             .map_err(CoreError::Other)
     }
 
-    pub async fn fetch_attachment(&self, attachment_id: i64) -> Result<Vec<u8>> {
+    /// The file of attachment `attachment_id`, from a message of
+    /// `message_size` bytes, all of which may have to come for it.
+    pub async fn fetch_attachment(
+        &self,
+        attachment_id: i64,
+        message_size: Option<i64>,
+    ) -> Result<Vec<u8>> {
         let (tx, rx) = oneshot::channel();
         tokio::time::timeout(
             std::time::Duration::from_secs(10),
@@ -434,8 +440,13 @@ impl AccountHandle {
         .map_err(|_| CoreError::Other("attachment reader queue is busy".into()))?
         .map_err(|_| CoreError::Other("attachment reader stopped".into()))?;
         tokio::time::timeout(
-            crate::net::timeouts::stretch(imap::ATTACHMENT_TIMEOUT, self.server_timeout)
-                + std::time::Duration::from_secs(10),
+            crate::net::timeouts::stretch(
+                crate::net::timeouts::for_size(
+                    imap::ATTACHMENT_TIMEOUT,
+                    message_size.map_or(0, |size| size.max(0) as u64),
+                ),
+                self.server_timeout,
+            ) + std::time::Duration::from_secs(10),
             rx,
         )
         .await
