@@ -132,8 +132,14 @@ mod tests {
                 .collect::<Vec<_>>();
             live == ["polite"]
         };
-        // The box for errors has a field, to copy its text from.
-        let fields = |app: &AppWindow, text| parts(app, AccessibleRole::TextInput, text).len();
+        // The box for errors has a field, to copy its text from. A closed form
+        // is hidden and keeps its own.
+        let fields = |app: &AppWindow, text| {
+            parts(app, AccessibleRole::TextInput, text)
+                .iter()
+                .filter(|field| field.is_visible())
+                .count()
+        };
 
         let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
         let platform = crate::mail_window_tests::Headless(window);
