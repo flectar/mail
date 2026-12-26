@@ -146,60 +146,65 @@ macro_rules! check_look {
             .chain(DIFFICULT.map(|color| Color::from_argb_encoded(0xff00_0000 | color)))
             .collect();
 
-        let events: Vec<CalendarEventRow> = every
-            .iter()
-            .enumerate()
-            .map(|(index, &color)| CalendarEventRow {
-                id: index as i32 + 1,
-                title: format!("Title {index}.").into(),
-                detail: format!("Detail {index}.").into(),
-                calendar: format!("Calendar {index}.").into(),
-                color,
-                ..Default::default()
-            })
-            .collect();
-        let place = |index: usize| ((index / 7) as i32, (index % 7) as i32);
-        ui.set_blocks(model(
-            events
+        // An event in each color, that stands as `status` says.
+        let show = |status: &str| {
+            let events: Vec<CalendarEventRow> = every
                 .iter()
                 .enumerate()
-                .map(|(index, event)| CalendarTimedBlock {
-                    event: event.clone(),
-                    column: place(index).1,
-                    // From 8:00, where the week opens.
-                    start_minutes: 480 + place(index).0 * 120,
-                    end_minutes: 600 + place(index).0 * 120,
-                    lanes: 1,
-                    lane_span: 1,
+                .map(|(index, &color)| CalendarEventRow {
+                    id: index as i32 + 1,
+                    title: format!("Title {index}.").into(),
+                    detail: format!("Detail {index}.").into(),
+                    calendar: format!("Calendar {index}.").into(),
+                    color,
+                    status: status.into(),
                     ..Default::default()
                 })
-                .collect(),
-        ));
-        ui.set_bars(model(
-            events
-                .iter()
-                .enumerate()
-                .map(|(index, event)| CalendarBar {
-                    event: event.clone(),
-                    row: place(index).0,
-                    column: place(index).1,
-                    span: 1,
-                    ..Default::default()
-                })
-                .collect(),
-        ));
-        ui.set_agenda(model(
-            events
-                .iter()
-                .map(|event| CalendarAgendaRow {
-                    key: event.title.clone(),
-                    kind: "event".into(),
-                    event: event.clone(),
-                    ..Default::default()
-                })
-                .collect(),
-        ));
-        ui.set_day(model(events));
+                .collect();
+            let place = |index: usize| ((index / 7) as i32, (index % 7) as i32);
+            ui.set_blocks(model(
+                events
+                    .iter()
+                    .enumerate()
+                    .map(|(index, event)| CalendarTimedBlock {
+                        event: event.clone(),
+                        column: place(index).1,
+                        // From 8:00, where the week opens.
+                        start_minutes: 480 + place(index).0 * 120,
+                        end_minutes: 600 + place(index).0 * 120,
+                        lanes: 1,
+                        lane_span: 1,
+                        ..Default::default()
+                    })
+                    .collect(),
+            ));
+            ui.set_bars(model(
+                events
+                    .iter()
+                    .enumerate()
+                    .map(|(index, event)| CalendarBar {
+                        event: event.clone(),
+                        row: place(index).0,
+                        column: place(index).1,
+                        span: 1,
+                        ..Default::default()
+                    })
+                    .collect(),
+            ));
+            ui.set_agenda(model(
+                events
+                    .iter()
+                    .map(|event| CalendarAgendaRow {
+                        key: event.title.clone(),
+                        kind: "event".into(),
+                        event: event.clone(),
+                        ..Default::default()
+                    })
+                    .collect(),
+            ));
+            ui.set_day(model(events));
+        };
+        show("");
         ui.show().unwrap();
 
         for (preset, dark) in $presets
@@ -247,8 +252,37 @@ macro_rules! check_look {
                 }
             }
 
-            // Its dot, edge and check box can be seen, and the check in it.
+            // A cancelled event has no fill, and can be read all the same.
             let surface = ui.global::<AppTheme>().get_surface();
+            show("CANCELLED");
+            for (view, compact, part, times) in [
+                ("week", false, "Title 3.", 2),
+                ("week", false, "Detail 3.", 1),
+                ("month", false, "Title 3.", 1),
+                ("week", true, "Title 3.", 1),
+                ("week", true, "Cancelled · Detail 3.", 1),
+                ("agenda", false, "Title 3.", 1),
+            ] {
+                ui.set_view_mode(view.into());
+                ui.set_compact(compact);
+                draw(ui.window(), &adapter);
+                let case = format!("cancelled, {part}: {theme}, {view}, compact {compact}");
+                let written: Vec<(Color, Color)> = texts(ui.window())
+                    .into_iter()
+                    .filter(|(text, _, _)| text == part)
+                    .map(|(_, ink, ground)| (ink, ground))
+                    .collect();
+                assert_eq!(written.len(), times, "{case}");
+                for (ink, ground) in written {
+                    let ground = over(ground, surface);
+                    assert_ne!(ground, colors.invoke_fill(every[3]), "{case}");
+                    let contrast = utilities.invoke_contrast(ink, ground);
+                    assert!(contrast >= 4.5, "{contrast}: {case}");
+                }
+            }
+            show("");
+
+            // Its dot, edge and check box can be seen, and the check in it.
             for &color in &every {
                 let mark = over(colors.invoke_mark(color), surface);
                 let seen = utilities.invoke_contrast(mark, surface);

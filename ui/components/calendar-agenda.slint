@@ -267,17 +267,16 @@ export component CalendarAgenda inherits Rectangle {
                         border-width: agenda-row.pending ? 1px : 0px;
                         border-color: CalendarColors.mark(entry.event.color);
                         background: agenda-row.pending ? transparent : self.border-color;
-                        opacity: agenda-row.cancelled || agenda-row.declined ? 0.5 : 1;
                     }
                     VerticalBox {
                         horizontal-stretch: 1;
                         padding: 0px;
                         spacing: 3px;
-                        Text { text: entry.event.title; color: agenda-row.cancelled || agenda-row.declined ? AppTheme.muted : AppTheme.heading; font-size: TypeScale.body; font-weight: 600; overflow: elide; }
+                        Text { text: entry.event.title; color: agenda-row.cancelled || agenda-row.declined ? AppTheme.body : AppTheme.heading; font-size: TypeScale.body; font-weight: 600; overflow: elide; }
                         Text { text: root.compact ? (entry.event.calendar != "" ? entry.event.calendar : @tr("Local calendar")) + (entry.event.location != "" ? " · " + entry.event.location : "") : entry.event.location != "" ? entry.event.location : entry.event.account; color: AppTheme.secondary; font-size: TypeScale.caption; overflow: elide; }
                     }
-                    if agenda-row.cancelled: Text { text: @tr("Cancelled"); color: AppTheme.muted; font-size: TypeScale.caption; }
-                    if !agenda-row.cancelled && agenda-row.declined: Text { text: @tr("Declined"); color: AppTheme.muted; font-size: TypeScale.caption; }
+                    if agenda-row.cancelled: Text { text: @tr("Cancelled"); color: AppTheme.body; font-size: TypeScale.caption; }
+                    if !agenda-row.cancelled && agenda-row.declined: Text { text: @tr("Declined"); color: AppTheme.body; font-size: TypeScale.caption; }
                     if !agenda-row.cancelled && agenda-row.pending: Text { text: @tr("Not answered yet"); color: AppTheme.secondary; font-size: TypeScale.caption; }
                     if !root.compact: Rectangle {
                         width: min(160px, max(80px, agenda-list.visible-width / 5));
