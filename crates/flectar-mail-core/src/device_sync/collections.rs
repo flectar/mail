@@ -1968,7 +1968,13 @@ fn apply_delete(
         SCHEDULED => {
             let last = super::scheduled::parse(&previous.body).filter(|_| last);
             let now = crate::models::now_ms();
-            let removed = super::scheduled::remove(conn, &sync_id_hex(id), last.as_ref(), now)?;
+            let removed = super::scheduled::remove(
+                conn,
+                &sync_id_hex(id),
+                last.as_ref(),
+                &applied.rejoined,
+                now,
+            )?;
             applied.threads_changed.extend(removed.thread);
             applied.sends_due.extend(removed.nudge);
             applied.maybe_sent.extend(removed.maybe_sent);
@@ -3538,6 +3544,46 @@ mod tests {
         shared.track();
         let cancelled = shared.waiting(&Shared::THEIRS).unwrap().unwrap();
         assert_eq!(cancelled.body["state"], "cancelled");
+    }
+
+    #[test]
+    fn a_send_that_went_with_an_account_added_again_since_may_have_gone_out() {
+        const AGAIN: RecordId = [0xdd; 16];
+        let shared = Shared::new();
+        let conn = &shared.conn;
+        let ours = sync_id_hex(&Shared::OURS);
+        let held = Some(repo::actions::HELD);
+        let payload = json!({});
+        let send = repo::actions::enqueue(conn, shared.account, "send", None, None, &payload, held);
+        let send = send.unwrap();
+        repo::synced_sends::set_action(conn, &ours, Some(send)).unwrap();
+
+        // All of it happened while this device was away.
+        let before = shared.local();
+        let account = before[&Shared::ACCOUNT].clone();
+        mirror_deletion(conn, &Shared::ACCOUNT, ACCOUNT);
+        mirror_deletion(conn, &Shared::OURS, SCHEDULED);
+        mirror_row(conn, &AGAIN, &account);
+        let change = |next| Incoming {
+            previous: None,
+            next,
+        };
+        let incoming = BTreeMap::from([
+            (Shared::ACCOUNT, change(None)),
+            (Shared::OURS, change(None)),
+            (AGAIN, change(Some(account))),
+        ]);
+        let applied = apply(conn, &incoming, &BTreeMap::new(), &before, &before).unwrap();
+        assert_eq!(applied.rejoined, [shared.account]);
+        assert_eq!(applied.maybe_sent, [send]);
+        let state: String = conn
+            .query_row(
+                "SELECT state FROM pending_actions WHERE id = ?1",
+                params![send],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(state, "failed");
     }
 
     #[test]
