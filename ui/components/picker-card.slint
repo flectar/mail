@@ -1,4 +1,5 @@
 import { ScrollView } from "../scroll-view.slint";
+import { BackToTop, PageTop } from "back-to-top.slint";
 import { AppTheme, ControlMetrics, LayoutMetrics } from "../design-system.slint";
 import { TypeScale } from "../typography.slint";
 import { LineEdit, ToolbarIconButton } from "controls.slint";
@@ -164,6 +165,12 @@ export component PickerCard inherits Rectangle {
         clicked => { root.close(); }
     }
 
+    // On a phone it takes the place of whatever page it lies over.
+    BackToTop {
+        page: root.compact && root.visible ? PageTop.page : "";
+        requested => { choices.scroll-to({ x: 0px, y: 0px }, ScrollBehavior.smooth); }
+    }
+
     card := DialogSurface {
         width: root.compact ? root.width - 24px : min(root.pointer-width, root.width - 32px);
         height: min(root.height - (root.short ? 8px : root.compact ? 48px : 64px),
@@ -257,6 +264,7 @@ export component PickerCard inherits Rectangle {
                         colspan: root.short ? 1 : 2;
                         height: root.compact ? LayoutMetrics.touch-target : 36px;
                         text <=> root.query;
+                        text-kind: verbatim;
                         placeholder-text: root.search-label;
                         input-label: root.search-label;
                         show-leading-icon: true;

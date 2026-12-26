@@ -103,6 +103,7 @@ component RuleValue inherits HorizontalLayout {
         height: LayoutMetrics.medium-control-height;
         horizontal-stretch: 1;
         text <=> root.value;
+        text-kind: verbatim;
         input-type: root.size ? InputType.number : InputType.text;
         placeholder-text: root.size ? @tr("Size in KB") : root.pattern ? @tr("Regular expression") : "";
         input-label: @tr("Value of condition {}", root.index + 1);
@@ -173,6 +174,7 @@ component RuleCondition inherits Rectangle {
                 height: LayoutMetrics.medium-control-height;
                 horizontal-stretch: 1;
                 text <=> root.header;
+                text-kind: verbatim;
                 placeholder-text: @tr("Header, such as X-Spam-Flag");
                 input-label: @tr("Header of condition {}", root.index + 1);
             }
@@ -357,6 +359,7 @@ export component RuleEditor inherits DialogSurface {
                 name-field := FormField {
                     label: @tr("Name");
                     value <=> MailRules.name;
+                    text-kind: title;
                     placeholder: @tr("Newsletters or Receipts");
                     label-color: AppTheme.secondary;
                 }

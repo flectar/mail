@@ -144,6 +144,11 @@ On an iPhone, swipe in from the left edge of the screen to go back from a
 message, a contact, a file or an event's details, or up a folder in Files. In
 the mail list the swipe brings in the folders, and in Settings its sections.
 
+On a phone, tap the tab you are on to go back to the top of its list. A tap on
+the status bar of an iPhone or iPad does that on other pages too, such as an
+open message, a file or Settings. Where an iPad shows several lists beside each
+other, tap above the one you mean.
+
 Lists start with the newest mail. To read a mailbox from its oldest mail
 instead, choose **Oldest first** from the filter button next to the search
 field. Each mailbox, folder and label keeps the order you chose for it, and
@@ -1384,11 +1389,13 @@ colors and highlights. Its usual font, size and color give way to the message's,
 as do backgrounds that only belonged to the page. Copying and pasting within a
 message keeps its formatting exactly. Ctrl+Shift+V (Command-Shift-V on a Mac),
 or **Paste as plain text** in the editor menu, pastes the text alone, in the
-style of the text around it. On phones, text pastes as plain text.
+style of the text around it. On an iPhone or an Android phone the system's own
+menu at the text copies and pastes the same way, and has an entry to paste the
+text alone. On HarmonyOS, a message copies as plain text.
 
 **Image…** under **Insert** puts pictures in the text at the cursor, and
-pasting a screenshot or a picture copied from another app does the same on the
-desktop. Files dropped on a message go in too, pictures in the text and other
+pasting a screenshot or a picture copied from another app does the same. On a
+desktop, files dropped on a message go in too, pictures in the text and other
 files as attachments. Dropped on the window with no message open, they start a
 new one. The Flatpak gets dropped files through the desktop's file portal,
 which GNOME Files and Dolphin use under Wayland. Files from other apps, or
@@ -2315,9 +2322,9 @@ messages, events, and contacts the full screen when they need it.
 
 Swipe a message in the list to the left to archive it, or to the right to mark
 it as read or unread. The row uncovers what the swipe does, in color once it
-has moved far enough. Let go then to do it, or move the row back first to leave
-the message as it is. [Undo](#undo) works as it does for the same action chosen
-from a menu.
+has moved far enough, which an iPhone or an Android phone also lets you feel.
+Let go then to do it, or move the row back first to leave the message as it is.
+[Undo](#undo) works as it does for the same action chosen from a menu.
 
 **Swipe left** and **Swipe right** in Settings → General → Reading choose what
 each does: archive, move to trash, mark as read or unread, star, move to a

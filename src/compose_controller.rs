@@ -459,6 +459,7 @@ pub(super) fn apply_compose_editor_surface(
     } else {
         (width, viewport_height)
     };
+    editor.put_cursor_in_preedit(crate::input_method::cursor_in_word(view.window));
     let rendered = editor.render(
         document,
         selection,

@@ -56,7 +56,7 @@ export component TrustedCertificateFields inherits VerticalBox {
             color: AppTheme.secondary; font-size: TypeScale.caption; wrap: word-wrap; height: self.preferred-height;
         }
         Button { height: LayoutMetrics.medium-control-height; text: @tr("Import certificate file"); label-overflow: elide; enabled: root.enabled; clicked => { root.import-certificate(); } }
-        TextEdit { height: 90px; enabled: root.enabled; input-label: @tr("PEM certificate only. Do not paste a private key."); text <=> root.certificate-pem; }
+        TextEdit { height: 90px; enabled: root.enabled; input-label: @tr("PEM certificate only. Do not paste a private key."); text <=> root.certificate-pem; text-kind: verbatim; }
         Text { text: @tr("PEM certificate only. Do not paste a private key."); color: AppTheme.secondary; font-size: TypeScale.caption; wrap: word-wrap; height: self.preferred-height; }
         if root.certificate-pem != "" : Button { height: LayoutMetrics.medium-control-height; text: @tr("Remove certificate"); label-overflow: elide; enabled: root.enabled; clicked => { root.certificate-pem = ""; } }
     }
@@ -345,6 +345,7 @@ export component MailAdvancedFields inherits VerticalBox {
             enabled: root.enabled;
             label: @tr("SMTP username");
             value <=> root.smtp-username;
+            text-kind: verbatim;
             placeholder: @tr("Same as the account's");
             label-color: AppTheme.secondary;
         }

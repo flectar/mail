@@ -117,6 +117,7 @@ export component SharedMailboxDialog inherits Rectangle {
                     field := LineEdit {
                         height: root.compact ? LayoutMetrics.touch-target : LayoutMetrics.medium-control-height;
                         text <=> SharedMailboxes.address;
+                        text-kind: verbatim;
                         placeholder-text: @tr("name@example.com");
                         input-label: root.address-label;
                         enabled: !SharedMailboxes.adding;

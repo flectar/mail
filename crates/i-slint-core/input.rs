@@ -20,7 +20,7 @@ use crate::{Coord, Property, SharedString};
 use alloc::rc::Rc;
 use alloc::vec::Vec;
 use const_field_offset::FieldOffsets;
-use core::cell::Cell;
+use core::cell::{Cell, RefCell};
 use core::fmt::Display;
 use core::pin::Pin;
 use core::time::Duration;
@@ -260,19 +260,23 @@ pub enum BackendMouseEvent {
     Exit,
 }
 
-impl From<BackendMouseEvent> for MouseEvent {
-    fn from(event: BackendMouseEvent) -> Self {
+impl MouseEvent {
+    /// The event a backend delivered, sampled at `event_time` if the backend knows it.
+    pub fn from_backend(
+        event: BackendMouseEvent,
+        event_time: Option<crate::animations::Instant>,
+    ) -> Self {
         match event {
             BackendMouseEvent::Pressed { position, button, click_count, touch_finger_id } => {
-                Self::Pressed { position, button, click_count, touch_finger_id, event_time: None }
+                Self::Pressed { position, button, click_count, touch_finger_id, event_time }
             }
             BackendMouseEvent::Released { position, button, click_count, touch_finger_id } => {
-                Self::Released { position, button, click_count, touch_finger_id, event_time: None }
+                Self::Released { position, button, click_count, touch_finger_id, event_time }
             }
             BackendMouseEvent::Moved { position, touch_finger_id } => Self::Moved {
                 position,
                 touch_finger_id,
-                event_time: None,
+                event_time,
                 history: TouchHistory { history: Default::default() },
             },
             BackendMouseEvent::Wheel { position, delta_x, delta_y, phase } => {
@@ -1379,6 +1383,10 @@ pub struct ClickState {
     click_position: Cell<LogicalPoint>,
     click_button: Cell<PointerEventButton>,
     pressed: Cell<bool>,
+    /// Unlike `click_position`, also moves on a repeated press.
+    last_press_position: Cell<LogicalPoint>,
+    /// The item that holds the last press.
+    target: RefCell<ItemWeak>,
 }
 
 impl ClickState {
@@ -1395,10 +1403,25 @@ impl ClickState {
         self.click_button.set(button);
     }
 
-    /// Reset to an invalid state
-    pub fn reset(&self) {
-        self.click_count.set(0);
-        self.click_count_time_stamp.replace(None);
+    /// The item that holds the last press. Only its next press may count as a repeat.
+    pub(crate) fn target(&self) -> Option<ItemRc> {
+        self.target.borrow().upgrade()
+    }
+
+    /// Records the item that holds the last press. Another item than before starts a new count.
+    pub(crate) fn press_delivered(&self, item: Option<ItemRc>) {
+        let item = item.map(|i| i.downgrade()).unwrap_or_default();
+        if self.target.replace(item.clone()) != item {
+            self.click_count.set(0);
+            self.click_position.set(self.last_press_position.get());
+        }
+    }
+
+    /// How long ago the last press was counted, unless that was cancelled.
+    pub(crate) fn time_since_press(&self, ctx: &crate::SlintContext) -> Duration {
+        self.click_count_time_stamp.get().map_or(Duration::ZERO, |time_stamp| {
+            crate::animations::Instant::now(ctx).duration_since(time_stamp)
+        })
     }
 
     /// Check if the click is repeated.
@@ -1408,7 +1431,10 @@ impl ClickState {
         match mouse_event {
             MouseEvent::Pressed { position, button, touch_finger_id, event_time, .. } => {
                 self.pressed.set(true);
-                let instant_now = crate::animations::Instant::now(ctx);
+                self.last_press_position.set(position);
+                // A backend can tell when it was made, as a busy application gets to it later.
+                let instant_now =
+                    event_time.unwrap_or_else(|| crate::animations::Instant::now(ctx));
                 let click_interval = ctx.platform().click_interval();
 
                 if let Some(click_count_time_stamp) = self.click_count_time_stamp.get() {
@@ -1507,15 +1533,12 @@ pub struct MouseInputState {
     delayed: Option<DelayedPress>,
     /// Items that still need an Exit after a delayed or discarded dispatch.
     delayed_exit_items: Vec<ItemWeak>,
-    /// The previous target displaced by a delayed press, used for click counting.
-    /// Retained after replay until a committed dispatch replaces the input state.
-    delayed_previous_target: Option<ItemWeak>,
     pub(crate) cursor: MouseCursorInner,
 }
 
 impl MouseInputState {
     /// Return the item in the top of the stack
-    fn top_item(&self) -> Option<ItemRc> {
+    pub(crate) fn top_item(&self) -> Option<ItemRc> {
         self.item_stack.last().and_then(|x| x.0.upgrade())
     }
 
@@ -1532,11 +1555,6 @@ impl MouseInputState {
         self.drag_data = Some(DragData { event: drop_event, allowed });
         self.drag_source = Some(source);
         drag_area.dragging.set(true);
-    }
-
-    /// Return the target displaced by a delayed press, or the current top item.
-    pub fn top_item_including_delayed(&self) -> Option<ItemRc> {
-        self.delayed_previous_target.as_ref().and_then(|x| x.upgrade()).or_else(|| self.top_item())
     }
 
     /// Send queued exits to items absent from the resolved dispatch.
@@ -1568,6 +1586,11 @@ impl MouseInputState {
     /// Returns true if there is a pending delayed event (e.g. from a Flickable)
     pub fn has_delayed_event(&self) -> bool {
         self.delayed.is_some()
+    }
+
+    /// Whether the top item of the stack has the mouse grab.
+    pub(crate) fn is_grabbed(&self) -> bool {
+        self.grabbed
     }
 
     /// The action negotiated with the `DropArea` that accepted the most recent
@@ -1783,7 +1806,6 @@ pub(crate) fn send_exit_events(
             // The item is still under the mouse, but no longer in the item stack. We should also sent the exit event, unless we delay it
             if new_input_state.delayed.is_some() {
                 new_input_state.delayed_exit_items.push(it.0.clone());
-                new_input_state.delayed_previous_target = Some(it.0.clone());
             } else {
                 item.borrow().as_ref().input_event(
                     &MouseEvent::Exit,
@@ -1831,6 +1853,7 @@ pub fn process_mouse_input(
     mouse_event: &MouseEvent,
     window_adapter: &Rc<dyn WindowAdapter>,
     mut mouse_input_state: MouseInputState,
+    last_top_item: Option<&ItemRc>,
 ) -> MouseInputResult {
     let mut result = MouseInputState {
         drag_data: mouse_input_state.drag_data.clone(),
@@ -1844,7 +1867,7 @@ pub fn process_mouse_input(
         root.clone(),
         window_adapter,
         &mut result,
-        mouse_input_state.top_item().as_ref(),
+        last_top_item,
         None,
         mouse_event,
         menu_owner_path,
@@ -1905,13 +1928,14 @@ pub fn process_mouse_input(
             },
             window_adapter,
             result,
+            None,
         );
         return MouseInputResult { state: moved.state, accepted: true };
     }
 
     // What is around a Flickable that glides doesn't hold back the finger that stops it
     if comes_down_on_a_glide(&result, window_adapter) {
-        result = process_delayed_event(window_adapter, result);
+        result = process_delayed_event(window_adapter, result, last_top_item);
     }
 
     MouseInputResult { state: result, accepted }
@@ -1939,8 +1963,9 @@ fn comes_down_on_a_glide(
 pub(crate) fn process_delayed_event(
     window_adapter: &Rc<dyn WindowAdapter>,
     mouse_input_state: MouseInputState,
+    click_target: Option<&ItemRc>,
 ) -> MouseInputState {
-    send_delayed_event_on(window_adapter, mouse_input_state, Some(false))
+    send_delayed_event_on(window_adapter, mouse_input_state, Some(false), click_target)
 }
 
 /// Send a held press on to the children of the item that holds it. With `replaying`
@@ -1950,6 +1975,7 @@ fn send_delayed_event_on(
     window_adapter: &Rc<dyn WindowAdapter>,
     mut mouse_input_state: MouseInputState,
     replaying: Option<bool>,
+    click_target: Option<&ItemRc>,
 ) -> MouseInputState {
     // the take bellow will also destroy the Timer
     let Some(DelayedPress { event_for_children: event, original_event, time, .. }) =
@@ -1966,10 +1992,6 @@ fn send_delayed_event_on(
         }
     };
 
-    // Recover the real previous click target so click_count is preserved across delayed events
-    let prev_target = mouse_input_state.delayed_previous_target.as_ref().and_then(|x| x.upgrade());
-    let last_top_item = prev_target.as_ref().unwrap_or(&top_item);
-
     let mut actual_visitor =
         |component: &ItemTreeRc, index: u32, _: Pin<ItemRef>| -> VisitChildrenResult {
             send_mouse_event_to_item(
@@ -1977,7 +1999,7 @@ fn send_delayed_event_on(
                 ItemRc::new(component.clone(), index),
                 window_adapter,
                 &mut mouse_input_state,
-                Some(last_top_item),
+                click_target,
                 replaying,
                 &original_event,
                 &[],
@@ -2005,6 +2027,7 @@ pub(crate) fn resolve_delayed_event_on_move(
     window_adapter: &Rc<dyn WindowAdapter>,
     mut mouse_input_state: MouseInputState,
     current_event: &MouseEvent,
+    click_target: Option<&ItemRc>,
 ) -> MouseInputState {
     // Without the timer, the items further in had the press already.
     let Some(DelayedPress { _timer: Some(_), event_for_children: press, .. }) =
@@ -2062,8 +2085,8 @@ pub(crate) fn resolve_delayed_event_on_move(
     }
     if behind_area {
         // Unless the area keeps the press, an item behind it holds it back next
-        let state = send_delayed_event_on(window_adapter, mouse_input_state, None);
-        return resolve_delayed_event_on_move(window_adapter, state, current_event);
+        let state = send_delayed_event_on(window_adapter, mouse_input_state, None, click_target);
+        return resolve_delayed_event_on_move(window_adapter, state, current_event, click_target);
     }
     // Items on the way there hold the press back as well
     while matches!(mouse_input_state.delayed, Some(DelayedPress { _timer: Some(_), .. })) {
@@ -2071,7 +2094,8 @@ pub(crate) fn resolve_delayed_event_on_move(
             mouse_input_state.delayed = None;
             mouse_input_state.grabbed = true;
         } else {
-            mouse_input_state = send_delayed_event_on(window_adapter, mouse_input_state, None);
+            mouse_input_state =
+                send_delayed_event_on(window_adapter, mouse_input_state, None, click_target);
         }
     }
     mouse_input_state
@@ -2200,6 +2224,7 @@ pub(crate) fn resolve_delayed_event_on_release(
     window_adapter: &Rc<dyn WindowAdapter>,
     mut mouse_input_state: MouseInputState,
     current_event: &MouseEvent,
+    click_target: Option<&ItemRc>,
 ) -> MouseInputState {
     let same_pointer = match &mouse_input_state.delayed {
         Some(DelayedPress { original_event, .. }) => {
@@ -2229,8 +2254,6 @@ pub(crate) fn resolve_delayed_event_on_release(
         return mouse_input_state;
     };
 
-    let last_top_item = mouse_input_state.top_item_including_delayed();
-
     let mut result = MouseInputState {
         drag_data: mouse_input_state.drag_data.clone(),
         drag_source: mouse_input_state.drag_source.clone(),
@@ -2245,7 +2268,7 @@ pub(crate) fn resolve_delayed_event_on_release(
         root,
         window_adapter,
         &mut result,
-        last_top_item.as_ref(),
+        click_target,
         Some(true),
         &original_event,
         &replay_path,
