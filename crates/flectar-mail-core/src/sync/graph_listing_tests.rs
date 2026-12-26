@@ -871,7 +871,9 @@ async fn between_passes_of_older_mail_texts_and_changes_have_their_turn() {
     worker.run_actions();
     at_this_moment(until(|state| state.mail[0].read)).await;
     assert_eq!(pages(), PAGES_PER_PASS, "the next pass waits for its time");
-    tokio::time::advance(OLDER_MAIL_PAUSE).await;
+    // Timers end on whole milliseconds, later rather than earlier.
+    let pause = OLDER_MAIL_PAUSE + Duration::from_millis(1);
+    tokio::time::advance(pause).await;
     at_this_moment(a_pass(&mut events, true)).await;
     assert_eq!(pages(), 2 * PAGES_PER_PASS);
     // A check that someone asks for doesn't wait.
