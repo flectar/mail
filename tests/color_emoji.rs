@@ -2,6 +2,7 @@
 //! or an emoji is what the text asks for.
 #![cfg(linux_desktop)]
 
+use slint::fontique_012::fontique::{FallbackKey, Script};
 use slint::platform::{
     Platform, WindowAdapter,
     software_renderer::{MinimalSoftwareWindow, RepaintBufferType},
@@ -58,18 +59,18 @@ impl Platform for Headless {
     }
 }
 
-/// The test below names the system's fonts before this process looks for any.
-#[test]
-#[ignore = "run by emoji_are_in_color"]
-fn emoji_with_the_fonts_of_the_environment() {
+/// Draws a name with the fonts the app asks.
+fn painter() -> impl Fn(&str, bool) -> Vec<Rgb8Pixel> {
     let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
     slint::platform::set_platform(Box::new(Headless(window.clone()))).unwrap();
-    emoji_font::use_for_emoji().unwrap();
+    let noto_emoji = emoji_font::use_for_emoji().unwrap();
+    let mut fonts = slint::fontique_012::shared_collection();
+    emoji_font::ask_last(&mut fonts, [noto_emoji]);
     let ui = Names::new().unwrap();
     ui.window()
         .set_size(slint::PhysicalSize::new(WIDTH as u32, HEIGHT as u32));
     ui.show().unwrap();
-    let shown = |name: &str, chip: bool| {
+    move |name: &str, chip: bool| {
         ui.set_name(name.into());
         ui.set_chip(chip);
         slint::platform::update_timers_and_animations();
@@ -79,7 +80,14 @@ fn emoji_with_the_fonts_of_the_environment() {
             renderer.render(&mut frame, WIDTH);
         }));
         frame
-    };
+    }
+}
+
+/// The tests that run these name the system's fonts before this process looks for any.
+#[test]
+#[ignore = "run by emoji_are_in_color"]
+fn emoji_with_the_fonts_of_the_environment() {
+    let shown = painter();
     let colored = |frame: &[Rgb8Pixel]| {
         let colored = |pixel: &&Rgb8Pixel| {
             let sides = [pixel.r, pixel.g, pixel.b];
@@ -113,17 +121,78 @@ fn emoji_with_the_fonts_of_the_environment() {
 }
 
 #[test]
+#[ignore = "run by symbols_no_font_for_text_has_are_shown"]
+fn symbols_with_the_fonts_of_the_environment() {
+    let shown = painter();
+    // Two characters that no font has look the same.
+    for (before, after) in [
+        ("", ""),
+        ("Family ", ""),
+        ("ありがとう", ""),
+        ("תודה ", ""),
+        ("", " 中"),
+    ] {
+        let [heart, check] =
+            ["❤", "✔"].map(|symbol| shown(&format!("{before}{symbol}{after}"), false));
+        assert!(
+            heart != check,
+            "the symbol between {before:?} and {after:?}"
+        );
+    }
+    assert!(shown("中", false) != shown("国", false), "Chinese text");
+    // The font for Chinese has this one too, and is asked first.
+    let phone = "中\u{260e}";
+    let mut fonts = slint::fontique_012::shared_collection();
+    let chinese = fonts.family_id("Noto Sans SC").unwrap();
+    let with_every_font = shown(phone, false);
+    let key = FallbackKey::new(Script::from_bytes(*b"Hani"), None);
+    assert!(
+        fonts.fallback_families(key).next() == Some(chinese),
+        "the first font for Chinese text"
+    );
+    fonts.set_fallbacks(key, std::iter::once(chinese));
+    // Another text in between, so this one is laid out again.
+    shown("", false);
+    assert!(
+        with_every_font == shown(phone, false),
+        "a phone in Chinese text"
+    );
+}
+
+#[test]
 fn emoji_are_in_color() {
+    // The outline font stands for one for text with emoji of its own, such as DejaVu Sans.
+    run(
+        "emoji_with_the_fonts_of_the_environment",
+        &[
+            "test-fonts/NotoColorEmoji-digits.ttf",
+            "fonts/noto-emoji/NotoEmoji[wght].ttf",
+        ],
+        "Noto Emoji",
+    );
+}
+
+#[test]
+fn symbols_no_font_for_text_has_are_shown() {
+    run(
+        "symbols_with_the_fonts_of_the_environment",
+        &[
+            "test-fonts/NotoColorEmoji-digits.ttf",
+            "test-fonts/NotoSansArabic-joining.ttf",
+            "fonts/noto-sans-sc/NotoSansSC-Regular.otf",
+        ],
+        "Noto Sans Arabic",
+    );
+}
+
+/// Run an ignored test in a process whose system has only `installed`, with `text` for text.
+fn run(test: &str, installed: &[&str], text: &str) {
     let folder = tempfile::tempdir().unwrap();
     let config = folder.path().join("fonts.conf");
     let fonts = folder.path().join("fonts");
     std::fs::create_dir(&fonts).unwrap();
-    // The outline font stands for one for text with emoji of its own, such as DejaVu Sans.
     let resources = Path::new(env!("CARGO_MANIFEST_DIR")).join("resources");
-    for font in [
-        "test-fonts/NotoColorEmoji-digits.ttf",
-        "fonts/noto-emoji/NotoEmoji[wght].ttf",
-    ] {
+    for font in installed {
         let font = resources.join(font);
         std::fs::copy(&font, fonts.join(font.file_name().unwrap())).unwrap();
     }
@@ -132,8 +201,8 @@ fn emoji_are_in_color() {
         format!(
             "<?xml version=\"1.0\"?><!DOCTYPE fontconfig SYSTEM \"fonts.dtd\"><fontconfig>\
              <dir>{}</dir><cachedir>{}</cachedir>\
-             <alias><family>sans-serif</family><prefer><family>Noto Emoji</family></prefer></alias>\
-             <alias><family>system-ui</family><prefer><family>Noto Emoji</family></prefer></alias>\
+             <alias><family>sans-serif</family><prefer><family>{text}</family></prefer></alias>\
+             <alias><family>system-ui</family><prefer><family>{text}</family></prefer></alias>\
              <alias><family>emoji</family><prefer><family>Noto Color Emoji</family></prefer></alias>\
              </fontconfig>",
             fonts.display(),
@@ -142,12 +211,7 @@ fn emoji_are_in_color() {
     )
     .unwrap();
     let output = Command::new(std::env::current_exe().unwrap())
-        .args([
-            "--exact",
-            "emoji_with_the_fonts_of_the_environment",
-            "--ignored",
-            "--nocapture",
-        ])
+        .args(["--exact", test, "--ignored", "--nocapture"])
         .env("FONTCONFIG_FILE", &config)
         .output()
         .unwrap();

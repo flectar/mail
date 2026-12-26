@@ -1,5 +1,7 @@
 //! The emoji of the interface.
-use slint::fontique_012::fontique::{Blob, Collection, FamilyId, GenericFamily};
+use slint::fontique_012::fontique::{
+    Blob, Collection, FallbackKey, FamilyId, GenericFamily, Script,
+};
 use std::sync::Arc;
 
 /// The bundled outline emoji font, for the UI and a phone's composer.
@@ -11,8 +13,10 @@ pub(crate) static NOTO_EMOJI: &[u8] = include_bytes!(concat!(
 /// Show emoji in the system's own font, in color, and in the bundled outline font those it lacks.
 ///
 /// Parley finds the emoji in a text and asks the fonts for emoji for them, so the rest keeps the
-/// font of the interface. Each font is only opened once a text needs it.
-pub(crate) fn use_for_emoji() -> Result<(), Box<dyn std::error::Error>> {
+/// font of the interface. On Windows and a Mac each font is only opened once a text needs it.
+///
+/// Returns the bundled font, for [`ask_last`].
+pub(crate) fn use_for_emoji() -> Result<FamilyId, Box<dyn std::error::Error>> {
     let mut fonts = slint::fontique_012::shared_collection();
     let noto_emoji = fonts
         .register_fonts(Blob::new(Arc::new(NOTO_EMOJI)), None)
@@ -24,7 +28,7 @@ pub(crate) fn use_for_emoji() -> Result<(), Box<dyn std::error::Error>> {
     let families = system_emoji(&mut fonts).into_iter().chain([noto_emoji]);
     fonts.set_generic_families(GenericFamily::Emoji, families);
     use_for_symbols(&mut fonts);
-    Ok(())
+    Ok(noto_emoji)
 }
 
 /// The system's emoji font, where Slint's renderers draw its colors.
@@ -110,8 +114,6 @@ pub(crate) fn symbols(fonts: &mut Collection) -> Option<FamilyId> {
 /// Look for characters no font for text has in the one for symbols. Its fallback is empty for
 /// characters of no script, and for these scripts names a font that was asked before.
 fn use_for_symbols(fonts: &mut Collection) {
-    use slint::fontique_012::fontique::{FallbackKey, Script};
-
     let Some(symbols) = symbols(fonts) else {
         return;
     };
@@ -119,4 +121,22 @@ fn use_for_symbols(fonts: &mut Collection) {
         let key = FallbackKey::new(Script::from_bytes(script), None);
         fonts.set_fallbacks(key, std::iter::once(symbols));
     }
+}
+
+/// Ask `families` for characters no other font has, in a text of any script. A heart takes the
+/// script of the letters before it, so the fallbacks of [`use_for_symbols`] miss it after Japanese
+/// or Hebrew ones.
+///
+/// Fontique asks the fallback of Chinese characters after that of every script. This goes after
+/// `han_fallback` has put its own fonts there, which it keeps before these.
+pub(crate) fn ask_last(fonts: &mut Collection, families: impl IntoIterator<Item = FamilyId>) {
+    let key = FallbackKey::new(Script::from_bytes(*b"Hani"), None);
+    // The system's own font for the key is only looked up while the key has none.
+    let mut all: Vec<_> = fonts.fallback_families(key).collect();
+    for family in families {
+        if !all.contains(&family) {
+            all.push(family);
+        }
+    }
+    fonts.set_fallbacks(key, all.into_iter());
 }

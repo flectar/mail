@@ -402,7 +402,11 @@ impl HanFallback {
     pub(crate) fn follow(&mut self, collection: &mut Collection) {
         let generation = GENERATION.load(Ordering::Acquire);
         if generation != self.generation {
-            self.chain = self.fonts.install(collection, &current_order());
+            let mut chain = self.fonts.install(collection, &current_order());
+            // The order changes, not the families. Fonts asked last came after the install, and
+            // the composer has its own for symbols and emoji.
+            chain.retain(|family| self.chain.contains(family));
+            self.chain = chain;
             self.generation = generation;
         }
     }
@@ -673,6 +677,33 @@ mod tests {
         fonts.install(&mut collection, &han_order(["en", "ko-KR"]));
         assert_eq!(fallbacks(&mut collection, None), [kr, sc, hk, tc, jp]);
         assert_eq!(fallbacks(&mut collection, Some("ja")), [jp, kr, sc, hk, tc]);
+    }
+
+    #[test]
+    fn fonts_asked_last_stay_last_when_the_language_changes() {
+        let (mut collection, ids) = collection_with_families(&["Han SC", "Han KR", "Symbols"]);
+        let [sc, kr, symbols] = [ids[0], ids[1], ids[2]];
+        let fonts = HanFonts {
+            families: [Some(sc), None, None, None, Some(kr)],
+        };
+        fonts.install(&mut collection, &han_order(["en"]));
+        crate::emoji_font::ask_last(&mut collection, [symbols]);
+        assert_eq!(fallbacks(&mut collection, None), [sc, kr, symbols]);
+        assert_eq!(fallbacks(&mut collection, Some("ko")), [kr, sc]);
+
+        fonts.install(&mut collection, &han_order(["ko"]));
+        assert_eq!(fallbacks(&mut collection, None), [kr, sc, symbols]);
+        assert_eq!(fallbacks(&mut collection, Some("ko")), [kr, sc, symbols]);
+
+        // The composer takes the chain, which has no symbols before or after the change.
+        let mut fallback = HanFallback {
+            fonts,
+            generation: GENERATION.load(Ordering::Acquire).wrapping_sub(1),
+            chain: vec![kr, sc],
+        };
+        fallback.follow(&mut collection);
+        assert_eq!(fallback.chain.len(), 2);
+        assert!(!fallback.chain.contains(&symbols));
     }
 
     #[test]

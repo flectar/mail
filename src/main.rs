@@ -2484,9 +2484,11 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
 
     // Register the deterministic emoji face and the Han fallback before any
     // initial text is measured.
-    emoji_font::use_for_emoji()?;
+    let noto_emoji = emoji_font::use_for_emoji()?;
     let mut fonts = slint::fontique_012::shared_collection();
     han_fallback::install_ui(&mut fonts);
+    let symbols = emoji_font::symbols(&mut fonts);
+    emoji_font::ask_last(&mut fonts, symbols.into_iter().chain([noto_emoji]));
     renderer::share_system_fonts(&fonts);
 
     // Construct the window before opening or migrating either database. Seed
