@@ -11,8 +11,8 @@
 
 use super::body_failures::{self, BodyFailure};
 use super::engine::{
-    PriorityFetchCmd, RestoreRequest, SyncCmd, SyncCtx, caught_up, check_interval, set_state,
-    set_state_error, set_throttled, wait_for_turn,
+    PriorityFetchCmd, RestoreRequest, SyncCmd, SyncCtx, caught_up, check_interval,
+    current_settings, set_state, set_state_error, set_throttled, wait_for_turn,
 };
 use super::ingest::{self, Delivery, Importer};
 use super::pacing::{self, Pause, Wait};
@@ -84,6 +84,10 @@ pub(crate) async fn run(ctx: SyncCtx, mut config: AccountConfig, mut inputs: Inp
             tracing::warn!(account_id, %error, "completing local POP3 actions failed");
         }
         if next_sync.is_some_and(|at| at <= Instant::now()) {
+            // A change of the settings also asks for a check, which the wait
+            // below can take first. The session must not use the old ones: a
+            // server can make the next session wait (LOGIN-DELAY).
+            config.settings = current_settings(&ctx, account_id, &mut inputs.settings).await;
             let started = now_ms();
             // The next check as the account's settings say, varied a little
             // so accounts don't check together.
