@@ -87,13 +87,19 @@ pub(super) fn gmail_imap_config(address: &str) -> AccountConfig {
     }
 }
 
-/// Whether `address` is an account here that signed in through Google, which
-/// a password can't take over.
-pub(super) fn signed_in_through_google(configs: &[AccountConfig], address: &str) -> bool {
-    configs.iter().any(|config| {
-        config.provider == Provider::Gmail
-            && flectar_mail_core::accounts::same_mailbox(&config.email, address)
-    })
+/// Whether `address` is an account here that signed in through Google and
+/// can't do so again, as Google's sign-in isn't available. A password can't
+/// take it over.
+pub(super) fn misses_google_sign_in(
+    configs: &[AccountConfig],
+    address: &str,
+    google_available: bool,
+) -> bool {
+    !google_available
+        && configs.iter().any(|config| {
+            config.provider == Provider::Gmail
+                && flectar_mail_core::accounts::same_mailbox(&config.email, address)
+        })
 }
 
 /// The servers to fill in for a new manual account. The user's other
@@ -1253,12 +1259,11 @@ mod mail_transport_suggestion_tests {
         google.provider = Provider::Gmail;
         let own_domain = config(2, "jane@example.com", "imap.gmail.com", "smtp.gmail.com");
         let configs = [google, own_domain];
-        assert!(signed_in_through_google(
-            &configs,
-            " JaneDoe@googlemail.com "
-        ));
-        assert!(!signed_in_through_google(&configs, "jane@example.com"));
-        assert!(!signed_in_through_google(&configs, "jane@gmail.com"));
+        let misses = |address, available| misses_google_sign_in(&configs, address, available);
+        assert!(misses(" JaneDoe@googlemail.com ", false));
+        assert!(!misses(" JaneDoe@googlemail.com ", true));
+        assert!(!misses("jane@example.com", false));
+        assert!(!misses("jane@gmail.com", false));
     }
 
     #[test]

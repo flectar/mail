@@ -8536,9 +8536,11 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
             };
             // An account that signed in through Google can't do so again here,
             // and takes no password in its place.
-            if !app.get_google_oauth_available()
-                && signed_in_through_google(&state_for_account.borrow().account_configs, &email)
-            {
+            if misses_google_sign_in(
+                &state_for_account.borrow().account_configs,
+                &email,
+                app.get_google_oauth_available(),
+            ) {
                 app.set_sync_status(UiMessage::plain(
                     "Gmail can’t sign in with Google in this copy of the app. To use this account here, remove it and add it again with a Google app password.",
                 ));
