@@ -165,7 +165,7 @@ fn paint(
     painter.render(
         |scene| {
             paint_scene_cached(
-                &mut cpu_scene::CpuScene(scene),
+                &mut cpu_scene::CpuScene(scene, &mut Default::default()),
                 &mut email.document,
                 f64::from(painted_scale),
                 painted.0,

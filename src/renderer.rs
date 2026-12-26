@@ -5,6 +5,7 @@ mod details;
 #[cfg(test)]
 mod details_tests;
 mod embedded;
+mod emoji_pictures;
 mod interaction;
 mod layout_block;
 mod quotes;
@@ -246,8 +247,7 @@ pub struct PaintBackend {
     scene: vello::Scene,
     #[cfg(all(test, feature = "gpu-renderer"))]
     gpu_teardown_count: usize,
-    cpu_painter: Option<VelloCpuImageRenderer>,
-    cpu_size: (u32, u32),
+    cpu_painter: Option<CpuPainter>,
     /// No overscan is painted before this, after the system reported memory
     /// pressure.
     low_memory_until: Option<Instant>,
@@ -255,6 +255,13 @@ pub struct PaintBackend {
     /// last time may belong to a device that is gone, whichever renderer gave
     /// it up.
     device_generation: u64,
+}
+
+/// The CPU painter, the size it paints and the emoji it showed last.
+struct CpuPainter {
+    renderer: VelloCpuImageRenderer,
+    size: (u32, u32),
+    emoji: emoji_pictures::EmojiPictures,
 }
 
 impl PaintBackend {
@@ -885,9 +892,9 @@ impl GpuEmailRenderer {
         let Ok(mut backend) = self.backend.try_borrow_mut() else {
             return;
         };
-        let (width, height) = backend.cpu_size;
         if let Some(painter) = backend.cpu_painter.as_mut() {
-            painter.resize(width, height);
+            let (width, height) = painter.size;
+            painter.renderer.resize(width, height);
         }
     }
 
@@ -1579,7 +1586,6 @@ impl GpuEmailRenderer {
             }
             let tiles = render_cpu_pass(
                 &mut backend.cpu_painter,
-                &mut backend.cpu_size,
                 email,
                 (canvas_width, physical_width),
                 physical_height,
@@ -1910,7 +1916,6 @@ pub fn render_prepared_cpu(
         let last = first + CPU_TILES_PER_PASS - 1;
         let pass = render_cpu_pass(
             &mut None,
-            &mut (0, 0),
             email,
             (logical_width.max(1) as f32, physical_width),
             rendered_physical_height,
@@ -1932,8 +1937,7 @@ pub fn render_prepared_cpu(
 /// width in document and in device pixels, and `height` the surface's height in
 /// device pixels.
 fn render_cpu_pass(
-    painter: &mut Option<VelloCpuImageRenderer>,
-    size: &mut (u32, u32),
+    painter: &mut Option<CpuPainter>,
     email: &mut PreparedEmail,
     (logical_width, width): (f32, u32),
     height: u32,
@@ -1949,8 +1953,12 @@ fn render_cpu_pass(
         return Err("Email surface exceeds rendering limits".into());
     }
     let mut rgba = vec![0; width as usize * rows as usize * 4];
-    if painter.is_none() {
-        *painter = Some(VelloCpuImageRenderer::with_image_cache_config(
+    let CpuPainter {
+        renderer,
+        size,
+        emoji,
+    } = painter.get_or_insert_with(|| CpuPainter {
+        renderer: VelloCpuImageRenderer::with_image_cache_config(
             width,
             rows,
             ImageCacheConfig {
@@ -1958,15 +1966,16 @@ fn render_cpu_pass(
                 max_age: 8,
                 prune_interval: 1,
             },
-        ));
-        *size = (width, rows);
-    } else if *size != (width, rows) {
+        ),
+        size: (width, rows),
+        emoji: Default::default(),
+    });
+    if *size != (width, rows) {
         // Resizing preserves prepared glyphs and converted images. Replacing
         // the renderer threw both away for the final, shorter tile.
-        painter.as_mut().unwrap().resize(width, rows);
+        renderer.resize(width, rows);
         *size = (width, rows);
     }
-    let renderer = painter.as_mut().unwrap();
     renderer.reset();
     let start = render_timings_enabled().then(Instant::now);
     let mut scene_time = Duration::ZERO;
@@ -1979,7 +1988,7 @@ fn render_cpu_pass(
     });
     renderer.render(
         |scene| {
-            let mut scene = cpu_scene::CpuScene(scene);
+            let mut scene = cpu_scene::CpuScene(scene, emoji);
             paint_canvas(&mut scene, email.appearance.colors.canvas(), width, rows);
             paint_scene_cached(
                 &mut scene,
@@ -1997,6 +2006,7 @@ fn render_cpu_pass(
         },
         &mut rgba,
     );
+    emoji.end_paint();
     email.document.set_viewport_scroll(DomPoint::ZERO);
     let rendered = start.map(|start| start.elapsed());
 
