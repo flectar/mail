@@ -1329,7 +1329,7 @@ export component MailListPane inherits FocusScope {
 
                                 tips := SearchTips {
                                     width: parent.width;
-                                    room: max(160px, root.height - search-tips-popup.y - 16px);
+                                    room: max(160px, root.height - search-tips-popup.y - 16px - WindowChrome.end-inset);
                                 }
                             }
                         }
