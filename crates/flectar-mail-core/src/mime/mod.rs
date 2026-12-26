@@ -5072,6 +5072,24 @@ fn attachment_at<'a>(
     Err(CoreError::Mime("bad part id".into()))
 }
 
+/// Whether all of a raw message is one multipart that OpenPGP encrypted or
+/// signed, as `kind` says (RFC 3156 sections 4 and 5).
+pub(crate) fn is_openpgp_multipart(raw: &[u8], kind: &str, protocol: &str) -> bool {
+    mail_parser::MessageParser::default()
+        .parse_headers(raw)
+        .is_some_and(|message| {
+            message.content_type().is_some_and(|content_type| {
+                content_type.ctype().eq_ignore_ascii_case("multipart")
+                    && content_type
+                        .subtype()
+                        .is_some_and(|subtype| subtype.eq_ignore_ascii_case(kind))
+                    && content_type
+                        .attribute("protocol")
+                        .is_some_and(|named| named.eq_ignore_ascii_case(protocol))
+            })
+        })
+}
+
 /// Whether a raw message is encrypted with S/MIME: all of it is one part of
 /// CMS data, which its smime-type says isn't only signed or compressed (RFC
 /// 8551 section 3.2.2).

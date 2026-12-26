@@ -207,7 +207,8 @@ fn encrypted_messages_say_how() {
     );
     let pgp = "multipart/encrypted; protocol=\"application/pgp-encrypted\"; boundary=b";
     assert_eq!(of(pgp, &parts), Some(Encryption::OpenPgp));
-    assert_eq!(of("text/plain", armor), Some(Encryption::OpenPgp));
+    // The block shows in the text, as in other mail.
+    assert_eq!(of("text/plain", armor), None);
     let smime = "application/pkcs7-mime; name=smime.p7m";
     assert_eq!(of(smime, "AAAA"), Some(Encryption::Smime));
     let enveloped = format!("{smime}; smime-type=enveloped-data");
@@ -215,6 +216,50 @@ fn encrypted_messages_say_how() {
     let signed = format!("{smime}; smime-type=signed-data");
     assert_eq!(of(&signed, "AAAA"), None);
     assert_eq!(of("text/plain", "Hello"), None);
+}
+
+#[test]
+fn openpgp_gets_the_part_that_is_encrypted() {
+    let armor = "-----BEGIN PGP MESSAGE-----\r\n\r\nAAAA\r\n-----END PGP MESSAGE-----";
+    let message = |kind: &str, control: &str, file: &str| {
+        let raw = format!(
+            "From: anna@example.com\r\nMIME-Version: 1.0\r\n\
+             Content-Type: multipart/{kind}; boundary=b\r\n\r\n\
+             --b\r\nContent-Type: {control}\r\n\r\nVersion: 1\r\n\
+             --b\r\nContent-Type: application/octet-stream; name=encrypted.asc\r\n\
+             Content-Disposition: attachment; filename=encrypted.asc\r\n\r\n{file}\r\n--b--\r\n"
+        );
+        read(raw.as_bytes())
+    };
+    let control = "application/pgp-encrypted";
+    let whole = message(
+        "encrypted; protocol=\"application/pgp-encrypted\"",
+        control,
+        armor,
+    );
+    assert_eq!(whole.encryption, Some(Encryption::OpenPgp));
+    assert_eq!(whole.openpgp_data().unwrap(), whole.raw);
+
+    // A server made the two parts files.
+    let files = message("mixed", control, &format!("\r\n{armor}"));
+    assert_eq!(files.encryption, Some(Encryption::OpenPgp));
+    assert_eq!(
+        files.openpgp_data().unwrap().trim_ascii_end(),
+        armor.as_bytes()
+    );
+
+    // Somebody attached a file of that name.
+    assert_eq!(message("mixed", "text/plain", armor).encryption, None);
+    assert_eq!(message("mixed", control, "Hello").encryption, None);
+
+    // What is signed is checked whole, whatever files it carries.
+    let signed = message(
+        "signed; protocol=\"application/pgp-signature\"",
+        "text/plain",
+        armor,
+    );
+    assert_eq!(signed.encryption, None);
+    assert_eq!(signed.openpgp_data().unwrap(), signed.raw);
 }
 
 #[test]

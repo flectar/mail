@@ -350,28 +350,50 @@ impl SavedMessage {
             .ok_or_else(|| CoreError::NotFound("attachment".into()))
     }
 
-    /// Whether its own text is encrypted with OpenPGP: as RFC 3156 section 4
-    /// has it, also once a server made its parts files, or in the text.
+    /// Whether its own text is encrypted with OpenPGP in a form that
+    /// [`Self::openpgp_data`] opens: as RFC 3156 section 4 has it, also once a
+    /// server made its two parts files.
     fn has_openpgp(&self) -> bool {
-        const ARMOR: &str = "-----BEGIN PGP MESSAGE-----";
-        let (text, html) = match &self.written {
-            Some(written) => (&written.text, &written.html),
-            None => (&self.detail.text_body, &self.plain_html),
-        };
-        [text, html]
-            .into_iter()
-            .flatten()
-            .any(|body| body.contains(ARMOR))
-            || self.detail.attachments.iter().any(|file| {
-                let is_named = |name: &str| {
-                    let filename = file.filename.as_deref().unwrap_or_default();
-                    filename.eq_ignore_ascii_case(name)
-                };
-                let mime_type = file.mime_type.as_deref().unwrap_or_default();
-                !file.inside_message
-                    && (mime_type.eq_ignore_ascii_case("application/pgp-encrypted")
-                        || is_named("encrypted.asc"))
-            })
+        if mime::is_openpgp_multipart(&self.raw, "encrypted", "application/pgp-encrypted") {
+            return true;
+        }
+        // A file of that name alone may be anything somebody attached.
+        let has_control = self.detail.attachments.iter().any(|file| {
+            let mime_type = file.mime_type.as_deref().unwrap_or_default();
+            !file.inside_message && mime_type.eq_ignore_ascii_case("application/pgp-encrypted")
+        });
+        has_control
+            && self
+                .encrypted_file()
+                .and_then(|id| self.file(id).ok())
+                .is_some_and(|data| {
+                    data.trim_ascii_start()
+                        .starts_with(b"-----BEGIN PGP MESSAGE-----")
+                })
+    }
+
+    /// The number of the file a server made of the encrypted part.
+    fn encrypted_file(&self) -> Option<i64> {
+        let file = self.detail.attachments.iter().find(|file| {
+            let name = file.filename.as_deref().unwrap_or_default();
+            !file.inside_message && name.eq_ignore_ascii_case("encrypted.asc")
+        })?;
+        Some(file.id)
+    }
+
+    /// What OpenPGP opens of it: the whole message where that is encrypted or
+    /// signed, else the encrypted part a server made a file.
+    pub(crate) fn openpgp_data(&self) -> Result<Vec<u8>> {
+        let whole = [
+            ("encrypted", "application/pgp-encrypted"),
+            ("signed", "application/pgp-signature"),
+        ]
+        .into_iter()
+        .any(|(kind, protocol)| mime::is_openpgp_multipart(&self.raw, kind, protocol));
+        match self.encrypted_file().filter(|_| !whole) {
+            Some(id) => Ok(self.file(id)?.trim_ascii_start().to_vec()),
+            None => Ok(self.raw.clone()),
+        }
     }
 
     /// `html` with the images it names by Content-ID drawn in, up to
