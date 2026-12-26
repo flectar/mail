@@ -17,9 +17,9 @@ use crate::db::repo;
 use crate::error::{CoreError, Result};
 use crate::models::{TranslationSettings, now_ms};
 use rusqlite::{Connection, OptionalExtension, params};
-use service::{Service, Target};
+use service::{Progress, Service, Target};
 use std::collections::HashMap;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 mod detect;
@@ -44,6 +44,8 @@ const KEPT_FOR_MS: i64 = 15 * 24 * 60 * 60 * 1000;
 const MOST_CHARACTERS: usize = 100_000;
 /// How long a service's list of languages is kept.
 const TARGETS_KEPT_FOR: Duration = Duration::from_secs(24 * 60 * 60);
+/// How many translations that ended early are remembered.
+const UNFINISHED: usize = 4;
 
 /// Where a piece's translation goes in its message.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -88,6 +90,8 @@ pub enum TranslationError {
     TooLong,
     /// The message is in the language it would be translated into.
     SameLanguage,
+    /// The service left out parts of a text being written.
+    Partial,
     /// What the service said went wrong, in its words.
     Service(String),
 }
@@ -109,6 +113,7 @@ impl std::fmt::Display for TranslationError {
             TranslationError::SameLanguage => {
                 f.write_str("the message is already in that language")
             }
+            TranslationError::Partial => f.write_str("the service left out parts of the text"),
             TranslationError::Service(message) => write!(f, "translation failed: {message}"),
         }
     }
@@ -156,6 +161,8 @@ pub struct MessageTranslation {
     pub target: String,
     /// The translation is in a language written right to left.
     pub right_to_left: bool,
+    /// The service left out parts, which are as they were in the message.
+    pub partial: bool,
 }
 
 /// A language the set-up service translates into.
@@ -322,6 +329,56 @@ async fn targets_of(service: &Service) -> std::result::Result<Vec<Target>, Trans
     Ok(targets)
 }
 
+/// What is translated, a message or the text of a draft, into which language
+/// and by which service.
+type Work = (String, String, String);
+
+/// Translations that haven't finished, the latest last. They stay in memory:
+/// the user tries again soon or not at all.
+fn unfinished() -> std::sync::MutexGuard<'static, Vec<(Work, Arc<Progress>)>> {
+    static WORK: Mutex<Vec<(Work, Arc<Progress>)>> = Mutex::new(Vec::new());
+    WORK.lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+/// Begins `work`, with what an earlier try has of it.
+fn begin(work: &Work) -> Arc<Progress> {
+    let mut unfinished = unfinished();
+    let progress = match unfinished.iter().position(|(other, _)| other == work) {
+        Some(at) => unfinished.remove(at).1,
+        None => Arc::default(),
+    };
+    progress.begin();
+    if unfinished.len() >= UNFINISHED {
+        unfinished.remove(0);
+    }
+    unfinished.push((work.clone(), Arc::clone(&progress)));
+    progress
+}
+
+fn finished(work: &Work) {
+    unfinished().retain(|(other, _)| other != work);
+}
+
+/// `work` won't get any further when it is too long. A service that says so
+/// of one request leaves what is translated already.
+fn too_long(work: &Work, progress: &Progress) -> impl Fn(&TranslationError) {
+    move |error| {
+        if *error == TranslationError::TooLong && progress.is_empty() {
+            finished(work);
+        }
+    }
+}
+
+/// The text of a finished `work`, or an error when parts are missing.
+fn whole(translated: TranslatedBody, work: &Work) -> Result<String> {
+    if translated.partial {
+        return Err(TranslationError::Partial.into());
+    }
+    finished(work);
+    Ok(translated.body)
+}
+
 fn check_size(pieces: &[Piece]) -> std::result::Result<(), TranslationError> {
     let characters: usize = pieces.iter().map(|piece| piece.text.chars().count()).sum();
     if characters > MOST_CHARACTERS {
@@ -334,7 +391,33 @@ fn joined(error: tokio::task::JoinError) -> TranslationError {
     TranslationError::Service(error.to_string())
 }
 
-/// An HTML body translated, with the language the service found it in.
+/// A body translated.
+struct TranslatedBody {
+    body: String,
+    /// The language the service found it in.
+    source: Option<String>,
+    /// The service left out parts, which stayed as they were.
+    partial: bool,
+}
+
+/// Whether the service left out some of the pieces, given each with its
+/// translation and whether that lacks words. An error when it translated
+/// nothing at all.
+fn partial<'a>(
+    pieces: impl Iterator<Item = (&'a Piece, &'a String, bool)>,
+) -> std::result::Result<bool, TranslationError> {
+    let (mut partial, mut translated) = (false, false);
+    for (piece, text, left_out) in pieces {
+        partial |= left_out;
+        translated |= !text.trim().is_empty() && text.trim() != piece.text.trim();
+    }
+    if partial && !translated {
+        return Err(TranslationError::Service(String::new()));
+    }
+    Ok(partial)
+}
+
+/// An HTML body translated.
 /// `sanitize` runs the result through the sanitizer incoming mail goes
 /// through. It is built from the message's own elements and only the text
 /// comes from the service, so this is a second line of defence.
@@ -344,7 +427,8 @@ async fn translate_html(
     target: &str,
     context: &str,
     sanitize: bool,
-) -> std::result::Result<(String, Option<String>), TranslationError> {
+    progress: &Progress,
+) -> std::result::Result<TranslatedBody, TranslationError> {
     let tags = service.keeps_tags();
     let (document, mut pieces) = tokio::task::spawn_blocking(move || {
         let document = document::Document::parse(&html)?;
@@ -356,8 +440,10 @@ async fn translate_html(
     .ok_or(TranslationError::TooLong)?;
     check_size(&pieces)?;
     let name = languages::english_name(target);
-    let first = service.translate(&pieces, target, &name, context).await?;
-    let mut texts = first.texts;
+    let first = service
+        .translate_rest(&pieces, target, &name, context, progress)
+        .await?;
+    let (mut texts, mut left_out) = (first.texts, first.left_out);
     let (document, misfits) = {
         let (pieces, texts) = (pieces.clone(), texts.clone());
         tokio::task::spawn_blocking(move || {
@@ -373,16 +459,27 @@ async fn translate_html(
     };
     if !misfits.is_empty() {
         let more = document.fallback_pieces(&misfits);
-        let again = service.translate(&more, target, &name, context).await?;
+        let again = service
+            .translate_rest(&more, target, &name, context, progress)
+            .await?;
         pieces.extend(more);
         texts.extend(again.texts);
+        left_out.extend(again.left_out);
     }
+    // The text pieces of a misfit run stand in for it.
+    let used = pieces
+        .iter()
+        .zip(&texts)
+        .zip(&left_out)
+        .filter(|((piece, _), _)| !matches!(piece.slot, Slot::Run(run) if misfits.contains(&run)))
+        .map(|((piece, text), left_out)| (piece, text, *left_out));
+    let partial = partial(used)?;
     let direction = if detect::right_to_left(target) {
         "rtl"
     } else {
         "ltr"
     };
-    let html = tokio::task::spawn_blocking(move || {
+    let body = tokio::task::spawn_blocking(move || {
         let html = document.translated(&pieces, &texts, direction);
         if sanitize {
             crate::mime::sanitize_html(&html)
@@ -392,25 +489,39 @@ async fn translate_html(
     })
     .await
     .map_err(joined)?;
-    Ok((html, first.source))
+    Ok(TranslatedBody {
+        body,
+        source: first.source,
+        partial,
+    })
 }
 
-/// A text body translated, with the language the service found it in.
+/// A text body translated.
 async fn translate_text(
     service: &Service,
     text: &str,
     target: &str,
     context: &str,
-) -> std::result::Result<(String, Option<String>), TranslationError> {
+    progress: &Progress,
+) -> std::result::Result<TranslatedBody, TranslationError> {
     let document = text::TextDocument::parse(text);
     let pieces = document.pieces();
     check_size(&pieces)?;
     let name = languages::english_name(target);
-    let translated = service.translate(&pieces, target, &name, context).await?;
-    Ok((
-        document.translated(&pieces, &translated.texts),
-        translated.source,
-    ))
+    let translated = service
+        .translate_rest(&pieces, target, &name, context, progress)
+        .await?;
+    let used = pieces
+        .iter()
+        .zip(&translated.texts)
+        .zip(&translated.left_out)
+        .map(|((piece, text), left_out)| (piece, text, *left_out));
+    let partial = partial(used)?;
+    Ok(TranslatedBody {
+        body: document.translated(&pieces, &translated.texts),
+        source: translated.source,
+        partial,
+    })
 }
 
 /// A message's subject and bodies, text and HTML.
@@ -681,6 +792,7 @@ impl Core {
                 source,
                 target,
                 right_to_left,
+                partial: false,
             });
         }
         let (subject, text_body, html_body) = self
@@ -705,15 +817,30 @@ impl Core {
         if whole.is_some_and(|language| language == detect::primary(&target)) {
             return Err(TranslationError::SameLanguage.into());
         }
-        let (html, text, source) = match (html_body, text_body) {
+        let work = (format!("message {message_id}"), target.clone(), id.clone());
+        let progress = begin(&work);
+        let (html, text, source, partial) = match (html_body, text_body) {
             (Some(html), _) if !html.trim().is_empty() => {
-                let (html, source) =
-                    translate_html(&service, html, &target, &subject, true).await?;
-                (Some(html), None, source)
+                let translated = translate_html(&service, html, &target, &subject, true, &progress)
+                    .await
+                    .inspect_err(too_long(&work, &progress))?;
+                let TranslatedBody {
+                    body,
+                    source,
+                    partial,
+                } = translated;
+                (Some(body), None, source, partial)
             }
             (_, Some(text)) if !text.trim().is_empty() => {
-                let (text, source) = translate_text(&service, &text, &target, &subject).await?;
-                (None, Some(text), source)
+                let translated = translate_text(&service, &text, &target, &subject, &progress)
+                    .await
+                    .inspect_err(too_long(&work, &progress))?;
+                let TranslatedBody {
+                    body,
+                    source,
+                    partial,
+                } = translated;
+                (None, Some(body), source, partial)
             }
             _ => {
                 return Err(CoreError::NotFound(format!(
@@ -722,6 +849,18 @@ impl Core {
             }
         };
         let source = source.or_else(|| detected.map(str::to_owned));
+        if partial {
+            // Not kept on the device. The next try has what is translated
+            // and asks only for the rest.
+            return Ok(MessageTranslation {
+                html: self.shown_html(message_id, html).await,
+                text,
+                source,
+                target,
+                right_to_left,
+                partial,
+            });
+        }
         let stored = (target.clone(), source.clone(), html.clone(), text.clone());
         self.db
             .write(move |conn| {
@@ -737,12 +876,14 @@ impl Core {
                 )
             })
             .await?;
+        finished(&work);
         Ok(MessageTranslation {
             html: self.shown_html(message_id, html).await,
             text,
             source,
             target,
             right_to_left,
+            partial,
         })
     }
 
@@ -759,7 +900,9 @@ impl Core {
     }
 
     /// Part of a message being written, as HTML from the composer,
-    /// translated into `target`. Nothing is kept.
+    /// translated into `target`. One the service left out parts of is an
+    /// error, and trying again asks only for those. Nothing is kept on the
+    /// device.
     pub async fn translate_draft_html(&self, html: String, target: String) -> Result<String> {
         self.credentials.ask_again();
         let (_, service) = self.translation_setup().await?;
@@ -768,10 +911,15 @@ impl Core {
             other => targets_of(other).await.unwrap_or_default(),
         };
         let target = service_target(&service, &target, &targets);
-        Ok(translate_html(&service, html, &target, "", false).await?.0)
+        let work = (html.clone(), target, service.id());
+        let progress = begin(&work);
+        let translated = translate_html(&service, html, &work.1, "", false, &progress)
+            .await
+            .inspect_err(too_long(&work, &progress))?;
+        whole(translated, &work)
     }
 
-    /// Plain text being written, translated into `target`.
+    /// Plain text being written, translated into `target` in the same way.
     pub async fn translate_draft_text(&self, text: String, target: String) -> Result<String> {
         self.credentials.ask_again();
         let (_, service) = self.translation_setup().await?;
@@ -780,7 +928,12 @@ impl Core {
             other => targets_of(other).await.unwrap_or_default(),
         };
         let target = service_target(&service, &target, &targets);
-        Ok(translate_text(&service, &text, &target, "").await?.0)
+        let work = (text, target, service.id());
+        let progress = begin(&work);
+        let translated = translate_text(&service, &work.0, &work.1, "", &progress)
+            .await
+            .inspect_err(too_long(&work, &progress))?;
+        whole(translated, &work)
     }
 }
 

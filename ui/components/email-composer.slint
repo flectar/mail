@@ -203,6 +203,8 @@ export component EmailComposer inherits Rectangle {
     in property <string> translate-failure: "";
     in property <string> translate-detail: "";
     callback translate-opened();
+    // The dialog closed without a translation, or before one came.
+    callback translate-cancelled();
     // Improve writing (#241): Proofread (-1) or one of the user's prompts,
     // with the body and the selection's offsets.
     in property <bool> improve-shown: false;
@@ -247,6 +249,8 @@ export component EmailComposer inherits Rectangle {
     private property <bool> link-editor-open: false;
     private property <int> translate-selection-start: 0;
     private property <int> translate-selection-end: 0;
+    // The opening its dialog belongs to.
+    private property <int> translate-opening: 0;
     private property <bool> templates-open: false;
     private property <string> link-url: "";
     private property <int> link-selection-start: 0;
@@ -546,6 +550,15 @@ export component EmailComposer inherits Rectangle {
             root.take-opening-focus();
         }
     }
+    // The keyboard goes back to the text, unless another message opened.
+    changed translate-open => {
+        if root.translate-open {
+            root.translate-opening = root.openings;
+        } else if root.open && root.translate-opening == root.openings {
+            body-input.focus();
+        }
+    }
+
     changed open => {
         if (!root.open) {
             root.confirm-discard = false;
@@ -1847,6 +1860,7 @@ export component EmailComposer inherits Rectangle {
         title-color: root.title-color;
         cancel => {
             root.translate-open = false;
+            root.translate-cancelled();
             body-input.set-selection-offsets(root.translate-selection-start, root.translate-selection-end);
             body-input.focus();
         }
