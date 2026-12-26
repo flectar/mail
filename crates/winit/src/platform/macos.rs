@@ -180,11 +180,12 @@ pub trait WindowExtMacOS {
     /// Getter for the [`WindowExtMacOS::set_unified_titlebar`].
     fn unified_titlebar(&self) -> bool;
 
-    /// Sets the text of the focused text input around the cursor, without preedit, for input
-    /// methods that read or replace it, such as a held key's accent menu.
+    /// Sets the text of the focused text input, without preedit, for input methods that read or
+    /// replace it, such as a held key's accent menu.
     ///
     /// `cursor` and `anchor` are byte offsets in `text`, at the cursor and at the other end of
-    /// the selection, or both at the cursor. Keep `text` to an excerpt of a few thousand bytes.
+    /// the selection, or both at the cursor. Give the whole text: input methods count from its
+    /// start, and tell by the cursor's place whether it moved.
     fn set_ime_surrounding_text(&self, text: String, cursor: usize, anchor: usize);
 }
 
