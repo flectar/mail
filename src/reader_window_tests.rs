@@ -262,6 +262,38 @@ fn inbox_on(platform: impl Platform + 'static, runtime: &mut tokio::runtime::Bui
 }
 
 #[test]
+fn direction_changes_reach_existing_and_new_conversation_windows() {
+    let inbox = inbox();
+    let app = &inbox.app;
+    theme::follow_appearance(app);
+    let rows = inbox.state.borrow().messages.clone();
+    let windows = app.global::<ReaderWindows>();
+    windows.invoke_open(rows[0].id);
+    let first = window(1);
+    slint::platform::update_timers_and_animations();
+    assert!(!first.global::<UiDirection>().get_right_to_left());
+
+    // Direction alone must trigger the same update as a change of theme.
+    crate::direction::apply(&app.global(), true);
+    slint::platform::update_timers_and_animations();
+    assert!(first.global::<UiDirection>().get_right_to_left());
+    windows.invoke_open(rows[1].id);
+    let second = window(2);
+    assert!(second.global::<UiDirection>().get_right_to_left());
+
+    apply_language(app, "en");
+    slint::platform::update_timers_and_animations();
+    for (reader, row) in [first, second].iter().zip(&rows) {
+        assert!(!reader.global::<UiDirection>().get_right_to_left());
+        assert_eq!(
+            reader.global::<ReaderUi>().get_selected_subject(),
+            row.subject.as_str()
+        );
+    }
+    reader_window::close_all();
+}
+
+#[test]
 fn conversations_open_in_windows_of_their_own_and_close_once_they_leave() {
     let inbox = inbox();
     let app = &inbox.app;

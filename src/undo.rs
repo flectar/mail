@@ -16,8 +16,8 @@ pub(super) use saves::{Ended, ended, saving};
 use super::*;
 use crate::{mail_scope::label_category, mail_work::UndoableBatch};
 use flectar_mail_core::{
-    DraftHold, db::repo, error::CoreError, events::ChangeFailure, models::QueueSendResult,
-    unshared_drafts::MovedDrafts,
+    DraftHold, db::repo, display, error::CoreError, events::ChangeFailure,
+    models::QueueSendResult, unshared_drafts::MovedDrafts,
 };
 use i_slint_core::window::WindowInner;
 
@@ -271,7 +271,7 @@ pub(super) fn gesture(app: &AppWindow, action_ids: Vec<i64>, batch: UndoableBatc
 pub(super) fn blocked(app: &AppWindow, address: String, action_ids: Vec<i64>) {
     with_undo(|undo| {
         let shown = flectar_mail_core::link_safety::shown_email(&address);
-        let message = UiMessage::detail("Blocked {}.", shown);
+        let message = UiMessage::detail("Blocked {}.", display::address(&shown));
         undo.show(
             app,
             Shown::Block {
@@ -439,6 +439,7 @@ pub(super) fn drafts_moved(app: &AppWindow, moved: Vec<MovedDrafts>) {
 
 fn moved_message(moved: &MovedDrafts) -> UiMessage {
     let mailbox = flectar_mail_core::link_safety::shown_email(&moved.mailbox);
+    let mailbox = display::address(&mailbox);
     if moved.may_be_sent {
         UiMessage::detail(
             "{} is no longer shared with you. Unsent messages that were only on this device are now in Drafts. One of them may have been sent already.",

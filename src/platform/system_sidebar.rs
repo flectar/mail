@@ -12,6 +12,7 @@
 //! The app draws the whole of its window, so it puts an empty sidebar under
 //! its own pixels and leaves those clear there.
 
+use i_slint_core::mirroring::is_right_to_left;
 use objc2::rc::Retained;
 use objc2::runtime::AnyObject;
 use objc2::{MainThreadMarker, MainThreadOnly, define_class, msg_send};
@@ -47,9 +48,9 @@ pub(crate) struct Sidebar {
 }
 
 impl Sidebar {
-    /// Put a sidebar at the left edge of `view`, under what the app draws in
-    /// it. With the room AppKit keeps around the sidebar it takes `width` of
-    /// the window.
+    /// Put a sidebar at the edge of `view` the interface starts at, under what
+    /// the app draws in it. With the room AppKit keeps around the sidebar it
+    /// takes `width` of the window.
     pub(crate) fn new(view: &NSView, width: f64) -> Option<Self> {
         let main_thread = MainThreadMarker::new()?;
         let height = view.bounds().size.height;
@@ -57,7 +58,6 @@ impl Sidebar {
         // SAFETY: `initWithFrame:` is NSView's designated initializer.
         let ground: Retained<Ground> =
             unsafe { msg_send![Ground::alloc(main_thread), initWithFrame: frame(width)] };
-        ground.setAutoresizingMask(NSAutoresizingMaskOptions::ViewHeightSizable);
         ground.setAccessibilityHidden(true);
         ground.setWantsLayer(true);
         // The app's pixels are a layer of the view's own, which AppKit knows
@@ -85,6 +85,7 @@ impl Sidebar {
         );
         ground.addSubview(&split_view);
         view.addSubview_positioned_relativeTo(&ground, NSWindowOrderingMode::Below, None);
+        to_the_edge(&ground);
         set_thickness(&item, width);
         ground.layoutSubtreeIfNeeded();
 
@@ -119,6 +120,11 @@ impl Sidebar {
         lay_out(&self.ground, &self.item, width, self.margin);
     }
 
+    /// Go to the edge the interface starts at now.
+    pub(crate) fn turn(&self) {
+        to_the_edge(&self.ground);
+    }
+
     /// Whether the sidebar is in `view`.
     pub(crate) fn is_in(&self, view: &NSView) -> bool {
         // SAFETY: called on the main thread, and the view is retained.
@@ -140,12 +146,27 @@ impl Sidebar {
 /// `margin` from the window's edges and from the content beside it.
 fn lay_out(ground: &Ground, item: &NSSplitViewItem, width: f64, margin: f64) {
     let height = ground.frame().size.height;
-    ground.setFrame(NSRect::new(
-        NSPoint::ZERO,
-        NSSize::new(width - margin, height),
-    ));
+    ground.setFrameSize(NSSize::new(width - margin, height));
+    to_the_edge(ground);
     set_thickness(item, width - 2.0 * margin);
     ground.layoutSubtreeIfNeeded();
+}
+
+/// Put `ground` at the edge of its view the interface starts at, and have it
+/// stay there as the window changes its size.
+fn to_the_edge(ground: &Ground) {
+    // SAFETY: called on the main thread, and the view is retained.
+    let Some(view) = (unsafe { ground.superview() }) else {
+        return;
+    };
+    let mut place = NSPoint::ZERO;
+    let mut stays = NSAutoresizingMaskOptions::ViewHeightSizable;
+    if is_right_to_left() {
+        place.x = view.bounds().size.width - ground.frame().size.width;
+        stays |= NSAutoresizingMaskOptions::ViewMinXMargin;
+    }
+    ground.setAutoresizingMask(stays);
+    ground.setFrameOrigin(place);
 }
 
 /// Make `item` exactly `width` wide. The least width goes down before the

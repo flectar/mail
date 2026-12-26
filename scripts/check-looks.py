@@ -8,10 +8,15 @@ else has to know which look it is. This fails when
 
 - a view or a control names an icon's file instead of its role, `Icons.archive`,
 - a look's list of icons doesn't match the files of its icon set in ui/icons,
+- an icon with a direction has no drawing for an interface that goes from right
+  to left, or one that isn't its reflection,
 - a file imports from a look's folder, or from the `look` library, instead of
   from the files that hand it on,
 - a file of the UI takes Slint's own scroll view or list, whose bars no look
   draws, instead of ui/scroll-view.slint's,
+- a part of the UI keeps its sides in a language that reads from right to left
+  by the property Slint knows it by, instead of through
+  ui/components/left-to-right.slint,
 - a text of the UI takes the red of a fill, too dark to read on a dark ground,
   instead of the look's red for text,
 - a dialog dims what is behind it and lays no `InputShield` over that, so the
@@ -25,8 +30,9 @@ else has to know which look it is. This fails when
 - a `slint!` test that draws the app's UI names no look,
 - slint-project.json names another folder than the default look's.
 
---fix writes each look's list of icons, the Rust that sets a look's icons to
-the system's symbols, and turns each icon named by file into its role.
+--fix writes each look's list of icons, the reflections of those with a
+direction, the Rust that sets a look's icons to the system's symbols, and turns
+each icon named by file into its role.
 """
 import json
 import os
@@ -64,8 +70,26 @@ SYMBOL_TABLE = "symbols.tsv"
 # and iOS 17.0. Each icon's last symbol is from that release or an older one.
 OLDEST_SYMBOLS = (2023, 0)
 SYMBOL = re.compile(r"([a-z0-9]+(?:\.[a-z0-9]+)*) ([0-9]{4})(?:\.([0-9]+))?")
+# A symbol with one of these in its name keeps its side from right to left. The
+# system turns one named by its direction around, such as chevron.backward.
+SYMBOL_SIDES = {"left", "right"}
 LUCIDE = UI / "icons" / ICON_SETS[DEFAULT.name]
 FAMILIES = {"outline": "", "filled": "-filled"}
+# The icons with a direction, such as an arrow back or a reply. They show the
+# other way around in a language that reads from right to left
+# (docs/design-system.md, Right to left). Google and Microsoft turn a few things
+# as well, such as an open folder, which stay as they are here. --fix writes the
+# reflections to the set's rtl folder.
+DIRECTIONAL = {"arrow-left", "chevron-left", "chevron-right", "external-link", "folder-move",
+               "forward", "indent-decrease", "indent-increase", "list-unordered",
+               "paper-airplane", "paper-airplane-filled", "redo", "reply", "reply-all",
+               "sidebar-collapse", "sidebar-expand", "sign-in", "undo"}
+# Those of one set only. The days in Microsoft's calendar begin at one side, for
+# which it has a second drawing, and Material's label points along the line.
+DIRECTIONAL_IN = {"fluent": {"calendar", "calendar-filled", "nav-calendar"}, "material": {"tag-filled"}}
+# A reflection would turn these numbers around, so each set has a drawing apart
+# in its rtl folder.
+DRAWN_APART = {"list-ordered"}
 MACRO = re.compile(r"\bslint!\s*\{")
 LOOK_ATTRIBUTE = '#[library_path(look) = "ui/looks/{}"]'
 # A test that makes its window for several looks names each in a macro's call.
@@ -77,6 +101,8 @@ LOOK_IMPORT = re.compile(r'from\s*"(?:@look\b|[^"]*\blooks/)[^"]*"')
 SLINT_SCROLLS = re.compile(r'^import\s*\{[^}]*\b(?:ScrollView|ListView)\b[^}]*\}\s*from\s*"std-widgets\.slint"')
 COMMENT = re.compile(r"//.*")
 SCRIM = re.compile(r"\bAppTheme\.scrim\b")
+KEEPS_SIDES = UI / "components" / "left-to-right.slint"
+SIDES_MARK = re.compile(r"\bcache-rendering-hint\b")
 TAKES_POINTER = re.compile(r"\b(TouchArea|InputShield)\s*\{")
 DIALOG = re.compile(r"(?:([a-z-]+)\s*:=\s*)?\bDialogSurface\s*\{")
 # The cards that aren't a form's: the form's own, a question's, one whose Tab
@@ -128,6 +154,45 @@ def roles():
     return sorted(found)
 
 
+def reflected(source):
+    """A drawing the other way around, with the lines above it that say where it is from."""
+    drawing = source.read_text(encoding="utf-8")
+    start = drawing.index(">", drawing.index("<svg")) + 1
+    end = drawing.rindex("</svg>")
+    left, _, width, _ = map(float, re.search(r'viewBox="([^"]+)"', drawing[:start])[1].split())
+    return (f"<!-- {name(source)} reflected by scripts/check-looks.py. -->\n{drawing[:start]}"
+            f'<g transform="translate({2 * left + width:g} 0) scale(-1 1)">{drawing[start:end]}</g>{drawing[end:]}')
+
+
+def check_reflections(icon_set, fix):
+    """Each reflection in a set's rtl folder is of the drawing as it is now."""
+    folder, problems, wanted = UI / "icons" / icon_set / "rtl", [], {}
+    for role, family, file in roles():
+        if role in DRAWN_APART:
+            wanted[file] = None
+        elif role in DIRECTIONAL | DIRECTIONAL_IN.get(icon_set, set()):
+            for drawn in FAMILIES if family == "filled" else [family]:
+                source = UI / "icons" / icon_set / drawn / file
+                if source.exists():
+                    wanted[f"{source.stem}{FAMILIES[drawn]}.svg"] = reflected(source)
+    for file, drawing in sorted(wanted.items()):
+        path = folder / file
+        if drawing is None:
+            if not path.exists():
+                problems.append(f"{name(path)} is missing: this icon's drawing from right to left.")
+        elif not path.exists() or path.read_text(encoding="utf-8") != drawing:
+            if fix:
+                folder.mkdir(exist_ok=True)
+                path.write_text(drawing, encoding="utf-8")
+                print(f"wrote {name(path)}")
+            else:
+                problems.append(f"{name(path)} isn't the reflection of its drawing. "
+                                "Run scripts/check-looks.py --fix.")
+    problems += [f"{name(path)}: no icon shows it." for path in sorted(folder.glob("*.svg"))
+                 if path.name not in wanted]
+    return problems
+
+
 def look_icons(look):
     """A look's icons.slint, from its icon set, and the drawings the set lacks.
 
@@ -148,8 +213,12 @@ def look_icons(look):
                 family = "outline"
         if not (UI / "icons" / icon_set / family / file).exists():
             missing.append(f"ui/icons/{icon_set}/{family}/{file}")
-        lines.append(f"    {way} property <image> {role}: "
-                     f'@image-url("../../icons/{icon_set}/{family}/{file}");\n')
+        drawing = f'@image-url("../../icons/{icon_set}/{family}/{file}")'
+        if role in DIRECTIONAL | DIRECTIONAL_IN.get(icon_set, set()) | DRAWN_APART:
+            turned = f"{pathlib.Path(file).stem}{FAMILIES[family]}.svg"
+            drawing = (f'UiDirection.right-to-left\n        ? @image-url("../../icons/{icon_set}/rtl/{turned}")\n'
+                       f"        : {drawing}")
+        lines.append(f"    {way} property <image> {role}: {drawing};\n")
     if look == DEFAULT:
         head = ("// The default look's icons by role: Lucide's outlines, and the filled family\n"
                 "// made from them as `-filled` (docs/design-system.md, Looks). The list comes\n"
@@ -173,6 +242,7 @@ def look_icons(look):
     if look.name in SYSTEM_SYMBOLS:
         head += ("// Each is an input: where the app runs on the system this look is made for,\n"
                  f"// the Rust code sets it to the system's own symbol ({SYMBOL_TABLE}).\n")
+    head += 'import { UiDirection } from "../../direction.slint";\n\n'
     return head + "export global Icons {\n" + "".join(lines) + "}\n", missing
 
 
@@ -201,6 +271,9 @@ def system_symbols(look):
                             "the app runs on. Add an older symbol after it.")
         if any(later >= earlier for earlier, later in zip(releases, releases[1:])):
             problems.append(f"{name(path)}:{number}: a symbol that follows another must be older than it.")
+        if role in DIRECTIONAL and any(SYMBOL_SIDES & set(symbol.group(1).split(".")) for symbol in symbols):
+            problems.append(f"{name(path)}:{number}: {role} has a direction, and this symbol keeps its side from "
+                            "right to left. Take the one named by direction, such as chevron.backward.")
         found[role] = [symbol.group(1) for symbol in symbols]
     wanted = [role for role, _, _ in roles()]
     problems += [f"{name(path)}: no symbol for {role}." for role in wanted if role not in found]
@@ -230,6 +303,7 @@ def check_sources(look):
         return []
     known = set(json.loads(listed.read_text(encoding="utf-8"))["icons"])
     drawn = {f"{family}/{icon.name}" for family in FAMILIES for icon in (icon_set / family).glob("*.svg")}
+    drawn |= {f"rtl/{file}" for role, _, file in roles() if role in DRAWN_APART}
     return ([f"{name(listed)} doesn't say where {file} is from." for file in sorted(drawn - known)]
             + [f"{name(listed)} lists {file}, which isn't there." for file in sorted(known - drawn)])
 
@@ -375,6 +449,11 @@ def main():
                 else:
                     problems.append(f"{name(rust)} doesn't set the symbols in {name(look / SYMBOL_TABLE)}. "
                                     "Run scripts/check-looks.py --fix.")
+    known = {role for role, _, _ in roles()}
+    problems += [f"scripts/check-looks.py: {role} has a direction and isn't an icon of the app."
+                 for role in sorted(DIRECTIONAL.union(DRAWN_APART, *DIRECTIONAL_IN.values()) - known)]
+    for icon_set in sorted(set(ICON_SETS.values())):
+        problems += check_reflections(icon_set, fix)
     changed = 0
     forms_test = FORMS_TEST.read_text(encoding="utf-8")
     for path in sources():
@@ -397,6 +476,9 @@ def main():
                                 "from ui/look.slint, its parts from ui/look-parts.slint, its values "
                                 "from ui/design-system.slint and ui/typography.slint, and its font "
                                 "from ui/typeface.slint.")
+            if path != KEEPS_SIDES and SIDES_MARK.search(COMMENT.sub("", line)):
+                problems.append(f"{name(path)}:{number}: keeps its sides by Slint's property. Use a part of "
+                                f"{name(KEEPS_SIDES)} (docs/design-system.md, Right to left).")
             if not path.is_relative_to(UI) or LOOKS in path.parents:
                 continue
             if SLINT_SCROLLS.search(line):

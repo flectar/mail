@@ -29,7 +29,8 @@ def check_usage(families, ui):
     """Verify that every referenced Lucide asset belongs to a generated family."""
     used = set()
     for path in ui.rglob("*.slint"):
-        used.update(re.findall(r'icons/lucide/([^/"\s]+/[^/"\s]+\.svg)', path.read_text()))
+        # scripts/check-looks.py writes and checks those in rtl.
+        used.update(re.findall(r'icons/lucide/((?!rtl/)[^/"\s]+/[^/"\s]+\.svg)', path.read_text()))
     available = {f'{family}/{name}' for family, assets in families.items() for name in assets}
     missing = used - available
     if missing:

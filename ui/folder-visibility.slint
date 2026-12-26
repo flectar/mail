@@ -1,5 +1,5 @@
 import { AccountRow } from "models.slint";
-import { AppTheme, LayoutMetrics } from "design-system.slint";
+import { AppTheme, LayoutMetrics, UiDirection } from "design-system.slint";
 import { TypeScale } from "typography.slint";
 import { AccountListCard } from "components/account-list-card.slint";
 import { Switch } from "components/controls.slint";
@@ -70,7 +70,7 @@ export component FoldersDialog inherits AccountListCard {
 
     name: @tr("Folders of {}", root.account.email);
     title: @tr("Folders");
-    email: root.account.email;
+    email: UiDirection.address-label(root.account.email);
     about: root.has-sync
         ? @tr("Choose which folders show in the sidebar and the Move to list, and which ones this device syncs. A hidden folder's mail still downloads, and the folders in it are hidden too. A folder that doesn't sync is checked when you open it.")
         : @tr("Choose which folders show in the sidebar and the Move to list. A hidden folder's mail still downloads, and the folders in it are hidden too.");

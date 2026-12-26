@@ -16,13 +16,14 @@
 use super::content::{self, Does, Item, Page};
 use crate::{MenuPlace, MenuRequest};
 use block2::RcBlock;
+use i_slint_core::mirroring::is_right_to_left;
 use objc2::rc::Retained;
 use objc2::runtime::{Bool, NSObject, NSObjectProtocol};
 use objc2::{AnyThread, MainThreadMarker, MainThreadOnly, define_class, msg_send, sel};
 use objc2_app_kit::{
     NSApplication, NSBezelStyle, NSBezierPath, NSColor, NSControlStateValueOn, NSEvent,
     NSEventModifierFlags, NSEventType, NSFont, NSImage, NSMenu, NSMenuItem, NSMenuItemBadge,
-    NSPopUpButtonCell, NSView,
+    NSPopUpButtonCell, NSUserInterfaceLayoutDirection, NSView,
 };
 use objc2_foundation::{
     NSInteger, NSPoint, NSProcessInfo, NSRect, NSRectEdge, NSSize, NSString, ns_string,
@@ -202,6 +203,7 @@ fn show(menu: &NSMenu, place: Place, view: &NSView, main_thread: MainThreadMarke
     );
     cell.setAutoenablesItems(false);
     cell.setAltersStateOfSelectedItem(false);
+    cell.setUserInterfaceLayoutDirection(direction());
     cell.setFont(Some(&NSFont::menuFontOfSize(TEXT_SIZE)));
     if over {
         // The chosen title lies right on the field's, where the look has it as
@@ -215,9 +217,12 @@ fn show(menu: &NSMenu, place: Place, view: &NSView, main_thread: MainThreadMarke
     } else {
         // With this one a menu opens right under its button.
         cell.setBezelStyle(NSBezelStyle::SmallSquare);
-        if place.align_end {
+        let right_to_left = is_right_to_left();
+        if place.align_end || right_to_left {
             let width = menu.size().width;
-            frame.origin.x += frame.size.width - width;
+            if place.align_end != right_to_left {
+                frame.origin.x += frame.size.width - width;
+            }
             frame.size.width = width;
         }
         // The first item of such a menu is its button's title, and never
@@ -263,9 +268,19 @@ fn at_point(menu: &NSMenu, view: &NSView, point: NSPoint) {
     }
 }
 
+/// The app's own direction. AppKit goes by the Mac's language otherwise.
+fn direction() -> NSUserInterfaceLayoutDirection {
+    if is_right_to_left() {
+        NSUserInterfaceLayoutDirection::RightToLeft
+    } else {
+        NSUserInterfaceLayoutDirection::LeftToRight
+    }
+}
+
 /// The menu of a page, with a line between two groups.
 fn menu(page: &Page, main_thread: MainThreadMarker) -> Retained<NSMenu> {
     let menu = NSMenu::new(main_thread);
+    menu.setUserInterfaceLayoutDirection(direction());
     menu.setAutoenablesItems(false);
     // Services and Writing Tools are for what AppKit itself shows.
     menu.setAllowsContextMenuPlugIns(false);

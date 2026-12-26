@@ -3,6 +3,7 @@ import { AppTheme, LayoutMetrics, SettingsMetrics, ToolbarMetrics } from "../des
 import { TypeScale } from "../typography.slint";
 import { Button } from "../components/button.slint";
 import { ToolbarIconButton } from "../components/controls.slint";
+import { FileName } from "../components/file-name.slint";
 import { InputShield } from "../components/input-shield.slint";
 import { WorkspaceTitleRow } from "../components/workspace-layout.slint";
 import { WindowChrome, WindowDragArea } from "../window-chrome.slint";
@@ -11,9 +12,11 @@ import { FileWords } from "../file-words.slint";
 
 // A change to stored files, as Transfers lists it. `action` and `state` are
 // codes that FileWords puts into words, and `error` says why it still waits
-// or didn't go through.
+// or didn't go through. `stem` and `extension` are the name in the parts that
+// its line shows, as for FileRow.
 export struct OperationRow {
     id: string, action: string, folder: string, name: string,
+    stem: string, extension: string,
     state: string, error: string, bytes: string,
 }
 
@@ -259,12 +262,12 @@ export component TransfersPage inherits Rectangle {
                                         horizontal-stretch: 1;
                                         alignment: center;
                                         spacing: 2px;
-                                        Text {
-                                            text: operation.name == "" ? FileWords.operation(operation.action) : operation.name;
+                                        FileName {
+                                            stem: operation.name == "" ? FileWords.operation(operation.action) : operation.stem;
+                                            extension: operation.extension;
                                             color: AppTheme.heading;
                                             font-size: TypeScale.body;
                                             font-weight: 600;
-                                            overflow: elide;
                                         }
                                         Text {
                                             text: FileWords.operation-line(operation.action, operation.folder, operation.state, entry.sending ? root.progress : operation.bytes);

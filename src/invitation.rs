@@ -507,16 +507,9 @@ fn apply(reader: &ReaderRef, card: &InvitationCard) {
         })
         .map(|guest| named(guest.name.as_deref(), &guest.email))
         .collect();
-    ui.set_guest_names(
-        others
-            .iter()
-            .take(NAMED_GUESTS)
-            .cloned()
-            .collect::<Vec<_>>()
-            .join(", ")
-            .into(),
-    );
-    ui.set_more_guests(i32::try_from(others.len().saturating_sub(NAMED_GUESTS)).unwrap_or(0));
+    let shown = &others[..others.len().min(NAMED_GUESTS)];
+    ui.set_guest_names(crate::direction::people(shown.iter().map(String::as_str)));
+    ui.set_more_guests(i32::try_from(others.len() - shown.len()).unwrap_or(0));
     let accepted = card
         .attendees
         .iter()

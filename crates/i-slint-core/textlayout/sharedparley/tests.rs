@@ -3,8 +3,9 @@
 
 // cSpell: ignore bidi
 
-use super::shaping::paragraph_ranges;
+use super::shaping::{TextParagraph, paragraph_ranges};
 use super::*;
+use alloc::vec;
 
 fn paragraphs(text: &str) -> Vec<&str> {
     paragraph_ranges(text).map(|r| &text[r]).collect()
@@ -202,6 +203,154 @@ fn test_cursor_affinity_at_soft_line_break() {
     assert_eq!(line_of(upstream.origin.y), 0);
     assert_eq!(line_of(downstream.origin.y), 1);
     assert!(upstream.origin.x > downstream.origin.x);
+}
+
+#[test]
+fn an_arrow_key_moves_the_cursor_to_its_own_side() {
+    use crate::items::{TextCursorAffinity, TextCursorDirection};
+
+    let start = (0, TextCursorAffinity::NextCharacter);
+    let end = |text: &str| (text.len(), TextCursorAffinity::PreviousCharacter);
+    // Where the cursor comes by until it stays where it is
+    let way = |layout: &Layout, text: &str, mut cursor, direction: TextCursorDirection| {
+        let mut way = vec![];
+        while let Some(next) = layout.cursor_after_key(text, cursor, None, &direction)
+            && next != cursor
+        {
+            way.push(next.0);
+            cursor = next;
+        }
+        way
+    };
+
+    // The two letters in the middle go from right to left, so the cursor comes to them in order
+    // from the left and leaves them on the right
+    let text = "ab \u{5d0}\u{5d1} c";
+    let layout = layout_text(text);
+    assert_eq!(way(&layout, text, start, TextCursorDirection::Right), [1, 2, 3, 5, 3, 8, 9]);
+    assert_eq!(way(&layout, text, end(text), TextCursorDirection::Left), [8, 7, 5, 7, 2, 1, 0]);
+    // A selection is left at the end that is on the arrow's side
+    let letters = |direction| layout.cursor_after_key(text, end(text), Some(3..7), &direction);
+    assert_eq!(letters(TextCursorDirection::Left).unwrap().0, 7);
+    assert_eq!(letters(TextCursorDirection::Right).unwrap().0, 3);
+
+    // The second word of the first paragraph is on a line of its own, below
+    let text = "\u{5d0}\u{5d1} \u{5d2}\u{5d3}\nab";
+    let word = layout_text("\u{5d0}\u{5d1}").paragraphs[0].layout.width();
+    let layout = layout_text_with_builder(
+        text,
+        super::shaping::wrap_builder_for_tests(),
+        LayoutOptions { max_width: Some(LogicalLength::new(word * 1.5)), ..Default::default() },
+    );
+    assert_eq!(layout.paragraphs[0].layout.len(), 2);
+    assert_eq!(way(&layout, text, start, TextCursorDirection::Left), [2, 4, 5, 7, 9, 10]);
+    let last_letter = (9, TextCursorAffinity::PreviousCharacter);
+    assert_eq!(way(&layout, text, last_letter, TextCursorDirection::Right), [7, 5, 4, 2, 0]);
+    let from_the_middle = |direction| {
+        let middle = (7, TextCursorAffinity::NextCharacter);
+        layout.cursor_after_key(text, middle, None, &direction).unwrap().0
+    };
+    assert_eq!(from_the_middle(TextCursorDirection::StartOfLine), 5);
+    assert_eq!(from_the_middle(TextCursorDirection::EndOfLine), 9);
+    assert_eq!(from_the_middle(TextCursorDirection::LeftEndOfLine), 9);
+    assert_eq!(from_the_middle(TextCursorDirection::RightEndOfLine), 5);
+
+    // By word, down over the end of the line and back up
+    assert_eq!(way(&layout, text, start, TextCursorDirection::LeftByWord), [4, 9, 12]);
+    assert_eq!(way(&layout, text, last_letter, TextCursorDirection::RightByWord), [5, 0]);
+
+    // An empty line and one of digits go the way of the letters above them, or else below
+    let text = "\n\u{5d0}\n\n12\n\u{5d1}";
+    let layout = layout_text(text);
+    assert_eq!(way(&layout, text, start, TextCursorDirection::Left), [1, 3, 4, 5, 8, 10]);
+    assert_eq!(way(&layout, text, end(text), TextCursorDirection::Right), [8, 7, 4, 3, 1, 0]);
+
+    // Text from left to right goes its old way
+    for (text, cursor) in [("ab", start), ("ab\n\n12\n\u{5d0}", (3, start.1))] {
+        let next =
+            layout_text(text).cursor_after_key(text, cursor, None, &TextCursorDirection::Right);
+        assert_eq!(next, None);
+    }
+}
+
+#[test]
+fn a_paragraph_is_on_the_side_its_letters_start_from() {
+    let text = "Ada\n\u{5d0}\u{5d1}\u{5d2}\n12\n";
+    let sides = |horizontal_align, follows_letters| {
+        let layout = layout_text_with_options(
+            text,
+            LayoutOptions {
+                max_width: Some(LogicalLength::new(200.)),
+                horizontal_align,
+                follows_letters,
+                ..Default::default()
+            },
+        );
+        let on_the_right = |p: &TextParagraph| p.layout.get(0).unwrap().metrics().offset > 100.;
+        layout.paragraphs.iter().map(on_the_right).collect::<Vec<_>>()
+    };
+    let same = |right| vec![right; 4];
+    assert_eq!(sides(TextHorizontalAlignment::Start, false), same(false));
+    assert_eq!(sides(TextHorizontalAlignment::Right, false), same(true));
+    // One without letters, or empty, is where the interface starts
+    assert_eq!(sides(TextHorizontalAlignment::Start, true), vec![false, true, false, false]);
+    assert_eq!(sides(TextHorizontalAlignment::Right, true), vec![false, true, true, true]);
+}
+
+#[test]
+fn the_cursor_of_an_empty_text_is_at_its_side() {
+    for (horizontal_align, x) in [
+        (TextHorizontalAlignment::Left, 0.),
+        (TextHorizontalAlignment::Center, 100.),
+        (TextHorizontalAlignment::Right, 200.),
+    ] {
+        let layout = layout_text_with_options(
+            "",
+            LayoutOptions {
+                max_width: Some(LogicalLength::new(200.)),
+                horizontal_align,
+                ..Default::default()
+            },
+        );
+        let cursor = layout.cursor_rect_for_byte_offset(
+            0,
+            crate::items::TextCursorAffinity::NextCharacter,
+            PhysicalLength::new(1.),
+        );
+        assert_eq!(cursor.origin.x, x);
+    }
+}
+
+#[test]
+fn letter_spacing_leaves_joined_letters_alone() {
+    let width = |text, letter_spacing| {
+        let font_request = FontRequest {
+            letter_spacing: Some(LogicalLength::new(letter_spacing)),
+            ..Default::default()
+        };
+        let builder = super::shaping::LayoutWithoutLineBreaksBuilder::new(
+            Some(font_request),
+            None,
+            TextWrap::NoWrap,
+            None,
+            ScaleFactor::new(1.0),
+        );
+        layout_text_with_builder(text, builder, LayoutOptions::default()).max_width.get()
+    };
+    for (text, gaps) in [
+        ("Ada", 3.),
+        ("\u{5d0}\u{5d1}\u{5d2}", 3.),
+        ("\u{645}\u{631}\u{62d}\u{628}\u{627}", 0.),
+        // Marks, a long joining line and the sign that keeps two letters apart are part of a word
+        ("\u{645}\u{640}\u{64a}\u{200c}\u{62e}\u{64e}\u{300}", 0.),
+        // The space between two words gets its share, and so do letters of another script
+        ("\u{643}\u{644} \u{627}\u{644} Ada", 5.),
+        // An emoji of several parts stays one character
+        ("\u{1f468}\u{200d}\u{1f469}", 1.),
+    ] {
+        let added = width(text, 2.) - width(text, 0.);
+        assert!((added - 2. * gaps).abs() < 0.01, "{text} got {added} wider");
+    }
 }
 
 #[test]

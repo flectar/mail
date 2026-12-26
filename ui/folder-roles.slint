@@ -1,7 +1,7 @@
 import { FormSurface } from "components/form-surface.slint";
 import { ScrollView } from "scroll-view.slint";
 import { AccountRow, MailboxRole } from "models.slint";
-import { AppTheme, LayoutMetrics } from "design-system.slint";
+import { AppTheme, LayoutMetrics, UiDirection } from "design-system.slint";
 import { TypeScale } from "typography.slint";
 import { IconButton } from "components/controls.slint";
 import { SettingsSelect } from "components/settings-components.slint";
@@ -121,7 +121,7 @@ export component FolderRolesDialog inherits FormSurface {
                         overflow: elide;
                     }
                     Text {
-                        text: root.account.email;
+                        text: UiDirection.address-label(root.account.email);
                         color: AppTheme.secondary;
                         font-size: TypeScale.secondary;
                         overflow: elide;

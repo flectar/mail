@@ -49,14 +49,15 @@ pub(super) struct Squiggle {
 impl Paragraphs {
     /// The styled spans already include preedit. Object spaces have the
     /// same UTF-8 length as their placeholders in the document. `rtl_at`
-    /// tells whether the line at a document byte goes from right to left.
+    /// tells whether the line at a document byte goes from right to left, or
+    /// without one the interface.
     pub(super) fn lines(
         &mut self,
         spans: &[(&str, Attrs<'_>)],
         default_attrs: &Attrs<'_>,
         preedit: Range<usize>,
         format_at: impl Fn(usize) -> ParagraphStyle,
-        rtl_at: impl Fn(usize) -> bool,
+        rtl_at: impl Fn(Option<usize>) -> bool,
     ) -> Vec<RichLine> {
         self.column = None;
         self.text.clear();
@@ -97,13 +98,15 @@ impl Paragraphs {
             let style = format_at(start);
             let mut direction = text_direction(style.direction);
             // An empty line has no letter to follow, so the caret stays on
-            // the side of the paragraph above, where the writer was.
+            // the side of the paragraph above, where the writer was. With
+            // nothing above it starts where the interface does.
             if line.is_empty()
                 && direction == Direction::Auto
-                && lines.last().is_some_and(|line| match line.direction {
-                    Direction::Auto => rtl_at(above),
-                    chosen => chosen == Direction::RightToLeft,
-                })
+                && match lines.last().map(|line| line.direction) {
+                    None => rtl_at(None),
+                    Some(Direction::Auto) => rtl_at(Some(above)),
+                    Some(chosen) => chosen == Direction::RightToLeft,
+                }
             {
                 direction = Direction::RightToLeft;
             }
@@ -523,9 +526,10 @@ mod tests {
         buffer.set_wrap(Wrap::WordOrGlyph);
         let mut map = Paragraphs::default();
         let base = Attrs::new();
-        let rtl_at = |at: usize| {
-            let line = text[at..].lines().next().unwrap_or_default();
-            unicode_bidi::get_base_direction(line) == unicode_bidi::Direction::Rtl
+        let rtl_at = |at: Option<usize>| {
+            let line = at.and_then(|at| text[at..].lines().next());
+            unicode_bidi::get_base_direction(line.unwrap_or_default())
+                == unicode_bidi::Direction::Rtl
         };
         let lines = map.lines(&[(text, base.clone())], &base, 0..0, format, rtl_at);
         for i in replace_changed_lines(&mut buffer, lines) {
@@ -812,6 +816,29 @@ mod tests {
             ..ParagraphStyle::default()
         });
         editor.with_buffer(|buffer| assert!(!buffer.layout_runs().last().unwrap().rtl));
+    }
+
+    #[test]
+    fn an_empty_text_starts_where_the_interface_does() {
+        let base = Attrs::new();
+        for right_to_left in [false, true] {
+            let lines = Paragraphs::default().lines(
+                &[("\n\nAda\n", base.clone())],
+                &base,
+                0..0,
+                |_| ParagraphStyle::default(),
+                |at| at.is_none() && right_to_left,
+            );
+            let empty = if right_to_left {
+                Direction::RightToLeft
+            } else {
+                Direction::Auto
+            };
+            assert_eq!(
+                lines.iter().map(|line| line.direction).collect::<Vec<_>>(),
+                [empty, empty, Direction::Auto, Direction::Auto]
+            );
+        }
     }
 
     #[test]

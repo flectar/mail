@@ -118,6 +118,7 @@ fn apply(app: &AppWindow) {
     if let Some(lights) = lights {
         let chrome = app.global::<WindowChrome>();
         chrome.set_traffic_light_x(lights.x as f32);
+        chrome.set_traffic_lights_on_right(lights.on_right);
         chrome.set_traffic_light_spacing(lights.spacing as f32);
         chrome.set_traffic_light_size(lights.size as f32);
     }
@@ -199,10 +200,13 @@ fn ns_view(window: &winit::window::Window) -> Option<Retained<NSView>> {
     unsafe { Retained::retain(handle.ns_view.cast().as_ptr()) }
 }
 
-/// Where AppKit has the traffic lights: the left edge of the close button in
-/// the window, the way from one button to the next, and their size.
+/// Where AppKit has the traffic lights: how far the close button is from the
+/// window's side, the way from one button to the next, and their size.
 struct TrafficLights {
     x: f64,
+    /// They start at the right side where the Mac's own language reads from
+    /// right to left, whichever the app is in.
+    on_right: bool,
     spacing: f64,
     size: f64,
 }
@@ -219,9 +223,16 @@ fn traffic_lights(ns_window: &NSWindow) -> Option<TrafficLights> {
         Some(button.convertRect_toView(button.bounds(), None))
     });
     let (close, minimize) = (close?, minimize?);
+    let spacing = minimize.origin.x - close.origin.x;
+    let on_right = spacing < 0.0;
     Some(TrafficLights {
-        x: close.origin.x,
-        spacing: minimize.origin.x - close.origin.x,
+        x: if on_right {
+            ns_window.frame().size.width - close.origin.x - close.size.width
+        } else {
+            close.origin.x
+        },
+        on_right,
+        spacing: spacing.abs(),
         size: close.size.width,
     })
 }

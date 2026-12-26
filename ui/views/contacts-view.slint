@@ -9,7 +9,7 @@ import { FloatingActionButton, LineEdit, TextEdit, ToolbarIconButton } from "../
 import { SidebarGroupLabel, SidebarItem, SidebarSectionHeader } from "../components/sidebar-controls.slint";
 import { SidebarStyle } from "../components/sidebar-row.slint";
 import { TypeScale } from "../typography.slint";
-import { AppTheme, ControlMetrics, LayoutMetrics, MailIconPalette, MailListMetrics, RailMetrics, ReaderMetrics, SettingsIconPalette, SidebarMetrics, TabStripMetrics, ToolbarMetrics } from "../design-system.slint";
+import { AppTheme, ControlMetrics, LayoutMetrics, MailIconPalette, MailListMetrics, RailMetrics, ReaderMetrics, SettingsIconPalette, SidebarMetrics, TabStripMetrics, ToolbarMetrics, UiDirection } from "../design-system.slint";
 import { ContactImport } from "../contact-import.slint";
 import { ContactEditor, ContactNameForm } from "../contact-editor.slint";
 import { CompanyDirectory } from "../company-directory.slint";
@@ -315,7 +315,7 @@ export component ContactsView inherits Rectangle {
                                 y: 0px;
                                 width: parent.width;
                                 label: entry.account.name;
-                                detail: entry.account.email;
+                                detail: UiDirection.address-label(entry.account.email);
                                 avatar: entry.account.initials;
                                 avatar-image: entry.account.avatar;
                                 has-avatar-image: entry.account.has-avatar;
@@ -578,7 +578,7 @@ export component ContactsView inherits Rectangle {
                                         y: 0px;
                                         width: max(0px, parent.width - 28px);
                                         height: max(22px, self.preferred-height);
-                                        text: contact.name == "" ? contact.email : contact.name;
+                                        text: contact.name == "" ? UiDirection.address-label(contact.email) : contact.name;
                                         color: MailListMetrics.accent-selection && !root.compact && contact.selected ? MailListMetrics.selected-ink : root.heading;
                                         font-size: TypeScale.body-large;
                                         font-weight: (MailListMetrics.opened-row-stays || !root.compact) && contact.selected ? 700 : 500;
@@ -601,7 +601,7 @@ export component ContactsView inherits Rectangle {
                                         y: contact-name.y + contact-name.height;
                                         width: parent.width;
                                         height: max(20px, self.preferred-height);
-                                        text: contact.email != "" ? contact.email : contact.source != "" ? contact.source : @tr("Local contacts");
+                                        text: contact.email != "" ? UiDirection.address-label(contact.email) : contact.source != "" ? contact.source : @tr("Local contacts");
                                         color: MailListMetrics.accent-selection && !root.compact && contact.selected ? MailListMetrics.selected-ink : root.body-text;
                                         font-size: TypeScale.secondary;
                                         overflow: elide;
@@ -861,7 +861,7 @@ export component ContactsView inherits Rectangle {
                                 spacing: 0px;
                                 detail-name := Text {
                                     height: max(30px, self.preferred-height);
-                                    text: root.edit-name != "" ? root.edit-name : root.email-values.length > 0 && root.email-values[0].value != "" ? root.email-values[0].value : @tr("New contact");
+                                    text: root.edit-name != "" ? root.edit-name : root.email-values.length > 0 && root.email-values[0].value != "" ? UiDirection.address-label(root.email-values[0].value) : @tr("New contact");
                                     color: root.title-color;
                                     font-size: TypeScale.display;
                                     font-weight: 700;
@@ -905,7 +905,7 @@ export component ContactsView inherits Rectangle {
                             }
                         }
                         Text {
-                            text: (root.source-name == "" ? @tr("Local contacts") : root.source-name) + (root.read-only ? " · " + @tr("Read-only") : "");
+                            text: UiDirection.join(root.source-name == "" ? @tr("Local contacts") : root.source-name, " · ", root.read-only ? @tr("Read-only") : "");
                             color: root.secondary-text;
                             font-size: TypeScale.caption;
                             wrap: word-wrap;

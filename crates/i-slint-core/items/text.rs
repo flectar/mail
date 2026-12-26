@@ -1728,6 +1728,10 @@ impl RenderString for TextInput {
         let text = self.text_with_preedit().0;
         PlainOrStyledText::Plain(if self.is_password() { mask_password(&text) } else { text })
     }
+    fn follows_letters(self: Pin<&Self>) -> bool {
+        // A field of one line is part of a form, and a longer text is read on its own
+        self.horizontal_alignment() == TextHorizontalAlignment::Start && !self.single_line()
+    }
     fn line_height_factor(self: Pin<&Self>) -> Option<f32> {
         resolve_line_height_factor(Self::FIELD_OFFSETS.line_height_factor().apply_pin(self).get())
     }
@@ -1738,6 +1742,13 @@ pub enum TextCursorDirection {
     Backward,
     ForwardByWord,
     BackwardByWord,
+    /// The arrow keys, where the side of the next letter depends on the text
+    Left,
+    Right,
+    LeftByWord,
+    RightByWord,
+    LeftEndOfLine,
+    RightEndOfLine,
     NextLine,
     PreviousLine,
     /// breaks grapheme boundaries, so only used by delete-previous-char
@@ -1758,8 +1769,8 @@ impl core::convert::TryFrom<char> for TextCursorDirection {
 
     fn try_from(value: char) -> Result<Self, Self::Error> {
         Ok(match value {
-            key_codes::LeftArrow => Self::Backward,
-            key_codes::RightArrow => Self::Forward,
+            key_codes::LeftArrow => Self::Left,
+            key_codes::RightArrow => Self::Right,
             key_codes::UpArrow => Self::PreviousLine,
             key_codes::DownArrow => Self::NextLine,
             key_codes::PageUp => Self::PageUp,
@@ -1972,7 +1983,7 @@ impl TextInput {
         let logical_move = |offset: usize| (offset, TextCursorAffinity::NextCharacter);
 
         let (new_cursor_pos, new_affinity) = match direction {
-            TextCursorDirection::Forward => {
+            TextCursorDirection::Forward | TextCursorDirection::Right => {
                 logical_move(if anchor == cursor || anchor_mode == AnchorMode::KeepAnchor {
                     grapheme_cursor
                         .next_boundary(&text, 0)
@@ -1983,7 +1994,7 @@ impl TextInput {
                     cursor
                 })
             }
-            TextCursorDirection::Backward => {
+            TextCursorDirection::Backward | TextCursorDirection::Left => {
                 logical_move(if anchor == cursor || anchor_mode == AnchorMode::KeepAnchor {
                     grapheme_cursor.prev_boundary(&text, 0).ok().flatten().unwrap_or(0)
                 } else {
@@ -2008,14 +2019,18 @@ impl TextInput {
                 }
             }),
             // Currently moving by word behaves like macos: next end of word(forward) or previous beginning of word(backward)
-            TextCursorDirection::ForwardByWord => {
+            TextCursorDirection::ForwardByWord | TextCursorDirection::RightByWord => {
                 logical_move(next_word_boundary(&text, last_cursor_pos + 1))
             }
-            TextCursorDirection::BackwardByWord => {
+            TextCursorDirection::BackwardByWord | TextCursorDirection::LeftByWord => {
                 logical_move(prev_word_boundary(&text, last_cursor_pos.saturating_sub(1)))
             }
-            TextCursorDirection::StartOfLine => visual_move(0 as Coord, 0 as Coord),
-            TextCursorDirection::EndOfLine => visual_move(Coord::MAX, 0 as Coord),
+            TextCursorDirection::StartOfLine | TextCursorDirection::LeftEndOfLine => {
+                visual_move(0 as Coord, 0 as Coord)
+            }
+            TextCursorDirection::EndOfLine | TextCursorDirection::RightEndOfLine => {
+                visual_move(Coord::MAX, 0 as Coord)
+            }
             TextCursorDirection::StartOfParagraph => {
                 logical_move(prev_paragraph_boundary(&text, last_cursor_pos.saturating_sub(1)))
             }
@@ -2041,6 +2056,10 @@ impl TextInput {
                 visual_move(self.preferred_x_pos.get(), offset)
             }
         };
+        #[cfg(feature = "shared-parley")]
+        let (new_cursor_pos, new_affinity) = self
+            .place_in_bidi_text(&direction, &anchor_mode, window_adapter, self_rc)
+            .unwrap_or((new_cursor_pos, new_affinity));
 
         let moved = new_cursor_pos != last_cursor_pos || new_affinity != self.cursor_affinity.get();
 
@@ -2064,6 +2083,31 @@ impl TextInput {
         self.as_ref().show_cursor(window_adapter);
 
         moved
+    }
+
+    /// Where `direction` leads in a paragraph with letters that go from right to left, and `None`
+    /// in any other.
+    #[cfg(feature = "shared-parley")]
+    fn place_in_bidi_text(
+        self: Pin<&Self>,
+        direction: &TextCursorDirection,
+        anchor_mode: &AnchorMode,
+        window_adapter: &Rc<dyn WindowAdapter>,
+        self_rc: &ItemRc,
+    ) -> Option<(usize, TextCursorAffinity)> {
+        // What shows then isn't `text`
+        if self.is_password() || !self.preedit_text().is_empty() {
+            return None;
+        }
+        let (start, end) = self.selection_anchor_and_cursor();
+        crate::textlayout::sharedparley::text_input_cursor_after_key(
+            window_adapter.renderer(),
+            self,
+            self_rc,
+            (self.cursor_position(&self.text()), self.cursor_affinity.get()),
+            (start != end && *anchor_mode == AnchorMode::MoveAnchor).then_some(start..end),
+            direction,
+        )
     }
 
     /// Set `text` from an internal edit, keeping the `internal_text` mirror in sync so the
@@ -2152,6 +2196,9 @@ impl TextInput {
                 self.preferred_x_pos.set(pos.x);
             }
             if trigger_callbacks == TextChangeNotify::TriggerCallbacks {
+                // It's drawn inside the input, at whose right edge a text can start
+                let mut pos = self_rc.mirror_rect(cursor_rect).origin;
+                pos.x = pos.x.max(0 as Coord);
                 Self::FIELD_OFFSETS
                     .cursor_position_changed()
                     .apply_pin(self)
@@ -2989,7 +3036,7 @@ fn prev_paragraph_boundary(text: &str, last_cursor_pos: usize) -> usize {
         .unwrap_or(0)
 }
 
-fn prev_word_boundary(text: &str, last_cursor_pos: usize) -> usize {
+pub(crate) fn prev_word_boundary(text: &str, last_cursor_pos: usize) -> usize {
     let mut word_offset = 0;
 
     for (current_word_offset, _) in text.unicode_word_indices() {
@@ -3003,7 +3050,7 @@ fn prev_word_boundary(text: &str, last_cursor_pos: usize) -> usize {
     word_offset
 }
 
-fn next_word_boundary(text: &str, last_cursor_pos: usize) -> usize {
+pub(crate) fn next_word_boundary(text: &str, last_cursor_pos: usize) -> usize {
     text.unicode_word_indices()
         .find(|(offset, slice)| *offset + slice.len() >= last_cursor_pos)
         .map_or(text.len(), |(offset, slice)| offset + slice.len())
