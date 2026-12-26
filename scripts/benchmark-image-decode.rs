@@ -101,11 +101,13 @@ fn main() {
     let limits = ImageDecodeLimits {
         max_source_dimension: 4096,
         max_source_pixels: 8 * 1024 * 1024,
-        max_jpeg_source_dimension: 16384,
-        max_jpeg_source_pixels: 64 * 1024 * 1024,
+        max_reduced_source_dimension: 16384,
+        max_reduced_source_pixels: 64 * 1024 * 1024,
         max_alloc: 8 * 1024 * 1024 * 4,
         target_dimension: target,
-        target_pixels: u64::from(target) * u64::from(target),
+        // The app keeps no more than this, however wide.
+        target_pixels: (u64::from(target) * u64::from(target)).min(2048 * 2048),
+        strip_rows: 1024,
     };
     let baseline = LIVE.load(Ordering::Relaxed);
     PEAK.store(baseline, Ordering::Relaxed);
@@ -125,9 +127,12 @@ fn main() {
     let peak = PEAK.load(Ordering::Relaxed) - baseline;
     let settled = LIVE.load(Ordering::Relaxed) - baseline;
     assert_eq!((decoded.width, decoded.height), (width, height));
-    assert_eq!(
-        decoded.data.len(),
-        (decoded.pixel_width * decoded.pixel_height * 4) as usize
+    assert!(decoded.retained_bytes() >= (decoded.pixel_width * decoded.pixel_height * 4) as usize);
+    assert!(
+        decoded
+            .strips
+            .iter()
+            .all(|strip| strip.height <= limits.strip_rows)
     );
     let retained_width = decoded.pixel_width;
     let retained_height = decoded.pixel_height;
@@ -160,16 +165,17 @@ mod tests {
         let decoded = ImageDecodeLimits {
             max_source_dimension: 4096,
             max_source_pixels: 8 * 1024 * 1024,
-            max_jpeg_source_dimension: 16384,
-            max_jpeg_source_pixels: 64 * 1024 * 1024,
+            max_reduced_source_dimension: 16384,
+            max_reduced_source_pixels: 64 * 1024 * 1024,
             max_alloc: 8 * 1024 * 1024 * 4,
             target_dimension: 2048,
             target_pixels: 2048 * 2048,
+            strip_rows: 1024,
         }
         .decode(encoded.get_ref())
         .unwrap();
         assert_eq!((decoded.width, decoded.height), (2, 1));
         assert_eq!((decoded.pixel_width, decoded.pixel_height), (2, 1));
-        assert_eq!(decoded.data.as_ref(), &pixels);
+        assert_eq!(decoded.strips[0].data.as_ref(), &pixels);
     }
 }

@@ -21,8 +21,8 @@ use crate::text::DrawTextContext;
 use crate::{ACTIVE_MATCH_COLOR, CustomWidgetSceneMap, MATCH_COLOR, SELECTION_COLOR};
 use anyrender::{PaintScene, Scene};
 use blitz_dom::node::{
-    ListItemLayout, ListItemLayoutPosition, Marker, NodeData, RasterImageData, SpecialElementData,
-    TextInputData, TextNodeData,
+    ListItemLayout, ListItemLayoutPosition, Marker, NodeData, RasterImageData, RasterImageStrip,
+    SpecialElementData, TextInputData, TextNodeData,
 };
 use blitz_dom::{BaseDocument, ElementData, Node, NodeId, local_name};
 use blitz_traits::devtools::DevtoolSettings;
@@ -715,21 +715,108 @@ fn svg_viewport_affine(svg: &blitz_dom::node::SvgImageData, width: f32, height: 
 /// shows up as a one pixel line of the far edge's colour along each side.
 /// Pad interpolates with the edge itself, as browsers do for `<img>`.
 /// (Backport of upstream #1201.)
-fn to_peniko_image(image: &RasterImageData, quality: peniko::ImageQuality) -> peniko::ImageBrush {
+fn to_peniko_strip(
+    pixel_width: u32,
+    strip: &RasterImageStrip,
+    quality: peniko::ImageQuality,
+    x_extend: peniko::Extend,
+) -> peniko::ImageBrush {
     peniko::ImageBrush {
         image: ImageData {
-            data: image.data.clone(),
+            data: strip.data.clone(),
             format: peniko::ImageFormat::Rgba8,
-            width: image.pixel_width,
-            height: image.pixel_height,
+            width: pixel_width,
+            height: strip.height,
             alpha_type: peniko::ImageAlphaType::Alpha,
         },
         sampler: ImageSampler {
-            x_extend: peniko::Extend::Pad,
+            x_extend,
             y_extend: peniko::Extend::Pad,
             quality,
             alpha: 1.0,
         },
+    }
+}
+
+#[derive(Clone, Copy)]
+struct StripPaint {
+    quality: peniko::ImageQuality,
+    x_extend: peniko::Extend,
+    /// The part of the scene that shows, `ElementCx::visible_scene`.
+    visible: Option<Rect>,
+    /// Where the first and the last row end in the scene, if another image
+    /// begins there.
+    edges: [Option<f64>; 2],
+}
+
+/// Paint `area`, in pixels of the image, from the strips that show.
+///
+/// Two smooth edges on one device pixel let what is behind them through, so
+/// strips meet between two device pixels. Each holds a row of its neighbour
+/// for the colours there. An image shown at less than half its size needs more
+/// rows than that at the edge, and gets the colour of a row or two away.
+fn paint_image_strips(
+    scene: &mut impl PaintScene,
+    image: &RasterImageData,
+    style: StripPaint,
+    transform: Affine,
+    area: Rect,
+) {
+    let brush = |strip| to_peniko_strip(image.pixel_width, strip, style.quality, style.x_extend);
+    if let [strip] = &*image.strips {
+        scene.draw_image(brush(strip).as_ref(), transform);
+        return;
+    }
+
+    let [_, b, c, d, _, f] = transform.as_coeffs();
+    let upright = b == 0.0 && c == 0.0 && d != 0.0 && transform.is_finite();
+    // Edges of a turned image can't be moved to whole pixels. If it is opaque,
+    // each strip goes on for a pixel and a half under the next one instead.
+    let under = if !upright && image.opaque {
+        1.5 / c.hypot(d)
+    } else {
+        0.0
+    };
+    let visible = style.visible.map(|visible| visible.inflate(1.0, 1.0));
+    let ends = [
+        style.edges[0].unwrap_or(d * area.y0 + f),
+        style.edges[1].unwrap_or(d * area.y1 + f),
+    ];
+    // Where `row` begins in the scene.
+    let edge = |row: f64| {
+        if row <= area.y0 {
+            ends[0]
+        } else if row >= area.y1 {
+            ends[1]
+        } else {
+            let inside = (d * row + f).round();
+            inside.max(ends[0].min(ends[1])).min(ends[0].max(ends[1]))
+        }
+    };
+
+    for strip in &*image.strips {
+        let first = f64::from(strip.y);
+        let last = first + f64::from(strip.paint_height);
+        let part = Rect::new(
+            area.x0,
+            first.max(area.y0),
+            area.x1,
+            (last + under).min(area.y1),
+        );
+        let on_scene = transform.transform_rect_bbox(part);
+        if part.y1 <= part.y0 || visible.is_some_and(|visible| !visible.overlaps(on_scene)) {
+            continue;
+        }
+        let brush = brush(strip);
+        let rows = Affine::translate((0.0, f64::from(strip.first_row())));
+        if upright {
+            let (y0, y1) = (edge(part.y0), edge(part.y1));
+            let rect = Rect::new(on_scene.x0, y0.min(y1), on_scene.x1, y0.max(y1));
+            let rows = Some(transform * rows);
+            scene.fill(Fill::NonZero, Affine::IDENTITY, brush.as_ref(), rows, &rect);
+        } else {
+            scene.fill(Fill::NonZero, transform, brush.as_ref(), Some(rows), &part);
+        }
     }
 }
 
@@ -757,6 +844,30 @@ fn convert_rect(rect: &parley::BoundingBox) -> kurbo::Rect {
 }
 
 impl ElementCx<'_, '_> {
+    /// The viewport in scene space, where a sub-document (an iframe) is
+    /// painted at its offset in the parent's scene.
+    ///
+    /// None if the element or an ancestor has a filter, which can bring
+    /// offscreen source pixels into the viewport.
+    fn visible_scene(&self) -> Option<Rect> {
+        let mut ancestor = Some(self.node.id);
+        while let Some(node) = ancestor.and_then(|id| self.context.dom.get_node(id)) {
+            if node.primary_styles().is_some_and(|style| {
+                let effects = style.get_effects();
+                !effects.filter.0.is_empty() || !effects.backdrop_filter.0.is_empty()
+            }) {
+                return None;
+            }
+            ancestor = node.parent;
+        }
+        Some(Rect::new(
+            self.context.initial_x,
+            self.context.initial_y,
+            self.context.initial_x + self.context.width as f64,
+            self.context.initial_y + self.context.height as f64,
+        ))
+    }
+
     /// Paint overlay scrollbar thumbs for scroll containers: `overflow:
     /// scroll`, or `auto` when the content overflows (never `hidden`/`clip`,
     /// which scroll only programmatically). Thumbs appear on scroll and fade
@@ -899,30 +1010,7 @@ impl ElementCx<'_, '_> {
                 self.transform * Affine::translate((pos.x * self.scale, pos.y * self.scale));
 
             // Render text
-            // Filters can bring offscreen source pixels into the viewport.
-            // Keep their source intact, including filters on ancestor boxes.
-            let mut ancestor = Some(self.node.id);
-            // In scene space, like the glyphs: a sub-document (an iframe) is
-            // painted at its offset in the parent's scene.
-            let mut viewport = Some(Rect::new(
-                self.context.initial_x,
-                self.context.initial_y,
-                self.context.initial_x + self.context.width as f64,
-                self.context.initial_y + self.context.height as f64,
-            ));
-            while let Some(id) = ancestor {
-                let Some(node) = self.context.dom.get_node(id) else {
-                    break;
-                };
-                if node.primary_styles().is_some_and(|style| {
-                    let effects = style.get_effects();
-                    !effects.filter.0.is_empty() || !effects.backdrop_filter.0.is_empty()
-                }) {
-                    viewport = None;
-                    break;
-                }
-                ancestor = node.parent;
-            }
+            let viewport = self.visible_scene();
             let mut cached = self
                 .context
                 .paint_cache
@@ -1496,7 +1584,19 @@ impl ElementCx<'_, '_> {
                 x_offset.px(),
                 y_offset.px(),
                 |scene| {
-                    scene.draw_image(to_peniko_image(image, quality).as_ref(), transform);
+                    let area = Rect::new(
+                        0.0,
+                        0.0,
+                        f64::from(image.pixel_width),
+                        f64::from(image.pixel_height),
+                    );
+                    let style = StripPaint {
+                        quality,
+                        x_extend: peniko::Extend::Pad,
+                        visible: self.visible_scene(),
+                        edges: [None; 2],
+                    };
+                    paint_image_strips(scene, image, style, transform, area);
                 },
             );
         }

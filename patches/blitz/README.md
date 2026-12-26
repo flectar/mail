@@ -80,6 +80,7 @@ run only in such a build.
 | 0054 CSS content url() images | Supports CSS `content: url(...)` replacement images (such as `@media (-webkit-min-device-pixel-ratio: 2) { .logo { content: url(...); } }`) and `::before`/`::after` image content by storing a `content_image` slot on `ElementData`, flushing it through `ImageType::Content`, and treating elements with a loaded `content_image` as replaced boxes (skipping DOM children only once loaded and falling back while loading or on failure). Drop when `content_url_image_loads_for_hidpi_media_query`, `pseudo_element_content_url_image_loads`, and `content_url_on_table_does_not_panic_and_non_empty_div_waits_for_load` pass without it. |
 | 0055 CSS content image layout and density | Completes 0054. An image that arrives or fails always lays its element out again, since it takes the place of the text there even in a box of fixed size. `image-set()` works in `content`, [shows at its density](https://www.w3.org/TR/css-images-4/#image-set-notation) and picks again when the screen's scale changes. A table cell with such an image keeps its width as one with an `<img>` does (0003). A table drops what it was laid out with when its image arrives. Drop with 0054 when `a_css_image_takes_the_place_of_the_text_in_a_box_of_fixed_size`, `css_images_for_dense_screens_load_only_there`, `a_table_gives_way_to_a_css_image_that_arrives_late` and `a_css_image_keeps_its_table_cell_as_wide_as_an_ordinary_one` pass without it. |
 | 0056 pseudo-elements of nested inline elements | Make the `::before` and `::after` of an inline element inside another inline element, such as a `<span>` in the `<b>` of a paragraph. Look for them on the same way as for the boxes of the line, so each part of an element split by blocks (0026) looks only at its own content, and nothing is made behind a `content` image. Drop when the tests in `nested_pseudo_element_tests` pass without it. |
+| 0057 tall images in strips | Read the PNGs that aren't interlaced row by row and average them to the size that is kept on the way, so a tall one is never held whole, and stop when the document is closed. Keep an image taller than `strip_rows` in strips that hold one row of each neighbour, and paint those in view, which meet on whole device pixels. The GPU renderer keeps an image in one texture, whose size has a limit, and both renderers cache whole images. Local, tied to 0002's bounded decoder. Drop when Blitz itself reads and paints large images in parts. |
 | 0090 SVG images load nothing | An `<image>` inside an SVG loads nothing. usvg's default resolver reads any `href` as a file path, which reached local files, devices and network shares outside the reader's resource loader. |
 
 0002–0006 are not upstream yet, except 0004's float slot clamp and shrink-to-fit
@@ -88,7 +89,7 @@ which backports #1276's `table_needs_rebuild`, and 0005's clamped `<img>` edges,
 backport open upstream #1201. Upstream main adds `cellspacing` and
 `cellpadding` hints (#1366), which overlap 0003. 0007 backports upstream #1374
 and the `<link>` part of #1318; its `@import` change is local. 0008 backports
-upstream #1342, keeping beta.4's element transform, and open upstream #1372. 0009 to 0033, 0035 to 0044, 0047 to 0050, 0052 to 0056 and 0090 are local, and upstream main collects selection ranges as beta.4 does. 0034 backports upstream #1375 and #1449, 0045 backports #850, 0046 backports open upstream #1668 and 0051 backports #1939. Upstream main paints text shadows too (#984), which overlaps 0019. Drop the backported parts
+upstream #1342, keeping beta.4's element transform, and open upstream #1372. 0009 to 0033, 0035 to 0044, 0047 to 0050, 0052 to 0057 and 0090 are local, and upstream main collects selection ranges as beta.4 does. 0034 backports upstream #1375 and #1449, 0045 backports #850, 0046 backports open upstream #1668 and 0051 backports #1939. Upstream main paints text shadows too (#984), which overlaps 0019. Drop the backported parts
 when a release contains them.
 
 Copied text, find in the reader and accessible names leave out generated
@@ -171,8 +172,8 @@ height from glyphs, 0044's style text as written, 0045's hit testing of
 boxes in padded lines, 0046's and 0047's layout parents of freed boxes,
 0049's line breaks in copied text, 0050's automatic paragraph direction,
 0051's marker positions and numbers, 0052's punctuation, line breaks and
-copied text, and 0053's link hit areas, split highlights and RTL paragraph
-breaks.
+copied text, 0053's link hit areas, split highlights and RTL paragraph
+breaks, and 0057's tall images read by rows and painted in strips.
 Application renderer tests cover float
 wrapping, selection, image invalidation, caching, backgrounds, emoji, and
 0048's body overflow.

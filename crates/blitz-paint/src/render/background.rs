@@ -1,4 +1,4 @@
-use super::{ElementCx, to_image_quality, to_peniko_image};
+use super::{ElementCx, StripPaint, paint_image_strips, to_image_quality, to_peniko_strip};
 use crate::color::{Color, ToColorColor};
 use crate::gradient::to_peniko_gradient;
 use anyrender::PaintScene;
@@ -560,7 +560,68 @@ impl ElementCx<'_, '_> {
             image_width,
             x_ratio,
         );
-        let y = raster_axis_tiling(
+        if let [strip] = &*image_data.strips {
+            let y = raster_axis_tiling(
+                *repeat_y,
+                origin_rect.y0,
+                origin_rect.height(),
+                clip_rect.y0,
+                clip_rect.height(),
+                bg_pos.y,
+                bg_size.height,
+                image_height,
+                y_ratio,
+            );
+
+            let transform = base_transform
+                .pre_scale_non_uniform(x_ratio, y_ratio)
+                .then_translate(Vec2 {
+                    x: x.translate,
+                    y: y.translate,
+                });
+            let tile_rect = Rect::new(0.0, 0.0, x.rect_len, y.rect_len);
+
+            // `Repeat` and `Round` fill the whole area with one rect and let
+            // the brush repeat the image, so those axes need `Extend::Repeat`.
+            // The other axes paint each tile once and keep the `<img>` brush's
+            // `Pad`.
+            let mut brush = to_peniko_strip(
+                image_data.pixel_width,
+                strip,
+                quality,
+                brush_extend(*repeat_x),
+            );
+            brush.sampler.y_extend = brush_extend(*repeat_y);
+
+            for hc in 0..y.count {
+                for wc in 0..x.count {
+                    let transform = transform.then_translate(Vec2 {
+                        x: wc as f64 * x.stride,
+                        y: hc as f64 * y.stride,
+                    });
+
+                    scene.fill(
+                        peniko::Fill::NonZero,
+                        transform,
+                        brush.as_ref(),
+                        Some(Affine::scale_non_uniform(
+                            image_data.width as f64 / image_data.pixel_width as f64,
+                            image_data.height as f64 / image_data.pixel_height as f64,
+                        )),
+                        &tile_rect,
+                    );
+                }
+            }
+            return;
+        }
+
+        if !(bg_size.width > 0.0 && bg_size.height > 0.0 && bg_size.is_finite()) {
+            return;
+        }
+
+        // The sampler can't repeat an image in several strips from top to
+        // bottom, so those repeats are painted one by one, like gradients.
+        let y = gradient_axis_tiling(
             *repeat_y,
             origin_rect.y0,
             origin_rect.height(),
@@ -568,42 +629,51 @@ impl ElementCx<'_, '_> {
             clip_rect.height(),
             bg_pos.y,
             bg_size.height,
-            image_height,
-            y_ratio,
         );
+        let visible = self.visible_scene();
+        let rows = match visible {
+            Some(visible) if y.count > 1 => {
+                let shown = base_transform.inverse().transform_rect_bbox(visible);
+                let repeat = |at: f64| ((at - y.translate) / y.stride).clamp(0.0, y.count.into());
+                repeat(shown.y0).floor() as u32..repeat(shown.y1).ceil() as u32
+            }
+            _ => 0..y.count,
+        };
+        if x.count as usize * rows.len() > 500 {
+            return;
+        }
 
-        let transform = base_transform
-            .pre_scale_non_uniform(x_ratio, y_ratio)
-            .then_translate(Vec2 {
-                x: x.translate,
-                y: y.translate,
-            });
-        let tile_rect = Rect::new(0.0, 0.0, x.rect_len, y.rect_len);
-
-        // `Repeat` and `Round` fill the whole area with one rect and let the
-        // brush repeat the image, so those axes need `Extend::Repeat`. The
-        // other axes paint each tile once and keep the `<img>` brush's `Pad`.
-        let mut brush = to_peniko_image(image_data, quality);
-        brush.sampler.x_extend = brush_extend(*repeat_x);
-        brush.sampler.y_extend = brush_extend(*repeat_y);
-
-        for hc in 0..y.count {
-            for wc in 0..x.count {
-                let transform = transform.then_translate(Vec2 {
-                    x: wc as f64 * x.stride,
-                    y: hc as f64 * y.stride,
-                });
-
-                scene.fill(
-                    peniko::Fill::NonZero,
-                    transform,
-                    brush.as_ref(),
-                    Some(Affine::scale_non_uniform(
-                        image_data.width as f64 / image_data.pixel_width as f64,
-                        image_data.height as f64 / image_data.pixel_height as f64,
-                    )),
-                    &tile_rect,
-                );
+        let scale = Affine::scale_non_uniform(
+            bg_size.width / f64::from(image_data.pixel_width),
+            bg_size.height / f64::from(image_data.pixel_height),
+        );
+        let area = Rect::new(
+            0.0,
+            0.0,
+            x.rect_len * f64::from(image_data.pixel_width) / image_width,
+            f64::from(image_data.pixel_height),
+        );
+        let touching = matches!(
+            *repeat_y,
+            BackgroundRepeatKeyword::Repeat | BackgroundRepeatKeyword::Round
+        );
+        for row in rows {
+            let top = |row: u32| y.translate + f64::from(row) * y.stride;
+            // Both repeats at an edge get the same number, however it rounds.
+            let edge = |row: u32| {
+                (touching && row > 0 && row < y.count)
+                    .then(|| (base_transform * Point::new(0.0, top(row))).y.round())
+            };
+            let style = StripPaint {
+                quality,
+                x_extend: brush_extend(*repeat_x),
+                visible,
+                edges: [edge(row), edge(row + 1)],
+            };
+            for column in 0..x.count {
+                let left = x.translate + f64::from(column) * x.stride;
+                let transform = base_transform * Affine::translate((left, top(row))) * scale;
+                paint_image_strips(scene, image_data, style, transform, area);
             }
         }
     }
