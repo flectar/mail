@@ -74,7 +74,7 @@ export component AddressBooksDialog inherits Rectangle {
     private property <bool> step-open: AddressBooksUi.step != "";
     changed step-open => {
         if !self.step-open {
-            card.take-keyboard();
+            card.start();
         }
     }
 
@@ -86,6 +86,7 @@ export component AddressBooksDialog inherits Rectangle {
     }
 
     card := AccountListCard {
+        name: @tr("Address books of {}", root.account.email);
         // Hidden, not removed, while one is named, as the Move dialog's list
         // is: Cancel comes back to the list as it was.
         visible: !root.step-open || AddressBooksUi.step == "delete";

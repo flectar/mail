@@ -320,14 +320,33 @@ export component WorkspaceTitleRow inherits Rectangle {
             clicked => { root.leading-clicked(); }
         }
 
-        Text {
+        // A title a little wider than its room gets smaller.
+        Rectangle {
             horizontal-stretch: 1;
-            text: root.title;
-            color: AppTheme.title;
-            font-size: root.title-font-size;
-            font-weight: root.title-weight;
-            vertical-alignment: center;
-            overflow: elide;
+            min-width: 0px;
+            preferred-width: 0px;
+            height: title-width.preferred-height;
+
+            Text {
+                x: 0px;
+                width: parent.width;
+                height: parent.height;
+                text: root.title;
+                color: AppTheme.title;
+                font-size: root.title-font-size * clamp(parent.width / max(1px, title-width.preferred-width), 0.75, 1);
+                font-weight: root.title-weight;
+                vertical-alignment: center;
+                overflow: elide;
+            }
+            title-width := Text {
+                x: 0px;
+                y: 0px;
+                visible: false;
+                text: root.title;
+                font-size: root.title-font-size;
+                font-weight: root.title-weight;
+                accessible-role: none;
+            }
         }
 
         @children
