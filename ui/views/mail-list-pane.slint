@@ -1977,7 +1977,7 @@ export component MailListPane inherits FocusScope {
                                                 sender-indicators := HorizontalLayout {
                                                     property <int> shown: (mail-data.high_importance ? 1 : 0)
                                                         + (mail-data.has_attachments ? 1 : 0)
-                                                        + (mail-data.has_replied && mail-data.message_count <= 1 ? 1 : 0);
+                                                        + (mail-data.has_replied && mail-data.message_count <= 1 && !mail-data.counts_unsent ? 1 : 0);
                                                     x: mail-data.message_count > 1
                                                         ? thread-count.x - self.width - (self.width > 0px ? 8px : 0px)
                                                         : (MailListMetrics.time-under-sender && !root.dense && !root.inline-detail) ? parent.width - self.width
@@ -2012,7 +2012,7 @@ export component MailListPane inherits FocusScope {
                                                         image-fit: contain;
                                                         accessible-role: none;
                                                     }
-                                                    if mail-data.has_replied && mail-data.message_count <= 1 : Image {
+                                                    if mail-data.has_replied && mail-data.message_count <= 1 && !mail-data.counts_unsent : Image {
                                                         visible: !message-content.show-actions;
                                                         width: 14px;
                                                         height: 14px;
