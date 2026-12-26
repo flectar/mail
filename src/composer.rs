@@ -185,6 +185,8 @@ pub(super) struct ComposeSession {
     layout_pictures: RefCell<Vec<String>>,
     /// Bumped for each sending-account change; older results are dropped.
     preferences_generation: Cell<u64>,
+    /// The account's settings are being read.
+    preferences_loading: Cell<bool>,
     /// The copies mail from each of the sending account's identities starts
     /// with, by the identity's address in lowercase (#252).
     copies: RefCell<HashMap<String, AutomaticCopies>>,
@@ -229,9 +231,13 @@ pub(super) struct ComposeSession {
     /// The reply is written in the field under the message it answers, and the
     /// window it is in isn't shown.
     under: RefCell<Option<UnderMessage>>,
-    /// The original's HTML with its images, while they are fetched for a reply
-    /// written there.
-    quoted_images: RefCell<Option<tokio::sync::oneshot::Receiver<Option<String>>>>,
+    /// The original with its whole text and its images, while they are fetched
+    /// for a reply written there.
+    original_coming: RefCell<Option<tokio::sync::oneshot::Receiver<Option<ComposeSource>>>>,
+    /// Ends the wait for it of a reply that is to leave, after which it goes
+    /// without.
+    original_limit: slint::Timer,
+    original_waited: Cell<bool>,
     /// Where the user's own text starts: after the original, in a reply below it.
     own_text_at: Cell<usize>,
     /// The picker of the message's window of its own, which asks there.
@@ -799,7 +805,11 @@ pub(super) fn save_open_messages() {
             };
             crate::input_method::finish_word(host.window());
             session.make_waiting_changes();
-            session.take_images();
+            session.take_original();
+            // A reply that waited in Send goes out, as every other send does.
+            if session.sends_waiting_reply() {
+                continue;
+            }
             let ui = host.ui();
             let body = ui.get_body();
             if !session.should_save_on_quit(&ui, &body) {
@@ -1255,6 +1265,7 @@ impl Composers {
             signature_target: RefCell::default(),
             layout_pictures: RefCell::default(),
             preferences_generation: Cell::new(0),
+            preferences_loading: Cell::new(false),
             copies: RefCell::default(),
             added_copies: RefCell::default(),
             sender_chosen: Cell::new(false),
@@ -1274,7 +1285,9 @@ impl Composers {
             remind_at: Cell::new(None),
             reply_step: Cell::new(None),
             under: RefCell::default(),
-            quoted_images: RefCell::default(),
+            original_coming: RefCell::default(),
+            original_limit: slint::Timer::default(),
+            original_waited: Cell::new(false),
             own_text_at: Cell::new(0),
             #[cfg(desktop)]
             window_picker: RefCell::default(),
@@ -1512,10 +1525,11 @@ impl Composers {
             ));
             return None;
         };
-        let Some(row) = row else {
+        // One written under a message answers that one, whatever is chosen.
+        if row.is_none() && under.is_none() {
             app.set_render_status(UiMessage::plain("Choose a message first."));
             return None;
-        };
+        }
 
         if action == "edit_draft" {
             if let Some(draft) = crate::reader_host::shown_draft(&self.state, reader) {
@@ -1529,15 +1543,16 @@ impl Composers {
             crate::undo::tell(app, UiMessage::plain("Add an account to send mail."));
             return None;
         }
-        // Of one written under the message, whether it still lacks images.
-        let lacks_images = under
-            .as_ref()
-            .map(|stored| stored.read && stored.lacks_images);
+        // Of one written under the message, what is here of that so far.
+        let here = under.as_ref().map(|stored| Here {
+            text: stored.read,
+            images: !stored.lacks_images,
+        });
         let loaded = match under {
             Some(stored) => Ok(stored.source),
             None => self
                 .runtime
-                .block_on(core.load_compose_source(&row, conversation_message_id)),
+                .block_on(core.load_compose_source(row.as_ref()?, conversation_message_id)),
         };
         let source = match loaded {
             Ok(source) => source,
@@ -1591,7 +1606,7 @@ impl Composers {
             return None;
         };
 
-        let session = if lacks_images.is_some() {
+        let session = if here.is_some() {
             self.start_under(app, reader, source.message_id)
         } else {
             self.start_for(app, reader)
@@ -1656,8 +1671,8 @@ impl Composers {
         if matches!(mode, "reply" | "reply_all" | "forward") {
             session.record_opened(&ui);
         }
-        if let Some(lacks_images) = lacks_images {
-            session.keep_original(&core, source, lacks_images);
+        if let Some(here) = here {
+            session.keep_original(&core, source, here);
             return Some(session);
         }
         #[cfg(desktop)]
@@ -2763,7 +2778,9 @@ impl ComposeSession {
         *self.intent.borrow_mut() = ComposeIntent::default();
         *self.draft_hold.borrow_mut() = None;
         *self.quote.borrow_mut() = None;
-        *self.quoted_images.borrow_mut() = None;
+        *self.original_coming.borrow_mut() = None;
+        self.original_limit.stop();
+        self.original_waited.set(false);
         *self.quote_renderer.borrow_mut() = None;
         *self.left_out_quote.borrow_mut() = None;
         *self.edited_quote.borrow_mut() = None;
@@ -5714,6 +5731,7 @@ impl ComposeSession {
         preferences.set_composer_sender_email("".into());
         preferences.set_composer_sender_picker_open(false);
         preferences.set_composer_security("".into());
+        self.preferences_loading.set(false);
         preferences.set_composer_preferences_ready(false);
     }
 
@@ -5740,6 +5758,7 @@ impl ComposeSession {
             return;
         };
         let preferences = host.preferences();
+        self.preferences_loading.set(false);
         preferences.set_composer_preferences_ready(false);
         preferences.set_composer_signature_names(ModelRc::default());
         preferences.set_composer_sender_identities(ModelRc::default());
@@ -5757,6 +5776,7 @@ impl ComposeSession {
         self.preferences_generation
             .set(self.preferences_generation.get().wrapping_add(1));
         let expected = self.preferences_generation.get();
+        self.preferences_loading.set(true);
         let task = composers.runtime.spawn(async move {
             account_mail_preferences::cached_preferences(&core, i64::from(account_id)).await
         });
@@ -5770,6 +5790,7 @@ impl ComposeSession {
             if session.preferences_generation.get() != expected {
                 return;
             }
+            session.preferences_loading.set(false);
             session.apply_preferences(account_id, result);
             session.take_reply_step();
             if session.is_under_message() {
@@ -5778,6 +5799,7 @@ impl ComposeSession {
         })
         .is_err()
         {
+            self.preferences_loading.set(false);
             abort.abort();
         }
     }
