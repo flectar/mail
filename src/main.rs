@@ -34,6 +34,7 @@ mod calendar_editor;
 mod calendar_editor_times;
 mod calendar_form;
 mod calendar_layout;
+mod calendar_subscriptions;
 mod calendars;
 mod certificate_trust;
 mod closing;
@@ -3978,7 +3979,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
         app.set_calendar_refreshing(true);
         let app = app.as_weak();
         runtime_for_calendar_refresh.spawn(async move {
-            core.sync_calendars_now().await;
+            core.refresh_calendars().await;
             let _ = app.upgrade_in_event_loop(|app| app.set_calendar_refreshing(false));
         });
     });
@@ -5587,6 +5588,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
             && app.get_active_view() == "settings"
         {
             app.invoke_reload_calendar_connections();
+            app.global::<CalendarSubscriptions>().invoke_refresh();
         }
         if pending.calendar_changed {
             invitation::refresh();
@@ -8208,6 +8210,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
     undo::install(&app, &state, &runtime, platform.external_urls.clone());
     unsubscribe::install(&app, &state, &runtime, platform.external_urls.clone());
     link_services::install(&app, &state, &runtime, platform.external_urls.clone());
+    calendar_subscriptions::install(&app, &state, &runtime);
     read_receipts::install(&app, &state, &runtime);
     folder_roles::install(&app, &state, &runtime);
     shared_mailboxes::install(

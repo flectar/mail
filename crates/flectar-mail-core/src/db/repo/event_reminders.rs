@@ -209,7 +209,8 @@ pub fn hand(conn: &mut Connection, held: &[Handed], now: i64) -> Result<()> {
 /// Where the reminders of an event come from.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Source {
-    /// Its iCalendar text, with its alarms.
+    /// Its iCalendar text, with its alarms. None for an event of a calendar
+    /// subscription whose reminders are off.
     pub raw: Option<String>,
     /// The reminder Microsoft Graph gives it.
     pub reminder_minutes: Option<i64>,
@@ -234,7 +235,13 @@ pub struct Source {
 pub fn sources(conn: &Connection, event_ids: &[i64]) -> Result<HashMap<i64, Source>> {
     let ids = serde_json::to_string(event_ids)?;
     let mut statement = conn.prepare(
-        "SELECT e.id, e.ical_raw, e.reminder_minutes,
+        "SELECT e.id,
+                CASE WHEN NOT EXISTS (SELECT 1 FROM calendars c
+                                      JOIN calendar_subscriptions s
+                                        ON s.connection_id = c.connection_id
+                                      WHERE c.id = e.calendar_id AND s.reminders = 0)
+                     THEN e.ical_raw END,
+                e.reminder_minutes,
                 EXISTS (SELECT 1 FROM calendars c
                         JOIN calendar_connections k ON k.id = c.connection_id
                         WHERE c.id = e.calendar_id AND k.kind = 'microsoft'),

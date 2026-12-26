@@ -421,6 +421,7 @@ msgid "Make it shorter, keeping what matters."
 msgstr ""
 
 #: ui/ai.slint
+#: ui/calendar-subscriptions.slint
 #: ui/certificate-trust.slint
 #: ui/components/account-mail-preferences.slint
 #: ui/components/composer-actions.slint
@@ -437,6 +438,7 @@ msgid "Remove"
 msgstr ""
 
 #: ui/ai.slint
+#: ui/calendar-subscriptions.slint
 #: ui/certificate-trust.slint
 #: ui/components/composer-controls.slint
 #: ui/older-encryption.slint
@@ -2569,6 +2571,7 @@ msgid "Local calendar"
 msgstr ""
 
 #: ui/app.slint
+#: ui/calendar-subscriptions.slint
 #: ui/components/calendar.slint
 #: ui/components/tab-overview.slint
 #: ui/components/workspace-navigation.slint
@@ -4929,6 +4932,114 @@ msgstr ""
 msgid "Turn off"
 msgstr ""
 
+#: ui/calendar-subscriptions.slint
+msgid "This address doesn't lead to a calendar."
+msgstr ""
+
+#: ui/calendar-subscriptions.slint
+#: ui/components/account-calendars.slint
+#: ui/dialogs/settings-dialog.slint
+msgid "Offline · retrying automatically"
+msgstr ""
+
+#: ui/calendar-subscriptions.slint
+#: ui/components/account-calendars.slint
+msgid "Calendar sync error: {}"
+msgstr ""
+
+#: ui/calendar-subscriptions.slint
+msgid "Show the reminders in this calendar"
+msgstr ""
+
+#: ui/calendar-subscriptions.slint
+msgid "Show the reminders in {}"
+msgstr ""
+
+#: ui/calendar-subscriptions.slint
+#: ui/dialogs/settings-dialog.slint
+msgid "Calendar subscriptions"
+msgstr ""
+
+#: ui/calendar-subscriptions.slint
+msgid ""
+"Calendars published on the web, such as a team's games. They're read-only "
+"and stay on this device."
+msgstr ""
+
+#: ui/calendar-subscriptions.slint
+#: ui/dialogs/settings-dialog.slint
+msgid "Check now"
+msgstr ""
+
+#: ui/calendar-subscriptions.slint
+msgid "Check the calendar subscriptions now"
+msgstr ""
+
+#: ui/calendar-subscriptions.slint
+msgid "Czechia"
+msgstr ""
+
+#: ui/calendar-subscriptions.slint
+msgid "France"
+msgstr ""
+
+#: ui/calendar-subscriptions.slint
+msgid "Germany"
+msgstr ""
+
+#: ui/calendar-subscriptions.slint
+msgid "Poland"
+msgstr ""
+
+#: ui/calendar-subscriptions.slint
+msgid "Slovakia"
+msgstr ""
+
+#: ui/calendar-subscriptions.slint
+msgid "Ukraine"
+msgstr ""
+
+#: ui/calendar-subscriptions.slint
+msgid "United Kingdom"
+msgstr ""
+
+#: ui/calendar-subscriptions.slint
+msgid "United States"
+msgstr ""
+
+#: ui/calendar-subscriptions.slint
+msgid "Public holidays in…"
+msgstr ""
+
+#: ui/calendar-subscriptions.slint
+msgid "Public holidays come from Google."
+msgstr ""
+
+#: ui/calendar-subscriptions.slint
+msgid "Address, such as webcal://… or https://…"
+msgstr ""
+
+#: ui/calendar-subscriptions.slint
+msgid "Address of the calendar"
+msgstr ""
+
+#: ui/calendar-subscriptions.slint
+msgid "Name (optional)"
+msgstr ""
+
+#: ui/calendar-subscriptions.slint
+#: ui/device-sync.slint
+msgid "Subscribe"
+msgstr ""
+
+#: ui/calendar-subscriptions.slint
+msgid "Reading the calendar…"
+msgstr ""
+
+#: ui/calendar-subscriptions.slint
+msgid "Couldn't reach the calendar's server. Try again later."
+msgstr ""
+
 #: ui/calendars.slint
 #: ui/components/account-calendars.slint
 #: ui/components/calendar.slint
@@ -5193,15 +5304,6 @@ msgstr ""
 #: ui/components/account-calendars.slint
 #: ui/dialogs/settings-dialog.slint
 msgid "The server did not accept the username or app password."
-msgstr ""
-
-#: ui/components/account-calendars.slint
-#: ui/dialogs/settings-dialog.slint
-msgid "Offline · retrying automatically"
-msgstr ""
-
-#: ui/components/account-calendars.slint
-msgid "Calendar sync error: {}"
 msgstr ""
 
 #: ui/components/account-calendars.slint
@@ -6570,6 +6672,14 @@ msgid "MY CALENDARS"
 msgstr ""
 
 #: ui/components/calendar.slint
+msgid "SUBSCRIPTIONS"
+msgstr ""
+
+#: ui/components/calendar.slint
+msgid "Subscriptions"
+msgstr ""
+
+#: ui/components/calendar.slint
 msgid "Hide {}"
 msgstr ""
 
@@ -6582,6 +6692,10 @@ msgstr ""
 msgid ""
 "No calendars yet. Connect Google Calendar, Outlook or any CalDAV server in "
 "Settings."
+msgstr ""
+
+#: ui/components/calendar.slint
+msgid "Published on the web"
 msgstr ""
 
 #: ui/components/calendar.slint
@@ -9453,10 +9567,7 @@ msgid "End-to-end encrypted: not even Flectar Mail can read it"
 msgstr ""
 
 #: ui/device-sync.slint
-msgid "Subscribe"
-msgstr ""
-
-#: ui/device-sync.slint
+#: ui/dialogs/calendar-details-dialog.slint
 #: ui/dialogs/settings-dialog.slint
 msgid "Subscription"
 msgstr ""
@@ -12158,6 +12269,10 @@ msgid "Add invitations to my calendar"
 msgstr ""
 
 #: ui/dialogs/settings-dialog.slint
+msgid "subscribe calendar address webcal ics public holidays"
+msgstr ""
+
+#: ui/dialogs/settings-dialog.slint
 msgid "Remote images"
 msgstr ""
 
@@ -13809,10 +13924,6 @@ msgstr ""
 
 #: ui/dialogs/settings-dialog.slint
 msgid "It asks GitHub, without any account or mail details."
-msgstr ""
-
-#: ui/dialogs/settings-dialog.slint
-msgid "Check now"
 msgstr ""
 
 #: ui/dialogs/settings-dialog.slint

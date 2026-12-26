@@ -177,6 +177,7 @@ CREATE INDEX idx_calendar_actions_due
         "migrations/calendar_020_exchange_calendars.sql"
     )),
     Migration::Rows(super::repo::calendar::reread_escaped_line_ends),
+    Migration::TableRebuild(include_str!("migrations/calendar_021_subscriptions.sql")),
 ];
 pub const LATEST_VERSION: i64 = MIGRATIONS.len() as i64;
 
@@ -429,6 +430,7 @@ mod tests {
             "calendar_handed_reminders",
             "calendar_reminders",
             "calendar_secret_moves",
+            "calendar_subscriptions",
             "calendars",
             "jmap_calendar_events",
             "jmap_calendar_offers",
@@ -1548,6 +1550,89 @@ mod tests {
             conn.pragma_query_value(None, "foreign_keys", |row| row.get::<_, bool>(0))
                 .unwrap()
         );
+    }
+
+    #[test]
+    fn connections_take_subscriptions_and_keep_what_they_had() {
+        let mut conn = staged(24);
+        conn.execute_batch(
+            "INSERT INTO calendar_connections
+               (id, account_id, kind, base_url, username, principal_url, home_set_url,
+                enabled, last_error, auto_schedule, schedule_addresses, schedule_checked_at,
+                remote_account_id, calendar_state, event_state)
+             VALUES (1, 7, 'generic', 'https://dav.test/', 'me', 'https://dav.test/p/',
+                     'https://dav.test/h/', 0, 'offline', 1, '[\"me@test\"]', 500,
+                     NULL, NULL, NULL),
+                    (2, 7, 'jmap', 'https://jmap.test/', '', NULL, NULL, 1, NULL,
+                     NULL, NULL, NULL, 'u1', 'calendars-1', 'events-1');
+             INSERT INTO calendar_secret_moves (connection_id) VALUES (1);
+             INSERT INTO calendars (id, account_id, connection_id, url, sync_token)
+             VALUES (10, 7, 1, 'https://dav.test/h/a/', 't1'), (20, 7, 2, 'c1', NULL);
+             INSERT INTO calendar_events
+               (id, account_id, calendar_id, caldav_href, ical_uid, starts_at)
+             VALUES (100, 7, 10, '/h/a/e.ics', 'e@test', 1000);
+             INSERT INTO jmap_calendars (connection_id, remote_id, object)
+             VALUES (2, 'c1', '{}');",
+        )
+        .unwrap();
+        let contents = |conn: &Connection| -> Vec<String> {
+            [
+                "SELECT name || ' ' || sql FROM sqlite_master
+                 WHERE type IN ('index', 'trigger') AND sql IS NOT NULL
+                   AND name <> 'idx_calendar_connections_provider' ORDER BY name",
+                "SELECT json_array(id, account_id, kind, base_url, username, principal_url,
+                                   home_set_url, enabled, last_error, auto_schedule,
+                                   schedule_addresses, schedule_checked_at,
+                                   remote_account_id, calendar_state, event_state)
+                 FROM calendar_connections ORDER BY id",
+                "SELECT json_array(id, connection_id, url, sync_token) FROM calendars ORDER BY id",
+                "SELECT json_array(id, calendar_id, ical_uid) FROM calendar_events",
+                "SELECT json_array(connection_id, remote_id) FROM jmap_calendars",
+                "SELECT json_array(connection_id) FROM calendar_secret_moves",
+            ]
+            .into_iter()
+            .flat_map(|sql| {
+                conn.prepare(sql)
+                    .unwrap()
+                    .query_map([], |row| row.get::<_, String>(0))
+                    .unwrap()
+                    .collect::<rusqlite::Result<Vec<_>>>()
+                    .unwrap()
+            })
+            .collect()
+        };
+        let before = contents(&conn);
+
+        upgrade_to(&mut conn, 25).unwrap();
+
+        assert_eq!(contents(&conn), before);
+        // This device takes any number of subscriptions, an account none.
+        conn.execute_batch(
+            "INSERT INTO calendar_connections (id, account_id, kind, base_url)
+             VALUES (3, 0, 'subscription', ''), (4, 0, 'subscription', '');
+             INSERT INTO calendar_subscriptions (connection_id, refresh_ms, next_check_at)
+             VALUES (3, 1000, 0), (4, 1000, 0);",
+        )
+        .unwrap();
+        for refused in [
+            "INSERT INTO calendar_connections (account_id, kind, base_url)
+             VALUES (7, 'subscription', '')",
+            "INSERT INTO calendar_connections (account_id, kind, base_url, remote_account_id)
+             VALUES (7, 'jmap', 'https://other.test/', 'u2')",
+        ] {
+            assert!(conn.execute(refused, []).is_err(), "{refused}");
+        }
+        conn.execute("DELETE FROM calendar_connections WHERE id = 3", [])
+            .unwrap();
+        let left: Vec<(i64, i64)> = conn
+            .prepare("SELECT connection_id, reminders FROM calendar_subscriptions")
+            .unwrap()
+            .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
+            .unwrap()
+            .collect::<rusqlite::Result<_>>()
+            .unwrap();
+        assert_eq!(left, [(4, 0)]);
+        assert!(!foreign_key_violations(&conn));
     }
 
     #[test]

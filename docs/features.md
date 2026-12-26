@@ -851,7 +851,9 @@ there, so your other devices remind you at the same times. In a team's calendar
 an event has the same reminders for all members. Reminders another app set for a
 fixed time or for when the event ends stay as they are, and events in a calendar
 you can only read keep theirs, unless it's a JMAP calendar that lets you change
-your own reminders there.
+your own reminders there. Those in a [calendar you subscribed
+to](#calendar-contacts-and-files) stay off until you turn on **Show the
+reminders in this calendar** for it in Settings.
 
 **Snooze for** sets how long a snoozed reminder waits, 5 minutes by default.
 Reminders play a sound, once when several show together, which **Reminder
@@ -1141,6 +1143,22 @@ you, shows up here by itself. One that is deleted there goes here too once it
 has been missing for at least ten minutes, in case the server lost it only for a
 moment, unless it was the last one. Events you added or edited in it before the
 server heard of it stay as events on this device.
+
+You can also subscribe to a calendar that is published on the web as a file,
+such as a team's games. Paste its `webcal://` or `https://` address under
+**Calendar subscriptions** in Settings → General → Reading → Calendar, with a
+name of your own if you like, or choose a country to get its public holidays,
+which come from Google. The calendar shows under **Subscriptions** in the
+calendar's sidebar, and its events can't be changed. Flectar Mail asks for the
+file as often as the calendar suggests, every 6 hours when it doesn't, and at
+once when you choose **Check now** or pull the calendar down on a phone. It
+downloads the file only when it has changed.
+
+A subscription belongs to this device, so it isn't part of an account or of
+Flectar Mail Sync. Anyone who has the address of a private calendar can read it,
+so the address is kept in your system's keyring and never shows up in the log or
+in an error. Flectar Mail opens such a file over HTTPS only, from a public
+server, and up to 8 MB in size.
 
 The Files view browses JMAP and WebDAV storage, searches mail attachments, keeps
 files offline, and previews PDFs, images and text. Under the name of each file

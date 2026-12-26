@@ -654,6 +654,9 @@ async fn sign_in(
                 client: Box::new(client),
             })
         }
+        CalendarConnectionKind::Subscription => Err(CoreError::Other(
+            "a calendar subscription has no server to sign in to".into(),
+        )),
     }
 }
 
@@ -759,7 +762,9 @@ pub async fn save_password(
 /// states the interface explains, the error text otherwise.
 pub fn error_text(error: &CoreError) -> String {
     match error {
-        CoreError::NeedsReauth | CoreError::Offline => error.code().to_owned(),
+        CoreError::NeedsReauth | CoreError::Offline | CoreError::NotACalendar => {
+            error.code().to_owned()
+        }
         _ => error.to_string(),
     }
 }
@@ -809,6 +814,10 @@ impl Cycle<'_> {
             .into_iter()
             .filter(|connection| connection.enabled)
             .collect();
+        let (subscriptions, enabled): (Vec<_>, Vec<_>) = enabled
+            .into_iter()
+            .partition(|connection| connection.kind == CalendarConnectionKind::Subscription);
+        self.read_subscriptions(&subscriptions).await?;
         lists.retain(|id, _| enabled.iter().any(|connection| connection.id == *id));
         for connection in &enabled {
             let list = lists.entry(connection.id).or_default();
@@ -1159,6 +1168,40 @@ impl Cycle<'_> {
                 Ok(!repo::actions::due_calendar(conn, account_id, now, 1)?.is_empty())
             })
             .await
+    }
+
+    /// Read the files of the calendar subscriptions that are due.
+    async fn read_subscriptions(&self, subscriptions: &[ConnectionConfig]) -> Result<()> {
+        let outcomes = futures::future::join_all(subscriptions.iter().map(|subscription| {
+            crate::calendar_subscriptions::sync(self.db, self.credentials, subscription.id)
+        }))
+        .await;
+        let mut changed = false;
+        for (subscription, outcome) in subscriptions.iter().zip(outcomes) {
+            let problem = match outcome {
+                // Not due yet, so what went wrong the last time stays.
+                Ok(None) => continue,
+                Ok(Some(events_changed)) => {
+                    changed |= events_changed;
+                    None
+                }
+                Err(error) => {
+                    tracing::warn!(
+                        connection_id = subscription.id,
+                        %error,
+                        "calendar subscription failed"
+                    );
+                    Some(error_text(&error))
+                }
+            };
+            changed |= self.record(subscription.id, problem).await?;
+        }
+        if changed {
+            self.bus.emit(CoreEvent::CalendarUpdated {
+                account_id: self.account_id,
+            });
+        }
+        Ok(())
     }
 
     /// The events in calendars that their server didn't find when last asked.

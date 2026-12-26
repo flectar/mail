@@ -54,6 +54,10 @@ pub enum Slot {
     /// The app password of the CalDAV connection with this id. Google and
     /// Microsoft connections ride the account's OAuth tokens instead.
     CaldavPassword(i64),
+    /// The address of the calendar subscription with this connection id,
+    /// under account id 0 as it belongs to no account. Whoever has the
+    /// address can read the calendar.
+    CalendarSubscription(i64),
     /// CardDAV app password. Kept separate because a user may configure
     /// different DAV providers for calendars and contacts.
     CarddavPassword,
@@ -95,6 +99,9 @@ impl Slot {
             Slot::CaldavPassword(connection_id) => {
                 format!("caldav_password:{connection_id}").into()
             }
+            Slot::CalendarSubscription(connection_id) => {
+                format!("calendar_subscription:{connection_id}").into()
+            }
             Slot::CarddavPassword => "carddav_password".into(),
             Slot::DeviceSync => "device_sync".into(),
             Slot::SyncTrial => "sync_trial".into(),
@@ -117,7 +124,8 @@ pub trait CredentialStore: Send + Sync {
     fn delete(&self, account_id: i64, slot: Slot) -> Result<()>;
     /// Remove the account's secrets. A backend that cannot enumerate its
     /// entries removes the fixed slots; callers delete each
-    /// [`Slot::CaldavPassword`] with its connection first.
+    /// [`Slot::CaldavPassword`] and [`Slot::CalendarSubscription`] with its
+    /// connection first.
     fn delete_all(&self, account_id: i64) -> Result<()>;
 
     /// The user did something that needs a credential, so a prompt they

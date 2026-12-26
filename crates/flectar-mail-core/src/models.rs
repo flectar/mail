@@ -5490,6 +5490,9 @@ pub enum CalendarConnectionKind {
     /// An Exchange account's mailbox, whose calendars sync over Exchange Web
     /// Services as its mail does (#809). It comes and goes with the account.
     Exchange,
+    /// A calendar published on the web as a file (#258), of this device
+    /// (account 0) rather than of an account. It is only read.
+    Subscription,
 }
 
 impl CalendarConnectionKind {
@@ -5500,6 +5503,7 @@ impl CalendarConnectionKind {
             Self::Microsoft => "microsoft",
             Self::Jmap => "jmap",
             Self::Exchange => "exchange",
+            Self::Subscription => "subscription",
         }
     }
 
@@ -5510,6 +5514,7 @@ impl CalendarConnectionKind {
             "microsoft" => Some(Self::Microsoft),
             "jmap" => Some(Self::Jmap),
             "exchange" => Some(Self::Exchange),
+            "subscription" => Some(Self::Subscription),
             _ => None,
         }
     }

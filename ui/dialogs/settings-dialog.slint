@@ -2,6 +2,7 @@ import { AccountMailPreferences, AccountMailSection } from "../components/accoun
 import { Tabs } from "../components/tabs.slint";
 import { CompanyDirectory } from "../company-directory.slint";
 import { LargeFilesCard } from "../link-services.slint";
+import { CalendarSubscriptionSettings } from "../calendar-subscriptions.slint";
 import { TranslationPage } from "../translation.slint";
 import { AiPage } from "../ai.slint";
 import { NetworkPage } from "../network.slint";
@@ -1250,6 +1251,7 @@ export component SettingsDialog inherits Rectangle {
                 + (root.compact ? " " + @tr("Swipe left") + " " + @tr("Swipe right")
                     + " " + @tr("swipe gesture actions archive trash delete read unread star move snooze spam") : "")
             : card == 6 ? @tr("Calendar") + " " + @tr("Add invitations to my calendar")
+                + " " + @tr("Calendar subscriptions") + " " + @tr("subscribe calendar address webcal ics public holidays")
             : card == 7 ? @tr("Remote images") + " " + @tr("Load images from all senders")
                 + " " + @tr("allowed senders domains exceptions tracking pixels")
             : card == 8 ? @tr("Links") + " " + @tr("Remove tracking from links") + " " + @tr("links tracking utm clicks")
@@ -2583,6 +2585,15 @@ export component SettingsDialog inherits Rectangle {
                                             description-color: root.faint-text;
                                             selected(index, value) => {
                                                 InvitationSettings.choose(index == 0 ? "everyone" : index == 2 ? "answered" : "known");
+                                            }
+                                        }
+                                        Rectangle { height: SettingsMetrics.row-line-width; background: root.border-subtle; }
+                                        CalendarSubscriptionSettings {
+                                            compact: root.compact;
+                                            remove(subscription) => {
+                                                root.remove-calendar-id = subscription.id;
+                                                root.remove-calendar-name = subscription.name != "" ? subscription.name : @tr("Calendar");
+                                                root.remove-calendar-confirmation = true;
                                             }
                                         }
                                     }

@@ -209,9 +209,12 @@ pub fn account_connections(conn: &Connection, account_id: i64) -> Result<Vec<Con
     Ok(rows)
 }
 
+/// Whether the account syncs with a calendar server, which a subscription's
+/// file isn't.
 pub fn account_has_connections(conn: &Connection, account_id: i64) -> Result<bool> {
     Ok(conn.query_row(
-        "SELECT EXISTS(SELECT 1 FROM calendar_connections WHERE account_id = ?1)",
+        "SELECT EXISTS(SELECT 1 FROM calendar_connections
+                       WHERE account_id = ?1 AND kind <> 'subscription')",
         params![account_id],
         |row| row.get(0),
     )?)

@@ -11,6 +11,7 @@ mod body_requests;
 pub mod caldav;
 pub mod calendar;
 mod calendar_mail;
+pub mod calendar_subscriptions;
 pub mod carddav;
 mod cleanup;
 pub mod config;
@@ -2505,16 +2506,25 @@ impl Core {
     }
 
     /// Delete a CalDAV connection's password, including one still waiting
-    /// under its account from before connections had their own.
+    /// under its account from before connections had their own, or a
+    /// subscription's address.
     async fn delete_connection_password(
         &self,
         connection: &repo::caldav::ConnectionConfig,
     ) -> Result<()> {
+        let connection_id = connection.id;
+        let account_id = connection.account_id;
+        if connection.kind == CalendarConnectionKind::Subscription {
+            return credentials::delete_async(
+                self.credentials.clone(),
+                account_id,
+                Slot::CalendarSubscription(connection_id),
+            )
+            .await;
+        }
         if connection.kind != CalendarConnectionKind::Generic {
             return Ok(());
         }
-        let connection_id = connection.id;
-        let account_id = connection.account_id;
         credentials::delete_async(
             self.credentials.clone(),
             account_id,
@@ -2536,9 +2546,9 @@ impl Core {
         Ok(())
     }
 
-    /// Delete the passwords of every CalDAV connection of an account. The
-    /// keyring cannot list entries, so they are found through their
-    /// connections, before those go.
+    /// Delete the passwords of every CalDAV connection of an account, or the
+    /// addresses of this device's subscriptions. The keyring cannot list
+    /// entries, so they are found through their connections, before those go.
     async fn delete_calendar_passwords(&self, account_id: i64) -> Result<()> {
         let connections = self
             .calendar_db
@@ -5929,6 +5939,9 @@ impl Core {
         for account_id in account_ids {
             self.remove_account(account_id).await?;
         }
+        // Calendar subscriptions belong to no account.
+        self.cal_tasks.stop(0).await;
+        self.delete_calendar_passwords(0).await?;
 
         // Account cascades remove mail/folders/actions. These tables also hold
         // profile-level data, so clear them explicitly for a genuine reset,
@@ -19315,9 +19328,12 @@ impl AnswerRoute {
             Some(CalendarConnectionKind::Microsoft | CalendarConnectionKind::Google) => {
                 Self::Server
             }
-            // Exchange calendars only read for now, so the organizer hears
-            // by mail, and the copy stays in the calendar that holds it.
-            Some(CalendarConnectionKind::Exchange) => Self::Mail { store: false },
+            // Exchange calendars only read for now, as subscriptions always
+            // do, so the organizer hears by mail, and the copy stays in the
+            // calendar that holds it.
+            Some(CalendarConnectionKind::Exchange | CalendarConnectionKind::Subscription) => {
+                Self::Mail { store: false }
+            }
             // A JMAP server tells the organizer when asked to, which it is
             // when it schedules for the invited address
             // (draft-ietf-jmap-calendars section 5.9.2). Its reply carries

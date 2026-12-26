@@ -32,6 +32,7 @@ const KINDS: &[(&str, &str)] = &[
     ("mime error: ", "mime"),
     ("caldav error: ", "caldav"),
     ("carddav error: ", "carddav"),
+    ("the address doesn't lead to a calendar", "not_a_calendar"),
     ("not found: ", "not_found"),
     ("the folder does not allow ", "not_allowed"),
     ("the folders do not allow ", "not_allowed"),
@@ -928,6 +929,7 @@ mod tests {
             CoreError::Mime(text()),
             CoreError::CalDav(text()),
             CoreError::CardDav(text()),
+            CoreError::NotACalendar,
             CoreError::NotFound(text()),
             CoreError::NoArchive(text()),
             CoreError::NotAllowed(crate::models::ActionKind::MarkRead),
@@ -987,6 +989,7 @@ mod tests {
             | CoreError::Mime(_)
             | CoreError::CalDav(_)
             | CoreError::CardDav(_)
+            | CoreError::NotACalendar
             | CoreError::NotFound(_)
             | CoreError::NoArchive(_)
             | CoreError::NotAllowed(_)

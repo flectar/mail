@@ -292,7 +292,10 @@ pub(crate) fn calendar_accounts(accounts: &[Account]) -> Vec<LocalCalendarAccoun
         .collect()
 }
 
-pub(crate) fn calendar_sources(calendars: Vec<Calendar>) -> Vec<LocalCalendarSource> {
+/// The calendars of the accounts, then the subscriptions, which belong to
+/// none.
+pub(crate) fn calendar_sources(mut calendars: Vec<Calendar>) -> Vec<LocalCalendarSource> {
+    calendars.sort_by_key(|calendar| calendar.kind == CalendarConnectionKind::Subscription);
     calendars
         .into_iter()
         .map(|calendar| LocalCalendarSource {
@@ -307,6 +310,7 @@ pub(crate) fn calendar_sources(calendars: Vec<Calendar>) -> Vec<LocalCalendarSou
                 CalendarConnectionKind::Generic => "generic",
                 CalendarConnectionKind::Jmap => "jmap",
                 CalendarConnectionKind::Exchange => "exchange",
+                CalendarConnectionKind::Subscription => "subscription",
             },
             name: calendar.display_name.unwrap_or_default(),
             color: calendar.color.unwrap_or_default(),
@@ -1458,6 +1462,32 @@ mod tests {
         let targets = editor_targets(&state, None, &paused, "Calendar", "Local");
         assert_eq!(targets.len(), 1);
         assert!(targets[0].local);
+    }
+
+    #[test]
+    fn subscriptions_come_after_the_calendars_of_the_accounts() {
+        let calendar = |id, account_id, kind| Calendar {
+            id,
+            account_id,
+            connection_id: id,
+            kind,
+            url: String::new(),
+            display_name: None,
+            color: None,
+            read_only: false,
+            shared_in: false,
+            plain_events_only: false,
+            enabled: true,
+            is_default: false,
+            last_synced_at: None,
+        };
+        let sources = calendar_sources(vec![
+            calendar(1, 0, CalendarConnectionKind::Subscription),
+            calendar(3, 1, CalendarConnectionKind::Google),
+            calendar(2, 2, CalendarConnectionKind::Generic),
+        ]);
+        let ids: Vec<_> = sources.iter().map(|source| source.id).collect();
+        assert_eq!(ids, [3, 2, 1]);
     }
 
     fn event(id: i32, day: u32, start: i32, duration: i64, all_day: bool) -> LocalCalendarEvent {
