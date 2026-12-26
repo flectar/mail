@@ -1177,6 +1177,13 @@ of week** in Settings → General → System.
 
 In the week view, a line across today shows the current time.
 
+The filter button beside **Today**, or below it on a phone held upright, chooses
+which calendars every view shows. The button stays marked while any are hidden.
+The choice is kept for the next start and holds on this device alone. Hidden
+calendars still sync and remind you, unlike those you switch off in the
+calendar's sidebar. An event you save in a hidden calendar says so, and **Show**
+brings that calendar back. Importing events into one shows it again.
+
 **Import events…** in the calendar's **⋯** menu takes in the events of a
 calendar file (`.ics`), as other calendars export them, up to 32 MB. Before
 anything is added, it says how many events the file has and how many can't be

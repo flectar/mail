@@ -4926,6 +4926,34 @@ impl CoreMailSource {
             .map_err(|error| error.to_string())
     }
 
+    /// The calendars the calendar's filter hides, as
+    /// [`crate::calendar::LocalCalendarState::agenda_hidden`] has them.
+    pub async fn hidden_calendars(&self) -> Result<std::collections::HashSet<i64>, String> {
+        let hidden = self.core.calendars_out_of_view().await;
+        hidden
+            .map(|ids| {
+                ids.into_iter()
+                    .map(|id| id.unwrap_or(crate::calendar::ON_THIS_DEVICE))
+                    .collect()
+            })
+            .map_err(|error| error.to_string())
+    }
+
+    /// Hide a calendar with the calendar's filter or show it again, or show
+    /// them all with no `id`.
+    pub async fn filter_calendar(&self, id: Option<i64>, shown: bool) -> Result<(), String> {
+        match id {
+            Some(id) => {
+                let id = (id != crate::calendar::ON_THIS_DEVICE).then_some(id);
+                self.core.set_calendar_in_view(id, shown).await
+            }
+            None => self.core.show_calendars_in_view().await,
+        }
+        .map_err(|error| error.to_string())
+    }
+
+    /// Show and sync a calendar, or do neither. One that is shown again
+    /// isn't left to the filter to hide.
     pub async fn set_calendar_enabled(
         &self,
         calendar_id: i64,
@@ -4934,7 +4962,11 @@ impl CoreMailSource {
         self.core
             .set_calendar_enabled(calendar_id, enabled)
             .await
-            .map_err(|error| error.to_string())
+            .map_err(|error| error.to_string())?;
+        if enabled {
+            self.filter_calendar(Some(calendar_id), true).await?;
+        }
+        Ok(())
     }
 
     pub fn cancel_oauth(&self) {
