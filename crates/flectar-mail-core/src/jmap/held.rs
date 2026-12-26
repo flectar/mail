@@ -231,6 +231,11 @@ async fn place(c: &ConnectedClient, email_id: &str) -> Result<Option<Place>> {
     }))
 }
 
+/// Whether the server has Email `email_id`.
+pub(super) async fn exists(c: &ConnectedClient, email_id: &str) -> Result<bool> {
+    Ok(place(c, email_id).await?.is_some())
+}
+
 /// What the server's Email of a draft says of it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Standing {
