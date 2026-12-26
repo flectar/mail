@@ -9,7 +9,7 @@ import { IconButton, LineEdit } from "controls.slint";
 import { WorkspaceMiniHeading } from "workspace-layout.slint";
 import { AppTheme, ControlMetrics, LayoutMetrics, SidebarMetrics } from "../design-system.slint";
 import { TypeScale } from "../typography.slint";
-import { PopupMenu } from "popup-menu.slint";
+import { PopupMenu, PopupMenuSpace } from "popup-menu.slint";
 import { SidebarCount } from "../look-parts.slint";
 import { Icons } from "../look.slint";
 
@@ -686,7 +686,7 @@ export component SidebarSectionHeader inherits SidebarRowSurface {
 
     status-popup := PopupWindow {
         x: 4px;
-        y: root.height + 2px;
+        y: PopupMenuSpace.clear-y(root.height + 2px, self.height, root.absolute-position.y, 0px);
         // On a desktop it may reach over the message list; in a phone drawer
         // it stays inside the drawer.
         width: root.touch-mode ? root.width - 8px : max(300px, root.width - 8px);

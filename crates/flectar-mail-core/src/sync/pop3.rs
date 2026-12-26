@@ -9,12 +9,13 @@
 //! before then drops the connection instead, which leaves the mailbox as it
 //! was.
 
+use super::body_failures::{self, BodyFailure};
 use super::engine::{
     PriorityFetchCmd, RestoreRequest, SyncCmd, SyncCtx, caught_up, check_interval,
     current_settings, set_state, set_state_error, set_throttled, wait_for_turn,
 };
 use super::ingest::{self, Delivery, Importer};
-use super::pacing::{self, Pause};
+use super::pacing::{self, Pause, Wait};
 use crate::accounts::credentials::{self, Slot};
 use crate::db::repo::{
     self,
@@ -71,7 +72,7 @@ pub(crate) async fn run(ctx: SyncCtx, mut config: AccountConfig, mut inputs: Inp
     let mut next_sync = Some(Instant::now());
     let mut refused = false;
     // Waits after failures, and while the server can't be used for now.
-    let mut backoff = pacing::Backoff::default();
+    let mut retry = pacing::Retry::default();
     let mut unexplained_refusal = false;
     let mut catch_up = None;
     // Accounts that start together take turns.
@@ -94,7 +95,7 @@ pub(crate) async fn run(ctx: SyncCtx, mut config: AccountConfig, mut inputs: Inp
             let next_check = || interval.map(|interval| Instant::now() + pacing::varied(interval));
             next_sync = match large_step(sync(&ctx, &config, &mut catch_up)).await {
                 Ok(synced) => {
-                    backoff.reset();
+                    retry.reset();
                     refused = false;
                     unexplained_refusal = false;
                     set_state(&ctx, account_id, "idle").await;
@@ -122,7 +123,7 @@ pub(crate) async fn run(ctx: SyncCtx, mut config: AccountConfig, mut inputs: Inp
                     Some(Instant::now() + UNEXPLAINED_RETRY)
                 }
                 Err(Failure::Credentials(message) | Failure::Unexplained(message)) => {
-                    tracing::warn!(account_id, %message, "POP3 sign-in refused");
+                    tracing::warn!(account_id, error = %message, "POP3 sign-in refused");
                     refused = true;
                     set_state(&ctx, account_id, "needs_reauth").await;
                     finish(&mut waiters, Err(message));
@@ -130,15 +131,22 @@ pub(crate) async fn run(ctx: SyncCtx, mut config: AccountConfig, mut inputs: Inp
                 }
                 Err(Failure::Busy(message, kind)) => {
                     // The server can't be used for now. The wait grows while
-                    // that lasts, and a check someone asks for still goes at
-                    // once.
+                    // that lasts, and a check someone asks for doesn't wait
+                    // for its end.
                     let limit = CoreError::RateLimited {
                         service: config.incoming_host.clone(),
                         kind,
                         retry_after: None,
                         detail: message.clone(),
                     };
-                    let pause = Pause::after(backoff.after(&limit), message.clone());
+                    let wait = Wait {
+                        duration: retry
+                            .failed(&limit)
+                            .saturating_duration_since(Instant::now()),
+                        named: false,
+                        limited: true,
+                    };
+                    let pause = Pause::after(wait, message.clone());
                     set_throttled(&ctx, account_id, &pause).await;
                     finish(&mut waiters, Err(message));
                     Some(pause.until)
@@ -150,8 +158,8 @@ pub(crate) async fn run(ctx: SyncCtx, mut config: AccountConfig, mut inputs: Inp
                     ctx.bus.emit(CoreEvent::NetworkState { online: false });
                     finish(&mut waiters, Err(message));
                     // Never later than the next check would be.
-                    let retry = Instant::now() + backoff.after(&error).duration;
-                    Some(next_check().map_or(retry, |check| check.min(retry)))
+                    let due = retry.failed(&error);
+                    Some(next_check().map_or(due, |check| check.min(due)))
                 }
             };
             next_sync = respect_login_delay(&ctx, account_id, next_sync).await;
@@ -168,14 +176,29 @@ pub(crate) async fn run(ctx: SyncCtx, mut config: AccountConfig, mut inputs: Inp
                 None | Some(SyncCmd::Shutdown) => return,
                 Some(SyncCmd::SyncNow { complete }) => {
                     waiters.extend(complete);
-                    next_sync = Some(Instant::now());
+                    next_sync = Some(next_sync.map_or_else(Instant::now, |at| retry.sooner(at)));
+                }
+                // An account whose password was refused, or that checks only
+                // when asked, goes on waiting. Each check opens a connection
+                // of its own.
+                Some(SyncCmd::NetworkBack) => {
+                    if !refused && let Some(at) = next_sync {
+                        next_sync = Some(retry.sooner(at));
+                        next_sync = respect_login_delay(&ctx, account_id, next_sync).await;
+                    }
                 }
                 // Bodies are stored with each message.
                 Some(SyncCmd::RunActions | SyncCmd::FetchBody { .. }) => {}
             },
             read = inputs.reads.recv() => match read {
                 None => return,
-                Some(PriorityFetchCmd::Body(_)) => {}
+                Some(PriorityFetchCmd::Body(message_id)) => {
+                    if let Err(error) = large_step(read_body(&ctx, &config, message_id)).await {
+                        tracing::warn!(account_id, message_id, %error, "a POP3 message's body could not be read");
+                        let failure = BodyFailure::of(&error);
+                        body_failures::release_all(&ctx, account_id, [message_id], failure).await;
+                    }
+                }
                 Some(PriorityFetchCmd::Attachment { complete, .. }) => {
                     let _ = complete.send(Err(
                         "attachments of POP3 mail are read from the stored message".into(),
@@ -201,7 +224,7 @@ pub(crate) async fn run(ctx: SyncCtx, mut config: AccountConfig, mut inputs: Inp
                 }
                 config.settings = inputs.settings.borrow_and_update().clone();
                 if !refused {
-                    next_sync = Some(Instant::now());
+                    next_sync = Some(next_sync.map_or_else(Instant::now, |at| retry.sooner(at)));
                 }
             },
             () = wake => {}
@@ -1045,7 +1068,15 @@ async fn store(
     let arrival = candidate.news.arrival(reached);
     let live = candidate.news.live(reached);
     // Rules on any header read them from the original (#238).
-    let header_fields = arrival.then(|| crate::mime::header_fields(&raw));
+    let header_fields = if arrival {
+        let names = ctx
+            .db
+            .read(move |conn| crate::rules::header_names(conn, account_id))
+            .await?;
+        Some(crate::mime::header_fields(&raw, &names))
+    } else {
+        None
+    };
     drop(raw);
     let calendar_events = ingest::calendar_parts(&parsed);
     let path_string = path.to_string_lossy().into_owned();
@@ -1059,8 +1090,10 @@ async fn store(
             // A message the account already has stays where it is, such as
             // the Sent copy of mail the user sent to themselves.
             if let Some(message_id) = parsed.headers.message_id.as_deref()
-                && let Some(existing) = repo::messages::by_message_id(tx, account_id, message_id)?
+                && let Some(existing) =
+                    repo::messages::of_server_message(tx, account_id, message_id, false, None)?
             {
+                repo::sent_drafts::note_arrived(tx, existing.id)?;
                 repo::pop3::record_matched(tx, account_id, &uidl, size, sent_at, existing.id, now)?;
                 repo::pop3::record_retrieved(tx, account_id, &uidl, signed_in_at)?;
                 return Ok(None);
@@ -1104,9 +1137,11 @@ async fn store(
                             headers: header_fields,
                             text: parsed.text.clone(),
                             attachments_known: true,
+                            keywords: Vec::new(),
                         },
                     )?
                 } else {
+                    crate::ignored_mail::found(tx, imported.message_id)?;
                     Default::default()
                 };
                 if !sorted.unwanted {
@@ -1148,6 +1183,8 @@ async fn store(
         tracing::warn!(account_id, message_id, %error, "could not record a POP3 message's invitations");
     }
     ctx.bus.emit(CoreEvent::MailUpdated { thread_ids });
+    // A copy of what may have gone out proves that it did.
+    crate::queue::arrived::end_sends(ctx, account_id).await;
     if !fresh.is_empty() {
         ctx.bus.emit(CoreEvent::MailNew {
             account_id,
@@ -1155,6 +1192,15 @@ async fn store(
         });
     }
     Ok(())
+}
+
+/// Store the body of a message that was stored without one, from its
+/// original, which is downloaded again if it isn't on this device either.
+async fn read_body(ctx: &SyncCtx, config: &AccountConfig, message_id: i64) -> Result<()> {
+    if !super::stored_body::has_original(ctx, message_id).await? {
+        restore(ctx, config, message_id).await?;
+    }
+    super::stored_body::store(ctx, message_id).await
 }
 
 /// Download a stored message's original again after its file went missing

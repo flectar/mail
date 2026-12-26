@@ -2,8 +2,10 @@
 
 use std::borrow::Cow;
 
+use crate::contact_name;
 use crate::error::Result;
-use crate::models::{ContactRecord, ContactValue};
+use crate::jscontact::name;
+use crate::models::{ContactName, ContactRecord, ContactValue};
 use base64::Engine;
 use sha2::{Digest, Sha256};
 
@@ -23,6 +25,15 @@ pub fn usable_email(value: &str) -> bool {
         && value.parse::<lettre::Address>().is_ok()
 }
 
+/// Whether an escaped "r" with `rest` after it is half of a line end that a
+/// server wrote as `\r\n`. The rules know no such escape, only `\n` for a
+/// line break (RFC 5545 section 3.3.11, RFC 6350 section 3.4). On its own an
+/// escaped "r" stays a letter, as in a path whose backslashes a server left
+/// unescaped.
+pub(crate) fn escaped_line_end(rest: &str) -> bool {
+    rest.starts_with("\\n") || rest.starts_with("\\N")
+}
+
 pub(crate) fn unescape(value: &str) -> String {
     let mut out = String::with_capacity(value.len());
     let mut chars = value.chars();
@@ -30,6 +41,7 @@ pub(crate) fn unescape(value: &str) -> String {
         if ch == '\\' {
             match chars.next() {
                 Some('n' | 'N') => out.push('\n'),
+                Some('r') if escaped_line_end(chars.as_str()) => {}
                 Some(ch) => out.push(ch),
                 None => out.push('\\'),
             }
@@ -72,10 +84,18 @@ fn categories(text: &str) -> String {
         .join(",")
 }
 
-/// N for a display name the app does not split into its parts. Clients that
-/// show N rather than FN then show the same name.
-fn structured_name(name: &str) -> String {
-    format!(";{};;;", escape(name))
+/// The document with a name that has no parts in N's given name as well, for
+/// address books whose other clients may show N and not FN. `None` for one
+/// with parts, and when only an address or a number stands in for the name.
+pub(crate) fn name_as_given(document: &str) -> Result<Option<String>> {
+    let mut record = parse(document)?;
+    record.clear_stand_in_name();
+    let full = record.name.clone();
+    match &mut record.details.name_parts {
+        Some(parts) if parts.is_empty() && !full.is_empty() => parts.given = full,
+        _ => return Ok(None),
+    }
+    update(document, &record).map(Some)
 }
 
 pub(crate) fn split_escaped(value: &str, delimiter: char) -> Vec<&str> {
@@ -304,8 +324,18 @@ fn serialized_lines(record: &ContactRecord, uid: &str, version: &str) -> Vec<Cow
         format!("VERSION:{version}").into(),
         format!("UID:{}", escape(uid)).into(),
         format!("FN:{}", escape(display_name)).into(),
-        // N is mandatory in vCard 3.0.
-        format!("N:{}", structured_name(display_name)).into(),
+        // N is mandatory in vCard 3.0, and empty for a name without parts.
+        format!(
+            "N:{}",
+            name::value(
+                record
+                    .details
+                    .name_parts
+                    .as_ref()
+                    .unwrap_or(&Default::default())
+            )
+        )
+        .into(),
     ];
     for (name, values) in [
         ("EMAIL", &record.details.emails),
@@ -342,6 +372,17 @@ fn serialized_lines(record: &ContactRecord, uid: &str, version: &str) -> Vec<Cow
     }
     lines.push("END:VCARD".into());
     lines
+}
+
+fn name_in(lines: &[Cow<'_, str>]) -> ContactName {
+    name::line_of(lines)
+        .map(|index| name::read(&lines[index]))
+        .unwrap_or_default()
+}
+
+/// The parts of the name of a card.
+pub fn name_parts(input: &str) -> ContactName {
+    name_in(&unfold(input))
 }
 
 pub fn parse(input: &str) -> Result<ContactRecord> {
@@ -403,6 +444,7 @@ pub fn parse(input: &str) -> Result<ContactRecord> {
         account_ids: Vec::new(),
         is_managed: true,
     };
+    record.details.name_parts = Some(name_in(&lines));
     for line in lines {
         let Some((head, raw)) = split_line(&line) else {
             continue;
@@ -702,9 +744,8 @@ fn describes_value(parameter: &str) -> bool {
 }
 
 /// A line's head for an edited value that replaces its own. DERIVED stays
-/// when the new value is still derived: a name edit rewrites FN and N
-/// together, and RFC 9554 section 4.4 has clients edit the properties a
-/// derived one comes from rather than the derived one.
+/// when the new value is still what the other properties give: RFC 9554
+/// section 4.4 has clients edit those rather than the derived one.
 fn edited_head(head: &str, still_derived: bool) -> String {
     let mut parts = head_parts(head).into_iter();
     let property = parts.next().unwrap_or_default();
@@ -719,7 +760,9 @@ fn edited_head(head: &str, still_derived: bool) -> String {
 
 /// Change only edited properties. Untouched structured values, parameters,
 /// extension properties, and photos survive the round trip, and so do the
-/// JSPROP lines of untouched properties.
+/// JSPROP lines of untouched properties. The full name and each part of the
+/// name are properties of their own here, and a record that doesn't say what
+/// the parts are leaves them alone.
 pub fn update(existing: &str, record: &ContactRecord) -> Result<String> {
     let before = parse(existing)?;
     let mut lines: Vec<String> = unfold(existing)
@@ -727,9 +770,17 @@ pub fn update(existing: &str, record: &ContactRecord) -> Result<String> {
         .map(|s| s.into_owned())
         .collect();
     let version3 = lines.iter().any(|l| l.eq_ignore_ascii_case("VERSION:3.0"));
-    let has_n = lines
-        .iter()
-        .any(|line| property_name(line).is_some_and(|n| n.eq_ignore_ascii_case("N")));
+    let name_line = name::line_of(&lines);
+    let edited_name = record
+        .details
+        .name_parts
+        .as_ref()
+        .filter(|parts| before.details.name_parts.as_ref() != Some(*parts))
+        .map(|parts| match name_line {
+            Some(index) => name::edit(&lines[index], parts),
+            None => (!parts.is_empty()).then(|| format!("N:{}", name::value(parts))),
+        })
+        .unwrap_or_default();
     // Work with original occurrence indexes until every replacement is applied.
     let mut replacements = std::collections::HashMap::<usize, Option<String>>::new();
     let mut additions = Vec::new();
@@ -780,11 +831,24 @@ pub fn update(existing: &str, record: &ContactRecord) -> Result<String> {
             escape(new)
         };
         if let Some((index, line)) = selected {
-            // An FN without an N to derive from is the name as typed.
-            let head = edited_head(
-                split_line(line).map_or(name, |(head, _)| head),
-                name == "FN" && has_n,
-            );
+            let head = split_line(line).map_or(name, |(head, _)| head);
+            // One put together in another way that only followed its parts
+            // wasn't typed by anyone either.
+            let followed = || match (&before.details.name_parts, &record.details.name_parts) {
+                (Some(old), Some(parts)) => {
+                    contact_name::follow(&before.name, old, parts) == record.name
+                }
+                _ => false,
+            };
+            let derived = name == "FN"
+                && contains_ascii_case(head, "DERIVED")
+                && (edited_name
+                    .as_deref()
+                    .or(name_line.map(|index| lines[index].as_str()))
+                    .and_then(name::derived)
+                    .is_some_and(|derived| derived == *new)
+                    || followed());
+            let head = edited_head(head, derived);
             replacements.insert(
                 index,
                 (!new.is_empty() || name == "FN").then(|| format!("{head}:{value}")),
@@ -847,17 +911,13 @@ pub fn update(existing: &str, record: &ContactRecord) -> Result<String> {
             }
         }
     }
-    if before.name != record.name
-        && let Some((index, line)) = lines
-            .iter()
-            .enumerate()
-            .find(|(_, line)| property_name(line).is_some_and(|n| n.eq_ignore_ascii_case("N")))
-    {
-        let head = edited_head(split_line(line).map_or("N", |(head, _)| head), true);
-        replacements.insert(
-            index,
-            Some(format!("{head}:{}", structured_name(&record.name))),
-        );
+    if let Some(line) = edited_name {
+        match name_line {
+            Some(index) => {
+                replacements.insert(index, Some(line));
+            }
+            None => additions.push(line),
+        }
     }
     // A JSPROP line patches the card its vCard converts to (RFC 9555
     // section 3.2.1). One that patches a property this edit rewrote or
@@ -867,6 +927,15 @@ pub fn update(existing: &str, record: &ContactRecord) -> Result<String> {
         .keys()
         .filter_map(|&index| crate::jscontact::converted_path(&lines[index]))
         .collect::<Vec<_>>();
+    let rewrites = |pointer: &[String]| {
+        rewritten
+            .iter()
+            .any(|path| pointer.starts_with(path) || (pointer == ["name"] && path[0] == "name"))
+    };
+    let renamed = replacements
+        .keys()
+        .any(|&index| Some(index) == name_line && replacements[&index].is_some());
+    let mut name_dropped = false;
     let mut output = Vec::new();
     for (index, line) in lines.drain(..).enumerate() {
         // Rendering ends every line itself; a trailing empty line would add a
@@ -874,9 +943,10 @@ pub fn update(existing: &str, record: &ContactRecord) -> Result<String> {
         if line.is_empty() {
             continue;
         }
-        if crate::jscontact::jsprop_pointer(&line)
-            .is_some_and(|pointer| rewritten.iter().any(|path| pointer.starts_with(path)))
+        if let Some(pointer) = crate::jscontact::jsprop_pointer(&line)
+            && rewrites(&pointer)
         {
+            name_dropped |= pointer[0] == "name";
             continue;
         }
         if line.eq_ignore_ascii_case("END:VCARD") {
@@ -888,7 +958,21 @@ pub fn update(existing: &str, record: &ContactRecord) -> Result<String> {
             None => output.push(Cow::Owned(line)),
         }
     }
-    Ok(render(output))
+    let document = render(output);
+    if !(renamed && name_dropped) {
+        return Ok(document);
+    }
+    // What the parts of the name that stay hold besides N, such as how they
+    // sound.
+    let kept = name::kept(existing, &document);
+    let mut lines = unfold(&document);
+    let end = lines
+        .iter()
+        .position(|line| line.eq_ignore_ascii_case("END:VCARD"))
+        .unwrap_or(lines.len());
+    lines.splice(end..end, kept.into_iter().map(Cow::Owned));
+    lines.retain(|line| !line.is_empty());
+    Ok(render(lines))
 }
 
 #[cfg(test)]
@@ -902,6 +986,23 @@ mod tests {
         assert_eq!(parsed.email, "ada@example.test");
         assert_eq!(parsed.company, "Analytical Engines");
         assert!(parsed.postal_address.contains("London"));
+    }
+
+    #[test]
+    fn escaped_line_ends_leave_no_stray_r() {
+        let notes = |note: &str| {
+            let card = format!(
+                "BEGIN:VCARD\r\nVERSION:3.0\r\nUID:ada\r\nFN:Ada\r\nNOTE:{note}\r\nEND:VCARD\r\n"
+            );
+            parse(&card).unwrap().notes
+        };
+        assert_eq!(
+            notes(r"Door code 1234\r\n\r\nRing twice\r\NThen wait"),
+            "Door code 1234\n\nRing twice\nThen wait"
+        );
+        // On its own it stays a letter, and an escaped backslash stays text.
+        assert_eq!(notes(r"C:\reports"), "C:reports");
+        assert_eq!(notes(r"Ends in \\r\\n"), r"Ends in \r\n");
     }
 
     #[test]
@@ -964,13 +1065,17 @@ mod tests {
         assert_eq!(converted["emails"]["e1"]["example.com:origin"], "manual");
         assert!(converted.get("vCardProps").is_none());
 
-        // A rewritten property keeps none of what patched its old value.
+        // A rewritten address keeps none of what patched its old value.
         let mut record = parse(&removed).unwrap();
         record.details.emails[0].value = "ada@example.org".into();
         record.name = "Ada King".into();
+        let renamed = update(&removed, &record).unwrap();
+        assert!(renamed.contains("FN:Ada King\r\nN:;Ada;;;\r\n"));
+        assert!(renamed.contains("name/example.com"));
+        record.details.name_parts.as_mut().unwrap().surname = "King".into();
         let rewritten = update(&removed, &record).unwrap();
         assert!(!rewritten.contains("emails/e1"));
-        assert!(!rewritten.contains("name/example.com"));
+        assert!(rewritten.contains("JSPROP;JSPTR=\"name/example.com:script\":\"latin\""));
         assert!(rewritten.contains("EMAIL;PROP-ID=e1:ada@example.org"));
         assert!(rewritten.contains("JSPROP;JSPTR=\"example.com:tier\":1"));
     }
@@ -1001,9 +1106,92 @@ mod tests {
         record.name = "Ada King".into();
         record.tags = "Friends, Family".into();
         let renamed = update(card, &record).unwrap();
-        assert!(renamed.contains("FN:Ada King\r\nN:;Ada King;;;\r\n"));
+        // The full name and its parts are properties of their own.
+        assert!(renamed.contains("FN:Ada King\r\nN:Lovelace;Ada;;;\r\n"));
         assert!(renamed.contains("CATEGORIES:Friends,Family\r\n"));
-        assert!(serialize(&record, "new").contains("N:;Ada King;;;\r\n"));
+        record.details.name_parts.as_mut().unwrap().surname = "King".into();
+        let renamed = update(card, &record).unwrap();
+        assert!(renamed.contains("FN:Ada King\r\nN:King;Ada;;;\r\n"));
+        assert!(serialize(&record, "new").contains("FN:Ada King\r\nN:King;Ada;;;\r\n"));
+        // A name without parts gets none of its own accord.
+        record.details.name_parts = Some(ContactName::default());
+        let whole = serialize(&record, "new");
+        assert!(whole.contains("FN:Ada King\r\nN:;;;;\r\n"));
+        assert_eq!(
+            name_as_given(&whole).unwrap(),
+            Some(whole.replace("N:;;;;", "N:;Ada King;;;"))
+        );
+        assert_eq!(name_as_given(&renamed).unwrap(), None);
+        record.details.name_parts = None;
+        assert_eq!(
+            parse(&update(card, &record).unwrap())
+                .unwrap()
+                .details
+                .name_parts,
+            parse(card).unwrap().details.name_parts
+        );
+    }
+
+    #[test]
+    fn a_name_edit_writes_the_changed_parts_and_adds_a_missing_n() {
+        let card = "BEGIN:VCARD\r\nVERSION:4.0\r\nUID:p\r\nFN:Dr. Ana García López\r\nN;ALTID=1;LANGUAGE=es:García,López;Ana;María;Dr.;;López;\r\nN;ALTID=1;PHONETIC=ipa:x;y;;;\r\nX-PHONETIC-FIRST-NAME:Ana\r\nEND:VCARD\r\n";
+        let mut record = parse(card).unwrap();
+        let parts = record.details.name_parts.as_mut().unwrap();
+        assert_eq!(
+            (parts.surname.as_str(), parts.second_surname.as_str()),
+            ("García", "López")
+        );
+        parts.given = "Eva".into();
+        record.name = "Dr. Eva García López".into();
+        assert_eq!(
+            update(card, &record).unwrap(),
+            card.replace("FN:Dr. Ana", "FN:Dr. Eva")
+                .replace(";Ana;María", ";Eva;María")
+        );
+
+        let bare = "BEGIN:VCARD\r\nVERSION:4.0\r\nUID:p\r\nFN:Ada King\r\nEND:VCARD\r\n";
+        let mut record = parse(bare).unwrap();
+        assert_eq!(record.details.name_parts, Some(ContactName::default()));
+        assert_eq!(update(bare, &record).unwrap(), bare);
+        let parts = record.details.name_parts.as_mut().unwrap();
+        parts.given = "Ada".into();
+        parts.surname = "King".into();
+        assert_eq!(
+            update(bare, &record).unwrap(),
+            bare.replace("END:", "N:King;Ada;;;\r\nEND:")
+        );
+    }
+
+    #[test]
+    fn a_new_card_without_a_name_has_no_name_parts_either() {
+        let mut record =
+            parse("BEGIN:VCARD\nVERSION:4.0\nUID:p\nFN:\nEMAIL:ada@example.test\nEND:VCARD")
+                .unwrap();
+        assert_eq!(record.name, "ada@example.test");
+        assert!(serialize(&record, "new").contains("N:;;;;\r\n"));
+        let stand_in = serialize(&record, "new");
+        assert_eq!(name_as_given(&stand_in).unwrap(), None);
+        record.name = "Ada".into();
+        assert!(serialize(&record, "new").contains("FN:Ada\r\nN:;;;;\r\n"));
+    }
+
+    #[test]
+    fn a_derived_name_that_follows_its_parts_stays_derived() {
+        let card = "BEGIN:VCARD\r\nVERSION:4.0\r\nUID:p\r\nFN;DERIVED=TRUE:Ada Lovelace Jr.\r\nN:Lovelace;Ada;;;Jr.\r\nEND:VCARD\r\n";
+        let mut record = parse(card).unwrap();
+        record.details.name_parts.as_mut().unwrap().surname = "King".into();
+        record.name = "Ada King Jr.".into();
+        let edited = update(card, &record).unwrap();
+        assert!(
+            edited.contains("FN;DERIVED=TRUE:Ada King Jr.\r\n"),
+            "{edited}"
+        );
+        record.name = "Ada, Countess of Lovelace".into();
+        let typed = update(card, &record).unwrap();
+        assert!(
+            typed.contains("FN:Ada\\, Countess of Lovelace\r\n"),
+            "{typed}"
+        );
     }
 
     #[test]
@@ -1185,6 +1373,7 @@ mod tests {
         assert_eq!(record.postal_address, "12 St James Sq, London");
         assert_eq!(record.notes, "a=b");
         record.name = "Ada King".into();
+        record.details.name_parts.as_mut().unwrap().surname = "King".into();
         record.company = "Engines Ltd".into();
         record.postal_address = "1 New Rd, London".into();
         record.notes = "c=3Dd".into();
@@ -1193,7 +1382,7 @@ mod tests {
         for line in [
             // FN stays derived from the N that changes with it.
             "FN;DERIVED=TRUE:Ada King",
-            "N:;Ada King;;;",
+            "N;SORT-AS=,Ada;JSCOMPS=\";1;0\":King;Ada;;;",
             "ORG:Engines Ltd",
             "ADR;GEO=\"geo:51.5,-0.13\";TYPE=home:;;1 New Rd\\, London;;;;",
             "NOTE:c=3Dd",
@@ -1204,7 +1393,13 @@ mod tests {
         assert_eq!(reread.name, "Ada King");
         assert_eq!(reread.postal_address, "1 New Rd, London");
         assert_eq!(reread.notes, "c=3Dd");
-        // Without an N, a derived FN becomes the name as typed.
+        // A full name that no longer is what N gives is the name as typed.
+        let mut typed = parse(card).unwrap();
+        typed.name = "The Countess".into();
+        let edited = update(card, &typed).unwrap();
+        assert!(edited.contains("\r\nFN:The Countess\r\n"), "{edited}");
+        assert!(edited.contains(":Lovelace;Ada;;;\r\n"), "{edited}");
+        // So is one without an N.
         let card = "BEGIN:VCARD\r\nVERSION:4.0\r\nUID:p\r\nFN;DERIVED=TRUE:Analytical Engines\r\nEND:VCARD\r\n";
         let mut record = parse(card).unwrap();
         record.name = "Engines Ltd".into();

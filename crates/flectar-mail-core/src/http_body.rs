@@ -130,4 +130,46 @@ mod tests {
         assert_eq!(single_line_excerpt("one two three", 7), "one two…");
         assert_eq!(single_line_excerpt("abcdefgh", 4), "abcd…");
     }
+
+    /// Google's servers send a large response in many data frames, each
+    /// followed by an empty one. h2 before 0.4.21 gave up after a hundred
+    /// empty ones, so large attachments never arrived (#1549).
+    #[tokio::test]
+    async fn issue_1549_a_large_response_with_an_empty_frame_after_each_data_frame_arrives_whole() {
+        use hyper::body::Bytes;
+
+        const FRAME: usize = 16 * 1024;
+        const LENGTH: usize = 200 * FRAME;
+
+        let sent = Bytes::from_iter((0..LENGTH).map(|at| (at / FRAME) as u8 ^ at as u8));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}/", listener.local_addr().unwrap());
+        let content = sent.clone();
+        let server = tokio::spawn(async move {
+            let (socket, _) = listener.accept().await.unwrap();
+            let mut connection = h2::server::handshake(socket).await.unwrap();
+            while let Some(Ok((_, mut respond))) = connection.accept().await {
+                let response = hyper::Response::new(());
+                let mut stream = respond.send_response(response, false).unwrap();
+                for start in (0..LENGTH).step_by(FRAME) {
+                    let data = content.slice(start..start + FRAME);
+                    stream.send_data(data, false).unwrap();
+                    stream.send_data(Bytes::new(), false).unwrap();
+                }
+                stream.send_data(Bytes::new(), true).unwrap();
+            }
+        });
+
+        let client = crate::net::tls::client_builder()
+            .no_proxy()
+            .http2_prior_knowledge()
+            // So that a stall fails instead of hanging.
+            .timeout(std::time::Duration::from_secs(60))
+            .build()
+            .unwrap();
+        let response = client.get(url).send().await.unwrap();
+        let received = bytes(response, LENGTH, "large response").await.unwrap();
+        assert!(received == sent, "{} of {LENGTH} bytes", received.len());
+        server.abort();
+    }
 }

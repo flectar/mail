@@ -40,6 +40,8 @@ pub(super) struct Gmail {
     pub(super) refusing: BTreeSet<String>,
     /// A request to change one of these meets a server error.
     pub(super) breaking: BTreeSet<String>,
+    /// The next change goes through, and meets a server error afterwards.
+    pub(super) loses_answer: bool,
     /// How many requests go through before the minute's quota is spent.
     pub(super) quota: Option<usize>,
     pub(super) listed: Listed,
@@ -268,6 +270,9 @@ impl Gmail {
         };
         for id in &ids {
             self.change(id, on, off);
+        }
+        if std::mem::take(&mut self.loses_answer) {
+            return refusal(502, "badGateway");
         }
         (200, json!({}))
     }

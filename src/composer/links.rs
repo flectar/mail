@@ -81,10 +81,7 @@ impl ComposeSession {
                 ),
                 Err(error) => {
                     if let Some(host) = session.host() {
-                        host.ui().set_notice(
-                            UiMessage::detail("Could not add attachments: {}", error),
-                            true,
-                        );
+                        host.ui().set_notice(not_attached_notice(&error), true);
                     }
                 }
             }
@@ -125,7 +122,7 @@ impl ComposeSession {
                 state: LinkState::Uploading(Arc::clone(&observer)),
                 _import: file.import,
             });
-            self.count_attaching(true);
+            self.count_own_files(true);
             let core = core.clone();
             let path = file.path.clone();
             let request: documents::DocumentFuture<_> = Box::pin(async move {
@@ -144,7 +141,7 @@ impl ComposeSession {
                     }
                     return;
                 }
-                session.count_attaching(false);
+                session.count_own_files(false);
                 session.link_finished(id, shared.and_then(|shared| shared));
             });
         }
@@ -215,11 +212,15 @@ impl ComposeSession {
         let Ok(index) = usize::try_from(index) else {
             return;
         };
-        let removed = {
+        let (removed, links) = {
             let mut links = self.links.borrow_mut();
-            (index < links.len()).then(|| links.remove(index))
+            let removed = (index < links.len()).then(|| links.remove(index));
+            (removed, links.len())
         };
         let Some(file) = removed else {
+            // The original's files that couldn't be fetched show after the links.
+            self.drop_failed_original(index - links);
+            self.refresh_links();
             return;
         };
         match file.state {
@@ -230,7 +231,8 @@ impl ComposeSession {
         self.refresh_links();
     }
 
-    /// Shows the files sent by link, and how far along those on their way are.
+    /// Shows the files sent by link, and how far along those on their way are, then the files
+    /// of a forwarded message that couldn't be fetched.
     pub(super) fn refresh_links(&self) {
         let (Some(composers), Some(host)) = (self.composers(), self.host()) else {
             return;
@@ -281,8 +283,19 @@ impl ComposeSession {
                     name: file.name.as_str().into(),
                     detail,
                     failed,
+                    attached: false,
                 }
             })
+            .chain(
+                self.failed_originals()
+                    .into_iter()
+                    .map(|(name, error)| ComposeLink {
+                        name: name.into(),
+                        detail: error.into(),
+                        failed: true,
+                        attached: true,
+                    }),
+            )
             .collect::<Vec<_>>();
         host.ui().set_links(ModelRc::new(VecModel::from(rows)));
     }
@@ -308,6 +321,15 @@ impl ComposeSession {
                     session.link_timer.stop();
                 }
             });
+    }
+
+    /// The files sent by link, and which of them are up.
+    pub(super) fn link_states(&self) -> Vec<(u64, bool)> {
+        self.links
+            .borrow()
+            .iter()
+            .map(|file| (file.id, matches!(file.state, LinkState::Shared(_))))
+            .collect()
     }
 
     /// The first file that couldn't go up, which the message can't be sent with.

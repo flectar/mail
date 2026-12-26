@@ -1,6 +1,7 @@
 //! Android integration used by platform/android. The Kotlin/Java activity and
 //! JNI services live in that shell; this module only holds what the shared
 //! application needs at runtime.
+use flectar_mail_core::connectivity::Report;
 use flectar_mail_core::models::AppIcon;
 use std::{
     path::PathBuf,
@@ -217,10 +218,20 @@ pub fn set_app_active(active: bool) {
     if active {
         crate::motion::system_changed();
         crate::notifications::app_became_active();
+        follow_network_in_front();
         let _ = slint::invoke_from_event_loop(crate::notifications::ui::came_to_front);
+        let _ = slint::invoke_from_event_loop(crate::composer::app_came_back);
     } else {
+        follow_network_in_front();
         crate::notifications::app_left_the_front();
+        let _ = slint::invoke_from_event_loop(crate::composer::app_left_the_front);
     }
+}
+
+/// The activity was stopped: it isn't on the screen any more, where Android
+/// may end the app without a word.
+pub fn app_was_hidden() {
+    let _ = slint::invoke_from_event_loop(crate::composer::app_was_hidden);
 }
 
 /// Whether the activity is in front of the user.
@@ -254,6 +265,36 @@ pub(crate) fn connection_metered() -> Option<bool> {
     METERED.get().map(|read| read())
 }
 
+static NETWORK: super::network_watch::NetworkWatch = super::network_watch::NetworkWatch::new();
+
+/// Supply the bridge to NetworkWatch.java, once: it registers the callback of
+/// ConnectivityManager for the default network (`true`) or takes it back, and
+/// says whether that worked.
+pub fn configure_network_watch(register: impl Fn(bool) -> bool + Send + Sync + 'static) {
+    NETWORK.configure(register);
+}
+
+/// ConnectivityManager told of the default network: its number, and whether
+/// it is metered. `None` when there is none.
+pub fn network_changed(network: Option<(u64, bool)>) {
+    NETWORK.told(Report {
+        available: Some(network.is_some()),
+        // Nothing is known of what the next one costs.
+        metered: network.map(|(_, metered)| metered),
+        network: network.map(|(network, _)| network),
+    });
+}
+
+/// Pass on what Android tells of the network from now on, in place of the
+/// window before.
+pub(crate) fn follow_network(reported: impl Fn(Report) + Send + Sync + 'static) {
+    NETWORK.follow(reported, app_is_active, super::metered::cost);
+}
+
+fn follow_network_in_front() {
+    NETWORK.register(app_is_active, super::metered::cost);
+}
+
 type ReduceMotion = Box<dyn Fn() -> bool + Send + Sync>;
 
 static REDUCE_MOTION: OnceLock<ReduceMotion> = OnceLock::new();
@@ -285,6 +326,15 @@ pub fn configure_system_swipes(takes: impl Fn(f32) -> bool + Send + Sync + 'stat
     let _ = SYSTEM_SWIPES.set(Box::new(takes));
 }
 
+type NavigationButtons = Box<dyn Fn() -> bool + Send + Sync>;
+
+static NAVIGATION_BUTTONS: OnceLock<NavigationButtons> = OnceLock::new();
+
+/// Supply the bridge to FlectarActivity.navigationHasButtons, once.
+pub fn configure_navigation_buttons(shown: impl Fn() -> bool + Send + Sync + 'static) {
+    let _ = NAVIGATION_BUTTONS.set(Box::new(shown));
+}
+
 /// Android has a Back of its own, which takes the swipes from its edges. The
 /// app can have seen all of a quick one by then, so the rows ask whose it is.
 pub(crate) fn watch_edge_swipes(app: &crate::AppWindow) {
@@ -298,6 +348,11 @@ pub(crate) fn watch_edge_swipes(app: &crate::AppWindow) {
             };
             takes(x * app.window().scale_factor())
         });
+    // Its Back can be a button too, in the bar at the end of the screen. The
+    // window asks as that bar changes its height, which it does from buttons
+    // to gestures as well.
+    app.global::<crate::WindowChrome>()
+        .on_end_has_buttons(|| NAVIGATION_BUTTONS.get().is_some_and(|shown| shown()));
 }
 
 /// The schemes Android makes from the wallpaper, a light one and a dark one.

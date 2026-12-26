@@ -1,6 +1,9 @@
 use crate::error::{CoreError, Result};
 use crate::models::{MailProtocol, Provider};
 
+/// Reading, changing and sending a Google account's mail.
+pub(crate) const GMAIL_SCOPE: &str = "https://mail.google.com/";
+
 /// Incremental-consent scope for Google Calendar (CalDAV access). Not in
 /// the default GOOGLE scopes: mail-only accounts should not be asked for it.
 pub const GOOGLE_CALENDAR_SCOPE: &str = "https://www.googleapis.com/auth/calendar";
@@ -64,7 +67,7 @@ pub const GOOGLE: OAuthProviderConfig = OAuthProviderConfig {
     token_url: "https://oauth2.googleapis.com/token",
     // Gmail's permanent-delete endpoint requires the full mail scope. Existing
     // gmail.modify grants must be reauthorized before deletion can succeed.
-    scopes: &["https://mail.google.com/", "openid", "email", "profile"],
+    scopes: &[GMAIL_SCOPE, "openid", "email", "profile"],
     client_id_env: "FLECTAR_GOOGLE_DESKTOP_CLIENT_ID",
     client_secret_env: "FLECTAR_GOOGLE_DESKTOP_CLIENT_SECRET",
 };
@@ -296,11 +299,41 @@ pub fn uses_bundled_credentials(provider: Provider) -> bool {
     resolve_credentials(provider).is_ok_and(|(client_id, _)| client_id == bundled)
 }
 
+/// An app registration at Microsoft for the test on this thread, until it is
+/// dropped. The configured ones count for the whole process, and every core that
+/// starts sets them.
+#[cfg(test)]
+pub(crate) struct TestRegistration;
+
+#[cfg(test)]
+thread_local! {
+    static TEST_REGISTRATION: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+#[cfg(test)]
+impl TestRegistration {
+    pub(crate) fn new() -> Self {
+        TEST_REGISTRATION.set(true);
+        Self
+    }
+}
+
+#[cfg(test)]
+impl Drop for TestRegistration {
+    fn drop(&mut self) {
+        TEST_REGISTRATION.set(false);
+    }
+}
+
 /// Resolve the OAuth registration used for a new authorization or token
 /// refresh. User-entered settings win, followed by credentials compiled into
 /// the application, followed by the documented Flectar Mail runtime variables.
 pub fn resolve_credentials(provider: Provider) -> Result<(String, Option<String>)> {
     for_provider(provider).ok_or_else(|| CoreError::Auth("provider does not use oauth".into()))?;
+    #[cfg(test)]
+    if provider == Provider::Microsoft && TEST_REGISTRATION.get() {
+        return Ok(("22222222-3333-4444-8555-666666666666".into(), None));
+    }
     if let Some(entry) = configured()
         .read()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -458,6 +491,27 @@ mod tests {
 
     #[test]
     fn resolve_uses_configured_values_and_clears() {
+        const CHILD: &str = "FLECTAR_TEST_CONFIGURED_CREDENTIALS";
+        if std::env::var_os(CHILD).is_none() {
+            // The registration is process-wide, and every core that another
+            // test starts sets it. So this runs in a process of its own.
+            let output = std::process::Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    "oauth::providers::tests::resolve_uses_configured_values_and_clears",
+                    "--nocapture",
+                ])
+                .env(CHILD, "1")
+                .output()
+                .unwrap();
+            let stdout = String::from_utf8_lossy(&output.stdout);
+            assert!(
+                output.status.success() && stdout.contains("1 passed"),
+                "{stdout}\n{}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+            return;
+        }
         // Explicit settings always win, including in a release build that has
         // an official registration compiled into it.
         set_configured(

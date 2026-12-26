@@ -137,6 +137,9 @@ impl Mail {
             let body = serde_json::from_slice(&body).unwrap_or_default();
             return Ok(vec![Ok(Answer { status, body })]);
         }
+        if status.is_server_error() {
+            return Err(refused(status));
+        }
         if status != StatusCode::OK {
             // It may be over one of them. The next try has fewer.
             return Err(CoreError::Exchange(format!(

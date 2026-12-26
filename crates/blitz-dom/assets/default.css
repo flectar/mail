@@ -17,8 +17,8 @@
  * spec's bidi rendering section rather than Gecko's internal pseudo-classes
  * (:-moz-dir-attr-rtl and friends), which this engine's selector parser
  * does not know: it dropped these rules, and the dir attribute did nothing.
- * dir=auto keeps its isolation but not the content-based direction, which
- * needs bidi analysis no selector can express.
+ * The content-based direction of dir=auto and bdi is supplied by
+ * presentational_hints.rs. Isolation is independent of that direction.
  */
 
 [dir="ltr" i] {
@@ -227,15 +227,14 @@ output {
     unicode-bidi: isolate;
 }
 
-/* We need the "bdo:-moz-has-dir-attr" bit because "bdo" has lower
-   specificity than the ":-moz-has-dir-attr" selector above. */
+/* Match the dir rules above with enough specificity to override them. */
 bdo,
-bdo:-moz-has-dir-attr {
+bdo[dir] {
     unicode-bidi: isolate-override;
 }
 
-textarea:-moz-dir-attr-like-auto,
-pre:-moz-dir-attr-like-auto {
+textarea[dir="auto" i],
+pre[dir="auto" i] {
     unicode-bidi: plaintext;
 }
 

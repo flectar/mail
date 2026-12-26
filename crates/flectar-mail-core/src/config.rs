@@ -32,6 +32,20 @@ impl Paths {
         ))
     }
 
+    /// Where the log goes, by each system's own rules: with the state of XDG's
+    /// base directories, which names logs, in the Library's Logs, which the
+    /// Mac's Console reads, or in Windows' local data, which doesn't roam.
+    #[cfg(desktop)]
+    pub fn log_dir() -> Option<PathBuf> {
+        if cfg!(target_os = "macos") {
+            dirs::home_dir().map(|home| home.join("Library/Logs/Flectar Mail"))
+        } else if cfg!(target_os = "windows") {
+            dirs::data_local_dir().map(|data| data.join("flectar-mail").join("logs"))
+        } else {
+            dirs::state_dir().map(|state| state.join("flectar-mail"))
+        }
+    }
+
     pub fn new(data_dir: PathBuf, cache_dir: PathBuf) -> Self {
         Self {
             data_dir,

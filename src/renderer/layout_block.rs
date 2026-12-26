@@ -93,6 +93,7 @@ fn paint(
         ),
         build_email_font_ctx(),
         colors,
+        &super::Repeated::default(),
     )?;
     // The pictures it holds came in as it was read.
     email.document.drain_pending_updates();
@@ -124,7 +125,7 @@ fn paint(
     painter.render(
         |scene| {
             paint_scene_cached(
-                &mut cpu_scene::CpuScene(scene),
+                &mut cpu_scene::CpuScene(scene, &mut Default::default()),
                 &mut email.document,
                 f64::from(painted_scale),
                 physical_width,

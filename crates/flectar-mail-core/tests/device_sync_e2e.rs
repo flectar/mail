@@ -1251,10 +1251,29 @@ async fn an_imap_message_scheduled_on_one_device_waits_on_the_other() {
         .await
         .unwrap();
     let moved = send_at + 3_600_000;
+    let mut events = phone.bus.subscribe();
     phone
         .reschedule_send(phone_action, phone_draft, moved)
         .await
         .unwrap();
+    // The phone's own windows hear of the new time at once (#1397).
+    let phone_thread: i64 = phone
+        .db
+        .read(move |conn| {
+            Ok(conn.query_row(
+                "SELECT thread_id FROM messages WHERE id = ?1",
+                [phone_draft],
+                |row| row.get(0),
+            )?)
+        })
+        .await
+        .unwrap();
+    assert!(
+        std::iter::from_fn(|| events.try_recv().ok()).any(|event| matches!(
+            event,
+            CoreEvent::MailUpdated { thread_ids } if thread_ids == [phone_thread]
+        ))
+    );
     phone.device_sync_run().await.unwrap();
     laptop.device_sync_run().await.unwrap();
     assert_eq!(laptop.scheduled_sends().await.unwrap()[0].send_at, moved);

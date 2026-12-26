@@ -1409,6 +1409,19 @@ async fn fails_and_is_read_later(code: Option<&str>) {
     let before = mailbox.requests("GetItem").len();
     mailbox.mend_item("e-1");
     assert_eq!(error(&sync(&db, &client, &connection).await), failed);
+    // A calendar without a name isn't called by its id.
+    let name = |name: Option<&'static str>| {
+        db.write(move |conn| {
+            conn.execute("UPDATE calendars SET display_name = ?1", [name])?;
+            Ok(())
+        })
+    };
+    name(None).await.unwrap();
+    assert_eq!(
+        Some(error(&sync(&db, &client, &connection).await).as_str()),
+        failed.strip_prefix("Calendar: ")
+    );
+    name(Some("Calendar")).await.unwrap();
     assert_eq!(read(before), "");
     wait(&db).await;
     let synced = sync(&db, &client, &connection).await;

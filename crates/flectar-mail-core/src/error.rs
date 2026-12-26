@@ -36,9 +36,10 @@ pub enum CoreError {
     ImapParse(String),
     #[error("jmap error: {0}")]
     Jmap(String),
-    /// The server doesn't let this account make the change (RFC 8620
-    /// section 5.3, `forbidden`). Asking again mostly gets the same answer,
-    /// though Stalwart also gives it to a change that meets another one.
+    /// The server doesn't let this account make the change, or can't take it
+    /// as it is (RFC 8620 section 5.3, such as `forbidden` and `overQuota`).
+    /// Asking again mostly gets the same answer, though Stalwart also gives
+    /// it to a change that meets another one.
     #[error("jmap error: {0}")]
     JmapRefused(String),
     #[error("pop3 error: {0}")]
@@ -59,6 +60,10 @@ pub enum CoreError {
     NeedsSendPermission(crate::SendPermission),
     #[error("send status uncertain: {0}")]
     SendUncertain(String),
+    /// The server holds the draft to send it, as another app asked. Nothing
+    /// went out, and trying again gets no further until that is called off.
+    #[error("Another app has scheduled this message. Cancel it there to send it from here.")]
+    ScheduledElsewhere,
     #[error("smtp error: {0}")]
     Smtp(String),
     #[error("tls error: {0}")]
@@ -88,6 +93,9 @@ pub enum CoreError {
     CardDav(String),
     #[error("not found: {0}")]
     NotFound(String),
+    /// The account with this address has no folder that archived mail goes to.
+    #[error("not found: no archive folder")]
+    NoArchive(String),
     /// The folders the mail is in, or was to go to, don't allow the action
     /// (see [`crate::repo::rights`]). Nothing changed.
     #[error("{}", .0.not_allowed())]
@@ -135,6 +143,7 @@ impl CoreError {
             CoreError::Exchange(_) | CoreError::ExchangeRefused(_) => "exchange",
             CoreError::NeedsSendPermission(_) => "needs_send_permission",
             CoreError::SendUncertain(_) => "send_uncertain",
+            CoreError::ScheduledElsewhere => "scheduled_elsewhere",
             CoreError::Smtp(_) | CoreError::SmtpAuthPolicy { .. } => "smtp",
             CoreError::Tls(_)
             | CoreError::CertificateNameMismatch(_)
@@ -146,7 +155,7 @@ impl CoreError {
             CoreError::Mime(_) => "mime",
             CoreError::CalDav(_) => "caldav",
             CoreError::CardDav(_) => "carddav",
-            CoreError::NotFound(_) => "not_found",
+            CoreError::NotFound(_) | CoreError::NoArchive(_) => "not_found",
             CoreError::NotAllowed(_) => "not_allowed",
             CoreError::Offline => "offline",
             CoreError::NotConnected(error) => error.code(),

@@ -171,10 +171,17 @@ impl Marks {
     }
 }
 
+/// The most messages [`Client::with_message_id`] returns.
+pub(crate) const SAME_ID_MOST: usize = 16;
+
 impl Client {
     /// Gives each of `items`, by its id, its marks, in that order. An item
     /// whose update needs its change key gets it read and is updated again.
-    pub(crate) async fn mark_items(&self, items: &[(String, Marks)]) -> Result<Vec<Outcome<()>>> {
+    /// Returns what the answer names each one by from then on.
+    pub(crate) async fn mark_items(
+        &self,
+        items: &[(String, Marks)],
+    ) -> Result<Vec<Outcome<Option<ItemRef>>>> {
         let keyed = |(id, marks): &(String, Marks), change_key| {
             let id = id.clone();
             (ItemRef { id, change_key }, *marks)
@@ -216,7 +223,7 @@ impl Client {
         Ok(outcomes)
     }
 
-    async fn update(&self, items: &[(ItemRef, Marks)]) -> Result<Vec<Outcome<()>>> {
+    async fn update(&self, items: &[(ItemRef, Marks)]) -> Result<Vec<Outcome<Option<ItemRef>>>> {
         let changes = items
             .iter()
             .map(|(item, marks)| {
@@ -239,7 +246,7 @@ impl Client {
         );
         let answer = self.call(&operation, CHANGES_LIMIT).await?;
         let messages = self.response_messages(&answer, items.len())?;
-        Ok(messages.iter().map(super::mail::outcome).collect())
+        Ok(messages.iter().map(changed_item).collect())
     }
 
     /// The change keys of the items `ids`, in that order.
@@ -269,13 +276,13 @@ impl Client {
     }
 
     /// Moves the items `ids` to `folder`, in that order, and returns the id
-    /// each has there, as Exchange gives a moved item a new one. A server
-    /// may leave one out, as for a move to another mailbox.
+    /// and version each has there, as Exchange gives a moved item new ones. A
+    /// server may leave one out, as for a move to another mailbox.
     pub(crate) async fn move_items(
         &self,
         ids: &[String],
         folder: FolderRef<'_>,
-    ) -> Result<Vec<Outcome<Option<String>>>> {
+    ) -> Result<Vec<Outcome<Option<ItemRef>>>> {
         // ReturnNewItemIds came with Exchange 2010 SP1.
         let operation = format!(
             concat!(
@@ -290,13 +297,7 @@ impl Client {
         );
         let answer = self.call(&operation, CHANGES_LIMIT).await?;
         let messages = self.response_messages(&answer, ids.len())?;
-        Ok(messages
-            .iter()
-            .map(|message| {
-                super::mail::outcome(message)?;
-                Ok(first_item(message).and_then(|item| super::mail::id_of(item, "ItemId")))
-            })
-            .collect())
+        Ok(messages.iter().map(changed_item).collect())
     }
 
     /// Deletes the items `ids` for good, in that order. Unread mail goes
@@ -371,7 +372,7 @@ impl Client {
             ),
             id = xml::escape(message_id)
         );
-        self.find(folder, &restriction, 16).await
+        self.find(folder, &restriction, SAME_ID_MOST).await
     }
 
     /// The first `limit` items of `folder` that `restriction` keeps, by
@@ -680,10 +681,9 @@ impl Client {
     /// to wait, as a busy server asks, to try again, for a failure that
     /// passes, or that asking again gets the same answer.
     pub(crate) fn refusal(&self, problem: Problem) -> CoreError {
-        if TRANSIENT.contains(&problem.code()) {
-            return CoreError::Network(self.error(problem).to_string());
-        }
+        let passes = TRANSIENT.contains(&problem.code());
         match self.error(problem) {
+            CoreError::Exchange(message) if passes => CoreError::Network(message),
             CoreError::Exchange(message) => CoreError::ExchangeRefused(message),
             other => other,
         }
@@ -766,6 +766,18 @@ pub(crate) struct Saved {
     pub(crate) read: bool,
     pub(crate) flagged: bool,
     pub(crate) received_ms: Option<i64>,
+}
+
+/// What the answer to a change names the item by, if it does.
+fn changed_item(message: &Element) -> Outcome<Option<ItemRef>> {
+    super::mail::outcome(message)?;
+    let id = first_item(message).and_then(|item| item.child("ItemId"));
+    Ok(id.and_then(|id| {
+        Some(ItemRef {
+            id: id.attribute("Id")?.to_owned(),
+            change_key: id.attribute("ChangeKey").map(str::to_owned),
+        })
+    }))
 }
 
 /// The first item a response message holds.

@@ -35,6 +35,9 @@ export global WindowChrome {
     // navigation. The pages run on under it, and what ends one, its last row or
     // a foot, keeps this much clear.
     in property <length> end-inset;
+    // Whether that bar has buttons, not just a line for the system's gestures
+    // (src/platform/android.rs).
+    pure callback end-has-buttons() -> bool;
     // The same, or how far the on-screen keyboard reaches up while it's open.
     // The dialogs end above it, and so does a page with a foot below its
     // fields, as the composer. What scrolls to the page's end needs only the
@@ -101,6 +104,21 @@ export global WindowChrome {
     callback title-bar-gesture(string, length, length);
     // Rust mirrors the control geometry for Windows non-client hit-testing.
     callback geometry-changed();
+}
+
+// The ground of the buttons in the system's bar at the end of the screen, over a
+// page that scrolls on under them. Android gives them the window's color at 80 %
+// in a window it draws itself, and leaves it to one that draws its own.
+export component EndButtonsGround inherits Rectangle {
+    in property <color> page;
+
+    visible: self.height > 0px && WindowChrome.end-has-buttons();
+    height: WindowChrome.end-inset;
+    background: root.page.with-alpha(0.8);
+    clip: true;
+    accessible-role: none;
+
+    @children
 }
 
 // Measures how far the window controls reach into the element it fills.

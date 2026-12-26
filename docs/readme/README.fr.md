@@ -408,7 +408,7 @@ Flectar Mail est en cours de développement et n’est pas encore stable. Les ve
 | --- | --- | --- |
 | Linux x64 et arm64 | AppImage, `.deb` pour Debian/Ubuntu, `.rpm` pour Fedora/openSUSE/RHEL 10 ou paquet Flatpak | Nécessite un trousseau compatible Secret Service. Le Flatpak est une version de test à installer manuellement, pas encore disponible sur Flathub. |
 | Windows x64 et arm64 | Installateur `.exe` ou ZIP | Préversions non signées |
-| macOS 14+ (Apple silicon ou Intel) | DMG ou ZIP de l’application | Préversions avec signature ad hoc, non notariées |
+| macOS 14+ (Apple silicon ou Intel) | DMG ou ZIP de l’application | Signé avec un Developer ID et notarié par Apple |
 | Android 8.0+ (arm64) | [Google Play](https://play.google.com/store/apps/details?id=com.flectar.mail) ou APK signé | Préversions, versions stables et Google Play partagent une même identité d’application. |
 | iOS 17+ (iPhone et iPad) | `.ipa` non signé | À installer avec AltStore, SideStore ou Sideloadly et votre identifiant Apple. |
 | HarmonyOS et OpenHarmony | [Portage communautaire](../../platform/ohos/README.md) par [springmin](https://github.com/springmin) | Ne fait pas partie des publications GitHub ; à compiler à partir des sources. |

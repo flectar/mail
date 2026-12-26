@@ -1,0 +1,150 @@
+--- a/crates/cosmic-text/src/buffer_line.rs
++++ b/crates/cosmic-text/src/buffer_line.rs
+@@ -8,6 +8,18 @@
+     Align, Attrs, AttrsList, Cached, Ellipsize, FontSystem, Hinting, LayoutLine, LayoutRunIter,
+     LineEnding, ShapeLine, Shaping, Wrap,
+ };
++
++/// The base direction for one paragraph, independent of its alignment.
++#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
++pub enum Direction {
++    /// Infer the level from the first strong character (UAX #9 P2–P3).
++    #[default]
++    Auto,
++    /// Use paragraph level zero.
++    LeftToRight,
++    /// Use paragraph level one, even for an empty paragraph.
++    RightToLeft,
++}
+
+ /// A line (or paragraph) of text that is shaped and laid out
+ #[derive(Clone, Debug)]
+@@ -16,6 +28,7 @@
+     ending: LineEnding,
+     attrs_list: AttrsList,
+     align: Option<Align>,
++    direction: Direction,
+     shape_opt: Cached<ShapeLine>,
+     layout_opt: Cached<Vec<LayoutLine>>,
+     shaping: Shaping,
+@@ -37,6 +50,7 @@
+             ending,
+             attrs_list,
+             align: None,
++            direction: Direction::Auto,
+             shape_opt: Cached::Empty,
+             layout_opt: Cached::Empty,
+             shaping,
+@@ -58,6 +72,7 @@
+         self.ending = ending;
+         self.attrs_list = attrs_list;
+         self.align = None;
++        self.direction = Direction::Auto;
+         self.shape_opt.set_unused();
+         self.layout_opt.set_unused();
+         self.shaping = shaping;
+@@ -135,6 +150,22 @@
+         }
+     }
+
++    /// The base direction used when shaping this paragraph.
++    pub const fn direction(&self) -> Direction {
++        self.direction
++    }
++
++    /// Set the paragraph level before bidi resolution. A change invalidates
++    /// both shaping and layout, including the shape of paired punctuation.
++    pub fn set_direction(&mut self, direction: Direction) -> bool {
++        if self.direction == direction {
++            return false;
++        }
++        self.direction = direction;
++        self.reset_shaping();
++        true
++    }
++
+     /// Get the Text alignment
+     pub const fn align(&self) -> Option<Align> {
+         self.align
+@@ -190,6 +221,7 @@
+         // To preserve line endings, it moves to the new line
+         self.ending = LineEnding::None;
+         new.align = self.align;
++        new.direction = self.direction;
+         new
+     }
+
+@@ -218,12 +250,13 @@
+                 .shape_opt
+                 .take_unused()
+                 .unwrap_or_else(ShapeLine::empty);
+-            line.build(
++            line.build_with_direction(
+                 font_system,
+                 &self.text,
+                 &self.attrs_list,
+                 self.shaping,
+                 tab_width,
++                self.direction,
+             );
+             self.shape_opt.set_used(line);
+             self.layout_opt.set_unused();
+@@ -306,6 +339,7 @@
+             ending: LineEnding::None,
+             attrs_list: AttrsList::new(&Attrs::new()),
+             align: None,
++            direction: Direction::Auto,
+             shape_opt: Cached::Empty,
+             layout_opt: Cached::Empty,
+             shaping: Shaping::Advanced,
+--- a/crates/cosmic-text/src/shape.rs
++++ b/crates/cosmic-text/src/shape.rs
+@@ -1333,6 +1333,25 @@
+         shaping: Shaping,
+         tab_width: u16,
+     ) {
++        self.build_with_direction(
++            font_system,
++            line,
++            attrs_list,
++            shaping,
++            tab_width,
++            crate::Direction::Auto,
++        );
++    }
++
++    pub(crate) fn build_with_direction(
++        &mut self,
++        font_system: &mut FontSystem,
++        line: &str,
++        attrs_list: &AttrsList,
++        shaping: Shaping,
++        tab_width: u16,
++        direction: crate::Direction,
++    ) {
+         // Clear stale ellipsis span so it gets recomputed with the current attrs.
+         // Without this, reusing a ShapeLine from a previous text (via Cached::Unused)
+         // would keep an ellipsis shaped with the old attrs.
+@@ -1345,13 +1364,17 @@
+         cached_spans.clear();
+         cached_spans.extend(spans.drain(..).rev());
+
+-        let bidi = unicode_bidi::BidiInfo::new(line, None);
+-        let rtl = if bidi.paragraphs.is_empty() {
+-            false
+-        } else {
+-            bidi.paragraphs[0].level.is_rtl()
++        let level = match direction {
++            crate::Direction::Auto => None,
++            crate::Direction::LeftToRight => Some(unicode_bidi::Level::ltr()),
++            crate::Direction::RightToLeft => Some(unicode_bidi::Level::rtl()),
+         };
++        let bidi = unicode_bidi::BidiInfo::new(line, level);
++        let rtl = bidi.paragraphs.first().map_or_else(
++            || direction == crate::Direction::RightToLeft,
++            |para| para.level.is_rtl(),
++        );
+
+         log::trace!("Line {}: '{}'", if rtl { "RTL" } else { "LTR" }, line);
+
+         for para_info in &bidi.paragraphs {

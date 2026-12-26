@@ -105,7 +105,8 @@ impl EventEditorPatch {
 fn sanitize_html(html: &str) -> String {
     ammonia::Builder::default()
         .add_tags(["u", "s"])
-        .add_generic_attributes(["style"])
+        // The direction chosen for a paragraph, which its text may not show by itself.
+        .add_generic_attributes(["style", "dir"])
         .attribute_filter(|_, name, value| {
             if name == "style" {
                 let safe = value
@@ -653,7 +654,7 @@ fn description(component: &Component, google: bool) -> Option<String> {
 /// Whether the event gives its description in another, formatted form too,
 /// which makes DESCRIPTION plain text (RFC 5545 section 3.2.1, RFC 9073
 /// section 6.5).
-fn has_alternative(component: &Component) -> bool {
+pub(super) fn has_alternative(component: &Component) -> bool {
     component.own_lines().any(|line| {
         property_is(line, &["X-ALT-DESC", "STYLED-DESCRIPTION"])
             || split_prop(line).is_some_and(|(key, params, _)| {
@@ -1748,6 +1749,24 @@ mod tests {
             )
             .is_err()
         );
+    }
+
+    #[test]
+    fn a_description_keeps_the_direction_of_each_paragraph() {
+        let raw = RAW.replace("SUMMARY:Plan", "SUMMARY:Plan\r\nDESCRIPTION:Agenda\\nNotes");
+        let html = "<div dir=\"rtl\">Agenda</div>\
+                    <div dir=\"ltr\" style=\"text-align:right\">Notes</div>";
+        let saved = apply(
+            &raw,
+            "test",
+            None,
+            &EventEditorPatch {
+                html: Some(html.into()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(read(&saved, "test", None).html.as_deref(), Some(html));
     }
 
     #[test]

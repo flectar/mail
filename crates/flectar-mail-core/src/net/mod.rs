@@ -2,18 +2,25 @@
 //! carries a session before and after TLS, and each account's TLS trust.
 
 mod address;
+#[cfg(test)]
+#[path = "../../tests/support/closed_port.rs"]
+mod closed_port;
 mod connect;
 pub(crate) mod dns;
 pub mod metered;
 pub mod proxy;
 pub mod retry_after;
+mod sleep;
 pub mod timeouts;
 pub mod tls;
 
 pub use address::public_ip;
 #[cfg(test)]
-pub(crate) use connect::closed_loopback_port;
+pub(crate) use closed_port::closed_loopback_port;
 pub use connect::connect_tcp;
+#[cfg(test)]
+pub(crate) use sleep::sleep_for;
+pub use sleep::slept;
 
 use std::io;
 use std::net::SocketAddr;
@@ -22,6 +29,24 @@ use std::task::{Context, Poll};
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 use tokio::net::TcpStream;
 use tokio_rustls::client::TlsStream;
+
+/// The error of a request for `path` that a server takes but never answers.
+#[cfg(test)]
+pub(crate) async fn unanswered_request(path: &str) -> reqwest::Error {
+    use tokio::io::AsyncReadExt;
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}/{path}", listener.local_addr().unwrap());
+    let server = tokio::spawn(async move {
+        while let Ok((mut stream, _)) = listener.accept().await {
+            let _ = stream.read(&mut [0; 4096]).await;
+        }
+    });
+    let client = tls::client_builder().no_proxy().build().unwrap();
+    let error = client.get(&url).send().await.unwrap_err();
+    server.abort();
+    assert!(error.to_string().contains(path), "{error}");
+    error
+}
 
 /// A mail protocol connection, unencrypted or protected by TLS.
 #[derive(Debug)]

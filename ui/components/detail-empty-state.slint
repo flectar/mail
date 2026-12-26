@@ -16,6 +16,8 @@ export component DetailEmptyState inherits Rectangle {
     background: transparent;
     min-width: 0px;
     preferred-width: 320px;
+    // The texts have a fixed width, which would keep a layout from filling the pane.
+    max-width: 100000px;
     horizontal-stretch: 1;
 
     VerticalBox {

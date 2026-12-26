@@ -22,7 +22,7 @@ use crate::calendar::parse_ics;
 use crate::error::{CoreError, Result};
 use crate::events::NewEventInfo;
 use crate::models::{
-    Calendar, CalendarChange, CalendarConnectionKind, JmapCalendar, JmapCalendars,
+    Calendar, CalendarChange, CalendarConnectionKind, CalendarEvent, JmapCalendar, JmapCalendars,
 };
 use rusqlite::{Connection, OptionalExtension, params};
 use serde_json::Value;
@@ -484,6 +484,18 @@ pub fn set_event_state(conn: &Connection, connection_id: i64, state: Option<&str
     Ok(())
 }
 
+/// Has the next sync of the account's calendars list them and their events
+/// again, as someone else signs in to its server: which calendars they see,
+/// and what they may do there, may differ, and no change tells of that.
+pub fn list_again(conn: &Connection, account_id: i64) -> Result<()> {
+    conn.execute(
+        "UPDATE calendar_connections SET calendar_state = NULL, event_state = NULL
+         WHERE kind = 'jmap' AND account_id = ?1",
+        [account_id],
+    )?;
+    Ok(())
+}
+
 /// Records that the connection's calendars synced at `at`.
 pub fn synced(conn: &Connection, connection_id: i64, at: i64) -> Result<()> {
     conn.execute(
@@ -523,9 +535,9 @@ pub struct CalendarsPut {
     /// Whether a calendar here is new or gone or reads differently, or an
     /// event moved.
     pub changed: bool,
-    /// Whether the user subscribed to a calendar left out before, whose
-    /// events no change of events tells of.
-    pub widened: bool,
+    /// The calendars that came here, by their ids on the server: new ones,
+    /// and those the user subscribed to that were left out before.
+    pub arrived: HashSet<String>,
     /// The calendars whose default alerts changed, so that the events
     /// taking them read differently.
     pub new_defaults: HashSet<String>,
@@ -601,7 +613,6 @@ pub fn put_calendars(
         .into_iter()
         .map(|calendar| (calendar.url.clone(), calendar))
         .collect();
-    let mut arrived = HashSet::new();
     let mut reordered = HashSet::new();
     for (id, calendar) in after.iter().filter(|(_, calendar)| subscribed(calendar)) {
         let name = calendar["name"].as_str().filter(|name| !name.is_empty());
@@ -627,11 +638,12 @@ pub fn put_calendars(
             put.changed = true;
         }
         let Some(local) = local else {
-            arrived.insert(id.clone());
-            // Known before, so its events were left out.
-            put.widened |= before.contains_key(id);
+            put.arrived.insert(id.clone());
             continue;
         };
+        // What the user may do with its events shows with them.
+        let rights = before.get(id).map(|before| &before["myRights"]);
+        put.changed |= rights.is_some_and(|rights| *rights != calendar["myRights"]);
         // Whether it shows is the user's, which they may have changed on
         // the server from another device.
         let showed = before.get(id).map(visible);
@@ -694,7 +706,7 @@ pub fn put_calendars(
     // Events in no calendar the user subscribed to go, and those whose
     // homes may differ now settle there. A calendar the server hasn't told
     // of yet may be one (see `put_events`).
-    if before == after && leaving.is_empty() && arrived.is_empty() && reordered.is_empty() {
+    if before == after && leaving.is_empty() && put.arrived.is_empty() && reordered.is_empty() {
         return Ok(put);
     }
     let mut uids = HashSet::new();
@@ -711,7 +723,7 @@ pub fn put_calendars(
         }
         let moves = calendar_ids.iter().any(|id| {
             leaving.contains_key(id)
-                || arrived.contains(id)
+                || put.arrived.contains(id)
                 || (calendar_ids.len() > 1 && reordered.contains(id))
         });
         if out_of_view || moves {
@@ -1145,6 +1157,60 @@ pub fn rehome(conn: &Connection, calendar_id: i64) -> Result<bool> {
         settle.uid(uid)?;
     }
     Ok(settle.settled.changed)
+}
+
+/// Marks those of `events` that are private events in someone else's
+/// calendar, of which the server shows the time and nothing of what they
+/// are (draft section 5.7), also when a mail tells more of them. It shows a
+/// team's to its members in full.
+pub fn mark_private(conn: &Connection, events: &mut [CalendarEvent]) -> Result<()> {
+    // None, unless the user opens a shared mailbox.
+    let theirs: HashSet<i64> = conn
+        .prepare_cached(
+            "SELECT c.id FROM calendars c JOIN calendar_connections n ON n.id = c.connection_id
+             WHERE c.shared_in = 1 AND n.kind = 'jmap'",
+        )?
+        .query_map([], |row| row.get(0))?
+        .collect::<rusqlite::Result<_>>()?;
+    let mut statement = conn.prepare_cached(
+        "SELECT EXISTS (
+           SELECT 1 FROM calendar_events e
+           JOIN calendars c ON c.id = e.calendar_id
+           JOIN jmap_calendar_events j
+             ON j.connection_id = c.connection_id AND j.uid = e.ical_uid
+           WHERE e.id = ?1
+             AND COALESCE(json_extract(j.object, '$.privacy'), 'public') <> 'public'
+             AND COALESCE(json_extract(j.object, '$.title'),
+                          json_extract(j.object, '$.description'),
+                          json_extract(j.object, '$.locations'),
+                          json_extract(j.object, '$.participants')) IS NULL)",
+    )?;
+    // The occurrences of a series share its row.
+    let mut known = HashMap::new();
+    for event in events {
+        if !event.calendar_id.is_some_and(|id| theirs.contains(&id)) {
+            continue;
+        }
+        event.private = match known.get(&event.id) {
+            Some(private) => *private,
+            None => {
+                let private = statement.query_row([event.id], |row| row.get(0))?;
+                known.insert(event.id, private);
+                private
+            }
+        };
+    }
+    Ok(())
+}
+
+/// Marks the calendars of the connection as someone else's: those of a
+/// shared mailbox.
+pub fn mark_shared_in(conn: &Connection, connection_id: i64) -> Result<()> {
+    conn.execute(
+        "UPDATE calendars SET shared_in = 1 WHERE connection_id = ?1 AND shared_in = 0",
+        [connection_id],
+    )?;
+    Ok(())
 }
 
 /// What the server has of the events a row shows (see [`Settle`]).
@@ -1876,7 +1942,8 @@ mod tests {
         let theirs = json!({"id": "c", "name": "Theirs", "isSubscribed": false});
         let all = [work.clone(), hidden.clone(), theirs.clone()];
         let put = put_calendars(&conn, &connection, &all, Removed::Unlisted).unwrap();
-        assert!(put.changed && !put.widened);
+        assert!(put.changed);
+        assert_eq!(put.arrived, HashSet::from(["a".to_owned(), "b".to_owned()]));
         let listed = |conn: &Connection| {
             caldav::connection_calendars(conn, connection.id)
                 .unwrap()
@@ -1914,7 +1981,7 @@ mod tests {
         caldav::set_calendar_enabled(&conn, a, false).unwrap();
         let renamed = json!({"id": "a", "name": "Office", "color": "CornflowerBlue"});
         let put = put_calendars(&conn, &connection, &[renamed], Removed::Destroyed(&[])).unwrap();
-        assert!(put.changed && !put.widened);
+        assert!(put.changed && put.arrived.is_empty());
         assert_eq!(listed(&conn)[1], calendar("a", "Office", "#112233", false));
         // The server's color comes back when the user's goes.
         caldav::set_calendar_color(&conn, a, None).unwrap();
@@ -1928,18 +1995,19 @@ mod tests {
         caldav::set_calendar_color(&conn, a, Some("#112233")).unwrap();
         let recolored = json!({"id": "a", "name": "Office", "color": "Red"});
         let put = put_calendars(&conn, &connection, &[recolored], Removed::Destroyed(&[])).unwrap();
-        assert!(put.changed && !put.widened);
+        assert!(put.changed && put.arrived.is_empty());
         assert_eq!(listed(&conn)[1], calendar("a", "Office", "#ff0000", false));
         // Shown on the server from another device, it shows here too.
         let visible = json!({"id": "b", "name": "Hidden", "color": "#ABC", "isVisible": true});
         put_calendars(&conn, &connection, &[visible], Removed::Destroyed(&[])).unwrap();
         assert_eq!(listed(&conn)[0], calendar("b", "Hidden", "#aabbcc", true));
 
-        // Subscribing to one widens what syncs.
+        // One the user subscribes to comes here.
         let subscribed = json!({"id": "c", "name": "Theirs", "isSubscribed": true});
         let put =
             put_calendars(&conn, &connection, &[subscribed], Removed::Destroyed(&[])).unwrap();
-        assert!(put.changed && put.widened);
+        assert!(put.changed);
+        assert_eq!(put.arrived, HashSet::from(["c".to_owned()]));
         // One destroyed goes, and the defaults of its alerts with it.
         let alerts = json!({"k1": {"@type": "Alert", "trigger": {"offset": "-PT10M"}}});
         let alerting =
@@ -1956,6 +2024,45 @@ mod tests {
         put_calendars(&conn, &connection, &[theirs], Removed::Unlisted).unwrap();
         assert!(listed(&conn).is_empty());
         assert_eq!(calendars(&conn, connection.id).unwrap().len(), 1);
+    }
+
+    /// What the user may do with a calendar's events shows with them, so
+    /// rights that change alone have them shown again.
+    #[test]
+    fn a_calendar_whose_rights_change_reads_differently() {
+        let conn = testutil::calendar_conn();
+        offer(&conn, 1, URL, "u1").unwrap();
+        let connection = of_account(&conn, 1).unwrap().unwrap();
+        let put = |rights: Value| {
+            let mut calendar = calendar("a", 1, true);
+            calendar["myRights"] = rights;
+            put_calendars(&conn, &connection, &[calendar], Removed::Unlisted).unwrap()
+        };
+        let own = json!({"mayReadItems": true, "mayWriteOwn": true});
+        assert!(put(own.clone()).changed);
+        assert!(!put(own).changed);
+        let all = json!({"mayReadItems": true, "mayWriteOwn": true, "mayWriteAll": true});
+        // Neither makes it a calendar to read alone.
+        assert!(put(all.clone()).changed);
+        assert!(!put(all).changed);
+    }
+
+    #[test]
+    fn calendars_list_again_for_another_user_of_their_server() {
+        let conn = testutil::calendar_conn();
+        for account in [1, 2] {
+            offer(&conn, account, URL, "team").unwrap();
+            let connection = of_account(&conn, account).unwrap().unwrap();
+            set_calendar_state(&conn, connection.id, "s1").unwrap();
+            set_event_state(&conn, connection.id, Some("s2")).unwrap();
+        }
+        let states = |account: i64| {
+            let connection = of_account(&conn, account).unwrap().unwrap();
+            (connection.calendar_state, connection.event_state)
+        };
+        list_again(&conn, 1).unwrap();
+        assert_eq!(states(1), (None, None));
+        assert_eq!(states(2), (Some("s1".into()), Some("s2".into())));
     }
 
     #[test]
@@ -2161,7 +2268,8 @@ mod tests {
         // One the user subscribed to shows them, another lets them go.
         let came = [calendar("y", 5, false), calendar("z", 4, true)];
         let put = put_calendars(&conn, &connection, &came, Removed::Destroyed(&[])).unwrap();
-        assert!(put.changed && !put.widened);
+        assert!(put.changed);
+        assert_eq!(put.arrived, HashSet::from(["z".to_owned()]));
         assert_eq!(stored(&conn, &connection), ["e9"]);
         let id = rows(&conn, "u9")[0].0;
         assert_eq!(rows(&conn, "u9"), [shown(id, "z", "e9", "Sooner")]);

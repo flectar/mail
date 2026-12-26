@@ -26,6 +26,19 @@ struct Editor {
     labels: Vec<i64>,
     /// The categories the editor shows, by key.
     tabs: Vec<String>,
+    /// The form as it opened.
+    opened: Option<RuleForm>,
+}
+
+/// What the editor's fields hold.
+#[derive(PartialEq)]
+struct RuleForm {
+    name: SharedString,
+    account: i32,
+    matches: i32,
+    stop: bool,
+    conditions: Vec<RuleConditionRow>,
+    actions: Vec<RuleActionRow>,
 }
 
 struct Controller {
@@ -86,6 +99,11 @@ pub(super) fn install(
     ui.on_create(|| with_controller(|controller| controller.open(None)));
     ui.on_edit(|id| with_controller(|controller| controller.open(Some(i64::from(id)))));
     ui.on_close(|| with_controller(|controller| controller.close()));
+    ui.on_unsaved(|| {
+        let mut unsaved = false;
+        with_controller(|controller| unsaved = controller.unsaved());
+        unsaved
+    });
     ui.on_save(|| with_controller(|controller| controller.save()));
     ui.on_delete(|| with_controller(|controller| controller.delete()));
     ui.on_toggle(|id, enabled| {
@@ -116,6 +134,17 @@ pub(super) fn attach(reader: &ReaderRef) {
         .on_create_from_message(move || {
             with_controller(|controller| controller.create_from_message(key));
         });
+}
+
+/// Open the editor on a new rule, without a core to read accounts from.
+#[cfg(all(test, desktop))]
+pub(super) fn show_new_rule(app: &AppWindow) {
+    let choices = Choices {
+        accounts: Vec::new(),
+        folders: Vec::new(),
+        labels: Vec::new(),
+    };
+    with_controller(|controller| controller.show(app, choices, None));
 }
 
 /// Show the rules in Settings, once the core is there.
@@ -273,9 +302,17 @@ impl Controller {
     /// The message menu: Settings opens on a new rule for mail like the
     /// open message, for its mailing list or its sender.
     fn create_from_message(&self, reader: ReaderKey) {
-        let target = crate::reader_host::row(&self.state, reader)
-            .as_ref()
-            .and_then(crate::mail::MailTarget::of);
+        // Asked from a conversation's window while the main one has a rule
+        // open in Settings, whose changes come first.
+        if self.unsaved()
+            && let Some(app) = self.app.upgrade()
+        {
+            app.invoke_open_settings();
+            crate::window_controller::activate(&app, None);
+            app.global::<MailRules>().invoke_leave();
+            return;
+        }
+        let target = crate::reader_host::shown_target(&self.state, reader);
         let core = self.state.borrow().core.clone();
         let (Some(core), Some(target)) = (core, target) else {
             return;
@@ -368,15 +405,19 @@ impl Controller {
         let Some(core) = self.core() else {
             return;
         };
-        let count = ui.get_run_count();
         ui.set_busy(true);
         self.spawn(
             async move { core.run_mail_rule(rule).await },
             move |app, result| {
                 let ui = app.global::<MailRules>();
                 ui.set_busy(false);
+                // Nothing could be done to any of the mail.
+                let result = result.and_then(|run| match &run.failure {
+                    Some(error) if run.changed == 0 && run.refused == 0 => Err(error.to_string()),
+                    _ => Ok(run),
+                });
                 match result {
-                    Ok(action_ids) => crate::undo::ruled(&app, count, action_ids),
+                    Ok(run) => crate::undo::ruled(&app, run),
                     Err(error) => ui.set_error(translated(
                         &app,
                         &UiMessage::detail("Could not run the rule: {}", error),
@@ -474,7 +515,29 @@ impl Controller {
                 })
                 .collect::<Vec<_>>(),
         );
+        drop(editor);
+        self.editor.borrow_mut().opened = Some(self.form(app));
         ui.set_editing(true);
+    }
+
+    fn form(&self, app: &AppWindow) -> RuleForm {
+        let ui = app.global::<MailRules>();
+        RuleForm {
+            name: ui.get_name(),
+            account: ui.get_account(),
+            matches: ui.get_match(),
+            stop: ui.get_stop(),
+            conditions: self.conditions.iter().collect(),
+            actions: self.actions.iter().collect(),
+        }
+    }
+
+    /// Whether the open editor holds something that closing it would lose.
+    fn unsaved(&self) -> bool {
+        self.app.upgrade().is_some_and(|app| {
+            app.global::<MailRules>().get_editing()
+                && self.editor.borrow().opened.as_ref() != Some(&self.form(&app))
+        })
     }
 
     /// Offer what account choice `index` can use: its folders, the labels

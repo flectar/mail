@@ -1,7 +1,10 @@
 //! Local protocol fixtures exercise actual TLS handshakes without external accounts.
+#[path = "support/closed_port.rs"]
+mod closed_port;
 #[path = "support/core.rs"]
 mod test_core;
 
+use closed_port::closed_loopback_port;
 use flectar_mail_core::accounts::credentials::DevelopmentFileCredentialStore;
 use flectar_mail_core::config::Paths;
 use flectar_mail_core::models::*;
@@ -2330,7 +2333,7 @@ async fn a_proxy_that_turns_the_password_down_is_left_alone_for_a_while() {
 
 #[tokio::test]
 async fn a_proxy_that_cannot_be_reached_is_reported_not_bypassed() {
-    let (closed, _reserved) = closed_port().await;
+    let (closed, _port_in_use) = closed_loopback_port();
     own_proxy(
         9_004,
         net::proxy::ProxyKind::Socks5,
@@ -2351,13 +2354,4 @@ async fn a_proxy_that_cannot_be_reached_is_reported_not_bypassed() {
         "{error}"
     );
     net::proxy::set_account(9_004, None);
-}
-
-/// A loopback port nothing listens on, held so no other connection takes it.
-async fn closed_port() -> (u16, impl Sized) {
-    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let address = listener.local_addr().unwrap();
-    let client = tokio::net::TcpStream::connect(address).await.unwrap();
-    let (server, _) = listener.accept().await.unwrap();
-    (address.port(), (client, server))
 }

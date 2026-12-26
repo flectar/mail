@@ -105,6 +105,12 @@ impl<'a> Turn<'a> {
                 .await?;
                 return Err(CoreError::NeedsReauth);
             }
+            // The server saw nothing of them. They wait as they did, and go
+            // out first once it is back.
+            CoreError::NotConnected(_) => {
+                wait_again(self.ctx, &ids).await?;
+                return Err(error);
+            }
             _ => {}
         }
         let tries = |action: &PendingAction| action.attempts + 1;
@@ -122,7 +128,7 @@ impl<'a> Turn<'a> {
             );
         }
         for action in ended {
-            fail_action(self.ctx, action, message.clone()).await?;
+            fail_action(self.ctx, action, &error).await?;
         }
         if let Some(first) = again.first() {
             // At one time, to go out together again.
@@ -140,20 +146,22 @@ impl<'a> Turn<'a> {
             }
             let ids = again.iter().map(|action| action.id).collect::<Vec<_>>();
             let saved = message.clone();
+            let unsure = may_have_run(&error);
             note_each(self.ctx, &ids, move |conn, id| {
+                if unsure {
+                    repo::actions::note_may_have_run(conn, id)?;
+                }
                 repo::actions::bump_attempt(conn, id, retry_at, &saved)
             })
             .await?;
         }
         // Nothing gets through until the account connects again.
-        let answered = matches!(
-            error,
-            CoreError::ImapRefused(_) | CoreError::ExchangeRefused(_)
-        );
-        if !answered && is_connection_failure(&message) {
-            return Err(error);
-        }
-        Ok(())
+        let ends = match error {
+            CoreError::ImapRefused(_) | CoreError::ExchangeRefused(_) => false,
+            CoreError::Network(_) => true,
+            _ => is_connection_failure(&message),
+        };
+        if ends { Err(error) } else { Ok(()) }
     }
 }
 
@@ -225,7 +233,12 @@ pub(crate) async fn put_off<Id: Send + 'static>(
 /// Lets the claimed actions of `on` wait again, as they did.
 pub(crate) async fn release<Id>(ctx: &SyncCtx, on: Vec<Changed<Id>>) -> Result<()> {
     let ids = actions_of(on).into_iter().map(|action| action.id);
-    note_each(ctx, &ids.collect::<Vec<_>>(), |conn, id| {
+    wait_again(ctx, &ids.collect::<Vec<_>>()).await
+}
+
+/// Lets the claimed actions `ids` wait again, as they did.
+pub(super) async fn wait_again(ctx: &SyncCtx, ids: &[i64]) -> Result<()> {
+    note_each(ctx, ids, |conn, id| {
         repo::actions::set_state(conn, id, "pending", None)
     })
     .await

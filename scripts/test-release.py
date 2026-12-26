@@ -62,6 +62,12 @@ def workspace_keys(manifest):
     return found
 
 
+# A git hook sets GIT_DIR and more for what it runs, and with those every git
+# call here would work in the caller's repository.
+for name in [name for name in os.environ if name.startswith("GIT_")]:
+    del os.environ[name]
+
+
 def git(root, *args):
     """Run git in a test repository, away from the user's git configuration."""
     environment = {
@@ -1624,6 +1630,8 @@ for name in {ios_release.LICENSE_FILES!r}:
                 "assert sys.argv[1] == '-archs'\n"
                 "print(os.environ.get('FAKE_ARCHITECTURE', 'arm64'))\n"
             )
+            # An Apple silicon Mac, which can run the app it packages.
+            (tools / "sysctl").write_text("#!/bin/sh\necho 1\n")
             for tool in tools.iterdir():
                 tool.chmod(0o755)
             environment = {**os.environ, "PATH": f"{tools}:{os.environ['PATH']}"}

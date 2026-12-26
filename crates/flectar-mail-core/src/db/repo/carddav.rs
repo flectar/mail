@@ -1,10 +1,11 @@
 //! CardDAV connection, address-book, and remote-object persistence.
 
 use super::contact_entries;
+use crate::caldav::{discovery::belongs_to, lies_in};
 use crate::carddav::discovery::DiscoveredAddressBook;
 use crate::carddav::vcard::{self, Card};
 use crate::error::{CoreError, Result};
-use crate::models::{AddressBook, CardDavConnection, CardDavKind};
+use crate::models::{AddressBook, CardDavConnection, CardDavKind, ContactName};
 use rusqlite::{Connection, OptionalExtension, Row, params};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -30,6 +31,9 @@ pub struct PendingUpload {
     pub deleted: bool,
     pub revision: i64,
     pub document: Option<String>,
+    /// The name parts changed here since the last upload
+    /// (`ContactName::changes`), the only ones Outlook is sent.
+    pub name_changes: u8,
 }
 
 /// The connection kind stored in column `index`.
@@ -80,6 +84,7 @@ fn pending_upload_row(row: &Row<'_>) -> rusqlite::Result<PendingUpload> {
         deleted: row.get(5)?,
         revision: row.get(6)?,
         document: row.get(7)?,
+        name_changes: row.get(8)?,
     })
 }
 
@@ -179,10 +184,12 @@ pub fn disconnect(conn: &Connection, account_id: i64) -> Result<()> {
 /// device when the books go, the account they were kept from, by its address,
 /// and their revisions then: a book of that account, even one added back
 /// under a new id, may link them again (see [`apply_remote`]), and so may its
-/// JMAP cards, which take over those that didn't change here since. Not a
-/// trigger on the address books, since one that reads `accounts` stops a
-/// later step from rebuilding `accounts` the way SQLite documents, as
-/// migrations 15 and 23 did.
+/// JMAP cards, which take over those that didn't change here since. Those in
+/// a book of a shared mailbox that the account opens were kept from the
+/// mailbox, whose cards go with it once it is no longer shared: they must
+/// take over none of the account's own. Not a trigger on the address books,
+/// since one that reads `accounts` stops a later step from rebuilding
+/// `accounts` the way SQLite documents, as migrations 15 and 23 did.
 pub(super) fn note_kept_contacts(conn: &Connection, account_id: i64) -> Result<()> {
     conn.execute(
         "UPDATE contact_entries SET detached_from=(SELECT email FROM accounts WHERE id=?1),
@@ -192,7 +199,33 @@ pub(super) fn note_kept_contacts(conn: &Connection, account_id: i64) -> Result<(
                       WHERE b.account_id=?1)",
         [account_id],
     )?;
+    // Accounts that don't read, as those a start over removes, tell of no
+    // mailbox. They still have to go.
+    for (book, mailbox) in books_of_mailboxes(conn, account_id).unwrap_or_default() {
+        conn.execute(
+            "UPDATE contact_entries SET detached_from=?2
+             WHERE id IN (SELECT entry_id FROM carddav_objects WHERE addressbook_id=?1)",
+            params![book, mailbox],
+        )?;
+    }
     Ok(())
+}
+
+/// The account's address books that belong to a shared mailbox it opens, each
+/// with the mailbox's address.
+fn books_of_mailboxes(conn: &Connection, account_id: i64) -> Result<Vec<(i64, String)>> {
+    let Some(account) = super::accounts::get_config(conn, account_id)? else {
+        return Ok(Vec::new());
+    };
+    let books = list_addressbooks(conn, Some(account_id))?;
+    let mut found = Vec::new();
+    for mailbox in super::accounts::shared_mailboxes_of(conn, &account)? {
+        let owner = [mailbox.email];
+        for book in books.iter().filter(|book| belongs_to(&book.url, &owner)) {
+            found.push((book.id, owner[0].clone()));
+        }
+    }
+    Ok(found)
 }
 
 pub fn upsert_addressbook(
@@ -217,11 +250,13 @@ pub fn upsert_addressbook(
     .map_err(Into::into)
 }
 
-/// Mark missing collections unavailable while retaining documents and pending work.
+/// Mark missing collections unavailable while retaining documents and pending
+/// work. Those in one of the home sets `unread` stay as they are.
 pub fn retain_addressbooks(
     conn: &Connection,
     account_id: i64,
     urls: &std::collections::HashSet<String>,
+    unread: &[String],
 ) -> Result<()> {
     let mut stmt = conn.prepare("SELECT id,url FROM carddav_addressbooks WHERE account_id=?1")?;
     let books = stmt
@@ -230,17 +265,23 @@ pub fn retain_addressbooks(
         })?
         .collect::<rusqlite::Result<Vec<_>>>()?;
     for (id, url) in books {
+        let listed = urls.contains(&url);
+        if !listed && unread.iter().any(|home| lies_in(&url, home)) {
+            continue;
+        }
         conn.execute(
             "UPDATE carddav_addressbooks SET available=?2 WHERE id=?1",
-            params![id, urls.contains(&url)],
+            params![id, listed],
         )?;
     }
     Ok(())
 }
 
+/// Make `addressbook_id` the account's default when it has none that takes
+/// contacts. One that is only unavailable now stays the default.
 pub fn ensure_default(conn: &Connection, account_id: i64, addressbook_id: i64) -> Result<()> {
     let count: i64 = conn.query_row(
-        "SELECT COUNT(*) FROM carddav_addressbooks WHERE account_id=?1 AND is_default=1 AND available=1 AND read_only=0",
+        "SELECT COUNT(*) FROM carddav_addressbooks WHERE account_id=?1 AND is_default=1 AND read_only=0",
         [account_id],
         |r| r.get(0),
     )?;
@@ -259,16 +300,22 @@ pub fn ensure_default(conn: &Connection, account_id: i64, addressbook_id: i64) -
 
 /// Save an account's connection with the address books just discovered on
 /// it. Books the server no longer lists keep their contacts but stop being
-/// available, and the first discovered book becomes the default when no
-/// writable one is.
+/// available, but for those in the home sets `unread`, which didn't say what
+/// they have. The first of the user's own that takes contacts becomes the
+/// default when there is none, or when that is in the home set the
+/// connection kept before the server said which is the user's, `is_own`: the
+/// user could choose only among those there.
 pub fn save_discovery(
     conn: &Connection,
     config: &CardDavConfig,
     books: &[DiscoveredAddressBook],
+    unread: &[String],
+    is_own: bool,
 ) -> Result<()> {
     // Check inside the same transaction. A different provider may have
     // connected while discovery or a browser consent prompt was in flight.
-    if get_config(conn, config.account_id)?.is_some_and(|old| old.kind != config.kind) {
+    let before = get_config(conn, config.account_id)?;
+    if before.as_ref().is_some_and(|old| old.kind != config.kind) {
         return Err(CoreError::Other(
             "Disconnect the current contacts provider first".into(),
         ));
@@ -283,13 +330,30 @@ pub fn save_discovery(
             book.display_name.as_deref(),
             book.read_only,
         )?;
-        first.get_or_insert(id);
+        if !book.shared && !book.read_only && lies_in(&book.url, &config.home_set_url) {
+            first.get_or_insert(id);
+        }
     }
     let urls = books
         .iter()
         .map(|book| book.url.clone())
         .collect::<std::collections::HashSet<_>>();
-    retain_addressbooks(conn, config.account_id, &urls)?;
+    retain_addressbooks(conn, config.account_id, &urls, unread)?;
+    if let Some(before) = before.filter(|before| is_own || before.base_url != config.base_url) {
+        let leaves = list_addressbooks(conn, Some(config.account_id))?
+            .iter()
+            .any(|book| {
+                book.is_default
+                    && lies_in(&book.url, &before.home_set_url)
+                    && !lies_in(&book.url, &config.home_set_url)
+            });
+        if leaves {
+            conn.execute(
+                "UPDATE carddav_addressbooks SET is_default=0 WHERE account_id=?1",
+                [config.account_id],
+            )?;
+        }
+    }
     if let Some(id) = first {
         ensure_default(conn, config.account_id, id)?;
     }
@@ -364,7 +428,8 @@ pub fn has_failed_resources(conn: &Connection, book_id: i64) -> Result<bool> {
 /// books. Conflicts and failed resources wait for the user or the server.
 pub fn pending_uploads(conn: &Connection, account_id: i64) -> Result<Vec<PendingUpload>> {
     let mut stmt = conn.prepare(
-        "SELECT o.id,o.addressbook_id,o.href,o.etag,o.remote_exists,o.deleted,o.revision,e.document
+        "SELECT o.id,o.addressbook_id,o.href,o.etag,o.remote_exists,o.deleted,o.revision,e.document,
+                o.graph_name_changes
          FROM carddav_objects o
          JOIN carddav_addressbooks b ON b.id=o.addressbook_id
          LEFT JOIN contact_entries e ON e.id=o.entry_id
@@ -406,24 +471,40 @@ fn bump_entry_revision(conn: &Connection, entry: Option<i64>) -> Result<()> {
     Ok(())
 }
 
-/// A contact saved on this device when this account previously disconnected.
+/// A contact saved on this device when this account previously disconnected,
+/// or rather one kept from the shared mailbox that the book belongs to by its
+/// address (see [`belongs_to`]), also once the mailbox is gone from this
+/// device.
 pub(super) fn kept_contact(
     conn: &Connection,
     book_id: i64,
     uid: &str,
 ) -> Result<Option<(i64, String)>> {
-    Ok(conn
-        .query_row(
-            "SELECT id,document FROM contact_entries e WHERE uid=?1
-                   AND detached_from=(SELECT a.email FROM carddav_addressbooks b
-                                      JOIN accounts a ON a.id=b.account_id WHERE b.id=?2)
-                                     COLLATE NOCASE
-                   AND NOT EXISTS(SELECT 1 FROM carddav_objects o WHERE o.entry_id=e.id)
-                 ORDER BY id LIMIT 1",
-            params![uid, book_id],
-            |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?)),
-        )
-        .optional()?)
+    let mut statement = conn.prepare_cached(
+        "SELECT e.id,e.document,e.detached_from,b.url,
+                e.detached_from=a.email COLLATE NOCASE
+         FROM contact_entries e
+         JOIN carddav_addressbooks b ON b.id=?2
+         JOIN accounts a ON a.id=b.account_id
+         WHERE e.uid=?1 AND e.detached_from IS NOT NULL
+           AND NOT EXISTS(SELECT 1 FROM carddav_objects o WHERE o.entry_id=e.id)
+         ORDER BY e.id",
+    )?;
+    let mut rows = statement.query(params![uid, book_id])?;
+    let mut from_the_account = None;
+    while let Some(row) = rows.next()? {
+        let entry = (row.get(0)?, row.get(1)?);
+        // On Cyrus the address of a shared book names the account as well.
+        if row.get(4)? {
+            from_the_account.get_or_insert(entry);
+            continue;
+        }
+        let (kept_from, book): (String, String) = (row.get(2)?, row.get(3)?);
+        if belongs_to(&book, &[kept_from]) {
+            return Ok(Some(entry));
+        }
+    }
+    Ok(from_the_account)
 }
 
 /// Apply the server's version of a resource. A pending local change is never
@@ -666,20 +747,28 @@ pub fn forget_object(conn: &Connection, object_id: i64) -> Result<()> {
 }
 
 /// The address book a contact made on this device goes to, with its URL and
-/// its name: the account's default among those it syncs and may change.
+/// its name: the account's default among those it syncs and may change, else
+/// the first in the home set the connection keeps, the user's own.
 pub fn new_contact_book(
     conn: &Connection,
     account_id: i64,
 ) -> Result<Option<(i64, String, Option<String>)>> {
-    Ok(conn
-        .query_row(
-            "SELECT id,url,display_name FROM carddav_addressbooks
-             WHERE account_id=?1 AND enabled=1 AND available=1 AND read_only=0
-             ORDER BY is_default DESC,id LIMIT 1",
-            [account_id],
-            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
-        )
-        .optional()?)
+    let home = get_config(conn, account_id)?
+        .map(|config| config.home_set_url)
+        .filter(|home| !home.is_empty());
+    let mut statement = conn.prepare(
+        "SELECT id,url,display_name,is_default FROM carddav_addressbooks
+         WHERE account_id=?1 AND enabled=1 AND available=1 AND read_only=0
+         ORDER BY is_default DESC,id",
+    )?;
+    let mut books = statement.query([account_id])?;
+    while let Some(book) = books.next()? {
+        let url: String = book.get(1)?;
+        if book.get(3)? || home.as_ref().is_none_or(|home| lies_in(&url, home)) {
+            return Ok(Some((book.get(0)?, url, book.get(2)?)));
+        }
+    }
+    Ok(None)
 }
 
 /// Queue a local contact for upload to the account's default writable address
@@ -718,6 +807,53 @@ pub fn attach_new_contact(conn: &Connection, account_id: i64, entry_id: i64) -> 
     )?;
     bump_entry_revision(conn, Some(entry_id))?;
     Ok(true)
+}
+
+/// As `attach_new_contact`, for a contact made here and not read from a file.
+/// Over CardDAV a name without parts goes up as the given name too, for
+/// clients that show the parts alone.
+pub fn attach_contact_made_here(conn: &Connection, account_id: i64, entry_id: i64) -> Result<bool> {
+    let outlook =
+        get_config(conn, account_id)?.is_some_and(|config| config.kind == CardDavKind::Microsoft);
+    if !outlook && new_contact_book(conn, account_id)?.is_some() {
+        let document: String = conn.query_row(
+            "SELECT document FROM contact_entries WHERE id=?1",
+            [entry_id],
+            |r| r.get(0),
+        )?;
+        if let Some(named) = vcard::name_as_given(&document)? {
+            contact_entries::store(conn, Some(entry_id), &Card::parse(named)?)?;
+        }
+    }
+    attach_new_contact(conn, account_id, entry_id)
+}
+
+/// The server's version of a contact that has no change waiting to upload.
+pub(super) fn server_version(conn: &Connection, entry: i64) -> Result<Option<String>> {
+    Ok(conn
+        .query_row(
+            "SELECT e.document FROM carddav_objects o JOIN contact_entries e ON e.id=o.entry_id
+             WHERE o.entry_id=?1 AND o.dirty=0 AND o.deleted=0 AND o.remote_exists=1",
+            [entry],
+            |r| r.get(0),
+        )
+        .optional()?)
+}
+
+/// Keep `server`, the version this contact had before an edit, beside the
+/// edit for the user to choose. Returns false when it isn't in an address
+/// book here.
+pub(super) fn keep_server_version(conn: &Connection, entry: i64, server: &str) -> Result<bool> {
+    let kept = conn.execute(
+        "UPDATE carddav_objects SET conflict_vcard=?2,conflict_etag=etag,conflict_deleted=0,
+           dirty=1
+         WHERE entry_id=?1 AND deleted=0",
+        params![entry, server],
+    )? > 0;
+    if kept {
+        bump_entry_revision(conn, Some(entry))?;
+    }
+    Ok(kept)
 }
 
 /// Keep one complete version of a conflicting contact. Keeping the local
@@ -783,9 +919,9 @@ pub fn resolve_conflict(
         conn.execute(
             "UPDATE carddav_objects SET etag=conflict_etag,remote_exists=1-conflict_deleted,
                conflict_vcard=NULL,conflict_etag=NULL,conflict_deleted=0,dirty=1,
-               revision=revision+1,last_error=NULL,graph_refused=NULL
+               revision=revision+1,last_error=NULL,graph_refused=NULL,graph_name_changes=?2
              WHERE id=?1",
-            [id],
+            params![id, ContactName::ALL_CHANGES],
         )?;
         return bump_entry_revision(conn, Some(entry));
     }

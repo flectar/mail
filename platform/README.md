@@ -177,9 +177,10 @@ request lints them when it changes Apple code or how every target builds, such
 as the Apple hosts, files named for an Apple system, the manifests, the
 lockfile, build scripts, the toolchain or the lints' own workflow, whose paths
 list in `.github/workflows/apple-lints.yml` says exactly which. Main lints them
-after every merge and release tags before they build, so a break that gets
-past a pull request shows on main and is fixed there. To lint them on a branch,
-run the Apple lints workflow on it by hand.
+after every merge, and a release tag lints them again unless they passed on its
+commit on main, so a break that gets past a pull request shows on main and is
+fixed there. To lint them on a branch, run the Apple lints workflow on it by
+hand.
 
 Android's instrumented tests run its Rust library's Java callbacks on an
 emulator. A pull request runs them when it changes the Android host or the

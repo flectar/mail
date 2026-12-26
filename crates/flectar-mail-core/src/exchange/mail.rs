@@ -196,7 +196,8 @@ pub(crate) struct Item {
     pub(crate) has_attachments: bool,
     pub(crate) importance: Option<Importance>,
     pub(crate) is_draft: bool,
-    /// The version of a remote draft in Microsoft Graph.
+    /// The version the server gives a draft: its change key, over Exchange Web
+    /// Services as in Microsoft Graph.
     pub(crate) graph_draft_key: Option<String>,
     pub(crate) is_read: bool,
     pub(crate) flag: Option<FlagStatus>,
@@ -814,6 +815,10 @@ fn item(message: &Element) -> Outcome<Item> {
         .ok_or_else(|| Problem::malformed("no item"))?;
     let id = id_of(item, "ItemId").ok_or_else(|| Problem::malformed("an item without an id"))?;
     let flag = |text: &str| text == "true";
+    let is_draft = item.text_of("IsDraft").is_some_and(flag);
+    let version = item
+        .child("ItemId")
+        .and_then(|id| id.attribute("ChangeKey"));
     Ok(Item {
         folder_id: id_of(item, "ParentFolderId"),
         item_class: item.text_of("ItemClass").map(str::to_owned),
@@ -828,8 +833,8 @@ fn item(message: &Element) -> Outcome<Item> {
             "High" => Some(Importance::High),
             _ => None,
         }),
-        is_draft: item.text_of("IsDraft").is_some_and(flag),
-        graph_draft_key: None,
+        is_draft,
+        graph_draft_key: version.filter(|_| is_draft).map(str::to_owned),
         is_read: item.text_of("IsRead").is_some_and(flag),
         flag: item
             .grandchild("Flag", "FlagStatus")

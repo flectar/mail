@@ -13,7 +13,8 @@ use crate::models::{
     Address, CalendarEvent, EventAttendee, InvitationCard, InvitationKind, Provider, RsvpEventArgs,
     now_ms,
 };
-use crate::{Core, caldav, calendar};
+use crate::{Core, caldav, calendar, calendar_in, event_edit};
+use std::collections::HashSet;
 
 /// How far ahead the next occurrence of a repeating event is looked for.
 const NEXT_OCCURRENCE_WITHIN_MS: i64 = 400 * 24 * 60 * 60_000;
@@ -358,8 +359,7 @@ impl Core {
 
     /// Answer the invitation a message carries, or with `occurrence` one
     /// occurrence of it, adding it to the calendar first when it isn't
-    /// there. The organizer is told by mail, unless the account only
-    /// receives mail (#252), when the answer stays in the calendar.
+    /// there. The organizer hears of it (see [`Core::rsvp_event`]).
     pub async fn answer_invitation(
         &self,
         message_id: i64,
@@ -367,21 +367,11 @@ impl Core {
         occurrence: Option<i64>,
     ) -> Result<CalendarEvent> {
         let event_id = self.take_invitation(message_id, false, false).await?;
-        let notify = self
-            .db
-            .read(move |conn| {
-                let Some(row) = repo::messages::get_row(conn, message_id)? else {
-                    return Ok(true);
-                };
-                Ok(repo::accounts::get_config(conn, row.account_id)?
-                    .is_none_or(|config| config.sends_mail()))
-            })
-            .await?;
         let args = RsvpEventArgs {
             event_id,
             response: response.to_owned(),
             comment: None,
-            notify,
+            notify: true,
             occurrence,
         };
         self.answer_event(args, Some(message_id)).await
@@ -427,38 +417,50 @@ impl Core {
                 let sender = repo::messages::senders(conn, &[message_id])?
                     .remove(&message_id)
                     .unwrap_or_default();
-                Ok(Some((row.account_id, own, kept_out, sender)))
+                let config = repo::accounts::get_config(conn, row.account_id)?;
+                Ok(Some((row.account_id, own, kept_out, sender, config)))
             })
             .await?;
-        let Some((account_id, own, kept_out, (from, confirmed))) = mail else {
+        let Some((account_id, mut own, kept_out, (from, confirmed), config)) = mail else {
             return Ok(None);
         };
         if cal_account_id.is_some_and(|owner| owner != account_id) {
             return Ok(None);
         }
+        let alone = config.as_ref().is_none_or(|config| config.answers_alone());
         let lookup = uid.clone();
         let occurrence = shown.as_ref().and_then(|shown| shown.named);
-        let mine = own.clone();
         let unconfirmed_text = shown
             .as_ref()
             .and_then(|shown| shown.calendar.clone())
             .filter(|_| !confirmed);
-        let (stored, same_meeting, awaits_trust) = self
+        let (stored, held_by, scheduling, own, same_meeting, awaits_trust) = self
             .calendar_db
             .read(move |conn| {
-                Ok((
-                    repo::calendar::version_about(conn, account_id, &lookup, occurrence)?,
-                    repo::calendar::meeting_rows(conn, account_id, &lookup)?,
-                    match unconfirmed_text {
-                        Some(text) => {
-                            repo::calendar::awaits_trust(conn, account_id, &text, &from, &mine)?
-                        }
-                        None => false,
-                    },
-                ))
+                for calendar in repo::caldav::list_calendars(conn, Some(account_id))? {
+                    if let (_, Some(scheduling)) = calendar_in(conn, Some(calendar.id))? {
+                        event_edit::add_owner(&mut own, &calendar, &scheduling);
+                    }
+                }
+                let mut stored =
+                    repo::calendar::version_about(conn, account_id, &lookup, occurrence)?
+                        .filter(|stored| !stored.deleted);
+                if let Some(stored) = &mut stored {
+                    let event = std::slice::from_mut(&mut stored.event);
+                    repo::jmap_calendars::mark_private(conn, event)?;
+                }
+                let held_in = stored.as_ref().and_then(|stored| stored.event.calendar_id);
+                let (held_by, scheduling) = calendar_in(conn, held_in)?;
+                let same_meeting = repo::calendar::meeting_rows(conn, account_id, &lookup)?;
+                let awaits_trust = match unconfirmed_text {
+                    Some(text) => {
+                        repo::calendar::awaits_trust(conn, account_id, &text, &from, &own)?
+                    }
+                    None => false,
+                };
+                Ok((stored, held_by, scheduling, own, same_meeting, awaits_trust))
             })
             .await?;
-        let stored = stored.filter(|stored| !stored.deleted);
         let Some(mut shown) = shown.or_else(|| Some(Shown::of_event(uid, stored.as_ref()?))) else {
             return Ok(None);
         };
@@ -477,11 +479,24 @@ impl Core {
         }
         let kind = shown.kind;
 
-        let invited_as = shown
+        let invited = shown
             .attendees
             .iter()
-            .find(|attendee| own.contains(&attendee.email))
-            .map(|attendee| attendee.email.clone());
+            .find(|attendee| own.contains(&attendee.email));
+        let owner =
+            config
+                .filter(|config| config.is_shared_mailbox())
+                .map(|config| match invited {
+                    Some(owner) => Address {
+                        name: owner.name.clone(),
+                        email: owner.email.clone(),
+                    },
+                    None => Address {
+                        name: None,
+                        email: config.email,
+                    },
+                });
+        let invited_as = invited.map(|attendee| attendee.email.clone());
         let organized = shown
             .organizer
             .as_ref()
@@ -570,7 +585,7 @@ impl Core {
                 let end = ends_at
                     .filter(|end| *end > starts_at)
                     .unwrap_or(starts_at + DEFAULT_DURATION_MS);
-                self.conflicts(starts_at, end, shown.all_day, &same_meeting)
+                self.conflicts(account_id, starts_at, end, shown.all_day, &same_meeting)
                     .await?
             }
             _ => Vec::new(),
@@ -600,6 +615,19 @@ impl Core {
             my_answer,
             invited_as,
             organized,
+            owner,
+            answerable: match &stored {
+                Some(stored) => event_edit::answerable(
+                    &stored.event,
+                    held_by.as_ref(),
+                    scheduling.as_ref(),
+                    alone,
+                ),
+                None => alone,
+            },
+            removable: stored
+                .as_ref()
+                .is_none_or(|stored| event_edit::may_remove(&stored.event, held_by.as_ref())),
             out_of_date,
             unconfirmed,
             cancelled,
@@ -610,24 +638,48 @@ impl Core {
         }))
     }
 
-    /// The titles of the user's other events between `start` and `end` that
-    /// keep them busy: not cancelled or declined, and all-day only when the
-    /// event is.
+    /// The titles of the other events between `start` and `end` that keep
+    /// whoever is invited busy: not cancelled or declined, and all-day only
+    /// when the event is. An invitation in `account_id`, a JMAP shared
+    /// mailbox, is to its owner, whose events are those there, and one they
+    /// keep private has no title. Any other invitation is to the user, whose
+    /// events are in all accounts but those.
     async fn conflicts(
         &self,
+        account_id: i64,
         start: i64,
         end: i64,
         all_day: bool,
         same_meeting: &[i64],
     ) -> Result<Vec<String>> {
+        let others: HashSet<i64> = self
+            .db
+            .read(|conn| repo::accounts::list_configs(conn))
+            .await?
+            .into_iter()
+            .filter(|config| config.jmap_shared_mailbox())
+            .map(|config| config.id)
+            .collect();
+        let invited = |other: &CalendarEvent| {
+            if others.contains(&account_id) {
+                other.account_id == account_id
+            } else {
+                !others.contains(&other.account_id)
+            }
+        };
         let mut titles: Vec<String> = Vec::new();
         for other in self.list_events(start, end).await? {
-            let busy = other.status.as_deref() != Some("CANCELLED")
+            let busy = invited(&other)
+                && other.status.as_deref() != Some("CANCELLED")
                 && other.rsvp_status.as_deref() != Some("DECLINED")
                 && other.all_day == all_day
                 && other.starts_at < end
                 && other.ends_at.unwrap_or(other.starts_at) > start;
-            let title = other.summary.filter(|title| !title.trim().is_empty());
+            let title = if other.private {
+                Some(String::new())
+            } else {
+                other.summary.filter(|title| !title.trim().is_empty())
+            };
             if busy
                 && !same_meeting.contains(&other.id)
                 && let Some(title) = title

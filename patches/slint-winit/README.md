@@ -174,13 +174,22 @@ takes each pixel apart and puts it together again, which the compiler vectorizes
 only with many extra steps. That took a fifth of the UI thread's time while
 switching between mail and Settings in CPU mode.
 
+## Less work while accessibility is on
+
+Once a program on Windows has asked for the accessibility tree, the backend
+built the whole tree again in every frame that made or dropped an element, as
+scrolling the message list does
+([Slint #3867](https://github.com/slint-ui/slint/issues/3867)). At 1920 by 1080
+pixels a frame of that scroll took 15 to 17 ms of processor time instead of 2 to
+4 ms. The list kept its 64 frames a second there.
+
 ## Sources and adaptation
 
 `crates/i-slint-backend-winit` is the published 1.19.1 archive, revision
-`5d235f5fbf237c74d18c1c6af4dd1821fe46acd0`, plus twenty-two patches.
+`5d235f5fbf237c74d18c1c6af4dd1821fe46acd0`, plus the patches below.
 `0001-dependency-scanner.patch` lists five dependencies that the release
-declares but does not import, so `cargo machete` can scan the crate. The other
-twenty-one are ours.
+declares but does not import, so `cargo machete` can scan the crate. The others
+are ours.
 
 `0002-wayland-file-drops.patch` gives the clipboard a drop handler that sends
 each drag to the event loop, which finds the window by its Wayland surface and
@@ -384,6 +393,53 @@ or until the mouse moved over the window. Slint does this itself after a
 callback of `invoke_from_event_loop()`
 ([Slint #14797](https://github.com/slint-ui/slint/pull/14797)).
 
+`0024-type-the-accent-of-an-accent-key-and-space.patch` takes the text of the
+space key when an accent key came before it. Slint turned the key into a space
+by its name, so `'`, `"`, `^`, `~` and `` ` `` couldn't be typed on Wayland with
+a layout that has them only this way. winit's code for Windows gives the key and
+its text in the same form. A Mac keeps its own way, where Option and space type
+a no-break space. The space key also types nothing now while a sequence of the
+Compose key goes on, where Compose, space and `-` gave a space and `~`. winit
+gives such a key no text, nor one that ends a sequence that doesn't exist. Other
+keys type nothing then already. Slint's main branch still has both faults.
+
+`0025-blink-the-text-cursor-as-set-in-kde.patch` also asks the settings portal
+for KDE's `CursorBlinkRate`, a whole cycle in milliseconds, and leaves the
+cursor still when it is 0, as KDE's platform theme does. Slint's main branch
+asks only for GNOME's settings. KDE's portal doesn't announce a change of it, so
+one counts from the next start of the application.
+
+`0026-scroll-as-far-as-the-system-says.patch` turns a step of a mouse wheel into
+lines of a third of 100 pixels, instead of 60 pixels a step. Windows says how
+many lines or characters a step has, or that it is a page, and KDE's portal has
+`WheelScrollLines`. Elsewhere on Linux it is three lines. winit reads the
+setting on Windows as well from 0.31 on
+([winit commit 317d62fb](https://github.com/rust-windowing/winit/commit/317d62fb)),
+but gives a page as three lines. A Mac keeps its 60 pixels, because it sends
+more lines the faster the wheel turns. A touchpad on Windows and X11 arrives in
+parts of a step and goes as far as the wheel, as in GTK and Qt. The core's patch
+0024 keeps a step in view.
+
+`0027-macos-alpha-of-the-frame-drawn.patch` goes with patch 0019 and with the
+software renderer's `0006-background-of-the-frame-drawn.patch`. The parts of the
+window that a frame creates can change its background, so the IOSurface
+presenter asks whether the frame keeps its alpha once it is drawn.
+
+`0031-accessibility-tree-of-a-moving-window.patch` leaves at least 150 ms
+between two updates of the tree. The first change after a pause is sent at once.
+So are a change of focus, coming back to the window, and what changes in the
+control with the focus, such as typed text and the cursor in it, also while the
+window moves. Until a program asks for the tree, no change starts anything. The
+same code runs on Windows, macOS, Linux and iOS. Slint #14852 moves this code
+into `i-slint-core`, so with the first release that has it, 0031 has to be made
+again there if Slint has no pace of its own by then.
+
+`0032-new-accessibility-ids-for-new-parts.patch` takes over
+[Slint #14852](https://github.com/slint-ui/slint/pull/14852), which no release
+has yet. The number of a part that is gone, such as a row scrolled away, isn't
+given to the next new one, so a screen reader that still holds the old row
+doesn't reach another one.
+
 `Cargo.toml.orig` is kept unchanged for provenance. The standalone lockfile is
 omitted, and the application lockfiles resolve the patched manifest.
 
@@ -407,6 +463,10 @@ cargo test --locked --test password_field
 cargo test --locked --test windows_clipboard
 cargo test --locked --test fades
 cargo test --locked --test control_click
+cargo test --locked --test accent_keys
+cargo test --locked --test kde_settings
+cargo test --locked --test wheel_step
+cargo test --locked --test accesskit_pace
 ```
 
 The verifier downloads the checksum-pinned archive, checks its revision,
@@ -437,7 +497,8 @@ through a scale change.
 Patch 0012 goes together with the patched winit, as
 `patches/winit/README.md` lists. Patch 0013 stays until a Slint release
 presents a transparent window's software frames with their alpha on Windows,
-and patch 0019 until one does on macOS and keeps a framed window opaque.
+and patches 0019 and 0027 until one does on macOS and keeps a framed window
+opaque.
 Patch 0014 stays until a Slint release leaves a main menu alone that the
 application made, or lets `BackendSelector` turn the default menu bar off.
 Patch 0015 stays until the backend protects both masked and revealed passwords
@@ -452,4 +513,13 @@ patch 0020, `tests/control_click.rs`. That patch stays until a Slint release
 treats a Control-click as a right click. Patch 0021 goes with the core's 0018
 at Slint 1.20. Patch 0022 stays until a Slint release forgets a closed
 keyboard's place, and patch 0023 until one runs these handlers before it waits.
+Patch 0024 stays until a Slint release takes the space key's text, and its test,
+`tests/accent_keys.rs`, uses the patched module too. So does
+`tests/kde_settings.rs` for patch 0025, which stays until a Slint release reads
+KDE's setting. Patch 0026 stays until one reads both settings. With winit 0.31
+the number of lines on Windows would count twice. Its tests are
+`tests/wheel_step.rs` and one in `tests/kde_settings.rs`. Patch 0031 stays until
+a Slint release no longer builds the tree in every frame. Its tests in
+`tests/accesskit_pace.rs` use the patched module directly.
+Patch 0032 goes with the first Slint release that has #14852.
 Remove the vendored crate when none is left.

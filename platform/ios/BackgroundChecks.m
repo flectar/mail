@@ -23,6 +23,7 @@ extern void flectar_cancel_check(void *check);
 extern void flectar_release_check(void *check);
 extern bool flectar_wants_background_checks(void);
 extern void flectar_app_became_active(void);
+extern void flectar_app_leaves_the_front(void);
 extern void flectar_background_refresh_changed(void);
 
 // Asks iOS for the next check, or cancels it when the user wants nothing a
@@ -195,6 +196,13 @@ void flectar_register_background_checks(void) {
                         usingBlock:^(NSNotification *notification) {
                             (void)notification;
                             flectar_app_became_active();
+                        }];
+        [center addObserverForName:UIApplicationWillResignActiveNotification
+                            object:nil
+                             queue:main
+                        usingBlock:^(NSNotification *notification) {
+                            (void)notification;
+                            flectar_app_leaves_the_front();
                         }];
         for (NSNotificationName name in @[
                  UIApplicationBackgroundRefreshStatusDidChangeNotification,

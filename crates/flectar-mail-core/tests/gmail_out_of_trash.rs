@@ -255,8 +255,8 @@ async fn undo_reaches_all_that_a_delete_took(core: &Core, gmail: &Mutex<Gmail>) 
 }
 
 /// Deleting a conversation takes an unfinished reply along on Gmail, before
-/// the draft's own delete runs. Undo cancels that one, so only the request for
-/// the conversation can bring the draft back.
+/// the draft's own delete runs. That one fails, which doesn't tell whether Gmail
+/// carried it out, so Undo asks for the draft as well as for the conversation.
 async fn undo_reaches_a_draft_that_a_delete_took(core: &Core, gmail: &Mutex<Gmail>) {
     let draft = {
         let mut gmail = gmail.lock().unwrap();
@@ -281,5 +281,6 @@ async fn undo_reaches_a_draft_that_a_delete_took(core: &Core, gmail: &Mutex<Gmai
     assert_eq!(labels(gmail, "lunch"), ["INBOX", "UNREAD"]);
     assert_eq!(labels(gmail, "lunch-draft"), ["DRAFT"]);
     let calls = gmail.lock().unwrap().calls.clone();
-    assert_eq!(calls, ["modify lunch", "untrash thread lunch"]);
+    let untrashed = ["untrash thread lunch", "untrash lunch-draft"];
+    assert_eq!(calls, ["modify lunch", untrashed[0], untrashed[1]]);
 }

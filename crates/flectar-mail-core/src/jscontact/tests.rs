@@ -1267,7 +1267,7 @@ fn server_shaped_cards_survive_a_round_trip() {
         ["JSPROP;JSPTR=\"cyrusimap.org:importance\":1.5"],
         "{vcard}"
     );
-    assert!(lines(&vcard).contains(&"FN;DERIVED=TRUE:Max Mustermann Jr. PhD".to_owned()));
+    assert!(lines(&vcard).contains(&"FN;DERIVED=TRUE:Max Mustermann\\, Jr.\\, PhD".to_owned()));
     assert!(lines(&vcard).contains(&"N:Mustermann;Max;;;Jr.,PhD;;Jr.".to_owned()));
     assert!(lines(&vcard).contains(
         &"ADR;PROP-ID=a1:;;1 Unter den Linden;Berlin;;;;;;;1;Unter den Linden;;;;;;".to_owned()

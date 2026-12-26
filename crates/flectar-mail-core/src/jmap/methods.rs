@@ -5,6 +5,7 @@
 use super::client::{Answer, ConnectedClient};
 use crate::error::{CoreError, Result};
 use serde_json::{Value, json};
+use std::collections::HashSet;
 
 /// The most objects one call gets, as Stalwart refuses more than 500.
 pub(crate) const PAGE: usize = 500;
@@ -20,6 +21,10 @@ pub(crate) struct Kind {
 /// What a /changes call told, with the objects it created or updated.
 pub(crate) struct Changes {
     pub objects: Vec<Value>,
+    /// The ids of those it created. One it only updated was there before,
+    /// though the user may not have had it: a calendar someone shares comes
+    /// so, and no change tells of what is in it.
+    pub created: HashSet<String>,
     pub destroyed: Vec<String>,
     pub state: String,
     pub more: bool,
@@ -75,6 +80,7 @@ pub(crate) fn read_changes(
     found.extend(objects(updated, kind.get)?);
     Ok(Some(Changes {
         objects: found,
+        created: strings(&changes["created"]).into_iter().collect(),
         destroyed: strings(&changes["destroyed"]),
         state: text(&changes, "newState", kind.changes)?,
         more: changes["hasMoreChanges"].as_bool() == Some(true),

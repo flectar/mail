@@ -37,7 +37,7 @@ fn store_text(
     tx.execute("DELETE FROM attachment_text_fts WHERE rowid=?1", [id])?;
     tx.execute(
         "INSERT INTO attachment_text_fts(rowid,content) VALUES(?1,?2)",
-        params![id, text],
+        params![id, crate::search::unspaced::indexed(&text)],
     )?;
     tx.commit()?;
     Ok(true)

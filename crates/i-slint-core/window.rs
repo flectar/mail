@@ -267,6 +267,10 @@ pub trait WindowAdapterInternal: core::any::Any {
     /// This method allow editable input field to communicate with the platform about input methods
     fn input_method_request(&self, _: InputMethodRequest) {}
 
+    /// This function is called when the focused text input has taken a press, once its cursor is
+    /// where that was. A long press can then select the word at the cursor.
+    fn text_pressed(&self) {}
+
     /// Handle focus change
     // used for accessibility
     fn handle_focus_change(&self, _old: Option<ItemRc>, _new: Option<ItemRc>) {}
@@ -684,6 +688,16 @@ impl ImageOverlay {
     }
 }
 
+/// How often [`WindowInner::content_scrolled`] looks whether the content has come to rest.
+const SCROLL_REST_INTERVAL: core::time::Duration = core::time::Duration::from_millis(50);
+
+/// Where the content of a `Flickable` is.
+fn content_place(item: &ItemRc) -> Option<LogicalPoint> {
+    let flickable = item.downcast::<crate::items::Flickable>()?;
+    let flickable = flickable.as_pin_ref();
+    Some(LogicalPoint::from_lengths(flickable.content_x(), flickable.content_y()))
+}
+
 /// Inner datastructure for the [`crate::api::Window`]
 pub struct WindowInner {
     window_adapter_weak: Weak<dyn WindowAdapter>,
@@ -692,6 +706,13 @@ pub struct WindowInner {
     strong_component_ref: RefCell<Option<(ItemTreeRc, crate::context::KeepAlive)>>,
     mouse_input_state: Cell<MouseInputState>,
     touch_state: RefCell<TouchState>,
+    /// The `Flickable` a wheel or touchpad scrolled last and where its content was when it was
+    /// last looked at, until it comes to rest.
+    scrolling: RefCell<Option<(ItemWeak, LogicalPoint)>>,
+    /// Looks after `scrolling`.
+    scrolling_timer: crate::timers::Timer,
+    /// Where the mouse has been since it scrolled, `None` once it is pressed or leaves.
+    scrolling_pointer: Cell<Option<LogicalPoint>>,
     /// How the window adapter shows the current mouse cursor, `None` before the window asked.
     mouse_cursor_handling: RefCell<Option<MouseCursorHandling>>,
     /// The pointer position for the mouse cursor the renderer draws, `None` before the pointer
@@ -777,6 +798,9 @@ impl WindowInner {
             strong_component_ref: Default::default(),
             mouse_input_state: Default::default(),
             touch_state: Default::default(),
+            scrolling: Default::default(),
+            scrolling_timer: Default::default(),
+            scrolling_pointer: Default::default(),
             mouse_cursor_handling: Default::default(),
             software_cursor_position: Default::default(),
             cursor_image_overlay: Default::default(),
@@ -832,6 +856,8 @@ impl WindowInner {
         self.mouse_input_state.replace(Default::default());
         self.buttons_blocked_by_menu.set(0);
         self.touch_state.replace(Default::default());
+        self.scrolling_timer.stop();
+        self.scrolling.take();
         self.component.replace(ItemTreeRc::downgrade(component));
         self.pinned_fields.window_properties_tracker.set_dirty(); // component changed, layout constraints for sure must be re-calculated
         let window_adapter = self.window_adapter();
@@ -949,6 +975,8 @@ impl WindowInner {
         {
             self.take_focus_item(&FocusEvent::FocusOut(FocusReason::TabNavigation));
         }
+
+        self.track_scrolling_pointer(&event);
 
         // handle multiple press release
         event = self.click_state.check_repeat(event, self.context());
@@ -1281,6 +1309,59 @@ impl WindowInner {
         }
 
         Some(MouseDispatchResult { drag_action, accepted })
+    }
+
+    /// Follows the mouse for [`Self::content_scrolled`].
+    fn track_scrolling_pointer(&self, event: &MouseEvent) {
+        match event {
+            MouseEvent::Wheel { position, .. } => self.scrolling_pointer.set(Some(*position)),
+            MouseEvent::Moved { position, .. } | MouseEvent::Released { position, .. }
+                if !event.is_from_touch() =>
+            {
+                if self.scrolling_pointer.get().is_some() {
+                    self.scrolling_pointer.set(Some(*position));
+                }
+            }
+            _ => self.scrolling_pointer.set(None),
+        }
+    }
+
+    /// Called when a wheel or touchpad scrolled `flickable`. Once its content is at rest, what is
+    /// under the pointer then learns of it, and what was before no longer has the hover. The
+    /// content may move for a while after the event, and rows of a list are only made afterwards.
+    pub(crate) fn content_scrolled(&self, flickable: &ItemRc) {
+        let Some(place) = content_place(flickable) else { return };
+        *self.scrolling.borrow_mut() = Some((flickable.downgrade(), place));
+        let window_adapter = self.window_adapter_weak.clone();
+        self.scrolling_timer.start_on(
+            self.context(),
+            crate::timers::TimerMode::Repeated,
+            SCROLL_REST_INTERVAL,
+            move || {
+                if let Some(window_adapter) = window_adapter.upgrade() {
+                    WindowInner::from_pub(window_adapter.window()).hover_after_scrolling();
+                }
+            },
+        );
+    }
+
+    fn hover_after_scrolling(&self) {
+        if let Some((flickable, last_place)) = self.scrolling.take()
+            && let Some(place) = flickable.upgrade().as_ref().and_then(content_place)
+            && place != last_place
+        {
+            *self.scrolling.borrow_mut() = Some((flickable, place));
+            return;
+        }
+        self.scrolling_timer.stop();
+        if let Some(position) = self.scrolling_pointer.take() {
+            self.process_mouse_input(MouseEvent::Moved {
+                position,
+                touch_finger_id: 0,
+                event_time: None,
+                history: Default::default(),
+            });
+        }
     }
 
     /// Dispatch a drag and drop event.
@@ -1858,7 +1939,8 @@ impl WindowInner {
         );
     }
 
-    /// Calls `on_moved` whenever the position of the focused `item` in the native window changes.
+    /// Calls `on_moved` whenever the position of the focused `item` in the native window changes,
+    /// or where it can show there.
     /// The tracking is reset when the item loses focus.
     ///
     /// This is called by the item itself (e.g. TextInput) rather than from `track_focus_item`,
@@ -1873,7 +1955,10 @@ impl WindowInner {
             (item.downgrade(), self.window_adapter_weak.clone(), on_moved),
             |(item, _, _)| {
                 let Some(item) = item.upgrade() else { return Default::default() };
-                Some(item.map_to_native_window(item.geometry().origin))
+                Some((
+                    item.map_to_native_window(item.geometry().origin),
+                    item.clip_rect_in_native_window(),
+                ))
             },
             |(item, window_adapter, on_moved), _| {
                 let (Some(item), Some(window_adapter)) = (item.upgrade(), window_adapter.upgrade())
@@ -2841,10 +2926,40 @@ impl WindowInner {
         let Some(window_item) = ItemRef::downcast_pin::<crate::items::WindowItem>(root_item) else {
             return;
         };
+        // A keyboard that goes hides nothing, so the content stays where it was scrolled to.
+        let covers_more = size.height > 0.
+            && self.window_item_virtual_keyboard().is_none_or(|(old_origin, old_size)| {
+                origin.y < old_origin.y || size.width != old_size.width
+            });
         window_item.virtual_keyboard_position.set(origin);
         window_item.virtual_keyboard_size.set(size);
-        if let Some(focus_item) = self.focus_item.borrow().upgrade() {
-            focus_item.try_scroll_into_visible(crate::items::ScrollBehavior::Smooth);
+        if covers_more {
+            self.scroll_focus_item_into_visible(crate::items::ScrollBehavior::Smooth);
+        }
+    }
+
+    /// Brings the focused item into view after the room for the content has changed.
+    pub(crate) fn scroll_focus_item_into_visible(
+        &self,
+        scroll_behavior: crate::items::ScrollBehavior,
+    ) {
+        let focus_item = || self.focus_item.borrow().upgrade();
+        let has_keyboard = self.window_item_virtual_keyboard().is_some();
+        if has_keyboard && focus_item().is_some() {
+            // The application can lay out its content for the keyboard in a `changed` callback.
+            self.ensure_tree_instantiated();
+        }
+        let Some(focus_item) = focus_item() else {
+            return;
+        };
+        match focus_item.downcast::<crate::items::TextInput>().filter(|_| has_keyboard) {
+            // It may be higher than the room that is left.
+            Some(text_input) => text_input.as_pin_ref().scroll_into_visible(
+                &self.window_adapter(),
+                &focus_item,
+                scroll_behavior,
+            ),
+            None => focus_item.try_scroll_into_visible(scroll_behavior),
         }
     }
 

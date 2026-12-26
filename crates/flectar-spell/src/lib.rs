@@ -145,6 +145,13 @@ impl Speller {
         }
     }
 
+    /// Whether `dictionary` is indexed as installed now, in an index that opens. One left by a
+    /// version with another format, or damaged since, has to be built again.
+    pub fn is_indexed(&self, dictionary: &Dictionary) -> bool {
+        self.cache.is_built(dictionary)
+            && self.open_one(dictionary).is_ok_and(|open| open.is_some())
+    }
+
     /// `dictionary` with its stems mapped from the cache and the user's words added, or `None`
     /// when it needs indexing first.
     fn open_one(&self, dictionary: &Dictionary) -> io::Result<Option<spellbook::Dictionary>> {
@@ -153,7 +160,15 @@ impl Speller {
             fs::read_to_string(&files.aff).and_then(|aff| Ok((aff, fs::File::open(&files.index)?)));
         let (aff, index) = match opened {
             Ok(files) => files,
-            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+            // Rules that aren't text are damaged.
+            Err(error)
+                if matches!(
+                    error.kind(),
+                    io::ErrorKind::NotFound | io::ErrorKind::InvalidData
+                ) =>
+            {
+                return Ok(None);
+            }
             Err(error) => return Err(error),
         };
         // SAFETY: The cache never writes to a file once it is in place: it writes each index
@@ -225,6 +240,7 @@ fn is_hyphen(between: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
+    use super::index::CachedFiles;
     use super::*;
     use std::path::{Path, PathBuf};
 
@@ -387,6 +403,38 @@ mod tests {
                 .unwrap()
                 .is_empty()
         );
+    }
+
+    #[test]
+    fn an_index_that_does_not_open_counts_as_missing() {
+        let cache = tempfile::tempdir().unwrap();
+        let speller = Speller::new(IndexCache::new(cache.path()), None);
+        let en_us = vendored_en_us();
+        assert!(!speller.is_indexed(&en_us));
+        speller.cache().build(&en_us).unwrap();
+        let CachedFiles { aff, index } = speller.cache().files(&en_us).unwrap();
+        let whole = std::fs::read(&index).unwrap();
+        let mut other_format = whole.clone();
+        other_format[..8].copy_from_slice(b"SBINDEX0");
+        for (file, refused) in [
+            (&index, other_format),
+            (&index, whole[..whole.len() / 2].to_vec()),
+            (&index, Vec::new()),
+            (&aff, vec![0xFF; 64]),
+        ] {
+            // Put in place as the cache does, since the file before may still be mapped.
+            let temporary = cache.path().join("refused");
+            std::fs::write(&temporary, refused).unwrap();
+            std::fs::rename(&temporary, file).unwrap();
+            assert!(speller.cache().is_built(&en_us));
+            assert!(!speller.is_indexed(&en_us));
+            assert!(matches!(
+                speller.check("Teh", std::slice::from_ref(&en_us), &[], |_| false),
+                Err(CheckError::Unindexed(_))
+            ));
+            speller.cache().build(&en_us).unwrap();
+            assert!(speller.is_indexed(&en_us));
+        }
     }
 
     #[test]

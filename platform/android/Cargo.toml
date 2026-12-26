@@ -3,6 +3,8 @@
 [patch.crates-io]
 blitz-dom = { path = "../../crates/blitz-dom" }
 blitz-paint = { path = "../../crates/blitz-paint" }
+# Shape mixed-direction drafts one paragraph at a time. See patches/cosmic-text/README.md.
+cosmic-text = { path = "../../crates/cosmic-text" }
 i-slint-backend-winit = { path = "../../crates/i-slint-backend-winit" }
 # winit 0.30 on macOS keeps the accent menu of a held key closed; see
 # patches/winit/README.md.
@@ -69,7 +71,6 @@ slint = { version = "1.19.1", default-features = false, features = [
     "renderer-skia",
 ] }
 tracing = "0.1"
-tracing-subscriber = { version = "0.3", default-features = false, features = ["fmt"] }
 tokio = { version = "1", features = ["sync", "time"] }
 url = "2"
 

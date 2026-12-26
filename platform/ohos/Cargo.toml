@@ -33,6 +33,8 @@ slint = { version = "=1.19.1", default-features = false, features = [
 [patch.crates-io]
 blitz-dom = { path = "../../crates/blitz-dom" }
 blitz-paint = { path = "../../crates/blitz-paint" }
+# Shape mixed-direction drafts one paragraph at a time. See patches/cosmic-text/README.md.
+cosmic-text = { path = "../../crates/cosmic-text" }
 # winit 0.30 doesn't report files dropped on a Wayland window, so they come
 # through the clipboard's data device, as patches/slint-winit/README.md and
 # patches/smithay-clipboard/README.md explain.

@@ -368,7 +368,9 @@ export component MailSidebar inherits CollapsibleWorkspaceSidebar {
                         account-id: entry.mailbox.account_id;
                         can-empty-trash: entry.mailbox.scope == "Unified Trash" && !entry.mailbox.no_removing;
                         folder-id: entry.mailbox.folder_id;
+                        // Drafts takes drafts alone, which the drop checks.
                         mail-drop-enabled: entry.mailbox.scope == "Unified Starred"
+                            || entry.mailbox.scope == "Unified Drafts"
                             || entry.mailbox.scope == "Unified Archive"
                             || entry.mailbox.scope == "Unified Spam"
                             || entry.mailbox.scope == "Unified Trash";
@@ -720,8 +722,7 @@ export component MailSidebar inherits CollapsibleWorkspaceSidebar {
                         mail-drop-enabled: entry.mailbox.is_selectable
                             && ((entry.mailbox.folder_id >= 0
                             && !entry.mailbox.no_adding
-                            && entry.mailbox.role != MailboxRole.sent
-                            && entry.mailbox.role != MailboxRole.drafts)
+                            && entry.mailbox.role != MailboxRole.sent)
                             || entry.mailbox.role == MailboxRole.starred);
                         mail-drop-copies: entry.mailbox.role == MailboxRole.starred;
                         view: entry.view;

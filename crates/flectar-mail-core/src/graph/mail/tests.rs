@@ -203,7 +203,7 @@ async fn message_and_folder_changes_target_the_signed_in_mailbox() {
     let moved = mail.move_messages(&["id".into()], "child").await.unwrap();
     assert_eq!(only(moved).unwrap(), "id");
     assert_eq!(delete(&mail, "child", "id").await.unwrap(), None);
-    mail.delete_draft("draft").await.unwrap();
+    mail.delete_draft("drafts", "draft").await.unwrap();
     mail.delete_folder("child").await.unwrap();
     let requests = mock.finish().await;
     assert_eq!(requests[0].path, "/v1.0/me/mailFolders/parent/childFolders");
@@ -800,4 +800,19 @@ async fn an_untrusted_session_or_wrong_offset_cannot_get_a_file_or_trigger_submi
     }
     let requests = mock.finish().await;
     assert_eq!(requests.iter().filter(|r| r.method == "PUT").count(), 1);
+}
+
+/// A server that can't be reached saw nothing of a request, unlike one that
+/// doesn't answer in time.
+#[tokio::test]
+async fn a_request_that_found_no_server_says_so() {
+    let (_dir, mut mock, mail) = mailbox(Vec::new()).await;
+    // The mock's port closes with it.
+    mock.finish().await;
+    let error = mail.folders(None).await.err().unwrap();
+    assert!(matches!(error, CoreError::NotConnected(_)), "{error:?}");
+    assert_eq!(
+        (error.to_string().as_str(), error.code()),
+        ("offline", "offline")
+    );
 }

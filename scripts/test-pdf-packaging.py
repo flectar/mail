@@ -210,6 +210,7 @@ class PackagingTests(unittest.TestCase):
                 "binary = pathlib.Path(sys.argv[1])\n"
                 "assert binary.is_file()\n"
                 "assert (binary.parent / '../Frameworks/libpdfium.dylib').is_file()\n"
+                "print('ran the app')\n"
             )
 
             tools = root / "tools"
@@ -249,13 +250,21 @@ class PackagingTests(unittest.TestCase):
                 'if [[ "$2" == *.dylib ]]; then echo "$LOOK_ARCHITECTURE"; else echo "$PROGRAM_ARCHITECTURE"; fi\n',
             )
 
-            for architecture, pdfium_target, built in (
-                ("arm64", "mac-arm64", "arm64"),
-                ("x64", "mac-x64", "x86_64"),
+            # Only an Apple silicon Mac answers 1. Under Rosetta uname says x86_64
+            # on one too.
+            executable("sysctl", 'test "$*" = "-n hw.optional.arm64"\ntest "$MAC" != intel\necho 1\n')
+            executable("uname", 'test "$1" = -m\nif test "$MAC" = silicon; then echo arm64; else echo x86_64; fi\n')
+
+            # An Intel Mac packages the Apple silicon app but can't run it.
+            for architecture, pdfium_target, built, mac, runs in (
+                ("arm64", "mac-arm64", "arm64", "silicon", True),
+                ("arm64", "mac-arm64", "arm64", "rosetta", True),
+                ("arm64", "mac-arm64", "arm64", "intel", False),
+                ("x64", "mac-x64", "x86_64", "intel", True),
             ):
-                with self.subTest(architecture=architecture):
+                with self.subTest(architecture=architecture, mac=mac):
                     output_dir = root / f"target/macos-{architecture}"
-                    codesign_log = root / f"codesign-{architecture}.log"
+                    codesign_log = root / f"codesign-{architecture}-{mac}.log"
                     result = subprocess.run(
                         [
                             "bash",
@@ -271,11 +280,14 @@ class PackagingTests(unittest.TestCase):
                             "CODESIGN_LOG": str(codesign_log),
                             "EXPECTED_PDFIUM_TARGET": pdfium_target,
                             "PROGRAM_ARCHITECTURE": built,
+                            "MAC": mac,
                         },
                         capture_output=True,
                         text=True,
                     )
                     self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                    self.assertEqual("ran the app" in result.stdout, runs)
+                    self.assertEqual("NOT TESTED" in result.stdout.splitlines()[-1], not runs)
                     app = output_dir / "Flectar Mail.app/Contents"
                     self.assertTrue((app / "Frameworks/libpdfium.dylib").is_file())
                     self.assertTrue((app / "Resources/FlectarMail.icns").is_file())

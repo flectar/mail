@@ -34,6 +34,8 @@ const MAX_PAGE: usize = 256 * 1024;
 /// The opaque id is used only for the optional photo request.
 pub struct Person {
     pub name: String,
+    pub given: String,
+    pub surname: String,
     pub email: String,
     pub job_title: String,
     pub department: String,
@@ -75,6 +77,8 @@ struct User {
     id: Option<String>,
     mail: Option<String>,
     display_name: Option<String>,
+    given_name: Option<String>,
+    surname: Option<String>,
     job_title: Option<String>,
     department: Option<String>,
 }
@@ -114,6 +118,8 @@ impl Page {
                 }
                 Some(Person {
                     name: label(user.display_name),
+                    given: label(user.given_name),
+                    surname: label(user.surname),
                     email,
                     job_title: label(user.job_title),
                     department: label(user.department),
@@ -153,7 +159,10 @@ fn search_url(query: &str) -> Result<Url> {
     url.query_pairs_mut()
         .append_pair("$filter", &filter)
         // Graph may return null for attributes outside the basic grant.
-        .append_pair("$select", "id,displayName,mail,jobTitle,department")
+        .append_pair(
+            "$select",
+            "id,displayName,givenName,surname,mail,jobTitle,department",
+        )
         .append_pair("$top", &LIMIT.to_string());
     Ok(url)
 }

@@ -1,3 +1,4 @@
+use super::accounts::IS_SHARED;
 use crate::error::{CoreError, Result};
 use crate::models::{
     AccountConfig, SenderDeliveryStatus, SenderIdentity, SenderIdentitySource, now_ms,
@@ -312,6 +313,23 @@ pub fn own_addresses_of_all(conn: &Connection) -> Result<OwnAddresses> {
          WHERE is_primary = 1 OR verification_status = 'accepted'",
     )?;
     for email in statement.query_map([], |row| row.get::<_, String>(0))? {
+        own.insert(email?);
+    }
+    Ok(own)
+}
+
+/// The addresses that a message in `account_id` has for the user: those of
+/// that account and of every other one but the shared mailboxes, which are
+/// other people's.
+pub fn own_addresses_in_mail_of(conn: &Connection, account_id: i64) -> Result<OwnAddresses> {
+    let mut own = OwnAddresses::default();
+    let mut statement = conn.prepare(&format!(
+        "SELECT email FROM sender_identities
+         WHERE (is_primary = 1 OR verification_status = 'accepted')
+           AND (account_id = ?1
+                OR account_id NOT IN (SELECT a.id FROM accounts a WHERE {IS_SHARED}))"
+    ))?;
+    for email in statement.query_map([account_id], |row| row.get::<_, String>(0))? {
         own.insert(email?);
     }
     Ok(own)

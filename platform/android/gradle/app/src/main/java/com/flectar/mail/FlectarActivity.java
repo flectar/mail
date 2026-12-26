@@ -7,6 +7,7 @@ import android.content.IntentSender;
 import android.content.pm.PackageInfo;
 import android.content.pm.PackageManager;
 import android.content.pm.Signature;
+import android.graphics.Color;
 import android.graphics.Insets;
 import android.net.Uri;
 import android.os.Build;
@@ -199,6 +200,23 @@ public final class FlectarActivity extends NativeActivity {
         return x < sides.left || x >= window.getWidth() - sides.right;
     }
 
+    /**
+     * Called from Rust as the bar at the end of the screen changes. Android
+     * has nothing to tap there with its gestures, only a line. Asks where
+     * Slint takes the bar's height from, so that the two agree.
+     */
+    @SuppressWarnings("deprecation")
+    public boolean navigationHasButtons() {
+        if (Build.VERSION.SDK_INT >= 30) {
+            WindowInsets insets =
+                    getWindowManager().getCurrentWindowMetrics().getWindowInsets();
+            return insets.getInsets(WindowInsets.Type.tappableElement()).bottom > 0;
+        }
+        WindowInsets insets = getWindow().getDecorView().getRootWindowInsets();
+        return Build.VERSION.SDK_INT < 29 || insets == null
+                || insets.getTappableElementInsets().bottom > 0;
+    }
+
     private Magnifier selectionMagnifier;
     private boolean magnifierShown;
     private final Choreographer.FrameCallback magnifierFrameCallback = frameTimeNanos -> {
@@ -372,6 +390,29 @@ public final class FlectarActivity extends NativeActivity {
             }
         },"flectar-documents").start();
     }
+    /**
+     * Called from Rust: copy the files another app shared. Those that can't be
+     * read are left out.
+     */
+    public void copyShared(long requestId, String[] files, int limit) {
+        List<Uri> uris = new ArrayList<>();
+        for (String file : files) {
+            Uri uri = Uri.parse(file);
+            if (uris.size() < limit && Incoming.readable(this, uri)) uris.add(uri);
+        }
+        SharedCopies.start(this, uris, SharedCopies.PATIENCE_MS, new SharedCopies.Request() {
+            @Override
+            public boolean active() {
+                return nativeDocumentRequestActive(requestId);
+            }
+
+            @Override
+            public void done(List<String> paths, List<String> names, String error) {
+                deliverDocuments(requestId, limit, paths, names, error);
+            }
+        });
+    }
+
     private void exportDocument(long id,String exportPath,Uri uri) {
         new Thread(() -> {
             try {
@@ -428,16 +469,25 @@ public final class FlectarActivity extends NativeActivity {
     private static native void nativeMicrosoftRedirect(String redirectUri);
 
     @Override
+    @SuppressWarnings("deprecation")
     protected void onCreate(Bundle savedInstanceState) {
         FlectarApplication.windowOpened();
+        SharedCopies.sweep(this);
         super.onCreate(savedInstanceState);
+        if (Build.VERSION.SDK_INT >= 35) {
+            // Without a color for their bar, Android colors its buttons for
+            // the light background of the theme, on a dark page too.
+            getWindow().setNavigationBarColor(Color.TRANSPARENT);
+        }
         if (savedInstanceState != null) {
             pendingDocumentRequest=savedInstanceState.getLong("pendingDocumentRequest",-1);
             pendingDocumentExport=savedInstanceState.getString("pendingDocumentExport","");
             pendingGoogleRequest = savedInstanceState.getLong("pendingGoogleRequest", -1);
         } else {
-            // Rust keeps the tap until the mail store opens.
-            openNotification(getIntent());
+            // Rust keeps the tap until the mail store opens, and so what
+            // another app asks to write. An activity made again has a saved
+            // state, and both have been opened.
+            openIntent(getIntent());
         }
     }
 
@@ -495,7 +545,22 @@ public final class FlectarActivity extends NativeActivity {
                 && "com.flectar.mail".equals(intent.getData().getHost())) {
             nativeMicrosoftRedirect(intent.getData().toString());
         }
-        openNotification(intent);
+        openIntent(intent);
+    }
+
+    private static void openIntent(Intent intent) {
+        if (!isFromRecentApps(intent)) {
+            openNotification(intent);
+            Incoming.open(intent);
+        }
+    }
+
+    /**
+     * Opened again from the list of recent apps, the app gets the intent that
+     * once started it, and what that asked for has been opened.
+     */
+    static boolean isFromRecentApps(Intent intent) {
+        return (intent.getFlags() & Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY) != 0;
     }
 
     /**

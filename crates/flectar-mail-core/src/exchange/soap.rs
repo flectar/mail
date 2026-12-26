@@ -152,6 +152,31 @@ impl Problem {
     }
 }
 
+/// The server's own words in an error made here from one of its answers, or
+/// `Some(None)` when the answer had none. `None` for what is no answer of a
+/// server. EWS's codes all start with Error, unlike those for what the app
+/// itself says.
+pub(crate) fn server_words(reason: &str) -> Option<Option<&str>> {
+    if reason.contains(super::UNAVAILABLE) {
+        return Some(None);
+    }
+    let is_code = |code: &str| {
+        code.starts_with("Error") && code.bytes().all(|byte| byte.is_ascii_alphanumeric())
+    };
+    let (_, detail) = reason.split_once(": ")?;
+    let coded = detail
+        .strip_suffix(')')
+        .and_then(|detail| detail.rsplit_once(" ("));
+    match coded {
+        Some((words, code)) if is_code(code) => {
+            let words = words.trim();
+            // Some servers give the code in place of words.
+            Some((!words.is_empty() && words != code).then_some(words))
+        }
+        _ => is_code(detail).then_some(None),
+    }
+}
+
 /// The problem a SOAP fault reports, as EWS answers a failed request with
 /// status 500. `None` when `body` isn't a fault.
 pub(super) fn fault(body: &str) -> Option<Problem> {

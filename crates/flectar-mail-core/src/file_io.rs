@@ -73,8 +73,43 @@ pub(crate) async fn copy(
     max_bytes: usize,
     context: &'static str,
 ) -> Result<usize> {
-    let source = source.as_ref().to_owned();
-    let destination_path = destination.as_ref().to_owned();
+    copy_to(
+        source.as_ref(),
+        destination.as_ref(),
+        max_bytes,
+        context,
+        false,
+    )
+    .await
+}
+
+/// [`copy`] for a file whose source may be gone later: the copy is on stable
+/// storage when this returns.
+pub(crate) async fn copy_durable(
+    source: impl AsRef<Path>,
+    destination: impl AsRef<Path>,
+    max_bytes: usize,
+    context: &'static str,
+) -> Result<usize> {
+    copy_to(
+        source.as_ref(),
+        destination.as_ref(),
+        max_bytes,
+        context,
+        true,
+    )
+    .await
+}
+
+async fn copy_to(
+    source: &Path,
+    destination: &Path,
+    max_bytes: usize,
+    context: &'static str,
+    durable: bool,
+) -> Result<usize> {
+    let source = source.to_owned();
+    let destination_path = destination.to_owned();
     in_one_go(context, move || {
         let (source, _) = open_bounded(&source, max_bytes, context)?;
         let mut destination = std::fs::OpenOptions::new()
@@ -91,6 +126,19 @@ pub(crate) async fn copy(
                 .ok_or_else(|| too_large(context, max_bytes)),
             Err(error) => Err(failed(context)(error)),
         };
+        let result = result.and_then(|written| {
+            if durable {
+                destination.sync_all().map_err(failed(context))?;
+                // As in `write_replacing`.
+                #[cfg(unix)]
+                if let Some(parent) = destination_path.parent() {
+                    std::fs::File::open(parent)
+                        .and_then(|parent| parent.sync_all())
+                        .map_err(failed(context))?;
+                }
+            }
+            Ok(written)
+        });
         if result.is_err() {
             drop(destination);
             let _ = std::fs::remove_file(destination_path);

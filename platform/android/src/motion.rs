@@ -1,5 +1,6 @@
 //! Bridge to FlectarActivity: animationsRemoved for the Reduce motion
-//! setting, and takesSwipeFrom for the swipes that are Android's own.
+//! setting, takesSwipeFrom for the swipes that are Android's own, and
+//! navigationHasButtons for the ground its buttons stand on.
 use jni::{
     JavaVM,
     objects::{GlobalRef, JObject, JValue},
@@ -43,6 +44,12 @@ pub fn install(app: &slint::android::AndroidApp) -> Result<(), String> {
     flectar_mail::platform::configure_system_swipes(|x| {
         ask("takesSwipeFrom", "(F)Z", &[JValue::Float(x)]).unwrap_or_else(|error| {
             tracing::warn!(%error, "could not read where Android's gestures start");
+            false
+        })
+    });
+    flectar_mail::platform::configure_navigation_buttons(|| {
+        ask("navigationHasButtons", "()Z", &[]).unwrap_or_else(|error| {
+            tracing::warn!(%error, "could not read whether Android has buttons");
             false
         })
     });
