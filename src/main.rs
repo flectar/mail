@@ -12,6 +12,7 @@ mod app_icon;
 #[cfg(test)]
 mod account_removal_tests;
 mod app_runtime;
+mod archive_by_date;
 mod attachment_controller;
 mod attachment_reminder;
 mod auto_replies;
@@ -77,6 +78,7 @@ mod installed_fonts;
 mod invitation;
 mod kept_messages;
 mod keyboard_keys;
+mod label_keys;
 mod latest_load;
 #[cfg(linux_desktop)]
 mod launch_code;
@@ -8084,9 +8086,9 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
             return;
         };
         let row = selected_row(&state_for_label.borrow()).cloned();
-        if let Err(error) = toggle_mail_label(&state_for_label, row.as_ref(), label_id, applied) {
-            app.set_render_status(UiMessage::detail("Could not update label: {}", error));
-        }
+        let result = label_operations(row.as_ref(), label_id, applied)
+            .and_then(|operations| label_keys::enqueue(&state_for_label, operations));
+        label_keys::show(&app, result);
     });
 
     let app_weak = app.as_weak();
@@ -8292,6 +8294,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
     link_services::install(&app, &state, &runtime, platform.external_urls.clone());
     read_receipts::install(&app, &state, &runtime);
     folder_roles::install(&app, &state, &runtime);
+    archive_by_date::install(&app, &state, &runtime);
     shared_mailboxes::install(
         &app,
         &state,
@@ -8310,6 +8313,8 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
     block_sender::install(&app, &state, &runtime);
     sender_contact::install(&app, &state, &runtime);
     ignored_mail::install(&app, &state, &runtime);
+    label_keys::register(&app, &state);
+    label_keys::attach(&ReaderRef::main(&app), &state);
     text_encoding::install(&app, &state, &runtime);
     remote_images::install(
         &app,
@@ -10861,26 +10866,17 @@ fn selected_row(state: &InboxState) -> Option<&MailMessage> {
         .and_then(|id| state.messages.iter().find(|message| message.id == id))
 }
 
-/// Add the label `label_id` to the conversation of `row`, or take it off.
-fn toggle_mail_label(
-    state: &Rc<RefCell<InboxState>>,
+/// What adds the label `label_id` to the conversation of `row`, or takes it off.
+fn label_operations(
     row: Option<&MailMessage>,
     label_id: i32,
     applied: bool,
-) -> Result<(), String> {
-    let core = state.borrow().core.clone();
-    let core = core.ok_or_else(|| "mail core is unavailable".to_owned())?;
-    let row = row.ok_or_else(|| "no message is selected".to_owned())?;
-    let target = MailTarget::of(row).ok_or_else(|| "no message is selected".to_owned())?;
-    mail_work::enqueue(
-        state,
-        core,
-        vec![(
-            row.id,
-            target,
-            mail_work::Operation::Label(i64::from(label_id), applied),
-        )],
-    )
+) -> Result<label_keys::LabelOperations, String> {
+    let (row, target) = row
+        .and_then(|row| Some((row, MailTarget::of(row)?)))
+        .ok_or_else(|| "no message is selected".to_owned())?;
+    let operation = mail_work::Operation::Label(i64::from(label_id), applied);
+    Ok(vec![(row.id, target, operation)])
 }
 
 /// Create or change a label from a reader, which shows the conversation of

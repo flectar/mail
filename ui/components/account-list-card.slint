@@ -5,6 +5,7 @@ import { Button } from "button.slint";
 import { IconButton, LineEdit } from "controls.slint";
 import { FormCard } from "form-card.slint";
 import { FormTitle, Icons } from "../look.slint";
+import { ArchiveByDateField } from "../archive-by-date.slint";
 
 // The card of a list one account has, such as its folders or its calendars, with
 // a column of switches for each thing to turn on. Its rows are its children. The
@@ -16,6 +17,9 @@ export component AccountListCard inherits FormCard {
     in property <string> email;
     // What the list is for.
     in property <string> about;
+    // The account whose archived mail can go to folders by its date, or -1 for a
+    // card without that choice.
+    in property <int> archive-of: -1;
     // The list is there. Until then the card says that it's being read.
     in property <bool> loaded;
     in property <string> reading;
@@ -105,6 +109,8 @@ export component AccountListCard inherits FormCard {
                 font-size: TypeScale.caption;
                 wrap: word-wrap;
             }
+
+            if root.archive-of >= 0 : ArchiveByDateField { account-id: root.archive-of; }
 
             if !root.loaded : Text {
                 text: root.reading;

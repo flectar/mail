@@ -1263,3 +1263,151 @@ async fn mute_goes_where_the_folder_keeps_it() {
         }
     }
 }
+
+/// Undo of labels changes just what they changed: mail that had one keeps
+/// it, and so does mail that got another one since. One that was deleted
+/// since stays off, and the rest comes back.
+#[tokio::test]
+async fn undo_of_labels_gives_each_message_what_it_had() {
+    let mut world = World::new(1..=3, Ways::default()).await;
+    let labels = world.core.db.write(|conn| {
+        let save = |name| -> Result<i64> {
+            Ok(repo::labels::save(conn, None, name, "#123456", 0, Some(1))?.id)
+        };
+        Ok([save("Work")?, save("Trip")?, save("Later")?])
+    });
+    let [work, trip, later] = labels.await.unwrap();
+    let label = |id| ActionParams {
+        label_id: Some(id),
+        ..Default::default()
+    };
+    let (add, remove) = (ActionKind::AddLabel, ActionKind::RemoveLabel);
+    let on_server = |world: &World| {
+        let inbox = world.server.mailbox("INBOX");
+        inbox.into_iter().map(|mail| mail.flags).collect::<Vec<_>>()
+    };
+    world.perform_with(add, [2], label(work)).await;
+    world.perform_with(add, [3], label(trip)).await;
+    world.run().await;
+
+    let added = world.perform_with(add, 1..=3, label(work)).await;
+    assert_eq!(added.len(), 2);
+    world.run().await;
+    world.perform_with(add, [1], label(later)).await;
+    assert!(world.core.undo_actions(added).await.unwrap());
+    world.run().await;
+    assert_eq!(
+        on_server(&world),
+        [vec!["later"], vec!["work"], vec!["trip"]]
+    );
+
+    let mut removed = world.perform_with(remove, 1..=3, label(work)).await;
+    removed.extend(world.perform_with(remove, 1..=3, label(trip)).await);
+    assert_eq!(removed.len(), 2);
+    world.run().await;
+    let deleted = world
+        .core
+        .db
+        .write(move |conn| repo::labels::delete(conn, trip));
+    deleted.await.unwrap();
+    let undone = world.core.undo_actions(removed).await;
+    assert!(
+        matches!(&undone, Err(CoreError::NotFound(why)) if why == repo::labels::GONE),
+        "{undone:?}"
+    );
+    world.run().await;
+    assert_eq!(on_server(&world), [vec!["later"], vec!["work"], vec![]]);
+}
+
+/// An account that archives by month. Its first message is of June 2026 and
+/// its second of May.
+async fn by_month() -> World {
+    let world = World::new(1..=3, Ways::default()).await;
+    let dated = world.core.db.write(|conn| {
+        conn.execute_batch(
+            "UPDATE folders SET delimiter = '.';
+             UPDATE messages SET date = 1781524800000 WHERE uid = 1;
+             UPDATE messages SET date = 1778846400000 WHERE uid = 2;
+             UPDATE messages SET internal_date = date;",
+        )?;
+        Ok(())
+    });
+    dated.await.unwrap();
+    let by_month = archive_by_date::ArchiveBy::Month;
+    world.core.set_archive_by(1, by_month).await.unwrap();
+    world
+}
+
+/// A turn that is over makes one folder by date and leaves the others to the
+/// next. What waits for them holds up only what comes after it for the same
+/// message.
+#[tokio::test]
+async fn folders_by_date_are_made_over_several_turns() {
+    let mut world = by_month().await;
+    let june = world.perform(ActionKind::Archive, [1]).await;
+    world.perform(ActionKind::Archive, [2]).await;
+    world.perform(ActionKind::MarkRead, [2]).await;
+    let read = world.perform(ActionKind::MarkRead, [3]).await;
+
+    let ctx = world.core.sync_ctx();
+    let server = archive_by_date::Server::Imap(&mut world.session);
+    archive_by_date::make_folders(&ctx, &world.config, server, Instant::now())
+        .await
+        .unwrap();
+    let made = |world: &World| {
+        let names = world.server.mailboxes().into_keys();
+        names
+            .filter(|name| name.contains("2026-"))
+            .collect::<Vec<_>>()
+    };
+    let (may_folder, june_folder) = ("Archive.2026.2026-05", "Archive.2026.2026-06");
+    assert_eq!(made(&world), [june_folder]);
+    let planned = ctx.db.read(|conn| plan(conn, 1)).await.unwrap();
+    assert!(planned.alone.is_empty());
+    let folders = planned.folders.into_iter();
+    let mut planned = folders
+        .flat_map(|folder| folder.changes.into_values().flatten())
+        .flat_map(|changed| actions_of(vec![changed]))
+        .map(|action| action.id)
+        .collect::<Vec<_>>();
+    planned.sort();
+    assert_eq!(planned, [june, read].concat());
+
+    world.run().await;
+    assert_eq!(made(&world), [may_folder, june_folder]);
+    assert_eq!(world.server.mailbox(june_folder).len(), 1);
+    assert_eq!(world.server.mailbox(may_folder).len(), 1);
+    assert_eq!(
+        world.outcomes().await,
+        [
+            outcome("archive", "done", 2),
+            outcome("mark_read", "done", 2)
+        ]
+    );
+}
+
+/// Once the tries at one folder are used up, no mail waits for any other: the
+/// server can't make folders now. One that it refuses for good is that one
+/// alone.
+#[tokio::test]
+async fn a_server_that_makes_no_folder_is_not_asked_for_each() {
+    let mut world = by_month().await;
+    world.perform(ActionKind::Archive, [1, 2]).await;
+    let busy = ("CREATE", "NO [UNAVAILABLE] Later");
+    world.server.now(|ways| ways.answers = vec![busy]);
+    for _ in 0..3 {
+        world.turn().await.unwrap_err();
+        assert_eq!(world.server.mailbox("INBOX").len(), 3);
+    }
+    world.run().await;
+    assert_eq!(world.server.mailbox("Archive").len(), 2);
+    assert!(world.core.archive_by(1).await.unwrap().refused.is_some());
+
+    let mut world = by_month().await;
+    world.perform(ActionKind::Archive, [1, 2]).await;
+    let never = ("CREATE \"Archive.2026.2026-06", "NO [NOPERM] No");
+    world.server.now(|ways| ways.answers = vec![never]);
+    world.run().await;
+    assert_eq!(world.server.mailbox("Archive").len(), 1);
+    assert_eq!(world.server.mailbox("Archive.2026.2026-05").len(), 1);
+}

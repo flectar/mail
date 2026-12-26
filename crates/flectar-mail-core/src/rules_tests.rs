@@ -733,11 +733,11 @@ fn a_run_counts_only_the_mail_it_changed() {
     assert_eq!((marked.changed, marked.action_ids.len()), (1, 1));
     assert_eq!(run(vec![RuleAction::MarkRead]).changed, 0);
 
-    // The server doesn't hear of a label that only this device has, and mail
-    // that has it already stays as it is.
+    // A label that only this device has can be taken back like any other, and
+    // mail that has it already stays as it is.
     let label = || vec![RuleAction::Label { label: mine }];
     let labeled = run(label());
-    assert_eq!((labeled.changed, labeled.action_ids.len()), (2, 0));
+    assert_eq!((labeled.changed, labeled.action_ids.len()), (2, 2));
     assert_eq!(run(label()).changed, 0);
 
     let other = || {

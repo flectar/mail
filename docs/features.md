@@ -97,6 +97,15 @@ leaves it out, as it does for drafts and mail in Spam. Mail that was here before
 Flectar Mail read these addresses has it only when the whole message is kept on
 this device.
 
+**1** to **9** put a label on the message, or take it off again: each stands for
+the label at that place in **Manage labels**, not counting the categories, and
+the list there shows its key. **0** takes all its labels off, but leaves the
+categories. With messages checked, they all get the label when any of them lacks
+it, and otherwise all lose it. After **Select all** that goes for the whole
+list, and the app asks first. The number pad works too, and on a computer so
+does the row above the letters where it types digits only with **Shift**, as on
+French keyboards.
+
 Settings → Keyboard shortcuts lists every key, and choosing an action there
 changes its keys. **Add a shortcut** takes the keys you press next, up to four
 for each action, and **Reset to default** brings back the ones it came with. A
@@ -515,6 +524,18 @@ A Gmail account's labels show as Gmail's own label list shows them, which
 One Gmail shows only while it has unread mail waits there while it has none.
 **Hide label** and **Show label** in a label's menu change it in Gmail too, so
 Gmail on the web and your other devices follow.
+
+**Folders** also chooses how archived mail is filed: all in the Archive, or in a
+folder inside it for each year (`2026`), or for each month inside its year
+(`2026/2026-06`), by the date the mail list shows for it, in this device's time
+zone. Folders you have already are used, and missing ones are made on the server
+when the first message for them is archived. Without a connection the message
+waits in the Archive until then. If the server refuses the folder, it stays
+there, and **Folders** says why. The Archive also lists the mail in these
+folders. A message whose date is before 1980, or more than a day after it
+arrived, goes by the day it arrived. Rules file mail the same way, but those
+that run on the server itself archive it without folders by date. Gmail has no
+such choice, as archiving there only takes the Inbox label off.
 
 An IMAP or JMAP account can also leave folders out of what this device syncs,
 such as a large archive. Turn off a folder's **Sync** switch in **Folders**, and
@@ -1618,10 +1639,13 @@ the iOS Simulator, until the app quits.
 ## Undo
 
 After you archive, delete, move or mark mail as spam, mark it as read or unread,
-or star it, a notice at the bottom of the window says what changed, with
-**Undo**. Undo, or Ctrl+Z (Command-Z on a Mac) while the notice shows, puts the
-mail back as it was, also when the change already reached the server. Permanent
-deletion, labels, and moving or copying mail to another account can't be undone.
+star it, or put a label on it or take one off, a notice at the bottom of the
+window says what changed, with **Undo**. Undo, or Ctrl+Z (Command-Z on a Mac)
+while the notice shows, puts the mail back as it was, also when the change
+already reached the server. Each message gets back just the labels it had. On
+Gmail, older mail of a conversation that isn't on this device can end up with a
+label too many, but never loses one. Permanent deletion, and moving or copying
+mail to another account can't be undone.
 
 ## Before sending
 

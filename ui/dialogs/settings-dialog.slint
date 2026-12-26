@@ -5220,6 +5220,20 @@ export component SettingsDialog inherits Rectangle {
                                     clicked(pointer) => { root.open-shortcut-editor(action, pointer); }
                                 }
                             }
+                            ShortcutSection { vertical-stretch: 0; title: @tr("Labels"); surface: TabStripMetrics.layered ? TabStripMetrics.content : root.surface; card-border-color: root.border-subtle; heading: root.heading;
+                                for action in ["label-1", "label-2", "label-3", "label-4", "label-5", "label-6", "label-7", "label-8", "label-9",
+                                    "labels-none"] : ShortcutRow {
+                                    action: action;
+                                    compact: root.compact;
+                                    title-color: root.body-text;
+                                    separator-color: root.faint-text;
+                                    accent: root.accent;
+                                    hover-background: root.accent-soft;
+                                    refocus: root.shortcut-return == action;
+                                    quiet-focus: root.shortcut-return-quiet;
+                                    clicked(pointer) => { root.open-shortcut-editor(action, pointer); }
+                                }
+                            }
                             ShortcutSection { vertical-stretch: 0; title: @tr("Navigation"); surface: TabStripMetrics.layered ? TabStripMetrics.content : root.surface; card-border-color: root.border-subtle; heading: root.heading;
                                 for action in ReaderWindows.available
                                     ? ["previous-message", "next-message", "open-message", "open-message-in-window", "select-message", "switch-pane"]

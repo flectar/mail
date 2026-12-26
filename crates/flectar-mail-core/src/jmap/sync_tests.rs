@@ -7,7 +7,7 @@ use crate::db::Db;
 use crate::models::{ActionKind, ActionParams, MailHistory};
 use serde_json::{Value, json};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::Duration;
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 
@@ -106,6 +106,12 @@ async fn snoozed_thread(ctx: &SyncCtx) -> (Option<i64>, Option<i64>) {
 /// own task, and every method call is recorded.
 struct MockJmap {
     mailboxes: Vec<Value>,
+    /// Those that Mailbox/set made since the start.
+    made_mailboxes: Arc<std::sync::Mutex<Vec<Value>>>,
+    /// Mailbox/set makes none.
+    refuse_mailboxes: bool,
+    /// How many more times it can't make one right now.
+    busy_mailboxes: Arc<AtomicUsize>,
     emails: Vec<Value>,
     changes: Option<Value>,
     /// What Mailbox/changes answers: its `created` and `updated` ids and
@@ -173,6 +179,8 @@ struct MockJmap {
     /// Mail arrives between two pages of a mailbox, so the last Email of one
     /// is on the next again.
     pages_overlap: bool,
+    /// Another device sends this Email right before each Email/import.
+    sent_meanwhile: Option<&'static str>,
     /// Email/import takes no mail.
     refuse_imports: bool,
     /// EmailSubmission/set sends at once what it was asked to hold.
@@ -274,6 +282,9 @@ impl Default for MockJmap {
     fn default() -> Self {
         Self {
             mailboxes: Vec::new(),
+            made_mailboxes: Arc::default(),
+            refuse_mailboxes: false,
+            busy_mailboxes: Arc::default(),
             emails: Vec::new(),
             changes: None,
             mailbox_changes: None,
@@ -304,6 +315,7 @@ impl Default for MockJmap {
             late_arrived: AtomicBool::new(false),
             never_rests: false,
             pages_overlap: false,
+            sent_meanwhile: None,
             refuse_imports: false,
             ignore_holds: false,
             gone: Vec::new(),
@@ -841,6 +853,10 @@ impl MockJmap {
                     imported.push(late);
                     self.late_arrived.store(true, Ordering::SeqCst);
                 }
+                if let Some(id) = self.sent_meanwhile {
+                    let sent = json!({"mailboxIds": {"sent-remote": true}, "keywords": {}});
+                    self.places.lock().unwrap().insert(id.to_owned(), sent);
+                }
                 let state = self.mail_state();
                 if args["ifInState"]
                     .as_str()
@@ -923,10 +939,11 @@ impl MockJmap {
             // Like Stalwart, a Mailbox/get without ids returns no more than
             // maxObjectsInGet mailboxes, without saying so.
             "Mailbox/get" => {
-                let shown = self
-                    .mailboxes
-                    .iter()
-                    .filter(|mailbox| !self.hidden.iter().any(|hidden| mailbox["id"] == *hidden));
+                let made = self.made_mailboxes.lock().unwrap();
+                let shown =
+                    self.mailboxes.iter().chain(made.iter()).filter(|mailbox| {
+                        !self.hidden.iter().any(|hidden| mailbox["id"] == *hidden)
+                    });
                 let list = match args["ids"].as_array() {
                     Some(ids) => shown
                         .filter(|mailbox| ids.contains(&mailbox["id"]))
@@ -934,6 +951,38 @@ impl MockJmap {
                     None => shown.take(self.max_objects_in_get).collect(),
                 };
                 json!({"accountId": "mail-account", "state": self.mailbox_state, "list": list, "notFound": []})
+            }
+            "Mailbox/set" => {
+                let busy = &self.busy_mailboxes;
+                if busy.load(Ordering::SeqCst) > 0 {
+                    busy.fetch_sub(1, Ordering::SeqCst);
+                    return Err(json!({"type": "serverUnavailable"}));
+                }
+                let (key, wanted) = args["create"].as_object().unwrap().iter().next().unwrap();
+                let answer = |kind: &str, what: Value| {
+                    json!({"accountId": "mail-account", "newState": "mailboxes-1",
+                           kind: {key.as_str(): what}})
+                };
+                let mut made = self.made_mailboxes.lock().unwrap();
+                // No two of one name are in the same one (RFC 8621 section 2).
+                let taken = self.mailboxes.iter().chain(made.iter()).any(|mailbox| {
+                    mailbox["name"] == wanted["name"] && mailbox["parentId"] == wanted["parentId"]
+                });
+                if self.refuse_mailboxes {
+                    answer(
+                        "notCreated",
+                        json!({"type": "forbidden", "description": "No more"}),
+                    )
+                } else if taken {
+                    answer("notCreated", json!({"type": "alreadyExists"}))
+                } else {
+                    let name = wanted["name"].as_str().unwrap();
+                    let id = format!("made-{name}");
+                    let mut new = mailbox(&id, name, None);
+                    new["parentId"] = wanted["parentId"].clone();
+                    made.push(new);
+                    answer("created", json!({"id": id}))
+                }
             }
             "Mailbox/changes" => {
                 let changes = self.mailbox_changes.as_ref().unwrap();
