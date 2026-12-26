@@ -2967,7 +2967,8 @@ async fn remove_provider_thread(
 /// a removal over a slow connection.
 ///
 /// Returns whether the full sync is through. It isn't when its history expired
-/// meanwhile, as it then starts again.
+/// meanwhile or the user changed how much mail to keep, as it then starts
+/// again.
 #[allow(clippy::too_many_arguments)]
 async fn remove_unlisted(
     ctx: &SyncCtx,
@@ -3001,6 +3002,10 @@ async fn remove_unlisted(
                         .db
                         .read(move |conn| repo::gmail::state(conn, account_id))
                         .await?;
+                    // The user changed how much mail to keep.
+                    if state.generation != generation {
+                        return Ok(false);
+                    }
                     let reached = catch_up_at(
                         ctx,
                         config,
@@ -8927,6 +8932,27 @@ mod catch_up_tests {
             };
             tokio::join!(self.pass(), skip).0
         }
+
+        /// A pass in which each answer of those noted takes 25 seconds.
+        async fn slow_pass(&self) -> Result<Reached> {
+            let slow = async {
+                let mut answered = 0;
+                loop {
+                    let asked = self.remote().asked.len();
+                    if asked > answered {
+                        answered = asked;
+                        tokio::time::pause();
+                        tokio::time::advance(Duration::from_secs(25)).await;
+                        tokio::time::resume();
+                    }
+                    tokio::task::yield_now().await;
+                }
+            };
+            tokio::select! {
+                reached = self.pass() => reached,
+                () = slow => unreachable!("it goes on for as long as the pass"),
+            }
+        }
     }
 
     /// New mail doesn't wait until Gmail was asked for a lot of old mail, which
@@ -8994,6 +9020,25 @@ mod catch_up_tests {
         assert_eq!(sync.here().await, ["older", "t10"]);
     }
 
+    /// The full sync before doesn't ask for all of the old mail first, which
+    /// can take an hour (#1648).
+    #[tokio::test]
+    async fn a_change_of_how_much_mail_to_keep_ends_the_full_sync_before() {
+        let threads = (10..85).map(|n| format!("t{n}")).collect::<Vec<_>>();
+        let threads = threads.iter().map(String::as_str).collect::<Vec<_>>();
+        let sync = FullSync::after(&threads).await;
+        sync.expire().await;
+        *sync.remote() = Remote::with(&["t10"]);
+        let path = sync._dir.path().join("mail.db");
+        sync.remote().resets = Some(rusqlite::Connection::open(path).unwrap());
+        assert_eq!(sync.slow_pass().await.unwrap(), Reached::OlderMail);
+        // The history is read after three batches, and three more take until
+        // it is due again.
+        let mut left = vec!["t10"];
+        left.extend(&threads[61..]);
+        assert_eq!(sync.here().await, left);
+    }
+
     /// Over a slow connection there is always room for the next ten. New mail
     /// and what the user does here don't wait for the last of them (#1648).
     #[tokio::test]
@@ -9009,25 +9054,7 @@ mod catch_up_tests {
             crate::apply_thread_action(conn, thread, None, crate::models::ActionKind::Star, None)
         });
         star.await.unwrap();
-        // Each answer takes 25 seconds.
-        let slow = async {
-            let mut answered = 0;
-            loop {
-                let asked = sync.remote().asked.len();
-                if asked > answered {
-                    answered = asked;
-                    tokio::time::pause();
-                    tokio::time::advance(Duration::from_secs(25)).await;
-                    tokio::time::resume();
-                }
-                tokio::task::yield_now().await;
-            }
-        };
-        let reached = tokio::select! {
-            reached = sync.pass() => reached,
-            () = slow => unreachable!("it goes on for as long as the pass"),
-        };
-        assert_eq!(reached.unwrap(), Reached::End);
+        assert_eq!(sync.slow_pass().await.unwrap(), Reached::End);
         assert_eq!(sync.here().await, ["new", "t10"]);
         assert_eq!(
             sync.remote().asked,
