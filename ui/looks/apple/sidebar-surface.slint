@@ -1,0 +1,55 @@
+import { SidebarMetrics } from "../../design-system.slint";
+import { Apple } from "apple.slint";
+import { SidebarMaterial } from "tokens.slint";
+
+// What a sidebar's pane looks like in the Apple-style look
+// (docs/design-system.md, Looks): the material of a Mac's sidebar, from the
+// window's top to its bottom. AppKit draws it behind the window where the app
+// has it do so (SidebarMaterial), and the look paints its color elsewhere.
+// The sidebar is laid out in a panel, under its head: whoever sizes it from
+// the pane takes SidebarMetrics.panel-margin off each side and
+// SidebarMetrics.head-room off the height. The pane's own `background` shows
+// only where the pane is flat.
+export component SidebarSurface inherits Rectangle {
+    // A phone's drawer is flat in every look.
+    in property <bool> flat;
+    // The pane is a workspace's own sidebar, which folds away.
+    in property <bool> foldable;
+
+    private property <length> margin: root.flat ? 0px : SidebarMetrics.panel-margin;
+    // The panel's head, which the destinations stand in (switcher.slint).
+    private property <length> head: root.flat ? 0px : SidebarMetrics.head-room;
+    // The one workspace there is says how much of the window its sidebar
+    // takes, also while the sidebar folds away.
+    init => {
+        if !root.flat {
+            SidebarMaterial.pane-width = root.width;
+        }
+    }
+    changed width => {
+        if !root.flat {
+            SidebarMaterial.pane-width = root.width;
+        }
+    }
+
+    if !root.flat && !SidebarMaterial.live : Rectangle {
+        background: Apple.sidebar;
+    }
+
+    // The sidebar, inside the panel and under its head. A sidebar that folds
+    // away narrows to nothing. In a window that isn't in front its labels and
+    // the chosen row's fill have half their strength, as AppKit's have.
+    Rectangle {
+        x: root.margin;
+        y: root.margin;
+        width: max(0px, parent.width - 2 * root.margin);
+        height: max(0px, parent.height - 2 * root.margin);
+        clip: !root.flat;
+        opacity: Apple.in-front || root.flat ? 1 : 0.5;
+        Rectangle {
+            y: root.head;
+            height: max(0px, parent.height - root.head);
+            @children
+        }
+    }
+}

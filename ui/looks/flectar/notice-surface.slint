@@ -1,0 +1,21 @@
+import { AppTheme, LayoutMetrics } from "../../design-system.slint";
+
+// What a notice at the foot of the main window stands on in the default look
+// (docs/design-system.md, Looks): a box that is dark on a light window and
+// light on a dark one, so it stands apart from the mail under it. Whoever
+// shows it places it and puts the words in, in the colors it gives.
+export component NoticeSurface inherits Rectangle {
+    // Its words and the button that closes it.
+    out property <color> ink: AppTheme.dark ? #1f1f1f : #f2f2f2;
+    // Its other button, and that button after something went wrong.
+    out property <color> action-ink: AppTheme.dark ? #0b57d0 : #a8c7fa;
+    out property <color> error-ink: AppTheme.dark ? #b3261e : #f2b8b5;
+    // Under a button the pointer is on.
+    out property <color> hover: AppTheme.dark ? #00000014 : #ffffff1f;
+
+    border-radius: LayoutMetrics.corner-radius;
+    background: AppTheme.dark ? #e6e6e3 : #303133;
+    drop-shadow-blur: 16px;
+    drop-shadow-offset-y: 4px;
+    drop-shadow-color: #00000040;
+}

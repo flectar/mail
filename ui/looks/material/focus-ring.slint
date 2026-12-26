@@ -1,0 +1,23 @@
+import { AppTheme, LayoutMetrics } from "../../design-system.slint";
+
+// What keyboard focus looks like in the Material look (docs/design-system.md,
+// Looks): Material 3's focus indicator, a 3 px line in the secondary color
+// that follows the control's shape 2 px outside it. Place it in the control,
+// with the control's size and corner radius.
+export component FocusRing inherits Rectangle {
+    in property <length> radius;
+    in property <length> around-width;
+    in property <length> around-height;
+    // Around a text field, which shows its focus with a thicker outline in
+    // the primary color (field-face.slint), so the indicator stays away.
+    in property <bool> field;
+    x: -LayoutMetrics.focus-ring-width - 2px;
+    y: -LayoutMetrics.focus-ring-width - 2px;
+    width: root.around-width + 2 * LayoutMetrics.focus-ring-width + 4px;
+    height: root.around-height + 2 * LayoutMetrics.focus-ring-width + 4px;
+    // A radius of half the control or more is a full shape.
+    border-radius: min(root.radius, min(root.around-width, root.around-height) / 2) + LayoutMetrics.focus-ring-width + 2px;
+    border-width: root.field ? 0px : LayoutMetrics.focus-ring-width;
+    border-color: AppTheme.focus-ring;
+    accessible-role: none;
+}

@@ -1,0 +1,7 @@
+// Whether links in mail show, copy and open without the parameters senders
+// add to track clicks (#257, src/link_cleaning.rs). The switch in Settings
+// sets it at once, and Rust from the saved settings.
+export global LinkTracking {
+    in-out property <bool> remove: true;
+    callback set-remove(bool);
+}

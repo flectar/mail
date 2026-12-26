@@ -1,0 +1,38 @@
+diff --git a/crates/i-slint-core/items/text.rs b/crates/i-slint-core/items/text.rs
+index d04abbcc..0d00cc06 100644
+--- a/crates/i-slint-core/items/text.rs
++++ b/crates/i-slint-core/items/text.rs
+@@ -2144,7 +2144,9 @@ impl TextInput {
+     }
+ 
+     fn update_ime(self: Pin<&Self>, window_adapter: &Rc<dyn WindowAdapter>, self_rc: &ItemRc) {
+-        if self.read_only() || !self.has_focus() {
++        // The Android backend places the selection handles and the text menu from these
++        // updates, which read-only text needs as well. It never asks for the keyboard.
++        if (self.read_only() && !cfg!(target_os = "android")) || !self.has_focus() {
+             return;
+         }
+         if let Some(w) = window_adapter.internal(crate::InternalToken) {
+@@ -2288,6 +2290,7 @@ impl TextInput {
+             input_method_hints: self.input_method_hints(),
+             single_line: self.single_line(),
+             clip_rect,
++            read_only: self.read_only(),
+         }
+     }
+ 
+diff --git a/crates/i-slint-core/window.rs b/crates/i-slint-core/window.rs
+index 6ae82e7d..8cd9fdf5 100644
+--- a/crates/i-slint-core/window.rs
++++ b/crates/i-slint-core/window.rs
+@@ -393,6 +393,10 @@ pub struct InputMethodProperties {
+     pub single_line: bool,
+     /// The clip rect in window coordinates
+     pub clip_rect: Option<LogicalRect>,
++    /// Whether the text can only be selected and copied, as in a read-only `TextInput`.
++    /// Such text never enables the input method. On Android it still sends updates, from
++    /// which the backend places the selection handles and the text menu.
++    pub read_only: bool,
+ }
+ 
+ /// This struct describes layout constraints of a resizable element, such as a window.

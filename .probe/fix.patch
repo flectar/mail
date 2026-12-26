@@ -1,0 +1,778 @@
+diff --git a/resources/test-fonts/README.md b/resources/test-fonts/README.md
+index 9068219cb..cfe4faf02 100644
+--- a/resources/test-fonts/README.md
++++ b/resources/test-fonts/README.md
+@@ -46,8 +46,8 @@ keycap sequences, and grinning face. It reproduces issues #16/#23 without
+ depending on fonts installed on the machine: when an email names an unavailable
+ platform font, Parley can select
+ this emoji font for plain digits before reaching its Latin/Common fallback.
+-Vello CPU's current build lacks PNG glyph support, so these bitmap digits
+-vanish; Vello GPU paints them with emoji metrics and excessive spacing.
++Both of the reader's renderers then paint these bitmap digits as emoji, with
++emoji metrics and excessive spacing.
+ The tests verify that text uses the regular fallback while real emoji still
+ select the emoji family.
+ 
+diff --git a/src/renderer.rs b/src/renderer.rs
+index cd4e6a927..5f3217e33 100644
+--- a/src/renderer.rs
++++ b/src/renderer.rs
+@@ -5,6 +5,7 @@ mod details;
+ #[cfg(test)]
+ mod details_tests;
+ mod embedded;
++mod emoji_pictures;
+ mod interaction;
+ mod layout_block;
+ mod quotes;
+@@ -246,8 +247,7 @@ pub struct PaintBackend {
+     scene: vello::Scene,
+     #[cfg(all(test, feature = "gpu-renderer"))]
+     gpu_teardown_count: usize,
+-    cpu_painter: Option<VelloCpuImageRenderer>,
+-    cpu_size: (u32, u32),
++    cpu_painter: Option<CpuPainter>,
+     /// No overscan is painted before this, after the system reported memory
+     /// pressure.
+     low_memory_until: Option<Instant>,
+@@ -257,6 +257,13 @@ pub struct PaintBackend {
+     device_generation: u64,
+ }
+ 
++/// The CPU painter, the size it paints and the emoji it showed last.
++struct CpuPainter {
++    renderer: VelloCpuImageRenderer,
++    size: (u32, u32),
++    emoji: emoji_pictures::EmojiPictures,
++}
++
+ impl PaintBackend {
+     #[cfg(feature = "gpu-renderer")]
+     fn shares_gpu(&self, device: &wgpu::Device, queue: &wgpu::Queue) -> bool {
+@@ -885,9 +892,9 @@ impl GpuEmailRenderer {
+         let Ok(mut backend) = self.backend.try_borrow_mut() else {
+             return;
+         };
+-        let (width, height) = backend.cpu_size;
+         if let Some(painter) = backend.cpu_painter.as_mut() {
+-            painter.resize(width, height);
++            let (width, height) = painter.size;
++            painter.renderer.resize(width, height);
+         }
+     }
+ 
+@@ -1579,7 +1586,6 @@ impl GpuEmailRenderer {
+             }
+             let tiles = render_cpu_pass(
+                 &mut backend.cpu_painter,
+-                &mut backend.cpu_size,
+                 email,
+                 (canvas_width, physical_width),
+                 physical_height,
+@@ -1910,7 +1916,6 @@ pub fn render_prepared_cpu(
+         let last = first + CPU_TILES_PER_PASS - 1;
+         let pass = render_cpu_pass(
+             &mut None,
+-            &mut (0, 0),
+             email,
+             (logical_width.max(1) as f32, physical_width),
+             rendered_physical_height,
+@@ -1932,8 +1937,7 @@ pub fn render_prepared_cpu(
+ /// width in document and in device pixels, and `height` the surface's height in
+ /// device pixels.
+ fn render_cpu_pass(
+-    painter: &mut Option<VelloCpuImageRenderer>,
+-    size: &mut (u32, u32),
++    painter: &mut Option<CpuPainter>,
+     email: &mut PreparedEmail,
+     (logical_width, width): (f32, u32),
+     height: u32,
+@@ -1949,8 +1953,12 @@ fn render_cpu_pass(
+         return Err("Email surface exceeds rendering limits".into());
+     }
+     let mut rgba = vec![0; width as usize * rows as usize * 4];
+-    if painter.is_none() {
+-        *painter = Some(VelloCpuImageRenderer::with_image_cache_config(
++    let CpuPainter {
++        renderer,
++        size,
++        emoji,
++    } = painter.get_or_insert_with(|| CpuPainter {
++        renderer: VelloCpuImageRenderer::with_image_cache_config(
+             width,
+             rows,
+             ImageCacheConfig {
+@@ -1958,16 +1966,18 @@ fn render_cpu_pass(
+                 max_age: 8,
+                 prune_interval: 1,
+             },
+-        ));
+-        *size = (width, rows);
+-    } else if *size != (width, rows) {
++        ),
++        size: (width, rows),
++        emoji: Default::default(),
++    });
++    if *size != (width, rows) {
+         // Resizing preserves prepared glyphs and converted images. Replacing
+         // the renderer threw both away for the final, shorter tile.
+-        painter.as_mut().unwrap().resize(width, rows);
++        renderer.resize(width, rows);
+         *size = (width, rows);
+     }
+-    let renderer = painter.as_mut().unwrap();
+     renderer.reset();
++    emoji.begin_paint(width, rows);
+     let start = render_timings_enabled().then(Instant::now);
+     let mut scene_time = Duration::ZERO;
+ 
+@@ -1979,7 +1989,7 @@ fn render_cpu_pass(
+     });
+     renderer.render(
+         |scene| {
+-            let mut scene = cpu_scene::CpuScene(scene);
++            let mut scene = cpu_scene::CpuScene(scene, emoji);
+             paint_canvas(&mut scene, email.appearance.colors.canvas(), width, rows);
+             paint_scene_cached(
+                 &mut scene,
+@@ -1997,6 +2007,7 @@ fn render_cpu_pass(
+         },
+         &mut rgba,
+     );
++    emoji.end_paint();
+     email.document.set_viewport_scroll(DomPoint::ZERO);
+     let rendered = start.map(|start| start.elapsed());
+ 
+diff --git a/src/renderer/cpu_scene.rs b/src/renderer/cpu_scene.rs
+index 4756c8449..138e8e311 100644
+--- a/src/renderer/cpu_scene.rs
++++ b/src/renderer/cpu_scene.rs
+@@ -10,15 +10,17 @@
+ //! DioxusLabs/anyrender#212. Remove this wrapper once its backends agree.
+ //!
+ //! The wrapper also hands vello_cpu only the filters it can run, see
+-//! [`cpu_filter`].
++//! [`cpu_filter`], and draws emoji that are pictures in their font, see
++//! [`emoji_pictures`](super::emoji_pictures).
+ 
++use super::emoji_pictures::{Emoji, EmojiPictures, PictureFont};
+ use anyrender::filters::FilterEffect;
+ use anyrender::{
+-    Filter, Glyph, NormalizedCoord, PaintRef, PaintScene, RegisterResourceError, RenderContext,
+-    ResourceId,
++    Filter, Glyph, NormalizedCoord, Paint, PaintRef, PaintScene, RegisterResourceError,
++    RenderContext, ResourceId,
+ };
+ use kurbo::{Affine, Rect, Shape, Stroke, Vec2};
+-use peniko::{BlendMode, Color, Fill, FontData, StyleRef};
++use peniko::{BlendMode, Color, Fill, FontData, ImageBrushRef, StyleRef};
+ use std::{any::Any, sync::Arc};
+ 
+ /// The CPU renderer's scene, seen the way Blitz paints for Vello: glyph
+@@ -27,7 +29,7 @@ use std::{any::Any, sync::Arc};
+ /// Only the required methods are forwarded. The provided `append_scene`
+ /// replays recorded glyph runs through `draw_glyphs` below, so they are
+ /// converted too.
+-pub(super) struct CpuScene<'a, S>(pub(super) &'a mut S);
++pub(super) struct CpuScene<'a, S>(pub(super) &'a mut S, pub(super) &'a mut EmojiPictures);
+ 
+ /// The same transform, applied on the other side of the y flip.
+ fn page_space(glyph_transform: Affine) -> Affine {
+@@ -101,15 +103,18 @@ impl<S: PaintScene> PaintScene for CpuScene<'_, S> {
+         backdrop_filter: Option<Arc<Filter>>,
+     ) {
+         let filter = filter.and_then(|filter| cpu_filter(&filter, transform));
++        self.1.push_layer(filter.is_some());
+         self.0
+             .push_layer(fill, blend, alpha, transform, clip, filter, backdrop_filter);
+     }
+ 
+     fn push_clip_layer(&mut self, fill: Fill, transform: Affine, clip: &impl Shape) {
++        self.1.push_layer(false);
+         self.0.push_clip_layer(fill, transform, clip);
+     }
+ 
+     fn pop_layer(&mut self) {
++        self.1.pop_layer();
+         self.0.pop_layer();
+     }
+ 
+@@ -150,6 +155,53 @@ impl<S: PaintScene> PaintScene for CpuScene<'_, S> {
+         glyph_transform: Option<Affine>,
+         glyphs: impl Iterator<Item = Glyph> + Clone,
+     ) {
++        let glyph_transform = glyph_transform.map(page_space);
++        let brush = brush.into();
++        if let Some(pictures) = PictureFont::new(font) {
++            let ems = glyph_transform.unwrap_or_default() * Affine::scale(font_size.into());
++            let size = (transform * ems).determinant().abs().sqrt() as f32;
++            let alpha = match brush {
++                Paint::Solid(color) => color.components[3] * brush_alpha,
++                _ => brush_alpha,
++            };
++            let mut others = Vec::new();
++            for glyph in glyphs {
++                let origin = Affine::translate((f64::from(glyph.x), f64::from(glyph.y)));
++                let ems = transform * origin * ems;
++                let picture = match self.1.get(&pictures, glyph.id, size, ems) {
++                    Emoji::Picture(picture) => picture,
++                    Emoji::Outside => continue,
++                    Emoji::Other => {
++                        others.push(glyph);
++                        continue;
++                    }
++                };
++                let image = &picture.image;
++                self.0.fill(
++                    Fill::NonZero,
++                    picture.transform(ems),
++                    Paint::Image(ImageBrushRef::from(image).with_alpha(alpha)),
++                    None,
++                    &Rect::new(0.0, 0.0, image.width.into(), image.height.into()),
++                );
++            }
++            if !others.is_empty() {
++                self.0.draw_glyphs(
++                    font,
++                    font_size,
++                    hint,
++                    normalized_coords,
++                    embolden,
++                    style,
++                    brush,
++                    brush_alpha,
++                    transform,
++                    glyph_transform,
++                    others.iter().copied(),
++                );
++            }
++            return;
++        }
+         self.0.draw_glyphs(
+             font,
+             font_size,
+@@ -160,7 +212,7 @@ impl<S: PaintScene> PaintScene for CpuScene<'_, S> {
+             brush,
+             brush_alpha,
+             transform,
+-            glyph_transform.map(page_space),
++            glyph_transform,
+             glyphs,
+         );
+     }
+diff --git a/src/renderer/emoji_pictures.rs b/src/renderer/emoji_pictures.rs
+new file mode 100644
+index 000000000..c609632df
+--- /dev/null
++++ b/src/renderer/emoji_pictures.rs
+@@ -0,0 +1,408 @@
++//! Emoji that a font keeps as pictures, as Noto Color Emoji does in its `CBDT` table and Apple
++//! Color Emoji in `sbix`.
++//!
++//! vello_cpu leaves these out unless it is built with its `png` feature, and then it decodes the
++//! picture of every emoji again in each paint. Here each is decoded and scaled once for a size.
++//! Vello draws them itself on the GPU.
++//!
++//! Hand the pictures to glifo instead once AnyRender uses a version with its `BitmapGlyphProvider`,
++//! <https://github.com/linebender/vello/blob/main/glifo/src/lib.rs>.
++
++use cosmic_text::skrifa::{
++    FontRef, GlyphId, MetadataProvider,
++    bitmap::{BitmapData, BitmapFormat, BitmapGlyph, BitmapStrikes, Origin},
++    instance::Size,
++    raw::TableProvider,
++    string::StringId,
++};
++use kurbo::{Affine, Rect, Vec2};
++use peniko::{Blob, FontData, ImageAlphaType, ImageData, ImageFormat};
++use std::{collections::HashMap, io::Cursor, sync::Arc};
++
++/// What the pictures kept may take, unless one paint needs more.
++const MAX_BYTES: usize = 2 * 1024 * 1024;
++
++/// The widest and highest picture decoded. Apple's largest have 160 pixels.
++const MAX_SIDE: u32 = 1024;
++
++/// A font with emoji that are pictures.
++pub(super) struct PictureFont<'a> {
++    key: (u64, u32),
++    font: FontRef<'a>,
++    strikes: BitmapStrikes<'a>,
++    units_per_em: f64,
++    is_apples: bool,
++}
++
++impl<'a> PictureFont<'a> {
++    pub(super) fn new(data: &'a FontData) -> Option<Self> {
++        let font = FontRef::from_index(data.data.as_ref(), data.index).ok()?;
++        let strikes = font.bitmap_strikes();
++        let format = strikes.format();
++        if !matches!(format, Some(BitmapFormat::Sbix | BitmapFormat::Cbdt)) {
++            return None;
++        }
++        let is_apples = format == Some(BitmapFormat::Sbix)
++            && font
++                .localized_strings(StringId::POSTSCRIPT_NAME)
++                .any(|name| name.chars().eq("AppleColorEmoji".chars()));
++        Some(Self {
++            key: (data.data.id(), data.index),
++            units_per_em: font.head().ok()?.units_per_em().into(),
++            is_apples,
++            font,
++            strikes,
++        })
++    }
++
++    /// The picture of a glyph as the font has it, unless the font draws it, and its place.
++    fn find(&self, glyph: u32, size: f32) -> Option<(BitmapGlyph<'a>, Rect)> {
++        let glyph = GlyphId::new(glyph);
++        if self.font.color_glyphs().get(glyph).is_some() {
++            return None;
++        }
++        let picture = self.strikes.glyph_for_size(Size::new(size), glyph)?;
++        let place = place(&picture, self.units_per_em, self.is_apples)?;
++        Some((picture, place))
++    }
++
++    fn decode(&self, glyph: u32, size: f32) -> Option<EmojiPicture> {
++        let (glyph, place) = self.find(glyph, size)?;
++        let BitmapData::Png(png) = glyph.data else {
++            return None;
++        };
++        let mut png = image::ImageReader::with_format(Cursor::new(png), image::ImageFormat::Png);
++        let mut limits = image::Limits::default();
++        (limits.max_image_width, limits.max_image_height) = (Some(MAX_SIDE), Some(MAX_SIDE));
++        png.limits(limits);
++        let mut pixels = png.decode().ok()?.into_rgba8();
++        for pixel in pixels.pixels_mut() {
++            let [r, g, b, a] = pixel.0;
++            let times_alpha = |side: u8| ((u16::from(side) * u16::from(a) + 127) / 255) as u8;
++            pixel.0 = [times_alpha(r), times_alpha(g), times_alpha(b), a];
++        }
++        let shown = |ems: f64| (ems * f64::from(size)).round().max(1.0) as u32;
++        let (width, height) = (shown(place.width()), shown(place.height()));
++        let fitted = width <= pixels.width() && height <= pixels.height();
++        if fitted && (width, height) != pixels.dimensions() {
++            let smooth = image::imageops::FilterType::Triangle;
++            pixels = image::imageops::resize(&pixels, width, height, smooth);
++        }
++        let (width, height) = pixels.dimensions();
++        Some(EmojiPicture {
++            image: ImageData {
++                data: Blob::new(Arc::new(pixels.into_raw())),
++                format: ImageFormat::Rgba8,
++                alpha_type: ImageAlphaType::AlphaPremultiplied,
++                width,
++                height,
++            },
++            place,
++            fitted,
++        })
++    }
++}
++
++/// Where a picture goes, in ems from the glyph's origin with y down, as Skia has it:
++/// <https://github.com/google/skia/blob/61ac357e8e3338b90fb84983100d90768230797f/src/ports/SkTypeface_fontations.cpp#L664>
++fn place(glyph: &BitmapGlyph, units_per_em: f64, is_apples: bool) -> Option<Rect> {
++    let (across, down) = (f64::from(glyph.ppem_x), f64::from(glyph.ppem_y));
++    // CoreText moves this one font down, which nothing in the font tells.
++    // <https://github.com/harfbuzz/harfbuzz/issues/2679#issuecomment-1345595425>
++    let outer = if is_apples {
++        Vec2::new(0.0, 1.0 / 8.0)
++    } else {
++        Vec2::new(f64::from(glyph.bearing_x), -f64::from(glyph.bearing_y)) / units_per_em
++    };
++    let (width, height) = (
++        f64::from(glyph.width) / across,
++        f64::from(glyph.height) / down,
++    );
++    let x = outer.x + f64::from(glyph.inner_bearing_x) / across;
++    let mut y = outer.y - f64::from(glyph.inner_bearing_y) / down;
++    if matches!(glyph.placement_origin, Origin::BottomLeft) {
++        y -= height;
++    }
++    let place = Rect::new(x, y, x + width, y + height);
++    (place.is_finite() && place.area() > 0.0).then_some(place)
++}
++
++pub(super) struct EmojiPicture {
++    pub(super) image: ImageData,
++    place: Rect,
++    /// Whether it has as many pixels as the device shows. One that is shown larger than the font
++    /// has it keeps its size.
++    fitted: bool,
++}
++
++impl EmojiPicture {
++    /// Where the picture's own pixels go. `ems` takes a point in ems from the glyph's origin to
++    /// the device.
++    pub(super) fn transform(&self, ems: Affine) -> Affine {
++        let corner = self.place.origin().to_vec2();
++        let [a, b, c, d, _, _] = ems.as_coeffs();
++        let almost = |one: f64, other: f64| (one - other).abs() < 1e-3;
++        if self.fitted && a > 0.0 && almost(a, d) && almost(b, 0.0) && almost(c, 0.0) {
++            // Pixel on pixel, which keeps it sharp.
++            return Affine::translate((ems * corner.to_point()).to_vec2().round());
++        }
++        ems * Affine::translate(corner)
++            * Affine::scale_non_uniform(
++                self.place.width() / f64::from(self.image.width),
++                self.place.height() / f64::from(self.image.height),
++            )
++    }
++}
++
++/// A glyph of a font at a size.
++type Key = ((u64, u32), u32, u32);
++
++struct Entry {
++    /// `None` for a glyph that is no picture.
++    picture: Option<EmojiPicture>,
++    paint: u64,
++}
++
++impl Entry {
++    fn bytes(&self) -> usize {
++        let picture = self.picture.as_ref();
++        size_of::<(Key, Self)>() + picture.map_or(0, |picture| picture.image.data.len())
++    }
++}
++
++/// What is known of a glyph before it is painted.
++pub(super) enum Emoji<'a> {
++    Picture(&'a EmojiPicture),
++    /// Nothing of it shows on the surface.
++    Outside,
++    /// The glyph is no picture.
++    Other,
++}
++
++/// The pictures of the last paints.
++#[derive(Default)]
++pub(super) struct EmojiPictures {
++    entries: HashMap<Key, Entry>,
++    bytes: usize,
++    paint: u64,
++    /// What is painted, in device pixels. Without it every picture counts as shown.
++    surface: Option<Rect>,
++    /// For each open layer whether it or one around it has a filter, which can bring in what lies
++    /// outside of the surface.
++    filtered: Vec<bool>,
++}
++
++impl EmojiPictures {
++    /// Call it before each paint of a surface.
++    pub(super) fn begin_paint(&mut self, width: u32, height: u32) {
++        self.surface = Some(Rect::new(0.0, 0.0, width.into(), height.into()));
++        self.filtered.clear();
++    }
++
++    pub(super) fn push_layer(&mut self, has_filter: bool) {
++        self.filtered.push(has_filter || self.is_filtered());
++    }
++
++    pub(super) fn pop_layer(&mut self) {
++        self.filtered.pop();
++    }
++
++    fn is_filtered(&self) -> bool {
++        self.filtered.last().is_some_and(|filtered| *filtered)
++    }
++
++    /// The picture of a glyph for a font size in device pixels. `ems` is as for
++    /// [`EmojiPicture::transform`].
++    pub(super) fn get(
++        &mut self,
++        font: &PictureFont,
++        glyph: u32,
++        size: f32,
++        ems: Affine,
++    ) -> Emoji<'_> {
++        let key = (font.key, glyph, size.to_bits());
++        if let Some(surface) = self.surface.filter(|_| !self.is_filtered()) {
++            let place = match self.entries.get(&key) {
++                Some(entry) => entry.picture.as_ref().map(|picture| picture.place),
++                None => font.find(glyph, size).map(|(_, place)| place),
++            };
++            // A picture moves by up to half a pixel to lie on whole ones.
++            let shown = |place| ems.transform_rect_bbox(place).inflate(1.0, 1.0);
++            if place.is_some_and(|place| !shown(place).overlaps(surface)) {
++                return Emoji::Outside;
++            }
++        }
++        let entry = self.entries.entry(key).or_insert_with(|| {
++            let entry = Entry {
++                picture: font.decode(glyph, size),
++                paint: 0,
++            };
++            self.bytes += entry.bytes();
++            entry
++        });
++        entry.paint = self.paint;
++        entry.picture.as_ref().map_or(Emoji::Other, Emoji::Picture)
++    }
++
++    /// Call it after each paint. Past the limit only what that one showed stays.
++    pub(super) fn end_paint(&mut self) {
++        if self.bytes > MAX_BYTES {
++            self.entries.retain(|_, entry| entry.paint == self.paint);
++            self.bytes = self.entries.values().map(Entry::bytes).sum();
++        }
++        self.paint += 1;
++    }
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    const FACE: char = '😀';
++
++    fn font() -> FontData {
++        let font = include_bytes!("../../resources/test-fonts/NotoColorEmoji-digits.ttf");
++        FontData::new(Blob::new(Arc::new(font.as_slice())), 0)
++    }
++
++    fn face(font: &PictureFont) -> u32 {
++        font.font.charmap().map(FACE).unwrap().to_u32()
++    }
++
++    fn assert_place(place: Option<Rect>, expected: [f64; 4]) {
++        let place = place.unwrap();
++        let sides = [place.x0, place.y0, place.x1, place.y1];
++        let close = |(side, expected): (&f64, &f64)| (side - expected).abs() < 1e-3;
++        assert!(sides.iter().zip(&expected).all(close), "{sides:?}");
++    }
++
++    #[test]
++    fn a_picture_stands_on_the_line() {
++        let data = font();
++        let font = PictureFont::new(&data).unwrap();
++        let (_, place) = font.find(face(&font), 20.0).unwrap();
++        // 136 by 128 pixels at 109 for an em, of which 101 are above the line.
++        assert_place(Some(place), [0.0, -0.927, 1.248, 0.248]);
++    }
++
++    #[test]
++    fn a_picture_placed_from_its_bottom_stands_on_the_line() {
++        let glyph = BitmapGlyph {
++            data: BitmapData::Png(&[]),
++            bearing_x: 80.0,
++            bearing_y: -40.0,
++            inner_bearing_x: 16.0,
++            inner_bearing_y: 8.0,
++            ppem_x: 160.0,
++            ppem_y: 160.0,
++            advance: None,
++            width: 160,
++            height: 160,
++            placement_origin: Origin::BottomLeft,
++        };
++        // A tenth of an em to the right and a twentieth down from the bearings in font units, then
++        // a tenth to the right and a twentieth up from those in pixels.
++        assert_place(place(&glyph, 800.0, false), [0.2, -1.0, 1.2, 0.0]);
++        // An eighth down in place of the font units.
++        assert_place(place(&glyph, 800.0, true), [0.1, -0.925, 1.1, 0.075]);
++    }
++
++    #[test]
++    fn a_picture_is_decoded_once_for_a_size() {
++        let data = font();
++        let font = PictureFont::new(&data).unwrap();
++        let face = face(&font);
++        let mut pictures = EmojiPictures::default();
++        let mut id = |size| match pictures.get(&font, face, size, Affine::IDENTITY) {
++            Emoji::Picture(picture) => picture.image.data.id(),
++            _ => panic!("no picture"),
++        };
++        let first = id(16.0);
++        assert_eq!(id(16.0), first);
++        assert_ne!(id(32.0), first);
++    }
++
++    #[test]
++    fn a_picture_outside_of_the_surface_is_not_decoded() {
++        let data = font();
++        let font = PictureFont::new(&data).unwrap();
++        let face = face(&font);
++        let mut pictures = EmojiPictures::default();
++        pictures.begin_paint(100, 50);
++        let is_outside = |pictures: &mut EmojiPictures, x: f64, y: f64| {
++            let ems = Affine::translate((x, y)) * Affine::scale(20.0);
++            matches!(pictures.get(&font, face, 20.0, ems), Emoji::Outside)
++        };
++        // It reaches from 19 pixels above the line to 5 below, and 25 to the right.
++        for (x, y) in [(10.0, 75.0), (10.0, -10.0), (-30.0, 20.0), (105.0, 20.0)] {
++            assert!(is_outside(&mut pictures, x, y), "{x}, {y}");
++        }
++        assert!(pictures.entries.is_empty());
++        for (x, y) in [
++            (10.0, 20.0),
++            (10.0, 65.0),
++            (10.0, -3.0),
++            (-20.0, 20.0),
++            (95.0, 20.0),
++        ] {
++            assert!(!is_outside(&mut pictures, x, y), "{x}, {y}");
++        }
++        // Also once it is decoded.
++        assert!(is_outside(&mut pictures, 10.0, 75.0));
++    }
++
++    #[test]
++    fn a_picture_outside_of_the_surface_counts_in_a_layer_with_a_filter() {
++        let data = font();
++        let font = PictureFont::new(&data).unwrap();
++        let face = face(&font);
++        let mut pictures = EmojiPictures::default();
++        pictures.begin_paint(100, 50);
++        let below = Affine::translate((10.0, 75.0)) * Affine::scale(20.0);
++        let is_outside = |pictures: &mut EmojiPictures| {
++            matches!(pictures.get(&font, face, 20.0, below), Emoji::Outside)
++        };
++        pictures.push_layer(true);
++        pictures.push_layer(false);
++        assert!(!is_outside(&mut pictures));
++        pictures.pop_layer();
++        pictures.pop_layer();
++        pictures.push_layer(false);
++        assert!(is_outside(&mut pictures));
++    }
++
++    #[test]
++    fn a_picture_has_the_pixels_the_device_shows() {
++        let data = font();
++        let font = PictureFont::new(&data).unwrap();
++        let face = face(&font);
++        let small = font.decode(face, 20.0).unwrap();
++        assert!((20..=30).contains(&small.image.width));
++        let at = Affine::translate((10.3, 40.4)) * Affine::scale(20.0);
++        let [a, b, c, d, x, y] = small.transform(at).as_coeffs();
++        assert_eq!(
++            [a, b, c, d, x.fract(), y.fract()],
++            [1.0, 0.0, 0.0, 1.0, 0.0, 0.0]
++        );
++        // The font has it 136 pixels wide.
++        let large = font.decode(face, 400.0).unwrap();
++        assert_eq!(large.image.width, 136);
++        let [a, ..] = large.transform(Affine::scale(400.0)).as_coeffs();
++        assert!((3.0..5.0).contains(&a), "{a}");
++    }
++
++    #[test]
++    fn pictures_no_longer_shown_go_past_the_limit() {
++        let data = font();
++        let font = PictureFont::new(&data).unwrap();
++        let face = face(&font);
++        let mut pictures = EmojiPictures::default();
++        for size in 20..120 {
++            pictures.get(&font, face, size as f32, Affine::IDENTITY);
++            pictures.end_paint();
++            assert!(pictures.bytes <= MAX_BYTES);
++        }
++        assert!(pictures.entries.len() > 5);
++        assert!(pictures.entries.len() < 100);
++    }
++}
+diff --git a/src/renderer/layout_block.rs b/src/renderer/layout_block.rs
+index 8a9890526..7e601ff99 100644
+--- a/src/renderer/layout_block.rs
++++ b/src/renderer/layout_block.rs
+@@ -125,7 +125,7 @@ fn paint(
+     painter.render(
+         |scene| {
+             paint_scene_cached(
+-                &mut cpu_scene::CpuScene(scene),
++                &mut cpu_scene::CpuScene(scene, &mut Default::default()),
+                 &mut email.document,
+                 f64::from(painted_scale),
+                 physical_width,
+diff --git a/src/renderer/regression.rs b/src/renderer/regression.rs
+index eb77aa740..bb645d995 100644
+--- a/src/renderer/regression.rs
++++ b/src/renderer/regression.rs
+@@ -348,6 +348,72 @@ fn issue_23_gpu_paints_text_digits_with_color_emoji_installed() {
+     assert!(dark_pixels > 100);
+ }
+ 
++/// A message in 24-pixel text, painted on the CPU with a font whose emoji are pictures, as those of
++/// Linux and Apple's systems are.
++fn with_emoji_pictures(body: &str) -> slint::SharedPixelBuffer<slint::Rgba8Pixel> {
++    let (ctx, _) = font_ctx_with_color_emoji();
++    let mut prepared = prepare_email_html_with_font_ctx(
++        &format!(
++            r#"<body style="margin:0;background:#fff;color:#000;font-size:24px">{body}</body>"#
++        ),
++        ctx,
++    )
++    .unwrap();
++    render_prepared_cpu(&mut prepared, 120, 80, 1.0)
++        .unwrap()
++        .picture()
++}
++
++fn colored_pixels(pixels: &[slint::Rgba8Pixel]) -> usize {
++    let colored = |p: &&slint::Rgba8Pixel| p.r.max(p.g).max(p.b) - p.r.min(p.g).min(p.b) > 60;
++    pixels.iter().filter(colored).count()
++}
++
++#[test]
++fn emoji_that_are_pictures_are_in_color() {
++    let upright = colored_pixels(with_emoji_pictures("<div>😀</div>").as_slice());
++    assert!(upright > 200, "{upright} pixels in color");
++    for (what, style, times) in [
++        ("large", "font-size:48px", 4.0),
++        (
++            "turned",
++            "transform:rotate(30deg);width:30px;margin:20px",
++            1.0,
++        ),
++        ("scaled", "transform:scale(2);transform-origin:0 0", 4.0),
++        ("in italics", "font-style:italic", 1.0),
++        ("on black", "background:#000", 1.0),
++    ] {
++        let picture = with_emoji_pictures(&format!(
++            r#"<div style="height:80px"><div style="{style}">😀</div></div>"#
++        ));
++        let count = colored_pixels(picture.as_slice());
++        let share = count as f64 / upright as f64 / times;
++        assert!(
++            (0.75..1.33).contains(&share),
++            "{what}: {count} pixels in color, upright {upright}"
++        );
++    }
++    let hidden = with_emoji_pictures(r#"<div style="color:transparent">😀</div>"#);
++    assert_eq!(colored_pixels(hidden.as_slice()), 0, "text without a color");
++}
++
++/// Neighbouring tiles are painted in passes, each with a scene of its own.
++#[test]
++fn an_emoji_between_two_passes_is_whole() {
++    let seam = CPU_TILE_ROWS * CPU_TILES_PER_PASS;
++    let rows = |above: u32| {
++        let picture = with_emoji_pictures(&format!(
++            r#"<div style="height:{above}px"></div><div>😀</div>"#
++        ));
++        let width = picture.width() as usize;
++        picture.as_slice()[above as usize * width..][..width * 28].to_vec()
++    };
++    let whole = rows(seam - 100);
++    assert!(colored_pixels(&whole) > 200);
++    assert!(rows(seam - 14) == whole);
++}
++
+ /// Fonts built like Calibri, whose outlines come with monochrome bitmap
+ /// strikes. See resources/test-fonts/README.md.
+ fn bitmap_strike_fonts() -> [(parley::fontique::Blob<u8>, &'static str); 2] {
+@@ -1338,9 +1404,10 @@ fn culled_text_tiles_match_a_full_surface() {
+             if name == "cached-lines" {
+                 assert!(email.paint_cache.line_count() >= 16);
+             }
++            let mut emoji = Default::default();
+             let full = render_to_buffer::<VelloCpuImageRenderer, _>(
+                 |scene| {
+-                    let mut scene = cpu_scene::CpuScene(scene);
++                    let mut scene = cpu_scene::CpuScene(scene, &mut emoji);
+                     paint_canvas(&mut scene, canvas, tiled.width, tiled.height);
+                     paint_scene(
+                         &mut scene,

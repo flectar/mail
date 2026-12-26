@@ -1,0 +1,81 @@
+import { AppTheme, LayoutMetrics } from "../../design-system.slint";
+import { FocusRing } from "focus-ring.slint";
+import { Icons } from "icons.slint";
+import { Win } from "win.slint";
+
+// What a SelectionCheckBox looks like in the Windows look
+// (docs/design-system.md, Looks): WinUI's check box for the items of a list,
+// checked, clear or partly checked, on a soft disc when it covers an avatar.
+// The focus rectangle goes around the box, or around the disc over an avatar.
+export component SelectionCheckBoxFace inherits Rectangle {
+    // The variant: over an avatar, which it replaces while items are chosen.
+    in property <bool> avatar-overlay;
+    // The state.
+    in property <bool> checked;
+    in property <bool> indeterminate;
+    in property <bool> enabled;
+    in property <bool> hovered;
+    in property <bool> pressed;
+    // Where the pointer last went down.
+    in property <length> press-x;
+    in property <length> press-y;
+    in property <bool> focus-visible;
+
+    private property <bool> marked: root.checked || root.indeterminate;
+
+    // The disc that keeps the box readable on a picture. Over an avatar it is
+    // the control's edge, so the focus rectangle goes around it there.
+    disc := Rectangle {
+        x: (parent.width - 26px) / 2;
+        y: (parent.height - 26px) / 2;
+        width: 26px;
+        height: 26px;
+        border-radius: self.width / 2;
+        background: root.avatar-overlay ? AppTheme.surface.with-alpha(0.72) : transparent;
+        drop-shadow-blur: root.avatar-overlay ? 7px : 0px;
+        drop-shadow-offset-y: root.avatar-overlay ? 1px : 0px;
+        drop-shadow-color: root.avatar-overlay ? #00000038 : transparent;
+
+        if root.avatar-overlay && root.focus-visible : FocusRing {
+            radius: disc.border-radius;
+            around-width: disc.width;
+            around-height: disc.height;
+        }
+
+        box := Rectangle {
+            x: (parent.width - self.width) / 2;
+            y: (parent.height - self.height) / 2;
+            width: 20px;
+            height: 20px;
+            border-radius: LayoutMetrics.corner-radius;
+            border-width: root.marked ? 0px : 1px;
+            border-color: root.enabled ? Win.strong-stroke : Win.strong-stroke-disabled;
+            background: root.marked
+                ? (!root.enabled ? Win.accent-disabled
+                    : root.pressed ? AppTheme.accent-pressed : root.hovered ? AppTheme.accent-hover : AppTheme.accent)
+                : AppTheme.input-bg;
+
+            Image {
+                visible: root.marked;
+                x: (parent.width - self.width) / 2;
+                y: (parent.height - self.height) / 2;
+                width: 12px;
+                height: 12px;
+                source: root.indeterminate
+                    ? Icons.dash
+                    : Icons.check;
+                colorize: !root.enabled ? Win.on-accent-disabled
+                    : root.pressed ? Win.on-accent-pressed
+                    : root.hovered ? Win.on-accent-hover : Win.on-accent;
+                image-fit: contain;
+                accessible-role: none;
+            }
+
+            if root.focus-visible && !root.avatar-overlay : FocusRing {
+                radius: box.border-radius;
+                around-width: box.width;
+                around-height: box.height;
+            }
+        }
+    }
+}

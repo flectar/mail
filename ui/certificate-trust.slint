@@ -1,0 +1,428 @@
+// Certificate exceptions (#891): a server certificate the user accepts for
+// one of an account's servers although it is issued for other names, as a
+// hosting provider's own certificate is. The account form shows the
+// certificate that failed with what it says and a warning, and accepts it
+// only on an explicit choice, with the focus on the safe one (RFC 9525 6.6).
+// src/certificate_trust.rs fills these in.
+
+import { CertificateExceptionRow } from "models.slint";
+import { Button } from "components/button.slint";
+import { AppTheme, LayoutMetrics } from "design-system.slint";
+import { TypeScale } from "typography.slint";
+
+// Where the certification path shown ends. The app rebuilds the path for
+// display, from the roots bundled with it and the account's imported
+// certificates, while the system or those imported certificates judged the
+// connection and may have taken another path.
+export enum CertificatePathEnd {
+    // At a root bundled with the app.
+    bundled,
+    // At a certificate imported for the account, which may be the server's
+    // own.
+    imported,
+    // No path was found: the path is the server's certificate alone.
+    not-found,
+}
+
+// One certificate of the server's certification path. The last one is the
+// root when the path reaches one, which `is-root` says: an issuer that reads
+// as empty doesn't make a certificate a root.
+export struct CertificatePathRow {
+    subject: string,
+    issuer: string,
+    is-root: bool,
+}
+
+// The certificate a server presented, issued for other names than the
+// server's, and the one the account had accepted for that server, if any.
+export struct UntrustedCertificate {
+    // "IMAP", "POP3" or "SMTP".
+    protocol: string,
+    host: string,
+    port: int,
+    names: string,
+    organization: string,
+    issuer: string,
+    valid-from: string,
+    valid-until: string,
+    // The SHA-256 fingerprint, in four lines.
+    fingerprint: string,
+    // The certification path, the server's certificate first and the root
+    // last.
+    path: [CertificatePathRow],
+    path-end: CertificatePathEnd,
+    // The account's other servers that trusting this certificate also
+    // covers, if they present it too, as "SMTP smtp.example.com:465".
+    also-covers: string,
+    // The account had trusted another certificate for this server.
+    changed: bool,
+    previous-names: string,
+    previous-organization: string,
+    previous-issuer: string,
+    previous-valid-until: string,
+    previous-fingerprint: string,
+}
+
+export global CertificateTrust {
+    // The exceptions of the account in the form.
+    in-out property <[CertificateExceptionRow]> exceptions;
+    // A certificate waits for the user's choice.
+    in-out property <bool> pending: false;
+    in property <UntrustedCertificate> certificate;
+    // Adds the pending certificate's exception, in place of an earlier one
+    // for its server.
+    callback trust();
+    callback remove(index: int);
+}
+
+// One detail of the certificate, beside the trusted certificate's when the
+// panel compares them. Screen readers hear the pair and whether it changed,
+// as the highlight shows it.
+component Detail inherits VerticalLayout {
+    in property <string> label;
+    in property <string> value;
+    in property <string> previous;
+    in property <bool> compares: false;
+    // The value differs from the trusted certificate's, which matters.
+    in property <bool> differs: false;
+    in property <length> label-width: 96px;
+    // On a narrow panel the trusted value goes above the new one, rather
+    // than two narrow columns that would split host names.
+    in property <bool> stacked: false;
+    private property <length> spacing-x: 8px;
+    accessible-role: text;
+    accessible-label: !root.compares ? root.label + ", " + root.value
+        : root.differs ? @tr("{0}, trusted {1}, new {2}, changed", root.label, root.previous, root.value)
+        : @tr("{0}, trusted {1}, new {2}", root.label, root.previous, root.value);
+
+    if !(root.compares && root.stacked) : HorizontalLayout {
+        spacing: root.spacing-x;
+        Text {
+            width: root.label-width;
+            text: root.label;
+            color: AppTheme.secondary;
+            font-size: TypeScale.caption;
+            wrap: word-wrap;
+            accessible-role: none;
+        }
+        if root.compares : Text {
+            // Equal columns whatever each value's length. Stretching instead of
+            // reading root.width keeps the layout from sizing itself.
+            horizontal-stretch: 1;
+            min-width: 0px;
+            preferred-width: 0px;
+            text: root.previous;
+            color: AppTheme.body;
+            font-size: TypeScale.caption;
+            wrap: word-wrap;
+            accessible-role: none;
+        }
+        Text {
+            horizontal-stretch: 1;
+            min-width: 0px;
+            preferred-width: 0px;
+            text: root.value;
+            color: root.differs ? AppTheme.destructive-text : AppTheme.body;
+            font-size: TypeScale.caption;
+            font-weight: root.differs ? 600 : 400;
+            wrap: word-wrap;
+            accessible-role: none;
+        }
+    }
+    if root.compares && root.stacked : VerticalLayout {
+        spacing: 2px;
+        Text {
+            text: root.label;
+            color: AppTheme.secondary;
+            font-size: TypeScale.caption;
+            wrap: word-wrap;
+            accessible-role: none;
+        }
+        HorizontalLayout {
+            spacing: root.spacing-x;
+            Text {
+                width: root.label-width;
+                text: @tr("Trusted");
+                color: AppTheme.secondary;
+                font-size: TypeScale.caption;
+                accessible-role: none;
+            }
+            Text {
+                horizontal-stretch: 1;
+                text: root.previous;
+                color: AppTheme.body;
+                font-size: TypeScale.caption;
+                wrap: word-wrap;
+                accessible-role: none;
+            }
+        }
+        HorizontalLayout {
+            spacing: root.spacing-x;
+            Text {
+                width: root.label-width;
+                text: @tr("New");
+                color: AppTheme.secondary;
+                font-size: TypeScale.caption;
+                accessible-role: none;
+            }
+            Text {
+                horizontal-stretch: 1;
+                text: root.value;
+                color: root.differs ? AppTheme.destructive-text : AppTheme.body;
+                font-size: TypeScale.caption;
+                font-weight: root.differs ? 600 : 400;
+                wrap: word-wrap;
+                accessible-role: none;
+            }
+        }
+    }
+}
+
+// What the server's certificate says, a warning, and the choice. The form
+// connects again with `trusted`.
+export component CertificateTrustPanel inherits VerticalLayout {
+    in property <bool> enabled: true;
+    in property <bool> compact: false;
+    callback trusted();
+    private property <UntrustedCertificate> certificate: CertificateTrust.certificate;
+    private property <bool> compares: root.certificate.changed;
+    private property <length> label-width: root.compact ? 76px : 96px;
+    private property <bool> stacked: root.compact;
+    // The safe choice takes the focus, so that Enter declines and a screen
+    // reader starts at the panel. The panel is created each time it shows.
+    init => {
+        cancel.focus();
+    }
+
+    Rectangle {
+        background: AppTheme.destructive.transparentize(0.92);
+        border-radius: LayoutMetrics.corner-radius;
+        border-width: 1px;
+        border-color: AppTheme.destructive.transparentize(0.45);
+        accessible-role: groupbox;
+        accessible-label: title.text;
+
+        VerticalLayout {
+            padding: 12px;
+            spacing: 8px;
+
+            title := Text {
+                text: root.certificate.changed
+                    ? @tr("The certificate of {}:{} changed", root.certificate.host, root.certificate.port)
+                    : @tr("The certificate of {} is issued for other names", root.certificate.host);
+                color: AppTheme.heading;
+                font-size: TypeScale.body;
+                font-weight: 600;
+                wrap: word-wrap;
+            }
+            Text {
+                text: root.certificate.changed
+                    ? @tr("The server presents a different certificate from the one you trusted, and it isn't issued for {}. Your provider may have renewed it, or someone may be impersonating the server to read your mail and password. Trust it only if your provider confirms that its servers use it.", root.certificate.host)
+                    : @tr("The certificate is otherwise valid, but it's issued for other names. It may belong to the company that hosts your mail, or someone may be impersonating the server to read your mail and password. Trust it only if your provider confirms that its servers use this certificate.");
+                color: AppTheme.destructive-text;
+                font-size: TypeScale.caption;
+                wrap: word-wrap;
+            }
+            // The server is the same in both: it's shown once.
+            Detail {
+                label-width: root.label-width;
+                label: @tr("Server");
+                value: root.certificate.protocol + " " + root.certificate.host + ":" + root.certificate.port;
+            }
+            if root.compares && !root.stacked : HorizontalLayout {
+                spacing: 8px;
+                accessible-role: none;
+                Rectangle {
+                    width: root.label-width;
+                }
+                Text {
+                    horizontal-stretch: 1;
+                    min-width: 0px;
+                    preferred-width: 0px;
+                    text: @tr("Trusted");
+                    color: AppTheme.secondary;
+                    font-size: TypeScale.caption;
+                    font-weight: 600;
+                    accessible-role: none;
+                }
+                Text {
+                    horizontal-stretch: 1;
+                    min-width: 0px;
+                    preferred-width: 0px;
+                    text: @tr("New");
+                    color: AppTheme.secondary;
+                    font-size: TypeScale.caption;
+                    font-weight: 600;
+                    accessible-role: none;
+                }
+            }
+            Detail {
+                label-width: root.label-width;
+                label: @tr("Issued for");
+                compares: root.compares;
+                stacked: root.stacked;
+                previous: root.certificate.previous-names;
+                value: root.certificate.names;
+                differs: root.compares && root.certificate.names != root.certificate.previous-names;
+            }
+            if root.certificate.organization != "" || root.certificate.previous-organization != "" : Detail {
+                label-width: root.label-width;
+                label: @tr("Organization");
+                compares: root.compares;
+                stacked: root.stacked;
+                previous: root.certificate.previous-organization;
+                value: root.certificate.organization;
+                differs: root.compares && root.certificate.organization != root.certificate.previous-organization;
+            }
+            Detail {
+                label-width: root.label-width;
+                label: @tr("Issued by");
+                compares: root.compares;
+                stacked: root.stacked;
+                previous: root.certificate.previous-issuer;
+                value: root.certificate.issuer;
+                differs: root.compares && root.certificate.issuer != root.certificate.previous-issuer;
+            }
+            Detail {
+                label-width: root.label-width;
+                label: @tr("Valid");
+                compares: root.compares;
+                stacked: root.stacked;
+                previous: root.certificate.previous-valid-until;
+                value: root.certificate.valid-from == "" ? root.certificate.valid-until : @tr("{} to {}", root.certificate.valid-from, root.certificate.valid-until);
+            }
+            Detail {
+                label-width: root.label-width;
+                label: @tr("SHA-256");
+                compares: root.compares;
+                stacked: root.stacked;
+                previous: root.certificate.previous-fingerprint;
+                value: root.certificate.fingerprint;
+            }
+            Text {
+                text: @tr("Certification path");
+                color: AppTheme.secondary;
+                font-size: TypeScale.caption;
+                font-weight: 600;
+            }
+            VerticalLayout {
+                spacing: 4px;
+                accessible-role: list;
+                accessible-label: @tr("Certification path");
+                for step[index] in root.certificate.path : Text {
+                    text: !step.is-root ? (step.issuer == "" ? step.subject : @tr("{0}, issued by {1}", step.subject, step.issuer))
+                        // A path's root, from the list of roots built into the app.
+                        : root.certificate.path-end == CertificatePathEnd.bundled ? @tr("{}, a root built into the app", step.subject)
+                        // A path's root that the user imported in the account's settings.
+                        : @tr("{}, a certificate imported for this account", step.subject);
+                    color: AppTheme.body;
+                    font-size: TypeScale.caption;
+                    wrap: word-wrap;
+                }
+                if root.certificate.path-end == CertificatePathEnd.not-found : Text {
+                    // Below the server's certificate when no path above it was found.
+                    text: @tr("The rest of the path couldn't be shown.");
+                    color: AppTheme.secondary;
+                    font-size: TypeScale.caption;
+                    wrap: word-wrap;
+                }
+            }
+            if root.certificate.also-covers != "" : Text {
+                // {} is the account's other server, as "SMTP smtp.example.com:465".
+                text: @tr("Trusting it also covers {}, if that server presents this same certificate.", root.certificate.also-covers);
+                color: AppTheme.body;
+                font-size: TypeScale.caption;
+                wrap: word-wrap;
+            }
+            // Don't trust comes first, drawn left of Trust on a desktop and
+            // above it on a phone, as Cancel is in ConfirmationDialog: Tab
+            // and screen readers follow declaration order, so it is
+            // declared first too, and it takes the focus when the panel
+            // opens. Unlike ConfirmationDialog, which fills its confirm
+            // button, the panel fills Don't trust: trusting is a risk the
+            // user didn't ask to take. On a phone the buttons stack, each as
+            // wide as the panel and at least a touch target tall, and their
+            // labels wrap rather than get cut.
+            HorizontalLayout {
+                alignment: root.compact ? LayoutAlignment.stretch : LayoutAlignment.end;
+                GridLayout {
+                    spacing: 8px;
+                    // Always enabled: a disabled button can't take the focus,
+                    // which would then move on to the next field.
+                    cancel := Button {
+                        row: 0;
+                        col: 0;
+                        min-width: root.compact ? 0px : max(64px, self.content-width);
+                        preferred-width: root.compact ? 0px : max(64px, self.content-width);
+                        height: root.compact ? max(LayoutMetrics.touch-target, self.label-height) : LayoutMetrics.medium-control-height;
+                        wrap-label: root.compact;
+                        text: @tr("Don't trust");
+                        primary: true;
+                        clicked => { CertificateTrust.pending = false; }
+                    }
+                    Button {
+                        row: root.compact ? 1 : 0;
+                        col: root.compact ? 0 : 1;
+                        min-width: root.compact ? 0px : max(64px, self.content-width);
+                        preferred-width: root.compact ? 0px : max(64px, self.content-width);
+                        height: root.compact ? max(LayoutMetrics.touch-target, self.label-height) : LayoutMetrics.medium-control-height;
+                        wrap-label: root.compact;
+                        text: @tr("Trust this certificate");
+                        enabled: root.enabled;
+                        clicked => {
+                            CertificateTrust.trust();
+                            root.trusted();
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+// The certificates the account in the form accepts despite their names,
+// each with Remove.
+export component CertificateExceptionList inherits VerticalLayout {
+    in property <bool> enabled: true;
+    spacing: 8px;
+
+    Text {
+        text: @tr("Trusted certificates for other names");
+        color: AppTheme.secondary;
+        font-size: TypeScale.caption;
+        font-weight: 600;
+    }
+    Text {
+        text: @tr("These servers' connections are encrypted, but their certificates are issued for other names, so their identity rests on your decision. A new certificate has to be trusted again here.");
+        color: AppTheme.secondary;
+        font-size: TypeScale.caption;
+        wrap: word-wrap;
+    }
+    for exception[index] in CertificateTrust.exceptions : HorizontalLayout {
+        spacing: 8px;
+        VerticalLayout {
+            horizontal-stretch: 1;
+            alignment: center;
+            Text {
+                text: exception.host + ":" + exception.port;
+                color: AppTheme.body;
+                font-size: TypeScale.caption;
+                overflow: elide;
+            }
+            Text {
+                text: exception.expires == "" ? @tr("Issued for {}", exception.names) : @tr("Issued for {0}, valid until {1}", exception.names, exception.expires);
+                color: AppTheme.secondary;
+                font-size: TypeScale.caption;
+                wrap: word-wrap;
+            }
+        }
+        Button {
+            width: max(64px, self.content-width);
+            text: @tr("Remove");
+            destructive: true;
+            accessible-label: @tr("Remove {}", exception.host + ":" + exception.port);
+            enabled: root.enabled;
+            clicked => { CertificateTrust.remove(index); }
+        }
+    }
+}

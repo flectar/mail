@@ -1,0 +1,5 @@
+// The scroll view and the list come from the look (docs/design-system.md,
+// Looks). Controls and views import them from here, never from Slint's own
+// widgets or the look's folder. They aren't in look.slint because the scroll
+// view the looks share imports that file.
+export { ListView, ScrollView } from "@look/scroll-view.slint";

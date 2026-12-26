@@ -1,0 +1,392 @@
+diff --git a/crates/winit/src/platform_impl/linux/x11/event_processor.rs b/crates/winit/src/platform_impl/linux/x11/event_processor.rs
+index d6b3a04c6..50cf98953 100644
+--- a/crates/winit/src/platform_impl/linux/x11/event_processor.rs
++++ b/crates/winit/src/platform_impl/linux/x11/event_processor.rs
+@@ -3,6 +3,7 @@ use std::collections::{HashMap, VecDeque};
+ use std::os::raw::{c_char, c_int, c_long, c_ulong};
+ use std::slice;
+ use std::sync::{Arc, Mutex};
++use std::time::Instant;
+ 
+ use x11_dl::xinput2::{
+     self, XIDeviceEvent, XIEnterEvent, XIFocusInEvent, XIFocusOutEvent, XIHierarchyEvent,
+@@ -28,7 +29,9 @@ use crate::event_loop::ActiveEventLoop as RootAEL;
+ use crate::keyboard::ModifiersState;
+ use crate::platform_impl::common::xkb::{self, XkbState};
+ use crate::platform_impl::platform::common::xkb::Context;
+-use crate::platform_impl::platform::x11::ime::{ImeEvent, ImeEventReceiver, ImeRequest};
++use crate::platform_impl::platform::x11::ime::{
++    ImeEvent, ImeEventReceiver, ImeRequest, ImeSpots, QuietSpot,
++};
+ use crate::platform_impl::platform::x11::ActiveEventLoop;
+ use crate::platform_impl::platform::ActiveEventLoop as PlatformActiveEventLoop;
+ use crate::platform_impl::x11::atoms::*;
+@@ -72,6 +75,7 @@ pub struct EventProcessor {
+     pub xfiltered_modifiers: VecDeque<u8>,
+     pub xmodmap: util::ModifierKeymap,
+     pub is_composing: bool,
++    pub ime_spots: ImeSpots,
+ }
+ 
+ impl EventProcessor {
+@@ -79,30 +83,29 @@ impl EventProcessor {
+     where
+         F: FnMut(&RootAEL, Event<T>),
+     {
+-        self.process_xevent(xev, &mut callback);
+-
+-        let window_target = Self::window_target_mut(&mut self.target);
+-
+-        // Handle IME requests.
+-        while let Ok(request) = self.ime_receiver.try_recv() {
+-            if matches!(request, ImeRequest::Allow(_, true)) {
+-                window_target.open_ime();
+-            }
+-            let ime = match window_target.ime.as_mut() {
+-                Some(ime) => ime,
+-                None => continue,
+-            };
+-            let ime = ime.get_mut();
+-            match request {
+-                ImeRequest::Position(window_id, x, y) => {
+-                    ime.send_xim_spot(window_id, x, y);
+-                },
+-                ImeRequest::Allow(window_id, allowed) => {
+-                    ime.set_ime_allowed(window_id, allowed);
+-                },
++        // The input method gets a waiting spot before the next key press or release, so that its
++        // window follows the text.
++        if matches!(xev.get_type(), xlib::KeyPress | xlib::KeyRelease)
++            && self.ime_spots.key_may_follow(Instant::now())
++        {
++            self.handle_ime_requests();
++            if !self.poll() {
++                let spots = self.ime_spots.take_before_key(Instant::now());
++                if !spots.is_empty() {
++                    // While the spot is sent, answers to older keys can arrive. With this key out
++                    // of the queue, Xlib would queue them behind it and could take it for a key
++                    // that the input method gave back. So the key goes back first and is read
++                    // again after them.
++                    self.put_back(xev);
++                    self.send_ime_spots(spots);
++                    return;
++                }
+             }
+         }
+ 
++        self.process_xevent(xev, &mut callback);
++        self.handle_ime_requests();
++
+         // Drain IME events.
+         while let Ok((window, event)) = self.ime_event_receiver.try_recv() {
+             let window_id = mkwid(window as xproto::Window);
+@@ -131,6 +134,45 @@ impl EventProcessor {
+         }
+     }
+ 
++    fn handle_ime_requests(&mut self) {
++        let window_target = Self::window_target_mut(&mut self.target);
++
++        while let Ok(request) = self.ime_receiver.try_recv() {
++            if matches!(request, ImeRequest::Allow(_, true)) {
++                window_target.open_ime();
++            }
++            let ime = match window_target.ime.as_mut() {
++                Some(ime) => ime,
++                None => continue,
++            };
++            let ime = ime.get_mut();
++            match request {
++                ImeRequest::Position(window_id, x, y) => {
++                    self.ime_spots.request(window_id, x, y);
++                },
++                ImeRequest::Allow(window_id, allowed) => {
++                    ime.set_ime_allowed(window_id, allowed);
++                },
++            }
++        }
++    }
++
++    /// Sends the IME spots that waited for the input method to become quiet.
++    pub fn send_due_ime_spots(&mut self) {
++        if !self.ime_spots.is_empty() && !self.poll() {
++            let spots = self.ime_spots.take_due(Instant::now());
++            self.send_ime_spots(spots);
++        }
++    }
++
++    fn send_ime_spots(&mut self, spots: Vec<QuietSpot>) {
++        if let Some(ime) = Self::window_target_mut(&mut self.target).ime.as_mut() {
++            for spot in spots {
++                ime.get_mut().send_xim_spot(spot);
++            }
++        }
++    }
++
+     /// XFilterEvent tells us when an event has been discarded by the input method.
+     /// Specifically, this involves all of the KeyPress events in compose/pre-edit sequences,
+     /// along with an extra copy of the KeyRelease events. This also prevents backspace and
+@@ -184,6 +226,7 @@ impl EventProcessor {
+ 
+         // Don't process event if it was filtered.
+         if filtered {
++            self.ime_spots.input_method_active(Instant::now());
+             return;
+         }
+ 
+@@ -328,6 +371,12 @@ impl EventProcessor {
+         result != 0
+     }
+ 
++    /// Puts an event back at the front of the Xlib event queue.
++    fn put_back(&self, xev: &mut XEvent) {
++        let xconn = &Self::window_target(&self.target).xconn;
++        unsafe { (xconn.xlib.XPutBackEvent)(xconn.display, xev) };
++    }
++
+     pub unsafe fn poll_one_event(&mut self, event_ptr: *mut XEvent) -> bool {
+         let window_target = Self::window_target(&self.target);
+         // This function is used to poll and remove a single event
+diff --git a/crates/winit/src/platform_impl/linux/x11/ime/mod.rs b/crates/winit/src/platform_impl/linux/x11/ime/mod.rs
+index 0a419c8d5..e964db530 100644
+--- a/crates/winit/src/platform_impl/linux/x11/ime/mod.rs
++++ b/crates/winit/src/platform_impl/linux/x11/ime/mod.rs
+@@ -4,6 +4,7 @@ mod callbacks;
+ mod context;
+ mod inner;
+ mod input_method;
++mod spots;
+ 
+ use std::sync::mpsc::{Receiver, Sender};
+ use std::sync::Arc;
+@@ -16,6 +17,7 @@ use self::context::ImeContext;
+ pub use self::context::ImeContextCreationError;
+ use self::inner::{close_im, ImeInner};
+ use self::input_method::PotentialInputMethods;
++pub use self::spots::{ImeSpots, QuietSpot};
+ use super::{ffi, util, XConnection, XError};
+ 
+ #[derive(Debug, Clone, PartialEq, Eq, Hash)]
+@@ -185,7 +187,9 @@ impl Ime {
+         }
+     }
+ 
+-    pub fn send_xim_spot(&mut self, window: ffi::Window, x: i16, y: i16) {
++    /// Takes only a spot that `ImeSpots` gave out, since this waits for the input method's reply.
++    pub fn send_xim_spot(&mut self, spot: QuietSpot) {
++        let (window, x, y) = spot.into_parts();
+         if self.is_destroyed() {
+             return;
+         }
+diff --git a/crates/winit/src/platform_impl/linux/x11/ime/spots.rs b/crates/winit/src/platform_impl/linux/x11/ime/spots.rs
+new file mode 100644
+index 000000000..431cd605a
+--- /dev/null
++++ b/crates/winit/src/platform_impl/linux/x11/ime/spots.rs
+@@ -0,0 +1,168 @@
++use std::collections::HashMap;
++use std::time::{Duration, Instant};
++
++use super::ffi;
++
++/// How long nothing may have come from the input method before a spot is sent.
++///
++/// Measured on 24 December 2026 on Debian 13 with 12 threads, as the longest silence before the
++/// input method's next message. IBus with Korean and Chinese, fcitx5 with Korean and Japanese:
++/// - idle: 14 ms
++/// - 24 busy processes, a key every 50 ms: 46 ms
++/// - 24 busy processes, a key every 30 ms, so that keys pile up: 116 ms
++const SETTLE_TIME: Duration = Duration::from_millis(150);
++
++/// How long nothing may have come from the input method before a spot is sent ahead of a key press
++/// or release.
++///
++/// Someone who types without a pause never leaves `SETTLE_TIME`, and the window with the
++/// candidates would stay where the typing began. A spot waits only once an answer has begun, and
++/// the longest silence inside one was 18 ms on the busy machine, unless keys piled up.
++const KEY_SETTLE_TIME: Duration = Duration::from_millis(30);
++
++/// The IME spots that wait until the input method is quiet.
++///
++/// Setting the spot waits for the input method's reply. Text and keys that the input method sends
++/// meanwhile are put back at the front of Xlib's queue one by one, so they come out in reverse, and
++/// all but the last are given to the input method again. With IBus, the space that ends a Korean
++/// word then lands before the word's last syllable. The input method sends them in answer to a key,
++/// or to a click on a candidate.
++#[derive(Debug, Default)]
++pub struct ImeSpots {
++    waiting: HashMap<ffi::Window, (i16, i16)>,
++    last_active: Option<Instant>,
++}
++
++/// A spot that can be sent now. Only `ImeSpots` makes one, so none is sent without the wait.
++#[derive(Debug, PartialEq, Eq)]
++pub struct QuietSpot {
++    window: ffi::Window,
++    x: i16,
++    y: i16,
++}
++
++impl QuietSpot {
++    pub fn into_parts(self) -> (ffi::Window, i16, i16) {
++        (self.window, self.x, self.y)
++    }
++}
++
++impl ImeSpots {
++    /// Keeps the latest spot of a window until it can be sent.
++    pub fn request(&mut self, window: ffi::Window, x: i16, y: i16) {
++        self.waiting.insert(window, (x, y));
++    }
++
++    /// Notes that the input method was given a key or sent something.
++    pub fn input_method_active(&mut self, now: Instant) {
++        self.last_active = Some(now);
++    }
++
++    pub fn is_empty(&self) -> bool {
++        self.waiting.is_empty()
++    }
++
++    /// How long until the waiting spots can be sent, if there are any.
++    pub fn timeout(&self, now: Instant) -> Option<Duration> {
++        (!self.is_empty()).then(|| self.remaining(SETTLE_TIME, now))
++    }
++
++    /// The spots to send now, none while the input method may still be answering.
++    pub fn take_due(&mut self, now: Instant) -> Vec<QuietSpot> {
++        self.take_after(SETTLE_TIME, now)
++    }
++
++    /// Whether a key press or release is a new one, and not part of an answer.
++    pub fn key_may_follow(&self, now: Instant) -> bool {
++        self.remaining(KEY_SETTLE_TIME, now).is_zero()
++    }
++
++    /// The spots to send before the input method is given a key press or release.
++    pub fn take_before_key(&mut self, now: Instant) -> Vec<QuietSpot> {
++        self.take_after(KEY_SETTLE_TIME, now)
++    }
++
++    fn remaining(&self, settle_time: Duration, now: Instant) -> Duration {
++        self.last_active.map_or(Duration::ZERO, |last| {
++            settle_time.saturating_sub(now.saturating_duration_since(last))
++        })
++    }
++
++    fn take_after(&mut self, settle_time: Duration, now: Instant) -> Vec<QuietSpot> {
++        if !self.remaining(settle_time, now).is_zero() {
++            return Vec::new();
++        }
++        self.waiting.drain().map(|(window, (x, y))| QuietSpot { window, x, y }).collect()
++    }
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    #[test]
++    fn a_spot_waits_until_the_input_method_is_quiet() {
++        let start = Instant::now();
++        let after = |ms| start + Duration::from_millis(ms);
++        let mut spots = ImeSpots::default();
++        assert_eq!(spots.timeout(start), None);
++
++        // The key, then the emptied preedit, which moves the cursor. The commit and the key that
++        // the input method gives back are still to come.
++        spots.input_method_active(start);
++        spots.input_method_active(after(5));
++        spots.request(1, 10, 20);
++        assert!(spots.take_due(after(6)).is_empty());
++
++        // The key that comes back is no new one.
++        spots.input_method_active(after(7));
++        assert!(!spots.key_may_follow(after(8)));
++        assert!(spots.take_before_key(after(8)).is_empty());
++
++        // The commit moves the cursor again, and only the last spot is sent.
++        spots.request(1, 30, 20);
++        assert_eq!(spots.timeout(after(7)), Some(SETTLE_TIME));
++        assert!(spots.take_due(after(156)).is_empty());
++        assert_eq!(spots.take_due(after(157)), [QuietSpot { window: 1, x: 30, y: 20 }]);
++        assert_eq!(spots.timeout(after(157)), None);
++    }
++
++    #[test]
++    fn a_spot_goes_out_before_the_next_key_without_a_pause() {
++        let start = Instant::now();
++        let after = |ms| start + Duration::from_millis(ms);
++        let mut spots = ImeSpots::default();
++
++        // A key every 140 ms, held for 80 ms, with an answer 5 ms after each press and release.
++        for key in 0..5 {
++            let press = key * 140;
++            assert!(spots.key_may_follow(after(press)));
++            assert!(spots.take_before_key(after(press)).is_empty());
++            spots.input_method_active(after(press));
++            spots.input_method_active(after(press + 5));
++            spots.request(1, key as i16, 0);
++            assert!(spots.take_due(after(press + 79)).is_empty());
++
++            // The release is the first chance.
++            assert!(spots.key_may_follow(after(press + 80)));
++            assert_eq!(spots.take_before_key(after(press + 80)).len(), 1);
++            spots.input_method_active(after(press + 80));
++            spots.input_method_active(after(press + 85));
++        }
++
++        // Released too soon after the answer, the spot goes out before the next press.
++        spots.input_method_active(after(705));
++        spots.request(1, 5, 0);
++        assert!(spots.take_before_key(after(720)).is_empty());
++        spots.input_method_active(after(720));
++        assert_eq!(spots.take_before_key(after(770)).len(), 1);
++    }
++
++    #[test]
++    fn a_spot_is_sent_at_once_without_a_key_to_answer() {
++        let mut spots = ImeSpots::default();
++        spots.request(1, 10, 20);
++        assert_eq!(spots.take_due(Instant::now()), [QuietSpot { window: 1, x: 10, y: 20 }]);
++        assert!(spots.is_empty());
++    }
++}
+diff --git a/crates/winit/src/platform_impl/linux/x11/mod.rs b/crates/winit/src/platform_impl/linux/x11/mod.rs
+index b9910faef..c40809112 100644
+--- a/crates/winit/src/platform_impl/linux/x11/mod.rs
++++ b/crates/winit/src/platform_impl/linux/x11/mod.rs
+@@ -323,6 +323,7 @@ impl<T: 'static> EventLoop<T> {
+             active_window: None,
+             modifiers: Default::default(),
+             is_composing: false,
++            ime_spots: Default::default(),
+         };
+ 
+         // Register for device hotplug events
+@@ -457,9 +458,14 @@ impl<T: 'static> EventLoop<T> {
+             min_timeout(control_flow_timeout, timeout)
+         };
+ 
++        // A waiting IME spot wakes the loop up once.
++        let dispatch_timeout = min_timeout(timeout, self.event_processor.ime_spots.timeout(start));
++
+         self.state.x11_readiness = Readiness::EMPTY;
+-        if let Err(error) =
+-            self.event_loop.dispatch(timeout, &mut self.state).map_err(std::io::Error::from)
++        if let Err(error) = self
++            .event_loop
++            .dispatch(dispatch_timeout, &mut self.state)
++            .map_err(std::io::Error::from)
+         {
+             tracing::error!("Failed to poll for events: {error:?}");
+             let exit_code = error.raw_os_error().unwrap_or(1);
+@@ -467,6 +473,8 @@ impl<T: 'static> EventLoop<T> {
+             return;
+         }
+ 
++        self.event_processor.send_due_ime_spots();
++
+         // NB: `StartCause::Init` is handled as a special case and doesn't need
+         // to be considered here
+         let cause = match self.control_flow() {

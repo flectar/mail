@@ -1,0 +1,90 @@
+import { LayoutMetrics } from "../design-system.slint";
+import { MailProfileRow } from "../models.slint";
+import { ProfilePalette } from "profile-controls.slint";
+import { Icons } from "../look.slint";
+import { MenuButton } from "menu-button.slint";
+import { PopupMenuEntry } from "popup-menu.slint";
+
+// The profiles as the profile menu lists them. Slint can't make a list of
+// entries out of a list of profiles, so the Rust code builds it, with `entry`
+// for each profile (src/account_controller.rs).
+export global ProfileMenu {
+    in property <[PopupMenuEntry]> entries;
+
+    // A profile in the menu: its color, its name, how many accounts it has
+    // and a check while it is the one the mail view shows. A profile without
+    // accounts has no mail to show, so it can't be chosen.
+    public pure function entry(profile: MailProfileRow, active: string) -> PopupMenuEntry {
+        return {
+            id: profile.id,
+            title: profile.name,
+            dot: profile.color,
+            detail: ProfilePalette.count-label(profile.account_count),
+            disabled: profile.account_count <= 0,
+            checkable: true,
+            checked: profile.id == active,
+        };
+    }
+}
+
+// The profile switcher, at the start of the tab strip or across a sidebar. It
+// names the profile the mail view shows, or "All accounts", and its menu
+// switches profiles or opens the profile editor.
+export component ProfileSwitcher inherits Rectangle {
+    // The profile the mail view shows; an empty id means every account.
+    in property <MailProfileRow> active;
+    in property <int> account-count;
+    in property <length> widest: 168px;
+    // Span `widest`, as a sidebar control does, instead of fitting the name.
+    in property <bool> fill-width: false;
+    // Touch-sized rows in the menu, as on phones.
+    in property <bool> compact: false;
+    callback choose(string);
+    callback create-profile();
+    callback manage-profiles();
+
+    private property <bool> all: root.active.id == "";
+
+    width: root.fill-width ? root.widest : min(root.widest, button.content-width);
+    height: LayoutMetrics.medium-control-height;
+
+    button := MenuButton {
+        width: parent.width;
+        height: parent.height;
+        label: @tr("Profile");
+        text: root.all ? @tr("All accounts") : root.active.name;
+        dot: root.all ? transparent : root.active.color;
+        selected: !root.all;
+        on-bar: !root.fill-width;
+        compact: root.compact;
+        // A profile shows its check beside its color.
+        check-column: true;
+        entries: [
+            {
+                id: "all",
+                title: @tr("All accounts"),
+                detail: ProfilePalette.count-label(root.account-count),
+                checkable: true,
+                checked: root.all,
+            },
+        ];
+        model: ProfileMenu.entries;
+        trailing: [
+            { id: "new-profile", title: @tr("New profile…"), icon: Icons.plus, group: 1 },
+            { id: "edit-profiles", title: @tr("Edit profiles…"), icon: Icons.pencil, group: 1 },
+        ];
+        // The profiles come from the model, which is what gives an entry an
+        // index, so a profile's id can be anything.
+        activated(id, index) => {
+            if index >= 0 {
+                root.choose(id);
+            } else if id == "all" {
+                root.choose("");
+            } else if id == "new-profile" {
+                root.create-profile();
+            } else if id == "edit-profiles" {
+                root.manage-profiles();
+            }
+        }
+    }
+}

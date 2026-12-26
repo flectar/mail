@@ -1,0 +1,28 @@
+import { LayoutMetrics } from "../../design-system.slint";
+
+// What the navigation at the bottom of a phone stands on in the Material look
+// (docs/design-system.md, Looks): Material 3's short navigation bar, a bar
+// across the window in the color it is given (NavigationBarTokens). Its color
+// alone parts it from the content, with no line over it, and the destinations
+// share its width equally.
+export component CompactNavSurface inherits Rectangle {
+    // The colors the window gives the bar.
+    in property <color> fill;
+    in property <color> line;
+    // The open view's floating button is one that a bar which floats has at
+    // its end, and makes room for. This bar has every such button above it.
+    in property <bool> action-beside;
+    // The open view keeps a line of its own above the bar, so its list ends
+    // there. A bar that floats stands on the content's color then; this one
+    // always has its own.
+    in property <bool> grounded;
+
+    background: root.fill;
+
+    HorizontalLayout {
+        y: 0px;
+        height: LayoutMetrics.compact-navigation-height;
+
+        @children
+    }
+}

@@ -1,0 +1,8 @@
+// Android's back and a mouse's back button, counted by ui/app.slint while a
+// question or a picker is open over the content. The open one closes as
+// Escape closes it.
+export global DialogBack {
+    in-out property <int> presses;
+    // The same for a dialog that Mail or the calendar opens over itself.
+    in-out property <int> view-presses;
+}

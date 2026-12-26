@@ -1,0 +1,186 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <uses-permission android:name="android.permission.INTERNET" />
+    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <!-- Keeps the periodic check for new mail across restarts (MailChecks),
+         and sets the alarm for the next reminder again (ReminderReceiver). -->
+    <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
+    <!-- Reminders before events come on time, as calendars' do (Reminders).
+         Android grants calendars USE_EXACT_ALARM from version 13 on; 12 and
+         12L know only SCHEDULE_EXACT_ALARM, which they grant until the user
+         takes it back. Earlier versions need neither. -->
+    <uses-permission android:name="android.permission.USE_EXACT_ALARM" />
+    <uses-permission
+        android:name="android.permission.SCHEDULE_EXACT_ALARM"
+        android:maxSdkVersion="32" />
+
+    <!-- FlectarApplication loads the app's library, in the look Settings
+         chose, before anything else of the app runs. -->
+    <application
+        android:name=".FlectarApplication"
+        android:allowBackup="false"
+        android:dataExtractionRules="@xml/data_extraction_rules"
+        android:fullBackupContent="false"
+        android:icon="@mipmap/ic_launcher"
+        android:label="Flectar Mail"
+        android:roundIcon="@mipmap/ic_launcher_round"
+        android:supportsRtl="true"
+        android:theme="@android:style/Theme.Material.Light.NoActionBar"
+        android:networkSecurityConfig="@xml/network_security_config">
+        <!-- Back comes as a key on every version, which the Android backend
+             takes once. With OnBackInvokedCallback on, Android 16 hands Back
+             to the callback and then the key to the backend as well, so one
+             press went back twice, and Back that hid the keyboard also closed
+             the app (patches/slint-android-activity/README.md). -->
+        <activity
+            android:name=".FlectarActivity"
+            android:alwaysRetainTaskState="true"
+            android:configChanges="orientation|keyboardHidden|screenSize|screenLayout|smallestScreenSize|density|uiMode|locale|layoutDirection|fontScale|keyboard|navigation|touchscreen"
+            android:enableOnBackInvokedCallback="false"
+            android:exported="true"
+            android:launchMode="singleTask"
+            android:screenOrientation="unspecified">
+            <meta-data
+                android:name="android.app.lib_name"
+                android:value="flectar_mail_entry" />
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data
+                    android:host="com.flectar.mail"
+                    android:scheme="msauth" />
+            </intent-filter>
+        </activity>
+        <!-- The buttons on new-mail notifications, which only their own
+             PendingIntents reach. -->
+        <receiver
+            android:name=".NotificationActionReceiver"
+            android:exported="false" />
+        <!-- A reminder's Join button, which opens the meeting and shows
+             nothing itself. -->
+        <activity
+            android:name=".JoinActivity"
+            android:configChanges="orientation|keyboardHidden|screenSize|screenLayout|smallestScreenSize|density|uiMode|locale|layoutDirection|fontScale|keyboard|navigation|touchscreen"
+            android:excludeFromRecents="true"
+            android:exported="false"
+            android:noHistory="true"
+            android:taskAffinity=""
+            android:theme="@android:style/Theme.Translucent.NoTitleBar" />
+        <!-- The alarm for the next reminder, and what cancels or moves it.
+             Only the app and the system send these. -->
+        <receiver
+            android:name=".ReminderReceiver"
+            android:exported="false">
+            <intent-filter>
+                <action android:name="android.intent.action.BOOT_COMPLETED" />
+                <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
+                <action android:name="android.intent.action.TIME_SET" />
+                <action android:name="android.intent.action.TIMEZONE_CHANGED" />
+                <action android:name="android.app.action.SCHEDULE_EXACT_ALARM_PERMISSION_STATE_CHANGED" />
+            </intent-filter>
+        </receiver>
+        <!-- Checks for new mail in the background (MailChecks). -->
+        <service
+            android:name=".MailCheckJob"
+            android:exported="false"
+            android:permission="android.permission.BIND_JOB_SERVICE" />
+        <!-- One launcher entry per app icon in Settings. FlectarActivity
+             enables the chosen one; resources/app-icon/generate.py checks
+             that every icon has an entry. -->
+        <!-- NativeActivity reads the library name from the component that
+             started it, which is the alias when the launcher opens the app.
+             That library passes the start on to the app's (entry.c). -->
+        <activity-alias
+            android:name=".IconOrange"
+            android:enabled="true"
+            android:exported="true"
+            android:icon="@mipmap/ic_launcher"
+            android:roundIcon="@mipmap/ic_launcher_round"
+            android:targetActivity=".FlectarActivity">
+            <meta-data
+                android:name="android.app.lib_name"
+                android:value="flectar_mail_entry" />
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity-alias>
+        <activity-alias
+            android:name=".IconGraphite"
+            android:enabled="false"
+            android:exported="true"
+            android:icon="@mipmap/ic_launcher_graphite"
+            android:roundIcon="@mipmap/ic_launcher_round_graphite"
+            android:targetActivity=".FlectarActivity">
+            <meta-data
+                android:name="android.app.lib_name"
+                android:value="flectar_mail_entry" />
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity-alias>
+        <activity-alias
+            android:name=".IconLight"
+            android:enabled="false"
+            android:exported="true"
+            android:icon="@mipmap/ic_launcher_light"
+            android:roundIcon="@mipmap/ic_launcher_round_light"
+            android:targetActivity=".FlectarActivity">
+            <meta-data
+                android:name="android.app.lib_name"
+                android:value="flectar_mail_entry" />
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity-alias>
+        <activity-alias
+            android:name=".IconBlue"
+            android:enabled="false"
+            android:exported="true"
+            android:icon="@mipmap/ic_launcher_blue"
+            android:roundIcon="@mipmap/ic_launcher_round_blue"
+            android:targetActivity=".FlectarActivity">
+            <meta-data
+                android:name="android.app.lib_name"
+                android:value="flectar_mail_entry" />
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity-alias>
+        <activity-alias
+            android:name=".IconGreen"
+            android:enabled="false"
+            android:exported="true"
+            android:icon="@mipmap/ic_launcher_green"
+            android:roundIcon="@mipmap/ic_launcher_round_green"
+            android:targetActivity=".FlectarActivity">
+            <meta-data
+                android:name="android.app.lib_name"
+                android:value="flectar_mail_entry" />
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity-alias>
+        <activity-alias
+            android:name=".IconPurple"
+            android:enabled="false"
+            android:exported="true"
+            android:icon="@mipmap/ic_launcher_purple"
+            android:roundIcon="@mipmap/ic_launcher_round_purple"
+            android:targetActivity=".FlectarActivity">
+            <meta-data
+                android:name="android.app.lib_name"
+                android:value="flectar_mail_entry" />
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity-alias>
+    </application>
+</manifest>

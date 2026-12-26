@@ -1,0 +1,11 @@
+// What a row of a list stands on in the Windows look (docs/design-system.md,
+// Looks): nothing of its own. The row draws its fill, and no line parts it
+// from the next one. Whoever uses it puts the row in.
+export component ListRowSurface inherits Rectangle {
+    // A line may part this row from the next one, and where the row's text
+    // starts, for a look that draws the line.
+    in property <bool> parted;
+    in property <length> line-start;
+
+    @children
+}

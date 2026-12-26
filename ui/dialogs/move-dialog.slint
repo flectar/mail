@@ -1,0 +1,229 @@
+import { AppTheme, ControlMetrics, LayoutMetrics, MailIconPalette, SidebarMetrics } from "../design-system.slint";
+import { TypeScale } from "../typography.slint";
+import { MailboxWords } from "../mailbox-words.slint";
+import { MailboxRole } from "../models.slint";
+import { PickerCard, PickerRowArea } from "../components/picker-card.slint";
+import { FolderDialog } from "folder-dialog.slint";
+import { DialogBack } from "../dialog-back.slint";
+import { Icons, PressSurface } from "../look.slint";
+
+// One destination in the Move to picker, or a heading above a group of them.
+export struct MoveTargetRow {
+    // What `MovePickerUi.choose` takes; -1 on headings. On new-folder, past
+    // every destination's, as it asks for a name instead.
+    key: int,
+    // inbox, archive, spam, trash or folder, or new-folder, which names a
+    // folder on this device for the mail; on headings, recent, folders, or
+    // the account of the rows below: account, device or unified.
+    kind: string,
+    // The name shown, which for standard mailboxes is translated; empty on
+    // headings, which their kind names.
+    label: string,
+    // Where the folder is, where indentation doesn't show it.
+    detail: string,
+    depth: int,
+    label_has_emoji: bool,
+}
+
+// The non-drag way to move mail into a folder (WCAG 2.5.7), and to copy it.
+// Rust lists the destinations when the picker opens and as the search
+// changes; choosing one for a move does what dropping the mail on that
+// sidebar row does.
+export global MovePickerUi {
+    in-out property <bool> open: false;
+    // move or copy.
+    in property <string> mode: "move";
+    in property <[MoveTargetRow]> rows: [];
+    in-out property <string> query: "";
+    // Where focus goes back to once the picker closes: list or reader.
+    in-out property <string> return-to: "list";
+    // Opens the picker to move or copy mail of "row" (a list row, with the
+    // rows checked along with it), "checked" (the checked rows) or "open"
+    // (the open mail).
+    callback request(/* mode */ string, /* source */ string, /* email id */ int);
+    callback search(string);
+    callback choose(/* key */ int);
+    // Creates a folder on this device named so, and files the mail there
+    // once it exists. Until then the picker stays open, `creating`, and
+    // `folder-error` says why the folder could not be created.
+    callback create-folder(/* name */ string);
+    in-out property <string> folder-error: "";
+    in property <bool> creating: false;
+
+    // What a row shows, which search matches too: a standard mailbox's or a
+    // heading's translated name, or the folder's own.
+    public pure function display-name(kind: string, label: string) -> string {
+        if kind == "inbox" { return MailboxWords.name(MailboxRole.inbox); }
+        if kind == "archive" { return MailboxWords.name(MailboxRole.archive); }
+        if kind == "spam" { return MailboxWords.name(MailboxRole.spam); }
+        if kind == "trash" { return MailboxWords.name(MailboxRole.trash); }
+        if kind == "recent" { return @tr("Recent"); }
+        if kind == "folders" { return @tr("All folders"); }
+        if kind == "device" { return @tr("On this device"); }
+        if kind == "unified" { return @tr("All accounts"); }
+        if kind == "new-folder" { return @tr("New folder…"); }
+        label
+    }
+}
+
+export component MoveDialog inherits Rectangle {
+    in property <bool> compact: false;
+
+    private property <length> indent: 16px;
+    // "New folder…" asks for the folder's name in place of the list.
+    private property <bool> naming: false;
+    private property <string> folder-name: "";
+
+    function stop-naming() {
+        root.naming = false;
+        MovePickerUi.folder-error = "";
+        picker.start();
+    }
+    // Android's back and a mouse's back button close the picker as Escape
+    // does, and the new folder's name before it.
+    private property <int> back-presses: DialogBack.presses;
+    changed back-presses => {
+        if !root.naming {
+            MovePickerUi.open = false;
+        } else if !MovePickerUi.creating {
+            root.stop-naming();
+        }
+    }
+
+    picker := PickerCard {
+        property <[MoveTargetRow]> rows: MovePickerUi.rows;
+
+        // Hidden, not removed, while a name is asked for: Cancel comes back
+        // to the list as it was.
+        visible: !root.naming;
+        compact: root.compact;
+        title: MovePickerUi.mode == "copy" ? @tr("Copy to") : @tr("Move to");
+        search-label: @tr("Search folders");
+        empty-text: @tr("No matching folders");
+        list-label: @tr("Folders");
+        pointer-width: 440px;
+        row-count: self.rows.length;
+        query <=> MovePickerUi.query;
+        changed rows => { self.reset(); }
+        heading(index) => { self.rows[index].key < 0 }
+        search(value) => { MovePickerUi.search(value); }
+        picked(index) => {
+            let row = self.rows[index];
+            if row.kind == "new-folder" {
+                root.folder-name = "";
+                MovePickerUi.folder-error = "";
+                root.naming = true;
+                return;
+            }
+            MovePickerUi.open = false;
+            MovePickerUi.choose(row.key);
+        }
+        close => { MovePickerUi.open = false; }
+
+        for row[index] in picker.rows : Rectangle {
+            x: 0px;
+            y: picker.row-y(index);
+            width: picker.row-width;
+            height: picker.row-height;
+
+            if row.key < 0 : Text {
+                x: 10px;
+                width: parent.width - 20px;
+                height: parent.height - 4px;
+                text: MovePickerUi.display-name(row.kind, row.label);
+                color: AppTheme.muted;
+                font-size: TypeScale.caption;
+                font-weight: 600;
+                font-family: row.label_has_emoji ? "Noto Emoji" : "";
+                vertical-alignment: bottom;
+                overflow: elide;
+                accessible-role: none;
+            }
+
+            if row.key >= 0 : PressSurface {
+                property <length> start: 10px + row.depth * root.indent;
+
+                property <string> shown-name: MovePickerUi.display-name(row.kind, row.label);
+                property <bool> lit: index == picker.highlighted || hit.pressed;
+                property <bool> inverse: ControlMetrics.contrast && self.lit;
+
+                pressed: hit.pressed;
+                press-x: hit.pressed-x;
+                press-y: hit.pressed-y;
+                border-radius: LayoutMetrics.small-radius;
+                background: self.lit ? picker.row-fill : transparent;
+
+                icon := Image {
+                    x: parent.start;
+                    y: (parent.height - self.height) / 2;
+                    width: LayoutMetrics.icon-size;
+                    height: LayoutMetrics.icon-size;
+                    source: row.kind == "inbox" ? Icons.inbox-flectar-filled
+                        : row.kind == "archive" ? Icons.archive-filled
+                        : row.kind == "spam" ? Icons.alert-filled
+                        : row.kind == "trash" ? Icons.trash-filled
+                        : row.kind == "new-folder" ? Icons.folder-add
+                        : Icons.file-directory-filled;
+                    // One color where the look's sidebars show their
+                    // mailboxes so.
+                    colorize: parent.inverse ? ControlMetrics.contrast-ink
+                        : SidebarMetrics.plain-icons ? AppTheme.heading
+                        : row.kind == "inbox" ? MailIconPalette.inbox
+                        : row.kind == "archive" ? MailIconPalette.archive
+                        : row.kind == "spam" ? MailIconPalette.spam
+                        : row.kind == "trash" ? MailIconPalette.trash
+                        : row.kind == "new-folder" ? AppTheme.secondary
+                        : MailIconPalette.folders;
+                    image-fit: contain;
+                    accessible-role: none;
+                }
+                name := Text {
+                    x: icon.x + icon.width + 10px;
+                    width: min(self.preferred-width, parent.width - self.x - 10px);
+                    height: parent.height;
+                    text: parent.shown-name;
+                    color: parent.inverse ? ControlMetrics.contrast-ink : AppTheme.heading;
+                    font-size: TypeScale.body;
+                    font-weight: SidebarMetrics.label-weight;
+                    font-family: row.label_has_emoji ? "Noto Emoji" : "";
+                    vertical-alignment: center;
+                    overflow: elide;
+                    accessible-role: none;
+                }
+                Text {
+                    x: name.x + name.width + 8px;
+                    width: max(0px, parent.width - self.x - 10px);
+                    height: parent.height;
+                    text: row.detail;
+                    color: parent.inverse ? ControlMetrics.contrast-ink : parent.lit ? picker.row-muted : AppTheme.muted;
+                    font-size: TypeScale.secondary;
+                    vertical-alignment: center;
+                    overflow: elide;
+                    accessible-role: none;
+                }
+                hit := PickerRowArea {
+                    accessible-role: button;
+                    accessible-label: row.detail == "" ? parent.shown-name : parent.shown-name + ", " + row.detail;
+                    accessible-item-index: index;
+                    accessible-action-default => { picker.pick(index); }
+                    pointed-at => { picker.highlighted = index; }
+                    clicked => { picker.pick(index); }
+                }
+            }
+        }
+    }
+
+    // Names the new folder over the dimmed window, as the sidebar's New
+    // folder does. Cancel goes back to the list.
+    if root.naming : FolderDialog {
+        on-device: true;
+        name <=> root.folder-name;
+        error: MovePickerUi.folder-error;
+        busy: MovePickerUi.creating;
+        ui-border-color: AppTheme.border;
+        title-color: AppTheme.title;
+        muted-color: AppTheme.muted;
+        cancel => { root.stop-naming(); }
+        submit(name) => { MovePickerUi.create-folder(name); }
+    }
+}

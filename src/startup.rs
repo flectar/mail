@@ -1,0 +1,2716 @@
+//! Background startup snapshot and coalesced core-event ingestion.
+
+use crate::{
+    AccountPresentationSettings, AccountRow, AppTheme, AppWindow, InboxState, InvitationSettings,
+    MessageColors, PAGE_SIZE, SwipeSettings, SyncUi, ThemeDraft, Updates,
+    account_controller::apply_connected_account_rows,
+    avatar_initials,
+    calendar::{
+        LocalCalendarAccount, LocalCalendarEvent, LocalCalendarSource, calendar_accounts,
+        calendar_range_millis, calendar_sources, core_calendar_event,
+    },
+    mail::{self, CoreMailSource, MailCursor, MailMessage, MailboxEntry},
+    mail_scope::Scope,
+    mail_view_model::{refresh_list_metadata, refresh_rows_only},
+    startup_metrics::StartupMetrics,
+    theme::CustomPalette,
+    ui_dispatch::UiWake,
+};
+use flectar_mail_core::{
+    config::Paths,
+    db::StoreKind,
+    events::{CoreEvent, TransferReport},
+    models::{
+        Account, AccountConfig, Archivable, CalendarConnection, CardDavConnection, InTrash,
+        JmapContacts, ListOrder, MailGrouping, MailRights, MessageCursor, RowRights, Settings,
+        ThreadCursor, normalized_workspace_list_pane_width,
+    },
+};
+use serde::{Deserialize, Serialize};
+use slint::ComponentHandle;
+use std::{
+    cell::RefCell,
+    collections::{HashMap, HashSet},
+    path::{Path, PathBuf},
+    rc::Rc,
+    sync::{Arc, Mutex},
+};
+use tokio::io::AsyncReadExt;
+
+// Version 4 keys account mailboxes by id instead of display name. Version 5
+// stores the provider and mail protocol names of the current account model.
+// Version 6 keeps message dates as timestamps instead of English text.
+// Version 7 records whether the rows are conversations or single messages.
+// Version 8 stores mailbox badges as numbers.
+// Version 9 drops the sender badges that the store has cleared.
+const WARM_START_FORMAT_VERSION: u32 = 9;
+const MAX_WARM_START_BYTES: u64 = 2 * 1024 * 1024;
+const MAX_WARM_START_ACCOUNTS: usize = 64;
+const MAX_WARM_START_MESSAGES: usize = 25;
+const MAX_WARM_START_MAILBOXES: usize = 512;
+/// Each account's built-in mailboxes that hold mail.
+const MAX_WARM_START_NON_EMPTY: usize =
+    MAX_WARM_START_ACCOUNTS * flectar_mail_core::models::SidebarView::ALL.len();
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub(crate) struct WarmStartMessage {
+    pub(crate) id: i32,
+    pub(crate) thread_id: Option<i64>,
+    #[serde(default)]
+    pub(crate) message_id: Option<i64>,
+    #[serde(default = "missing_folder_id")]
+    pub(crate) account_id: i64,
+    pub(crate) account: String,
+    pub(crate) folder: String,
+    pub(crate) sender: String,
+    pub(crate) address: String,
+    pub(crate) domain: String,
+    pub(crate) initials: String,
+    pub(crate) subject: String,
+    pub(crate) preview: String,
+    pub(crate) date_ms: i64,
+    pub(crate) label: String,
+    pub(crate) unread: bool,
+    pub(crate) starred: bool,
+    pub(crate) has_attachments: bool,
+    #[serde(default = "single_message")]
+    pub(crate) message_count: i64,
+    #[serde(default)]
+    pub(crate) has_replied: bool,
+    #[serde(default)]
+    pub(crate) high_importance: bool,
+    #[serde(default)]
+    pub(crate) labels: Vec<i64>,
+    pub(crate) sender_verification: String,
+    #[serde(default)]
+    pub(crate) account_uses_labels: bool,
+    #[serde(default)]
+    pub(crate) rights: RowRights,
+    #[serde(default)]
+    pub(crate) in_trash: InTrash,
+    #[serde(default)]
+    pub(crate) from_trash: bool,
+    #[serde(default)]
+    pub(crate) archivable: Archivable,
+    #[serde(default)]
+    pub(crate) archive_list: mail::ArchiveList,
+    // Verification codes come from message bodies, which stay out of this
+    // file, and file chips act on attachment ids that a stored body can
+    // replace; the list shows both once the mail store answers.
+}
+
+impl From<&mail::MailMessage> for WarmStartMessage {
+    fn from(message: &mail::MailMessage) -> Self {
+        Self {
+            id: message.id,
+            thread_id: message.thread_id,
+            message_id: message.message_id,
+            account_id: message.account_id,
+            account: message.account.clone(),
+            folder: message.folder.clone(),
+            sender: message.sender.clone(),
+            address: message.address.clone(),
+            domain: message.domain.clone(),
+            initials: message.initials.clone(),
+            subject: message.subject.clone(),
+            preview: message.preview.clone(),
+            date_ms: message.date_ms,
+            label: message.label.clone(),
+            unread: message.unread,
+            starred: message.starred,
+            has_attachments: message.has_attachments,
+            message_count: message.message_count,
+            has_replied: message.has_replied,
+            high_importance: message.high_importance,
+            labels: message.labels.clone(),
+            sender_verification: message.sender_verification.clone(),
+            account_uses_labels: message.account_uses_labels,
+            rights: message.rights,
+            in_trash: message.in_trash,
+            from_trash: message.from_trash,
+            archivable: message.archivable,
+            archive_list: message.archive_list,
+        }
+    }
+}
+
+impl From<WarmStartMessage> for mail::MailMessage {
+    fn from(message: WarmStartMessage) -> Self {
+        Self {
+            id: message.id,
+            thread_id: message.thread_id,
+            message_id: message.message_id,
+            account_id: message.account_id,
+            account: message.account,
+            folder: message.folder,
+            sender: message.sender,
+            address: message.address,
+            domain: message.domain,
+            initials: message.initials,
+            subject: message.subject,
+            preview: message.preview,
+            date_ms: message.date_ms,
+            snoozed_until: None,
+            send_at: None,
+            send_error: None,
+            send_uncertain: false,
+            send_waiting: false,
+            reply_reminder_at: None,
+            reply_reminder_due: false,
+            to: String::new(),
+            to_people: Vec::new(),
+            cc_people: Vec::new(),
+            reply_to_people: Vec::new(),
+            reply_to_line: None,
+            repeated_end: Default::default(),
+            label: message.label,
+            unread: message.unread,
+            starred: message.starred,
+            has_attachments: message.has_attachments,
+            message_count: message.message_count.max(1),
+            has_replied: message.has_replied,
+            high_importance: message.high_importance,
+            is_outgoing: false,
+            labels: message.labels,
+            html: None,
+            html_part: false,
+            text: None,
+            attachments: Vec::new(),
+            body_pending: true,
+            body_failure: String::new(),
+            sender_verification: message.sender_verification,
+            // The banner waits for the message itself.
+            remote_image_sender: None,
+            can_unsubscribe: false,
+            can_block: false,
+            reply_list: None,
+            in_shared_mailbox: false,
+            sender_blocked: false,
+            invitation: None,
+            receipt: None,
+            returned_receipts: Vec::new(),
+            verification_code: None,
+            account_uses_labels: message.account_uses_labels,
+            rights: message.rights,
+            in_trash: message.in_trash,
+            from_trash: message.from_trash,
+            archivable: message.archivable,
+            archive_list: message.archive_list,
+            first_attachment: None,
+            attachment_total: 0,
+            detached: false,
+        }
+    }
+}
+
+const fn single_message() -> i64 {
+    1
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub(crate) struct WarmStartMailbox {
+    pub(crate) account_id: i64,
+    #[serde(default = "missing_folder_id")]
+    pub(crate) folder_id: i64,
+    #[serde(default = "missing_folder_id")]
+    pub(crate) parent_folder_id: i64,
+    #[serde(default)]
+    pub(crate) depth: usize,
+    #[serde(default)]
+    pub(crate) has_children: bool,
+    #[serde(default)]
+    pub(crate) is_standard: bool,
+    #[serde(default = "selectable_mailbox")]
+    pub(crate) is_selectable: bool,
+    #[serde(default)]
+    pub(crate) can_create_children: bool,
+    #[serde(default)]
+    pub(crate) can_rename: bool,
+    #[serde(default)]
+    pub(crate) can_delete: bool,
+    #[serde(default)]
+    pub(crate) can_hide: bool,
+    #[serde(default)]
+    pub(crate) mail_rights: MailRights,
+    pub(crate) label: String,
+    /// Absent for account headings, which are not navigation targets.
+    #[serde(default)]
+    pub(crate) scope: Option<Scope>,
+    pub(crate) context: String,
+    pub(crate) detail: String,
+    pub(crate) avatar: String,
+    pub(crate) is_account: bool,
+    #[serde(default)]
+    pub(crate) spam_trash_overlap: u32,
+    pub(crate) count: u32,
+}
+
+fn missing_folder_id() -> i64 {
+    -1
+}
+
+fn selectable_mailbox() -> bool {
+    true
+}
+
+impl From<&mail::MailboxEntry> for WarmStartMailbox {
+    fn from(mailbox: &mail::MailboxEntry) -> Self {
+        Self {
+            account_id: mailbox.account_id,
+            folder_id: mailbox.folder_id,
+            parent_folder_id: mailbox.parent_folder_id,
+            depth: mailbox.depth,
+            has_children: mailbox.has_children,
+            is_standard: mailbox.is_standard,
+            is_selectable: mailbox.is_selectable,
+            can_create_children: mailbox.can_create_children,
+            can_rename: mailbox.can_rename,
+            can_delete: mailbox.can_delete,
+            can_hide: mailbox.can_hide,
+            mail_rights: mailbox.mail_rights,
+            label: mailbox.label.clone(),
+            scope: mailbox.scope,
+            context: mailbox.context.clone(),
+            detail: mailbox.detail.clone(),
+            avatar: mailbox.avatar.clone(),
+            is_account: mailbox.is_account,
+            spam_trash_overlap: mailbox.spam_trash_overlap,
+            count: mailbox.count,
+        }
+    }
+}
+
+impl From<WarmStartMailbox> for mail::MailboxEntry {
+    fn from(mailbox: WarmStartMailbox) -> Self {
+        Self {
+            account_id: mailbox.account_id,
+            folder_id: mailbox.folder_id,
+            parent_folder_id: mailbox.parent_folder_id,
+            depth: mailbox.depth,
+            has_children: mailbox.has_children,
+            is_standard: mailbox.is_standard,
+            is_selectable: mailbox.is_selectable,
+            can_create_children: mailbox.can_create_children,
+            can_rename: mailbox.can_rename,
+            can_delete: mailbox.can_delete,
+            can_hide: mailbox.can_hide,
+            mail_rights: mailbox.mail_rights,
+            label: mailbox.label,
+            scope: mailbox.scope,
+            context: mailbox.context,
+            detail: mailbox.detail,
+            avatar: mailbox.avatar,
+            is_account: mailbox.is_account,
+            spam_trash_overlap: mailbox.spam_trash_overlap,
+            count: mailbox.count,
+        }
+    }
+}
+
+/// Where the saved rows' mailbox continues: after a conversation, or after a
+/// message in lists without conversations.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum WarmStartCursor {
+    Thread(ThreadCursor),
+    Message(MessageCursor),
+}
+
+impl WarmStartCursor {
+    /// Search results are not saved, so neither is a search cursor.
+    pub(crate) fn of(cursor: MailCursor) -> Option<Self> {
+        match cursor {
+            MailCursor::Thread(cursor) => Some(Self::Thread(cursor)),
+            MailCursor::Message(cursor) => Some(Self::Message(cursor)),
+            MailCursor::Search(_) | MailCursor::MessageSearch(_) => None,
+        }
+    }
+
+    fn mail_cursor(self) -> MailCursor {
+        match self {
+            Self::Thread(cursor) => MailCursor::Thread(cursor),
+            Self::Message(cursor) => MailCursor::Message(cursor),
+        }
+    }
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub(crate) struct WarmStartSnapshot {
+    format_version: u32,
+    pub(crate) saved_at_ms: i64,
+    pub(crate) scope: Scope,
+    pub(crate) inbox_count: usize,
+    /// Whether the saved rows are conversations or single messages.
+    pub(crate) grouping: MailGrouping,
+    /// The order of the saved rows, which `next_cursor` continues.
+    #[serde(default)]
+    pub(crate) order: ListOrder,
+    pub(crate) next_cursor: Option<WarmStartCursor>,
+    pub(crate) accounts: Vec<Account>,
+    /// The active profile's accounts, which the saved rows show.
+    #[serde(default)]
+    pub(crate) profile_accounts: Option<Vec<i64>>,
+    pub(crate) messages: Vec<WarmStartMessage>,
+    pub(crate) mailboxes: Vec<WarmStartMailbox>,
+    pub(crate) unified_mailboxes: Vec<WarmStartMailbox>,
+    /// The built-in mailboxes that held mail, by account and
+    /// `SidebarView::id`, so the sidebar shows those that show only while
+    /// they hold mail at once (#665).
+    #[serde(default)]
+    pub(crate) non_empty_views: Vec<(i64, String)>,
+}
+
+pub(crate) struct WarmStartProjection<'a> {
+    pub(crate) scope: Scope,
+    pub(crate) inbox_count: usize,
+    pub(crate) grouping: MailGrouping,
+    pub(crate) order: ListOrder,
+    pub(crate) next_cursor: Option<WarmStartCursor>,
+    pub(crate) accounts: &'a [Account],
+    pub(crate) profile_accounts: Option<&'a [i64]>,
+    pub(crate) messages: &'a [mail::MailMessage],
+    pub(crate) mailboxes: &'a [mail::MailboxEntry],
+    pub(crate) unified_mailboxes: &'a [mail::MailboxEntry],
+    pub(crate) non_empty_views: &'a crate::sidebar_views::NonEmptyViews,
+}
+
+impl WarmStartSnapshot {
+    pub(crate) fn capture(projection: WarmStartProjection<'_>) -> Self {
+        // Local mail is left out: until the core is open, nothing names it.
+        let connected = |account_id: i64| {
+            projection
+                .accounts
+                .iter()
+                .any(|account| account.id == account_id)
+        };
+        Self {
+            format_version: WARM_START_FORMAT_VERSION,
+            saved_at_ms: chrono::Utc::now().timestamp_millis(),
+            scope: projection.scope,
+            inbox_count: projection.inbox_count,
+            grouping: projection.grouping,
+            order: projection.order,
+            next_cursor: projection.next_cursor,
+            accounts: projection
+                .accounts
+                .iter()
+                .take(MAX_WARM_START_ACCOUNTS)
+                .cloned()
+                .collect(),
+            profile_accounts: projection.profile_accounts.map(<[i64]>::to_vec),
+            // A row listed for the reader alone has rows before it that
+            // were not loaded, so it is no part of the page a launch shows.
+            messages: projection
+                .messages
+                .iter()
+                .filter(|message| connected(message.account_id) && !message.detached)
+                .take(MAX_WARM_START_MESSAGES)
+                .map(WarmStartMessage::from)
+                .collect(),
+            mailboxes: projection
+                .mailboxes
+                .iter()
+                .filter(|mailbox| connected(mailbox.account_id))
+                .take(MAX_WARM_START_MAILBOXES)
+                .map(WarmStartMailbox::from)
+                .collect(),
+            unified_mailboxes: projection
+                .unified_mailboxes
+                .iter()
+                .take(MAX_WARM_START_MAILBOXES)
+                .map(WarmStartMailbox::from)
+                .collect(),
+            non_empty_views: projection
+                .non_empty_views
+                .saved()
+                .into_iter()
+                .filter(|(account_id, _)| connected(*account_id))
+                .take(MAX_WARM_START_NON_EMPTY)
+                .collect(),
+        }
+    }
+
+    fn is_valid(&self) -> bool {
+        self.format_version == WARM_START_FORMAT_VERSION
+            && !self.accounts.is_empty()
+            && self.accounts.len() <= MAX_WARM_START_ACCOUNTS
+            && self.messages.len() <= MAX_WARM_START_MESSAGES
+            && self.mailboxes.len() <= MAX_WARM_START_MAILBOXES
+            && self.unified_mailboxes.len() <= MAX_WARM_START_MAILBOXES
+            && self.non_empty_views.len() <= MAX_WARM_START_NON_EMPTY
+    }
+}
+
+pub(crate) fn apply_warm_start_snapshot(
+    app: &AppWindow,
+    state: &Rc<RefCell<InboxState>>,
+    runtime: &tokio::runtime::Handle,
+    snapshot: WarmStartSnapshot,
+) {
+    // The cache contains account summaries, not connection settings. Project
+    // these directly: the full settings projection requires AccountConfig and
+    // would filter every cached account out before the database has opened.
+    let now = chrono::Local::now();
+    let account_rows = snapshot
+        .accounts
+        .iter()
+        .filter_map(|account| {
+            let name = account.label();
+            let (checked_day, checked_at) =
+                crate::account_status::last_checked(account.caught_up_at, &now);
+            Some(AccountRow {
+                id: i32::try_from(account.id).ok()?,
+                drag_key: account.id.to_string().into(),
+                name: name.into(),
+                custom_name: account.name.as_deref().unwrap_or_default().into(),
+                email: account.email.as_str().into(),
+                provider: account.provider.as_str().into(),
+                mail_protocol: account.mail_protocol.as_str().into(),
+                status: account.sync_state.as_str().into(),
+                sync_error: account.sync_error.as_deref().unwrap_or_default().into(),
+                checked_day,
+                checked_at: checked_at.into(),
+                initials: avatar_initials(name).into(),
+                ..Default::default()
+            })
+        })
+        .collect();
+    {
+        let mut state = state.borrow_mut();
+        // Core remains unset: cached rows are only a presentation until local
+        // storage is ready, and the startup guard keeps actions inert.
+        state.using_core = true;
+        // The saved rows show the profile's accounts; so do the sidebar and
+        // scope until settings load.
+        state.profile_accounts = snapshot.profile_accounts;
+        let _ = state.set_connected_accounts(snapshot.accounts);
+        state.set_scope(snapshot.scope);
+        state.inbox_count = snapshot.inbox_count;
+        state.grouping = snapshot.grouping;
+        state.list_order = snapshot.order;
+        state.next_cursor = snapshot.next_cursor.map(WarmStartCursor::mail_cursor);
+        state.messages = snapshot
+            .messages
+            .into_iter()
+            .map(MailMessage::from)
+            .collect();
+        state.mailboxes = snapshot
+            .mailboxes
+            .into_iter()
+            .map(MailboxEntry::from)
+            .collect();
+        state.unified_mailboxes = snapshot
+            .unified_mailboxes
+            .into_iter()
+            .map(MailboxEntry::from)
+            .collect();
+        state.non_empty_views =
+            crate::sidebar_views::NonEmptyViews::from_saved(&snapshot.non_empty_views);
+        state.preview_closed = true;
+    }
+    // The mailbox is a conditional element keyed on Slint's account model.
+    // Publishing only the cached rows leaves that entire view uninstantiated.
+    apply_connected_account_rows(app, account_rows);
+    refresh_rows_only(app, state, runtime);
+    refresh_list_metadata(app, state);
+    app.set_startup_hydrated(true);
+}
+
+#[derive(Clone)]
+enum WarmStartCacheCommand {
+    Save(Arc<WarmStartSnapshot>),
+    Clear,
+}
+
+#[derive(Clone)]
+pub(crate) struct WarmStartCacheWriter {
+    tx: tokio::sync::watch::Sender<Option<WarmStartCacheCommand>>,
+}
+
+impl WarmStartCacheWriter {
+    pub(crate) fn spawn(runtime: &tokio::runtime::Handle, path: PathBuf) -> Self {
+        // A cache file is a projection, not a journal. `watch` retains exactly
+        // the newest command while a slow disk write is in flight, placing a
+        // hard one-snapshot bound on queued memory.
+        let (tx, mut rx) = tokio::sync::watch::channel(None);
+        runtime.spawn(async move {
+            while rx.changed().await.is_ok() {
+                let Some(command) = rx.borrow_and_update().clone() else {
+                    continue;
+                };
+                let result = match command {
+                    WarmStartCacheCommand::Save(snapshot) => {
+                        write_warm_start_snapshot(&path, &snapshot).await
+                    }
+                    WarmStartCacheCommand::Clear => clear_warm_start_snapshot(&path).await,
+                };
+                if let Err(error) = result {
+                    tracing::warn!(error = %error, "warm-start mailbox cache update failed");
+                }
+            }
+        });
+        Self { tx }
+    }
+
+    pub(crate) fn save(&self, snapshot: WarmStartSnapshot) {
+        self.tx
+            .send_replace(Some(WarmStartCacheCommand::Save(Arc::new(snapshot))));
+    }
+
+    pub(crate) fn clear(&self) {
+        self.tx.send_replace(Some(WarmStartCacheCommand::Clear));
+    }
+}
+
+pub(crate) async fn load_warm_start_snapshot(path: &Path) -> Option<WarmStartSnapshot> {
+    let file = tokio::fs::File::open(path).await.ok()?;
+    let mut bytes = Vec::with_capacity(MAX_WARM_START_BYTES as usize);
+    if file
+        .take(MAX_WARM_START_BYTES + 1)
+        .read_to_end(&mut bytes)
+        .await
+        .is_err()
+        || bytes.len() as u64 > MAX_WARM_START_BYTES
+    {
+        let _ = clear_warm_start_snapshot(path).await;
+        return None;
+    }
+    let snapshot = serde_json::from_slice::<WarmStartSnapshot>(&bytes).ok();
+    match snapshot.filter(WarmStartSnapshot::is_valid) {
+        Some(snapshot) => Some(snapshot),
+        None => {
+            let _ = clear_warm_start_snapshot(path).await;
+            None
+        }
+    }
+}
+
+async fn write_warm_start_snapshot(
+    path: &Path,
+    snapshot: &WarmStartSnapshot,
+) -> Result<(), String> {
+    let bytes = serde_json::to_vec(snapshot).map_err(|error| error.to_string())?;
+    if bytes.len() as u64 > MAX_WARM_START_BYTES {
+        return Err("warm-start mailbox cache exceeded its size limit".into());
+    }
+    let parent = path
+        .parent()
+        .ok_or_else(|| "warm-start mailbox cache has no parent directory".to_owned())?;
+    tokio::fs::create_dir_all(parent)
+        .await
+        .map_err(|error| error.to_string())?;
+    let temporary = path.with_extension(format!("json.{}.tmp", std::process::id()));
+    tokio::fs::write(&temporary, bytes)
+        .await
+        .map_err(|error| error.to_string())?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        tokio::fs::set_permissions(&temporary, std::fs::Permissions::from_mode(0o600))
+            .await
+            .map_err(|error| error.to_string())?;
+    }
+    #[cfg(windows)]
+    if tokio::fs::try_exists(path).await.unwrap_or(false) {
+        tokio::fs::remove_file(path)
+            .await
+            .map_err(|error| error.to_string())?;
+    }
+    tokio::fs::rename(&temporary, path)
+        .await
+        .map_err(|error| error.to_string())
+}
+
+async fn clear_warm_start_snapshot(path: &Path) -> Result<(), String> {
+    match tokio::fs::remove_file(path).await {
+        Ok(()) => Ok(()),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(error) => Err(error.to_string()),
+    }
+}
+
+pub(crate) struct StartupSnapshot {
+    pub(crate) core: CoreMailSource,
+    pub(crate) scope: Scope,
+    pub(crate) page: Option<mail::MailPage>,
+    pub(crate) remote_images_enabled: bool,
+    pub(crate) accounts: Vec<Account>,
+    pub(crate) account_configs: Vec<AccountConfig>,
+    pub(crate) local_mail: Option<flectar_mail_core::models::LocalMail>,
+    pub(crate) settings: Option<Settings>,
+    /// What a start over of the mail database kept, where the user has not
+    /// been told yet (#948).
+    pub(crate) started_over: Option<flectar_mail_core::start_over::MailKept>,
+}
+
+pub(crate) struct StartupCalendarSnapshot {
+    pub(crate) calendar_connections: Vec<CalendarConnection>,
+    pub(crate) carddav_connections: Vec<CardDavConnection>,
+    pub(crate) jmap_contacts: Vec<JmapContacts>,
+    pub(crate) calendar_events: Vec<LocalCalendarEvent>,
+    pub(crate) calendar_accounts: Vec<LocalCalendarAccount>,
+    pub(crate) calendar_sources: Vec<LocalCalendarSource>,
+}
+
+pub(crate) enum StartupUpdate {
+    Warm {
+        snapshot: Box<WarmStartSnapshot>,
+        applied: tokio::sync::oneshot::Sender<()>,
+    },
+    Ready(Result<Box<StartupSnapshot>, mail::StartFailure>),
+    MailMetadata(Result<mail::MailMetadata, String>),
+    Calendar {
+        generation: u64,
+        month: chrono::NaiveDate,
+        snapshot: StartupCalendarSnapshot,
+    },
+    Connections {
+        calendar: Vec<CalendarConnection>,
+        contacts: Vec<CardDavConnection>,
+        jmap_contacts: Vec<JmapContacts>,
+    },
+}
+
+const MAX_PENDING_THREAD_UPDATES: usize = 2_048;
+const MAX_PENDING_PAIRING_STEPS: usize = 16;
+
+/// An account's latest sync state, as its last `AccountState` event told it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct AccountSyncState {
+    pub(crate) state: String,
+    pub(crate) error: Option<String>,
+    /// When a check waiting for the server goes ahead, in milliseconds since
+    /// the Unix epoch.
+    pub(crate) retry_at: Option<i64>,
+}
+
+/// Changes to mail that won't be made on the server, with why the last of
+/// them failed. However many there are, one notice tells of them.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub(crate) struct FailedChanges {
+    pub(crate) action_ids: HashSet<i64>,
+    pub(crate) why: flectar_mail_core::events::ChangeFailure,
+}
+
+/// Cross-thread core events are collapsed to the latest meaningful state.
+/// A massive backfill can therefore never grow an unbounded UI queue or make
+/// one Slint callback drain thousands of historical notifications.
+#[derive(Default)]
+pub(crate) struct PendingCoreUpdates {
+    pub(crate) changed_threads: HashSet<i64>,
+    pub(crate) all_mail_changed: bool,
+    pub(crate) account_states: HashMap<i64, AccountSyncState>,
+    /// When each account's latest check caught its Inbox up.
+    pub(crate) caught_up: HashMap<i64, i64>,
+    pub(crate) failed_changes: Option<FailedChanges>,
+    /// A send ended without the mail server confirming it.
+    pub(crate) send_uncertain: bool,
+    /// A send was tried, so the Scheduled view shows how it went.
+    pub(crate) send_tried: bool,
+    pub(crate) send_permissions: Option<Vec<flectar_mail_core::SendPermissionRequest>>,
+    /// What became of the latest mail copied or moved to other accounts.
+    pub(crate) transfers: Option<TransferReport>,
+    /// A sync counted older unread mail only on the server again.
+    pub(crate) server_only_changed: bool,
+    /// A sync changed which folders the server turns down, or what it said
+    /// of one (#979).
+    pub(crate) folder_refusals_changed: bool,
+    pub(crate) calendar_changed: bool,
+    pub(crate) contacts_changed: bool,
+    pub(crate) device_sync: DeviceSyncUpdates,
+    /// The stores SQLite called damaged, with its words for each.
+    pub(crate) damaged_stores: Vec<(StoreKind, String)>,
+}
+
+/// What Flectar Mail Sync reported since the window last looked.
+#[derive(Default)]
+pub(crate) struct DeviceSyncUpdates {
+    /// Where sync stands, as last reported.
+    pub(crate) status: Option<flectar_mail_core::device_sync::DeviceSyncStatus>,
+    /// Steps of adding a device, by pairing, oldest first. A pairing the
+    /// user ended can still report one; the window keeps only its own.
+    pub(crate) pairing: Vec<(u64, flectar_mail_core::device_sync::PairingEvent)>,
+    /// Another device changed synced preferences.
+    pub(crate) settings_changed: bool,
+    /// Another device changed accounts.
+    pub(crate) accounts_changed: bool,
+    /// Another device blocked a sender, or stopped blocking one.
+    pub(crate) blocked_changed: bool,
+    /// Events were lost, or shared mailboxes came or went as their server
+    /// shares them, so the accounts are read again, without saying another
+    /// device changed them.
+    pub(crate) accounts_reread: bool,
+}
+
+impl PendingCoreUpdates {
+    /// The core's damaged stores, each kept once.
+    fn record_damaged(&mut self, stores: Vec<(StoreKind, String)>) {
+        for (store, words) in stores {
+            if !self.damaged_stores.iter().any(|(known, _)| *known == store) {
+                self.damaged_stores.push((store, words));
+            }
+        }
+    }
+
+    pub(crate) fn record_failed_change(
+        &mut self,
+        action_id: i64,
+        why: flectar_mail_core::events::ChangeFailure,
+    ) {
+        let failed = self.failed_changes.get_or_insert_default();
+        failed.action_ids.insert(action_id);
+        failed.why = why;
+    }
+
+    fn record_threads(&mut self, thread_ids: Vec<i64>) {
+        if self.all_mail_changed {
+            return;
+        }
+        if thread_ids.is_empty()
+            || self.changed_threads.len().saturating_add(thread_ids.len())
+                > MAX_PENDING_THREAD_UPDATES
+        {
+            self.changed_threads.clear();
+            self.all_mail_changed = true;
+            return;
+        }
+        self.changed_threads.extend(thread_ids);
+    }
+}
+
+pub(crate) async fn load_startup_snapshot(
+    paths: Paths,
+    credentials: flectar_mail_core::accounts::credentials::CredentialStoreHandle,
+    oauth_redirects: flectar_mail_core::oauth::redirect::OAuthRedirectBrokerHandle,
+    preferred_scope: Scope,
+    metrics: &StartupMetrics,
+) -> Result<StartupSnapshot, mail::StartFailure> {
+    let core = CoreMailSource::start(paths, credentials, oauth_redirects).await?;
+    metrics.emit("core_opened", serde_json::Value::Null);
+    // The first page shows only the active profile's accounts.
+    let settings = core.load_settings().await.ok();
+    // The first page is listed the way the saved preference groups mail.
+    let _ = core.set_grouping(
+        settings
+            .as_ref()
+            .map_or(MailGrouping::Conversations, Settings::mail_grouping),
+    );
+    let _ = core.set_profile_accounts(settings.as_ref().and_then(|settings| {
+        AccountPresentationSettings::from_settings(settings).active_profile_accounts()
+    }));
+    let (mail, configs, local_mail) = tokio::join!(
+        // Counts walk every mailbox and can dominate startup on a large local
+        // store. The first useful frame only needs one bounded page; sidebar
+        // totals arrive as a separate progressive update.
+        core.load_startup_page(preferred_scope, PAGE_SIZE as i64),
+        core.load_account_configs(),
+        core.load_local_mail(),
+    );
+
+    let (accounts, scope, page) = mail.unwrap_or_else(|_| (Vec::new(), Scope::UNIFIED_INBOX, None));
+    // The database says it until the dialog that tells it is closed: the
+    // launch that started over can end before it gets here.
+    let started_over = core.file_core().started_over().await.ok().flatten();
+    metrics.emit(
+        "startup_queries_loaded",
+        serde_json::json!({
+            "accounts": accounts.len(),
+            "has_page": page.is_some(),
+        }),
+    );
+
+    Ok(StartupSnapshot {
+        core,
+        scope,
+        page,
+        remote_images_enabled: settings
+            .as_ref()
+            .is_some_and(|settings| settings.load_remote_images),
+        accounts,
+        account_configs: configs.unwrap_or_default(),
+        local_mail: local_mail.ok().flatten(),
+        settings,
+        started_over,
+    })
+}
+
+pub(crate) async fn load_startup_mail_metadata(
+    core: &CoreMailSource,
+    scope: Scope,
+) -> Result<mail::MailMetadata, String> {
+    core.load_mail_metadata(scope).await
+}
+
+pub(crate) async fn load_startup_calendar_snapshot(
+    core: &CoreMailSource,
+    accounts: &[Account],
+    visible_month: chrono::NaiveDate,
+) -> StartupCalendarSnapshot {
+    let calendar_range = calendar_range_millis(visible_month);
+    let (connections, carddav_connections, jmap_contacts, events, calendars) = tokio::join!(
+        core.load_calendar_connections(),
+        core.load_carddav_connections(),
+        core.load_jmap_contacts(),
+        async {
+            match calendar_range {
+                Ok((start_ms, end_ms)) => core.load_events(start_ms, end_ms).await,
+                Err(error) => Err(error),
+            }
+        },
+        core.load_calendars(None),
+    );
+
+    StartupCalendarSnapshot {
+        calendar_connections: connections.unwrap_or_default(),
+        carddav_connections: carddav_connections.unwrap_or_default(),
+        jmap_contacts: jmap_contacts.unwrap_or_default(),
+        calendar_events: events
+            .unwrap_or_default()
+            .into_iter()
+            .map(core_calendar_event)
+            .collect(),
+        calendar_accounts: calendar_accounts(accounts),
+        calendar_sources: calendar_sources(calendars.unwrap_or_default()),
+    }
+}
+
+/// How long the core must stay quiet after a burst of work before its SQLite
+/// caches and the allocator's free pages go back to the operating system.
+const IDLE_RELEASE_DELAY: std::time::Duration = std::time::Duration::from_secs(10);
+
+async fn until(deadline: Option<tokio::time::Instant>) {
+    match deadline {
+        Some(deadline) => tokio::time::sleep_until(deadline).await,
+        None => std::future::pending().await,
+    }
+}
+
+pub(crate) fn spawn_core_event_listener(
+    runtime: &tokio::runtime::Handle,
+    core: CoreMailSource,
+    pending: Arc<Mutex<PendingCoreUpdates>>,
+    wake: UiWake,
+) {
+    let mut events = core.subscribe_events();
+    // A store found damaged before anyone listened, as by a query of the
+    // launch, was told of to no one.
+    let damaged = core.file_core().damaged_stores();
+    if !damaged.is_empty() {
+        pending
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .record_damaged(damaged);
+        wake.wake();
+    }
+    // Weak, so the loop still ends when the core and its event bus are gone.
+    let stores = Arc::downgrade(&core.file_core());
+    let accounts_changed = core.account_change_notice();
+    runtime.spawn(async move {
+        use tokio::sync::broadcast::error::RecvError;
+
+        // Subscribe first, then recover requests from before startup. A burst
+        // of events always collapses to the latest durable list.
+        let permissions = async || {
+            if let Some(core) = stores.upgrade() {
+                match core.waiting_send_permissions().await {
+                    Ok(requests) => {
+                        pending
+                            .lock()
+                            .unwrap_or_else(|e| e.into_inner())
+                            .send_permissions = Some(requests)
+                    }
+                    Err(error) => {
+                        tracing::warn!(%error, "could not load waiting Microsoft submissions")
+                    }
+                }
+            }
+        };
+        permissions().await;
+        wake.wake();
+
+        // Core events come from database work: sync steps, new and changed
+        // mail, actions, calendar and contact pulls. A sync leaves the page
+        // caches full and the freed pages with the allocator, so hand both
+        // back once no event has arrived for a while.
+        let mut release_at = None;
+        loop {
+            let event = tokio::select! {
+                event = events.recv() => event,
+                () = until(release_at) => {
+                    release_at = None;
+                    // On its own task: the release waits behind any job
+                    // still queued on a database thread.
+                    let stores = stores.clone();
+                    tokio::spawn(async move {
+                        if let Some(core) = stores.upgrade() {
+                            let _ = core.release_cache_memory().await;
+                        }
+                        crate::memory::release_free_heap();
+                    });
+                    continue;
+                }
+            };
+            release_at = Some(tokio::time::Instant::now() + IDLE_RELEASE_DELAY);
+            let should_wake = match event {
+                Ok(CoreEvent::MailUpdated { thread_ids }) => {
+                    pending
+                        .lock()
+                        .unwrap_or_else(|poisoned| poisoned.into_inner())
+                        .record_threads(thread_ids);
+                    true
+                }
+                Ok(CoreEvent::AccountState {
+                    account_id,
+                    sync_state,
+                    sync_error,
+                    sync_retry_at,
+                }) => {
+                    pending
+                        .lock()
+                        .unwrap_or_else(|poisoned| poisoned.into_inner())
+                        .account_states
+                        .insert(
+                            account_id,
+                            AccountSyncState {
+                                state: sync_state,
+                                error: sync_error,
+                                retry_at: sync_retry_at,
+                            },
+                        );
+                    true
+                }
+                Ok(CoreEvent::AccountCaughtUp { account_id, at }) => {
+                    pending
+                        .lock()
+                        .unwrap_or_else(|poisoned| poisoned.into_inner())
+                        .caught_up
+                        .insert(account_id, at);
+                    true
+                }
+                Ok(CoreEvent::ChangeFailed { action_id, why }) => {
+                    pending
+                        .lock()
+                        .unwrap_or_else(|poisoned| poisoned.into_inner())
+                        .record_failed_change(action_id, why);
+                    true
+                }
+                // A send the mail server may have taken without saying so.
+                Ok(CoreEvent::ActionState { state, .. }) if state == "uncertain" => {
+                    let mut pending = pending
+                        .lock()
+                        .unwrap_or_else(|poisoned| poisoned.into_inner());
+                    pending.send_uncertain = true;
+                    pending.send_tried = true;
+                    true
+                }
+                // An action failed or waits to be tried again, as a send after
+                // a sign-in the server refused.
+                Ok(CoreEvent::ActionState { state, .. })
+                    if matches!(state.as_str(), "failed" | "paused" | "retrying") =>
+                {
+                    pending
+                        .lock()
+                        .unwrap_or_else(|poisoned| poisoned.into_inner())
+                        .send_tried = true;
+                    true
+                }
+                Ok(CoreEvent::SendPermissionsChanged) => {
+                    permissions().await;
+                    true
+                }
+                Ok(CoreEvent::TransfersFinished(report)) => {
+                    pending
+                        .lock()
+                        .unwrap_or_else(|poisoned| poisoned.into_inner())
+                        .transfers = Some(report);
+                    true
+                }
+                Ok(CoreEvent::CalendarUpdated { .. })
+                | Ok(CoreEvent::CalendarEventsAdded { .. }) => {
+                    pending
+                        .lock()
+                        .unwrap_or_else(|poisoned| poisoned.into_inner())
+                        .calendar_changed = true;
+                    true
+                }
+                Ok(CoreEvent::ContactsUpdated { .. }) => {
+                    pending
+                        .lock()
+                        .unwrap_or_else(|poisoned| poisoned.into_inner())
+                        .contacts_changed = true;
+                    true
+                }
+                Ok(CoreEvent::ServerOnlyUnreadChanged { .. }) => {
+                    pending
+                        .lock()
+                        .unwrap_or_else(|poisoned| poisoned.into_inner())
+                        .server_only_changed = true;
+                    true
+                }
+                Ok(CoreEvent::FolderRefusalsChanged { .. }) => {
+                    pending
+                        .lock()
+                        .unwrap_or_else(|poisoned| poisoned.into_inner())
+                        .folder_refusals_changed = true;
+                    true
+                }
+                Ok(CoreEvent::DeviceSync(status)) => {
+                    pending
+                        .lock()
+                        .unwrap_or_else(|poisoned| poisoned.into_inner())
+                        .device_sync
+                        .status = Some(*status);
+                    true
+                }
+                Ok(CoreEvent::DeviceSyncPairing { pairing, event }) => {
+                    let mut pending = pending
+                        .lock()
+                        .unwrap_or_else(|poisoned| poisoned.into_inner());
+                    let steps = &mut pending.device_sync.pairing;
+                    // A pairing has a handful of steps; never let a stalled
+                    // window queue more.
+                    if steps.len() == MAX_PENDING_PAIRING_STEPS {
+                        steps.remove(0);
+                    }
+                    steps.push((pairing, event));
+                    true
+                }
+                Ok(CoreEvent::SettingsChanged) => {
+                    pending
+                        .lock()
+                        .unwrap_or_else(|poisoned| poisoned.into_inner())
+                        .device_sync
+                        .settings_changed = true;
+                    true
+                }
+                Ok(CoreEvent::BlockedSendersChanged) => {
+                    pending
+                        .lock()
+                        .unwrap_or_else(|poisoned| poisoned.into_inner())
+                        .device_sync
+                        .blocked_changed = true;
+                    true
+                }
+                // Shared mailboxes their server started or stopped sharing:
+                // the accounts and the mail lists are read again, quietly.
+                Ok(CoreEvent::SharedMailboxesChanged) => {
+                    accounts_changed.note();
+                    let mut pending = pending
+                        .lock()
+                        .unwrap_or_else(|poisoned| poisoned.into_inner());
+                    pending.all_mail_changed = true;
+                    pending.device_sync.accounts_reread = true;
+                    true
+                }
+                Ok(CoreEvent::StoreDamaged { .. }) => {
+                    let damaged = stores
+                        .upgrade()
+                        .map(|core| core.damaged_stores())
+                        .unwrap_or_default();
+                    pending
+                        .lock()
+                        .unwrap_or_else(|poisoned| poisoned.into_inner())
+                        .record_damaged(damaged);
+                    true
+                }
+                Ok(CoreEvent::AccountsChanged) => {
+                    // Before the window reads the accounts again, so a
+                    // snapshot read earlier can't put back what changed.
+                    accounts_changed.note();
+                    pending
+                        .lock()
+                        .unwrap_or_else(|poisoned| poisoned.into_inner())
+                        .device_sync
+                        .accounts_changed = true;
+                    true
+                }
+                Err(RecvError::Lagged(_)) => {
+                    permissions().await;
+                    // Settings and accounts may have changed by sync, and
+                    // the status it reported is lost: read them again.
+                    accounts_changed.note();
+                    let core = stores.upgrade();
+                    let status = core.as_ref().map(|core| core.device_sync_status());
+                    let damaged = core.map(|core| core.damaged_stores()).unwrap_or_default();
+                    let mut pending = pending
+                        .lock()
+                        .unwrap_or_else(|poisoned| poisoned.into_inner());
+                    pending.record_damaged(damaged);
+                    pending.changed_threads.clear();
+                    pending.all_mail_changed = true;
+                    pending.calendar_changed = true;
+                    pending.contacts_changed = true;
+                    if status.is_some() {
+                        pending.device_sync.status = status;
+                    }
+                    pending.device_sync.settings_changed = true;
+                    pending.device_sync.blocked_changed = true;
+                    pending.device_sync.accounts_reread = true;
+                    true
+                }
+                Ok(_) => false,
+                Err(RecvError::Closed) => break,
+            };
+            if should_wake {
+                wake.wake();
+            }
+        }
+    });
+}
+
+pub(crate) fn refresh_oauth_availability(app: &AppWindow) {
+    use flectar_mail_core::{models::Provider, oauth::providers::resolve_credentials};
+    app.set_google_oauth_available(crate::platform::google_sign_in_available());
+    app.set_microsoft_oauth_available(resolve_credentials(Provider::Microsoft).is_ok());
+}
+
+/// Whether the user saved their own app keys here. A Google client ID counts
+/// only where Google sign-in uses one, which isn't where Google picks the
+/// project from the app's signing key.
+pub(crate) fn custom_oauth_configured(google_client_id: &str, ms_client_id: &str) -> bool {
+    let google = crate::platform::app_signing().is_none() && !google_client_id.trim().is_empty();
+    google || !ms_client_id.trim().is_empty()
+}
+
+/// What Sign-in settings show of the key that signed this copy.
+pub(crate) fn show_app_signing(app: &AppWindow) {
+    let Some(signing) = crate::platform::app_signing() else {
+        return;
+    };
+    let global = app.global::<crate::AndroidSigning>();
+    global.set_flectar_key(signing.flectar_key);
+    global.set_sha1(signing.sha1.as_str().into());
+    global.set_sha1_shown(signing.sha1_shown().into());
+    global.set_microsoft_hash(signing.microsoft_hash.as_str().into());
+}
+
+/// What brings saved settings to the window, which decides which of them
+/// `apply_settings` shows (#794).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum SettingsChange {
+    /// The app starts. The language applies even when it matches the
+    /// window's default, as it may not have applied yet.
+    Startup,
+    /// A backup restored some of the saved choices.
+    Restored,
+    /// Deleting all local data reset the settings to their defaults.
+    Reset,
+    /// A look chosen on this device takes over from the current palette.
+    LookChanged,
+    /// Another device changed the choices that sync
+    /// (`device_sync::SYNCED_PREFERENCES` in the core). Those that stay on
+    /// each device, such as its window, notification and accessibility
+    /// choices, stay as they are.
+    Synced,
+}
+
+impl SettingsChange {
+    /// Whether this device's own choices apply too.
+    fn includes_device_choices(self) -> bool {
+        self != Self::Synced
+    }
+}
+
+/// How messages show when they open, and how plain text looks (#544). The
+/// fixed width for plain text stays on each device.
+fn apply_reading(app: &AppWindow, settings: &Settings, change: SettingsChange) {
+    let fixed_width = if change.includes_device_choices() {
+        settings.plain_text_fixed_width
+    } else {
+        app.get_plain_text_fixed_width()
+    };
+    app.set_message_view(settings.message_view.as_str().into());
+    app.set_plain_text_fixed_width(fixed_width);
+    crate::plain_text_view::apply_settings(settings.message_view, fixed_width);
+}
+
+/// The settings the window shows mail with: its look, language and date
+/// formats, the mail list's rows, tabs and layout. Startup applies the saved
+/// ones before the window is first shown, so its first frame doesn't change
+/// once the database opens, and again with the rest of the settings.
+pub(crate) fn apply_presentation(app: &AppWindow, settings: &Settings, change: SettingsChange) {
+    app.global::<MessageColors>()
+        .set_preference(settings.message_appearance.as_str().into());
+    if change.includes_device_choices() {
+        // A notification can reopen the app before the mail store is ready.
+        app.set_notification_open_in_window(settings.notification_open_in_window);
+        app.global::<crate::MotionSettings>()
+            .set_preference(settings.reduce_motion.as_str().into());
+        crate::text_size::apply(app, settings.interface_text_size);
+    }
+    let formats_changed = app.get_time_format().as_str() != settings.time_format.as_str()
+        || app.get_first_weekday().as_str() != settings.first_weekday.as_str();
+    app.set_time_format(settings.time_format.as_str().into());
+    app.set_first_weekday(settings.first_weekday.as_str().into());
+    // Switching the language lays out every text again and reloads the date
+    // formats, so only a new one switches.
+    if change == SettingsChange::Startup
+        || app.get_language_mode().as_str()
+            != crate::ui_language::normalized_language_preference(&settings.language)
+    {
+        crate::apply_language(app, &settings.language);
+    } else if formats_changed {
+        crate::date_format::reload(app);
+    }
+    app.set_show_avatars(settings.show_avatars);
+    crate::apply_list_rows(app, settings);
+    app.set_group_mail_by_date(settings.group_mail_by_date);
+    app.global::<crate::SidebarViewsUi>()
+        .set_include_spam_trash(!settings.exclude_spam_trash_from_account_unread);
+    app.set_show_tabs(settings.show_tabs);
+    app.set_conversation_view(settings.conversation_view);
+    app.set_show_account_markers(settings.show_account_badges);
+    app.set_workspace_layout(
+        match settings.workspace_layout.as_str() {
+            "minimal" => "minimal",
+            _ => "default",
+        }
+        .into(),
+    );
+    apply_look(app, settings, change);
+}
+
+/// Show the saved theme, corners and sidebar icons under this device's look.
+pub(crate) fn apply_look(app: &AppWindow, settings: &Settings, change: SettingsChange) {
+    // The look stays on each device, where another device's choices show
+    // under the one in use.
+    let look = if change.includes_device_choices() {
+        settings.look
+    } else {
+        crate::look::shown(app)
+    };
+    app.set_monochrome_sidebar_icons(settings.monochrome_sidebar_icons);
+    crate::corners::apply(app, settings.corners);
+    apply_theme(app, settings, change);
+    crate::look::apply(app, look);
+}
+
+/// Shows saved settings: at startup once the mail store opens, after a
+/// backup restore or a data reset, and after another device changed the
+/// synced ones. Every saved choice the window shows applies here, the way
+/// its own setting applies it, so none of the four misses one (#794).
+pub(crate) fn apply_settings(
+    app: &AppWindow,
+    state: &Rc<RefCell<InboxState>>,
+    runtime: &tokio::runtime::Handle,
+    settings: &Settings,
+    change: SettingsChange,
+) {
+    // Choices whose change does more than set the window's property.
+    let regroup_by_date = app.get_group_mail_by_date() != settings.group_mail_by_date;
+    let closes_kept_messages = app.get_keep_messages_open() && !settings.keep_messages_open;
+    let remote_images = settings.load_remote_images && cfg!(feature = "remote-content");
+    let remote_images_changed = app.get_remote_images_enabled() != remote_images;
+
+    // Update both parts of the policy before other settings can redraw a
+    // message. The global switch already refreshes every reader on change.
+    crate::remote_images::settings_applied(
+        app,
+        state,
+        runtime,
+        &settings.remote_image_senders,
+        change != SettingsChange::Startup && !remote_images_changed,
+    );
+    if remote_images_changed && change != SettingsChange::Startup {
+        app.invoke_set_remote_images(remote_images);
+    }
+
+    apply_presentation(app, settings, change);
+    apply_reading(app, settings, change);
+    app.global::<SyncUi>()
+        .set_sync_sign_ins(settings.sync_sign_ins);
+    crate::mail_rules::apply_cleanup(
+        app,
+        settings.empty_trash_after_days,
+        settings.empty_junk_after_days,
+    );
+    app.global::<InvitationSettings>()
+        .set_add(settings.add_invitations.as_str().into());
+    let swipes = app.global::<SwipeSettings>();
+    swipes.set_left(settings.swipe_left_action.as_str().into());
+    swipes.set_right(settings.swipe_right_action.as_str().into());
+    app.set_undo_send_seconds(i32::try_from(settings.undo_send_seconds.clamp(0, 30)).unwrap_or(10));
+    app.set_compose_font(settings.compose_font.as_str().into());
+    app.set_compose_in_window(settings.compose_in_window);
+    app.set_compose_text_size(settings.compose_text_size.as_str().into());
+    app.set_mark_read(settings.mark_read.as_str().into());
+    app.global::<crate::ReadReceipts>()
+        .set_policy(settings.read_receipts.as_str().into());
+    crate::settings_controller::apply_link_tracking(app, settings.remove_link_tracking);
+    crate::shortcuts::apply(app, &settings.keyboard_shortcuts);
+    app.set_collect_outgoing_contacts(settings.collect_outgoing_contacts);
+    app.set_collect_incoming_contacts(settings.collect_incoming_contacts);
+    app.set_contact_suggest_all_accounts(settings.contact_suggest_all_accounts);
+    app.set_suggest_learned_contacts(settings.suggest_learned_contacts);
+    app.set_keep_messages_open(settings.keep_messages_open);
+    if change.includes_device_choices() {
+        apply_device_settings(app, settings);
+    }
+
+    crate::sidebar_views::apply(
+        app,
+        state,
+        &settings.sidebar_views,
+        settings.exclude_spam_trash_from_account_unread,
+    );
+    state.borrow_mut().mark_read = settings.mark_read;
+    if regroup_by_date {
+        state.borrow_mut().mail_groups.clear();
+        refresh_rows_only(app, state, runtime);
+    }
+    if crate::apply_mail_grouping(app, state, runtime, settings.mail_grouping()) {
+        // The app icon's count counts in the grouping.
+        crate::notifications::recount();
+    }
+    if state.borrow().account_presentation != AccountPresentationSettings::from_settings(settings) {
+        crate::settings_controller::apply_account_presentation_settings(
+            app, state, runtime, settings,
+        );
+    }
+    // Turned off, only the active message stays open.
+    if closes_kept_messages
+        && let Err(error) = crate::mail_view_model::render_current(app, state, runtime)
+    {
+        tracing::warn!(%error, "closing the messages kept open failed");
+    }
+}
+
+/// The choices that stay on each device: its window and tray, notifications,
+/// updates, spelling, single-key shortcuts and the app keys for signing in.
+fn apply_device_settings(app: &AppWindow, settings: &Settings) {
+    crate::settings_controller::apply_event_reminders(app, settings);
+    refresh_oauth_availability(app);
+    app.set_custom_oauth_configured(custom_oauth_configured(
+        &settings.google_client_id,
+        &settings.ms_client_id,
+    ));
+    app.set_google_client_id(settings.google_client_id.clone().into());
+    app.set_google_client_secret(settings.google_client_secret.clone().into());
+    app.set_ms_client_id(settings.ms_client_id.clone().into());
+    app.set_download_directory(
+        crate::documents::download_directory_label(&settings.download_directory).into(),
+    );
+    app.set_download_directory_available(cfg!(desktop));
+    app.set_notifications_enabled(settings.notifications_enabled);
+    #[cfg(any(mobile, test))]
+    crate::notifications::ui::settings_applied(app);
+    app.set_notification_sound_enabled(settings.sound_enabled);
+    app.set_unread_badge_enabled(settings.unread_badge_enabled);
+    crate::settings_controller::apply_single_keys(app, settings.single_key_shortcuts);
+    app.global::<Updates>()
+        .set_enabled(settings.check_for_updates);
+    crate::updates::set_enabled(settings.check_for_updates);
+    app.set_notification_scope(settings.notification_scope.clone().into());
+    app.set_sync_interval_minutes(match settings.sync_interval_minutes {
+        1 | 5 | 15 => settings.sync_interval_minutes as i32,
+        _ => 5,
+    });
+    crate::account_controller::apply_new_mail_account(app, settings.new_mail_account);
+    crate::spelling::apply_settings(
+        settings.spelling_enabled,
+        settings.spelling_languages.clone(),
+    );
+    crate::spelling::apply_to_window(app);
+    crate::window_controller::apply_background_settings(app, settings.background);
+    crate::window_chrome::apply_preference(
+        app,
+        crate::window_chrome::WindowFrame::parse(&settings.window_frame),
+    );
+    crate::app_icon::apply(app, settings.app_icon);
+    app.set_workspace_list_pane_width(normalized_workspace_list_pane_width(
+        settings.workspace_list_pane_width,
+    ) as f32);
+}
+
+/// The light or dark mode, palette and custom colors.
+fn apply_theme(app: &AppWindow, settings: &Settings, change: SettingsChange) {
+    app.set_theme_mode(
+        match settings.theme.as_str() {
+            "carbon" | "dark" => "dark",
+            "snow" | "light" => "light",
+            _ => "system",
+        }
+        .into(),
+    );
+
+    let theme = app.global::<AppTheme>();
+    theme.set_preset(
+        match settings.theme_preset.as_str() {
+            "teal" | "green" | "purple" | "custom" => settings.theme_preset.as_str(),
+            _ => "default",
+        }
+        .into(),
+    );
+
+    // Compare with the palette saved before the first edit, since the
+    // window now shows the preview. A reset or a new look always replaces it.
+    let saved = CustomPalette::saved(&settings.custom_theme);
+    let draft = app.global::<ThemeDraft>();
+    if matches!(change, SettingsChange::Synced | SettingsChange::Restored)
+        && draft.get_dirty()
+        && saved == CustomPalette::before_edit(&draft)
+    {
+        return;
+    }
+
+    draft.set_dirty(false);
+    saved.apply(&theme);
+}
+
+#[cfg(test)]
+mod warm_start_tests {
+    use super::*;
+    use flectar_mail_core::models::{AuthKind, MailProtocol, Provider};
+    use slint::platform::{
+        Platform, WindowAdapter,
+        software_renderer::{MinimalSoftwareWindow, RepaintBufferType},
+    };
+    use slint::{Model, Rgb8Pixel};
+    use std::{cell::Cell, time::Duration};
+
+    struct Headless(Rc<MinimalSoftwareWindow>, Rc<Cell<Duration>>);
+
+    impl Platform for Headless {
+        fn create_window_adapter(&self) -> Result<Rc<dyn WindowAdapter>, slint::PlatformError> {
+            Ok(self.0.clone())
+        }
+
+        fn duration_since_start(&self) -> Duration {
+            self.1.get()
+        }
+    }
+
+    const PERSON_INBOX: Scope = Scope::Account {
+        account_id: 7,
+        mailbox: crate::StandardMailbox::Inbox,
+    };
+
+    /// A headless window with a controlled clock and an empty inbox state.
+    struct Harness {
+        window: Rc<MinimalSoftwareWindow>,
+        clock: Rc<Cell<Duration>>,
+        app: AppWindow,
+        runtime: tokio::runtime::Runtime,
+        state: Rc<RefCell<InboxState>>,
+        _cache: tempfile::TempDir,
+    }
+
+    impl Harness {
+        fn new() -> Self {
+            let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
+            let clock = Rc::new(Cell::new(Duration::ZERO));
+            slint::platform::set_platform(Box::new(Headless(window.clone(), clock.clone())))
+                .unwrap();
+            let app = AppWindow::new().unwrap();
+            app.window().set_size(slint::PhysicalSize::new(1320, 800));
+            app.show().unwrap();
+            let runtime = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .unwrap();
+            let cache = tempfile::tempdir().unwrap();
+            let (favicons, _) = crate::bounded_ui_channel();
+            let (avatars, _) = crate::bounded_ui_channel();
+            let state = InboxState::empty(
+                None,
+                crate::UiSender::new(favicons, UiWake::new(app.as_weak(), |_| {})),
+                None,
+                crate::UiSender::new(avatars, UiWake::new(app.as_weak(), |_| {})),
+                false,
+                false,
+                WarmStartCacheWriter::spawn(runtime.handle(), cache.path().join("warm.json")),
+            );
+            app.set_emails(state.email_rows.clone().into());
+            app.set_mail_list_entries(state.mail_list_entries.clone().into());
+            app.set_sidebar_rows(state.sidebar_rows.clone().into());
+            Self {
+                window,
+                clock,
+                app,
+                runtime,
+                state: Rc::new(RefCell::new(state)),
+                _cache: cache,
+            }
+        }
+
+        fn apply(&self, settings: &Settings, change: SettingsChange) {
+            apply_settings(
+                &self.app,
+                &self.state,
+                self.runtime.handle(),
+                settings,
+                change,
+            );
+        }
+
+        fn apply_single_account_snapshot(&self) {
+            apply_warm_start_snapshot(
+                &self.app,
+                &self.state,
+                self.runtime.handle(),
+                single_account_snapshot(),
+            );
+        }
+
+        /// Paint a settled frame, saved as `<name>.png` when
+        /// `FLECTAR_STARTUP_REVIEW_DIR` is set.
+        fn render(&self, name: &str) -> Vec<Rgb8Pixel> {
+            let size = self.app.window().size();
+            let mut pixels = vec![Rgb8Pixel::default(); (size.width * size.height) as usize];
+            // Evaluate bindings before advancing the clock: the compact drawer
+            // starts its animation on the first frame. Clicks and snapshots
+            // must see the settled layout even when PNG output is disabled.
+            for elapsed in [Duration::ZERO, Duration::from_secs(1)] {
+                self.clock.set(self.clock.get() + elapsed);
+                slint::platform::update_timers_and_animations();
+                self.app.window().request_redraw();
+                self.window.draw_if_needed(|renderer| {
+                    renderer.render(&mut pixels, size.width as usize);
+                });
+            }
+            if let Some(directory) = std::env::var_os("FLECTAR_STARTUP_REVIEW_DIR") {
+                let directory = PathBuf::from(directory);
+                std::fs::create_dir_all(&directory).unwrap();
+                let bytes: Vec<u8> = pixels.iter().flat_map(|p| [p.r, p.g, p.b]).collect();
+                image::save_buffer(
+                    directory.join(format!("{name}.png")),
+                    &bytes,
+                    size.width,
+                    size.height,
+                    image::ColorType::Rgb8,
+                )
+                .unwrap();
+            }
+            pixels
+        }
+
+        fn click(&self, x: f32, y: f32) {
+            let position = slint::LogicalPosition::new(x, y);
+            let button = slint::platform::PointerEventButton::Left;
+            self.app
+                .window()
+                .dispatch_event(slint::platform::WindowEvent::PointerPressed { position, button });
+            self.app
+                .window()
+                .dispatch_event(slint::platform::WindowEvent::PointerReleased { position, button });
+        }
+
+        fn shows_unified_inbox(&self) -> bool {
+            self.state
+                .borrow()
+                .sidebar_rows
+                .iter()
+                .any(|row| row.kind == crate::SidebarRowKind::UnifiedInbox)
+        }
+    }
+
+    #[test]
+    fn collapsed_account_counts_follow_the_switch_and_synced_settings() {
+        let harness = Harness::new();
+        let app = &harness.app;
+        crate::sidebar_views::install(app, &harness.state, harness.runtime.handle());
+        let ui = app.global::<crate::SidebarViewsUi>();
+        let mut snapshot = single_account_snapshot();
+        for row in &mut snapshot.mailboxes {
+            if let Some(Scope::Account { mailbox, .. }) = row.scope {
+                match mailbox {
+                    // All three Inbox conversations are unread only in Trash.
+                    crate::StandardMailbox::Inbox => row.spam_trash_overlap = 3,
+                    crate::StandardMailbox::Trash => row.count = 3,
+                    crate::StandardMailbox::Spam => row.count = 2,
+                    _ => {}
+                }
+            }
+        }
+        apply_warm_start_snapshot(app, &harness.state, harness.runtime.handle(), snapshot);
+        crate::sidebar_model::toggle_all_accounts(&mut harness.state.borrow_mut());
+        crate::refresh_sidebar(&harness.state);
+        let total = || {
+            harness
+                .state
+                .borrow()
+                .sidebar_rows
+                .iter()
+                .find(|row| row.kind == crate::SidebarRowKind::Account)
+                .unwrap()
+                .mailbox
+                .count
+        };
+        assert!(ui.get_include_spam_trash());
+        assert_eq!(total(), "8");
+        ui.set_include_spam_trash(false);
+        ui.invoke_choose_spam_trash(false);
+        assert_eq!(total(), "");
+        harness.apply(&Settings::default(), SettingsChange::Synced);
+        assert!(ui.get_include_spam_trash());
+        assert_eq!(total(), "8");
+        let restored = Settings {
+            exclude_spam_trash_from_account_unread: true,
+            ..Settings::default()
+        };
+        harness.apply(&restored, SettingsChange::Restored);
+        assert!(!ui.get_include_spam_trash());
+        assert_eq!(total(), "");
+    }
+
+    /// One account whose cache was written while the unified inbox was
+    /// selected, with every standard mailbox discovered.
+    fn single_account_snapshot() -> WarmStartSnapshot {
+        let mut mailboxes = vec![mail::MailboxEntry {
+            is_account: true,
+            is_standard: false,
+            label: "Person".into(),
+            scope: None,
+            count: 0,
+            ..mailbox()
+        }];
+        for (index, mailbox_kind) in crate::StandardMailbox::ALL.into_iter().enumerate() {
+            mailboxes.push(mail::MailboxEntry {
+                label: mailbox_kind.label().into(),
+                scope: Some(Scope::Account {
+                    account_id: 7,
+                    mailbox: mailbox_kind,
+                }),
+                folder_id: index as i64 + 1,
+                count: if index == 0 { 3 } else { 0 },
+                ..mailbox()
+            });
+        }
+        WarmStartSnapshot::capture(WarmStartProjection {
+            scope: Scope::UNIFIED_INBOX,
+            inbox_count: 3,
+            grouping: MailGrouping::Conversations,
+            order: ListOrder::NewestFirst,
+            next_cursor: None,
+            accounts: &[account()],
+            profile_accounts: None,
+            messages: &[message()],
+            mailboxes: &mailboxes,
+            unified_mailboxes: &[],
+            non_empty_views: &Default::default(),
+        })
+    }
+
+    #[test]
+    fn warm_start_paints_accounts_and_rows_before_core_ready() {
+        let harness = Harness::new();
+        let app = &harness.app;
+        let mut loading_frames = Vec::new();
+        for theme in ["light", "dark"] {
+            app.set_theme_mode(theme.into());
+            let frame = harness.render(&format!("loading-{theme}"));
+            assert!(
+                frame.iter().any(|pixel| *pixel != frame[0]),
+                "account discovery must display a loading view instead of a blank window"
+            );
+            loading_frames.push(frame);
+        }
+
+        harness.apply_single_account_snapshot();
+
+        let state = &harness.state;
+        assert!(app.get_startup_hydrated());
+        assert!(!app.get_startup_ready());
+        assert!(state.borrow().core.is_none());
+        assert!(state.borrow().messages[0].html.is_none());
+        assert_eq!(app.get_connected_accounts().row_count(), 1);
+        assert_eq!(app.get_connected_accounts().row_data(0).unwrap().id, 7);
+        assert_eq!(app.get_emails().row_count(), 1);
+        assert_eq!(
+            app.get_emails().row_data(0).unwrap().subject,
+            "Cached subject"
+        );
+        // The cached unified selection resolves to the only account's inbox,
+        // which the sidebar lists first, without a unified section.
+        assert_eq!(state.borrow().scope, PERSON_INBOX);
+        assert_eq!(app.get_selected_scope(), PERSON_INBOX.to_string());
+        assert_eq!(
+            app.global::<crate::MailboxWords>().invoke_title(
+                app.get_selected_scope_mailbox(),
+                app.get_selected_scope_title()
+            ),
+            "Person / Inbox"
+        );
+        let rows = state.borrow().sidebar_rows.iter().collect::<Vec<_>>();
+        assert_eq!(rows[0].kind, crate::SidebarRowKind::Account);
+        assert!(!harness.shows_unified_inbox());
+        assert_eq!(
+            rows.iter()
+                .filter(|row| row.kind == crate::SidebarRowKind::Folder)
+                .count(),
+            crate::StandardMailbox::ALL.len()
+        );
+        for (index, theme) in ["light", "dark"].into_iter().enumerate() {
+            app.set_theme_mode(theme.into());
+            assert_ne!(
+                harness.render(&format!("cached-{theme}")),
+                loading_frames[index]
+            );
+        }
+        app.window().set_size(slint::PhysicalSize::new(390, 844));
+        harness.render("cached-compact");
+        assert!(
+            !app.get_startup_ready(),
+            "rendering cached mail must not unlock storage actions"
+        );
+    }
+
+    /// The accounts of the last run show before the stored settings are read,
+    /// and the system's question about notifications waits for those (#1647).
+    #[test]
+    fn a_launch_asks_about_notifications_only_once_it_knows_they_are_on() {
+        use crate::notifications::{Alert, AlertId, Availability, Failure, HostFuture};
+        use flectar_mail_core::accounts::credentials::DevelopmentFileCredentialStore;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        #[derive(Default)]
+        struct Host(AtomicUsize);
+
+        impl crate::notifications::NotificationHost for Host {
+            fn show(&self, alerts: Vec<Alert>) -> HostFuture<Vec<Result<(), Failure>>> {
+                Box::pin(std::future::ready(vec![Ok(()); alerts.len()]))
+            }
+
+            fn withdraw(&self, _ids: Vec<AlertId>) -> HostFuture<()> {
+                Box::pin(std::future::ready(()))
+            }
+
+            fn availability(&self) -> HostFuture<Availability> {
+                // Once asked, the user has answered.
+                let asked = self.0.load(Ordering::Relaxed) > 0;
+                Box::pin(std::future::ready(if asked {
+                    Availability::Allowed
+                } else {
+                    Availability::NotAsked
+                }))
+            }
+
+            fn request_permission(&self) -> HostFuture<Availability> {
+                self.0.fetch_add(1, Ordering::Relaxed);
+                self.availability()
+            }
+        }
+
+        let harness = Harness::new();
+        let app = &harness.app;
+        let host = Arc::new(Host::default());
+        let today = chrono::Local::now().date_naive();
+        let calendar = crate::calendar::LocalCalendarState::new(today);
+        crate::notifications::ui::attach(
+            app,
+            &harness.state,
+            &Rc::new(RefCell::new(calendar)),
+            harness.runtime.handle(),
+            Some(host.clone()),
+        );
+        let asked = || {
+            harness.runtime.block_on(async {
+                for _ in 0..10 {
+                    tokio::task::yield_now().await;
+                }
+            });
+            host.0.swap(0, Ordering::Relaxed)
+        };
+        let off = Settings {
+            notifications_enabled: false,
+            ..Settings::default()
+        };
+
+        harness.apply_single_account_snapshot();
+        assert_eq!(asked(), 0, "the stored settings aren't read yet");
+        harness.apply(&off, SettingsChange::Startup);
+        harness.apply_single_account_snapshot();
+        assert_eq!(asked(), 0, "notifications are off");
+
+        // On, it asks for the accounts that show already.
+        harness.apply(&Settings::default(), SettingsChange::Startup);
+        assert_eq!(asked(), 1);
+
+        // Without an account there is nothing to tell of, until the first.
+        apply_connected_account_rows(app, Vec::new());
+        harness.apply(&Settings::default(), SettingsChange::Startup);
+        assert_eq!(asked(), 0);
+        harness.apply_single_account_snapshot();
+        assert_eq!(asked(), 1);
+
+        // On a new phone, a backup brings an account and the setting.
+        apply_connected_account_rows(app, Vec::new());
+        assert!(app.get_notifications_enabled());
+        let core_runtime = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(1)
+            .enable_all()
+            .build()
+            .unwrap();
+        let data = tempfile::tempdir().unwrap();
+        let core = core_runtime
+            .block_on(CoreMailSource::start(
+                Paths::for_tests(&data.path().join("data")),
+                Arc::new(DevelopmentFileCredentialStore::new(
+                    data.path().join("credentials.json"),
+                )),
+                Arc::new(flectar_mail_core::oauth::redirect::LoopbackRedirectBroker::default()),
+            ))
+            .unwrap();
+        let backup = serde_json::json!({
+            "format": flectar_mail_core::accounts::backup::FORMAT,
+            "version": 1,
+            "accounts": [{
+                "email": "person@example.test",
+                "provider": "imap",
+                "authKind": "password",
+                "username": "person",
+                "jmapUrl": "",
+                "imapHost": "mail.example.test",
+                "imapPort": 993,
+                "smtpHost": "mail.example.test",
+                "smtpPort": 587
+            }],
+            "preferences": {"notificationsEnabled": false}
+        });
+        crate::data_controller::restore_account_backup(
+            app,
+            backup.to_string().as_bytes(),
+            &core,
+            &harness.state,
+            core_runtime.handle(),
+        )
+        .unwrap();
+        assert_eq!(app.get_connected_accounts().row_count(), 1);
+        assert!(!app.get_notifications_enabled());
+        assert_eq!(asked(), 0, "the backup has notifications off");
+    }
+
+    /// The mail kept from the last run looks ready while nothing takes a
+    /// click yet, so a launch that takes long says so over it: after a
+    /// second, and until the store is open.
+    #[test]
+    fn a_long_launch_says_so_over_the_saved_mail() {
+        let harness = Harness::new();
+        let app = &harness.app;
+        app.set_theme_mode("light".into());
+        harness.apply_single_account_snapshot();
+        assert!(app.get_startup_hydrated() && !app.get_startup_ready());
+        // A place inside the notice, beside its words, and what a notice is
+        // drawn in on a light window.
+        let shows_notice = |after: Duration| {
+            harness.clock.set(harness.clock.get() + after);
+            slint::platform::update_timers_and_animations();
+            let size = app.window().size();
+            let mut pixels = vec![Rgb8Pixel::default(); (size.width * size.height) as usize];
+            app.window().request_redraw();
+            harness.window.draw_if_needed(|renderer| {
+                renderer.render(&mut pixels, size.width as usize);
+            });
+            let place = pixels[742 * size.width as usize + 552];
+            [place.r, place.g, place.b] == [0x30, 0x31, 0x33]
+        };
+        assert!(!shows_notice(Duration::ZERO));
+        assert!(
+            !shows_notice(Duration::from_millis(900)),
+            "a launch of under a second says nothing"
+        );
+        assert!(shows_notice(Duration::from_millis(200)));
+        assert!(shows_notice(Duration::from_secs(30)));
+        app.set_startup_ready(true);
+        assert!(
+            !shows_notice(Duration::ZERO),
+            "the notice goes once the store is open"
+        );
+    }
+
+    /// The projected account folders must be usable in the compact drawer as
+    /// well as the desktop sidebar once startup unlocks the shell.
+    #[test]
+    fn single_account_inbox_is_selectable_in_compact_and_desktop_layouts() {
+        let harness = Harness::new();
+        let app = &harness.app;
+        harness.apply_single_account_snapshot();
+        app.set_startup_ready(true);
+        app.global::<crate::MotionSettings>().set_enabled(false);
+        let selected = Rc::new(RefCell::new(String::new()));
+        let clicked = selected.clone();
+        app.on_select_scope(move |scope| *clicked.borrow_mut() = scope.to_string());
+        app.window().set_size(slint::PhysicalSize::new(390, 844));
+        for theme in ["light", "dark"] {
+            app.set_theme_mode(theme.into());
+            harness.render(&format!("ready-compact-{theme}"));
+            harness.click(31., 29.);
+            harness.render(&format!("ready-compact-drawer-{theme}"));
+            selected.borrow_mut().clear();
+            harness.click(140., 165.);
+            assert_eq!(selected.borrow().parse(), Ok(PERSON_INBOX));
+            app.window().set_size(slint::PhysicalSize::new(1320, 800));
+            harness.render(&format!("ready-desktop-{theme}"));
+            selected.borrow_mut().clear();
+            harness.click(140., 209.);
+            assert_eq!(selected.borrow().parse(), Ok(PERSON_INBOX));
+            app.window().set_size(slint::PhysicalSize::new(390, 844));
+        }
+    }
+
+    #[test]
+    fn account_inventory_controls_the_unified_section_and_visible_selection() {
+        let harness = Harness::new();
+        harness.apply_single_account_snapshot();
+        let state = &harness.state;
+        // A second account counts even before its folders arrive, and even
+        // when offline. Adding it keeps the account's own selection.
+        let mut offline = account();
+        offline.id = 8;
+        offline.sync_state = "error".into();
+        offline.sync_error = Some("Offline".into());
+        let both = vec![account(), offline];
+        assert!(!state.borrow_mut().set_connected_accounts(both.clone()));
+        // Searching folders must not redefine that inventory.
+        for query in ["", "Inbox", ""] {
+            state.borrow_mut().folder_filter = query.into();
+            crate::refresh_sidebar(state);
+            assert_eq!(harness.shows_unified_inbox(), query.is_empty());
+            assert_eq!(state.borrow().scope, PERSON_INBOX);
+        }
+
+        // A unified selection that would disappear moves to the survivor.
+        state
+            .borrow_mut()
+            .set_scope(Scope::Unified(crate::StandardMailbox::Sent));
+        assert!(state.borrow_mut().set_connected_accounts(vec![account()]));
+        assert_eq!(
+            state.borrow().scope,
+            Scope::Account {
+                account_id: 7,
+                mailbox: crate::StandardMailbox::Sent,
+            }
+        );
+        crate::refresh_sidebar(state);
+        assert!(!harness.shows_unified_inbox());
+        assert!(!state.borrow_mut().set_connected_accounts(both));
+        crate::refresh_sidebar(state);
+        assert!(harness.shows_unified_inbox());
+    }
+
+    fn account() -> Account {
+        Account {
+            id: 7,
+            email: "person@example.com".into(),
+            display_name: Some("Person".into()),
+            name: None,
+            avatar_url: None,
+            provider: Provider::Generic,
+            auth_kind: AuthKind::Password,
+            mail_protocol: MailProtocol::Imap,
+            sync_state: "idle".into(),
+            sync_error: None,
+            sync_retry_at: None,
+            can_create_top_level_mailbox: true,
+            server_keeps_mail_days: None,
+            caught_up_at: None,
+            shared: false,
+            read_only: false,
+        }
+    }
+
+    fn message() -> mail::MailMessage {
+        mail::MailMessage {
+            id: 9,
+            thread_id: Some(19),
+            message_id: None,
+            account_id: 7,
+            account: "Person".into(),
+            folder: "Inbox".into(),
+            sender: "Sender".into(),
+            address: "sender@example.net".into(),
+            domain: "example.net".into(),
+            initials: "S".into(),
+            subject: "Cached subject".into(),
+            preview: "Cached preview".into(),
+            date_ms: 1_700_000_000_000,
+            snoozed_until: None,
+            send_at: None,
+            send_error: None,
+            send_uncertain: false,
+            send_waiting: false,
+            reply_reminder_at: None,
+            reply_reminder_due: false,
+            to: "secret-recipient@example.com".into(),
+            to_people: Vec::new(),
+            cc_people: Vec::new(),
+            reply_to_people: Vec::new(),
+            reply_to_line: None,
+            repeated_end: Default::default(),
+            label: "UNREAD".into(),
+            unread: true,
+            starred: false,
+            has_attachments: false,
+            message_count: 2,
+            has_replied: true,
+            high_importance: false,
+            is_outgoing: false,
+            labels: Vec::new(),
+            html: Some("<p>body must not enter warm cache</p>".into()),
+            html_part: true,
+            text: Some("Plain body must not enter warm cache".into()),
+            attachments: Vec::new(),
+            body_pending: false,
+            body_failure: String::new(),
+            sender_verification: "domain".into(),
+            remote_image_sender: None,
+            can_unsubscribe: false,
+            can_block: false,
+            reply_list: None,
+            in_shared_mailbox: false,
+            sender_blocked: false,
+            invitation: None,
+            receipt: None,
+            returned_receipts: Vec::new(),
+            verification_code: Some("48291375".into()),
+            account_uses_labels: true,
+            first_attachment: Some(flectar_mail_core::models::AttachmentMeta {
+                id: 3,
+                filename: Some("cached-file-name.pdf".into()),
+                mime_type: Some("application/pdf".into()),
+                size: Some(42),
+                is_inline: false,
+                in_body: false,
+                holds_files: false,
+                inside_message: false,
+            }),
+            attachment_total: 1,
+            detached: false,
+            rights: Default::default(),
+            in_trash: Default::default(),
+            from_trash: false,
+            archivable: Default::default(),
+            archive_list: Default::default(),
+        }
+    }
+
+    fn mailbox() -> mail::MailboxEntry {
+        mail::MailboxEntry {
+            account_id: 7,
+            folder_id: 1,
+            parent_folder_id: -1,
+            depth: 0,
+            has_children: false,
+            is_standard: true,
+            is_selectable: true,
+            can_create_children: true,
+            can_rename: false,
+            can_delete: false,
+            can_hide: false,
+            label: "Inbox".into(),
+            scope: Some(PERSON_INBOX),
+            context: "Person".into(),
+            detail: "person@example.com".into(),
+            avatar: "P".into(),
+            is_account: false,
+            spam_trash_overlap: 0,
+            count: 3,
+            mail_rights: Default::default(),
+        }
+    }
+
+    #[tokio::test]
+    async fn warm_start_round_trip_excludes_bodies_and_recipient_details() {
+        let temporary = tempfile::tempdir().unwrap();
+        let path = temporary.path().join("warm.json");
+        let accounts = [account()];
+        let messages = [message()];
+        let mailboxes = [mailbox()];
+        let snapshot = WarmStartSnapshot::capture(WarmStartProjection {
+            scope: PERSON_INBOX,
+            inbox_count: 3,
+            grouping: MailGrouping::Messages,
+            order: ListOrder::NewestFirst,
+            next_cursor: Some(WarmStartCursor::Message(MessageCursor {
+                date: 123,
+                message_id: 9,
+            })),
+            accounts: &accounts,
+            profile_accounts: Some(&[7]),
+            messages: &messages,
+            mailboxes: &mailboxes,
+            unified_mailboxes: &[],
+            non_empty_views: &Default::default(),
+        });
+
+        write_warm_start_snapshot(&path, &snapshot).await.unwrap();
+        let bytes = tokio::fs::read(&path).await.unwrap();
+        let json = String::from_utf8(bytes).unwrap();
+        assert!(!json.contains("body must not enter"));
+        assert!(!json.contains("secret-recipient"));
+        assert!(!json.contains("48291375"));
+        assert!(!json.contains("cached-file-name"));
+
+        let restored = load_warm_start_snapshot(&path).await.unwrap();
+        assert_eq!(restored.scope, PERSON_INBOX);
+        assert_eq!(restored.grouping, MailGrouping::Messages);
+        assert_eq!(
+            restored.next_cursor,
+            Some(WarmStartCursor::Message(MessageCursor {
+                date: 123,
+                message_id: 9,
+            }))
+        );
+        assert_eq!(restored.profile_accounts, Some(vec![7]));
+        assert_eq!(restored.messages.len(), 1);
+        let restored_message = mail::MailMessage::from(restored.messages[0].clone());
+        assert_eq!(restored_message.subject, "Cached subject");
+        assert!(restored_message.has_replied);
+        assert!(restored_message.html.is_none());
+        assert!(restored_message.body_pending);
+        assert!(restored_message.verification_code.is_none());
+        assert!(restored_message.account_uses_labels);
+    }
+
+    #[tokio::test]
+    async fn invalid_warm_start_is_ignored_and_removed() {
+        let temporary = tempfile::tempdir().unwrap();
+        let path = temporary.path().join("warm.json");
+        tokio::fs::write(&path, br#"{"format_version":999}"#)
+            .await
+            .unwrap();
+
+        assert!(load_warm_start_snapshot(&path).await.is_none());
+        assert!(!path.exists());
+    }
+
+    /// Version 3 keyed account mailboxes by display name; such a cache is a
+    /// miss rather than a selection of the wrong mailbox.
+    #[tokio::test]
+    async fn previous_format_warm_start_is_ignored_and_removed() {
+        let temporary = tempfile::tempdir().unwrap();
+        let path = temporary.path().join("warm.json");
+        let mut json = serde_json::to_value(single_account_snapshot()).unwrap();
+        json["format_version"] = 3.into();
+        json["scope"] = "Person / Inbox".into();
+        tokio::fs::write(&path, json.to_string()).await.unwrap();
+
+        assert!(load_warm_start_snapshot(&path).await.is_none());
+        assert!(!path.exists());
+    }
+
+    #[tokio::test]
+    async fn warm_start_projection_is_bounded_to_the_visible_page() {
+        let messages = (0..100)
+            .map(|id| {
+                let mut value = message();
+                value.id = id;
+                value
+            })
+            .collect::<Vec<_>>();
+        let accounts = [account()];
+        let mailboxes = [mailbox()];
+        let snapshot = WarmStartSnapshot::capture(WarmStartProjection {
+            scope: Scope::UNIFIED_INBOX,
+            inbox_count: messages.len(),
+            grouping: MailGrouping::Conversations,
+            order: ListOrder::NewestFirst,
+            next_cursor: None,
+            accounts: &accounts,
+            profile_accounts: None,
+            messages: &messages,
+            mailboxes: &mailboxes,
+            unified_mailboxes: &[],
+            non_empty_views: &Default::default(),
+        });
+
+        assert_eq!(snapshot.messages.len(), MAX_WARM_START_MESSAGES);
+    }
+
+    #[test]
+    fn benchmark_warm_cache_fixture_matches_the_current_format() {
+        // CI's startup benchmark copies this folder into the cache directory
+        // of every run, so the file has to carry the name startup reads.
+        let fixture = Paths::new(
+            PathBuf::new(),
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("resources/benchmarks/warm-cache"),
+        )
+        .warm_start_file();
+        let snapshot: WarmStartSnapshot =
+            serde_json::from_slice(&std::fs::read(fixture).unwrap()).unwrap();
+
+        assert!(snapshot.is_valid());
+        assert_eq!(snapshot.messages.len(), 3);
+        // Caches written before profiles filtered mail show every account.
+        assert_eq!(snapshot.profile_accounts, None);
+        assert_eq!(snapshot.grouping, MailGrouping::Conversations);
+        assert!(snapshot.messages.iter().all(|message| {
+            snapshot
+                .accounts
+                .iter()
+                .any(|account| account.id == message.account_id)
+        }));
+    }
+
+    #[test]
+    fn startup_applies_the_saved_reduce_motion_choice() {
+        let harness = Harness::new();
+        let app = &harness.app;
+        assert_eq!(
+            app.global::<crate::MotionSettings>().get_preference(),
+            "system"
+        );
+        let settings = Settings {
+            reduce_motion: flectar_mail_core::models::ReduceMotion::On,
+            ..Settings::default()
+        };
+
+        harness.apply(&settings, SettingsChange::Startup);
+
+        assert_eq!(app.global::<crate::MotionSettings>().get_preference(), "on");
+        assert!(app.global::<crate::MotionSettings>().get_enabled());
+
+        let settings = Settings {
+            reduce_motion: flectar_mail_core::models::ReduceMotion::NoAnimations,
+            ..Settings::default()
+        };
+        harness.apply(&settings, SettingsChange::Startup);
+
+        let motion = app.global::<crate::MotionSettings>();
+        assert_eq!(motion.get_preference(), "none");
+        assert!(!motion.get_enabled());
+        assert!(motion.get_reduced());
+    }
+
+    #[test]
+    fn startup_applies_the_saved_interface_text_size() {
+        use flectar_mail_core::models::InterfaceTextSize;
+        let harness = Harness::new();
+        let app = &harness.app;
+        assert_eq!(app.global::<crate::InterfaceText>().get_size(), "default");
+        let system = app.get_base_text_size();
+        let settings = Settings {
+            interface_text_size: InterfaceTextSize::Large,
+            ..Settings::default()
+        };
+
+        harness.apply(&settings, SettingsChange::Startup);
+
+        assert_eq!(app.global::<crate::InterfaceText>().get_size(), "large");
+        assert_eq!(
+            app.get_interface_text_size(),
+            system * InterfaceTextSize::Large.factor()
+        );
+    }
+
+    #[test]
+    fn startup_applies_the_saved_read_receipts_choice() {
+        let harness = Harness::new();
+        let app = &harness.app;
+        assert_eq!(app.global::<crate::ReadReceipts>().get_policy(), "never");
+        let settings = Settings {
+            read_receipts: flectar_mail_core::models::ReadReceiptPolicy::Ask,
+            ..Settings::default()
+        };
+
+        harness.apply(&settings, SettingsChange::Startup);
+
+        assert_eq!(app.global::<crate::ReadReceipts>().get_policy(), "ask");
+    }
+
+    /// A backup restore shows every saved choice, and a data reset every
+    /// default, not only the choices each used to list (#794).
+    #[test]
+    fn a_restore_and_a_reset_show_every_saved_choice() {
+        use flectar_mail_core::models::{
+            AddInvitations, BackgroundSettings, CustomTheme, ReduceMotion, SwipeAction,
+        };
+        let harness = Harness::new();
+        let app = &harness.app;
+        harness.apply(&Settings::default(), SettingsChange::Startup);
+        let restored = Settings {
+            theme_preset: "custom".into(),
+            custom_theme: CustomTheme {
+                dark_surface: "#202020".into(),
+                ..CustomTheme::default()
+            },
+            keep_messages_open: true,
+            undo_send_seconds: 30,
+            group_mail_by_date: false,
+            add_invitations: AddInvitations::Answered,
+            swipe_left_action: SwipeAction::Trash,
+            swipe_right_action: SwipeAction::None,
+            remove_link_tracking: false,
+            sync_sign_ins: false,
+            reduce_motion: ReduceMotion::On,
+            notifications_enabled: false,
+            notification_open_in_window: true,
+            single_key_shortcuts: false,
+            sync_interval_minutes: 15,
+            background: BackgroundSettings {
+                show_tray_icon: false,
+                keep_running_on_close: true,
+                start_in_background: true,
+            },
+            ..Settings::default()
+        };
+
+        harness.apply(&restored, SettingsChange::Restored);
+
+        let theme = app.global::<AppTheme>();
+        assert_eq!(theme.get_preset(), "custom");
+        assert_eq!(
+            theme.get_custom_dark_surface(),
+            slint::Color::from_rgb_u8(0x20, 0x20, 0x20)
+        );
+        assert!(app.get_keep_messages_open());
+        assert_eq!(app.get_undo_send_seconds(), 30);
+        assert!(!app.get_group_mail_by_date());
+        assert_eq!(app.global::<InvitationSettings>().get_add(), "answered");
+        let swipes = app.global::<SwipeSettings>();
+        assert_eq!(swipes.get_left(), "trash");
+        assert_eq!(swipes.get_right(), "none");
+        assert!(!app.global::<crate::LinkTracking>().get_remove());
+        assert!(!app.global::<SyncUi>().get_sync_sign_ins());
+        assert_eq!(app.global::<crate::MotionSettings>().get_preference(), "on");
+        assert!(!app.get_notifications_enabled());
+        assert!(app.get_notification_open_in_window());
+        assert!(!app.global::<crate::Shortcuts>().get_single_keys());
+        assert_eq!(app.get_sync_interval_minutes(), 15);
+        assert!(!app.get_show_tray_icon());
+        assert_eq!(app.get_keep_running_on_close(), cfg!(desktop));
+        assert_eq!(app.get_start_in_background(), cfg!(desktop));
+
+        // A data reset deletes the saved settings.
+        harness.apply(&Settings::default(), SettingsChange::Reset);
+
+        assert_eq!(theme.get_preset(), "default");
+        assert_eq!(
+            theme.get_custom_dark_surface(),
+            slint::Color::from_rgb_u8(0x18, 0x19, 0x1A)
+        );
+        assert!(!app.get_keep_messages_open());
+        assert_eq!(app.get_undo_send_seconds(), 10);
+        assert!(app.get_group_mail_by_date());
+        assert_eq!(app.global::<InvitationSettings>().get_add(), "known");
+        assert_eq!(swipes.get_left(), "archive");
+        assert_eq!(swipes.get_right(), "toggle_read");
+        assert!(app.global::<crate::LinkTracking>().get_remove());
+        assert!(app.global::<SyncUi>().get_sync_sign_ins());
+        assert_eq!(
+            app.global::<crate::MotionSettings>().get_preference(),
+            "system"
+        );
+        assert!(app.get_notifications_enabled());
+        assert!(!app.get_notification_open_in_window());
+        assert!(app.global::<crate::Shortcuts>().get_single_keys());
+        assert_eq!(app.get_sync_interval_minutes(), 5);
+        assert!(!app.get_show_tray_icon());
+        assert!(!app.get_keep_running_on_close());
+        assert!(!app.get_start_in_background());
+    }
+
+    /// Another device's change shows the choices that sync and leaves those
+    /// that stay on each device as they are (#794).
+    #[test]
+    fn a_synced_change_leaves_this_devices_own_choices() {
+        use flectar_mail_core::models::{InterfaceTextSize, ReduceMotion};
+        let harness = Harness::new();
+        let app = &harness.app;
+        let here = Settings {
+            reduce_motion: ReduceMotion::On,
+            interface_text_size: InterfaceTextSize::Large,
+            notifications_enabled: false,
+            notification_open_in_window: true,
+            single_key_shortcuts: false,
+            plain_text_fixed_width: !Settings::default().plain_text_fixed_width,
+            workspace_list_pane_width: 500,
+            ..Settings::default()
+        };
+        harness.apply(&here, SettingsChange::Startup);
+        let elsewhere = Settings {
+            theme_preset: "purple".into(),
+            keep_messages_open: true,
+            undo_send_seconds: 0,
+            remove_link_tracking: false,
+            ..Settings::default()
+        };
+
+        harness.apply(&elsewhere, SettingsChange::Synced);
+
+        assert_eq!(app.global::<AppTheme>().get_preset(), "purple");
+        assert!(app.get_keep_messages_open());
+        assert_eq!(app.get_undo_send_seconds(), 0);
+        assert!(!app.global::<crate::LinkTracking>().get_remove());
+        assert_eq!(app.global::<crate::MotionSettings>().get_preference(), "on");
+        assert_eq!(app.global::<crate::InterfaceText>().get_size(), "large");
+        assert!(!app.get_notifications_enabled());
+        assert!(app.get_notification_open_in_window());
+        assert!(!app.global::<crate::Shortcuts>().get_single_keys());
+        assert_eq!(
+            app.get_plain_text_fixed_width(),
+            here.plain_text_fixed_width
+        );
+        assert_eq!(app.get_workspace_list_pane_width(), 500.0);
+    }
+
+    /// An unsaved palette survives a synced change that leaves the palette
+    /// alone, and ends when another device changes the palette itself
+    /// (#943).
+    #[test]
+    fn a_synced_palette_change_ends_an_unsaved_draft() {
+        use flectar_mail_core::models::CustomTheme;
+        let harness = Harness::new();
+        let app = &harness.app;
+        let theme = app.global::<AppTheme>();
+        let draft = app.global::<ThemeDraft>();
+        let mut saved = Settings {
+            theme: "light".into(),
+            theme_preset: "custom".into(),
+            custom_theme: CustomTheme {
+                light_primary: "#1122AA".into(),
+                ..CustomTheme::default()
+            },
+            ..Settings::default()
+        };
+        harness.apply(&saved, SettingsChange::Startup);
+        let saved_color = theme.get_custom_light_primary();
+        assert_eq!(saved_color, slint::Color::from_rgb_u8(0x11, 0x22, 0xaa));
+
+        // The editor previews an unsaved color.
+        draft.invoke_begin();
+        let unsaved = slint::Color::from_rgb_u8(0xff, 0x00, 0x00);
+        theme.set_custom_light_primary(unsaved);
+        assert!(draft.get_dirty());
+
+        // A mode change applies even while editing. The same color can
+        // arrive with a different spelling.
+        saved.theme = "dark".into();
+        saved.custom_theme.light_primary = "#1122aa".into();
+        harness.apply(&saved, SettingsChange::Synced);
+        assert_eq!(app.get_theme_mode(), "dark");
+        assert_eq!(theme.get_custom_light_primary(), unsaved);
+        assert!(draft.get_dirty());
+
+        // A change in the other mode replaces the whole palette. Closing
+        // Settings must leave the new colors on screen.
+        saved.custom_theme.dark_border = "#445566".into();
+        harness.apply(&saved, SettingsChange::Synced);
+        assert!(!draft.get_dirty());
+        draft.invoke_revert();
+        assert_eq!(theme.get_custom_light_primary(), saved_color);
+        assert_eq!(
+            theme.get_custom_dark_border(),
+            slint::Color::from_rgb_u8(0x44, 0x55, 0x66)
+        );
+    }
+
+    #[test]
+    fn a_restore_keeps_edits_to_the_default_colors_until_a_data_reset() {
+        let harness = Harness::new();
+        let theme = harness.app.global::<AppTheme>();
+        let draft = harness.app.global::<ThemeDraft>();
+        let mut saved = Settings {
+            theme_preset: "custom".into(),
+            ..Settings::default()
+        };
+        harness.apply(&saved, SettingsChange::Startup);
+        let default = theme.get_custom_light_primary();
+        draft.invoke_begin();
+        let unsaved = slint::Color::from_rgb_u8(0xff, 0, 0);
+        theme.set_custom_light_primary(unsaved);
+
+        saved.show_avatars = !saved.show_avatars;
+        harness.apply(&saved, SettingsChange::Restored);
+        assert_eq!(harness.app.get_show_avatars(), saved.show_avatars);
+        assert!(draft.get_dirty());
+        assert_eq!(theme.get_custom_light_primary(), unsaved);
+
+        harness.apply(&Settings::default(), SettingsChange::Reset);
+        assert!(!draft.get_dirty());
+        assert_eq!(theme.get_custom_light_primary(), default);
+    }
+
+    /// Keys changed on a device with this operating system replace the
+    /// defaults here, and keys changed on another system don't.
+    #[test]
+    fn synced_keyboard_shortcuts_apply_for_this_system_only() {
+        use std::collections::BTreeMap;
+        let harness = Harness::new();
+        let app = &harness.app;
+        harness.apply(&Settings::default(), SettingsChange::Startup);
+        let shortcuts = app.global::<crate::Shortcuts>();
+        let parts = |list: slint::ModelRc<crate::Shortcut>| -> Vec<Vec<String>> {
+            list.iter()
+                .map(|shortcut| shortcut.keys.to_parts().map(str::to_owned).collect())
+                .collect()
+        };
+        assert_eq!(parts(shortcuts.get_archive()), [["a"]]);
+        let here = crate::shortcuts::system();
+        let other = if here == "windows" {
+            "linux"
+        } else {
+            "windows"
+        };
+        let mut keyboard_shortcuts = BTreeMap::new();
+        keyboard_shortcuts.insert(
+            here.to_owned(),
+            BTreeMap::from([("archive".to_owned(), vec![vec!["e".to_owned()]])]),
+        );
+        keyboard_shortcuts.insert(
+            other.to_owned(),
+            BTreeMap::from([("spam".to_owned(), Vec::new())]),
+        );
+        let elsewhere = Settings {
+            keyboard_shortcuts,
+            ..Settings::default()
+        };
+
+        harness.apply(&elsewhere, SettingsChange::Synced);
+        assert_eq!(parts(shortcuts.get_archive()), [["e"]]);
+        assert_eq!(parts(shortcuts.get_spam()), [["j"]]);
+
+        // Gone from the settings, the change gives way to the defaults.
+        harness.apply(&Settings::default(), SettingsChange::Synced);
+        assert_eq!(parts(shortcuts.get_archive()), [["a"]]);
+    }
+
+    #[test]
+    fn remote_image_exceptions_follow_sync_and_ignore_cached_badges() {
+        use flectar_mail_core::remote_images::RemoteImageRule;
+
+        let harness = Harness::new();
+        let mut settings = Settings::default();
+        let mut mail = message();
+        let sender = RemoteImageRule::parse(&mail.address).unwrap();
+        assert!(
+            settings
+                .remote_image_senders
+                .extend(std::slice::from_ref(&sender))
+        );
+        harness.apply(&settings, SettingsChange::Startup);
+        let allowed = |mail: &MailMessage| harness.state.borrow().allow_remote_images(mail, false);
+        // The warm cache has a badge but no message-level permission.
+        assert!(!allowed(&mail));
+        mail.remote_image_sender = Some(sender);
+        assert_eq!(allowed(&mail), cfg!(feature = "remote-content"));
+        mail.sender_blocked = true;
+        assert!(!allowed(&mail));
+        mail.sender_blocked = false;
+        harness.apply(&Settings::default(), SettingsChange::Synced);
+        assert!(!allowed(&mail));
+        assert_eq!(
+            harness
+                .app
+                .global::<crate::RemoteImages>()
+                .get_senders()
+                .row_count(),
+            0
+        );
+    }
+
+    /// Remote images turned off by a restore, a reset or another device stop
+    /// loading, through their switch's own handler. Startup sets them up
+    /// with the mail store instead.
+    #[test]
+    fn remote_images_turned_off_go_through_their_switch() {
+        let harness = Harness::new();
+        let app = &harness.app;
+        let switched = Rc::new(RefCell::new(Vec::new()));
+        let calls = Rc::clone(&switched);
+        app.on_set_remote_images(move |enabled| calls.borrow_mut().push(enabled));
+        app.set_remote_images_enabled(true);
+
+        harness.apply(&Settings::default(), SettingsChange::Startup);
+        assert!(switched.borrow().is_empty());
+
+        for change in [
+            SettingsChange::Restored,
+            SettingsChange::Reset,
+            SettingsChange::Synced,
+        ] {
+            harness.apply(&Settings::default(), change);
+            assert_eq!(switched.take(), [false]);
+        }
+    }
+
+    #[test]
+    fn the_first_frame_shows_the_saved_presentation() {
+        use flectar_mail_core::models::{
+            Corners, FirstWeekday, InterfaceTextSize, ListDensity, MessageAppearance, ReduceMotion,
+            TimeFormat,
+        };
+        let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
+        let clock = Rc::new(Cell::new(Duration::ZERO));
+        slint::platform::set_platform(Box::new(Headless(window.clone(), clock.clone()))).unwrap();
+        let app = AppWindow::new().unwrap();
+        let (width, height) = (1320, 800);
+        app.window()
+            .set_size(slint::PhysicalSize::new(width, height));
+        let system_text_size = app.get_base_text_size();
+        let settings = Settings {
+            theme: "dark".into(),
+            theme_preset: "teal".into(),
+            message_appearance: MessageAppearance::Light,
+            reduce_motion: ReduceMotion::On,
+            interface_text_size: InterfaceTextSize::Large,
+            corners: Corners::Square,
+            time_format: TimeFormat::TwelveHour,
+            first_weekday: FirstWeekday::Sunday,
+            monochrome_sidebar_icons: true,
+            show_avatars: false,
+            list_density: ListDensity::Compact,
+            preview_lines: 2,
+            group_mail_by_date: false,
+            show_tabs: false,
+            conversation_view: false,
+            notification_open_in_window: true,
+            show_account_badges: true,
+            workspace_layout: "minimal".into(),
+            ..Settings::default()
+        };
+
+        // As startup does, before the window is first shown.
+        apply_presentation(&app, &settings, SettingsChange::Startup);
+        assert!(app.get_notification_open_in_window());
+        app.show().unwrap();
+
+        assert_eq!(app.get_theme_mode(), "dark");
+        assert_eq!(app.global::<AppTheme>().get_preset(), "teal");
+        assert_eq!(app.global::<MessageColors>().get_preference(), "light");
+        assert_eq!(app.global::<crate::MotionSettings>().get_preference(), "on");
+        assert_eq!(app.global::<crate::InterfaceText>().get_size(), "large");
+        assert_eq!(
+            app.get_interface_text_size(),
+            system_text_size * InterfaceTextSize::Large.factor()
+        );
+        assert_eq!(app.global::<crate::LayoutMetrics>().get_corners(), "square");
+        assert_eq!(app.get_time_format(), "12h");
+        assert_eq!(app.get_first_weekday(), "sunday");
+        assert!(app.get_monochrome_sidebar_icons());
+        assert!(!app.get_show_avatars());
+        assert!(app.get_mail_compact_rows());
+        assert_eq!(app.get_mail_preview_lines(), 2);
+        assert!(!app.get_group_mail_by_date());
+        assert!(!app.get_show_tabs());
+        assert!(!app.get_conversation_view());
+        assert!(app.get_show_account_markers());
+        assert_eq!(app.get_workspace_layout(), "minimal");
+
+        // The color scheme follows the theme in a changed handler. The event
+        // loop runs those before it draws, as here before the first frame.
+        let brightness = || {
+            slint::platform::update_timers_and_animations();
+            app.window().request_redraw();
+            let mut pixels = vec![Rgb8Pixel::default(); (width * height) as usize];
+            window.draw_if_needed(|renderer| {
+                renderer.render(&mut pixels, width as usize);
+            });
+            pixels
+                .iter()
+                .map(|pixel| u64::from(pixel.r) + u64::from(pixel.g) + u64::from(pixel.b))
+                .sum::<u64>()
+        };
+        let first_frame = brightness();
+        assert!(app.global::<AppTheme>().get_dark());
+        app.set_theme_mode("light".into());
+        brightness();
+        // Some controls fade to their new colors.
+        clock.set(clock.get() + Duration::from_secs(1));
+        let light_frame = brightness();
+        assert!(
+            first_frame * 2 < light_frame,
+            "the first frame is not dark: {first_frame} against {light_frame}"
+        );
+    }
+}

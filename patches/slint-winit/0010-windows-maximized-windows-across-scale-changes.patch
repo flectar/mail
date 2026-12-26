@@ -1,0 +1,19 @@
+diff --git a/crates/i-slint-backend-winit/winitwindowadapter.rs b/crates/i-slint-backend-winit/winitwindowadapter.rs
+index 33cea396..6a8da0d0 100644
+--- a/crates/i-slint-backend-winit/winitwindowadapter.rs
++++ b/crates/i-slint-backend-winit/winitwindowadapter.rs
+@@ -2004,6 +2004,14 @@ impl WinitWindowAdapter {
+                     )?;
+                     if let Some(physical) = self.physical_size_before_scale_factor.take() {
+                         inner_size_writer.clone().request_inner_size(physical).ok();
++                    } else if cfg!(target_os = "windows")
++                        && (winit_window.is_maximized() || winit_window.fullscreen().is_some())
++                    {
++                        // On Windows, winit keeps the size in pixels of a maximized or full
++                        // screen window, so no resize event follows. Announce that size again,
++                        // or the window item keeps its logical size from the old scale factor,
++                        // which no longer matches the surface.
++                        self.resize_event(winit_window.surface_size())?;
+                     }
+                     // TODO: otherwise send a resize event or try to keep the logical size the same.
+                 }

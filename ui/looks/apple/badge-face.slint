@@ -1,0 +1,45 @@
+import { AppTheme } from "../../design-system.slint";
+import { TypeScale } from "../../typography.slint";
+import { Apple } from "apple.slint";
+
+// What a Badge looks like in the Apple-style look (docs/design-system.md,
+// Looks): a capsule with small text. A count is gray, what's new the accent
+// on a wash of itself, what's current white on the accent and a problem
+// white on systemRed.
+export component BadgeFace inherits Rectangle {
+    // The content.
+    in property <string> text;
+    // `neutral`, `accent`, `solid` or `destructive`.
+    in property <string> tone;
+
+    // The width of the whole text.
+    out property <length> content-width <=> label.preferred-width;
+    // The height of a badge in this look, which is also the least it is wide,
+    // and the room it leaves each side of its text.
+    out property <length> natural-height: 18px;
+    out property <length> padding-x: 7px;
+
+    private property <bool> filled: root.tone == "solid" || root.tone == "destructive";
+
+    // Filling the control by percentage is what makes Slint build the face
+    // into its control.
+    width: 100%;
+    height: 100%;
+    border-radius: self.height / 2;
+    background: root.tone == "solid" ? AppTheme.accent
+        : root.tone == "destructive" ? AppTheme.destructive
+        : root.tone == "accent" ? AppTheme.accent-soft : Apple.secondary-fill;
+
+    label := Text {
+        x: (parent.width - self.width) / 2;
+        width: min(self.preferred-width, parent.width - 8px);
+        text: root.text;
+        color: root.filled ? Apple.on-accent
+            : root.tone == "accent" ? AppTheme.accent : AppTheme.secondary;
+        font-size: TypeScale.caption;
+        font-weight: 500;
+        vertical-alignment: center;
+        overflow: elide;
+        accessible-role: none;
+    }
+}

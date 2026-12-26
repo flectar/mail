@@ -1,0 +1,8 @@
+-- Mail sent over SMTP was stored without its files. A message sent from a
+-- POP3 account, or one whose copy never reached the server's Sent folder,
+-- listed none, and its paperclip stayed off. Once an IMAP server's copy
+-- listed them, the paperclip and its conversation's file count still stayed
+-- as they were. Sending now stores the files it sent. The conversion after
+-- this step lists the files of each sent message without any from the MIME
+-- snapshot sending kept of it, then recounts the paperclips and the
+-- conversations' file counts as 083 did.

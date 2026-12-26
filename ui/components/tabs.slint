@@ -1,0 +1,165 @@
+import { ControlMetrics, LayoutMetrics } from "../design-system.slint";
+import { TypeScale } from "../typography.slint";
+import { FocusVisibleScope } from "focus-visible-scope.slint";
+import { FocusRing, TabFace, TabTrackFace } from "../look.slint";
+
+// One tab: the look's face with the tab's size, its place in the
+// accessibility tree and its click.
+component TabTrigger inherits TabFace {
+    in property <int> index;
+    in property <length> min-row-height;
+    callback activate();
+
+    hovered: touch.has-hover;
+    pressed: touch.pressed;
+    press-x: touch.pressed-x;
+    press-y: touch.pressed-y;
+    // A row keeps each label whole. A stacked tab takes the whole width and
+    // wraps a label that is longer still.
+    min-width: root.stacked ? 0px : root.content-width + 2 * root.padding-x;
+    preferred-width: root.content-width + 2 * root.padding-x;
+    min-height: max(root.min-row-height, root.content-height + 8px);
+    horizontal-stretch: 1;
+    accessible-role: tab;
+    accessible-label: root.text;
+    accessible-item-index: root.index;
+    accessible-item-selectable: true;
+    accessible-item-selected: root.current;
+    accessible-action-default => { root.activate(); }
+
+    if root.focus-visible : FocusRing {
+        radius: root.border-radius;
+        around-width: root.width;
+        around-height: root.height;
+    }
+
+    touch := TouchArea {
+        mouse-cursor: ControlMetrics.press-cursor;
+        clicked => { root.activate(); }
+    }
+}
+
+// Tabs on the look's track, which also says how much room it leaves around
+// them. Arrow keys move to the tab before or after and choose it, and Home and
+// End to the first and last, as the WAI-ARIA tabs pattern has it. The tabs
+// stack when their labels don't fit side by side, unless `stack-when-narrow`
+// is off. With `view-switch`, which the track's face takes, they choose how
+// the view beside them is shown, as a calendar's do, and a look may draw them
+// as its own control for that.
+export component Tabs inherits TabTrackFace {
+    in property <[string]> labels;
+    // The chosen tab. Choosing another one only reports it through `chosen`.
+    in property <int> current;
+    in property <bool> stack-when-narrow: true;
+    // The height of a tab, track included, while the tabs are in a row.
+    in property <length> row-height: LayoutMetrics.medium-control-height;
+    out property <bool> stacked: root.stack-when-narrow && root.width < row-measure.preferred-width - 0.5px;
+    out property <bool> focus-visible: scope.focus-visible;
+    callback chosen(index: int);
+
+    touch: root.row-height >= LayoutMetrics.touch-target;
+
+    function choose(index: int) {
+        if index != root.current {
+            root.chosen(index);
+        }
+    }
+
+    min-width: root.stack-when-narrow ? 64px : row-measure.preferred-width;
+    preferred-width: row-measure.preferred-width;
+    min-height: body.min-height;
+    preferred-height: body.preferred-height;
+    max-height: body.preferred-height;
+    horizontal-stretch: 0;
+    vertical-stretch: 0;
+    accessible-role: tab-list;
+    // Stacked tabs change with Up and Down, as the WAI-ARIA tabs pattern has
+    // it for a vertical tab list.
+    accessible-orientation: root.stacked ? Orientation.vertical : Orientation.horizontal;
+    accessible-item-count: root.labels.length;
+    accessible-delegate-focus: root.current;
+
+    // The width the labels take side by side.
+    row-measure := HorizontalLayout {
+        visible: false;
+        padding: root.inset;
+        for label in root.labels : HorizontalLayout {
+            padding-left: root.padding-x;
+            padding-right: root.padding-x;
+            Text { text: label; font-size: TypeScale.body; font-weight: root.label-weight; accessible-role: none; }
+        }
+    }
+
+    scope := FocusVisibleScope {
+        x: 0px;
+        y: 0px;
+        width: parent.width;
+        height: parent.height;
+        key-pressed(event) => {
+            if event.modifiers.control || event.modifiers.alt || event.modifiers.meta || root.labels.length == 0 {
+                return reject;
+            }
+            if event.text == (root.stacked ? Key.UpArrow : Key.LeftArrow) {
+                root.choose(root.current > 0 ? root.current - 1 : root.labels.length - 1);
+                return accept;
+            }
+            if event.text == (root.stacked ? Key.DownArrow : Key.RightArrow) {
+                root.choose(root.current < root.labels.length - 1 ? root.current + 1 : 0);
+                return accept;
+            }
+            if event.text == Key.Home {
+                root.choose(0);
+                return accept;
+            }
+            if event.text == Key.End {
+                root.choose(root.labels.length - 1);
+                return accept;
+            }
+            reject
+        }
+
+        // Placed, so that the track's size is the one set above.
+        body := VerticalLayout {
+            x: 0px;
+            y: 0px;
+            width: parent.width;
+            height: parent.height;
+            padding: root.inset;
+            if !root.stacked : HorizontalLayout {
+                min-height: root.row-height - 2 * root.inset;
+                for label[index] in root.labels : TabTrigger {
+                    text: label;
+                    index: index;
+                    current: index == root.current;
+                    view-switch: root.view-switch;
+                    touch: root.touch;
+                    padding-x: root.padding-x;
+                    focus-visible: self.current && scope.focus-visible;
+                    activate => {
+                        scope.focus();
+                        scope.pointer-activated();
+                        root.choose(index);
+                    }
+                }
+            }
+            if root.stacked : VerticalLayout {
+                spacing: 2px;
+                for label[index] in root.labels : TabTrigger {
+                    min-row-height: root.row-height - 2 * root.inset;
+                    text: label;
+                    index: index;
+                    current: index == root.current;
+                    stacked: true;
+                    touch: root.touch;
+                    padding-x: root.padding-x;
+                    focus-visible: self.current && scope.focus-visible;
+                    activate => {
+                        scope.focus();
+                        scope.pointer-activated();
+                        root.choose(index);
+                    }
+                }
+            }
+        }
+    }
+}

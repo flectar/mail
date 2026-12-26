@@ -1,0 +1,9 @@
+// The sizes of text come from the look (docs/design-system.md, Looks).
+export { TypeScale } from "@look/tokens.slint";
+
+// The Interface text size setting (src/text_size.rs): "smaller", "default",
+// "large", "larger" or "largest".
+export global InterfaceText {
+    in-out property <string> size: "default";
+    callback choose(string);
+}

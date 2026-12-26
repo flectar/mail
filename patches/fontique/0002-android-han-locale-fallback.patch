@@ -1,0 +1,68 @@
+diff --git a/crates/fontique/src/backend/android.rs b/crates/fontique/src/backend/android.rs
+index 400c19ff..fd9e7356 100644
+--- a/crates/fontique/src/backend/android.rs
++++ b/crates/fontique/src/backend/android.rs
+@@ -19,6 +19,8 @@ use super::{
+     Script, scan,
+ };
+
++mod android_locale;
++
+ // TODO: Use actual generic families here, where available, when fonts.xml is properly parsed.
+ //       system-ui should map to `variant="compact"` in some scripts during fallback resolution.
+ const DEFAULT_GENERIC_FAMILIES: &[(GenericFamily, &[&str])] = &[
+@@ -195,13 +197,7 @@ impl SystemFonts {
+         let key: FallbackKey = key.into();
+         let script = key.script();
+
+-        key.locale()
+-            .and_then(|locale| {
+-                self.locale_fallback
+-                    .iter()
+-                    .find(|(other, _)| locale == *other)
+-                    .map(|(_, fid)| *fid)
+-            })
++        android_locale::fallback(key, &self.locale_fallback)
+             .or_else(|| {
+                 self.script_fallback
+                     .iter()
+diff --git a/crates/fontique/src/backend/android_locale.rs b/crates/fontique/src/backend/android_locale.rs
+new file mode 100644
+index 00000000..894c631c
+--- /dev/null
++++ b/crates/fontique/src/backend/android_locale.rs
+@@ -0,0 +1,34 @@
++// SPDX-License-Identifier: Apache-2.0 OR MIT
++
++use super::{FallbackKey, FamilyId, Language};
++
++pub(super) fn fallback(key: FallbackKey, entries: &[(Language, FamilyId)]) -> Option<FamilyId> {
++    let locale = key.locale()?;
++    if let Some((_, id)) = entries.iter().find(|(other, _)| *other == locale) {
++        return Some(*id);
++    }
++
++    // FallbackKey normalizes Chinese Han requests to these five regions.
++    // Android's fonts.xml can name the script with or without the region.
++    let region = locale.region()?;
++    let script = match (locale.language(), region) {
++        ("zh", "CN" | "SG") => "Hans",
++        ("zh", "HK" | "MO" | "TW") => "Hant",
++        _ => return None,
++    };
++
++    // Keep the first script match in file order while looking for a closer
++    // match, such as zh-Hant-HK for zh-HK.
++    let mut generic = None;
++    for (other, id) in entries {
++        if other.language() != "zh" || other.script() != Some(script) {
++            continue;
++        }
++        match other.region() {
++            Some(other_region) if other_region == region => return Some(*id),
++            None if generic.is_none() => generic = Some(*id),
++            _ => {}
++        }
++    }
++    generic
++}

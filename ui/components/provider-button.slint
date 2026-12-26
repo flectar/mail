@@ -1,0 +1,101 @@
+import { Button } from "button.slint";
+import { ActionTooltip, ActionTooltipSource } from "tooltip-bubble.slint";
+import { AppTheme, LayoutMetrics } from "../design-system.slint";
+import { AppIcon } from "../app-icon.slint";
+
+// Keep provider marks in their original colors. The shared Button owns
+// focus, activation, geometry and the face for the current look.
+export component ProviderButton inherits Button {
+    in property <string> tooltip-text;
+    in property <bool> compact;
+    in property <bool> narrow;
+    in property <[image]> marks;
+    private property <length> tile-size: root.compact || root.narrow ? 26px : 30px;
+    trailing-space: tiles.width + 10px;
+    // Grid rows in Accounts can stretch all three buttons to fit the longest label.
+    out property <length> row-height: max(root.tile-size + 14px, self.label-height + 8px,
+        root.compact ? LayoutMetrics.touch-target : LayoutMetrics.medium-control-height);
+    height: root.row-height;
+    wrap-label: true;
+
+    accessible-label: root.tooltip-text == "" ? root.text : root.text + ". " + root.tooltip-text;
+    accessible-enabled: root.enabled;
+
+    // The entire row is one button. The marks share its click target and
+    // have no separate focus or accessibility stop.
+    tiles := HorizontalLayout {
+        width: self.preferred-width;
+        height: root.tile-size;
+        x: root.width - LayoutMetrics.button-padding - self.width;
+        y: (root.height - self.height) / 2;
+        spacing: 5px;
+        opacity: root.enabled ? 1 : 0.5;
+        for mark in root.marks : Rectangle {
+            width: root.tile-size;
+            height: root.tile-size;
+            border-radius: LayoutMetrics.corner-radius;
+            background: AppTheme.surface;
+            border-width: 1px;
+            border-color: AppTheme.heading.with-alpha(AppTheme.dark ? 0.15 : 0.10);
+            Image {
+                width: parent.width - 10px;
+                height: self.width;
+                source: mark;
+                image-fit: contain;
+                accessible-role: none;
+            }
+        }
+    }
+
+    // An unavailable provider still explains how to enable it. Only this
+    // disabled state needs a separate hover target.
+    if !root.enabled && root.tooltip-text != "" : TouchArea {
+        pointer-event(event) => {
+            if event.kind == PointerEventKind.move {
+                ActionTooltip.keyboard = false;
+            }
+        }
+        ActionTooltipSource {
+            width: parent.width;
+            height: parent.height;
+            shown: parent.has-hover && !ActionTooltip.keyboard;
+            text: root.tooltip-text;
+            above: true;
+            pointer-x: parent.mouse-x;
+            pointer-y: parent.mouse-y;
+        }
+    }
+}
+
+export global MailProviders {
+    out property <image> fastmail: @image-url("../icons/brand/fastmail.svg");
+    out property <image> stalwart: @image-url("../icons/brand/stalwart.svg");
+    out property <image> zoho: @image-url("../icons/brand/zohomail.svg");
+    out property <image> yandex: @image-url("../icons/brand/yandex-mail.svg");
+    out property <image> proton: @image-url("../icons/brand/proton-mail.svg");
+    out property <bool> bridge-available: AppIcon.platform == "linux"
+        || AppIcon.platform == "macos" || AppIcon.platform == "windows";
+    out property <string> examples: root.bridge-available
+        ? @tr("Fastmail, Stalwart, Zoho, Yandex, iCloud and Proton via Bridge")
+        : @tr("Fastmail, Stalwart, Zoho, Yandex, iCloud and more");
+}
+
+export component GmailProviderButton inherits ProviderButton {
+    text: @tr("Add Gmail");
+    marks: [@image-url("../icons/brand/gmail.svg")];
+}
+
+export component OutlookProviderButton inherits ProviderButton {
+    text: @tr("Add Outlook or Microsoft 365");
+    marks: [@image-url("../icons/brand/outlook.svg"), @image-url("../icons/brand/exchange.svg")];
+    accessible-description: @tr("Includes Exchange Online");
+}
+
+export component OtherProviderButton inherits ProviderButton {
+    marks: root.narrow
+        ? [MailProviders.fastmail, MailProviders.stalwart, MailProviders.yandex]
+        : MailProviders.bridge-available
+            ? [MailProviders.fastmail, MailProviders.stalwart, MailProviders.zoho, MailProviders.yandex, MailProviders.proton]
+            : [MailProviders.fastmail, MailProviders.stalwart, MailProviders.zoho, MailProviders.yandex];
+    accessible-description: MailProviders.examples;
+}

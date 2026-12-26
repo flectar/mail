@@ -1,0 +1,18 @@
+// Web and email addresses in text the app shows as it came, such as an
+// event's location and description. The app finds them and marks them up as
+// links; without it, the text shows plain.
+export global TextLinks {
+    // The text with its addresses as links. The one at `focused` shows in
+    // bold, for the keyboard; -1 for none.
+    pure callback styled(text: string, focused: int) -> styled-text;
+    styled(text, focused) => { @markdown("\{text}") }
+    // How many addresses the text has.
+    pure callback count(text: string) -> int;
+    count(text) => { 0 }
+    // What the address at `index` opens.
+    pure callback target(text: string, index: int) -> string;
+    target(text, index) => { "" }
+    // A web address as people write it, without "https://".
+    pure callback address(url: string) -> string;
+    address(url) => { url }
+}

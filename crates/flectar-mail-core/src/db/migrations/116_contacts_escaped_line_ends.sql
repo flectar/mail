@@ -1,0 +1,4 @@
+-- Saved contacts are read again from their cards. A line end that a server
+-- wrote as an escaped \r\n left an "r" at the end of each line of a note. The
+-- conversion after this step rewrites the stored fields of each contact whose
+-- card now reads differently.
