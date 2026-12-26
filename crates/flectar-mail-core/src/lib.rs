@@ -19,6 +19,7 @@ pub mod db;
 pub mod device_sync;
 mod draft_files;
 pub mod embed;
+mod emptied_tables;
 pub mod error;
 mod event_categories;
 mod event_edit;
@@ -5930,47 +5931,27 @@ impl Core {
         // passwords go with account 0's below) and what agents did among them.
         self.db
             .write(|conn| {
-                conn.execute_batch(
-                    "DELETE FROM open_messages;
-                     DELETE FROM open_message_parts;
-                     DELETE FROM contact_entries;
-                     DELETE FROM contacts;
-                     DELETE FROM snippets;
-                     DELETE FROM route_cache;
-                     DELETE FROM ai_usage_events;
-                     DELETE FROM blocked_senders;
-                     DELETE FROM link_services;
-                     DELETE FROM agent_activity;",
-                )?;
+                let tx = conn.transaction()?;
+                emptied_tables::empty(&tx, emptied_tables::MAIL)?;
                 // An account that a start over could not read, and that
                 // nothing named, may still have sign-ins under its number:
                 // no account gets one of those numbers after this either.
-                conn.execute(
+                tx.execute(
                     "DELETE FROM app_settings WHERE key <> ?1",
                     [repo::accounts::NUMBERS_TAKEN],
                 )?;
+                // The automatic categories go back to those of a new store.
+                repo::labels::restore_auto_defaults(&tx)?;
+                tx.commit()?;
                 Ok(())
             })
             .await?;
         self.calendar_db
-            .write(|conn| {
-                conn.execute_batch(
-                    "DELETE FROM pending_actions;
-                     DELETE FROM calendar_reminders;
-                     DELETE FROM calendar_events;
-                     DELETE FROM message_calendars;
-                     DELETE FROM calendars;
-                     DELETE FROM calendar_connections;",
-                )?;
-                Ok(())
-            })
+            .write(|conn| emptied_tables::empty(conn, emptied_tables::CALENDAR))
             .await?;
 
         self.files_db
-            .write(|c| {
-                c.execute("DELETE FROM connections", [])?;
-                Ok(())
-            })
+            .write(|conn| emptied_tables::empty(conn, emptied_tables::FILES))
             .await?;
         self.forget_damaged_stores().await?;
         // Nothing is left that a start over was asked to keep, nor a file
@@ -25035,6 +25016,17 @@ mod local_data_reset_tests {
                      VALUES (1, 'Assistant', 'search_messages', 1, 3, 'done')",
                     [],
                 )?;
+                // What hangs on no account, and a category the user renamed.
+                conn.execute_batch(
+                    "INSERT INTO mail_rules (position, name, enabled, match_all,
+                         conditions_json, actions_json, stop, created_at, updated_at)
+                     VALUES (0, 'Invoices', 1, 1, '[]', '[]', 0, 1, 1);
+                     INSERT INTO oldest_first_lists (list_key) VALUES ('unified');
+                     INSERT INTO app_key_shares (provider, family, sealed)
+                     VALUES ('gmail', 'any', '{}');
+                     INSERT INTO labels (name, keyword) VALUES ('Clients', 'clients');
+                     UPDATE labels SET name = 'Offers' WHERE name = 'Marketing';",
+                )?;
                 let message_id: i64 =
                     conn.query_row("SELECT id FROM messages LIMIT 1", [], |row| row.get(0))?;
                 repo::notifications::enqueue_at(conn, message_id, false, 1)?;
@@ -25060,6 +25052,11 @@ mod local_data_reset_tests {
                 conn.execute(
                     "INSERT INTO message_calendars (message_id, account_id, calendar)
                      VALUES (1, 1, 'BEGIN:VCALENDAR')",
+                    [],
+                )?;
+                conn.execute(
+                    "INSERT INTO calendar_handed_reminders (event_id, occurrence, at, ends_at)
+                     VALUES (1, 1000, 900, 2000)",
                     [],
                 )?;
                 Ok(())
@@ -25101,7 +25098,10 @@ mod local_data_reset_tests {
                     "SELECT (SELECT COUNT(*) FROM blocked_senders)
                           + (SELECT COUNT(*) FROM link_services)
                           + (SELECT COUNT(*) FROM agent_activity)
-                          + (SELECT COUNT(*) FROM notification_outbox)",
+                          + (SELECT COUNT(*) FROM notification_outbox)
+                          + (SELECT COUNT(*) FROM mail_rules)
+                          + (SELECT COUNT(*) FROM oldest_first_lists)
+                          + (SELECT COUNT(*) FROM app_key_shares)",
                     [],
                     |row| row.get::<_, i64>(0),
                 )?)
@@ -25109,11 +25109,17 @@ mod local_data_reset_tests {
             .await
             .unwrap();
         assert_eq!(left, 0);
+        let labels = core.list_labels().await.unwrap().into_iter();
+        assert_eq!(
+            labels.map(|label| label.name).collect::<Vec<_>>(),
+            ["Marketing", "News", "Social", "Pitch"]
+        );
         let calendar_count = core
             .calendar_db
             .read(|conn| {
                 Ok(conn.query_row(
                     "SELECT (SELECT COUNT(*) FROM calendar_events)
+                          + (SELECT COUNT(*) FROM calendar_handed_reminders)
                           + (SELECT COUNT(*) FROM message_calendars)",
                     [],
                     |row| row.get::<_, i64>(0),
