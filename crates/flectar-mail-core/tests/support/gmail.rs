@@ -92,9 +92,11 @@ pub struct Gmail {
     /// thread is at that time, but only after the test releases it: a slow
     /// answer of Gmail.
     pub held: Option<Held>,
-    /// The same as `held`, but for a read in the metadata format, as a pass
-    /// of the history reads a thread that changed.
-    pub held_metadata: Option<Held>,
+    /// The next change whose path ends like this is made at once, but its
+    /// answer comes late: signal that it is made and wait for permission.
+    pub late_answer: Option<(&'static str, oneshot::Sender<()>, oneshot::Receiver<()>)>,
+    /// Requests whose path has this part find nothing.
+    pub gone: Option<&'static str>,
     /// Signal when the next read of the history arrives and wait for
     /// permission to answer it.
     pub hold_history: Option<(oneshot::Sender<()>, oneshot::Receiver<()>)>,
@@ -236,16 +238,14 @@ impl Gmail {
     }
 
     /// The release of the read of `target`, when the test holds it, as
-    /// [`Gmail::held`] and [`Gmail::held_metadata`] say.
+    /// [`Gmail::held`] says.
     fn hold(&mut self, method: &str, target: &str) -> Option<Arc<tokio::sync::Notify>> {
         let (path, query) = target.split_once('?')?;
         let thread = path.strip_prefix("/gmail/v1/users/me/threads/")?;
-        let held = if query.contains("format=metadata") {
-            &mut self.held_metadata
-        } else {
-            &mut self.held
-        };
-        let held = held.take_if(|held| method == "GET" && held.thread == thread)?;
+        if method != "GET" || query.contains("format=metadata") {
+            return None;
+        }
+        let held = self.held.take_if(|held| held.thread == thread)?;
         Some(held.release)
     }
 
@@ -304,6 +304,9 @@ impl Gmail {
             (method, parts.as_slice()),
             ("POST", ["drafts"]) | ("PUT", ["drafts", _])
         );
+        if self.gone.is_some_and(|part| path.contains(part)) {
+            return missing;
+        }
         if draft_write != upload.is_some() || (draft_write && query != "uploadType=multipart") {
             return missing;
         }
@@ -427,6 +430,10 @@ impl Gmail {
                         "id": draft.message, "threadId": draft.thread, "labelIds": draft.labels,
                     },
                 })
+            }
+            ("DELETE", ["drafts", _]) => {
+                self.delete(&draft);
+                Value::Null
             }
             // drafts.send sends a draft as a new message. Google doesn't say
             // whether one in Trash leaves its sent copy there, so here it does.
@@ -811,13 +818,22 @@ async fn serve(
             .filter_map(|line| line.split_once(':'))
             .find(|(name, _)| name.eq_ignore_ascii_case("content-type"))
             .map_or("", |(_, value)| value.trim());
-        let (answer, held) = {
+        let (answer, held, late) = {
             let mut gmail = gmail.lock().unwrap();
             let held = gmail.hold(method, target);
-            (gmail.answer(method, target, content_type, &body), held)
+            let path = target.split('?').next().unwrap();
+            let late = gmail
+                .late_answer
+                .take_if(|(end, ..)| method != "GET" && path.ends_with(*end));
+            let answer = gmail.answer(method, target, content_type, &body);
+            (answer, held, late)
         };
         if let Some(release) = held {
             release.notified().await;
+        }
+        if let Some((_, made, resume)) = late {
+            let _ = made.send(());
+            let _ = resume.await;
         }
         let (status, answer) = answer;
         (status, "application/json", answer.to_string())

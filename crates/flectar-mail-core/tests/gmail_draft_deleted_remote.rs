@@ -4,10 +4,9 @@
 //! calls are those that the agent tools `create_draft`, `read_message` and
 //! `send_draft` make.
 //!
-//! Nothing runs at the same time in this test. It does not test the thread
-//! lock of the Gmail reader, and it also passes without that lock. It is a
-//! guard that the lock does not stop the delete of a draft that Gmail does
-//! not have any more.
+//! Nothing runs at the same time in this test. It holds the other half of the
+//! rule that `gmail_conversation_read` tests: what changes here while a
+//! conversation downloads stays, and what Gmail no longer has still goes.
 //! This file keeps to one test, as `support/gmail.rs` explains.
 #![cfg(all(desktop, unix, not(target_vendor = "apple")))]
 
