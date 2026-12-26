@@ -911,6 +911,7 @@ fn connect(windows: &Rc<Windows>, app: &AppWindow, reader: &Rc<WindowReader>) {
     crate::ignored_mail::attach(&host);
     crate::remote_images::attach(&host, &windows.state, &windows.runtime);
     crate::message_source::attach(&host);
+    crate::message_files::attach(&host);
     crate::mail_rules::attach(&host);
     crate::event_from_message::attach(&host);
     crate::attachment_controller::register(

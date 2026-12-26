@@ -17,6 +17,7 @@ export { FolderRoles, FolderRoleRow } from "folder-roles.slint";
 export { SharedMailboxes } from "shared-mailboxes.slint";
 import { SharedMailboxes } from "shared-mailboxes.slint";
 export { MessageSource } from "message-source.slint";
+export { MessageFiles } from "message-files.slint";
 export { FolderVisibility, FolderShownRow } from "folder-visibility.slint";
 export { AddressBooksUi, AddressBookRow } from "address-books.slint";
 export { CalendarsUi, CalendarRow } from "calendars.slint";
@@ -745,6 +746,9 @@ export global I18n {
         if (key == "Copied the message source") { return @tr("Copied the message source"); }
         if (key == "Could not read the message source: {}") { return @tr("Could not read the message source: {}", argument); }
         if (key == "Could not save the message: {}") { return @tr("Could not save the message: {}", argument); }
+        if (key == "{} messages saved.") { return @tr("{0} message saved." | "{0} messages saved." % round(argument.to-float()), Numbers.count(round(argument.to-float()))); }
+        if (key == "{} messages saved. Could not fetch: {}") { return @tr("{0} message saved. Could not fetch: {1}" | "{0} messages saved. Could not fetch: {1}" % round(argument.to-float()), Numbers.count(round(argument.to-float())), second-argument); }
+        if (key == "{} messages saved. Could not save the rest: {}") { return @tr("{0} message saved. Could not save the rest: {1}" | "{0} messages saved. Could not save the rest: {1}" % round(argument.to-float()), Numbers.count(round(argument.to-float())), second-argument); }
         // A sender name past what the app saves, under its field (#1520).
         if (key == "This name is too long. Use up to {} characters.") { return @tr("This name is too long. Use up to {} characters.", argument); }
         // Automatic Cc and Bcc (#252).

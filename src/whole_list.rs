@@ -627,7 +627,7 @@ fn question(app: &AppWindow, state: &Rc<RefCell<InboxState>>, intent: &Intent) {
         allowed,
     } = match planned {
         Ok(Some(planned)) => planned,
-        // A forward or a snooze takes loaded mail only.
+        // A forward, a snooze or saved files take loaded mail only.
         Ok(None) => return,
         Err(error) => return failed(app, &error),
     };
@@ -1102,8 +1102,9 @@ mod tests {
         );
         assert_eq!(act("toggle_star").unwrap().0.action, "star");
         assert_eq!(act("archive").unwrap().0.action, "archive");
-        // A forward takes loaded mail only.
+        // A forward and saved files take loaded mail only.
         assert!(act("forward_attachment").is_none());
+        assert!(act("save_eml").is_none());
 
         // Local mail has no archive or spam, but goes to Trash.
         let (_, archive) = acting(rows.clone(), "archive", Some(1)).unwrap();

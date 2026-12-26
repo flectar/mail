@@ -1,0 +1,8 @@
+// Saving messages as .eml files (src/message_files.rs).
+
+export global MessageFiles {
+    // This system's picker gives a folder, which several messages save in.
+    in property <bool> to-folder: false;
+    // Saves the message a reader shows.
+    callback save();
+}

@@ -3330,6 +3330,8 @@ pub struct ForwardedMessage {
     pub account_id: i64,
     pub thread_id: Option<i64>,
     pub subject: String,
+    /// When it's from, in milliseconds.
+    pub date: i64,
 }
 
 /// What an action applies to: whole conversations, or single messages, as a
