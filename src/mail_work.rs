@@ -2429,11 +2429,14 @@ mod tests {
             }))
             .unwrap();
         runtime
-            .block_on(source.queue_send(QueueSendArgs {
-                draft_id,
-                send_at: Some(chrono::Utc::now().timestamp_millis() + 3_600_000),
-                remind_at: None,
-            }))
+            .block_on(source.queue_send(
+                QueueSendArgs {
+                    draft_id,
+                    send_at: Some(chrono::Utc::now().timestamp_millis() + 3_600_000),
+                    remind_at: None,
+                },
+                false,
+            ))
             .unwrap();
         let thread_id = runtime.block_on(core.scheduled_sends()).unwrap()[0]
             .thread_id

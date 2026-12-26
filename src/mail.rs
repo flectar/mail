@@ -5002,10 +5002,15 @@ impl CoreMailSource {
             .map_err(|error| error.to_string())
     }
 
-    /// Send or schedule the saved draft `args` names.
-    pub async fn queue_send(&self, args: QueueSendArgs) -> Result<QueueSendResult, NotQueued> {
+    /// Send or schedule the saved draft `args` names; `as_opened` says that it is as its
+    /// server has it.
+    pub async fn queue_send(
+        &self,
+        args: QueueSendArgs,
+        as_opened: bool,
+    ) -> Result<QueueSendResult, NotQueued> {
         let draft_id = Some(args.draft_id);
-        let queued = self.core.queue_send(args).await;
+        let queued = self.core.queue_send_as_opened(args, as_opened).await;
         queued.map_err(|error| NotQueued {
             error: error.into(),
             draft_id,
@@ -5094,39 +5099,43 @@ impl CoreMailSource {
     }
 
     /// Save the composer's message and send it at `send_at`; `remind_at`
-    /// reminds the user unless someone replies by then.
+    /// reminds the user unless someone replies by then. `as_opened` says that nothing
+    /// changed in a draft that its server has.
     pub async fn schedule_new_message(
         &self,
         message: ComposeMessage<'_>,
         send_at: i64,
         remind_at: Option<i64>,
         kept: Option<&str>,
+        as_opened: bool,
     ) -> Result<QueueSendResult, NotQueued> {
         let draft_id = self.save_to_send(message, kept).await?;
-        self.queue_send(QueueSendArgs {
+        let args = QueueSendArgs {
             draft_id,
             send_at: Some(send_at),
             remind_at,
-        })
-        .await
+        };
+        self.queue_send(args, as_opened).await
     }
 
     /// Save the message and queue it to leave once the user's undo delay
     /// has passed (`dispatch_at`), which is at once when it is off;
-    /// `remind_at` reminds the user unless someone replies by then.
+    /// `remind_at` reminds the user unless someone replies by then. `as_opened` is as for
+    /// [`Self::schedule_new_message`].
     pub async fn send_new_message(
         &self,
         message: ComposeMessage<'_>,
         remind_at: Option<i64>,
         kept: Option<&str>,
+        as_opened: bool,
     ) -> Result<QueueSendResult, NotQueued> {
         let draft_id = self.save_to_send(message, kept).await?;
-        self.queue_send(QueueSendArgs {
+        let args = QueueSendArgs {
             draft_id,
             send_at: None,
             remind_at,
-        })
-        .await
+        };
+        self.queue_send(args, as_opened).await
     }
 
     /// Send a queued message without waiting for the rest of its delay.

@@ -9928,6 +9928,14 @@ impl Core {
             .await
     }
 
+    /// Whether the draft is as its IMAP server has it, as another app wrote it
+    /// (see [`repo::sent_drafts::is_the_servers`]).
+    pub async fn draft_is_the_servers(&self, draft_id: i64) -> Result<bool> {
+        self.db
+            .read(move |conn| repo::sent_drafts::is_the_servers(conn, draft_id))
+            .await
+    }
+
     /// Drafts waiting to be sent at a time the user chose, soonest first.
     pub async fn scheduled_sends(&self) -> Result<Vec<ScheduledSend>> {
         self.db
@@ -11443,6 +11451,16 @@ impl Core {
     }
 
     pub async fn queue_send(&self, args: QueueSendArgs) -> Result<QueueSendResult> {
+        self.queue_send_as_opened(args, false).await
+    }
+
+    /// [`Self::queue_send`]. `as_opened` says that the draft is as its server had
+    /// it, although it was saved here to be sent.
+    pub async fn queue_send_as_opened(
+        &self,
+        args: QueueSendArgs,
+        as_opened: bool,
+    ) -> Result<QueueSendResult> {
         // A reminder at or before the time the message goes out would come
         // as it leaves.
         if let (Some(send_at), Some(remind_at)) = (args.send_at, args.remind_at)
@@ -11596,14 +11614,17 @@ impl Core {
                 if let Some(me) = &share_as {
                     let tx = conn.transaction()?;
                     repo::sent_drafts::renew_if_changed(&tx, draft_id)?;
+                    let left = repo::sent_drafts::leave_imap_version(&tx, draft_id, as_opened)?;
                     let action =
                         schedule_shared_send(&tx, &row, &policy, dispatch_at, me, uploads_drafts)?;
+                    repo::sent_drafts::note_imap_version(&tx, action, left.as_ref())?;
                     remind(&tx)?;
                     tx.commit()?;
                     return Ok((action, row.account_id, row.thread_id, false));
                 }
                 let tx = conn.transaction()?;
                 repo::sent_drafts::renew_if_changed(&tx, draft_id)?;
+                let left = repo::sent_drafts::leave_imap_version(&tx, draft_id, as_opened)?;
                 remind(&tx)?;
                 let conn = &tx;
                 conn.execute(
@@ -11618,6 +11639,9 @@ impl Core {
                 });
                 if let Some(email) = &held_email {
                     payload["jmapPreparedEmailId"] = serde_json::json!(email);
+                }
+                if let Some(left) = left {
+                    payload["imapVersion"] = left;
                 }
                 // Handed to the JMAP server at once, it waits there.
                 let not_before = if server_hold {
@@ -22908,6 +22932,57 @@ mod move_action_validation_tests {
                 .await
                 .unwrap()
         );
+    }
+
+    /// The IMAP server has a draft as another app wrote it, and may see that one
+    /// sent. The text written here goes out with a Message-ID of its own, and
+    /// keeps that when its time changes.
+    #[tokio::test]
+    async fn a_changed_imap_draft_goes_out_with_its_own_message_id() {
+        for send_at in [None, Some(now_ms() + 3_600_000)] {
+            let tmp = tempfile::tempdir().unwrap();
+            let core = Core::start(Paths::for_tests(tmp.path())).await.unwrap();
+            let draft_id = core
+                .db
+                .write(|conn| {
+                    db::testutil::seed_account(conn);
+                    let account = repo::accounts::get_config(conn, 1)?.unwrap();
+                    repo::sender_identities::ensure_primary(conn, &account)?;
+                    let (_, draft) =
+                        db::testutil::seed_message(conn, "me@test.dev", "Plans", false);
+                    conn.execute(
+                        "UPDATE messages
+                         SET is_draft = 1, message_id = 'plans@test.dev',
+                             to_json = '[{\"email\":\"ann@test.dev\"}]'
+                         WHERE id = ?1",
+                        [draft],
+                    )?;
+                    conn.execute("INSERT INTO drafts_meta (message_id) VALUES (?1)", [draft])?;
+                    Ok(draft)
+                })
+                .await
+                .unwrap();
+            let own = async |send_at, remind_at| {
+                let queued = core.queue_send(QueueSendArgs {
+                    draft_id,
+                    send_at,
+                    remind_at,
+                });
+                queued.await.unwrap();
+                core.db
+                    .read(move |conn| {
+                        Ok(repo::messages::get_row(conn, draft_id)?.unwrap().message_id)
+                    })
+                    .await
+                    .unwrap()
+            };
+            let remind_at = Some(now_ms() + 24 * 3_600_000);
+            let first = own(send_at, remind_at).await;
+            assert!(first.is_some(), "the reminder knows it by its name");
+            assert_ne!(first.as_deref(), Some("plans@test.dev"));
+            let moved = Some(now_ms() + 2 * 3_600_000);
+            assert_eq!(own(moved, remind_at).await, first);
+        }
     }
 
     #[test]
