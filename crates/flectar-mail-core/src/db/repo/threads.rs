@@ -418,54 +418,8 @@ fn find_places<T>(
     if ids.is_empty() {
         return Ok(());
     }
-    // A draft stays in Drafts. Other mail there goes when it is chosen itself.
-    let (key, in_drafts) = match grouping {
-        MailGrouping::Conversations => ("thread_id", ""),
-        MailGrouping::Messages => ("id", "OR home.role IS 'drafts' AND m.is_draft = 0"),
-    };
-    let filed = |role: &str| {
-        format!(
-            "EXISTS (SELECT 1 FROM message_folders mf JOIN folders f ON f.id = mf.folder_id
-                     WHERE mf.message_id = m.id AND f.role {role})"
-        )
-    };
-    // The + has it look up a message's few folders among the user's own, not
-    // the message in each of those. A message in no folder has nothing to
-    // archive, and its NULL would fail the whole list.
     let found = conn
-        .prepare_cached(&format!(
-            "SELECT m.{key},
-                    MAX(home.role IS 'trash' OR {in_trash}) AS thrown_away,
-                    MAX(home.id IS NOT NULL AND home.role IS NOT 'trash'
-                        OR a.mail_protocol = 'jmap' AND {not_in_trash}) AS remains,
-                    MAX(home.role IS 'inbox'
-                        OR a.mail_protocol = 'jmap' AND {in_inbox}) AS in_inbox,
-                    MAX(CASE a.mail_protocol
-                        WHEN 'gmail' THEN 0
-                        WHEN 'jmap' THEN NOT {put_away} AND NOT EXISTS
-                            (SELECT 1 FROM message_folders mf
-                             WHERE mf.message_id = m.id AND +mf.folder_id IN {archived})
-                            AND EXISTS
-                            (SELECT 1 FROM message_folders mf
-                             WHERE mf.message_id = m.id AND +mf.folder_id IN {own})
-                        ELSE COALESCE(home.id IN {own}, 0) END
-                        {in_drafts}) AS elsewhere,
-                    MAX(a.mail_protocol = 'local') AS on_device,
-                    MIN(m.is_draft AND (home.role IS 'drafts' OR home.role IS 'trash'))
-                        AND MAX(home.role IS 'drafts') AS unsent,
-                    MAX(a.mail_protocol = 'gmail') AS uses_labels
-             FROM messages m
-             JOIN accounts a ON a.id = m.account_id
-             LEFT JOIN folders home ON home.id = m.folder_id
-             WHERE m.{key} IN (SELECT value FROM json_each(?1))
-             GROUP BY m.{key}",
-            in_trash = filed("= 'trash'"),
-            not_in_trash = filed("IS NOT 'trash'"),
-            in_inbox = filed("= 'inbox'"),
-            own = super::folders::own_sql(),
-            put_away = filed("IN ('trash', 'spam')"),
-            archived = super::folders::ARCHIVED,
-        ))?
+        .prepare_cached(&places_sql(grouping))?
         .query_map(params![serde_json::to_string(&ids)?], |row| {
             let in_trash = match (row.get(1)?, row.get(2)?) {
                 (false, _) => InTrash::None,
@@ -495,6 +449,60 @@ fn find_places<T>(
         }
     }
     Ok(())
+}
+
+/// The statement of [`find_places`], which takes the ids of the rows.
+fn places_sql(grouping: MailGrouping) -> String {
+    // A draft stays in Drafts. Other mail there goes when it is chosen itself.
+    let (key, in_drafts) = match grouping {
+        MailGrouping::Conversations => ("thread_id", ""),
+        MailGrouping::Messages => ("id", "OR home.role IS 'drafts' AND m.is_draft = 0"),
+    };
+    let filed = |role: &str| {
+        format!(
+            "EXISTS (SELECT 1 FROM message_folders mf JOIN folders f ON f.id = mf.folder_id
+                     WHERE mf.message_id = m.id AND f.role {role})"
+        )
+    };
+    // The + has it look up a message's few folders among the user's own, not
+    // the message in each of those. A message in no folder has nothing to
+    // archive, and its NULL would fail the whole list. The one before the
+    // account has it start from the rows and not from the accounts: with the
+    // statistics of a store that was empty at the launch, as after a first
+    // sync, it read all mail of an account for one row.
+    format!(
+        "SELECT m.{key},
+                MAX(home.role IS 'trash' OR {in_trash}) AS thrown_away,
+                MAX(home.id IS NOT NULL AND home.role IS NOT 'trash'
+                    OR a.mail_protocol = 'jmap' AND {not_in_trash}) AS remains,
+                MAX(home.role IS 'inbox'
+                    OR a.mail_protocol = 'jmap' AND {in_inbox}) AS in_inbox,
+                MAX(CASE a.mail_protocol
+                    WHEN 'gmail' THEN 0
+                    WHEN 'jmap' THEN NOT {put_away} AND NOT EXISTS
+                        (SELECT 1 FROM message_folders mf
+                         WHERE mf.message_id = m.id AND +mf.folder_id IN {archived})
+                        AND EXISTS
+                        (SELECT 1 FROM message_folders mf
+                         WHERE mf.message_id = m.id AND +mf.folder_id IN {own})
+                    ELSE COALESCE(home.id IN {own}, 0) END
+                    {in_drafts}) AS elsewhere,
+                MAX(a.mail_protocol = 'local') AS on_device,
+                MIN(m.is_draft AND (home.role IS 'drafts' OR home.role IS 'trash'))
+                    AND MAX(home.role IS 'drafts') AS unsent,
+                MAX(a.mail_protocol = 'gmail') AS uses_labels
+         FROM messages m
+         JOIN accounts a ON a.id = +m.account_id
+         LEFT JOIN folders home ON home.id = m.folder_id
+         WHERE m.{key} IN (SELECT value FROM json_each(?1))
+         GROUP BY m.{key}",
+        in_trash = filed("= 'trash'"),
+        not_in_trash = filed("IS NOT 'trash'"),
+        in_inbox = filed("= 'inbox'"),
+        own = super::folders::own_sql(),
+        put_away = filed("IN ('trash', 'spam')"),
+        archived = super::folders::ARCHIVED,
+    )
 }
 
 pub fn get_summary(conn: &Connection, thread_id: i64) -> Result<Option<ThreadSummary>> {
@@ -2143,6 +2151,34 @@ mod tests {
         for step in ["SEARCH theirs", "SEARCH ours"] {
             let step = format!("{step} USING INDEX idx_messages_thread (thread_id=?)");
             assert!(plan.contains(&step), "{step}: {plan:?}");
+        }
+    }
+
+    /// After a first sync the planner still has the statistics of the store
+    /// as it was at the launch, empty. What a row has in Trash is looked up in
+    /// its own mail then too, not in all mail of the account.
+    #[test]
+    fn a_rows_places_are_found_by_its_id_after_a_first_sync() {
+        let conn = crate::db::testutil::conn();
+        seed_accounts(&conn, 1);
+        conn.execute_batch("PRAGMA optimize=0x10002;").unwrap();
+        seed_inbox_mail(&conn, 1, 200, 1);
+        for (grouping, found) in [
+            (
+                MailGrouping::Conversations,
+                "SEARCH m USING INDEX idx_messages_thread (thread_id=?)",
+            ),
+            (
+                MailGrouping::Messages,
+                "SEARCH m USING INTEGER PRIMARY KEY (rowid=?)",
+            ),
+        ] {
+            let ids: Vec<Box<dyn rusqlite::types::ToSql>> = vec![Box::new("[7]")];
+            let plan = query_plan(&conn, (places_sql(grouping), ids)).unwrap();
+            assert!(
+                plan.iter().any(|step| step == found),
+                "{grouping:?}: {plan:?}"
+            );
         }
     }
 
