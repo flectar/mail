@@ -6098,7 +6098,10 @@ export component SettingsDialog inherits Rectangle {
             account-panel := FormCard {
                 name: root.account_editing ? @tr("Edit mail account") : root.account_gmail ? GmailAppPassword.title : @tr("Connect a mail account");
                 open: root.account_form_open;
-                enter => { account-start.focus(); }
+                // Adding Gmail puts its own fields in place of the others as
+                // the form opens, so the focus waits for them.
+                enter => { self.entering = true; }
+                property <bool> entering: false;
                 leave => { root.account_form_open = false; }
                 x: (parent.width - self.width) / 2;
                 y: (parent.height - self.height) / 2;
@@ -6180,6 +6183,14 @@ export component SettingsDialog inherits Rectangle {
                             // Passes the focus on to the first field that can
                             // be changed, as Tab does.
                             account-start := FocusScope { x: 0px; y: 0px; width: 0px; height: 0px; enabled: false; }
+                            Timer {
+                                interval: 0ms;
+                                running: account-panel.entering;
+                                triggered => {
+                                    account-panel.entering = false;
+                                    if root.account_form_open { account-start.focus(); }
+                                }
+                            }
                             account-fields := VerticalBox {
                                 padding: 0px;
                                 width: max(0px, account-scroll.visible-width - 16px);
