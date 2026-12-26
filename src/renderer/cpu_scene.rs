@@ -10,15 +10,17 @@
 //! DioxusLabs/anyrender#212. Remove this wrapper once its backends agree.
 //!
 //! The wrapper also hands vello_cpu only the filters it can run, see
-//! [`cpu_filter`].
+//! [`cpu_filter`], and draws emoji that are pictures in their font, see
+//! [`emoji_pictures`](super::emoji_pictures).
 
+use super::emoji_pictures::{EmojiPictures, PictureFont};
 use anyrender::filters::FilterEffect;
 use anyrender::{
-    Filter, Glyph, NormalizedCoord, PaintRef, PaintScene, RegisterResourceError, RenderContext,
-    ResourceId,
+    Filter, Glyph, NormalizedCoord, Paint, PaintRef, PaintScene, RegisterResourceError,
+    RenderContext, ResourceId,
 };
 use kurbo::{Affine, Rect, Shape, Stroke, Vec2};
-use peniko::{BlendMode, Color, Fill, FontData, StyleRef};
+use peniko::{BlendMode, Color, Fill, FontData, ImageBrushRef, StyleRef};
 use std::{any::Any, sync::Arc};
 
 /// The CPU renderer's scene, seen the way Blitz paints for Vello: glyph
@@ -27,7 +29,7 @@ use std::{any::Any, sync::Arc};
 /// Only the required methods are forwarded. The provided `append_scene`
 /// replays recorded glyph runs through `draw_glyphs` below, so they are
 /// converted too.
-pub(super) struct CpuScene<'a, S>(pub(super) &'a mut S);
+pub(super) struct CpuScene<'a, S>(pub(super) &'a mut S, pub(super) &'a mut EmojiPictures);
 
 /// The same transform, applied on the other side of the y flip.
 fn page_space(glyph_transform: Affine) -> Affine {
@@ -150,6 +152,48 @@ impl<S: PaintScene> PaintScene for CpuScene<'_, S> {
         glyph_transform: Option<Affine>,
         glyphs: impl Iterator<Item = Glyph> + Clone,
     ) {
+        let glyph_transform = glyph_transform.map(page_space);
+        let brush = brush.into();
+        if let Some(pictures) = PictureFont::new(font) {
+            let ems = glyph_transform.unwrap_or_default() * Affine::scale(font_size.into());
+            let size = (transform * ems).determinant().abs().sqrt() as f32;
+            let alpha = match brush {
+                Paint::Solid(color) => color.components[3] * brush_alpha,
+                _ => brush_alpha,
+            };
+            let mut others = Vec::new();
+            for glyph in glyphs {
+                let Some(picture) = self.1.get(&pictures, glyph.id, size) else {
+                    others.push(glyph);
+                    continue;
+                };
+                let origin = Affine::translate((f64::from(glyph.x), f64::from(glyph.y)));
+                let image = &picture.image;
+                self.0.fill(
+                    Fill::NonZero,
+                    picture.transform(transform * origin * ems),
+                    Paint::Image(ImageBrushRef::from(image).with_alpha(alpha)),
+                    None,
+                    &Rect::new(0.0, 0.0, image.width.into(), image.height.into()),
+                );
+            }
+            if !others.is_empty() {
+                self.0.draw_glyphs(
+                    font,
+                    font_size,
+                    hint,
+                    normalized_coords,
+                    embolden,
+                    style,
+                    brush,
+                    brush_alpha,
+                    transform,
+                    glyph_transform,
+                    others.iter().copied(),
+                );
+            }
+            return;
+        }
         self.0.draw_glyphs(
             font,
             font_size,
@@ -160,7 +204,7 @@ impl<S: PaintScene> PaintScene for CpuScene<'_, S> {
             brush,
             brush_alpha,
             transform,
-            glyph_transform.map(page_space),
+            glyph_transform,
             glyphs,
         );
     }
