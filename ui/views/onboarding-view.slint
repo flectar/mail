@@ -9,6 +9,7 @@ import { CopyableDiagnostic } from "../components/copyable-diagnostic.slint";
 import { AccountDiscovery, AccountDiscoveryNotice } from "../account-discovery.slint";
 import { NewSenderName, NewSenderNameField } from "../new-sender-name.slint";
 import { LineEdit, TextLink, ToolbarIconButton } from "../components/controls.slint";
+import { GmailAppPassword, GmailAppPasswordFields, GmailAppPasswordLink } from "../components/gmail-app-password.slint";
 import { GmailProviderButton, MailProviders, OtherProviderButton, OutlookProviderButton } from "../components/provider-button.slint";
 import { OAuthSetupDialog } from "../dialogs/oauth-setup-dialog.slint";
 import { AppTheme, LayoutMetrics } from "../design-system.slint";
@@ -129,6 +130,21 @@ export component OnboardingView inherits Rectangle {
             && root.filled(root.incoming-port, "incoming-port")
             && (!root.account-sends-mail || (root.filled(root.smtp-host, "smtp-host") && root.filled(root.smtp-port, "smtp-port")))));
 
+    function connect-account() {
+        root.show-account-status = true;
+        root.add-password-account(
+            root.account-protocol,
+            root.account-email,
+            root.account-username,
+            root.account-password,
+            root.jmap-url,
+            root.incoming-host,
+            root.incoming-port,
+            root.smtp-host,
+            root.smtp-port
+        );
+    }
+
     // Whether a field that has to be filled is, with a word an input method
     // is still at.
     pure function filled(value: string, field: string) -> bool {
@@ -189,6 +205,12 @@ export component OnboardingView inherits Rectangle {
         if protocol == "exchange" {
             ExchangeSetup.look-for-device-account();
         }
+    }
+
+    // Scrolls to a field that starts at this height in the window.
+    function show-field(top: length) {
+        setup-scroll.content-y = clamp(setup-scroll.content-y - top + setup-scroll.absolute-position.y + 12px,
+            min(0px, setup-scroll.visible-height - setup-scroll.content-height), 0px);
     }
 
     background: root.page-bg;
@@ -349,7 +371,7 @@ export component OnboardingView inherits Rectangle {
                 spacing: 10px;
                 Rectangle { height: 6px; }
                 Text {
-                    text: root.gmail-app-password ? @tr("Connect Gmail") : @tr("Connect a mail account");
+                    text: root.gmail-app-password ? GmailAppPassword.title : @tr("Connect a mail account");
                     color: root.title-color;
                     font-size: TypeScale.heading;
                     font-weight: 700;
@@ -357,7 +379,7 @@ export component OnboardingView inherits Rectangle {
                     wrap: word-wrap;
                 }
                 Text {
-                    text: root.gmail-app-password ? @tr("Use an app password created in your Google Account. Keep your regular Google password private.")
+                    text: root.gmail-app-password ? GmailAppPassword.help
                         : root.account-protocol == "jmap" ? @tr("Connect using JMAP for mail sync and sending.")
                         : root.account-protocol == "exchange" ? @tr("Connect to your organization's Exchange Server through Exchange Web Services.")
                         : root.account-protocol == "pop3" ? @tr("Connect using POP3 and SMTP. Mail is downloaded to this device and kept here.")
@@ -369,13 +391,21 @@ export component OnboardingView inherits Rectangle {
                 }
                 if root.gmail-app-password : HorizontalLayout {
                     alignment: center;
-                    TextLink {
-                        text: @tr("How to get an app password");
-                        clicked => { root.open-link("https://support.google.com/accounts/answer/185833"); }
-                    }
+                    GmailAppPasswordLink { open-link(url) => { root.open-link(url); } }
                 }
                 Rectangle { height: 8px; }
-                FormField {
+                if root.gmail-app-password : GmailAppPasswordFields {
+                    enabled: !root.account-setup-in-progress;
+                    label-color: root.muted-text;
+                    address <=> root.account-email;
+                    password <=> root.account-password;
+                    composing-field <=> root.composing-field;
+                    finished => {
+                        if root.account-form-valid && !root.account-setup-in-progress { root.connect-account(); }
+                    }
+                    name-refused(top) => { root.show-field(top); }
+                }
+                if !root.gmail-app-password : FormField {
                     enabled: !root.account-setup-in-progress;
                     height: 60px;
                     label: @tr("Email address");
@@ -383,9 +413,7 @@ export component OnboardingView inherits Rectangle {
                     value <=> root.account-email;
                     changed composing => { root.composing-field = self.composing ? "address" : ""; }
                     placeholder: @tr("Email address");
-                    edited(value) => {
-                        if !root.gmail-app-password { root.suggest-account-settings(value); }
-                    }
+                    edited(value) => { root.suggest-account-settings(value); }
                 }
                 if !root.gmail-app-password : FormField {
                     enabled: !root.account-setup-in-progress;
@@ -396,11 +424,10 @@ export component OnboardingView inherits Rectangle {
                     placeholder: root.account-protocol == "exchange" ? @tr("Email address or DOMAIN\\name") : @tr("Username (defaults to email)");
                 }
                 if AccountDiscovery.state != "" : AccountDiscoveryNotice { enabled: !root.account-setup-in-progress; text-color: root.muted-text; }
-                FormField {
+                if !root.gmail-app-password : FormField {
                     enabled: !root.account-setup-in-progress;
                     height: 60px;
-                    label: root.gmail-app-password ? @tr("Google app password")
-                        : root.account-protocol == "jmap" ? @tr("Password, app password, or API token")
+                    label: root.account-protocol == "jmap" ? @tr("Password, app password, or API token")
                         : root.account-protocol == "exchange" ? @tr("Password")
                         : @tr("Password or app password");
                     label-color: root.muted-text;
@@ -458,14 +485,11 @@ export component OnboardingView inherits Rectangle {
                         clicked => { root.choose-protocol("exchange"); }
                     }
                 }
-                if root.has-servers && root.account-sends-mail : NewSenderNameField {
+                if !root.gmail-app-password && root.has-servers && root.account-sends-mail : NewSenderNameField {
                     enabled: !root.account-setup-in-progress;
                     height: max(60px, self.preferred-height);
                     label-color: root.muted-text;
-                    refused => {
-                        setup-scroll.content-y = clamp(setup-scroll.content-y - self.absolute-position.y + setup-scroll.absolute-position.y + 12px,
-                            min(0px, setup-scroll.visible-height - setup-scroll.content-height), 0px);
-                    }
+                    refused => { root.show-field(self.absolute-position.y); }
                 }
                 if root.account-protocol == "jmap" : LineEdit {
                     height: root.button-height;
@@ -642,20 +666,7 @@ export component OnboardingView inherits Rectangle {
                     text: root.account-setup-in-progress ? @tr("Connecting…") : @tr("Connect account");
                     primary: true;
                     enabled: root.account-form-valid && !root.account-setup-in-progress;
-                    clicked => {
-                        root.show-account-status = true;
-                        root.add-password-account(
-                            root.account-protocol,
-                            root.account-email,
-                            root.account-username,
-                            root.account-password,
-                            root.jmap-url,
-                            root.incoming-host,
-                            root.incoming-port,
-                            root.smtp-host,
-                            root.smtp-port
-                        );
-                    }
+                    clicked => { root.connect-account(); }
                 }
                 // Instead of the password, the account this computer holds a
                 // Kerberos sign-in for, when it holds one. A long one wraps,

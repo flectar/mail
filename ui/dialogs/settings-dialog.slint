@@ -45,6 +45,7 @@ import { AccountDiscovery, AccountDiscoveryNotice, DavLookup, DavLookupNotice } 
 import { NewSenderName, NewSenderNameField } from "../new-sender-name.slint";
 import { FittingTitle } from "../components/fitting-title.slint";
 import { FocusVisibleScope } from "../components/focus-visible-scope.slint";
+import { GmailAppPassword, GmailAppPasswordFields, GmailAppPasswordLink } from "../components/gmail-app-password.slint";
 import { GmailProviderButton, MailProviders, OtherProviderButton, OutlookProviderButton } from "../components/provider-button.slint";
 import { FormField, SettingsCard, SettingsLinkRow, SettingsNavItem, SettingsPickerRow, SettingsSelectRow, SettingsSidebarViewRow, SettingsSwitchRow, SettingsTextRow, FixedShortcutRow, ShortcutRow, ShortcutSection } from "../components/settings-components.slint";
 import { SidebarViewsUi } from "../sidebar-views.slint";
@@ -741,6 +742,8 @@ export component SettingsDialog inherits Rectangle {
     in-out property <bool> custom_oauth_open: false;
     in-out property <bool> account_form_open: false;
     private property <bool> account_editing: false;
+    // The form is the short one for a Gmail app password.
+    private property <bool> account_gmail: false;
     // An edit left without a password keeps the saved one, unless the
     // account has to sign in again: its server refused that password, or
     // this device has none yet, as after a restore.
@@ -1561,7 +1564,7 @@ export component SettingsDialog inherits Rectangle {
 
     // IMAP and POP3 accounts name their servers. JMAP and Exchange accounts
     // have one address, which they can find from the email address.
-    private property <bool> account_has_servers: root.account_protocol == "imap" || root.account_protocol == "pop3";
+    private property <bool> account_has_servers: !root.account_gmail && (root.account_protocol == "imap" || root.account_protocol == "pop3");
     // Exchange shows among the types of a new account for testers (#809).
     private property <bool> account_offers_exchange: !root.account_editing && ExchangeSetup.available;
     // A new Exchange account can sign in through its organization's sign-in
@@ -1575,6 +1578,12 @@ export component SettingsDialog inherits Rectangle {
     // The field may go with the form, or with another protocol.
     private property <string> account_fields: root.account_form_open ? root.account_protocol : "";
     changed account_fields => { root.account_composing_field = ""; }
+    changed account_form_open => {
+        if !root.account_form_open && root.account_gmail {
+            root.account_password = "";
+            root.account_gmail = false;
+        }
+    }
     private property <bool> ready_without_password: root.filled(root.account_email, "address") && AccountDiscovery.ready;
     private property <bool> account_form_valid: root.filled(root.account_email, "address")
         && (root.filled(root.account_password, "password") || root.keeps_account_password)
@@ -1640,6 +1649,7 @@ export component SettingsDialog inherits Rectangle {
             // to keep: the one entered becomes its sign-in.
             root.keeps_account_password = account.status != "needs_reauth" && !account.device_account;
             root.account_editing = true;
+            root.account_gmail = false;
             root.show_account_status = false;
             root.account_form_open = true;
         } else if root.sign-in-ready(account.provider) {
@@ -1684,8 +1694,9 @@ export component SettingsDialog inherits Rectangle {
         }
     }
 
-    function open_new_mail_account() {
+    function open_new_mail_account(gmail: bool) {
         root.account_editing = false;
+        root.account_gmail = gmail;
         root.keeps_account_password = false;
         root.account_email = "";
         NewSenderName.start();
@@ -1716,6 +1727,9 @@ export component SettingsDialog inherits Rectangle {
         root.account_advanced_open = false;
         root.show_account_status = false;
         root.account_form_open = true;
+        if gmail {
+            AccountDiscovery.use-gmail-servers();
+        }
     }
 
     // A new profile, starting with `account-id` checked, or none for -1. Each
@@ -3911,9 +3925,14 @@ export component SettingsDialog inherits Rectangle {
                                             narrow: providers.narrow;
                                             preferred-width: 180px;
                                             horizontal-stretch: 1;
-                                            enabled: providers.available && root.google_oauth_available;
-                                            tooltip-text: root.google_oauth_available ? "" : root.google-keys-help ? @tr("Add app keys in Sign-in settings to enable this provider.") : @tr("For Gmail with an app password, use Add mail account.");
-                                            clicked => { root.start_oauth("gmail"); }
+                                            enabled: providers.available;
+                                            clicked => {
+                                                if root.google_oauth_available {
+                                                    root.start_oauth("gmail");
+                                                } else {
+                                                    root.open_new_mail_account(true);
+                                                }
+                                            }
                                         }
                                         outlook := OutlookProviderButton {
                                             height: max(self.row-height, providers.row-height);
@@ -3937,7 +3956,7 @@ export component SettingsDialog inherits Rectangle {
                                             horizontal-stretch: 1;
                                             text: @tr("Add mail account");
                                             enabled: providers.available;
-                                            clicked => { root.open_new_mail_account(); }
+                                            clicked => { root.open_new_mail_account(false); }
                                         }
                                     }
                                     if root.oauth_in_progress : Button {
@@ -3947,14 +3966,6 @@ export component SettingsDialog inherits Rectangle {
                                         clicked => { root.cancel_oauth(); }
                                     }
                                 }
-                            }
-                            // Touch screens show no tooltips, so say where Gmail
-                            // goes when app keys can't enable it here.
-                            if !root.google_oauth_available && !root.google-keys-help : Text {
-                                text: @tr("For Gmail with an app password, use Add mail account.");
-                                color: root.muted-text;
-                                font-size: TypeScale.caption;
-                                wrap: word-wrap;
                             }
                             if root.oauth_in_progress && root.oauth_authorization_url != "" : OAuthBrowserHelp {
                                 launch-failed: root.oauth_browser_error;
@@ -6066,7 +6077,7 @@ export component SettingsDialog inherits Rectangle {
             InputShield { clicked => { root.account_form_open = false; } }
 
             account-panel := FormCard {
-                name: root.account_editing ? @tr("Edit mail account") : @tr("Connect a mail account");
+                name: root.account_editing ? @tr("Edit mail account") : root.account_gmail ? GmailAppPassword.title : @tr("Connect a mail account");
                 open: root.account_form_open;
                 enter => { account-start.focus(); }
                 leave => { root.account_form_open = false; }
@@ -6085,6 +6096,12 @@ export component SettingsDialog inherits Rectangle {
                 property <bool> buttons-stacked: root.compact && max(cancel-measure.content-width, save-measure.content-width) * 2 + 8px
                     > self.width - account-content.padding-left - account-content.padding-right;
 
+                // Scrolls to a field that starts at this height in the window.
+                function show-field(top: length) {
+                    account-scroll.content-y = clamp(account-scroll.content-y - top + account-scroll.absolute-position.y + 12px,
+                        min(0px, account-scroll.visible-height - account-scroll.content-height), 0px);
+                }
+
                     account-content := VerticalBox {
                         padding: 0px;
                         padding-top: 22px;
@@ -6095,7 +6112,8 @@ export component SettingsDialog inherits Rectangle {
 
                         HorizontalBox {
                             padding: 0px;
-                            min-height: 44px;
+                            // On a low page the fields give way, not these words.
+                            min-height: max(44px, account-words.preferred-height);
                             spacing: 12px;
                             Rectangle {
                                 width: 44px;
@@ -6104,11 +6122,20 @@ export component SettingsDialog inherits Rectangle {
                                 background: root.accent-soft;
                                 Image { x: 11px; y: 11px; width: 22px; height: 22px; source: Icons.mail; colorize: root.accent; image-fit: contain; accessible-role: none; }
                             }
-                            VerticalBox {
+                            account-words := VerticalBox {
                                 padding: 0px;
                                 spacing: 2px;
-                                FittingTitle { text: root.account_editing ? @tr("Edit {}", root.account_email) : @tr("Connect a mail account"); color: root.title-color; }
-                                Text { min-width: 0px; text: root.account_protocol == "jmap" ? @tr("Uses JMAP for mail sync and sending, with automatic discovery.") : root.account_protocol == "exchange" ? @tr("Uses Exchange Web Services on your organization's Exchange Server.") : root.account_protocol == "pop3" ? @tr("Downloads mail from a POP3 server to this device and sends through SMTP.") : @tr("Uses separate IMAP and SMTP servers for mail sync and sending."); color: root.faint-text; font-size: TypeScale.caption; wrap: word-wrap; }
+                                FittingTitle { text: root.account_editing ? @tr("Edit {}", root.account_email) : root.account_gmail ? GmailAppPassword.title : @tr("Connect a mail account"); color: root.title-color; }
+                                Text { min-width: 0px; text: root.account_gmail ? GmailAppPassword.help : root.account_protocol == "jmap" ? @tr("Uses JMAP for mail sync and sending, with automatic discovery.") : root.account_protocol == "exchange" ? @tr("Uses Exchange Web Services on your organization's Exchange Server.") : root.account_protocol == "pop3" ? @tr("Downloads mail from a POP3 server to this device and sends through SMTP.") : @tr("Uses separate IMAP and SMTP servers for mail sync and sending."); color: root.faint-text; font-size: TypeScale.caption; wrap: word-wrap; }
+                                if root.account_gmail : Rectangle {
+                                    height: how.height;
+                                    how := GmailAppPasswordLink {
+                                        // In line with the words above it.
+                                        x: -self.words-x;
+                                        height: root.compact ? LayoutMetrics.touch-target : LayoutMetrics.small-control-height;
+                                        open-link(url) => { root.open-link(url); }
+                                    }
+                                }
                             }
                             Rectangle { horizontal-stretch: 1; }
                             IconButton { width: LayoutMetrics.desktop-icon-button-size; height: LayoutMetrics.desktop-icon-button-size; icon: Icons.x; icon-color: root.secondary-text; idle-background: transparent; hover-background: root.accent-soft; tooltip-text: @tr("Close"); clicked => { root.account_form_open = false; } }
@@ -6140,31 +6167,42 @@ export component SettingsDialog inherits Rectangle {
                                 height: self.preferred-height;
                                 padding-right: 4px;
                                 spacing: 10px;
-                                if root.show_account_status && CertificateTrust.pending : CertificateTrustPanel {
+                                if !root.account_gmail && root.show_account_status && CertificateTrust.pending : CertificateTrustPanel {
                                     compact: root.compact;
                                     enabled: !root.account_setup_in_progress;
                                     trusted => {
                                         root.add_password_account(root.account_protocol, root.account_email, root.account_username, root.account_password, root.jmap_url, root.incoming_host, root.incoming_port, root.smtp_host, root.smtp_port);
                                     }
                                 }
-                                if root.show_account_status && OlderEncryption.pending : OlderEncryptionPanel {
+                                if !root.account_gmail && root.show_account_status && OlderEncryption.pending : OlderEncryptionPanel {
                                     compact: root.compact;
                                     enabled: !root.account_setup_in_progress;
                                     allowed => {
                                         root.add_password_account(root.account_protocol, root.account_email, root.account_username, root.account_password, root.jmap_url, root.incoming_host, root.incoming_port, root.smtp_host, root.smtp_port);
                                     }
                                 }
+                                if root.account_gmail : GmailAppPasswordFields {
+                                    enabled: !root.account_setup_in_progress;
+                                    label-color: root.secondary-text;
+                                    address <=> root.account_email;
+                                    password <=> root.account_password;
+                                    composing-field <=> root.account_composing_field;
+                                    finished => {
+                                        if root.account_form_valid && !root.account_setup_in_progress { root.connect-account(); }
+                                    }
+                                    name-refused(top) => { account-panel.show-field(top); }
+                                }
                                 // An edit keeps the account's address: edits
                                 // find the account by it, so another address
                                 // would add another account.
-                                if !root.compact : HorizontalBox {
+                                if !root.account_gmail && !root.compact : HorizontalBox {
                                     padding: 0px;
                                     height: self.preferred-height;
                                     spacing: 10px;
                                     FormField { enabled: !root.account_setup_in_progress && !root.account_editing; horizontal-stretch: 1; label: @tr("Email address"); value <=> root.account_email; changed composing => { root.account_composing_field = self.composing ? "address" : ""; } placeholder: @tr("name@example.com"); label-color: root.secondary-text; edited(value) => { root.suggest-servers(value); } }
                                     FormField { enabled: !root.account_setup_in_progress; horizontal-stretch: 1; label: @tr("Username"); value <=> root.account_username; placeholder: root.account_protocol == "exchange" ? @tr("Email address or DOMAIN\\name") : @tr("Usually your email address"); label-color: root.secondary-text; }
                                 }
-                                if root.compact : VerticalBox {
+                                if !root.account_gmail && root.compact : VerticalBox {
                                     padding: 0px;
                                     height: self.preferred-height;
                                     spacing: 10px;
@@ -6172,11 +6210,11 @@ export component SettingsDialog inherits Rectangle {
                                     FormField { enabled: !root.account_setup_in_progress; height: self.preferred-height; label: @tr("Username"); value <=> root.account_username; placeholder: root.account_protocol == "exchange" ? @tr("Email address or DOMAIN\\name") : @tr("Usually your email address"); label-color: root.secondary-text; }
                                 }
                                 if !root.account_editing && AccountDiscovery.state != "" : AccountDiscoveryNotice { enabled: !root.account_setup_in_progress; text-color: root.secondary-text; }
-                                FormField { enabled: !root.account_setup_in_progress; height: self.preferred-height; label: root.account_protocol == "jmap" ? @tr("Password, app password, or API token") : root.account_protocol == "exchange" ? @tr("Password") : @tr("Password or app password"); value <=> root.account_password; changed composing => { root.account_composing_field = self.composing ? "password" : ""; } placeholder: root.keeps_account_password ? @tr("Leave blank to keep the current one") : @tr("Stored securely in your system keyring"); input-type: password; label-color: root.secondary-text; }
+                                if !root.account_gmail : FormField { enabled: !root.account_setup_in_progress; height: self.preferred-height; label: root.account_protocol == "jmap" ? @tr("Password, app password, or API token") : root.account_protocol == "exchange" ? @tr("Password") : @tr("Password or app password"); value <=> root.account_password; changed composing => { root.account_composing_field = self.composing ? "password" : ""; } placeholder: root.keeps_account_password ? @tr("Leave blank to keep the current one") : @tr("Stored securely in your system keyring"); input-type: password; label-color: root.secondary-text; }
                                 // POP3 mail exists only on this device, so an account
                                 // never switches to or from POP3. Nor, yet, to or
                                 // from Exchange.
-                                if !(root.account_editing && (root.account_protocol == "pop3" || root.account_protocol == "exchange")) : GridLayout {
+                                if !root.account_gmail && !(root.account_editing && (root.account_protocol == "pop3" || root.account_protocol == "exchange")) : GridLayout {
                                     // Four account types take two rows on phones.
                                     property <bool> two-rows: root.compact && root.account_offers_exchange;
                                     property <length> button-height: root.compact ? LayoutMetrics.touch-target : LayoutMetrics.medium-control-height;
@@ -6190,10 +6228,7 @@ export component SettingsDialog inherits Rectangle {
                                     enabled: !root.account_setup_in_progress;
                                     height: self.preferred-height;
                                     label-color: root.secondary-text;
-                                    refused => {
-                                        account-scroll.content-y = clamp(account-scroll.content-y - self.absolute-position.y + account-scroll.absolute-position.y + 12px,
-                                            min(0px, account-scroll.visible-height - account-scroll.content-height), 0px);
-                                    }
+                                    refused => { account-panel.show-field(self.absolute-position.y); }
                                 }
                                 if root.account_protocol == "jmap" : FormField { enabled: !root.account_setup_in_progress;
                                     height: self.preferred-height;
@@ -6229,7 +6264,7 @@ export component SettingsDialog inherits Rectangle {
                                     FormField { enabled: !root.account_setup_in_progress; horizontal-stretch: 1; label: @tr("SMTP server"); value <=> root.smtp_host; changed composing => { root.account_composing_field = self.composing ? "smtp-host" : ""; } placeholder: @tr("smtp.example.com"); label-color: root.secondary-text; }
                                     FormField { enabled: !root.account_setup_in_progress; width: 88px; label: @tr("Port"); value <=> root.smtp_port; changed composing => { root.account_composing_field = self.composing ? "smtp-port" : ""; } placeholder: MailPorts.smtp(root.smtp_security); label-color: root.secondary-text; }
                                 }
-                                if MailProviders.bridge-available && root.account_protocol == "imap" : Text {
+                                if !root.account_gmail && MailProviders.bridge-available && root.account_protocol == "imap" : Text {
                                     text: @tr("Proton Bridge: use the local servers, ports and password shown in Bridge, and match its encryption settings.");
                                     color: root.secondary-text; font-size: TypeScale.caption; wrap: word-wrap; height: self.preferred-height;
                                 }

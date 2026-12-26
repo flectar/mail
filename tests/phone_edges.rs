@@ -591,6 +591,30 @@ fn a_forms_field_stays_above_a_small_phones_keyboard() {
     phone.app.set_account_form_open(true);
     stays_above("Password or app password");
     assert_eq!(phone.app.get_account_password(), "a");
+    phone.app.set_account_form_open(false);
+    phone.keyboard(0);
+
+    phone.app.set_settings_tab("Accounts".into());
+    phone.picture();
+    // It is further down the page than such a screen shows.
+    let inner = WindowInner::from_pub(phone.app.window());
+    let _ = ItemRc::new_root(inner.component()).visit_descendants(|item| {
+        let label = item.accessible_string_property(AccessibleStringProperty::Label);
+        if label.as_deref() != Some("Add Gmail") {
+            return ControlFlow::Continue(());
+        }
+        item.accessible_action(&AccessibilityAction::Default);
+        ControlFlow::Break(())
+    });
+    phone.picture();
+    let link = phone.place_of("How to get an app password");
+    let fields = phone.scrolls_in("Email address");
+    assert!(
+        link.end <= fields.min_y(),
+        "the link at {link:?} is above the fields in {fields:?}"
+    );
+    stays_above("Google app password");
+    assert_eq!(phone.app.get_account_password(), "a");
     phone.app.hide().unwrap();
 }
 

@@ -909,6 +909,8 @@ export component FloatingActionButton inherits IconButton {
 export component TextLink inherits Rectangle {
     in property <string> text;
     out property <bool> focus-visible: keyboard.focus-visible;
+    // How far in the link its words start, to line them up with a text.
+    out property <length> words-x: face.words-x;
     callback clicked;
 
     width: face.width;

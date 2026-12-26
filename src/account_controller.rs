@@ -63,7 +63,7 @@ fn gmail_mail_transport(address: &str, protocol: MailProtocol) -> Option<Account
 }
 
 /// The same fixed TLS endpoints for address-based suggestions and for
-/// someone who explicitly chose Gmail on the welcome screen.
+/// someone who chose Gmail on the welcome screen or in Settings.
 pub(super) fn gmail_imap_config(address: &str) -> AccountConfig {
     let servers = &flectar_mail_core::accounts::providers::GMAIL;
     AccountConfig {
@@ -85,6 +85,15 @@ pub(super) fn gmail_imap_config(address: &str) -> AccountConfig {
         smtp_port: servers.smtp_port,
         settings: flectar_mail_core::models::AccountSettings::new(servers.connection()),
     }
+}
+
+/// Whether `address` is an account here that signed in through Google, which
+/// a password can't take over.
+pub(super) fn signed_in_through_google(configs: &[AccountConfig], address: &str) -> bool {
+    configs.iter().any(|config| {
+        config.provider == Provider::Gmail
+            && flectar_mail_core::accounts::same_mailbox(&config.email, address)
+    })
 }
 
 /// The servers to fill in for a new manual account. The user's other
@@ -1236,6 +1245,20 @@ mod mail_transport_suggestion_tests {
         );
         assert!(suggested_mail_transport(&[], "someone@gmail.com", MailProtocol::Pop3).is_none());
         assert!(suggested_mail_transport(&[], "someone@gmail.co", MailProtocol::Imap).is_none());
+    }
+
+    #[test]
+    fn an_account_signed_in_through_google_is_known_by_its_address() {
+        let mut google = config(1, "jane.doe@gmail.com", "", "");
+        google.provider = Provider::Gmail;
+        let own_domain = config(2, "jane@example.com", "imap.gmail.com", "smtp.gmail.com");
+        let configs = [google, own_domain];
+        assert!(signed_in_through_google(
+            &configs,
+            " JaneDoe@googlemail.com "
+        ));
+        assert!(!signed_in_through_google(&configs, "jane@example.com"));
+        assert!(!signed_in_through_google(&configs, "jane@gmail.com"));
     }
 
     #[test]
