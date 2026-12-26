@@ -94,6 +94,7 @@ pub mod smtp;
 pub mod start_over;
 pub mod sync;
 mod template_from_message;
+pub mod tasks;
 mod text_encoding;
 mod transfer;
 pub mod translate;
@@ -2373,7 +2374,7 @@ impl Core {
         // or a stalled startup).
         {
             let core = core.clone();
-            tokio::spawn(async move {
+            tasks::spawn_with(|| async move {
                 events::sync_diagnostic("startup_wait", None, "waiting_for_ui");
                 tokio::select! {
                     _ = core.ui_ready.notified() => {}
@@ -2454,7 +2455,7 @@ impl Core {
         // by a marker row so it never repeats (preserved across reroute_all).
         {
             let c = core.clone();
-            tokio::spawn(async move {
+            tasks::spawn_with(|| async move {
                 let (marker, has_threads, auto) =
                     c.db.read(|conn| {
                         let s = repo::settings::get(conn)?;
@@ -2501,27 +2502,27 @@ impl Core {
         // the sync loop.
         {
             let c = core.clone();
-            tokio::spawn(async move { c.ai_router_loop().await });
+            tasks::spawn_with(|| async move { c.ai_router_loop().await });
         }
 
         // Verification codes past a message's preview reach the list without
         // the message being opened.
         {
             let c = core.clone();
-            tokio::spawn(async move { c.code_body_loop().await });
+            tasks::spawn_with(|| async move { c.code_body_loop().await });
         }
 
         // JMAP shared mailboxes come and go as their servers share them.
         {
             let c = core.clone();
-            tokio::spawn(async move { c.shared_mailboxes_loop().await });
+            tasks::spawn_with(|| async move { c.shared_mailboxes_loop().await });
         }
 
         // Copies and moves of mail to other accounts, including those a
         // restart interrupted.
         {
             let c = core.clone();
-            tokio::spawn(async move { c.transfer_loop().await });
+            tasks::spawn_with(|| async move { c.transfer_loop().await });
         }
 
         // Conversations archived with the answer to them follow that answer.
@@ -2533,41 +2534,41 @@ impl Core {
         // Calendar mail that a JMAP server was to send and refused to.
         {
             let c = core.clone();
-            tokio::spawn(async move { c.calendar_mail_loop().await });
+            tasks::spawn_with(|| async move { c.calendar_mail_loop().await });
         }
 
         // Attachments of accounts set to download everything (#253).
         {
             let c = core.clone();
-            tokio::spawn(async move { c.prefetch_loop().await });
+            tasks::spawn_with(|| async move { c.prefetch_loop().await });
         }
 
         // Flectar Mail Sync, when this device has it on.
         {
             let c = core.clone();
-            tokio::spawn(async move { c.device_sync_loop().await });
+            tasks::spawn_with(|| async move { c.device_sync_loop().await });
         }
 
         // The accounts check for mail as soon as the network is back.
-        tokio::spawn(core.clone().connectivity_loop());
+        tasks::spawn_with(|| core.clone().connectivity_loop());
 
         // Trash and Junk emptied of what sat there too long, as the user set,
         // and finished actions forgotten after a week.
         {
             let c = core.clone();
-            tokio::spawn(async move { c.cleanup_loop().await });
+            tasks::spawn_with(|| async move { c.cleanup_loop().await });
         }
 
         // Kept bodies of HTML mail read again after the upgrade to step 086.
         {
             let c = core.clone();
-            tokio::spawn(async move { c.html_bodies_loop().await });
+            tasks::spawn_with(|| async move { c.html_bodies_loop().await });
         }
 
         // Mail indexed again for search after the upgrade to step 120.
         {
             let c = core.clone();
-            tokio::spawn(async move { c.index_again_loop().await });
+            tasks::spawn_with(|| async move { c.index_again_loop().await });
         }
 
         Ok(core)

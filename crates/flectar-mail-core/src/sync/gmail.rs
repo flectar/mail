@@ -6339,21 +6339,25 @@ pub(super) fn spawn(
     let (signal_tx, signal_rx) = mpsc::channel(1);
     vec![
         // Bodies downloaded ahead of time, so opening mail doesn't wait.
-        crate::net::timeouts::spawn(prefetch::run(
-            ctx.clone(),
-            config.clone(),
-            settings_rx.clone(),
-            prefetch_rx,
-        )),
+        crate::net::timeouts::spawn_with(|| {
+            prefetch::run(
+                ctx.clone(),
+                config.clone(),
+                settings_rx.clone(),
+                prefetch_rx,
+            )
+        }),
         // New mail in seconds: Gmail's IMAP IDLE wakes the sync (#677).
-        crate::net::timeouts::spawn(idle::run(
-            ctx.clone(),
-            config.clone(),
-            settings_rx.clone(),
-            signed_in_rx,
-            signal_tx,
-        )),
-        crate::net::timeouts::spawn(async move {
+        crate::net::timeouts::spawn_with(|| {
+            idle::run(
+                ctx.clone(),
+                config.clone(),
+                settings_rx.clone(),
+                signed_in_rx,
+                signal_tx,
+            )
+        }),
+        crate::net::timeouts::spawn_with(|| async move {
             let wakes = Wakes {
                 prefetch: prefetch_tx,
                 signed_in: signed_in_tx,
@@ -6362,7 +6366,7 @@ pub(super) fn spawn(
             };
             run_actor(actor_ctx, actor_config, rx, settings_rx, wakes).await
         }),
-        crate::net::timeouts::spawn(async move { run_reader(ctx, config, body_rx).await }),
+        crate::net::timeouts::spawn_with(|| async move { run_reader(ctx, config, body_rx).await }),
     ]
 }
 
