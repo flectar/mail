@@ -79,7 +79,7 @@ contributors and used under its `MIT` option. It retains its license texts in
 [`crates/softbuffer/LICENSE-MIT`](crates/softbuffer/LICENSE-MIT) and
 [`crates/softbuffer/LICENSE-APACHE`](crates/softbuffer/LICENSE-APACHE). The
 upstream source is <https://github.com/rust-windowing/softbuffer>. The source
-checksum, the patch, and its removal condition are documented in
+checksum, the patches, and their removal conditions are documented in
 [`patches/softbuffer/README.md`](patches/softbuffer/README.md).
 
 ## smithay-clipboard

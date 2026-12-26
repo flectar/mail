@@ -2583,6 +2583,7 @@ dependencies = [
  "sha2 0.10.9",
  "slint",
  "slint-build",
+ "softbuffer",
  "stylo",
  "stylo_traits",
  "swash",
