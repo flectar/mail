@@ -4383,8 +4383,8 @@ export component MailReadingPane inherits FocusScope {
                     }
                 }
 
-                RenderingInfoDialog {
-                    open <=> root.rendering_info_open;
+                if root.rendering_info_open : RenderingInfoDialog {
+                    closed => { root.rendering_info_open = false; }
                     shown: root.shown;
                     compact: root.compact;
                     x: 0px;
