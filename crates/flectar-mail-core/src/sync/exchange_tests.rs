@@ -10,6 +10,7 @@ use crate::models::{
     AccountSettings, ActionKind, ActionParams, AuthKind, CheckInterval, ConnectionSecurity,
     MailConnectionSettings, MailHistory, Provider,
 };
+use rusqlite::functions::FunctionFlags;
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::sync::broadcast;
@@ -363,16 +364,30 @@ impl<T> Fixture<T> {
 
     /// Goes on with `work` until it has a queued action in hand.
     async fn has_one_in_hand(&self, mut work: Pin<&mut impl Future>) {
-        loop {
-            // It only goes on while it is polled.
-            assert!(futures::poll!(work.as_mut()).is_pending());
-            // What it asked to be written until now is.
-            self.ctx.db.write(|_| Ok(())).await.unwrap();
-            let states = self.unfinished().await;
-            if states.iter().any(|(_, state, _)| state == "inflight") {
-                return;
-            }
+        let (claimed, mut in_hand) = mpsc::unbounded_channel();
+        let (go_on, held) = std::sync::mpsc::channel::<()>();
+        // The database stands still as the worker claims the action, so that
+        // the worker gets no further until this has heard of it.
+        let hold = self.ctx.db.write(|conn| {
+            let flags = FunctionFlags::SQLITE_UTF8;
+            conn.create_scalar_function("hold", 0, flags, move |_| {
+                let _ = claimed.send(());
+                let _ = held.recv();
+                Ok(0)
+            })?;
+            Ok(conn.execute_batch(
+                "CREATE TEMP TRIGGER IF NOT EXISTS claimed AFTER UPDATE OF state ON pending_actions
+                 WHEN NEW.state = 'inflight' BEGIN SELECT hold(); END",
+            )?)
+        });
+        hold.await.unwrap();
+        tokio::select! {
+            _ = &mut work => panic!("the worker had nothing in hand"),
+            _ = in_hand.recv() => {}
         }
+        // From here on nothing is held. The worker only goes on while it is
+        // polled, so what the test does next comes first.
+        drop(go_on);
     }
 
     /// The user sends the draft `id`.
