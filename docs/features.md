@@ -502,6 +502,12 @@ device keeps its own choice.
 
 ## Mailboxes in the sidebar
 
+On a computer, drag the sidebar's edge to make it wider or narrower. Mail,
+Calendar, Contacts and Files share the width, and it's the same the next time
+you open the app. Double-click the edge to go back to the usual width. With the
+keyboard, press **Tab** until the edge is highlighted, then use the left and
+right arrow keys.
+
 Starred, Snoozed, Sent, Scheduled, Archive, Spam, Trash and Drafts each show in
 the sidebar when you choose. **Show in sidebar** in a mailbox's menu offers
 **Always**, **If not empty**, which shows it only while it holds mail, and
