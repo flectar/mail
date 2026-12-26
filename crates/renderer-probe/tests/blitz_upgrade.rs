@@ -3798,3 +3798,50 @@ fn a_turned_tall_image_shows_nothing_between_its_strips() {
         }
     }
 }
+
+#[test]
+fn a_tall_image_is_not_decoded_for_a_closed_document() {
+    let limits = blitz_dom::net::ImageDecodeLimits {
+        target_pixels: 1000,
+        ..decode_limits()
+    };
+    let png = encoded(
+        image::ImageFormat::Png,
+        image::DynamicImage::new_rgb8(8, 2000),
+    );
+    for close in [false, true] {
+        let images = std::sync::Arc::new(HeldImages::default());
+        let abort = blitz_traits::net::AbortController::default();
+        let mut doc = HtmlDocument::from_html(
+            "<img id='target' src='https://cdn.example/tall'>\
+             <p style='background:url(https://cdn.example/bg.png)'></p>",
+            DocumentConfig {
+                viewport: Some(Viewport::new(100, 100, 1.0, ColorScheme::Light)),
+                net_provider: Some(images.clone()),
+                image_decode_limits: Some(limits),
+                abort_signal: Some(abort.signal.clone()),
+                ..Default::default()
+            },
+        );
+        doc.resolve(0.0);
+        if close {
+            abort.abort();
+        }
+        let held: Vec<_> = images.0.lock().unwrap().drain(..).collect();
+        assert_eq!(held.len(), 2);
+        for (url, handler) in held {
+            handler.bytes(url, blitz_traits::net::Bytes::copy_from_slice(&png));
+        }
+        doc.resolve(0.0);
+        let image = doc.query_selector("#target").unwrap().unwrap();
+        let image = doc.get_node(image).unwrap().element_data().unwrap();
+        assert_eq!(image.raster_image_data().is_none(), close);
+        let paragraph = doc.query_selector("p").unwrap().unwrap();
+        let paragraph = doc.get_node(paragraph).unwrap().element_data().unwrap();
+        let background = paragraph.background_images[0].as_ref().unwrap();
+        assert_eq!(
+            !matches!(background.image, blitz_dom::node::ImageData::Raster(_)),
+            close
+        );
+    }
+}
