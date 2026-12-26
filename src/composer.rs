@@ -136,6 +136,11 @@ pub(super) struct ComposeSession {
     contact_lookup: company_directory::Lookup,
     /// The translation the Translate dialog waits for.
     translation: RefCell<Option<tokio::task::AbortHandle>>,
+    /// Google Translate makes that translation.
+    google_translates: Cell<bool>,
+    /// What Google Translate wrote for this message. Its badge shows while one of them stands
+    /// in the message as it came.
+    google_translations: RefCell<Vec<String>>,
     pub(super) intent: RefCell<ComposeIntent>,
     /// Keeps the saved draft this composer edits open, so that the files it
     /// opened stay for its own save when an agent replaces them (#1023).
@@ -1038,6 +1043,7 @@ fn copy_composer(from: &ComposerUi<'_>, to: &ComposerUi<'_>) {
     to.set_plain_text(from.get_plain_text());
     to.set_translate_shown(from.get_translate_shown());
     to.set_translate_with_google(from.get_translate_with_google());
+    to.set_google_translations(from.get_google_translations());
     to.set_translate_choices(from.get_translate_choices());
     to.set_translate_index(from.get_translate_index());
     to.set_improve_shown(from.get_improve_shown());
@@ -1248,6 +1254,8 @@ impl Composers {
             contacts: RefCell::default(),
             contact_lookup: company_directory::Lookup::default(),
             translation: RefCell::default(),
+            google_translates: Cell::new(false),
+            google_translations: RefCell::default(),
             intent: RefCell::default(),
             draft_hold: RefCell::default(),
             kept: kept::Kept::default(),
@@ -2439,6 +2447,8 @@ impl ComposeSession {
         ui.set_translate_open(false);
         self.end_translation();
         ui.set_translating(false);
+        self.google_translations.borrow_mut().clear();
+        ui.set_google_translations(0);
         ui.set_improve_shown(crate::ai_features::ready());
         ui.set_ai_prompts(crate::ai_features::prompt_names());
         ui.set_improving(false);
@@ -2524,8 +2534,10 @@ impl ComposeSession {
         *self.host.borrow_mut() = window_host;
         self.connect();
         let opened_draft = self.opened_draft.borrow_mut().take();
+        let google_translations = self.google_translations.take();
         self.clear_fields(&main);
         *self.opened_draft.borrow_mut() = opened_draft;
+        *self.google_translations.borrow_mut() = google_translations;
         main.ui().set_open(false);
         #[cfg(desktop)]
         self.show_window();
@@ -3063,6 +3075,11 @@ impl ComposeSession {
             if let Some(session) = weak.upgrade() {
                 session.translate(index, &body, anchor, cursor);
             }
+        });
+        let weak = self.reference();
+        ui.on_google_translation_stands(move |body| {
+            weak.upgrade()
+                .is_some_and(|session| session.google_translation_stands(&body))
         });
         let weak = self.reference();
         ui.on_translate_cancelled(move || {
@@ -4013,6 +4030,8 @@ impl ComposeSession {
         ui.set_translate_failure("".into());
         ui.set_translate_detail("".into());
         crate::translation::remember_draft_target(&target);
+        self.google_translates
+            .set(crate::translation::with_google());
         let html = crate::rich_compose::without_copied_mark(&html).to_owned();
         let task = composers.runtime.spawn(async move {
             if plain {
@@ -4036,6 +4055,32 @@ impl ComposeSession {
         {
             self.end_translation();
         }
+    }
+
+    /// Remembers what Google wrote, all but the first `before` and the last `after` bytes.
+    fn keep_google_translation(&self, ui: &ComposerUi<'_>, before: usize, after: usize) {
+        let written = {
+            let document = self.document.borrow();
+            let text = document.text();
+            text.get(before..text.len().saturating_sub(after))
+                .map(|written| written.trim().to_owned())
+        };
+        let Some(written) = written.filter(|written| !written.is_empty()) else {
+            return;
+        };
+        let count = {
+            let mut translations = self.google_translations.borrow_mut();
+            translations.push(written);
+            translations.len()
+        };
+        ui.set_google_translations(i32::try_from(count).unwrap_or(i32::MAX));
+    }
+
+    fn google_translation_stands(&self, body: &str) -> bool {
+        self.google_translations
+            .borrow()
+            .iter()
+            .any(|written| body.contains(written.as_str()))
     }
 
     /// The Translate dialog closed. A result that is already on its way
@@ -4093,6 +4138,10 @@ impl ComposeSession {
             return;
         };
         let mut went_in = true;
+        let (before, after) = {
+            let document = self.document.borrow();
+            (range.start, document.text().len().saturating_sub(range.end))
+        };
         self.change_elsewhere(range, || {
             self.document.borrow_mut().update_selection(start, end);
             if plain {
@@ -4107,6 +4156,9 @@ impl ComposeSession {
             return;
         }
         ui.set_translate_open(false);
+        if self.google_translates.get() {
+            self.keep_google_translation(&ui, before, after);
+        }
         self.text_replaced();
         if self.making_waiting.get() {
             ui.set_notice(
@@ -6713,6 +6765,51 @@ mod tests {
         let (task, _) = translate();
         session.dispose();
         ends(task);
+    }
+
+    /// Google's badge stands under the text for as long as what Google wrote is in it as it came:
+    /// through words before it, undo and redo and a window of its own, and not in the next message.
+    #[test]
+    fn google_s_badge_stays_while_its_translation_does() {
+        let setup = setup();
+        setup.app.invoke_open_compose("ana@example.test".into());
+        let session = setup.composers.in_app().unwrap();
+        let shown = || {
+            let host = session.host().unwrap();
+            let ui = host.ui();
+            ui.get_google_translations() > 0 && ui.invoke_google_translation_stands(ui.get_body())
+        };
+        let translate = |range, by_google, text: &str| {
+            let task: tokio::task::JoinHandle<Result<String, flectar_mail_core::error::CoreError>> =
+                setup._runtime.spawn(std::future::pending());
+            session.translation.replace(Some(task.abort_handle()));
+            session.google_translates.set(by_google);
+            let revision = session.document.borrow().revision();
+            session.translated(task.id(), revision, range, true, Ok(Ok(text.into())));
+        };
+        session.edit(|document| document.load("Hallo Ana", 0, 0));
+
+        translate(0..9, false, "Hello Ana");
+        assert!(!shown());
+        session.edit(|document| document.load("Liebe Ana\nBis bald", 0, 0));
+        translate(10..18, true, "See you soon");
+        assert_eq!(session.document.borrow().text(), "Liebe Ana\nSee you soon");
+        assert!(shown());
+
+        session.edit(|document| document.replace_word(0..5, "Dear"));
+        assert!(shown());
+        session.edit(|document| document.replace_word(17..21, "later"));
+        assert_eq!(session.document.borrow().text(), "Dear Ana\nSee you later");
+        assert!(!shown());
+        session.edit(|document| document.history("undo").unwrap());
+        assert!(shown());
+
+        setup.app.global::<ComposerUi>().invoke_pop_out();
+        assert!(matches!(session.host().unwrap(), HostRef::Window(_)));
+        assert!(shown());
+
+        session.clear_fields(&session.host().unwrap());
+        assert!(!shown());
     }
 
     #[test]

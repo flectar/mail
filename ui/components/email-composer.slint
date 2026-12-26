@@ -13,6 +13,7 @@ import { DiscardQuestion } from "../dialogs/discard-question.slint";
 import { UnsavedChanges, UnsavedForm } from "../unsaved-changes.slint";
 import { TypeScale } from "../typography.slint";
 import { MenuCommands } from "../shortcuts.slint";
+import { GoogleTranslateBadge } from "../translation.slint";
 import { ConfirmationDialog } from "confirmation-dialog.slint";
 import { IconButton } from "controls.slint";
 import { AppTheme, ControlMetrics, LayoutMetrics, MotionSettings } from "../design-system.slint";
@@ -204,6 +205,8 @@ export component EmailComposer inherits Rectangle {
     // app closes the dialog once the translation is in.
     in property <bool> translate-shown: false;
     in property <bool> translate-with-google: false;
+    // The message has a translation by Google that nobody changed.
+    in property <bool> translated-by-google: false;
     in property <[string]> translate-choices: [];
     in-out property <int> translate-index: 0;
     in-out property <bool> translate-open: false;
@@ -1604,6 +1607,15 @@ export component EmailComposer inherits Rectangle {
         }
 
         notes := VerticalLayout {
+            // Under the text it belongs to.
+            if root.translated-by-google : Rectangle {
+                height: google-badge.height + 2 * (root.short ? 4px : google-badge.clear-space);
+                google-badge := GoogleTranslateBadge {
+                    x: 18px;
+                    y: (parent.height - self.height) / 2;
+                }
+            }
+
             if !root.signature-mode && !root.short : ComposerAttachments {
                 compact: root.compact;
                 attachments: root.attachments;
