@@ -197,6 +197,13 @@ fn editor_opens_for_every_place_with_its_buttons_inside() {
         let editor = open_editor(&ui).expect("the editor opens with a note");
         let shown = labelled_in(&editor, note).expect("the note is in the editor");
         assert!(shown.is_visible(), "the note shows at {width}x{height}");
+        // Screen readers say it as it comes.
+        assert_eq!(
+            shown
+                .accessible_string_property(AccessibleStringProperty::LiveRegion)
+                .as_deref(),
+            Some("polite")
+        );
         let bottom = shown.map_to_window(shown.geometry().origin).y + shown.geometry().height();
         let heading = labelled_in(&editor, "When new mail meets").unwrap();
         let conditions = heading.map_to_window(heading.geometry().origin).y;
