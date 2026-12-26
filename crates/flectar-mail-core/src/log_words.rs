@@ -147,6 +147,9 @@ const PHRASES: &[&str] = &[
     "sign-in was refused",
     "sign-in cancelled",
     "sign-in was cancelled",
+    "didn't let this app reach",
+    "date or time is wrong",
+    "came back without an answer",
     // Limits and refusals.
     "too many simultaneous connections",
     "too many connections",
@@ -612,6 +615,18 @@ mod tests {
             (
                 "auth failed: sign-in was cancelled",
                 "auth, sign-in was cancelled",
+            ),
+            (
+                "auth failed: Google didn't let this app reach your mail; sign in again and allow access to Gmail on Google's page",
+                "auth, didn't let this app reach",
+            ),
+            (
+                "auth failed: this device's date or time is wrong; set it and sign in again",
+                "auth, date or time is wrong",
+            ),
+            (
+                "auth failed: the sign-in page came back without an answer; try again",
+                "auth, came back without an answer",
             ),
             ("imap error: Hallo Welt", "imap, other"),
             ("Ana's holiday plans", "other"),
