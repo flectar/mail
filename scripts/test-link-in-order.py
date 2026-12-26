@@ -36,6 +36,27 @@ fn main() {
 }
 """
 
+# A crate that another one repeats, as generic code is repeated in each crate
+# that uses it.
+REPEATED = """
+pub static NAMED: [&str; 2] = ["one", "two"];
+#[inline(never)]
+pub fn named() -> usize { NAMED.as_ptr() as usize }
+#[inline(never)]
+pub fn unnamed(n: usize) -> usize { ["three", "four"][std::hint::black_box(n) & 1].len() }
+#[inline(never)]
+pub fn table() -> &'static [&'static str; 2] { &["five", "six"] }
+"""
+
+COMPARED = """
+fn main() {
+    println!("{}", first::unnamed as *const () as usize == second::unnamed as *const () as usize);
+    println!("{}", std::ptr::eq(first::table(), second::table()));
+    println!("{}", first::named() == second::named());
+    assert_eq!(first::unnamed(0) + second::unnamed(1), 9);
+}
+"""
+
 RECORDING = """
 ob=(1) /usr/lib/libc.so.6
 fn=(1) malloc
@@ -144,6 +165,23 @@ class LinkTests(unittest.TestCase):
         if platform.machine() == "x86_64":
             options = ("-C", f"linker={self.script}", "-C", "linker-features=-lld")
             self.assertEqual(self.build(*options)[0], wanted)
+
+    def test_what_is_equal_is_kept_once_but_statics_stay_apart(self):
+        options = ["-O", "-C", "codegen-units=1", "-C", "symbol-mangling-version=v0"]
+        crates = []
+        for name in "first", "second":
+            library = self.root / f"lib{name}.rlib"
+            source = self.root / f"{name}.rs"
+            source.write_text(REPEATED)
+            subprocess.run(["rustc", *options, "--crate-type=rlib", "-o", library, source], check=True)
+            crates += ["--extern", f"{name}={library}"]
+        self.source.write_text(COMPARED)
+        self.used.write_text("main")
+        program = self.output / "program"
+        linker = ["-C", "lto=thin", "-C", f"linker={self.script}", "-A", "linker_messages"]
+        subprocess.run(["rustc", *options, *crates, *linker, "-o", program, self.source], check=True)
+        said = subprocess.run([program], check=True, capture_output=True, text=True).stdout.split()
+        self.assertEqual(said, ["true", "true", "false"])
 
     def test_ci_asks_for_a_new_list_and_fails_once_half_of_it_is_gone(self):
         words, names = self.build()
