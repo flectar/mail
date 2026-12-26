@@ -8,19 +8,14 @@
 //! in `screenshot_frameless`, so the images follow the shipping layout.
 //!
 //! The module is part of a build that can take its look's pictures: the
-//! script refuses the others before it builds them. The Windows-style look's
-//! are photographs of the released app (`scripts/photographs`).
+//! script refuses the others before it builds them. The Windows-style and the
+//! Apple-style look's are photographs of the released app
+//! (`scripts/photographs`).
 //!
 //! - Omarchy's look is the default build's on Linux. It shows two of the
 //!   themes Omarchy ships, read from a directory laid out as Omarchy keeps
 //!   the theme in use, through the code that follows the system's (`look`).
 //! - The Material-style look's font and icons are built in.
-//! - The Apple-style look's font is the system's and its icons are the
-//!   system's symbols, which reach the window as at startup (`look::apple`).
-//!   macOS draws the window's buttons, which `screenshot_frameless` paints,
-//!   and the sidebar has the color it shows where AppKit doesn't draw it. The
-//!   iPhone's pictures are taken on the Mac too, in a window that is told it
-//!   runs on an iPhone.
 use super::*;
 use screenshot_fixture::ScreenshotWindow;
 use std::path::Path;
@@ -29,9 +24,9 @@ const SCALE: f32 = 2.0;
 const WIDTH: u32 = 1320;
 const HEIGHT: u32 = 800;
 /// The phone of the other screenshots.
-#[cfg(any(feature = "look-material", system_symbols))]
+#[cfg(feature = "look-material")]
 const PHONE_WIDTH: u32 = 390;
-#[cfg(any(feature = "look-material", system_symbols))]
+#[cfg(feature = "look-material")]
 const PHONE_HEIGHT: u32 = 844;
 
 #[test]
@@ -53,19 +48,11 @@ fn show_message(screen: &ScreenshotWindow) {
     screenshot_email::show(&screen.app, SCALE);
 }
 
-/// The frame around the window: the app's own as it draws it on `platform`,
-/// or none where the system draws the frame or has no frames.
-fn frame(app: &AppWindow, platform: Option<&str>) {
+/// Draw no frame around the window: the system draws it, or has none.
+fn without_frame(app: &AppWindow) {
     let chrome = app.global::<WindowChrome>();
-    let preference = match platform {
-        Some(platform) => {
-            chrome.set_platform(platform.into());
-            "integrated"
-        }
-        None => "system",
-    };
-    chrome.set_preference(preference.into());
-    chrome.set_integrated(platform.is_some());
+    chrome.set_preference("system".into());
+    chrome.set_integrated(false);
 }
 
 /// The `colors.toml` of two themes Omarchy ships, as they are in its
@@ -128,7 +115,7 @@ color15 = "#6c6f85"
 #[cfg(all(linux_desktop, look_flectar))]
 fn pictures(screen: &ScreenshotWindow, out: &Path) {
     let app = &screen.app;
-    frame(app, None);
+    without_frame(app);
     // The theme is followed on this runtime, which nothing drives here: the
     // look is shown again for the second theme instead.
     let runtime = tokio::runtime::Builder::new_current_thread()
@@ -171,7 +158,7 @@ fn pictures(screen: &ScreenshotWindow, out: &Path) {
 #[cfg(feature = "look-material")]
 fn pictures(screen: &ScreenshotWindow, out: &Path) {
     let app = &screen.app;
-    frame(app, None);
+    without_frame(app);
     // The mobile app checks mail by pulling the list down.
     app.global::<AppIcon>().set_platform("android".into());
     for theme in ["light", "dark"] {
@@ -187,55 +174,6 @@ fn pictures(screen: &ScreenshotWindow, out: &Path) {
         screen
             .capture(PHONE_WIDTH, PHONE_HEIGHT)
             .save(out.join(format!("material-mobile-{theme}.png")))
-            .unwrap();
-    }
-}
-
-/// The Apple-style look on a Mac, and as an iPhone shows it. The symbols and
-/// the font are the same on both.
-#[cfg(system_symbols)]
-fn pictures(screen: &ScreenshotWindow, out: &Path) {
-    let app = &screen.app;
-    look::apple::show(app);
-    frame(app, Some("macos"));
-    for theme in ["light", "dark"] {
-        app.set_theme_mode(theme.into());
-        show_message(screen);
-        let mut image = screen.capture(WIDTH, HEIGHT);
-        screenshot_frameless::paint_traffic_lights(app, &mut image);
-        image.save(out.join(format!("apple-{theme}.png"))).unwrap();
-    }
-    // The interface asks which system it runs on once for each window, and
-    // the answer belongs to a thread, as Slint's windows do.
-    std::thread::scope(|scope| {
-        scope.spawn(|| iphone_pictures(out)).join().unwrap();
-    });
-}
-
-/// The look with an iPhone's own sizes and colors, and with the text size a
-/// new iPhone has.
-#[cfg(system_symbols)]
-fn iphone_pictures(out: &Path) {
-    use i_slint_core::{
-        OPERATING_SYSTEM_OVERRIDE, items::OperatingSystemType, lengths::LogicalLength,
-        window::WindowInner,
-    };
-    OPERATING_SYSTEM_OVERRIDE.set(Some(OperatingSystemType::Ios));
-    let screen = ScreenshotWindow::new(SCALE);
-    let app = &screen.app;
-    WindowInner::from_pub(app.window())
-        .context()
-        .set_platform_default_font_size(Some(LogicalLength::new(17.0)));
-    look::apple::show(app);
-    // An iPhone's app has no window frame, and checks mail by pulling the
-    // list down.
-    frame(app, None);
-    app.global::<AppIcon>().set_platform("ios".into());
-    for theme in ["light", "dark"] {
-        app.set_theme_mode(theme.into());
-        screen
-            .capture(PHONE_WIDTH, PHONE_HEIGHT)
-            .save(out.join(format!("apple-mobile-{theme}.png")))
             .unwrap();
     }
 }

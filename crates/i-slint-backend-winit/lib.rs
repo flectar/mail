@@ -137,6 +137,8 @@ mod renderer {
 
 #[cfg(enable_accesskit)]
 mod accesskit;
+#[cfg(enable_accesskit)]
+mod accesskit_pace;
 #[cfg(muda)]
 mod muda;
 #[cfg(xdg_desktop_settings)]

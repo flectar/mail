@@ -84,8 +84,16 @@ fn refused(status: StatusCode) -> CoreError {
         status if status.is_client_error() && status != StatusCode::REQUEST_TIMEOUT => {
             CoreError::ExchangeRefused(format!("Microsoft Graph refused the request ({status})"))
         }
-        status => CoreError::Network(format!("Microsoft Graph request failed ({status})")),
+        status => CoreError::Network(format!("{ANSWERED}{status})")),
     }
+}
+
+const ANSWERED: &str = "Microsoft Graph request failed (";
+
+/// Whether a network error is an answer of the server, which has its status,
+/// and not a request that got none.
+pub(crate) fn is_answer(reason: &str) -> bool {
+    reason.starts_with(ANSWERED)
 }
 
 impl Mail {

@@ -118,7 +118,7 @@ pub(super) async fn sync_calendars(core: &Core) {
     if !RAISING.load(Ordering::Acquire) {
         return;
     }
-    if tokio::time::timeout(SYNC_LIMIT, core.sync_calendars_now())
+    if tokio::time::timeout(SYNC_LIMIT, core.check_calendars_now())
         .await
         .is_err()
     {

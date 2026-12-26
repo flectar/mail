@@ -1,4 +1,5 @@
-import { VerticalBox, HorizontalBox } from "std-widgets.slint";
+import { VerticalBox } from "std-widgets.slint";
+import { ActionButtons } from "action-buttons.slint";
 import { Button } from "button.slint";
 import { LineEdit } from "controls.slint";
 import { AppTheme, ControlMetrics, LayoutMetrics } from "../design-system.slint";
@@ -79,38 +80,44 @@ export component OAuthBrowserHelp inherits VerticalBox {
             text: root.launch-failed ? @tr("Flectar Mail could not reach the system browser from this app environment. Open the link again or copy it into a browser on this device.") : @tr("Open the sign-in page again or copy its link into a browser on this device.");
             color: AppTheme.secondary; font-size: TypeScale.caption; wrap: word-wrap; height: self.preferred-height;
         }
-        HorizontalBox {
-            height: 32px;
-            padding: 0px;
-            spacing: 8px;
-            Button { text: @tr("Open browser"); clicked => { root.retry(); } }
-            Button { text: @tr("Copy sign-in link"); clicked => { root.copy-link(); } }
-        }
-        if root.takes-address : Text {
-            text: @tr("If the final browser page says localhost can’t be reached, copy its full address and paste it below.");
-            color: AppTheme.secondary; font-size: TypeScale.caption; wrap: word-wrap; height: self.preferred-height;
-        }
-        if root.takes-address : LineEdit {
-            height: LayoutMetrics.medium-control-height;
-            input-label: @tr("Final browser address");
-            placeholder-text: @tr("Final localhost address");
-            text <=> root.redirect-address;
-            accepted(value) => {
-                if value != "" {
-                    root.redirect-address = "";
-                    root.submit-redirect(value);
-                }
+        ActionButtons {
+            actions: [
+                { text: @tr("Open browser"), primary: false, enabled: true },
+                { text: @tr("Copy sign-in link"), primary: false, enabled: true },
+            ];
+            clicked(index) => {
+                if index == 0 { root.retry(); } else { root.copy-link(); }
             }
         }
-        if root.takes-address : Button {
-            height: LayoutMetrics.small-control-height;
-            text: @tr("Finish sign-in");
-            primary: root.redirect-address != "";
-            enabled: root.redirect-address != "";
-            clicked => {
-                let address = root.redirect-address;
-                root.redirect-address = "";
-                root.submit-redirect(address);
+        if root.takes-address : VerticalBox {
+            padding: 0px;
+            spacing: 8px;
+            Text {
+                text: @tr("If the final browser page says localhost can’t be reached, copy its full address and paste it below.");
+                color: AppTheme.secondary; font-size: TypeScale.caption; wrap: word-wrap; height: self.preferred-height;
+            }
+            address-field := LineEdit {
+                height: LayoutMetrics.medium-control-height;
+                input-label: @tr("Final browser address");
+                placeholder-text: @tr("Final localhost address");
+                text <=> root.redirect-address;
+                accepted(value) => {
+                    if value != "" {
+                        root.redirect-address = "";
+                        root.submit-redirect(value);
+                    }
+                }
+            }
+            Button {
+                height: LayoutMetrics.small-control-height;
+                text: @tr("Finish sign-in");
+                primary: address-field.has-text;
+                enabled: address-field.has-text;
+                clicked => {
+                    let address = root.redirect-address;
+                    root.redirect-address = "";
+                    root.submit-redirect(address);
+                }
             }
         }
     }

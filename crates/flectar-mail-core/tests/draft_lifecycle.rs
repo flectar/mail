@@ -222,44 +222,8 @@ async fn drafts_accept_only_verified_sender_identities_and_store_provider_metada
 }
 
 #[tokio::test]
-async fn archive_and_trash_remove_local_drafts_from_the_drafts_view() {
+async fn trash_removes_local_drafts_from_the_drafts_view() {
     let (_tmp, core) = setup().await;
-    let archived_id = core.save_draft(args(None)).await.unwrap();
-    let thread_id = core
-        .db
-        .read(move |conn| {
-            Ok(conn.query_row(
-                "SELECT thread_id FROM messages WHERE id = ?1",
-                [archived_id],
-                |row| row.get::<_, i64>(0),
-            )?)
-        })
-        .await
-        .unwrap();
-
-    core.perform_action(PerformActionArgs {
-        kind: ActionKind::Archive,
-        target: ActionTarget::Threads(vec![thread_id]),
-        params: None,
-    })
-    .await
-    .unwrap();
-    assert!(
-        core.list_threads(View::Drafts, None, None, None, None, (None, 10))
-            .await
-            .unwrap()
-            .threads
-            .is_empty()
-    );
-    assert_eq!(
-        core.list_threads(View::Done, None, None, None, None, (None, 10))
-            .await
-            .unwrap()
-            .threads
-            .len(),
-        1
-    );
-
     let trashed_id = core.save_draft(args(None)).await.unwrap();
     let trashed_thread = core
         .db

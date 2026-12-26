@@ -1,9 +1,9 @@
+import { FormCard } from "../components/form-card.slint";
 import { LineEdit } from "../components/controls.slint";
 import { InputShield } from "../components/input-shield.slint";
 import { Select } from "../components/select.slint";
 import { AppTheme, LayoutMetrics } from "../design-system.slint";
 import { TypeScale } from "../typography.slint";
-import { FormCard } from "../components/form-card.slint";
 import { FormTitle } from "../look.slint";
 import { FormAnswers } from "../look-parts.slint";
 
@@ -41,140 +41,130 @@ export component FolderDialog inherits Rectangle {
     private property <bool> offers-location: root.offers-device && root.mode == "create" && root.item-kind == "folder";
 
     background: root.backdrop;
-    forward-focus: folder-name-input;
-    accessible-role: groupbox;
-    accessible-label: folder-heading.text;
-
-    init => { folder-name-input.focus(); }
 
     InputShield { }
 
-    FocusScope {
-        key-pressed(event) => {
-            if event.text == Key.Escape {
-                if !root.busy {
-                    root.cancel();
-                }
-                return accept;
-            }
-            reject
+    dialog-card := FormCard {
+        name: folder-heading.text;
+        // A new one is there to be named.
+        typing: root.mode == "create";
+        enter => { folder-name-input.focus(); }
+        leave => {
+            if !root.busy { root.cancel(); }
+        }
+        width: min(420px, parent.width - 32px);
+        height: min(self.form-height, parent.height - 16px);
+        // The message, the name field and why a change failed follow the
+        // heading, which grows with the platform font.
+        form-height: folder-answers.y + folder-answers.height + folder-answers.below;
+        form-foot: folder-answers.foot;
+        x: (parent.width - self.width) / 2;
+        y: (parent.height - self.height) / 2;
+        edge: root.ui-border-color;
+        flat: true;
+
+        folder-heading := FormTitle {
+            x: 22px;
+            y: 20px;
+            width: parent.width - 44px;
+            height: max(28px, self.preferred-height);
+            text: root.mode == "create" && root.item-kind == "label" ? @tr("New label")
+                : root.mode == "create" && root.item-kind == "address-book" ? @tr("New address book")
+                : root.mode == "create" && root.item-kind == "calendar" ? @tr("New calendar")
+                : root.mode == "create" ? @tr("New folder")
+                : root.mode == "rename" && root.item-kind == "label" ? @tr("Rename label")
+                : root.mode == "rename" && root.item-kind == "address-book" ? @tr("Rename address book")
+                : root.mode == "rename" && root.item-kind == "calendar" ? @tr("Rename calendar")
+                : @tr("Rename folder");
+            color: root.title-color;
+            overflow: elide;
         }
 
-        dialog-card := FormCard {
-            width: min(420px, parent.width - 32px);
-            height: min(self.form-height, parent.height - 16px);
-            // The message, the name field and why a change failed follow the
-            // heading, which grows with the platform font.
-            form-height: folder-answers.y + folder-answers.height + folder-answers.below;
-            form-foot: folder-answers.foot;
-            x: (parent.width - self.width) / 2;
-            y: (parent.height - self.height) / 2;
-            edge: root.ui-border-color;
-            flat: true;
-
-            folder-heading := FormTitle {
-                x: 22px;
-                y: 20px;
-                width: parent.width - 44px;
-                height: max(28px, self.preferred-height);
-                text: root.mode == "create" && root.item-kind == "label" ? @tr("New label")
-                    : root.mode == "create" && root.item-kind == "address-book" ? @tr("New address book")
-                    : root.mode == "create" && root.item-kind == "calendar" ? @tr("New calendar")
-                    : root.mode == "create" ? @tr("New folder")
-                    : root.mode == "rename" && root.item-kind == "label" ? @tr("Rename label")
-                    : root.mode == "rename" && root.item-kind == "address-book" ? @tr("Rename address book")
-                    : root.mode == "rename" && root.item-kind == "calendar" ? @tr("Rename calendar")
-                    : @tr("Rename folder");
-                color: root.title-color;
-                overflow: elide;
-            }
-
-            folder-message := Text {
-                x: 22px;
-                y: folder-heading.y + folder-heading.height + 6px;
-                width: parent.width - 44px;
-                height: max(34px, self.preferred-height);
-                text: root.mode == "rename"
-                    ? root.item-kind == "label"
-                        ? @tr("Rename this label in “{}”.", root.parent-name)
-                        : root.item-kind == "address-book"
-                            ? @tr("Enter a new name for this address book.")
-                        : root.item-kind == "calendar"
-                            ? @tr("Enter a new name for this calendar.")
-                            : @tr("Enter a new name for this folder.")
-                    : root.item-kind == "label"
-                        ? @tr("Create a label in “{}”.", root.parent-name)
+        folder-message := Text {
+            x: 22px;
+            y: folder-heading.y + folder-heading.height + 6px;
+            width: parent.width - 44px;
+            height: max(34px, self.preferred-height);
+            text: root.mode == "rename"
+                ? root.item-kind == "label"
+                    ? @tr("Rename this label in “{}”.", root.parent-name)
                     : root.item-kind == "address-book"
-                        ? @tr("Create an address book in “{}”.", root.parent-name)
+                        ? @tr("Enter a new name for this address book.")
                     : root.item-kind == "calendar"
-                        ? @tr("Create a calendar in “{}”.", root.parent-name)
-                    : root.on-device
-                        ? @tr("Mail in this folder is kept only on this device.")
-                    : root.parent-name == ""
-                        ? @tr("Create at the top level")
-                        : @tr("Inside “{}”", root.parent-name);
-                color: root.muted-color;
-                font-size: TypeScale.secondary;
-                wrap: word-wrap;
-            }
+                        ? @tr("Enter a new name for this calendar.")
+                        : @tr("Enter a new name for this folder.")
+                : root.item-kind == "label"
+                    ? @tr("Create a label in “{}”.", root.parent-name)
+                : root.item-kind == "address-book"
+                    ? @tr("Create an address book in “{}”.", root.parent-name)
+                : root.item-kind == "calendar"
+                    ? @tr("Create a calendar in “{}”.", root.parent-name)
+                : root.on-device
+                    ? @tr("Mail in this folder is kept only on this device.")
+                : root.parent-name == ""
+                    ? @tr("Create at the top level")
+                    : @tr("Inside “{}”", root.parent-name);
+            color: root.muted-color;
+            font-size: TypeScale.secondary;
+            wrap: word-wrap;
+        }
 
-            if root.offers-location : Select {
-                x: 22px;
-                y: folder-message.y + folder-message.height + 10px;
-                width: parent.width - 44px;
-                model: [root.account-name, @tr("On this device")];
-                current-index: root.on-device ? 1 : 0;
-                accessible-label: @tr("Location");
-                selected => { root.on-device = self.current-index == 1; }
-            }
+        if root.offers-location : Select {
+            x: 22px;
+            y: folder-message.y + folder-message.height + 10px;
+            width: parent.width - 44px;
+            model: [root.account-name, @tr("On this device")];
+            current-index: root.on-device ? 1 : 0;
+            accessible-label: @tr("Location");
+            selected => { root.on-device = self.current-index == 1; }
+        }
 
-            folder-name-input := LineEdit {
-                x: 22px;
-                y: folder-message.y + folder-message.height + 10px
-                    + (root.offers-location ? LayoutMetrics.medium-control-height + 10px : 0px);
-                width: parent.width - 44px;
-                text <=> root.name;
-                // What the empty field is for, as the Files view's New folder
-                // says it, now that a location can come before it.
-                placeholder-text: @tr("Name");
-                input-label: @tr("Name");
-                accepted(value) => {
-                    if value != "" && !root.busy {
-                        root.submit(value);
-                    }
+        folder-name-input := LineEdit {
+            x: 22px;
+            y: folder-message.y + folder-message.height + 10px
+                + (root.offers-location ? LayoutMetrics.medium-control-height + 10px : 0px);
+            width: parent.width - 44px;
+            text <=> root.name;
+            // What the empty field is for, as the Files view's New folder
+            // says it, now that a location can come before it.
+            placeholder-text: @tr("Name");
+            input-label: @tr("Name");
+            accepted(value) => {
+                if value != "" && !root.busy {
+                    root.submit(value);
                 }
             }
+        }
 
-            folder-error := Text {
-                x: 22px;
-                y: folder-name-input.y + folder-name-input.height + 8px;
-                width: parent.width - 44px;
-                height: root.error == "" ? 0px : self.preferred-height;
-                text: root.error;
-                color: AppTheme.destructive-text;
-                font-size: TypeScale.secondary;
-                wrap: word-wrap;
-            }
+        folder-error := Text {
+            x: 22px;
+            y: folder-name-input.y + folder-name-input.height + 8px;
+            width: parent.width - 44px;
+            height: root.error == "" ? 0px : self.preferred-height;
+            text: root.error;
+            color: AppTheme.destructive-text;
+            font-size: TypeScale.secondary;
+            wrap: word-wrap;
+        }
 
-            folder-answers := FormAnswers {
-                x: 22px;
-                y: folder-error.y + folder-error.height + self.above;
-                width: parent.width - 44px;
-                height: self.preferred-height;
-                above: 24px;
-                below: 18px;
-                grows: true;
-                cancel-label: @tr("Cancel");
-                can-cancel: !root.busy;
-                confirm-label: root.mode == "create" && root.item-kind == "label" ? @tr("Create label")
-                    : root.mode == "create" && root.item-kind == "address-book" ? @tr("Create address book")
-                    : root.mode == "create" && root.item-kind == "calendar" ? @tr("Create calendar")
-                    : root.mode == "create" ? @tr("Create folder")
-                    : @tr("Save");
-                can-confirm: !root.busy && root.name != "";
-                cancelled => { root.cancel(); }
-                confirmed => { root.submit(root.name); }
-            }
+        folder-answers := FormAnswers {
+            x: 22px;
+            y: folder-error.y + folder-error.height + self.above;
+            width: parent.width - 44px;
+            height: self.preferred-height;
+            above: 24px;
+            below: 18px;
+            grows: true;
+            cancel-label: @tr("Cancel");
+            can-cancel: !root.busy;
+            confirm-label: root.mode == "create" && root.item-kind == "label" ? @tr("Create label")
+                : root.mode == "create" && root.item-kind == "address-book" ? @tr("Create address book")
+                : root.mode == "create" && root.item-kind == "calendar" ? @tr("Create calendar")
+                : root.mode == "create" ? @tr("Create folder")
+                : @tr("Save");
+            can-confirm: !root.busy && folder-name-input.has-text;
+            cancelled => { root.cancel(); }
+            confirmed => { root.submit(root.name); }
         }
     }
 }

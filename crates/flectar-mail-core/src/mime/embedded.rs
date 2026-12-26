@@ -103,8 +103,7 @@ pub fn message_file_stem(subject: &str) -> String {
 }
 
 /// The file a message inside another is, as mail apps name one sent without
-/// a name: its subject with `.eml`, as Thunderbird names it. None when it has
-/// no subject to name it by.
+/// a name: its subject with `.eml`. None when it has no subject to name it by.
 pub fn message_file_name(subject: &str) -> Option<String> {
     let stem = message_file_stem(subject);
     (!stem.is_empty()).then(|| format!("{stem}.eml"))

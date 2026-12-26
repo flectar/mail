@@ -153,7 +153,7 @@ fn finish_saving(
         // Cancelled. The form still opens for a report without the HTML.
         Ok(false) => {}
         Err(error) => {
-            app.set_render_status(UiMessage::detail("Could not save HTML source: {}", error))
+            app.set_render_status(UiMessage::failed("Could not save HTML source: {}", error))
         }
     }
     open_form(app, opener, url);

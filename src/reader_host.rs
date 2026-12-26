@@ -51,7 +51,7 @@ impl ChangedMail<'_> {
     /// Whether it reaches the conversation of `row`, of which a reader has
     /// loaded `messages`.
     pub(crate) fn reaches(&self, row: &MailMessage, messages: &[MailMessage]) -> bool {
-        let waits = |message: &MailMessage| message.send_at.is_some();
+        let waits = |message: &MailMessage| message.send_at.is_some() || message.send_uncertain;
         self.all
             || row
                 .thread_id
@@ -165,6 +165,28 @@ pub(crate) fn shown_draft(state: &RefCell<InboxState>, key: ReaderKey) -> Option
         draft.message_id = Some(id);
     }
     Some(draft)
+}
+
+/// What an action on one message of a reader acts on: the message shown, or
+/// while its conversation loads, the whole row.
+pub(crate) fn shown_target(state: &RefCell<InboxState>, key: ReaderKey) -> Option<MailTarget> {
+    let row = MailTarget::of(&row(state, key)?)?;
+    Some(match shown_conversation_message(state, key) {
+        Some(id) => MailTarget::Message {
+            id,
+            thread_id: row.thread_id(),
+        },
+        None => row,
+    })
+}
+
+/// `reader` shows its message anew. What was asked for while its conversation
+/// loaded was of the newest message, and goes when another one opened.
+pub(crate) fn shown_again(state: &RefCell<InboxState>, reader: &ReaderRef) {
+    if let Some(id) = shown_conversation_message(state, reader.key()) {
+        crate::message_source::opened(reader, id);
+        crate::account_mail_preferences::opened(reader, id);
+    }
 }
 
 /// Every message of the conversations the readers keep, to change what they

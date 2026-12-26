@@ -115,16 +115,23 @@ fn flag_of(action: &PendingAction) -> Option<(String, bool)> {
         "mark_unread" => ("\\Seen".into(), false),
         "star" => ("\\Flagged".into(), true),
         "unstar" => ("\\Flagged".into(), false),
-        "add_label" => (keyword()?, true),
-        "remove_label" => (keyword()?, false),
+        "add_label" | "set_keyword" => (keyword()?, true),
+        "remove_label" | "clear_keyword" => (keyword()?, false),
         _ => return None,
     })
+}
+
+/// Whether the open folder `selected` keeps `flag`, where that is a keyword of
+/// ours to set. Without a place there `$muted` stays this device's.
+pub(super) fn takes_keyword(selected: &imap::SelectedFolder, flag: &str) -> bool {
+    !crate::ignored_mail::KEYWORDS.contains(&flag) || selected.keeps_keyword(flag)
 }
 
 /// Plans the changes at the front of the queue, up to an action of another
 /// kind, which keeps its place among them.
 fn plan(conn: &rusqlite::Connection, account_id: i64) -> Result<Plan> {
     let due = repo::actions::due_except_send(conn, account_id, now_ms(), PLANNED_MOST)?;
+    let due = archive_by_date::without_waiting(due);
     let mut plan = Plan::default();
     // The actions on each message, in order.
     let mut messages = Vec::<(i64, Vec<PendingAction>)>::new();
@@ -258,6 +265,9 @@ impl OnImap<'_> {
         let (db, account_id) = (&self.turn.ctx.db, self.turn.config.id);
         loop {
             let before = self.turn.processed;
+            let server = archive_by_date::Server::Imap(self.session);
+            archive_by_date::make_folders(self.turn.ctx, self.turn.config, server, self.turn.ends)
+                .await?;
             let plan = db.read(move |conn| plan(conn, account_id)).await?;
             let nothing = self.turn.claim_each(plan.nothing).await?;
             self.turn.done(nothing).await?;
@@ -304,6 +314,13 @@ impl OnImap<'_> {
         for ((change, tries), mail) in changes {
             if self.turn.is_over() {
                 return Ok(());
+            }
+            if let Change::Flag { name, .. } = &change
+                && !takes_keyword(&selected, name)
+            {
+                let mail = self.turn.claim(mail).await?;
+                self.turn.done(actions_of(mail)).await?;
+                continue;
             }
             if numbered && self.takes_many(&change).await? {
                 self.change(&folder, &change, tries, mail).await?;
