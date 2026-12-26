@@ -44,20 +44,18 @@ component FormButtons inherits VerticalLayout {
         if !root.others-beside && !root.fills && !root.stacked : Rectangle { horizontal-stretch: 1; }
         if root.cancel-label != "" && !root.stacked : Button {
             horizontal-stretch: root.grows || root.fills ? 1 : 0;
-            min-width: root.even ? 64px : max(root.cancel-room, self.content-width);
+            min-width: max(root.even ? 64px : root.cancel-room, self.content-width);
             preferred-width: root.grows || root.fills ? 0px : self.content-width;
             height: root.button-height;
-            label-overflow: root.even ? TextOverflow.elide : TextOverflow.clip;
             text: root.cancel-label;
             enabled: root.can-cancel;
             clicked => { root.cancelled(); }
         }
         if root.confirm-label != "" && !root.stacked : Button {
             horizontal-stretch: root.grows || root.fills ? 1 : 0;
-            min-width: root.even ? 64px : max(root.confirm-room, self.content-width);
+            min-width: max(root.even ? 64px : root.confirm-room, self.content-width);
             preferred-width: root.grows || root.fills ? 0px : self.content-width;
             height: root.button-height;
-            label-overflow: root.even ? TextOverflow.elide : TextOverflow.clip;
             text: root.confirm-label;
             primary: true;
             enabled: root.can-confirm;

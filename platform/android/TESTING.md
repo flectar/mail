@@ -102,6 +102,35 @@ every word, so the tests are skipped there, as on the release workflows'
 emulator. They run on the pull request and nightly emulator, which uses the
 default image.
 
+## Email links and sharing
+
+`IncomingTest` reads links and shared text and files from intents, without a
+window. It checks that Android offers the app for them, that only `content://`
+addresses of other apps are read, and that an intent opened again from the
+list of recent apps is recognized. `SharedCopiesTest` copies files from a
+provider in the test app, which fails, stops halfway or reports a false size.
+On a device, check with an account set up:
+
+1. Tap an email link in a browser, with Flectar Mail closed and with it open.
+   Each time one new message opens with the link's address.
+2. Share a text, a photo and several files from other apps. Check the names
+   and sizes of the attachments.
+3. Turn the phone, leave the app and come back from the list of recent apps.
+   No second message opens.
+4. Share while writing a message. It goes to Drafts, and what was shared opens.
+5. Share while writing a signature or a template. It stays open and says that
+   something waits, which opens once you close it.
+
+From Android 15 on, Android itself refuses a file that the other app may not
+read (`requireContentUriPermissionFromCaller`). That app gets a
+`SecurityException` from `startActivity`, and Flectar Mail doesn't open:
+
+```sh
+adb shell am start -n com.flectar.mail/.FlectarActivity \
+  -a android.intent.action.SEND -t text/plain \
+  --eu android.intent.extra.STREAM content://com.android.contacts/contacts/1/photo
+```
+
 ## Keyboard input
 
 `InputConnectionTest` runs with `connectedDebugAndroidTest`. It drives

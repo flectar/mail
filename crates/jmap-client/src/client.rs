@@ -12,6 +12,7 @@
 use crate::{
     blob,
     core::{
+        error::ProblemDetails,
         request::{self, Request},
         response,
         session::{Session, URLPart},
@@ -444,18 +445,38 @@ impl Client {
     pub async fn handle_error(response: Response) -> crate::Result<Response> {
         if response.status().is_success() {
             Ok(response)
-        } else if let Some(b"application/problem+json") = response
+        } else if response
             .headers()
             .get(header::CONTENT_TYPE)
-            .map(|h| h.as_bytes())
+            .is_some_and(|h| is_problem_details(h.as_bytes()))
         {
-            Err(Error::Problem(serde_json::from_slice(
-                &response.bytes().await?,
-            )?))
+            // The body may leave the status out, and its own is only advisory
+            // (RFC 9457 section 3.1.2).
+            let status = response.status();
+            match serde_json::from_slice::<ProblemDetails>(&response.bytes().await?) {
+                Ok(mut problem) => {
+                    problem.status = Some(status.as_u16().into());
+                    Err(problem.into())
+                }
+                Err(_) => Err(Error::Server(status.to_string())),
+            }
         } else {
             Err(Error::Server(format!("{}", response.status())))
         }
     }
+}
+
+/// Whether a Content-Type is that of a problem details object, whatever its
+/// case and its parameters, as Cyrus adds a charset (RFC 9110 section 8.3.1).
+fn is_problem_details(content_type: &[u8]) -> bool {
+    content_type
+        .split(|byte| *byte == b';')
+        .next()
+        .is_some_and(|media_type| {
+            media_type
+                .trim_ascii()
+                .eq_ignore_ascii_case(b"application/problem+json")
+        })
 }
 
 impl Credentials {

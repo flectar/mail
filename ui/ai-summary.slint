@@ -8,6 +8,8 @@ import { Icons } from "look.slint";
 // A conversation's summary and suggested replies from the AI server (#241,
 // src/ai_features.rs). Shown only when the user asks for them.
 export global AiSummary {
+    // This build has AI features, so the reader's menus list them.
+    in property <bool> offered: true;
     // "summary" of the conversation, or "answer" to a prompt on selected
     // text.
     in property <string> mode: "summary";

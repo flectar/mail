@@ -1,14 +1,14 @@
 //! The calendar's month on a phone: a grid of the days with the chosen day's events
 //! below it, which scroll by themselves. A phone held sideways has no room for both.
 //! There they scroll together, and the bars above them slide away as over the agenda.
-use i_slint_core::accessibility::AccessibleStringProperty;
+use i_slint_core::accessibility::{AccessibilityAction, AccessibleStringProperty};
 use i_slint_core::input::TouchPhase;
-use i_slint_core::item_tree::ItemRc;
+use i_slint_core::item_tree::{ItemRc, ParentItemTraversalMode};
 use i_slint_core::lengths::LogicalPoint;
 use i_slint_core::platform::InternalEvent;
 use i_slint_core::window::WindowInner;
 use slint::platform::{
-    Platform, WindowAdapter, WindowEvent,
+    Key, Platform, WindowAdapter, WindowEvent,
     software_renderer::{MinimalSoftwareWindow, RepaintBufferType},
 };
 use slint::{ComponentHandle, ModelRc, Rgb8Pixel, VecModel};
@@ -25,8 +25,13 @@ slint::slint! {
         in property <[CalendarDay]> days;
         in property <[CalendarEventRow]> events;
         in-out property <int> refreshes;
+        in-out property <string> view-mode: "month";
+        in property <int> hidden;
+        in property <bool> selected-date-has-events: true;
+        in-out property <int> asked;
+        out property <length> bars-height: root.width >= 560px ? 112px : 156px;
         // The bars above the month, and the app's navigation, which slides away with them.
-        out property <length> covered-above: calendar.bars-hidden ? 0px : 112px;
+        out property <length> covered-above: calendar.bars-hidden ? 0px : root.bars-height;
         out property <length> covered-below: calendar.bars-hidden ? 0px : 80px;
         init => { MotionSettings.enabled = false; }
 
@@ -34,11 +39,14 @@ slint::slint! {
             width: parent.width;
             height: parent.height;
             compact: true;
-            view-mode: "month";
+            view-mode <=> root.view-mode;
+            agenda-filter-count: root.hidden;
+            agenda-filters: [{ id: 7, name: "Work", checked: root.hidden == 0 }];
+            toggle-agenda-filter(id, checked) => { root.asked = checked ? id : -id; }
             month-title: "December 2026";
             month-days: root.days;
             selected-day-events: root.events;
-            selected-date-has-events: true;
+            selected-date-has-events: root.selected-date-has-events;
             navigation-height: 80px;
             navigation-cover: root.covered-below;
             refresh => { root.refreshes += 1; }
@@ -46,6 +54,8 @@ slint::slint! {
     }
 }
 
+const FILTER: &str = "calendar-agenda-filter";
+const MORE: &str = "calendar-more-button-compact";
 const FIRST_DAY: &str = "calendar-day-1";
 const LAST_DAY: &str = "calendar-day-42";
 const LAST_EVENT: &str = "View details for Event 3";
@@ -148,22 +158,91 @@ impl Phone {
 
     /// From where to where the item with this id or label is on the screen.
     fn place(&self, name: &str) -> Range<f32> {
-        let root = ItemRc::new_root(WindowInner::from_pub(self.ui.window()).component());
-        let item = root
-            .visit_descendants(|item| {
-                let named = |property| {
-                    item.accessible_string_property(property)
-                        .is_some_and(|value| value == name)
-                };
-                if named(AccessibleStringProperty::Id) || named(AccessibleStringProperty::Label) {
-                    return ControlFlow::Break(item.clone());
-                }
-                ControlFlow::Continue(())
+        let (item, start) = self.find(name);
+        start.y..start.y + item.geometry().height()
+    }
+
+    /// The item with this id or label, and its corner on the screen.
+    fn find(&self, name: &str) -> (ItemRc, LogicalPoint) {
+        let window = WindowInner::from_pub(self.ui.window());
+        let mut roots = vec![ItemRc::new_root(window.component())];
+        for popup in window.active_popups().iter() {
+            roots.push(ItemRc::new_root(popup.component.clone()));
+        }
+        let find = |shown: bool| {
+            roots.iter().find_map(|root| {
+                root.visit_descendants(|item| {
+                    let named = |property| {
+                        item.accessible_string_property(property)
+                            .is_some_and(|value| value == name)
+                    };
+                    if (named(AccessibleStringProperty::Id)
+                        || named(AccessibleStringProperty::Label))
+                        && (!shown || item.is_visible())
+                    {
+                        return ControlFlow::Break(item.clone());
+                    }
+                    ControlFlow::Continue(())
+                })
             })
+        };
+        // The toolbar of a wide window is there too, hidden, with the same buttons.
+        let item = find(true)
+            .or_else(|| find(false))
             .unwrap_or_else(|| panic!("no {name}"));
-        let geometry = item.geometry();
-        let start = item.map_to_window(geometry.origin).y;
-        start..start + geometry.height()
+        let start = item.map_to_window(item.geometry().origin);
+        (item, start)
+    }
+
+    /// Presses a key and gives the names of what has the focus then, and of what is around it.
+    fn key(&self, key: Key) -> Vec<String> {
+        let text: slint::SharedString = key.into();
+        self.window
+            .dispatch_event(WindowEvent::KeyPressed { text: text.clone() });
+        self.window
+            .dispatch_event(WindowEvent::KeyReleased { text });
+        self.advance(100);
+        let window = WindowInner::from_pub(self.ui.window());
+        let mut item = window.focus_item.borrow().upgrade();
+        let mut names = Vec::new();
+        while let Some(current) = item {
+            for property in [
+                AccessibleStringProperty::Id,
+                AccessibleStringProperty::Label,
+            ] {
+                names.extend(
+                    current
+                        .accessible_string_property(property)
+                        .map(|name| name.to_string()),
+                );
+            }
+            item = current.parent_item(ParentItemTraversalMode::StopAtPopups);
+        }
+        names
+    }
+
+    /// Which of these a screen reader comes to, in its order.
+    fn read(&self, wanted: &[&str]) -> Vec<String> {
+        let window = WindowInner::from_pub(self.ui.window());
+        let mut names: Vec<String> = Vec::new();
+        ItemRc::new_root(window.component()).visit_descendants(|item| {
+            if !item.is_visible() {
+                return ControlFlow::<()>::Continue(());
+            }
+            for property in [
+                AccessibleStringProperty::Id,
+                AccessibleStringProperty::Label,
+            ] {
+                if let Some(name) = item.accessible_string_property(property) {
+                    let name = name.to_string();
+                    if wanted.contains(&name.as_str()) && !names.contains(&name) {
+                        names.push(name);
+                    }
+                }
+            }
+            ControlFlow::Continue(())
+        });
+        names
     }
 
     /// Whether it shows whole, clear of the bars and the navigation.
@@ -241,7 +320,128 @@ fn a_month_with_room_below_it_stays_where_it_is() {
         phone.drag(480.0, 60.0);
         assert_eq!(phone.place(LAST_DAY), day, "{what}");
         assert!(phone.place(LAST_EVENT).start < event.start, "{what}");
-        assert_eq!(phone.ui.get_covered_above(), 112.0, "{what}");
+        assert_eq!(phone.ui.get_covered_above(), 156.0, "{what}");
         phone.drag(480.0, -60.0);
     }
+}
+
+/// The filter is in the same place in both views, whole and clear of what is beside it, and
+/// says how much it hides.
+#[test]
+fn the_filter_stays_in_place_when_the_view_changes() {
+    let phone = Phone::new();
+    for (width, height) in [(320, 616), (360, 616), (411, 836), (640, 336), (914, 387)] {
+        phone.page(width, height);
+        let mut places = Vec::new();
+        for view in ["month", "agenda"] {
+            phone.ui.set_view_mode(view.into());
+            phone.ui.set_hidden(0);
+            phone.advance(1000);
+            let what = format!("{view} on {width} x {height}");
+            let (filter, place) = phone.find(FILTER);
+            assert!(place.y >= 60.0, "{what}");
+            assert!(place.y + 44.0 <= phone.ui.get_bars_height(), "{what}");
+            assert!(
+                place.x + filter.geometry().width() <= width as f32 - 15.5,
+                "{what}"
+            );
+            let named = |filter: &ItemRc| {
+                filter.accessible_string_property(AccessibleStringProperty::Label)
+            };
+            assert_eq!(named(&filter).unwrap(), "Filter calendars", "{what}");
+            phone.ui.set_hidden(1);
+            phone.advance(100);
+            let (filter, _) = phone.find(FILTER);
+            assert_eq!(
+                named(&filter).unwrap(),
+                "Filter calendars · 1 hidden",
+                "{what}"
+            );
+            places.push(place);
+        }
+        assert_eq!(places[0], places[1], "{width} x {height}");
+    }
+}
+
+/// The menu comes right after the filter, whole and in the same place in both views, and the
+/// Tab key and a screen reader go through the bar in the order it shows.
+#[test]
+fn the_menu_comes_after_the_filter() {
+    let phone = Phone::new();
+    phone
+        .window
+        .dispatch_event(WindowEvent::WindowActiveChanged(true));
+    for (width, height) in [(320, 616), (360, 616), (411, 836), (640, 336), (914, 387)] {
+        phone.page(width, height);
+        let mut places = Vec::new();
+        for view in ["month", "agenda"] {
+            phone.ui.set_view_mode(view.into());
+            phone.advance(1000);
+            let what = format!("{view} on {width} x {height}");
+            let (filter, start) = phone.find(FILTER);
+            let (menu, place) = phone.find(MORE);
+            assert_eq!(place.y, start.y, "{what}");
+            assert!(place.x >= start.x + filter.geometry().width(), "{what}");
+            assert!(
+                place.x + menu.geometry().width() <= width as f32 - 15.5,
+                "{what}"
+            );
+            places.push(place);
+
+            let order = ["Today", FILTER, MORE];
+            assert_eq!(phone.read(&order), order, "{what}");
+            let has = |names: &[String], name: &str| names.iter().any(|one| one == name);
+            let mut before = phone.key(Key::Tab);
+            let mut stops = 1;
+            loop {
+                let names = phone.key(Key::Tab);
+                if has(&names, FILTER) && has(&before, "Today") {
+                    break;
+                }
+                before = names;
+                stops += 1;
+                assert!(
+                    stops < 200,
+                    "Tab doesn't go from Today to the filter, {what}"
+                );
+            }
+            let next = phone.key(Key::Tab);
+            assert!(has(&next, MORE), "{what}: {next:?}");
+
+            // It opens the menu, and Escape goes back to it.
+            phone
+                .find(MORE)
+                .0
+                .accessible_action(&AccessibilityAction::Default);
+            phone.advance(500);
+            phone.find("Import events…");
+            let back = phone.key(Key::Escape);
+            assert!(has(&back, MORE), "{what}: {back:?}");
+        }
+        assert_eq!(places[0], places[1], "{width} x {height}");
+    }
+}
+
+/// The month offers the calendars, and a day whose events are all hidden says so.
+#[test]
+fn the_month_filters_calendars() {
+    let phone = Phone::new();
+    phone.page(411, 836);
+    let act = |name: &str| {
+        phone
+            .find(name)
+            .0
+            .accessible_action(&AccessibilityAction::Default);
+        phone.advance(500);
+    };
+    act(FILTER);
+    act("Work");
+    assert_eq!(phone.ui.get_asked(), -7);
+    phone.ui.set_hidden(1);
+    phone.ui.set_events(events(0));
+    phone.ui.set_selected_date_has_events(false);
+    phone.advance(500);
+    act("Work");
+    assert_eq!(phone.ui.get_asked(), 7);
+    phone.find("No events match your filters");
 }

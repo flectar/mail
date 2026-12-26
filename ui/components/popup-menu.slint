@@ -683,7 +683,8 @@ export component PopupMenu inherits SystemMenu {
     // most, as shadcn's DropdownMenuLabel heads a menu.
     in property <string> header;
     in property <length> min-menu-width: 128px;
-    in property <length> max-menu-width: 360px;
+    // It grows with the system's text, as its entries do.
+    in property <length> max-menu-width: max(384px, 32rem);
     in property <length> max-menu-height: 600px;
     // Where the popup this menu is in starts in the window, as positions in a
     // popup (`absolute-position`) count from its own corner.

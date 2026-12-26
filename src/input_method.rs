@@ -3,6 +3,7 @@
 
 use i_slint_core::{
     InternalToken,
+    input::FocusReason,
     items::{DrawnText, TextInput},
     window::WindowInner,
 };
@@ -26,6 +27,17 @@ pub(crate) fn finish_word(window: &slint::Window) -> bool {
         window.set_active(true);
     }
     unfinished
+}
+
+/// Take the cursor out of the text field that has it, before the next key.
+pub(crate) fn leave_field(window: &slint::Window) {
+    let window = WindowInner::from_pub(window);
+    let focused = window.focus_item.borrow().upgrade();
+    if let Some(item) = focused
+        && item.downcast::<TextInput>().is_some()
+    {
+        window.set_focus_item(&item, false, FocusReason::Programmatic);
+    }
 }
 
 /// Say that a press has moved the cursor in a text that the app draws itself,

@@ -171,6 +171,39 @@
 
 ### مقارنة بعملاء البريد الآخرين
 
+تقارن الرسوم البيانية أعلاه الذاكرة والسرعة. ويقارن هذا الجدول الميزات بميزات Thunderbird 162 وEvolution 3.62 وGeary 51 وMailspring 2.0.3، وفق ما كانت عليه في ديسمبر 2026. والتطبيقات الخمسة كلها مفتوحة المصدر وتعمل على Linux وتدعم IMAP.
+
+<div dir="rtl">
+
+| الميزة | Flectar&nbsp;Mail | Thunderbird | Evolution | Geary | Mailspring |
+| --- | :-: | :-: | :-: | :-: | :-: |
+| Windows وmacOS | ✅ | ✅ | ❌ | ❌ | ✅ |
+| Android | ✅ | ✅ | ❌ | ❌ | ❌ |
+| iPhone وiPad | ✅¹ | ❌ | ❌ | ❌ | ❌ |
+| مزامنة مشفّرة للحسابات والإعدادات | ✅² | ❌ | ❌ | ❌ | ❌ |
+| يعمل دون محرّك متصفح | ✅ | ❌ | ❌ | ❌ | ❌ |
+| التقويم ودفتر العناوين | ✅ | ✅ | ✅ | ❌ | ✅ |
+| المهام | ❌ | ✅ | ✅ | ❌ | ❌ |
+| صندوق الوارد الموحد | ✅ | ✅ | ✅³ | ❌ | ✅ |
+| تأجيل الرسائل | ✅ | 🧩 | ❌ | ❌ | ✅⁴ |
+| جدولة الإرسال | ✅ | 🧩 | ❌ | ❌ | ✅⁴ |
+| Microsoft 365 | ✅ | ✅ | ✅ | ❌ | ✅ |
+| Exchange Server | ❌ | ✅ | ✅ | ❌ | ❌ |
+| POP3 | ✅ | ✅ | ✅ | ❌ | ❌ |
+| JMAP | ✅ | ❌ | ❌ | ❌ | ❌ |
+| OpenPGP | ✅⁵ | ✅ | ✅ | ❌ | ❌ |
+| S/MIME | ❌ | ✅ | ✅ | ❌ | ❌ |
+| حجب الصور البعيدة افتراضيًا | ✅ | ✅ | ✅ | ✅ | ❌ |
+| أنماط أصيلة على Windows وmacOS (WinUI وAppKit) | ✅⁶ | ❌ | ❌ | ❌ | ❌ |
+| الإضافات | ❌ | ✅ | ✅ | ❌ | ✅ |
+| إصدار مستقر | ❌ | ✅ | ✅ | ✅ | ✅ |
+
+</div>
+
+🧩 عبر إضافة. ¹ بالتثبيت الجانبي. ² خدمة [Flectar Mail Sync](../features.md#flectar-mail-sync) مدفوعة مع فترة تجريبية مجانية، وتزامن أيضًا التوقيعات والرسائل المؤجلة والمجدولة. ³ كمجلد بحث تنشئه بنفسك. ⁴ دون Pro، حتى 15 رسالة مؤجلة و5 رسائل مجدولة أسبوعيًا. ⁵ على سطح المكتب. ⁶ تُختار من الإعدادات، وعلى iOS وAndroid أيضًا ([صور](#-الأنماط)).
+
+ويوضح هذا الجدول كيف بُني بعض عملاء البريد وكيف يعرضون الرسائل.
+
 <div dir="rtl">
 
 | عميل البريد | الواجهة | يعرض البريد عبر | المنصات |
@@ -431,6 +464,7 @@
 
 <p>
   <a href="https://play.google.com/store/apps/details?id=com.flectar.mail"><img src="../../resources/badges/google-play.svg" height="56" alt="احصل عليه من Google Play"></a>
+  <a href="https://snapcraft.io/flectar-mail"><img src="../../resources/badges/snap-store-ar.svg" height="56" alt="احصل عليه من Snap Store"></a>
 </p>
 
 > [!WARNING]
@@ -440,7 +474,7 @@
 
 | المنصة | التنزيل | ملاحظات |
 | --- | --- | --- |
-| Linux x64 و arm64 | AppImage، أو ‎`.deb` لـ Debian/Ubuntu، أو ‎`.rpm` لـ Fedora/openSUSE/RHEL 10، أو حزمة Flatpak | يتطلب مخزن مفاتيح يدعم Secret Service. حزمة Flatpak نسخة معاينة للتثبيت اليدوي، وليست متاحة على Flathub بعد. |
+| Linux x64 و arm64 | AppImage، أو ‎`.deb` لـ Debian/Ubuntu، أو ‎`.rpm` لـ Fedora/openSUSE/RHEL 10، أو حزمة Flatpak، أو [حزمة snap](https://snapcraft.io/flectar-mail) | يتطلب مخزن مفاتيح يدعم Secret Service. حزمة Flatpak نسخة معاينة للتثبيت اليدوي، وليست متاحة على Flathub بعد. |
 | Windows x64 و arm64 | مثبّت ‎`.exe` أو ملف ZIP | نسخ معاينة غير موقعة |
 | macOS 14+‎ (بمعالج Apple silicon أو Intel) | ملف DMG أو ZIP للتطبيق | تحمل توقيع Developer ID وخضعت للتوثيق لدى Apple |
 | Android 8.0+ (arm64) | [Google Play](https://play.google.com/store/apps/details?id=com.flectar.mail) أو ملف APK موقّع | تشترك نسخ المعاينة والإصدارات المستقرة وGoogle Play في هوية تطبيق واحدة. |

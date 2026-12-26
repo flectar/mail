@@ -9,7 +9,7 @@ import { TimeField } from "../components/time-field.slint";
 import { DialogBack } from "../dialog-back.slint";
 import { FormCard } from "../components/form-card.slint";
 import { PickerRowArea } from "../components/picker-card.slint";
-import { PopupMenuSpace } from "../components/popup-menu.slint";
+import { FormFocus } from "../form-focus.slint";
 import { FormTitle, Icons, PressSurface } from "../look.slint";
 
 // One preset time in the time picker.
@@ -253,8 +253,6 @@ export component WhenDialog inherits Rectangle {
 
     background: AppTheme.scrim;
     forward-focus: keys;
-    accessible-role: groupbox;
-    accessible-label: root.title;
 
     function choose-highlighted() {
         if root.highlighted < 0 || root.highlighted >= WhenUi.choices.length { return; }
@@ -264,8 +262,7 @@ export component WhenDialog inherits Rectangle {
 
     init => {
         // Fingers need no mark.
-        root.highlighted = PopupMenuSpace.touch ? -1 : 0;
-        keys.focus();
+        root.highlighted = FormFocus.on-screen-keyboard ? -1 : 0;
     }
 
     // Android's back and a mouse's back button close it as Escape does.
@@ -278,6 +275,11 @@ export component WhenDialog inherits Rectangle {
     }
 
     card := FormCard {
+        name: root.title;
+        // It starts on its list.
+        typing: true;
+        enter => { keys.focus(); }
+        leave => { WhenUi.open = false; }
         width: root.compact ? root.width - 24px : min(400px, root.width - 32px);
         height: min(root.height - (root.height < 240px ? 8px : root.compact ? 48px : 64px), self.form-height);
         form-height: layout.preferred-height;
@@ -301,10 +303,6 @@ export component WhenDialog inherits Rectangle {
                 }
                 if event.text == Key.Return {
                     root.choose-highlighted();
-                    return accept;
-                }
-                if event.text == Key.Escape {
-                    WhenUi.open = false;
                     return accept;
                 }
                 reject

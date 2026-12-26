@@ -45,7 +45,8 @@ export component ProfileSwitcher inherits Rectangle {
 
     private property <bool> all: root.active.id == "";
 
-    width: root.fill-width ? root.widest : min(root.widest, button.content-width);
+    // Only a profile's own name may be too long for it.
+    width: root.fill-width ? root.widest : root.all ? button.content-width : min(root.widest, button.content-width);
     height: LayoutMetrics.medium-control-height;
 
     button := MenuButton {

@@ -1,11 +1,12 @@
 import { ScrollView } from "../scroll-view.slint";
 import { AppTheme, ControlMetrics, LayoutMetrics } from "../design-system.slint";
 import { TypeScale } from "../typography.slint";
+import { FormFocus } from "../form-focus.slint";
+import { FormSurface } from "form-surface.slint";
 import { LineEdit, ToolbarIconButton } from "controls.slint";
 import { InputShield } from "input-shield.slint";
-import { PopupMenuSpace } from "popup-menu.slint";
 import { Shortcuts } from "../shortcuts.slint";
-import { DialogSurface, FormTitle, Icons } from "../look.slint";
+import { FormTitle, Icons } from "../look.slint";
 
 // Where a picker's row is pressed. A mouse marks the row it comes to, and leaves
 // the mark to the arrow keys while it rests there. A finger marks none, as it
@@ -80,19 +81,6 @@ export component PickerCard inherits Rectangle {
     private property <bool> short: root.compact && root.height < 240px;
 
     background: AppTheme.scrim;
-    accessible-role: groupbox;
-    accessible-label: root.title;
-
-    // The keyboard on the screen of a phone or a tablet would cover the
-    // choices, so there the search field waits for a tap. With a keyboard
-    // attached, what is typed searches right away.
-    public function start() {
-        if PopupMenuSpace.touch {
-            keys.focus();
-        } else {
-            search-field.focus();
-        }
-    }
 
     // Chooses a row, as a click on it does.
     public function pick(row: int) {
@@ -106,7 +94,7 @@ export component PickerCard inherits Rectangle {
         // it once something is typed. A heading is always followed by a choice.
         root.highlighted = root.row-count == 0 ? -1
             : root.current-row >= 0 && root.current-row < root.row-count ? root.current-row
-            : PopupMenuSpace.touch && root.query == "" ? -1
+            : FormFocus.on-screen-keyboard && root.query == "" ? -1
             : root.heading(0) ? 1 : 0;
         // The row mid-list, as far as the list scrolls.
         let scroll-end = max(0px, choices.content-height - choices.visible-height);
@@ -153,7 +141,6 @@ export component PickerCard inherits Rectangle {
     init => {
         root.opened-rows = root.row-count;
         root.reset();
-        root.start();
     }
 
     name-probe := Text { visible: false; text: "Ag"; font-size: TypeScale.body; font-weight: 600; }
@@ -164,7 +151,17 @@ export component PickerCard inherits Rectangle {
         clicked => { root.close(); }
     }
 
-    card := DialogSurface {
+    card := FormSurface {
+        name: root.title;
+        open: root.visible;
+        // The keyboard on the screen of a phone or a tablet would cover the
+        // choices, so there the search field waits for a tap. With a keyboard
+        // attached, what is typed searches right away.
+        typing: true;
+        enter => {
+            if FormFocus.on-screen-keyboard { keys.focus(); } else { search-field.focus(); }
+        }
+        leave => { root.close(); }
         width: root.compact ? root.width - 24px : min(root.pointer-width, root.width - 32px);
         height: min(root.height - (root.short ? 8px : root.compact ? 48px : 64px),
             root.chrome-height + root.row-height * max(4, root.most-rows == 0 ? root.opened-rows : min(root.opened-rows, root.most-rows)));
@@ -177,8 +174,9 @@ export component PickerCard inherits Rectangle {
         TouchArea { }
 
         keys := FocusScope {
-            // Arrows, Return and Escape steer the list while the search
-            // field keeps every other key.
+            focus-on-tab-navigation: false;
+            // Arrows and Return steer the list while the search field keeps
+            // every other key.
             capture-key-pressed(event) => {
                 if event.text == Key.DownArrow {
                     root.move-highlight(1);
@@ -203,15 +201,11 @@ export component PickerCard inherits Rectangle {
                     }
                     return accept;
                 }
-                if event.text == Key.Escape {
-                    root.close();
-                    return accept;
-                }
                 reject
             }
             // Only what the search field doesn't have the focus for comes here.
             key-pressed(event) => {
-                if !PopupMenuSpace.touch || event.modifiers.control || event.modifiers.alt || event.modifiers.meta
+                if !FormFocus.on-screen-keyboard || event.modifiers.control || event.modifiers.alt || event.modifiers.meta
                     || !Shortcuts.types(event.text) {
                     return reject;
                 }

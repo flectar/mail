@@ -1,0 +1,28 @@
+import { Shortcuts } from "shortcuts.slint";
+
+// A key pressed that stands for a label though it types another character.
+export struct DigitKey {
+    found: bool,
+    number: int,
+}
+
+// What the keys in `Shortcuts.label-keys` do (src/label_keys.rs): 1 to 9 stand
+// for the label at that place in the message's account, and 0 takes all off.
+export global LabelKeys {
+    // On a row of the list by its id, or with -1 on the checked rows.
+    callback press(number: int, row-id: int);
+    // On the conversation the reader shows.
+    callback press-shown(number: int);
+    // What the key that typed `text` stands for by the digit printed on it, as
+    // some keyboards, such as French ones, type digits only with Shift. Finds
+    // nothing where a shortcut has `text`.
+    callback digit-key(text: string) -> DigitKey;
+
+    // As `digit-key`, for a key press nothing else has taken.
+    public function digit-pressed(event: KeyEvent) -> DigitKey {
+        if !Shortcuts.single-keys || event.repeat || event.modifiers.control || event.modifiers.alt || event.modifiers.shift || event.modifiers.meta {
+            return { found: false, number: 0 };
+        }
+        return digit-key(event.text);
+    }
+}

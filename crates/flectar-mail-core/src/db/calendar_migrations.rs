@@ -177,7 +177,8 @@ CREATE INDEX idx_calendar_actions_due
         "migrations/calendar_020_exchange_calendars.sql"
     )),
     Migration::Rows(super::repo::calendar::reread_escaped_line_ends),
-    Migration::Plain(include_str!("migrations/calendar_021_calendar_colors.sql")),
+    Migration::Plain(include_str!("migrations/calendar_021_view_filter.sql")),
+    Migration::Plain(include_str!("migrations/calendar_022_calendar_colors.sql")),
 ];
 pub const LATEST_VERSION: i64 = MIGRATIONS.len() as i64;
 
@@ -431,6 +432,7 @@ mod tests {
             "calendar_reminders",
             "calendar_secret_moves",
             "calendars",
+            "calendars_out_of_view",
             "jmap_calendar_events",
             "jmap_calendar_offers",
             "jmap_calendars",
@@ -1553,7 +1555,7 @@ mod tests {
 
     #[test]
     fn colors_stored_before_count_as_the_servers() {
-        let mut conn = staged(24);
+        let mut conn = staged(25);
         conn.execute_batch(
             "INSERT INTO calendar_connections (id, account_id, kind, base_url)
              VALUES (1, 7, 'generic', 'https://dav.test/');
@@ -1562,7 +1564,7 @@ mod tests {
         )
         .unwrap();
 
-        upgrade_to(&mut conn, 25).unwrap();
+        upgrade_to(&mut conn, 26).unwrap();
 
         let stored: (String, bool) = conn
             .query_row("SELECT color, color_here FROM calendars", [], |row| {
