@@ -1101,6 +1101,7 @@ async fn a_receipt_agreed_to_goes_out_where_the_request_is_kept() {
     asking["internetMessageHeaders"] = json!([
         {"name":"From","value":"Jo <jo@example.com>"},
         {"name":"To","value":"ana@example.com"},
+        {"name":"Message-ID","value":"<plan@example.com>"},
         {"name":"Disposition-Notification-To","value":"jo@example.com"}
     ]);
     let mut f = graph_fixture(vec![
@@ -1134,5 +1135,6 @@ async fn a_receipt_agreed_to_goes_out_where_the_request_is_kept() {
     f.actions().await;
     assert!(f.unfinished().await.is_empty());
     let requests = f._server.finish().await;
-    assert_eq!(requests.last().unwrap().path, "/v1.0/me/sendMail");
+    let sent = requests.iter().filter(|it| it.path == "/v1.0/me/sendMail");
+    assert_eq!(sent.count(), 1);
 }
