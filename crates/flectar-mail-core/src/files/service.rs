@@ -18,12 +18,12 @@ pub enum Output {
 pub enum Status {
     /// Nothing, which clears what was said before.
     Quiet,
-    /// How many mail attachments are listed.
+    /// How many mail attachments the list has.
     Attachments(usize),
-    /// How many items a WebDAV folder lists. Its search covers that folder
+    /// How many items a WebDAV folder has. Its search covers that folder
     /// alone.
     FolderItems(usize),
-    /// How many items are listed.
+    /// How many items the list has.
     Items(usize),
     /// A change made offline waits as this operation, in Transfers.
     Queued(i64),
@@ -113,6 +113,8 @@ pub struct FilesService {
     pub entries: Vec<Entry>,
     pub query: String,
     pub next: Option<usize>,
+    /// How many items the whole list has, where the storage says it.
+    pub total: Option<usize>,
     pub next_link: Option<String>,
     pub before: Option<i64>,
     /// What the list was read from: a search's or a folder's state, or where
@@ -348,6 +350,25 @@ impl FilesService {
             c.collision = collision;
         }
         Ok((pending, payload, path))
+    }
+
+    /// How many items the whole list has. Nothing while there are more to load
+    /// and the storage doesn't say how many.
+    fn counted(&self) -> Status {
+        let count = match self.next {
+            None => self.entries.len(),
+            Some(_) => match self.total {
+                Some(total) => total,
+                None => return Status::Quiet,
+            },
+        };
+        if self.attachments {
+            Status::Attachments(count)
+        } else if self.settings.webdav {
+            Status::FolderItems(count)
+        } else {
+            Status::Items(count)
+        }
     }
 
     async fn listed(&self, core: &Core, account: i64) -> Result<Output> {
@@ -799,6 +820,7 @@ impl FilesService {
         if !more {
             self.entries.clear();
             self.next = None;
+            self.total = None;
             self.next_link = None;
             self.before = None;
             self.query_state = None;
@@ -905,6 +927,7 @@ impl FilesService {
                     }
                     self.query_state = Some(page.query_state.clone());
                     self.next = page.next_position;
+                    self.total = page.total;
                     self.can_create = self.query.is_empty()
                         && !client.read_only()
                         && self
@@ -1458,7 +1481,7 @@ async fn perform(
                     .iter()
                     .all(|k| changes[*k].as_array().is_some_and(Vec::is_empty))
             {
-                return Ok(Output::Status(Status::Items(dir.entries.len())));
+                return Ok(Output::Status(dir.counted()));
             }
             // The sync worker asks a OneDrive for its changes.
             if let (Some(FileClient::OneDrive(_)), Some(space)) = (&dir.client, dir.cached_space)
@@ -1467,7 +1490,7 @@ async fn perform(
                         .await
                         .map_err(|e| e.to_string())?
             {
-                return Ok(Output::Status(Status::Items(dir.entries.len())));
+                return Ok(Output::Status(dir.counted()));
             }
         }
         "preview" | "download" | "details" | "keep-offline" | "release-offline" => {
@@ -1907,14 +1930,7 @@ async fn perform(
     if dir.awaits_onedrive() {
         return Ok(Output::Status(Status::Quiet));
     }
-    let listed = dir.entries.len();
-    Ok(Output::Status(status.unwrap_or(if dir.attachments {
-        Status::Attachments(listed)
-    } else if dir.settings.webdav {
-        Status::FolderItems(listed)
-    } else {
-        Status::Items(listed)
-    })))
+    Ok(Output::Status(status.unwrap_or_else(|| dir.counted())))
 }
 async fn read_bounded(path: &Path, limit: usize) -> Result<Vec<u8>> {
     use tokio::io::AsyncReadExt;
