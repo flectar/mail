@@ -1149,6 +1149,72 @@ async fn a_server_that_is_away_is_given_up_on_once() {
     assert_eq!(names_in(folder.path()), ["Itinerary.eml"]);
 }
 
+/// Gmail is only connected to for a message, so it is out of reach after the
+/// tries at the first one, as other servers are.
+#[tokio::test]
+async fn gmail_out_of_reach_is_given_up_on_once() {
+    use crate::net::proxy;
+    // The proxy in force is the process's (`proxy::test_turns`).
+    let _turn = proxy::test_turns::take();
+    let accounts = accounts(tempfile::tempdir().unwrap()).await;
+    let receipt = accounts.message(accounts.pop3, "Receipt").await.unwrap();
+    let account = accounts.pop3;
+    let ctx = accounts.core.sync_ctx();
+    ctx.tokens
+        .store_initial(
+            account,
+            "token".into(),
+            Some(3600),
+            Some("refresh".into()),
+            "client".into(),
+            None,
+        )
+        .await
+        .unwrap();
+    accounts
+        .core
+        .db
+        .write(move |conn| {
+            conn.execute(
+                "UPDATE accounts SET mail_protocol = 'gmail', provider = 'gmail',
+                        auth_kind = 'oauth2' WHERE id = ?1",
+                [account],
+            )?;
+            conn.execute(
+                "UPDATE messages SET raw_path = NULL, gm_msgid = '1' WHERE id = ?1",
+                [receipt],
+            )?;
+            Ok(())
+        })
+        .await
+        .unwrap();
+    // Its requests go to a proxy that is away, so none leaves this computer.
+    let server = crate::sync::outage::Outage::start().await;
+    let manual = proxy::ManualProxy {
+        kind: proxy::ProxyKind::Http,
+        host: "127.0.0.1".into(),
+        port: server.port,
+        user: String::new(),
+        bypass: String::new(),
+    };
+    let own = proxy::AccountOverride::Own(proxy::Manual::new(&manual, None));
+    proxy::set_account(account, Some(own));
+    let folder = tempfile::tempdir().unwrap();
+
+    let saved = accounts
+        .core
+        .save_messages(
+            vec![(receipt, "Receipt.eml".into()); 20],
+            folder.path(),
+            std::future::pending(),
+        )
+        .await;
+    proxy::set_account(account, None);
+
+    assert_eq!(saved.missing.len(), 20);
+    assert_eq!(server.connections(), 3);
+}
+
 /// Local mail with a message in Trash that is being copied to the POP3
 /// account, with the next try an hour off, and an Empty Trash asked for
 /// meanwhile. Returns the message and the Empty Trash.

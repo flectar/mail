@@ -27,6 +27,11 @@ impl Outage {
         Self { port, connections }
     }
 
+    /// How many connections it closed so far.
+    pub(crate) fn connections(&self) -> usize {
+        self.connections.load(Ordering::SeqCst)
+    }
+
     /// Waits for the first try of the worker, spawned just before, which can
     /// take long on a busy machine.
     async fn first_try(&self) {

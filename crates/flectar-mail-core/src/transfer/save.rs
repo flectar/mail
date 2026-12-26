@@ -115,11 +115,12 @@ impl crate::Core {
             let error = match self.original_bytes(run, message_id, &source).await {
                 Ok(raw) => {
                     servers.failed.remove(&account_id);
+                    servers.reached.insert(account_id);
                     return Ok(raw);
                 }
                 Err(error) => error,
             };
-            let connected = run.connected_to(account_id);
+            let connected = run.connected_to(account_id, servers.reached.contains(&account_id));
             // A connection that failed is made again for the next try. One
             // whose server answered that the message isn't there still works.
             if !matches!(error, CoreError::NotFound(_) | CoreError::ImapRefused(_)) {
@@ -152,12 +153,13 @@ impl crate::Core {
 
 impl Run {
     /// Whether this run has got as far as a connection to the account's
-    /// server, where it makes one ahead of asking for a message.
-    fn connected_to(&self, account_id: i64) -> bool {
+    /// server. Gmail's is only made with the request for a message, so there
+    /// one has to have come (`reached`).
+    fn connected_to(&self, account_id: i64, reached: bool) -> bool {
         self.imap.contains_key(&account_id)
             || self.jmap.contains_key(&account_id)
-            || self.gmail.contains_key(&account_id)
             || self.exchange.contains_key(&account_id)
+            || reached && self.gmail.contains_key(&account_id)
     }
 }
 
@@ -166,6 +168,8 @@ impl Run {
 struct Servers {
     /// The accounts whose server is out of reach.
     away: HashSet<i64>,
+    /// The accounts whose server a message came from.
+    reached: HashSet<i64>,
     /// How many messages in a row an account's server failed at.
     failed: HashMap<i64, u32>,
 }
