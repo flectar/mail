@@ -9,7 +9,8 @@ export global Notice {
     // A second line under that, or one without a key for none.
     in property <LocalizedMessage> note-message;
     // What its button does: "undo", "open-draft", "allow-send" to let the app
-    // send for an account, "cancel-allow" to stop that, or "" for no button.
+    // send for an account, "cancel-allow" to stop that, "cancel-save" to save
+    // no more messages, or "" for no button.
     in property <string> action;
     // It tells of something that went wrong.
     in property <bool> error;
