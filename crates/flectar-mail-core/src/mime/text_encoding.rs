@@ -334,8 +334,20 @@ fn names_boundary(header: &mail_parser::Header<'_>) -> bool {
 /// Whether header value `with` names the addresses `header` came with, as
 /// `value`. Another encoding is for the names beside them: addresses are
 /// written in ASCII or UTF-8 (RFC 5322 and RFC 6532). When none was found in
-/// `value`, `with` may name the one it has room for.
+/// `value`, `with` may name the one it has room for. Only some fields hold
+/// addresses, any other one keeps them.
 fn keeps_addresses(header: &mail_parser::Header<'_>, value: &[u8], with: &[u8]) -> bool {
+    if !matches!(
+        header.name,
+        HeaderName::From
+            | HeaderName::Sender
+            | HeaderName::ReplyTo
+            | HeaderName::To
+            | HeaderName::Cc
+            | HeaderName::Bcc
+    ) {
+        return true;
+    }
     let came = addresses(header.value.as_address());
     if !came.iter().any(|address| is_address(address)) {
         return value.iter().filter(|byte| **byte == b'@').count() <= 1;

@@ -172,6 +172,33 @@ fn issue_883_a_raw_subject_and_sender_read_in_the_encoding_of_the_text() {
 }
 
 /// Another encoding is for the names beside them.
+/// Two letters of each subject have the byte of an `@`.
+#[test]
+fn a_raw_subject_may_have_any_letters() {
+    for (encoding, written) in [
+        ("shift_jis", "会議の件　日程　変更"),
+        ("iso-2022-jp", "先生の誕生日"),
+        ("big5", "一月一日放假"),
+    ] {
+        let word = encoded(encoding, written);
+        assert!(word.iter().filter(|byte| **byte == b'@').count() > 1);
+        let sample = SAMPLES
+            .iter()
+            .find(|sample| sample.encoding == encoding)
+            .unwrap();
+        let fields = |name: &str| {
+            let content_type = format!("\r\nContent-Type: text/plain; charset={name}\r\n");
+            [b"Subject: ".as_slice(), &word, content_type.as_bytes()].concat()
+        };
+        let bytes = encoded(encoding, sample.text);
+        let named = read(&message(sample.country, &fields(encoding), &bytes));
+        assert_eq!(subject(&named), written);
+        let misnamed = read(&message(sample.country, &fields("iso-8859-1"), &bytes));
+        let repaired = misnamed.repaired.as_deref().expect(encoding);
+        assert_eq!(subject(repaired), written);
+    }
+}
+
 #[test]
 fn addresses_stay_as_they_came() {
     let japanese = encoded("iso-2022-jp", "請求書");
