@@ -6389,6 +6389,9 @@ async fn download_ahead(c: &ConnectedClient, blob_id: &str) -> Result<Vec<u8>> {
         })?
 }
 
+/// What a download that the server turned down says before the HTTP status.
+pub(crate) const DOWNLOAD_REFUSED: &str = "JMAP message download returned HTTP ";
+
 /// A message or one of its parts that somebody or a rule waits for, or that
 /// is saved, moved or edited. It comes for as long as its data does, and ends
 /// when the server is silent for `c.timeout` (#1701).
@@ -6419,9 +6422,7 @@ pub(crate) async fn download_message_bounded(
         ));
     }
     if !status.is_success() {
-        return Err(CoreError::Jmap(format!(
-            "JMAP message download returned HTTP {status}"
-        )));
+        return Err(CoreError::Jmap(format!("{DOWNLOAD_REFUSED}{status}")));
     }
     if response
         .headers()

@@ -1,5 +1,6 @@
 //! The files of the message a draft forwards that weren't here yet when it
-//! was saved: which those are, and getting them once the draft opens again.
+//! was saved: which those are, getting them once the draft opens again, and
+//! why one couldn't be had.
 
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -9,7 +10,9 @@ use rusqlite::{Connection, OptionalExtension, params};
 use crate::Core;
 use crate::db::repo;
 use crate::error::{CoreError, Result};
+use crate::jmap::sync::DOWNLOAD_REFUSED;
 use crate::models::MissingFile;
+use crate::sync::body_failures::BodyFailure;
 
 /// A file of a forwarded message, here now.
 pub struct FetchedFile {
@@ -21,10 +24,72 @@ pub struct FetchedFile {
     pub temporary: Option<tempfile::TempPath>,
 }
 
+/// Why a missing file couldn't be fetched, as far as the user does something
+/// else about each.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WhyMissing {
+    /// The account needs a sign-in first.
+    SignIn,
+    /// The server couldn't be reached.
+    Unreachable,
+    /// The server was reached and didn't send it, or this device couldn't
+    /// read or keep it. It may come later.
+    Failed,
+    /// The original is gone, or its server doesn't have the file.
+    Gone,
+}
+
+impl WhyMissing {
+    fn of(error: &CoreError, signed_out: bool) -> Self {
+        if is_gone(error) {
+            return Self::Gone;
+        }
+        if signed_out || needs_sign_in(error) {
+            return Self::SignIn;
+        }
+        match BodyFailure::of(error) {
+            BodyFailure::Unreachable => Self::Unreachable,
+            BodyFailure::Failed => Self::Failed,
+        }
+    }
+}
+
+/// Whether an error says there is no such file: a worker's error comes as its
+/// words, and a JMAP server answers 404 for a blob it doesn't have (RFC 8620
+/// section 6.2).
+fn is_gone(error: &CoreError) -> bool {
+    let no_blob = |reason: &str| {
+        reason
+            .strip_prefix(DOWNLOAD_REFUSED)
+            .is_some_and(|status| status.starts_with("404"))
+    };
+    match error {
+        CoreError::NotFound(_) => true,
+        CoreError::Jmap(reason) => no_blob(reason),
+        CoreError::Other(words) => match words.split_once(": ") {
+            Some(("not found", _)) => true,
+            Some(("jmap error", reason)) => no_blob(reason),
+            _ => false,
+        },
+        _ => false,
+    }
+}
+
+fn needs_sign_in(error: &CoreError) -> bool {
+    match error {
+        CoreError::NeedsReauth | CoreError::Auth(_) => true,
+        CoreError::NotConnected(error) => needs_sign_in(error),
+        CoreError::Other(words) => {
+            *words == CoreError::NeedsReauth.to_string() || words.starts_with("auth failed: ")
+        }
+        _ => false,
+    }
+}
+
 /// Where a missing file is now. Mail stored again since the draft was saved
 /// has other ids, so the message is found by its Message-ID then, and the
 /// file by its name and size.
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Found {
     Message(i64),
     Attachment(i64),
@@ -93,14 +158,37 @@ fn find(conn: &Connection, file: &MissingFile) -> Result<Option<Found>> {
     Ok(None)
 }
 
+/// Whether the account of what was found waits for a sign-in.
+fn signed_out(conn: &Connection, place: &Found) -> Result<bool> {
+    let sql = match place {
+        Found::Message(_) => {
+            "SELECT a.sync_state IS 'needs_reauth' FROM messages m
+             JOIN accounts a ON a.id = m.account_id WHERE m.id = ?1"
+        }
+        Found::Attachment(_) => {
+            "SELECT a.sync_state IS 'needs_reauth' FROM attachments f
+             JOIN messages m ON m.id = f.message_id
+             JOIN accounts a ON a.id = m.account_id WHERE f.id = ?1"
+        }
+    };
+    let (Found::Message(id) | Found::Attachment(id)) = place;
+    Ok(conn
+        .query_row(sql, [id], |row| row.get(0))
+        .optional()?
+        .unwrap_or(false))
+}
+
 impl Core {
     /// Gets each of `files`, downloading what isn't here. One that holds
     /// others, such as a winmail.dat, comes as those (#257). The answers are
-    /// in the order asked.
+    /// in the order asked, and the log has the errors.
     pub async fn fetch_missing_files(
         &self,
         files: Vec<MissingFile>,
-    ) -> Vec<(MissingFile, Result<Vec<FetchedFile>>)> {
+    ) -> Vec<(
+        MissingFile,
+        std::result::Result<Vec<FetchedFile>, WhyMissing>,
+    )> {
         let mut found = Vec::with_capacity(files.len());
         for file in files {
             let looked_for = file.clone();
@@ -131,6 +219,7 @@ impl Core {
         };
         let mut fetched = Vec::with_capacity(found.len());
         for (file, place) in found {
+            let account = place.as_ref().ok().copied();
             let result = match place {
                 Ok(Found::Message(id)) => match originals.remove(&id) {
                     Some(Ok(path)) => whole_message(&file, path).await,
@@ -140,9 +229,24 @@ impl Core {
                 Ok(Found::Attachment(id)) => self.original_attachment(id, &file).await,
                 Err(error) => Err(error),
             };
+            let result = match result {
+                Ok(files) => Ok(files),
+                Err(error) => {
+                    tracing::warn!(%error, "a file of a forwarded message could not be fetched");
+                    Err(self.why_missing(&error, account).await)
+                }
+            };
             fetched.push((file, result));
         }
         fetched
+    }
+
+    async fn why_missing(&self, error: &CoreError, place: Option<Found>) -> WhyMissing {
+        let signed_out = match place {
+            Some(place) => self.db.read(move |conn| signed_out(conn, &place)).await,
+            None => Ok(false),
+        };
+        WhyMissing::of(error, signed_out.unwrap_or_default())
     }
 
     async fn original_attachment(&self, id: i64, file: &MissingFile) -> Result<Vec<FetchedFile>> {
@@ -355,6 +459,43 @@ mod tests {
         core.queue_send(send()).await.unwrap();
     }
 
+    #[test]
+    fn a_missing_file_says_what_the_user_can_do() {
+        for (error, why) in [
+            (CoreError::NotFound("the message".into()), WhyMissing::Gone),
+            (
+                CoreError::Jmap(format!("{DOWNLOAD_REFUSED}404 Not Found")),
+                WhyMissing::Gone,
+            ),
+            (
+                CoreError::Jmap(format!("{DOWNLOAD_REFUSED}503 Service Unavailable")),
+                WhyMissing::Failed,
+            ),
+            (CoreError::NeedsReauth, WhyMissing::SignIn),
+            (CoreError::Auth("refused".into()), WhyMissing::SignIn),
+            (CoreError::Offline, WhyMissing::Unreachable),
+            (
+                CoreError::Imap("connect 127.0.0.1:1143: Connection refused".into()),
+                WhyMissing::Unreachable,
+            ),
+            (CoreError::Mime("no such part".into()), WhyMissing::Failed),
+        ] {
+            assert_eq!(WhyMissing::of(&error, false), why, "{error}");
+            let words = CoreError::Other(error.to_string());
+            assert_eq!(WhyMissing::of(&words, false), why, "{error}");
+        }
+        // A signed-out account is asked for its sign-in first, unless the file
+        // is gone in any case.
+        assert_eq!(
+            WhyMissing::of(&CoreError::Offline, true),
+            WhyMissing::SignIn
+        );
+        assert_eq!(
+            WhyMissing::of(&CoreError::NotFound("the message".into()), true),
+            WhyMissing::Gone
+        );
+    }
+
     /// Mail stored again has other ids. The file is still found, by its
     /// message's Message-ID, its name and its size, and one that is gone
     /// says so.
@@ -393,7 +534,7 @@ mod tests {
             .unwrap();
         assert_eq!(found(missing.clone()).await, None);
         let gone = core.fetch_missing_files(vec![missing.clone()]).await;
-        assert!(gone[0].1.is_err());
+        assert_eq!(gone[0].1.as_ref().err(), Some(&WhyMissing::Gone));
 
         // Another message has the id now, and the original one of its own.
         original(&core, 70, &path).await;
