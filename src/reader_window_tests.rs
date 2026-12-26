@@ -1984,6 +1984,8 @@ fn a_message_file_confirms_nothing_and_asks_for_nothing() {
             "{action}"
         );
     }
+    shown.invoke_toggle_mail_label(7, true);
+    assert!(!mail_work::actions_pending(&inbox.state.borrow()));
 }
 
 #[test]

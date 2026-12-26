@@ -1236,6 +1236,10 @@ fn toggle_label(id: u64, label_id: i32, applied: bool) {
     let (Some(windows), Some(reader)) = (registry(), find(id)) else {
         return;
     };
+    // A file's message has no labels.
+    if reader.file.is_some() {
+        return;
+    }
     let row = reader.row.borrow().clone();
     match crate::toggle_mail_label(&windows.state, Some(&row), label_id, applied) {
         Ok(()) => {
