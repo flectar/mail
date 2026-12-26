@@ -2263,6 +2263,12 @@ fn spawn_startup_load(
             let result = load_startup_mail_metadata(&metadata_core, scope).await;
             let _ = metadata_tx.send(StartupUpdate::MailMetadata(result)).await;
         });
+        // Once the mail is there, so that nothing waits for it.
+        if cfg!(desktop) {
+            tokio::task::spawn_blocking(|| {
+                account_controller::delete_left_temporary_html(&std::env::temp_dir());
+            });
+        }
     });
 }
 
