@@ -776,11 +776,12 @@ fn should_save_on_quit(current: &OpenedDraft, opened: Option<&OpenedDraft>) -> b
 }
 
 /// The application is ending. A message someone was writing, in the main
-/// window or one of its own, goes to Drafts: nothing else would keep it.
-pub(super) fn save_open_messages() {
+/// window or one of its own, goes to Drafts: nothing else would keep it. What
+/// replies quote may take `limit` to come.
+pub(super) fn save_open_messages(limit: std::time::Duration) {
     crate::quick_reply::finish_words();
     // Replies whose originals are on their way wait for them together.
-    let originals_until = std::time::Instant::now() + mail::COMPOSE_IMAGES_WAIT;
+    let originals_until = std::time::Instant::now() + limit.min(mail::COMPOSE_IMAGES_WAIT);
     with_composers(|composers| {
         let sessions = composers.sessions.borrow().clone();
         for session in sessions {
@@ -7338,7 +7339,7 @@ mod tests {
             ..InternalKeyEvent::default()
         }));
         assert_eq!(ui.get_body(), "안");
-        save_open_messages();
+        save_open_messages(crate::mail::COMPOSE_IMAGES_WAIT);
         assert_eq!(ui.get_body(), "안녕");
         assert_eq!(session.document.borrow().text(), "안녕");
     }

@@ -283,7 +283,7 @@ fn a_reply_whose_text_is_deleted_leaves_no_draft() {
 fn a_reply_outlives_the_app_its_message_and_the_setting() {
     let reading = reading();
     reading.type_in("Before quitting");
-    save_open_messages();
+    save_open_messages(crate::mail::COMPOSE_IMAGES_WAIT);
     assert!(reading.drafts()[0].starts_with("Before quitting"));
     windows::write(&reading.inbox, "DELETE FROM messages WHERE is_draft = 1");
     reading.turn();
@@ -615,7 +615,7 @@ fn keys_send_the_reply_and_leave_the_field() {
     reading.turn();
     keys.focus();
     keys.compose("네");
-    save_open_messages();
+    save_open_messages(crate::mail::COMPOSE_IMAGES_WAIT);
     assert!(
         reading.drafts().iter().any(|text| text.starts_with("네")),
         "{:?}",
@@ -925,7 +925,7 @@ fn a_reply_that_waits_in_send_goes_out_when_the_app_ends() {
     fetched
         .send(Some(reading.whole("<p>Quarterly plan, whole</p>")))
         .unwrap();
-    save_open_messages();
+    save_open_messages(crate::mail::COMPOSE_IMAGES_WAIT);
     assert!(reading.sessions().is_empty());
     let sent = reading.sent_html();
     assert_eq!(sent.len(), 1);
@@ -1081,7 +1081,7 @@ fn a_reply_that_goes_to_others_now_is_shown_before_it_is_sent() {
 fn a_reply_that_goes_to_others_now_is_a_draft_when_the_app_ends() {
     let reading = reading();
     wait_for_another_address(&reading);
-    save_open_messages();
+    save_open_messages(crate::mail::COMPOSE_IMAGES_WAIT);
     assert!(reading.sent().is_empty());
     assert_eq!(reading.drafts().len(), 1);
 }
@@ -1119,10 +1119,26 @@ fn the_app_ends_after_one_wait_for_all_originals() {
 
     let limit = crate::mail::COMPOSE_IMAGES_WAIT;
     let began = std::time::Instant::now();
-    save_open_messages();
+    save_open_messages(crate::mail::COMPOSE_IMAGES_WAIT);
     let took = began.elapsed();
     assert!(took >= limit && took < limit * 2, "{took:?}");
     assert_eq!(reading.sent().len(), 2);
+}
+
+/// Windows gives the app less time as its session ends.
+#[test]
+fn the_app_waits_for_originals_no_longer_than_it_may() {
+    let reading = reading();
+    reading.type_in("Nice picture.");
+    let session = reading.session();
+    let (_fetched, original) = tokio::sync::oneshot::channel();
+    *session.original_coming.borrow_mut() = Some(original);
+    reading.field().invoke_send();
+    assert!(reading.sent().is_empty());
+    let began = std::time::Instant::now();
+    save_open_messages(std::time::Duration::from_millis(100));
+    assert!(began.elapsed() < crate::mail::COMPOSE_IMAGES_WAIT);
+    assert_eq!(reading.sent().len(), 1);
 }
 
 /// Someone leaves the message, and is back before the wait is over.
