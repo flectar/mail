@@ -2906,6 +2906,10 @@ impl Core {
                 Ok(config.settings)
             })
             .await?;
+        // Its other folders aren't listed yet.
+        if !enabled {
+            self.sync_baseline.changed(account_id);
+        }
         if let Some(handle) = self.handles.read().await.get(&account_id).cloned() {
             handle.update_settings(settings);
         }

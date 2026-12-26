@@ -345,6 +345,33 @@ mod tests {
         catch_up().await;
     }
 
+    /// Its folders without a subscription are listed only by the next sync.
+    #[tokio::test]
+    async fn an_account_that_syncs_every_folder_again_needs_a_new_complete_sync() {
+        let temp = tempfile::tempdir().unwrap();
+        let core = Core::start_mail_ui(crate::config::Paths::for_tests(temp.path()))
+            .await
+            .unwrap();
+        core.db
+            .write(|conn| {
+                testutil::seed_account(conn);
+                Ok(())
+            })
+            .await
+            .unwrap();
+        let before = core.sync_baseline.of(1);
+        core.set_account_subscribed_folders_only(1, true)
+            .await
+            .unwrap();
+        assert_eq!(core.sync_baseline.of(1), before);
+        // The next change is later than the start.
+        tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        core.set_account_subscribed_folders_only(1, false)
+            .await
+            .unwrap();
+        assert!(core.sync_baseline.of(1) > before);
+    }
+
     #[test]
     fn a_folder_that_this_device_does_not_sync_never_completes() {
         let conn = account();
