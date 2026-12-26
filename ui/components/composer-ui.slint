@@ -305,6 +305,7 @@ export component BoundComposer inherits EmailComposer {
     cursor-moves: ComposerUi.cursor-moves;
     view-stays: ComposerUi.view-stays;
     view-stays-at: ComposerUi.view-stays-at;
+    text-revision: ComposerUi.text-revision;
     view-shift: ComposerUi.view-shift;
     editor-tiles: ComposerUi.editor-tiles;
     editor-content-height: ComposerUi.editor-content-height;
@@ -368,7 +369,6 @@ export component BoundComposer inherits EmailComposer {
     accent-background: AppTheme.accent-soft;
 
     // By the user or the app: whoever keeps the message looks at what is new.
-    property <int> text-revision: ComposerUi.text-revision;
     changed text-revision => { ComposerUi.changed(); }
     changed body => { ComposerUi.changed(); }
     changed to => { ComposerUi.changed(); }

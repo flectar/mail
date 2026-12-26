@@ -1,4 +1,5 @@
 import { RecipientChip, RecipientChips } from "../models.slint";
+import { FindInText } from "composer-find.slint";
 import { PopupMenu } from "popup-menu.slint";
 import { TypeScale } from "../typography.slint";
 import { AppTheme, ControlMetrics, LayoutMetrics, ThemeUtilities } from "../design-system.slint";
@@ -398,6 +399,10 @@ export component RecipientRow inherits Rectangle {
                         root.notify-edited();
                     }
                     key-pressed(event) => {
+                        if (self.preedit-text == "" && FindInText.is-asked-by(event)) {
+                            FindInText.show();
+                            return accept;
+                        }
                         if (root.suggestions-open && event.text == Key.DownArrow) {
                             root.move-suggestion(1);
                             return accept;
