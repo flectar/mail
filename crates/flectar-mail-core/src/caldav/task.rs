@@ -506,7 +506,7 @@ pub fn spawn(
         reasons: reasons.clone(),
         cycles: seen,
     };
-    tokio::spawn(async move {
+    crate::tasks::spawn(async move {
         let mut lists: HashMap<i64, Lists> = HashMap::new();
         let mut last = Instant::now();
         // The cycle to run now, without a nudge.

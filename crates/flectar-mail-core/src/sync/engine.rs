@@ -829,10 +829,9 @@ pub fn spawn_account(ctx: SyncCtx, config: AccountConfig) -> AccountHandle {
         crate::net::timeouts::sync_scope(server_timeout, || match config.mail_protocol {
             MailProtocol::Gmail => {
                 // Rules can run there as Gmail filters.
-                let rules = crate::net::timeouts::spawn(crate::server_rules::watch(
-                    ctx.clone(),
-                    config.clone(),
-                ));
+                let rules = crate::net::timeouts::spawn_with(|| {
+                    crate::server_rules::watch(ctx.clone(), config.clone())
+                });
                 let (send_tx, send_rx) = mpsc::channel(1);
                 let mut joins =
                     crate::sync::gmail::spawn(ctx, config, rx, body_rx, settings_rx, send_rx);
@@ -860,51 +859,47 @@ pub fn spawn_account(ctx: SyncCtx, config: AccountConfig) -> AccountHandle {
                 let (pool_tx, pool_rx) = mpsc::channel(1);
                 let (hist_tx, hist_rx) = mpsc::channel(1);
                 let mut joins = vec![
-                    crate::net::timeouts::spawn(run_send_dispatcher(
-                        ctx.clone(),
-                        config.clone(),
-                        send_rx,
-                        tx.clone(),
-                    )),
-                    crate::net::timeouts::spawn(run_actor(
-                        ctx.clone(),
-                        config.clone(),
-                        rx,
-                        pool_tx.clone(),
-                        hist_tx,
-                        settings_rx.clone(),
-                        folder_checks.clone().unwrap_or_default(),
-                    )),
-                    crate::net::timeouts::spawn(run_body_fetcher(
-                        ctx.clone(),
-                        config.clone(),
-                        body_rx,
-                    )),
-                    crate::net::timeouts::spawn(run_backfill_pool(
-                        ctx.clone(),
-                        config.clone(),
-                        pool_rx,
-                        settings_rx.clone(),
-                    )),
-                    crate::net::timeouts::spawn(run_history_backfill(
-                        ctx.clone(),
-                        config.clone(),
-                        hist_rx,
-                        pool_tx,
-                        settings_rx,
-                    )),
+                    crate::net::timeouts::spawn_with(|| {
+                        run_send_dispatcher(ctx.clone(), config.clone(), send_rx, tx.clone())
+                    }),
+                    crate::net::timeouts::spawn_with(|| {
+                        run_actor(
+                            ctx.clone(),
+                            config.clone(),
+                            rx,
+                            pool_tx.clone(),
+                            hist_tx,
+                            settings_rx.clone(),
+                            folder_checks.clone().unwrap_or_default(),
+                        )
+                    }),
+                    crate::net::timeouts::spawn_with(|| {
+                        run_body_fetcher(ctx.clone(), config.clone(), body_rx)
+                    }),
+                    crate::net::timeouts::spawn_with(|| {
+                        run_backfill_pool(ctx.clone(), config.clone(), pool_rx, settings_rx.clone())
+                    }),
+                    crate::net::timeouts::spawn_with(|| {
+                        run_history_backfill(
+                            ctx.clone(),
+                            config.clone(),
+                            hist_rx,
+                            pool_tx,
+                            settings_rx,
+                        )
+                    }),
                 ];
                 // Other IMAP servers may keep automatic replies and rules in
                 // a Sieve script. Microsoft keeps replies in the mailbox
                 // settings, and rules as inbox rules.
                 if config.provider == Provider::Generic {
-                    joins.push(crate::net::timeouts::spawn(crate::sieve::watch(
-                        ctx, config,
-                    )));
+                    joins.push(crate::net::timeouts::spawn_with(|| {
+                        crate::sieve::watch(ctx, config)
+                    }));
                 } else if config.provider == Provider::Microsoft {
-                    joins.push(crate::net::timeouts::spawn(crate::server_rules::watch(
-                        ctx, config,
-                    )));
+                    joins.push(crate::net::timeouts::spawn_with(|| {
+                        crate::server_rules::watch(ctx, config)
+                    }));
                 }
                 (joins, Some(send_tx), None)
             }
@@ -912,29 +907,28 @@ pub fn spawn_account(ctx: SyncCtx, config: AccountConfig) -> AccountHandle {
                 let (send_tx, send_rx) = mpsc::channel(1);
                 let (restore_tx, restore_rx) = mpsc::channel(PRIORITY_FETCH_QUEUE_CAPACITY);
                 let joins = vec![
-                    crate::net::timeouts::spawn(run_send_dispatcher(
-                        ctx.clone(),
-                        config.clone(),
-                        send_rx,
-                        tx.clone(),
-                    )),
-                    crate::net::timeouts::spawn(crate::sync::pop3::run(
-                        ctx,
-                        config,
-                        crate::sync::pop3::Inputs {
-                            commands: rx,
-                            reads: body_rx,
-                            restores: restore_rx,
-                            settings: settings_rx,
-                        },
-                    )),
+                    crate::net::timeouts::spawn_with(|| {
+                        run_send_dispatcher(ctx.clone(), config.clone(), send_rx, tx.clone())
+                    }),
+                    crate::net::timeouts::spawn_with(|| {
+                        crate::sync::pop3::run(
+                            ctx,
+                            config,
+                            crate::sync::pop3::Inputs {
+                                commands: rx,
+                                reads: body_rx,
+                                restores: restore_rx,
+                                settings: settings_rx,
+                            },
+                        )
+                    }),
                 ];
                 (joins, Some(send_tx), Some(restore_tx))
             }
             MailProtocol::Local => (
-                vec![tokio::spawn(crate::sync::local::run(
-                    ctx, account_id, rx, body_rx,
-                ))],
+                vec![crate::tasks::spawn_with(|| {
+                    crate::sync::local::run(ctx, account_id, rx, body_rx)
+                })],
                 None,
                 None,
             ),
@@ -942,17 +936,13 @@ pub fn spawn_account(ctx: SyncCtx, config: AccountConfig) -> AccountHandle {
             // SMTP ones do, so they never wait behind the mailbox's sync.
             MailProtocol::Exchange | MailProtocol::Graph => {
                 let (send_tx, send_rx) = mpsc::channel(1);
-                let mut joins = vec![crate::net::timeouts::spawn(run_send_dispatcher(
-                    ctx.clone(),
-                    config.clone(),
-                    send_rx,
-                    tx.clone(),
-                ))];
+                let mut joins = vec![crate::net::timeouts::spawn_with(|| {
+                    run_send_dispatcher(ctx.clone(), config.clone(), send_rx, tx.clone())
+                })];
                 if config.mail_protocol == MailProtocol::Graph {
-                    joins.push(crate::net::timeouts::spawn(crate::server_rules::watch(
-                        ctx.clone(),
-                        config.clone(),
-                    )));
+                    joins.push(crate::net::timeouts::spawn_with(|| {
+                        crate::server_rules::watch(ctx.clone(), config.clone())
+                    }));
                 }
                 joins.extend(crate::sync::exchange::spawn(
                     ctx,
@@ -984,7 +974,7 @@ pub fn spawn_account(ctx: SyncCtx, config: AccountConfig) -> AccountHandle {
 pub fn spawn_local(ctx: SyncCtx, account_id: i64) -> AccountHandle {
     let (tx, rx) = mpsc::channel(SYNC_COMMAND_QUEUE_CAPACITY);
     let (body_tx, body_rx) = mpsc::channel(PRIORITY_FETCH_QUEUE_CAPACITY);
-    let join = tokio::spawn(crate::sync::local::run(ctx, account_id, rx, body_rx));
+    let join = crate::tasks::spawn_with(|| crate::sync::local::run(ctx, account_id, rx, body_rx));
     AccountHandle {
         account_id,
         tx,

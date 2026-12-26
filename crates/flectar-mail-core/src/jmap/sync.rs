@@ -102,15 +102,17 @@ pub(crate) fn spawn(
         waiting: Vec::new(),
     };
     vec![
-        crate::net::timeouts::spawn(actor(
-            ctx.clone(),
-            config.clone(),
-            rx,
-            settings_rx,
-            folder_checks,
-            (contacts, send_rx),
-        )),
-        crate::net::timeouts::spawn(body_actor(ctx, config, body_rx)),
+        crate::net::timeouts::spawn_with(|| {
+            actor(
+                ctx.clone(),
+                config.clone(),
+                rx,
+                settings_rx,
+                folder_checks,
+                (contacts, send_rx),
+            )
+        }),
+        crate::net::timeouts::spawn_with(|| body_actor(ctx, config, body_rx)),
     ]
 }
 

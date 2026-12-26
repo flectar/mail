@@ -1,6 +1,8 @@
 mod account_controller;
 mod account_discovery;
 mod account_mail_preferences;
+#[cfg(test)]
+mod account_removal_tests;
 mod account_status;
 mod address_books;
 #[cfg(any(desktop, http_agents))]
@@ -9,8 +11,6 @@ mod ai_features;
 #[cfg(any(test, all(glibc, target_arch = "aarch64")))]
 pub mod allocator_restart;
 mod app_icon;
-#[cfg(test)]
-mod account_removal_tests;
 mod app_runtime;
 mod archive_by_date;
 mod attachment_controller;
@@ -181,9 +181,9 @@ mod recipient_field;
 #[cfg(test)]
 mod screenshot_email;
 #[cfg(test)]
-mod screenshot_frameless;
-#[cfg(test)]
 mod screenshot_fixture;
+#[cfg(test)]
+mod screenshot_frameless;
 #[cfg(test)]
 mod test_support;
 // A look's pictures are taken where its font and icons are.
@@ -283,8 +283,6 @@ use favicon::{
 };
 use filed::Filed;
 use flectar_mail_core::config::Paths;
-#[cfg(test)]
-use flectar_mail_core::models::{ContactRecord, ThreadCursor};
 use flectar_mail_core::models::{
     Account, AccountConfig, AddPasswordAccountArgs, CalendarConnection, CardDavConnection,
     CheckInterval, ConnectionSecurity, ContactRecordCursor, ContactRecordPage, CreateEventArgs,
@@ -292,6 +290,9 @@ use flectar_mail_core::models::{
     MailConnectionSettings, MailGrouping, MailProfile, MailProtocol, Provider, RowRights, Settings,
     Snippet, UpdateEventArgs,
 };
+#[cfg(test)]
+use flectar_mail_core::models::{ContactRecord, ThreadCursor};
+use flectar_mail_core::tasks::SpawnTask as _;
 #[cfg(test)]
 use mail::fixture_messages;
 use mail::{
@@ -2456,7 +2457,7 @@ fn spawn_startup_load(
     startup_tx: UiSender<StartupUpdate>,
     metrics: StartupMetrics,
 ) {
-    runtime.spawn(async move {
+    runtime.spawn_task(async move {
         for obsolete in paths.obsolete_warm_start_files() {
             match tokio::fs::remove_file(obsolete).await {
                 Ok(()) => {}
@@ -2534,13 +2535,13 @@ fn spawn_startup_load(
 
         let metadata_tx = startup_tx.clone();
         let metadata_core = core.clone();
-        tokio::spawn(async move {
+        flectar_mail_core::tasks::spawn(async move {
             let result = load_startup_mail_metadata(&metadata_core, scope).await;
             let _ = metadata_tx.send(StartupUpdate::MailMetadata(result)).await;
         });
         // Once the mail is there, so that nothing waits for it.
         if cfg!(desktop) {
-            tokio::task::spawn_blocking(|| {
+            flectar_mail_core::tasks::spawn_blocking(|| {
                 account_controller::delete_left_temporary_html(&std::env::temp_dir());
             });
         }

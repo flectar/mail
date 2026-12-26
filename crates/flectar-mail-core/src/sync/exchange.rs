@@ -139,14 +139,16 @@ pub(crate) fn spawn(
     // New mail in seconds: the server's streaming notifications wake the
     // sync. Graph's mail has no such signal here.
     if config.mail_protocol == MailProtocol::Exchange {
-        tasks.push(crate::net::timeouts::spawn(push::run(
-            ctx.clone(),
-            config.clone(),
-            settings_rx.clone(),
-            signed_in_rx,
-            woken_tx,
-            Arc::clone(&pushed),
-        )));
+        tasks.push(crate::net::timeouts::spawn_with(|| {
+            push::run(
+                ctx.clone(),
+                config.clone(),
+                settings_rx.clone(),
+                signed_in_rx,
+                woken_tx,
+                Arc::clone(&pushed),
+            )
+        }));
     }
     let signal = Signal {
         signed_in: signed_in_tx,
@@ -154,17 +156,19 @@ pub(crate) fn spawn(
         pushed,
         sends,
     };
-    tasks.push(crate::net::timeouts::spawn(actor(
-        ctx.clone(),
-        config.clone(),
-        rx,
-        settings_rx,
-        folder_checks,
-        signal,
-    )));
-    tasks.push(crate::net::timeouts::spawn(body_actor(
-        ctx, config, body_rx,
-    )));
+    tasks.push(crate::net::timeouts::spawn_with(|| {
+        actor(
+            ctx.clone(),
+            config.clone(),
+            rx,
+            settings_rx,
+            folder_checks,
+            signal,
+        )
+    }));
+    tasks.push(crate::net::timeouts::spawn_with(|| {
+        body_actor(ctx, config, body_rx)
+    }));
     tasks
 }
 
