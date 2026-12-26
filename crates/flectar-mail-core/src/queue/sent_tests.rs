@@ -795,7 +795,7 @@ fn send_worker(
 
 /// A server that opens every connection with `greeting`, takes any message,
 /// and counts the ones it took. Without a greeting it hangs up at once.
-async fn smtp_server(greeting: &'static str) -> (u16, Arc<AtomicUsize>) {
+pub(super) async fn smtp_server(greeting: &'static str) -> (u16, Arc<AtomicUsize>) {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let port = listener.local_addr().unwrap().port();
     let taken = Arc::new(AtomicUsize::new(0));
@@ -1433,4 +1433,26 @@ async fn nothing_is_sent_before_the_old_worker_has_ended() {
     restart.await.unwrap();
     assert_eq!(next_seen(&mut seen).await, Seen::Message);
     core.wait_for_send(send).await.unwrap();
+}
+
+/// A draft goes out before the move that took it out of Trash did: that move
+/// is over, and the message stays sent.
+#[tokio::test]
+async fn a_send_ends_the_moves_of_its_draft() {
+    let (_temp, core, mut config, send) = waiting_send().await;
+    let (port, taken) = smtp_server("220 localhost ESMTP\r\n").await;
+    config.smtp_port = port;
+    let moved = core
+        .db
+        .write(move |conn| {
+            let draft = repo::actions::get(conn, send)?.unwrap().message_id;
+            let payload = serde_json::json!({ "srcFolderId": 1, "targetFolderId": 1 });
+            repo::actions::enqueue(conn, 1, "move", draft, None, &payload, None)
+        })
+        .await
+        .unwrap();
+    execute_due_sends(&core.sync_ctx(), &config).await.unwrap();
+    assert_eq!(taken.load(Ordering::SeqCst), 1);
+    assert_eq!(action(&core, send).await.state, "done");
+    assert_eq!(action(&core, moved).await.state, "cancelled");
 }

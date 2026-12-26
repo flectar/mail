@@ -303,6 +303,14 @@ async fn mail_sent_here_is_found_in_sent_items_before_it_changes() {
     assert_eq!(waiting[0].0, 1);
 }
 
+/// A message as Outlook files it in Sent Items, which is read there.
+fn in_sent(id: &str, subject: &str, days: i64) -> Mail {
+    Mail {
+        is_read: true,
+        ..Mail::message(id, "f-sent", subject, &ago(days))
+    }
+}
+
 /// The server filed a message in Sent Items whose send ended without an
 /// answer. Its draft goes, with the copy Outlook keeps of it, and the send
 /// ends (#1621).
@@ -317,7 +325,7 @@ async fn a_copy_in_sent_items_ends_a_send_that_may_be_out() {
     fixture.pass().await;
     let draft = fixture.message_id("d-1").await.unwrap();
     let account_id = fixture.config.id;
-    mailbox.add_item(Mail::message("s-1", "f-sent", "Plans", &ago(0)));
+    mailbox.add_item(in_sent("s-1", "Plans", 0));
     let copy_id = mailbox.item("s-1").unwrap().message_id;
     let sent = fixture.ctx.db.write(move |conn| {
         conn.execute(
@@ -335,7 +343,7 @@ async fn a_copy_in_sent_items_ends_a_send_that_may_be_out() {
     fixture.pass().await;
     assert_eq!(
         fixture.messages().await,
-        [kept("Sent Items", "Plans", false, false)]
+        [kept("Sent Items", "Plans", true, false)]
     );
     let state = fixture
         .ctx
@@ -344,6 +352,186 @@ async fn a_copy_in_sent_items_ends_a_send_that_may_be_out() {
     assert_eq!(state.await.unwrap().unwrap().state, "done");
     fixture.actions().await;
     assert!(mailbox.items_in("f-drafts").is_empty());
+}
+
+/// A draft of Outlook's whose copy came while it was being sent, and stands
+/// for it since. The send ended without an answer.
+async fn draft_that_stands_for_its_copy(mailbox: &Mailbox) -> (Fixture, i64, i64) {
+    mailbox.add_item(Mail {
+        is_draft: true,
+        ..Mail::message("d-1", "f-drafts", "Plans", &ago(1))
+    });
+    let mut fixture = fixture(mailbox).await;
+    fixture.pass().await;
+    let draft = fixture.message_id("d-1").await.unwrap();
+    let account_id = fixture.config.id;
+    mailbox.add_item(in_sent("s-1", "Plans", 0));
+    let copy = mailbox.item("s-1").unwrap();
+    let original = crate::mail_files::write(
+        &fixture.ctx.paths,
+        account_id,
+        "plans.outgoing.eml",
+        copy.mime.as_bytes(),
+        "outgoing MIME snapshot",
+    );
+    let original = original.await.unwrap().to_string_lossy().into_owned();
+    fixture.send_draft(draft).await;
+    let sending = fixture.ctx.db.write(move |conn| {
+        conn.execute(
+            "UPDATE messages SET message_id = ?2, raw_path = ?3 WHERE id = ?1",
+            rusqlite::params![draft, copy.message_id.trim_matches(['<', '>']), original],
+        )?;
+        let send = conn.query_row(
+            "SELECT id FROM pending_actions WHERE message_id = ?1 AND kind = 'send'",
+            [draft],
+            |row| row.get(0),
+        )?;
+        assert!(repo::actions::try_claim(conn, send)?);
+        Ok(send)
+    });
+    let send = sending.await.unwrap();
+    fixture.pass().await;
+    assert_eq!(fixture.message_id("s-1").await, Some(draft));
+    let unanswered = fixture
+        .ctx
+        .db
+        .write(move |conn| repo::actions::fail_uncertain(conn, send, "no reply"));
+    unanswered.await.unwrap();
+    (fixture, draft, send)
+}
+
+/// The copy came while the draft was still being sent, which then stands for
+/// it. Outlook's own draft goes all the same.
+#[tokio::test]
+async fn a_copy_that_comes_during_the_send_takes_outlooks_draft_along() {
+    let mailbox = Mailbox::new();
+    let (fixture, _, send) = draft_that_stands_for_its_copy(&mailbox).await;
+    let ended = crate::queue::arrived::end_sends(&fixture.ctx, fixture.config.id).await;
+    assert_eq!(ended, [send]);
+    fixture.actions().await;
+    assert!(mailbox.items_in("f-drafts").is_empty());
+    assert_eq!(mailbox.items_in("f-sent").len(), 1);
+}
+
+/// The same, but the draft is open then, and is sent again as it was.
+/// Outlook's draft still goes, and both messages stay in Sent Items.
+#[tokio::test]
+async fn a_draft_sent_again_after_its_copy_came_takes_outlooks_along() {
+    let mailbox = Mailbox::new();
+    let (fixture, draft, send) = draft_that_stands_for_its_copy(&mailbox).await;
+    let staging = fixture.ctx.paths.draft_attachments_dir();
+    let open = fixture.ctx.open_drafts.hold(draft, staging);
+    let ended = crate::queue::arrived::end_sends(&fixture.ctx, fixture.config.id).await;
+    assert!(ended.is_empty());
+    let again = fixture.ctx.db.write(move |conn| {
+        let payload = serde_json::json!({ "draftId": draft });
+        repo::actions::queue_send_again(conn, send, 0, &payload)
+    });
+    again.await.unwrap();
+    drop(open);
+    assert_eq!(fixture.sends().await, 1);
+    fixture.actions().await;
+    assert!(mailbox.items_in("f-drafts").is_empty());
+    assert_eq!(mailbox.items_in("f-sent").len(), 2);
+}
+
+impl Fixture {
+    /// The folder Sent Items as a sync reads it at its start.
+    async fn sent_items(&self) -> SyncedFolder {
+        let account_id = self.config.id;
+        let read = self
+            .ctx
+            .db
+            .read(move |conn| repo::ews::synced_folders(conn, account_id));
+        let mut folders = read.await.unwrap().into_iter();
+        let sent = folders.find(|folder| folder.role.as_deref() == Some(roles::SENT));
+        sent.unwrap()
+    }
+
+    /// A sync that read `folder` a while ago gets to it.
+    async fn goes_on_with(&self, folder: SyncedFolder) -> FolderRead {
+        let place = (folder.id, folder.role.clone());
+        let places = HashMap::from([(folder.ews_id.clone(), place)]);
+        let client = &self.session.client;
+        let (ctx, config) = (&self.ctx, &self.config);
+        let read = sync_items(ctx, config, client, &places, folder, None, self.live_since);
+        read.await.unwrap()
+    }
+}
+
+/// The listing of a folder starts over while a sync is at that folder. What
+/// the sync has then counts for nothing, and no mail goes.
+#[tokio::test]
+async fn a_listing_that_starts_over_during_a_sync_goes_first() {
+    let mailbox = Mailbox::new();
+    for (id, subject) in [("s-1", "One"), ("s-2", "Two"), ("s-3", "Three")] {
+        mailbox.add_item(in_sent(id, subject, 1));
+    }
+    let mut fixture = fixture(&mailbox).await;
+    fixture.pass().await;
+    let before = fixture.sent_items().await;
+    let folder_id = before.id;
+    let list_again = fixture
+        .ctx
+        .db
+        .write(move |conn| repo::ews::list_again(conn, folder_id));
+    list_again.await.unwrap();
+    mailbox.add_item(in_sent("s-4", "Four", 0));
+    let read = fixture.goes_on_with(before).await;
+    assert!(read.more && !read.current && !read.changed);
+    let now = fixture.sent_items().await;
+    assert!(now.listing && now.item_state.is_none());
+
+    // Or just before the listing would end, its last page stored.
+    let ending = SyncedFolder {
+        item_state: Some("last".into()),
+        ..now
+    };
+    assert!(
+        finish_listing(&fixture.ctx, ending)
+            .await
+            .unwrap()
+            .is_none()
+    );
+
+    for _ in 0..2 {
+        fixture.pass().await;
+        let messages = fixture.messages().await;
+        let sent = |subject| kept("Sent Items", subject, true, false);
+        assert_eq!(messages, ["Four", "One", "Three", "Two"].map(sent));
+    }
+    assert!(!fixture.sent_items().await.listing);
+}
+
+/// Changed before it is sent again, it is another message. Outlook's draft
+/// goes with that one, and both that went out are in Sent here too.
+#[tokio::test]
+async fn a_changed_draft_sent_after_its_copy_came_leaves_that_one() {
+    let mailbox = Mailbox::new();
+    let (mut fixture, draft, send) = draft_that_stands_for_its_copy(&mailbox).await;
+    let again = fixture.ctx.db.write(move |conn| {
+        let sql = "UPDATE messages SET subject = 'New plans' WHERE id = ?1";
+        conn.execute(sql, [draft])?;
+        repo::sent_drafts::renew_if_changed(conn, draft)?;
+        let payload = serde_json::json!({ "draftId": draft });
+        repo::actions::queue_send_again(conn, send, 0, &payload)
+    });
+    again.await.unwrap();
+    // A sync that has begun by then gets to Sent Items after the send.
+    let before = fixture.sent_items().await;
+    assert_eq!(fixture.sends().await, 1);
+    fixture.actions().await;
+    assert!(mailbox.items_in("f-drafts").is_empty());
+    assert_eq!(mailbox.items_in("f-sent").len(), 2);
+    assert!(fixture.goes_on_with(before).await.more);
+    fixture.pass().await;
+    assert_eq!(
+        fixture.messages().await,
+        [
+            kept("Sent Items", "New plans", true, false),
+            kept("Sent Items", "Plans", true, false)
+        ]
+    );
 }
 
 #[tokio::test]
@@ -450,4 +638,443 @@ async fn the_words_of_the_server_on_a_failed_change_are_told() {
     mailbox.go_away_for(&[]);
     mailbox.hang_up_on("UpdateItem");
     assert_eq!(told(ids[5]).await, [ChangeFailure::Unanswered]);
+}
+
+/// A draft in Deleted Items, here after a sync.
+async fn draft_in_trash(mailbox: &Mailbox) -> (Fixture, i64) {
+    mailbox.add_item(Mail {
+        is_draft: true,
+        ..Mail::message("d-1", "f-deleted", "Plans", &ago(1))
+    });
+    let mut fixture = fixture(mailbox).await;
+    fixture.pass().await;
+    let draft = fixture.message_id("d-1").await.unwrap();
+    (fixture, draft)
+}
+
+/// Queues the draft's move to Drafts.
+async fn to_drafts(fixture: &Fixture, draft: i64) {
+    let drafts = fixture.folder_id("Drafts").await;
+    fixture.act(draft, ActionKind::Move, Some(drafts)).await;
+}
+
+/// Outlook changes a letter of the text, which leaves its size as it was.
+fn outlook_edits(mailbox: &Mailbox, id: &str) {
+    mailbox.change_item(id, |item| {
+        let size = item.size();
+        item.mime = item.mime.replace("About Plans", "Above Plans");
+        assert_eq!(item.size(), size);
+    });
+}
+
+fn only_in_drafts(mailbox: &Mailbox) -> Mail {
+    let [moved] = <[Mail; 1]>::try_from(mailbox.items_in("f-drafts")).unwrap();
+    moved
+}
+
+/// A draft goes from Trash back to Drafts as itself, under the id the server
+/// gives it there (#1370).
+#[tokio::test]
+async fn a_draft_leaves_trash_for_drafts() {
+    let mailbox = Mailbox::new();
+    let (mut fixture, draft) = draft_in_trash(&mailbox).await;
+    to_drafts(&fixture, draft).await;
+    fixture.actions().await;
+    assert!(fixture.unfinished().await.is_empty());
+    assert!(mailbox.items_in("f-deleted").is_empty());
+    let moved = only_in_drafts(&mailbox);
+    assert!(moved.is_draft);
+    assert_eq!(fixture.message_id(&moved.id).await, Some(draft));
+    assert_eq!(fixture.messages().await.len(), 1);
+
+    // Written on since, it is still that draft once a sync meets it there,
+    // and after a star from here.
+    fixture.write_draft(draft, "Local").await;
+    fixture.pass().await;
+    fixture.act(draft, ActionKind::Star, None).await;
+    fixture.actions().await;
+    fixture.pass().await;
+    assert_eq!(
+        fixture.messages().await,
+        [kept("Drafts", "Local", false, true)]
+    );
+    assert_eq!(fixture.message_id(&moved.id).await, Some(draft));
+    // An edit in Outlook stands beside what was written here.
+    outlook_edits(&mailbox, &moved.id);
+    fixture.pass().await;
+    fixture.has_both_drafts(draft, "Local", "Plans").await;
+}
+
+/// Outlook edits only the text, while the move waits here or right after it.
+#[tokio::test]
+async fn an_edit_around_a_move_is_seen() {
+    for waits in [true, false] {
+        for written in [true, false] {
+            let mailbox = Mailbox::new();
+            let (mut fixture, draft) = draft_in_trash(&mailbox).await;
+            to_drafts(&fixture, draft).await;
+            if waits {
+                outlook_edits(&mailbox, "d-1");
+            }
+            fixture.actions().await;
+            let moved = only_in_drafts(&mailbox);
+            if !waits {
+                outlook_edits(&mailbox, &moved.id);
+            }
+            if written {
+                fixture.write_draft(draft, "Local").await;
+            }
+            fixture.pass().await;
+            if written {
+                fixture.has_both_drafts(draft, "Local", "Plans").await;
+            } else {
+                // Read again as it is now.
+                assert_ne!(fixture.message_id(&moved.id).await, Some(draft));
+                assert_eq!(fixture.messages().await.len(), 1);
+            }
+        }
+    }
+}
+
+/// A draft that an earlier version of the app kept has no version, and goes by
+/// its size until a change from here gives it one.
+#[tokio::test]
+async fn a_draft_without_a_version_gets_one_as_it_moves() {
+    let mailbox = Mailbox::new();
+    let (mut fixture, draft) = draft_in_trash(&mailbox).await;
+    let write = fixture.ctx.db.write(|conn| {
+        conn.execute("UPDATE messages SET graph_draft_key = NULL", [])?;
+        Ok(())
+    });
+    write.await.unwrap();
+    to_drafts(&fixture, draft).await;
+    fixture.actions().await;
+    fixture.pass().await;
+    let moved = only_in_drafts(&mailbox);
+    assert_eq!(fixture.message_id(&moved.id).await, Some(draft));
+    fixture.write_draft(draft, "Local").await;
+    outlook_edits(&mailbox, &moved.id);
+    fixture.pass().await;
+    fixture.has_both_drafts(draft, "Local", "Plans").await;
+}
+
+/// A sync that finds such a draft unchanged takes the version it has. The
+/// next edit is seen then, whatever it does to the size.
+#[tokio::test]
+async fn a_draft_without_a_version_gets_one_from_a_sync() {
+    let mailbox = Mailbox::new();
+    let (mut fixture, draft) = draft_in_trash(&mailbox).await;
+    let version = "SELECT graph_draft_key FROM messages";
+    let forget = fixture.ctx.db.write(|conn| {
+        conn.execute("UPDATE messages SET graph_draft_key = NULL", [])?;
+        Ok(())
+    });
+    forget.await.unwrap();
+    mailbox.change_item("d-1", |item| item.is_read = !item.is_read);
+    fixture.pass().await;
+    let known = fixture
+        .ctx
+        .db
+        .read(move |conn| Ok(conn.query_row(version, [], |row| row.get::<_, Option<String>>(0))?));
+    assert!(known.await.unwrap().is_some());
+    assert_eq!(fixture.message_id("d-1").await, Some(draft));
+    outlook_edits(&mailbox, "d-1");
+    fixture.pass().await;
+    assert_ne!(fixture.message_id("d-1").await, Some(draft));
+}
+
+/// Once a draft is sent from here its copy on the server goes, unless it was
+/// edited there: that text wasn't sent, and shows here as a draft. Without a
+/// version, as an earlier version of the app kept it, the size tells.
+#[tokio::test]
+async fn the_draft_of_a_sent_message_goes_unless_it_was_edited() {
+    for (edited, has_version) in [(false, true), (true, true), (false, false), (true, false)] {
+        let mailbox = Mailbox::new();
+        let (mut fixture, draft) = draft_in_trash(&mailbox).await;
+        to_drafts(&fixture, draft).await;
+        fixture.actions().await;
+        fixture.pass().await;
+        let moved = only_in_drafts(&mailbox);
+        if edited && has_version {
+            outlook_edits(&mailbox, &moved.id);
+        } else if edited {
+            mailbox.change_item(&moved.id, |item| {
+                item.mime = item.mime.replace("About Plans", "All about Plans");
+            });
+        }
+        // As filing the sent message leaves it.
+        let id = moved.id.clone();
+        let write = fixture.ctx.db.write(move |conn| {
+            let (version, size): (Option<String>, Option<i64>) = conn.query_row(
+                "SELECT graph_draft_key, size FROM messages WHERE id = ?1",
+                [draft],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )?;
+            assert!(version.is_some() && size.is_some());
+            let version = version.filter(|_| has_version);
+            let payload = serde_json::json!({"ewsId": id, "version": version, "size": size});
+            crate::db::repo::messages::delete(conn, draft)?;
+            let kind = "delete_permanently";
+            crate::db::repo::actions::enqueue(conn, 1, kind, None, None, &payload, None)?;
+            Ok(())
+        });
+        write.await.unwrap();
+        // A sync passes over the draft while its deletion waits.
+        fixture.pass().await;
+        assert!(fixture.messages().await.is_empty());
+        fixture.actions().await;
+        fixture.pass().await;
+        assert!(fixture.unfinished().await.is_empty());
+        let left = usize::from(edited);
+        assert_eq!(mailbox.items_in("f-drafts").len(), left);
+        assert_eq!(fixture.messages().await.len(), left);
+    }
+}
+
+/// A draft whose send may have gone out can stand for the copy in Sent Items
+/// by the time it is sent again. That copy is no draft, and stays.
+#[tokio::test]
+async fn the_copy_in_sent_items_does_not_go_as_a_draft() {
+    let mailbox = Mailbox::new();
+    mailbox.add_item(Mail::message("s-1", "f-sent", "Plans", &ago(1)));
+    let mut fixture = fixture(&mailbox).await;
+    fixture.pass().await;
+    let write = fixture.ctx.db.write(|conn| {
+        let payload = serde_json::json!({"ewsId": "s-1", "version": null, "size": null});
+        let kind = "delete_permanently";
+        crate::db::repo::actions::enqueue(conn, 1, kind, None, None, &payload, None)?;
+        Ok(())
+    });
+    write.await.unwrap();
+    fixture.actions().await;
+    assert!(fixture.unfinished().await.is_empty());
+    assert_eq!(mailbox.items_in("f-sent").len(), 1);
+
+    let draft = fixture.message_id("s-1").await.unwrap();
+    let stands_for_it = fixture.ctx.db.write(move |conn| {
+        conn.execute("UPDATE messages SET is_draft = 1 WHERE id = ?1", [draft])?;
+        Ok(())
+    });
+    stands_for_it.await.unwrap();
+    fixture.send_draft(draft).await;
+    assert_eq!(fixture.sends().await, 1);
+    fixture.actions().await;
+    assert_eq!(mailbox.items_in("f-sent").len(), 2);
+    assert_eq!(fixture.message_id("s-1").await, Some(draft));
+}
+
+/// A draft goes out while its move to Drafts is under way, or the move comes
+/// due while it goes out: it ends in Sent alone, and no draft is left.
+#[tokio::test]
+async fn a_send_and_the_move_of_its_draft_take_turns() {
+    for move_first in [true, false] {
+        let mailbox = Mailbox::new();
+        let (mut fixture, draft) = draft_in_trash(&mailbox).await;
+        to_drafts(&fixture, draft).await;
+        fixture.send_beside_the_move(draft, move_first).await;
+        assert_eq!(mailbox.sent().len(), 1, "{move_first}");
+        for _ in 0..2 {
+            for (folder, holds) in [("f-sent", 1), ("f-drafts", 0), ("f-deleted", 0)] {
+                let items = mailbox.items_in(folder);
+                assert_eq!(items.len(), holds, "{move_first} {folder}");
+            }
+            let messages = fixture.messages().await;
+            assert_eq!(messages, [kept("Sent Items", "Plans", true, false)]);
+            fixture.pass().await;
+        }
+    }
+}
+
+/// A move and a star that never went out hold up no send. The server's draft
+/// goes from Trash then, and the star goes to the sent message.
+#[tokio::test]
+async fn a_draft_goes_out_before_changes_that_wait() {
+    let mailbox = Mailbox::new();
+    let (mut fixture, draft) = draft_in_trash(&mailbox).await;
+    fixture.act(draft, ActionKind::Star, None).await;
+    to_drafts(&fixture, draft).await;
+    fixture.send_draft(draft).await;
+    assert_eq!(fixture.sends().await, 1);
+    fixture.actions().await;
+    assert!(mailbox.requests("MoveItem").is_empty());
+    assert!(mailbox.items_in("f-drafts").is_empty());
+    assert!(mailbox.items_in("f-deleted").is_empty());
+    let [sent] = <[Mail; 1]>::try_from(mailbox.items_in("f-sent")).unwrap();
+    assert!(sent.flagged);
+    fixture.pass().await;
+    let messages = fixture.messages().await;
+    assert_eq!(messages, [kept("Sent Items", "Plans", true, true)]);
+    let left = fixture.unfinished().await;
+    assert!(
+        left.iter().all(|(_, state, _)| state == "cancelled"),
+        "{left:?}"
+    );
+}
+
+/// While the server is out of reach the send is tried all the same, so what
+/// keeps it is told.
+#[tokio::test]
+async fn a_send_beside_a_waiting_move_tells_that_the_server_is_away() {
+    let mailbox = Mailbox::new();
+    let (fixture, draft) = draft_in_trash(&mailbox).await;
+    to_drafts(&fixture, draft).await;
+    fixture.send_draft(draft).await;
+    let closed = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = closed.local_addr().unwrap().port();
+    drop(closed);
+    let config = at_port(&fixture.config, port);
+    let away = super::super::Mailbox::open(&fixture.ctx, &config)
+        .await
+        .unwrap();
+    let error = run_actions(&fixture.ctx, &config, &away, &mut false).await;
+    assert!(error.unwrap_err().never_connected());
+    let error = crate::queue::execute_due_sends(&fixture.ctx, &config).await;
+    let error = error.expect_err("the server is away");
+    assert!(error.never_connected(), "{error:?}");
+    let left = fixture.unfinished().await;
+    let send = left.iter().find(|(kind, ..)| kind == "send").unwrap();
+    assert_eq!(send.2, Some(error.to_string()));
+}
+
+/// The server made a change to a draft written on here, but its answer got
+/// lost. The send waits until the next try finds the draft, which goes then.
+/// If Outlook edited it meanwhile, it stays, as that text wasn't sent.
+#[tokio::test]
+async fn a_send_waits_for_a_change_whose_answer_was_lost() {
+    for operation in ["MoveItem", "UpdateItem"] {
+        for edited in [false, true] {
+            let mailbox = Mailbox::new();
+            let (mut fixture, draft) = draft_in_trash(&mailbox).await;
+            let client = &fixture.session.client;
+            fetch_body(
+                &fixture.ctx,
+                &fixture.config,
+                client,
+                draft,
+                BodyFetch::Open,
+            )
+            .await
+            .unwrap();
+            let folder = if operation == "MoveItem" {
+                to_drafts(&fixture, draft).await;
+                "f-drafts"
+            } else {
+                fixture.act(draft, ActionKind::Star, None).await;
+                "f-deleted"
+            };
+            fixture.write_draft(draft, "Local").await;
+            mailbox.lose_answer_to(operation);
+            fixture.actions().await;
+            fixture.send_draft(draft).await;
+            assert_eq!(fixture.sends().await, 0, "{operation}");
+            let [there] = <[Mail; 1]>::try_from(mailbox.items_in(folder)).unwrap();
+            if edited {
+                outlook_edits(&mailbox, &there.id);
+            }
+            fixture.try_again().await;
+            assert_eq!(fixture.sends().await, 1, "{operation}");
+            fixture.actions().await;
+            fixture.pass().await;
+            assert_eq!(mailbox.sent().len(), 1);
+            let left = mailbox.items_in("f-drafts").len() + mailbox.items_in("f-deleted").len();
+            assert_eq!(left, usize::from(edited), "{operation} {edited}");
+            assert_eq!(fixture.messages().await.len(), 1 + left);
+        }
+    }
+}
+
+/// Outlook replaced a file of the draft meanwhile by another one of the same
+/// name and size. That one wasn't sent, so the draft stays.
+#[tokio::test]
+async fn a_draft_whose_file_was_replaced_stays() {
+    for replaced in [false, true] {
+        let mailbox = Mailbox::new();
+        let mut mail = Mail {
+            is_draft: true,
+            ..Mail::message("d-1", "f-deleted", "Plans", &ago(1))
+        };
+        let part = "Content-Type: text/plain; charset=utf-8\r\n\r\nAbout Plans.\r\n";
+        assert!(mail.mime.contains(part));
+        mail.mime = mail.mime.replace(
+            part,
+            &format!(
+                "MIME-Version: 1.0\r\nContent-Type: multipart/mixed; boundary=\"b\"\r\n\r\n\
+                 --b\r\n{part}--b\r\nContent-Type: application/octet-stream\r\n\
+                 Content-Disposition: attachment; filename=\"plan.bin\"\r\n\r\n\
+                 Monday\r\n--b--\r\n"
+            ),
+        );
+        mailbox.add_item(mail);
+        let mut fixture = fixture(&mailbox).await;
+        fixture.pass().await;
+        let draft = fixture.message_id("d-1").await.unwrap();
+        fetch_body(
+            &fixture.ctx,
+            &fixture.config,
+            &fixture.session.client,
+            draft,
+            BodyFetch::Open,
+        )
+        .await
+        .unwrap();
+        to_drafts(&fixture, draft).await;
+        fixture.write_draft(draft, "Local").await;
+        mailbox.lose_answer_to("MoveItem");
+        fixture.actions().await;
+        if replaced {
+            mailbox.change_item(&only_in_drafts(&mailbox).id, |item| {
+                item.mime = item.mime.replace("Monday", "Friday");
+            });
+        }
+        fixture.send_draft(draft).await;
+        fixture.try_again().await;
+        assert_eq!(fixture.sends().await, 1);
+        fixture.actions().await;
+        assert_eq!(mailbox.sent().len(), 1);
+        let left = mailbox.items_in("f-drafts").len();
+        assert_eq!(left, usize::from(replaced), "{replaced}");
+    }
+}
+
+/// A move that the server refuses for good holds up the send of its draft no
+/// longer, and the draft goes from where it is.
+#[tokio::test]
+async fn a_send_goes_out_after_the_move_of_its_draft_failed() {
+    let mailbox = Mailbox::new();
+    let (fixture, draft) = draft_in_trash(&mailbox).await;
+    to_drafts(&fixture, draft).await;
+    mailbox.hang_up_on("MoveItem");
+    fixture.actions().await;
+    fixture.send_draft(draft).await;
+    assert_eq!(fixture.sends().await, 0);
+    mailbox.refuse_item("d-1", "ErrorMoveCopyFailed");
+    fixture.try_again().await;
+    assert_eq!(fixture.sends().await, 1);
+    fixture.actions().await;
+    assert_eq!(mailbox.sent().len(), 1);
+    assert!(mailbox.items_in("f-drafts").is_empty());
+    assert!(mailbox.items_in("f-deleted").is_empty());
+}
+
+/// A send that waited for a move of its draft goes out as soon as the move is
+/// over, not with the next look for sends.
+#[tokio::test]
+async fn the_end_of_a_move_wakes_the_sends() {
+    let mailbox = Mailbox::new();
+    let (fixture, draft) = draft_in_trash(&mailbox).await;
+    let mut events = fixture.ctx.bus.subscribe();
+    let mut worker = Worker::start(&fixture);
+    a_pass(&mut events, true).await;
+    while worker.sends.try_recv().is_ok() {}
+    to_drafts(&fixture, draft).await;
+    mailbox.lose_answer_to("MoveItem");
+    fixture.actions().await;
+    fixture.send_draft(draft).await;
+    assert_eq!(fixture.sends().await, 0);
+    fixture.due_later("move", None).await;
+    worker.run_actions();
+    let woken = tokio::time::timeout(A_LONG_TIME, worker.sends.recv()).await;
+    assert_eq!(woken, Ok(Some(())));
+    assert_eq!(fixture.sends().await, 1);
+    assert_eq!(mailbox.sent().len(), 1);
 }

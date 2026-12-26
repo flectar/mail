@@ -953,6 +953,8 @@ struct MailDragPayload {
     past_loaded: bool,
     /// None of the mail may leave its folder, so a drop copies it.
     copies: bool,
+    /// Whether it is all drafts, asked once it is held over Drafts.
+    drafts: std::cell::OnceCell<bool>,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -995,7 +997,53 @@ fn dragged_mail(state: &InboxState, message_id: i32, account_id: i32) -> MailDra
         items,
         past_loaded,
         copies: !leaves,
+        drafts: std::cell::OnceCell::new(),
     }
+}
+
+/// Whether the dragged mail may go to the mailbox `target`: into Drafts, only
+/// drafts.
+fn may_enter(
+    state: &InboxState,
+    runtime: &tokio::runtime::Handle,
+    payload: &MailDragPayload,
+    target: Scope,
+) -> bool {
+    if !matches!(
+        target,
+        Scope::Unified(StandardMailbox::Drafts)
+            | Scope::Account {
+                mailbox: StandardMailbox::Drafts,
+                ..
+            }
+    ) {
+        return true;
+    }
+    *payload.drafts.get_or_init(|| {
+        if payload.copies {
+            return false;
+        }
+        let mail = if payload.past_loaded {
+            whole_list::filed_mail(state)
+        } else {
+            payload
+                .items
+                .iter()
+                .filter_map(|item| {
+                    let message = state
+                        .messages
+                        .iter()
+                        .find(|message| message.id == item.message_id)?;
+                    let folder = listed_folder(state, message.account_id, state.scope);
+                    Some((MailTarget::of(message)?, folder))
+                })
+                .collect()
+        };
+        state
+            .core
+            .as_ref()
+            .is_some_and(|core| runtime.block_on(core.all_drafts(mail)))
+    })
 }
 
 fn mail_drag_payload(data: &DataTransfer) -> Option<Rc<MailDragPayload>> {
@@ -1075,16 +1123,16 @@ fn takes_mail(state: &InboxState, id: i64) -> bool {
         .is_none_or(|entry| entry.mail_rights.add)
 }
 
-/// The folder of `message`'s account that the list `from` shows. Lists drawn
+/// The folder of account `account_id` that the list `from` shows. Lists drawn
 /// from several folders, such as a label's, show none.
-fn listed_folder(state: &InboxState, message: &MailMessage, from: Scope) -> Option<i64> {
+fn listed_folder(state: &InboxState, account_id: i64, from: Scope) -> Option<i64> {
     let mailbox = match from {
         Scope::Folder(id) => return Some(id),
         Scope::Unified(mailbox) | Scope::Account { mailbox, .. } => mailbox,
         Scope::Important | Scope::Other => StandardMailbox::Inbox,
         Scope::Snoozed | Scope::Scheduled | Scope::Label { .. } => return None,
     };
-    standard_mailbox_folder(state, message.account_id, mailbox)
+    standard_mailbox_folder(state, account_id, mailbox)
 }
 
 fn resolve_single_mail_drop<'a>(
@@ -1174,7 +1222,7 @@ fn resolve_mail_move(
     }
     let folder = |id| MailDropDestination::Folder {
         id,
-        from: listed_folder(state, message, from),
+        from: listed_folder(state, message.account_id, from),
     };
 
     let destination = match target_scope {
@@ -1249,6 +1297,13 @@ fn resolve_mail_move(
                 None => return Err(format!("this account has no {action} destination")),
             }
         }
+        // The core lets only drafts in.
+        Scope::Unified(StandardMailbox::Drafts) => {
+            match standard_mailbox_folder(state, message.account_id, StandardMailbox::Drafts) {
+                Some(id) => folder(id),
+                None => return Err("this account has no drafts destination".to_owned()),
+            }
+        }
         Scope::Unified(_) => {
             return Err("this unified mailbox is not a drop destination".to_owned());
         }
@@ -1316,13 +1371,16 @@ fn resolve_mail_move(
                 Some(StandardMailbox::Archive) => folder(target.folder_id),
                 Some(StandardMailbox::Spam) => MailDropDestination::Action("spam"),
                 Some(StandardMailbox::Trash) => MailDropDestination::Action("trash"),
-                Some(StandardMailbox::Sent | StandardMailbox::Drafts | StandardMailbox::Starred) => {
+                Some(StandardMailbox::Sent | StandardMailbox::Starred) => {
                     return Err("this mailbox is not a drop destination".to_owned());
                 }
-                Some(StandardMailbox::Inbox) | None if target.folder_id >= 0 => {
+                // The core lets only drafts in.
+                Some(StandardMailbox::Inbox | StandardMailbox::Drafts) | None
+                    if target.folder_id >= 0 =>
+                {
                     folder(target.folder_id)
                 }
-                Some(StandardMailbox::Inbox) | None => {
+                Some(StandardMailbox::Inbox | StandardMailbox::Drafts) | None => {
                     return Err("mailbox destination is unavailable".to_owned());
                 }
             }
@@ -3084,6 +3142,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
             }
         });
     let state_for_mail_drop_check = Rc::clone(&state);
+    let runtime_for_mail_drop_check = runtime.clone();
     app.global::<MailDragApi>().on_can_drop_on_mailbox(
         move |data, target_scope, target_account_id, target_folder_id| {
             let (Some(payload), Ok(target_scope)) =
@@ -3091,14 +3150,16 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
             else {
                 return false;
             };
+            let state = state_for_mail_drop_check.borrow();
             resolve_mail_drop(
-                &state_for_mail_drop_check.borrow(),
+                &state,
                 &payload,
                 target_scope,
                 target_account_id,
                 target_folder_id,
             )
             .is_ok()
+                && may_enter(&state, &runtime_for_mail_drop_check, &payload, target_scope)
         },
     );
     let app_for_mail_drop = app.as_weak();

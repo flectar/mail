@@ -6,9 +6,10 @@ use super::delta::{folder, id_of};
 use super::{BATCH_MOST, Mail, decode, invalid, refused};
 use crate::db::repo::ews::TreeFolder;
 use crate::error::{CoreError, Result};
-use crate::exchange::changes::Marks;
+use crate::exchange::changes::{ItemRef, Marks};
 use reqwest::{Method, StatusCode};
 use serde_json::{Value, json};
+use url::Url;
 
 enum FolderAction {
     MarkReadBefore(i64),
@@ -139,10 +140,42 @@ impl Mail {
         Ok(moved.collect())
     }
 
-    /// Another client might have sent the draft, keeping its immutable ID.
-    pub(crate) async fn delete_draft(&self, id: &str) -> Result<()> {
-        self.delete(&["mailFolders", "drafts", "messages", id])
+    /// Marks the draft `id`, and returns the version it has from then on.
+    pub(crate) async fn mark_draft(&self, id: &str, marks: Marks) -> Result<ItemRef> {
+        let url = self.endpoint(&["messages", id])?;
+        self.change_draft(Method::PATCH, url, marked(marks), id)
             .await
+    }
+
+    /// Moves the draft `id`, and returns the version it has from then on.
+    pub(crate) async fn move_draft(&self, id: &str, destination: &str) -> Result<ItemRef> {
+        let url = self.endpoint(&["messages", id, "move"])?;
+        let change = json!({"destinationId": destination});
+        self.change_draft(Method::POST, url, change, id).await
+    }
+
+    /// Unlike other changes, this asks for the whole message, as only that
+    /// names the version.
+    async fn change_draft(
+        &self,
+        method: Method,
+        url: Url,
+        change: Value,
+        id: &str,
+    ) -> Result<ItemRef> {
+        let response = self.request(method, url, Some(change)).await?;
+        // It is changed, even if the answer can't be read.
+        let message: Value = decode(response).await.unwrap_or_default();
+        Ok(ItemRef {
+            id: id_of(&message).unwrap_or(id).to_owned(),
+            change_key: message["changeKey"].as_str().map(str::to_owned),
+        })
+    }
+
+    /// Another client might have sent the draft, keeping its immutable ID. So
+    /// it goes only from `folder`.
+    pub(crate) async fn delete_draft(&self, folder: &str, id: &str) -> Result<()> {
+        self.delete(&["mailFolders", folder, "messages", id]).await
     }
 
     /// The folder each message is in. A mailbox-wide lookup distinguishes a
