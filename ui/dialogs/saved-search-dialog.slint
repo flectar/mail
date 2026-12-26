@@ -5,7 +5,8 @@ import { AppTheme } from "../design-system.slint";
 import { TypeScale } from "../typography.slint";
 import { SavedSearchUi } from "../saved-searches.slint";
 import { DialogBack } from "../dialog-back.slint";
-import { DialogSurface, FormTitle, Icons } from "../look.slint";
+import { FormCard } from "../components/form-card.slint";
+import { FormTitle, Icons } from "../look.slint";
 import { FormAnswers } from "../look-parts.slint";
 
 // Saving a search to the sidebar, or changing one. DeleteQuestion
@@ -31,12 +32,13 @@ export component SavedSearchDialog inherits Rectangle {
             reject
         }
 
-        DialogSurface {
+        FormCard {
             width: min(440px, parent.width - 32px);
-            height: card.preferred-height;
+            height: min(self.form-height, parent.height - 16px);
+            form-height: card.preferred-height;
+            form-foot: search-answers.foot;
             x: (parent.width - self.width) / 2;
             y: (parent.height - self.height) / 2;
-            foot: search-answers.foot;
             flat: true;
 
             card := VerticalLayout {

@@ -38,6 +38,10 @@ pub trait PositionSimulation {
     /// to rest. Not the distance it already moved.
     fn remaining_distance(&self, now: Instant) -> f32;
     fn remaining_velocity(&self, now: Instant) -> f32;
+    /// When the limit cut the movement short, if it did.
+    fn cut_short(&self) -> Option<Instant> {
+        None
+    }
 }
 
 /// Common simulation trait

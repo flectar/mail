@@ -246,6 +246,8 @@ export global Apple {
     out property <color> label: over(root.system.label, root.content);
     out property <color> secondary-label: over(root.system.secondary-label, root.content);
     out property <color> tertiary-label: over(root.system.tertiary-label, root.content);
+    // secondaryLabelColor on a chosen row that isn't emphasized.
+    out property <color> secondary-label-on-selection: over(root.system.secondary-label, root.selection);
     // disabledControlTextColor, which has tertiaryLabelColor's strength, on
     // whatever the control's face is.
     out property <color> disabled-label: root.system.tertiary-label;
