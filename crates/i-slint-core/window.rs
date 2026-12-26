@@ -713,6 +713,9 @@ pub struct WindowInner {
     scrolling_timer: crate::timers::Timer,
     /// Where the mouse has been since it scrolled, `None` once it is pressed or leaves.
     scrolling_pointer: Cell<Option<LogicalPoint>>,
+    /// When the scroll event that is being handled happened, on the animation clock, where the
+    /// backend knows.
+    pub(crate) scroll_time: Cell<Option<crate::animations::Instant>>,
     /// How the window adapter shows the current mouse cursor, `None` before the window asked.
     mouse_cursor_handling: RefCell<Option<MouseCursorHandling>>,
     /// The pointer position for the mouse cursor the renderer draws, `None` before the pointer
@@ -801,6 +804,7 @@ impl WindowInner {
             scrolling: Default::default(),
             scrolling_timer: Default::default(),
             scrolling_pointer: Default::default(),
+            scroll_time: Default::default(),
             mouse_cursor_handling: Default::default(),
             software_cursor_position: Default::default(),
             cursor_image_overlay: Default::default(),
@@ -1309,6 +1313,12 @@ impl WindowInner {
         }
 
         Some(MouseDispatchResult { drag_action, accepted })
+    }
+
+    /// Tells when the next scroll events happened, on the animation clock. They wait while the
+    /// application is busy, and get here all at once then.
+    pub fn set_scroll_time(&self, time: Option<crate::animations::Instant>) {
+        self.scroll_time.set(time);
     }
 
     /// Follows the mouse for [`Self::content_scrolled`].

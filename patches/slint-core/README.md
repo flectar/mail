@@ -364,8 +364,11 @@ swipe too late, and the content stayed where it was.
 glide on after a swipe on a touchpad as far as GTK 4 does, a quarter of what the
 swipe covers in a second. Android's glide, which touches keep, grows faster than
 the speed, and with the distances of slint-winit's patch 0030 a quick swipe
-would run through thousands of pixels. A Mac sends its own glide. The test is in
-`tests/wheel_step.rs`.
+would run through thousands of pixels. A Mac sends its own glide. The speed goes
+by the times at which the fingers moved, which slint-winit's patch 0031 tells.
+Slint took the time at which it got to an event. Those that waited while the
+application was busy were then a moment apart, and one flick in a mail list went
+27,000 pixels where others went 500. The tests are in `tests/wheel_step.rs`.
 
 `Cargo.toml.orig` is kept unchanged for provenance. The standalone lockfile is
 omitted, and the application lockfiles resolve the patched crate.

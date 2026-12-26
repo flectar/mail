@@ -767,6 +767,8 @@ pub struct WinitWindowAdapter {
     #[cfg(target_os = "macos")]
     control_click: crate::macos_click::ControlClick,
     current_resize_direction: Cell<Option<ResizeDirection>>,
+    /// When the last swipe on a touchpad started, on winit's clock and on the animation clock.
+    swipe_start: Cell<Option<(core::time::Duration, corelib::animations::Instant)>>,
     /// Allocates small i32 finger ids for winit's per-device u64 touch ids.
     touch_finger_ids: RefCell<crate::touch_finger_id::TouchFingerIdAllocator>,
 }
@@ -832,6 +834,7 @@ impl WinitWindowAdapter {
             #[cfg(target_os = "macos")]
             control_click: Default::default(),
             current_resize_direction: Default::default(),
+            swipe_start: Default::default(),
             touch_finger_ids: Default::default(),
         });
 
@@ -2055,7 +2058,7 @@ impl WinitWindowAdapter {
                     self.dispatch_internal_event(BackendMouseEvent::Exit);
                 }
             }
-            WinitWindowEvent::MouseWheel { delta, phase, .. } => {
+            WinitWindowEvent::MouseWheel { delta, phase, time, .. } => {
                 let (delta_x, delta_y) = match delta {
                     winit::event::MouseScrollDelta::LineDelta(lx, ly) => {
                         self.wheel_distance(*lx, *ly)
@@ -2072,12 +2075,22 @@ impl WinitWindowAdapter {
                     }
                 };
                 let phase = winit_touch_phase(*phase);
+                runtime_window.set_scroll_time(time.map(|time| {
+                    let (start, tick) = self
+                        .swipe_start
+                        .get()
+                        .filter(|_| phase != corelib::input::TouchPhase::Started)
+                        .unwrap_or_else(|| (time, corelib::animations::current_tick()));
+                    self.swipe_start.set(Some((start, tick)));
+                    tick + time.saturating_sub(start)
+                }));
                 self.dispatch_internal_event(BackendMouseEvent::Wheel {
                     position: self.cursor_pos.get(),
                     delta_x,
                     delta_y,
                     phase,
                 });
+                runtime_window.set_scroll_time(None);
             }
             WinitWindowEvent::MouseInput { state, button, .. } => {
                 let button = match button {

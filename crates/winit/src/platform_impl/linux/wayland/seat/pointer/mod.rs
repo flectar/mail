@@ -169,7 +169,7 @@ impl PointerHandler for WinitState {
                         window_id,
                     );
                 },
-                PointerEventKind::Axis { horizontal, vertical, .. } => {
+                PointerEventKind::Axis { horizontal, vertical, time, .. } => {
                     // Get the current phase.
                     let mut pointer_data = pointer.winit_data().inner.lock().unwrap();
 
@@ -209,8 +209,11 @@ impl PointerHandler for WinitState {
                         )
                     };
 
+                    // SCTK has 0 where the compositor didn't say.
+                    let time = (time != 0).then(|| Duration::from_millis(time.into()));
+
                     self.events_sink.push_window_event(
-                        WindowEvent::MouseWheel { device_id, delta, phase },
+                        WindowEvent::MouseWheel { device_id, delta, phase, time },
                         window_id,
                     )
                 },

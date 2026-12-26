@@ -1,5 +1,5 @@
 diff --git a/crates/i-slint-core/items/flickable.rs b/crates/i-slint-core/items/flickable.rs
-index b2ef37a25..e736410f6 100644
+index 1342089a6..6d36231d1 100644
 --- a/crates/i-slint-core/items/flickable.rs
 +++ b/crates/i-slint-core/items/flickable.rs
 @@ -70,6 +70,10 @@ use animation::{FlickAnimation, FlickAnimationParameter};
@@ -13,7 +13,42 @@ index b2ef37a25..e736410f6 100644
  /// How long a pause between two tracked move samples is still considered part of the same
  /// flick
  const MOMENTUM_RETAIN_TIMEOUT: Duration = Duration::from_millis(100);
-@@ -1114,6 +1118,8 @@ impl FlickableDataInner {
+@@ -734,6 +738,7 @@ impl FlickableDataInner {
+         mut delta: LogicalVector,
+         position: LogicalPoint,
+         phase: TouchPhase,
++        event_time: Instant,
+         flick_rc: &ItemRc,
+     ) -> InputEventResult {
+         let content_x = (Flickable::FIELD_OFFSETS.content_x()).apply_pin(flick);
+@@ -794,7 +799,7 @@ impl FlickableDataInner {
+         let mut flicked = false;
+         match phase {
+             TouchPhase::Cancelled => {
+-                self.track_delta(crate::animations::current_tick(), delta);
++                self.track_delta(event_time, delta);
+                 flicked =
+                     self.scroll_move(flick, flick_rc, position, delta, &content_x, &content_y);
+             }
+@@ -813,7 +818,7 @@ impl FlickableDataInner {
+                         delta.y = Self::subtract_distance_threshold(delta.y);
+                     }
+ 
+-                    self.track_delta(crate::animations::current_tick(), delta);
++                    self.track_delta(event_time, delta);
+                     // Touchpad case with different phases
+                     flicked =
+                         self.scroll_move(flick, flick_rc, position, delta, &content_x, &content_y);
+@@ -861,7 +866,7 @@ impl FlickableDataInner {
+                 let moved =
+                     self.capture_events.is_some_and(|capture| capture == CaptureEvents::WheelMove);
+                 if moved {
+-                    self.animate(flick, flick_rc, crate::animations::current_tick());
++                    self.animate(flick, flick_rc, event_time);
+                 }
+                 self.capture_events = None;
+                 if !moved {
+@@ -1183,6 +1188,8 @@ impl FlickableDataInner {
                  }
                  self.pending_flicked = true;
              }
@@ -22,7 +57,7 @@ index b2ef37a25..e736410f6 100644
              let estimated_velocity =
                  self.velocity_rb.estimate_velocity(release_time).map(|v| v.velocity);
  
-@@ -1152,10 +1158,18 @@ impl FlickableDataInner {
+@@ -1221,10 +1228,18 @@ impl FlickableDataInner {
                      flick.carry_momentum(),
                  );
                  let limit = Self::flick_limits(flick_rc, velocity, dimension);
@@ -42,3 +77,51 @@ index b2ef37a25..e736410f6 100644
                          if reduced_motion {
                              AutoBool::Off
                          } else {
+@@ -1677,7 +1692,11 @@ impl FlickableData {
+             }
+             MouseEvent::Wheel { delta_x, delta_y, position, phase } => {
+                 let delta = Self::scroll_delta(window_adapter, *delta_x, *delta_y);
+-                inner.process_wheel_event(flick, delta, *position, *phase, flick_rc)
++                let event_time = WindowInner::from_pub(window_adapter.window())
++                    .scroll_time
++                    .get()
++                    .unwrap_or_else(crate::animations::current_tick);
++                inner.process_wheel_event(flick, delta, *position, *phase, event_time, flick_rc)
+             }
+             MouseEvent::PinchGesture { .. } | MouseEvent::RotationGesture { .. } => {
+                 InputEventResult::EventIgnored
+diff --git a/crates/i-slint-core/window.rs b/crates/i-slint-core/window.rs
+index 48682d81f..62200d182 100644
+--- a/crates/i-slint-core/window.rs
++++ b/crates/i-slint-core/window.rs
+@@ -713,6 +713,9 @@ pub struct WindowInner {
+     scrolling_timer: crate::timers::Timer,
+     /// Where the mouse has been since it scrolled, `None` once it is pressed or leaves.
+     scrolling_pointer: Cell<Option<LogicalPoint>>,
++    /// When the scroll event that is being handled happened, on the animation clock, where the
++    /// backend knows.
++    pub(crate) scroll_time: Cell<Option<crate::animations::Instant>>,
+     /// How the window adapter shows the current mouse cursor, `None` before the window asked.
+     mouse_cursor_handling: RefCell<Option<MouseCursorHandling>>,
+     /// The pointer position for the mouse cursor the renderer draws, `None` before the pointer
+@@ -801,6 +804,7 @@ impl WindowInner {
+             scrolling: Default::default(),
+             scrolling_timer: Default::default(),
+             scrolling_pointer: Default::default(),
++            scroll_time: Default::default(),
+             mouse_cursor_handling: Default::default(),
+             software_cursor_position: Default::default(),
+             cursor_image_overlay: Default::default(),
+@@ -1311,6 +1315,12 @@ impl WindowInner {
+         Some(MouseDispatchResult { drag_action, accepted })
+     }
+ 
++    /// Tells when the next scroll events happened, on the animation clock. They wait while the
++    /// application is busy, and get here all at once then.
++    pub fn set_scroll_time(&self, time: Option<crate::animations::Instant>) {
++        self.scroll_time.set(time);
++    }
++
+     /// Follows the mouse for [`Self::content_scrolled`].
+     fn track_scrolling_pointer(&self, event: &MouseEvent) {
+         match event {

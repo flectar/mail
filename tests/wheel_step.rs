@@ -10,6 +10,8 @@ use std::time::Duration;
 use i_slint_core::api::LogicalPosition;
 use i_slint_core::input::{BackendMouseEvent, TouchPhase};
 use i_slint_core::lengths::LogicalPoint;
+#[cfg(linux_desktop)]
+use i_slint_core::window::WindowInner;
 use slint::platform::software_renderer::{MinimalSoftwareWindow, RepaintBufferType};
 use slint::platform::{Platform, WindowAdapter, WindowEvent};
 use slint::{ComponentHandle, PhysicalSize, PlatformError};
@@ -181,4 +183,33 @@ fn a_swipe_on_a_touchpad_glides_a_quarter_of_its_speed() {
     screen.scroll(0.0, TouchPhase::Ended);
     screen.rest();
     assert_eq!(screen.place(), lifted - 520.0);
+}
+
+#[cfg(linux_desktop)]
+#[test]
+fn a_swipe_that_waited_for_a_busy_app_glides_as_far() {
+    let screen = Screen::new();
+    let window = WindowInner::from_pub(screen.window.window());
+    // 2000 pixels a second again, but it all gets here at once
+    let at = |ms, delta_y, phase| {
+        window.set_scroll_time(Some(Duration::from_millis(ms).into()));
+        screen.scroll(delta_y, phase);
+    };
+    at(0, 0.0, TouchPhase::Started);
+    for n in 1..=10 {
+        at(10 * n, -20.0, TouchPhase::Moved);
+        if n % 3 == 0 {
+            screen.wait(1);
+        }
+    }
+    at(110, 0.0, TouchPhase::Ended);
+    screen.rest();
+    assert_eq!(screen.place(), -692.0);
+
+    // The fingers rested, also if that got here late
+    at(1000, 0.0, TouchPhase::Started);
+    at(1010, -28.0, TouchPhase::Moved);
+    at(1210, 0.0, TouchPhase::Ended);
+    screen.rest();
+    assert_eq!(screen.place(), -712.0);
 }

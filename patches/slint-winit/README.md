@@ -423,6 +423,8 @@ Wayland, which arrives in pixels and scrolled one to one. The content now goes
 On KDE it goes as far as in Qt and Kirigami, where ten pixels are a step of the
 wheel with lines of 20 pixels, so 6 pixels with the usual three lines. The
 core's patch 0032 has the glide that follows.
+`0031-tell-when-a-touchpad-scrolled.patch` gives it the times of the swipe, which
+winit's patch 0017 takes from Wayland.
 
 `Cargo.toml.orig` is kept unchanged for provenance. The standalone lockfile is
 omitted, and the application lockfiles resolve the patched manifest.
@@ -503,5 +505,5 @@ KDE's setting. Patch 0026 stays until one reads both settings. With winit 0.31
 the number of lines on Windows would count twice. Its tests are
 `tests/wheel_step.rs` and one in `tests/kde_settings.rs`. Patch 0030 stays
 until a Slint release scrolls as far as GTK and Qt with a touchpad. Its test is
-in `tests/wheel_step.rs` too.
+in `tests/wheel_step.rs` too. Patch 0031 goes with the core's 0032.
 Remove the vendored crate when none is left.

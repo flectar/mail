@@ -1,0 +1,143 @@
+diff --git a/crates/winit/src/event.rs b/crates/winit/src/event.rs
+index 937d5c465..a49e2bdd0 100644
+--- a/crates/winit/src/event.rs
++++ b/crates/winit/src/event.rs
+@@ -36,6 +36,7 @@
+ //! [`ControlFlow::WaitUntil`]: crate::event_loop::ControlFlow::WaitUntil
+ use std::path::PathBuf;
+ use std::sync::{Mutex, Weak};
++use std::time::Duration;
+ #[cfg(not(web_platform))]
+ use std::time::Instant;
+ 
+@@ -272,7 +273,18 @@ pub enum WindowEvent {
+     CursorLeft { device_id: DeviceId },
+ 
+     /// A mouse wheel movement or touchpad scroll occurred.
+-    MouseWheel { device_id: DeviceId, delta: MouseScrollDelta, phase: TouchPhase },
++    MouseWheel {
++        device_id: DeviceId,
++        delta: MouseScrollDelta,
++        phase: TouchPhase,
++
++        /// When it occurred, from a start that isn't defined.
++        ///
++        /// ## Platform-specific
++        ///
++        /// Only Wayland reports it.
++        time: Option<Duration>,
++    },
+ 
+     /// An mouse button press has been received.
+     MouseInput { device_id: DeviceId, state: ElementState, button: MouseButton },
+@@ -1072,6 +1084,7 @@ mod tests {
+                     device_id: did,
+                     delta: event::MouseScrollDelta::LineDelta(0.0, 0.0),
+                     phase: event::TouchPhase::Started,
++                    time: None,
+                 });
+                 with_window_event(MouseInput {
+                     device_id: did,
+diff --git a/crates/winit/src/platform_impl/linux/wayland/seat/pointer/mod.rs b/crates/winit/src/platform_impl/linux/wayland/seat/pointer/mod.rs
+index 3dcb00b26..94c4fdb4f 100644
+--- a/crates/winit/src/platform_impl/linux/wayland/seat/pointer/mod.rs
++++ b/crates/winit/src/platform_impl/linux/wayland/seat/pointer/mod.rs
+@@ -169,7 +169,7 @@ impl PointerHandler for WinitState {
+                         window_id,
+                     );
+                 },
+-                PointerEventKind::Axis { horizontal, vertical, .. } => {
++                PointerEventKind::Axis { horizontal, vertical, time, .. } => {
+                     // Get the current phase.
+                     let mut pointer_data = pointer.winit_data().inner.lock().unwrap();
+ 
+@@ -209,8 +209,11 @@ impl PointerHandler for WinitState {
+                         )
+                     };
+ 
++                    // SCTK has 0 where the compositor didn't say.
++                    let time = (time != 0).then(|| Duration::from_millis(time.into()));
++
+                     self.events_sink.push_window_event(
+-                        WindowEvent::MouseWheel { device_id, delta, phase },
++                        WindowEvent::MouseWheel { device_id, delta, phase, time },
+                         window_id,
+                     )
+                 },
+diff --git a/crates/winit/src/platform_impl/linux/x11/event_processor.rs b/crates/winit/src/platform_impl/linux/x11/event_processor.rs
+index b7271370c..ca6b01a2f 100644
+--- a/crates/winit/src/platform_impl/linux/x11/event_processor.rs
++++ b/crates/winit/src/platform_impl/linux/x11/event_processor.rs
+@@ -1124,6 +1124,7 @@ impl EventProcessor {
+                         _ => unreachable!(),
+                     },
+                     phase: TouchPhase::Moved,
++                    time: None,
+                 },
+                 ElementState::Released => return,
+             },
+@@ -1200,7 +1201,7 @@ impl EventProcessor {
+                     ScrollOrientation::Vertical => MouseScrollDelta::LineDelta(0.0, -delta as f32),
+                 };
+ 
+-                WindowEvent::MouseWheel { device_id, delta, phase: TouchPhase::Moved }
++                WindowEvent::MouseWheel { device_id, delta, phase: TouchPhase::Moved, time: None }
+             } else {
+                 WindowEvent::AxisMotion { device_id, axis: i as u32, value: unsafe { *value } }
+             };
+diff --git a/crates/winit/src/platform_impl/macos/view.rs b/crates/winit/src/platform_impl/macos/view.rs
+index c354426e7..651cead51 100644
+--- a/crates/winit/src/platform_impl/macos/view.rs
++++ b/crates/winit/src/platform_impl/macos/view.rs
+@@ -824,6 +824,7 @@ declare_class!(
+                 device_id: DEVICE_ID,
+                 delta,
+                 phase,
++                time: None,
+             });
+         }
+ 
+diff --git a/crates/winit/src/platform_impl/orbital/event_loop.rs b/crates/winit/src/platform_impl/orbital/event_loop.rs
+index 91f76e759..bb9df548c 100644
+--- a/crates/winit/src/platform_impl/orbital/event_loop.rs
++++ b/crates/winit/src/platform_impl/orbital/event_loop.rs
+@@ -443,6 +443,7 @@ impl<T: 'static> EventLoop<T> {
+                         device_id: event::DeviceId(DeviceId),
+                         delta: event::MouseScrollDelta::LineDelta(x as f32, y as f32),
+                         phase: event::TouchPhase::Moved,
++                        time: None,
+                     },
+                 });
+             },
+diff --git a/crates/winit/src/platform_impl/web/event_loop/window_target.rs b/crates/winit/src/platform_impl/web/event_loop/window_target.rs
+index d741f0987..eec114039 100644
+--- a/crates/winit/src/platform_impl/web/event_loop/window_target.rs
++++ b/crates/winit/src/platform_impl/web/event_loop/window_target.rs
+@@ -507,6 +507,7 @@ impl ActiveEventLoop {
+                         device_id: RootDeviceId(DeviceId(pointer_id)),
+                         delta,
+                         phase: TouchPhase::Moved,
++                        time: None,
+                     },
+                 },
+             )));
+diff --git a/crates/winit/src/platform_impl/windows/event_loop.rs b/crates/winit/src/platform_impl/windows/event_loop.rs
+index 6d60c1c52..c20c285f5 100644
+--- a/crates/winit/src/platform_impl/windows/event_loop.rs
++++ b/crates/winit/src/platform_impl/windows/event_loop.rs
+@@ -1738,6 +1738,7 @@ unsafe fn public_window_callback_inner(
+                     device_id: DEVICE_ID,
+                     delta: LineDelta(0.0, value),
+                     phase: TouchPhase::Moved,
++                    time: None,
+                 },
+             });
+ 
+@@ -1758,6 +1759,7 @@ unsafe fn public_window_callback_inner(
+                     device_id: DEVICE_ID,
+                     delta: LineDelta(value, 0.0),
+                     phase: TouchPhase::Moved,
++                    time: None,
+                 },
+             });
+ 
