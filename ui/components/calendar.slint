@@ -580,9 +580,12 @@ export component FunctionalCalendarView inherits Rectangle {
     // unless the page is too low for the grid and an event below it, as on a
     // phone held sideways. Then they scroll together, as the agenda does.
     private property <bool> month-scrolls: root.compact && root.view-mode != "agenda"
-        && root.height - 116px - root.navigation-height < 378px;
+        && root.height - root.month-top - root.navigation-height < 378px;
     private property <bool> bars-overlay: root.compact && (root.view-mode == "agenda" || root.month-scrolls);
-    private property <length> bars-height: root.view-mode == "agenda" ? 160px : 112px;
+    // A phone held sideways has little height, and room beside the tabs.
+    private property <bool> bars-share-row: root.width >= 560px;
+    private property <length> bars-height: root.bars-share-row ? 112px : 112px + LayoutMetrics.touch-target;
+    private property <length> month-top: root.bars-share-row ? 116px : root.bars-height;
     private property <length> bars-room: root.bars-overlay ? root.bars-height : 0px;
     // The scroll of the agenda or the month, which goes away with it.
     private property <length> page-content-y: 0px;
@@ -880,8 +883,8 @@ export component FunctionalCalendarView inherits Rectangle {
             private property <bool> roomy-now: self.width
                 - max(LayoutMetrics.content-inset, toolbar-clearance.leading)
                 - max(LayoutMetrics.content-inset, toolbar-clearance.trailing)
-                >= max(640px, 120px + week-text.preferred-width + 3 * LayoutMetrics.desktop-icon-button-size
-                    + view-tabs.preferred-width + today-button.width + 6 * ToolbarMetrics.spacing + 16px);
+                >= max(640px, 120px + week-text.preferred-width + 4 * LayoutMetrics.desktop-icon-button-size
+                    + view-tabs.preferred-width + today-button.width + 7 * ToolbarMetrics.spacing + 16px);
             changed roomy-now => { root.toolbar-roomy = self.roomy-now; }
             init => { root.toolbar-roomy = self.roomy-now; }
             toolbar-clearance := WindowControlsClearance { width: parent.width; height: parent.height; }
@@ -915,6 +918,12 @@ export component FunctionalCalendarView inherits Rectangle {
                     chosen(index) => { root.set-view(index == 1 ? "month" : index == 2 ? "agenda" : "week"); }
                 }
                 today-button := Button { toolbar: true; width: max(72px, self.content-width); height: LayoutMetrics.sidebar-action-height; text: @tr("Today"); clicked => { root.today(); } }
+                CalendarAgendaFilter {
+                    filters: root.agenda-filters;
+                    filter-count: root.agenda-filter-count;
+                    toggled(id, checked) => { root.toggle-agenda-filter(id, checked); }
+                    cleared => { root.clear-agenda-filters(); }
+                }
             }
         }
         Rectangle { x: 0px; y: LayoutMetrics.desktop-mail-toolbar-height - ToolbarMetrics.line-width; height: ToolbarMetrics.line-width; width: parent.width; background: root.ui-border-color; z: 21; }
@@ -929,12 +938,6 @@ export component FunctionalCalendarView inherits Rectangle {
             cross-axis-alignment: center;
             Text { text: @tr("Local time · {}", root.timezone); color: root.muted-color; font-size: TypeScale.caption; overflow: elide; horizontal-stretch: 1; }
             Text { text: @tr("{n} event" | "{n} events" % root.agenda-event-count); color: root.secondary-color; font-size: TypeScale.caption; }
-            CalendarAgendaFilter {
-                filters: root.agenda-filters;
-                filter-count: root.agenda-filter-count;
-                toggled(id, checked) => { root.toggle-agenda-filter(id, checked); }
-                cleared => { root.clear-agenda-filters(); }
-            }
         }
 
         if root.view-mode == "week" : Rectangle {
@@ -1233,14 +1236,23 @@ export component FunctionalCalendarView inherits Rectangle {
                 chosen(index) => { root.set-view(index == 1 ? "agenda" : "month"); }
                 changed focus-visible => { if self.focus-visible { bars-scroll.show(); } }
             }
-            Rectangle { horizontal-stretch: 1; }
+            Text { text: root.bars-share-row ? @tr("Local time · {}", root.timezone) : ""; color: root.muted-color; font-size: TypeScale.caption; overflow: elide; horizontal-stretch: 1; }
             Button { min-width: max(64px, self.content-width); text: @tr("Today"); height: LayoutMetrics.touch-target; clicked => { root.today(); } changed focus-visible => { if self.focus-visible { bars-scroll.show(); } } }
+            if root.bars-share-row: CalendarAgendaFilter {
+                compact: true;
+                filters: root.agenda-filters;
+                filter-count: root.agenda-filter-count;
+                toggled(id, checked) => { root.toggle-agenda-filter(id, checked); }
+                cleared => { root.clear-agenda-filters(); }
+                changed focus-visible => { if self.focus-visible { bars-scroll.show(); } }
+            }
         }
-        if root.view-mode == "agenda": HorizontalBox {
+        // The same in both views, so that the filter stays where it is.
+        if !root.bars-share-row: HorizontalBox {
             x: 16px;
             y: 112px;
             width: parent.width - 32px;
-            height: 48px;
+            height: LayoutMetrics.touch-target;
             padding: 0px;
             spacing: 8px;
             cross-axis-alignment: center;
@@ -1260,7 +1272,7 @@ export component FunctionalCalendarView inherits Rectangle {
         if root.view-mode != "agenda": Rectangle {
             accessible-role: tab-panel;
             accessible-label: compact-view-tabs.labels[0];
-            y: root.month-scrolls ? bars-scroll.bars-cover : 116px;
+            y: root.month-scrolls ? bars-scroll.bars-cover : root.month-top;
             width: parent.width;
             height: max(0px, parent.height - self.y - (root.month-scrolls ? 0px : root.end-cover));
             clip: true;
@@ -1276,7 +1288,7 @@ export component FunctionalCalendarView inherits Rectangle {
             refresh => { root.refresh(); }
         month-scroll := ScrollView {
             // The month starts below the bars that go over it.
-            property <length> top: root.month-scrolls ? 116px : 0px;
+            property <length> top: root.month-scrolls ? root.month-top : 0px;
             // The end of its scroll. Slint leaves an offset past it where it is
             // if another scroll shares it, as the scrollbar below does. That
             // is so once the phone stands upright again, or for a day with
@@ -1380,7 +1392,7 @@ export component FunctionalCalendarView inherits Rectangle {
                 Rectangle {
                     visible: !root.selected-date-has-events;
                     height: 110px;
-                    Text { x: 20px; width: parent.width - 40px; height: parent.height; text: @tr("No events for this date"); color: root.muted-color; font-size: TypeScale.body; horizontal-alignment: center; vertical-alignment: center; }
+                    Text { x: 20px; width: parent.width - 40px; height: parent.height; text: root.agenda-filter-count > 0 ? @tr("No events match your filters") : @tr("No events for this date"); color: root.muted-color; font-size: TypeScale.body; horizontal-alignment: center; vertical-alignment: center; }
                 }
             }
         }

@@ -2814,6 +2814,10 @@ msgid "Event saved on this device only. It will not sync to a calendar server."
 msgstr ""
 
 #: ui/app.slint
+msgid "Event saved in a calendar you've hidden."
+msgstr ""
+
+#: ui/app.slint
 msgid "Event saved. Changes are queued for its calendar server."
 msgstr ""
 
@@ -6182,7 +6186,7 @@ msgid "Reset"
 msgstr ""
 
 #: ui/components/calendar-agenda.slint
-msgid "Filters only affect this agenda."
+msgid "Hidden calendars still sync and remind you."
 msgstr ""
 
 #: ui/components/calendar-agenda.slint
@@ -6211,6 +6215,7 @@ msgid "Nothing else is scheduled this month."
 msgstr ""
 
 #: ui/components/calendar-agenda.slint
+#: ui/components/calendar.slint
 msgid "No events match your filters"
 msgstr ""
 
@@ -8388,6 +8393,12 @@ msgstr ""
 #: ui/dialogs/settings-dialog.slint
 #: ui/remote-images.slint
 msgid "Allow"
+msgstr ""
+
+#: ui/components/notice-toast.slint
+#: ui/dialogs/import-dialog.slint
+#: ui/folder-visibility.slint
+msgid "Show"
 msgstr ""
 
 #: ui/components/oauth-browser-help.slint
@@ -11362,11 +11373,6 @@ msgstr ""
 
 #: ui/dialogs/import-dialog.slint
 msgid "Importing mail… {}%"
-msgstr ""
-
-#: ui/dialogs/import-dialog.slint
-#: ui/folder-visibility.slint
-msgid "Show"
 msgstr ""
 
 #: ui/dialogs/import-dialog.slint

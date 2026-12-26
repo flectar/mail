@@ -4142,36 +4142,38 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
 
     let app_weak = app.as_weak();
     let calendar_for_filter = Rc::clone(&calendar_state);
+    let inbox_for_filter = Rc::clone(&state);
+    let runtime_for_filter = runtime.clone();
     app.on_calendar_toggle_agenda_filter(move |id, checked| {
         let Some(app) = app_weak.upgrade() else {
             return;
         };
-        let mut calendar = calendar_for_filter.borrow_mut();
-        if checked {
-            calendar.agenda_hidden.remove(&i64::from(id));
-        } else {
-            calendar.agenda_hidden.insert(i64::from(id));
-        }
-        calendar::apply_agenda(
+        let core = inbox_for_filter.borrow().core.clone();
+        calendar::filter_calendar(
             &app,
-            &calendar,
-            Local::now().date_naive(),
-            Local::now().time(),
+            core.as_ref(),
+            &runtime_for_filter,
+            &mut calendar_for_filter.borrow_mut(),
+            Some(i64::from(id)),
+            checked,
         );
     });
     let app_weak = app.as_weak();
     let calendar_for_clear_filter = Rc::clone(&calendar_state);
+    let inbox_for_clear_filter = Rc::clone(&state);
+    let runtime_for_clear_filter = runtime.clone();
     app.on_calendar_clear_agenda_filters(move || {
         let Some(app) = app_weak.upgrade() else {
             return;
         };
-        let mut calendar = calendar_for_clear_filter.borrow_mut();
-        calendar.agenda_hidden.clear();
-        calendar::apply_agenda(
+        let core = inbox_for_clear_filter.borrow().core.clone();
+        calendar::filter_calendar(
             &app,
-            &calendar,
-            Local::now().date_naive(),
-            Local::now().time(),
+            core.as_ref(),
+            &runtime_for_clear_filter,
+            &mut calendar_for_clear_filter.borrow_mut(),
+            None,
+            true,
         );
     });
 
@@ -4709,26 +4711,29 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
                 details_patch,
             ))
         };
-        if let Err(error) = result {
-            // The editor stays open with what was typed.
-            let form = app.global::<CalendarEditorForm>();
-            form.set_error(match error.as_str() {
-                flectar_mail_core::calendar::editor::LOCAL_TIME_ZONE_ERROR => {
-                    form.invoke_validation_error("time-zone".into())
-                }
-                flectar_mail_core::calendar::editor::EXCEPTION_MODE_ERROR => {
-                    form.invoke_validation_error("exception-mode".into())
-                }
-                flectar_mail_core::calendar::editor::START_DAY_ERROR => {
-                    form.invoke_validation_error("start-day".into())
-                }
-                _ => ui_message::translated(
-                    &app,
-                    &UiMessage::detail("Could not save event: {}", error),
-                ),
-            });
-            return;
-        }
+        let saved = match result {
+            Ok(event) => event,
+            Err(error) => {
+                // The editor stays open with what was typed.
+                let form = app.global::<CalendarEditorForm>();
+                form.set_error(match error.as_str() {
+                    flectar_mail_core::calendar::editor::LOCAL_TIME_ZONE_ERROR => {
+                        form.invoke_validation_error("time-zone".into())
+                    }
+                    flectar_mail_core::calendar::editor::EXCEPTION_MODE_ERROR => {
+                        form.invoke_validation_error("exception-mode".into())
+                    }
+                    flectar_mail_core::calendar::editor::START_DAY_ERROR => {
+                        form.invoke_validation_error("start-day".into())
+                    }
+                    _ => ui_message::translated(
+                        &app,
+                        &UiMessage::detail("Could not save event: {}", error),
+                    ),
+                });
+                return;
+            }
+        };
         // Where the event went, as the editor showed it.
         let device_only = app.global::<CalendarEditorCalendars>().get_local();
         let today = Local::now().date_naive();
@@ -4747,7 +4752,11 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
         editing_opened_for_save.replace(None);
         app.set_calendar_event_editing(false);
         app.set_calendar_editor_open(false);
+        let saved_in = saved.calendar_id.unwrap_or(calendar::ON_THIS_DEVICE);
         match refresh_result {
+            Ok(()) if calendar.agenda_hidden.contains(&saved_in) => {
+                undo::saved_out_of_view(&app, saved_in);
+            }
             Ok(()) if device_only => undo::tell(
                 &app,
                 UiMessage::plain(
