@@ -24,6 +24,10 @@ libc = "0.2"
 flectar-mail = { path = "../../..", default-features = false, features = ["remote-content", "gpu-renderer"] }
 slint-ohos-backend = { path = "../backend" }
 serde_json = "1"
+# Decode QR codes from system-camera photos and picked images on OpenHarmony,
+# where Scan Kit is unavailable.
+image = { version = "0.25", default-features = false, features = ["gif", "ico", "jpeg", "png", "webp"] }
+rqrr = { version = "0.10", default-features = false }
 tokio = { version = "1", features = ["sync", "time"] }
 tracing = "0.1"
 url = "2"
@@ -34,4 +38,5 @@ rustls-platform-verifier = "0.7"
 webpki-roots = "1"
 
 [dev-dependencies]
+qrcode = "0.14"
 tokio = { version = "1", features = ["macros", "rt", "sync", "time"] }

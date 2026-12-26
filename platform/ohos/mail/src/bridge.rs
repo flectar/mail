@@ -732,6 +732,48 @@ pub(super) unsafe extern "C" fn files_dropped_napi(
     }
 }
 
+/// `decodeQrImage(path)` from the ArkTS page: decode a QR code from a photo
+/// or picked image in the app cache, returning its text or an empty string.
+pub(super) unsafe extern "C" fn decode_qr_image(
+    env: napi_env,
+    info: ffi::napi_callback_info,
+) -> napi_value {
+    // SAFETY: live `env`/`info` from the NAPI runtime; `argv` holds the path.
+    unsafe {
+        let mut argc: usize = 1;
+        let mut argv: [napi_value; 1] = [core::ptr::null_mut()];
+        let rc = ffi::napi_get_cb_info(
+            env,
+            info,
+            &mut argc,
+            argv.as_mut_ptr(),
+            core::ptr::null_mut(),
+            core::ptr::null_mut(),
+        );
+        let text = if rc == ffi::NAPI_OK
+            && argc >= 1
+            && let Some(path) = read_string(env, argv[0])
+        {
+            match super::qr::decode_image_file(std::path::Path::new(&path)) {
+                Ok(text) => {
+                    slint_ohos_backend::ohos_info!(
+                        "mail: decoded a QR code ({} characters)",
+                        text.chars().count()
+                    );
+                    text
+                }
+                Err(error) => {
+                    slint_ohos_backend::ohos_info!("mail: QR image not decoded: {error}");
+                    String::new()
+                }
+            }
+        } else {
+            String::new()
+        };
+        string_value(env, text.as_bytes()).unwrap_or_else(|| undefined(env))
+    }
+}
+
 /// `dropFailed(message)` from the ArkTS page: the files another app dropped
 /// couldn't be copied, and why.
 pub(super) unsafe extern "C" fn drop_failed_napi(

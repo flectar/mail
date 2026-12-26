@@ -94,8 +94,10 @@ The port builds in two flavours, chosen with `SCAN_KIT`.
   flavour scans QR codes on phones and tablets. Its minimum is HarmonyOS
   `6.1.0(23)`.
 - **OpenHarmony** (`SCAN_KIT=openharmony`) compiles it with the OpenHarmony
-  SDK. Scan Kit is not part of that SDK, so this flavour has no scanner, and
-  Sync still pairs through codes and displayed QR codes. The profile keeps
+  SDK. Scan Kit is not part of that SDK, so this flavour scans QR codes with
+  Camera Kit's system camera picker (`cameraPicker`) or an image chosen from
+  the document picker, decoding locally with `rqrr`; Sync also pairs through
+  codes and displayed QR codes. The profile keeps
   `compatibleSdkVersion: '18'` for its build, but the port's packaging keeps
   the HarmonyOS manifest coordinates the device loads, so the packaged hap
   still carries the HarmonyOS minimum. There is no OpenHarmony phone target
@@ -123,7 +125,7 @@ hdc file send platform/ohos/build/flectar_mail_ohos-signed.hap /data/local/tmp/f
 hdc shell "bm install -r -d -p /data/local/tmp/flectar.hap"
 hdc shell "aa start -a EntryAbility -b com.flectar.mail"
 
-# OpenHarmony, without a scanner. Codes and displayed QR codes still pair.
+# OpenHarmony, with Camera Kit camera/image QR scanning.
 SCAN_KIT=openharmony APP=mail PROFILE=release CARGO_BUILD_JOBS=4 \
     sh platform/ohos/scripts/build-hap.sh
 ```
@@ -376,6 +378,13 @@ handled (and asserted) in the script, do not "simplify" them away:
   touch. It appears once the finger has moved off where it pressed, at the
   finger's x on the line being selected, and goes when the finger lifts or the
   page disappears. A mouse or touchpad drag shows none.
+- **QR scanning**: HarmonyOS uses Scan Kit. On OpenHarmony, the Sync scan
+  button offers **Take photo** (Camera Kit's system camera picker, which
+  handles camera permission itself and saves the JPEG in the app cache) and
+  **Choose image** (the document picker). The ArkTS page passes the cached
+  path to the NAPI `decodeQrImage` hook, which decodes with `rqrr` in Rust
+  (honoring EXIF orientation and downscaling large photos to 1600 px); both
+  the photo and picked copy are deleted after decoding.
 - **Spell checking**: OpenHarmony has no system spell-checking service for
   third-party apps, so the app bundles the `en_US` Hunspell dictionary from
   `resources/spelling/en_US` and checks with `flectar-spell`. The host names
@@ -457,6 +466,13 @@ OpenHarmony 6.0.2.130 (API 22), foldable phone (HUAWEI Mate X7):
   composer moves past the touch slop, the magnifier shows the selected line at
   the finger's x, and it goes when the finger lifts while the selection stays
   highlighted. A long press, a smaller move or a mouse drag shows none.
+- OpenHarmony QR scanning: the Sync scan action shows the Take photo / Choose
+  image menu. Choosing QR PNGs through the document picker decoded them on
+  device and handed the text to Sync's pairing parser: a non-pairing code was
+  rejected as not a Flectar Mail Sync code, while a Sync-shaped code reached
+  pairing validation. Take photo opened Camera Kit's system camera picker;
+  scanning a pairing QR shown on another screen with the camera and
+  approving the new device completed the join flow.
 
 ## Known limitations
 
@@ -489,6 +505,9 @@ OpenHarmony 6.0.2.130 (API 22), foldable phone (HUAWEI Mate X7):
   chosen in Settings.
 - The email renderer runs on the CPU (upstream enables the GPU path only on
   desktop).
+- OpenHarmony QR decoding was verified with picked QR images and a direct
+  camera scan. A photo with no QR code currently ends in the generic
+  scanner-error stage.
 - AI agents are offered on 2-in-1 devices only, and answer only while
   Flectar Mail stays open. MCP apps use the Streamable HTTP address the AI
   agents page shows, which changes each time the app starts or access is
