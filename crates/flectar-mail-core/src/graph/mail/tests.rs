@@ -883,10 +883,7 @@ async fn a_mailbox_that_refused_the_request_gets_the_next_marks_without_it() {
         batch(vec![
             (200, receipt("c", false)),
             (200, receipt("d", true)),
-            (
-                200,
-                json!({"id":"e","isRead":false,"isReadReceiptRequested":null}),
-            ),
+            (200, receipt("e", false)),
         ]),
         batch(vec![ok(), ok()]),
         status(400),
@@ -968,6 +965,16 @@ async fn a_message_that_asks_for_a_receipt_stays_unread_where_that_is_kept() {
         sent.map(|request| &request.body).collect::<Vec<_>>(),
         [&read, &dropped, &both, &dropped, &flag]
     );
+}
+
+#[tokio::test]
+async fn a_message_may_ask_for_a_receipt_when_graph_does_not_say() {
+    let unknown = json!({"id":"a","isRead":false,"isReadReceiptRequested":null});
+    let (_dir, mut mock, mail) =
+        mailbox(vec![status(400), Reply::json(unknown), status(400)]).await;
+    let marked = mail.mark(&[("a".into(), Marks::READ)]).await.unwrap();
+    assert_eq!(only(marked).unwrap(), Marked::LeftUnread);
+    mock.finish().await;
 }
 
 #[tokio::test]

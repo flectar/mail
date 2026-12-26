@@ -54,16 +54,16 @@ fn done(answer: Answer) -> Result<Marked> {
     answer.success().map(|_| Marked::Done)
 }
 
-/// Whether marking the message `id` read could send a read receipt: it asks for
-/// one, and isn't read yet.
+/// Whether marking the message `id` read could send a read receipt: it isn't
+/// read yet, and asks for one, or Graph doesn't say (null).
 fn asks_for_receipt(answer: Answer, id: &str) -> Result<bool> {
     let item = answer.success()?;
     if id_of(&item)? != id {
         return Err(invalid("message ID"));
     }
     match item.get("isReadReceiptRequested") {
-        Some(Value::Bool(asks)) => Ok(*asks && item["isRead"] != true),
-        Some(Value::Null) => Ok(false),
+        Some(Value::Bool(false)) => Ok(false),
+        Some(Value::Bool(true) | Value::Null) => Ok(item["isRead"] != true),
         _ => Err(invalid("message property")),
     }
 }
