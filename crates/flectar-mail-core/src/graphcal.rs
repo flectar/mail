@@ -118,6 +118,13 @@ async fn push_row(db: &Db, owner: Owner, token: &str, push: &PendingPush) -> Res
     let event_id = row.event.id;
     if row.deleted {
         if let Some(href) = &row.caldav_href {
+            // Since the round began, another row may have become this event.
+            let now = db
+                .read(move |conn| repo::calendar::sync_row_for(conn, event_id))
+                .await?;
+            if !now.is_some_and(|now| now.deleted) {
+                return Ok(());
+            }
             graph::delete_calendar_event(owner, token, href).await?;
         }
         let href = row.caldav_href.clone();

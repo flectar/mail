@@ -1452,27 +1452,51 @@ pub fn deleted_on_server(conn: &Connection, event_id: i64) -> Result<()> {
 
 /// Makes way for the row `event_id` to become the event `href` of its
 /// server, which a pull may have brought as another row, as when the answer
-/// to its creation got lost. Of the two, the one with a change waiting to go
-/// up stays, else this one. Whether it is this one.
+/// to its creation got lost. Of the two, the one that isn't deleted stays,
+/// or of two such the one with a change waiting to go up, else this one. An
+/// edit of this one is then kept as a conflict copy, and reminders chosen for
+/// the one that goes are the other's. Whether it is this one that stays.
 pub fn take_place_of(
     conn: &Connection,
     event_id: i64,
     calendar_id: i64,
     href: &str,
 ) -> Result<bool> {
-    let other: Option<(i64, bool)> = conn
+    let other: Option<(i64, bool, bool)> = conn
         .query_row(
-            "SELECT id, dirty = 1 OR deleted = 1 FROM calendar_events
+            "SELECT id, dirty, deleted FROM calendar_events
              WHERE calendar_id = ?1 AND caldav_href = ?2 AND id <> ?3",
             params![calendar_id, href, event_id],
-            |row| Ok((row.get(0)?, row.get(1)?)),
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
         )
         .optional()?;
-    let Some((other, waits)) = other else {
+    let Some((other, waits, deleted)) = other else {
         return Ok(true);
     };
-    hard_delete(conn, if waits { event_id } else { other })?;
-    Ok(!waits)
+    let this = sync_row_for(conn, event_id)?.filter(|row| !row.deleted);
+    let stays = this.is_some() && (deleted || !waits);
+    let (kept, gone) = if stays {
+        (event_id, other)
+    } else {
+        (other, event_id)
+    };
+    if let Some(this) = this.filter(|_| !deleted) {
+        if !stays && !this.edited.is_empty() {
+            crate::caldav::push::keep_conflict_copy(conn, &this)?;
+        }
+        let chosen = conn.execute(
+            "UPDATE calendar_events SET chosen_reminders = gone.chosen_reminders
+             FROM (SELECT chosen_reminders FROM calendar_events WHERE id = ?2) AS gone
+             WHERE id = ?1 AND calendar_events.chosen_reminders IS NULL
+               AND gone.chosen_reminders IS NOT NULL",
+            params![kept, gone],
+        )?;
+        if chosen > 0 {
+            super::event_reminders::send_choice(conn, this.event.account_id, kept)?;
+        }
+    }
+    hard_delete(conn, gone)?;
+    Ok(stays)
 }
 
 /// After a successful PUT: record the server's identity for the row. The
