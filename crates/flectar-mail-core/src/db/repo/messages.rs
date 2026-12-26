@@ -3227,7 +3227,7 @@ mod tests {
         let conn = testutil::conn();
         testutil::seed_account(&conn);
         conn.execute_batch(
-            "UPDATE accounts SET provider = 'gmail' WHERE id = 1;
+            "UPDATE accounts SET provider = 'gmail', mail_protocol = 'gmail' WHERE id = 1;
              INSERT INTO folders (id, account_id, path, role)
              VALUES (10, 1, 'DRAFT', 'drafts'), (11, 1, 'TRASH', 'trash');",
         )
