@@ -26,6 +26,19 @@ pub struct ImageDecodeLimits {
     pub strip_rows: u32,
 }
 
+/// The most pixels an image keeps for which its size isn't asked for first.
+const DECODED_AT_ONCE: u64 = 128 * 128;
+
+/// An image whose header was read and is within the limits.
+struct Opened<'a> {
+    decoder: Box<dyn ImageDecoder + 'a>,
+    is_jpeg: bool,
+    in_rows: bool,
+    /// Its size as it is stored.
+    source: (u32, u32),
+    orientation: Orientation,
+}
+
 impl ImageDecodeLimits {
     /// Bound decoding and retain intrinsic dimensions independently of pixels.
     /// JPEG uses native IDCT scaling and most PNGs are reduced row by row;
@@ -45,6 +58,58 @@ impl ImageDecodeLimits {
         bytes: &[u8],
         stopped: impl Fn() -> bool,
     ) -> Result<RasterImageData, String> {
+        let Opened {
+            decoder,
+            is_jpeg,
+            in_rows,
+            source,
+            orientation,
+        } = self.open(bytes)?;
+        let (width, height) = source;
+        let target = self.target_size_oriented(source, orientation);
+        let decoded = if in_rows && target != source {
+            // Its colour profile is not kept while the rows are read.
+            drop(decoder);
+            self.decode_png_rows(bytes, source, target, stopped)?
+        } else {
+            let scaled_jpeg = if is_jpeg && target != source {
+                self.decode_scaled_jpeg(bytes, width, height, target)?
+            } else {
+                None
+            };
+            match scaled_jpeg {
+                Some(image) => image,
+                None => {
+                    let mut decoder = decoder;
+                    let mut limits = image::Limits::default();
+                    limits.max_image_width = Some(width);
+                    limits.max_image_height = Some(height);
+                    limits.max_alloc = Some(self.max_alloc);
+                    decoder.set_limits(limits).map_err(|e| e.to_string())?;
+                    // The general decoder allocates the whole source at once, and
+                    // `set_limits` does not check that allocation. Other formats
+                    // are already bounded by `max_source_pixels`, and a PNG that
+                    // keeps its size by `target_pixels`; a JPEG admitted under
+                    // the larger limits must fit `max_alloc` at full size.
+                    if is_jpeg && decoder.total_bytes() > self.max_alloc {
+                        return Err("JPEG exceeds the document decoder's allocation limit".into());
+                    }
+                    DynamicImage::from_decoder(decoder).map_err(|e| e.to_string())?
+                }
+            }
+        };
+        let mut decoded = downscale(decoded, target);
+        decoded.apply_orientation(orientation);
+        Ok(RasterImageData::in_strips(
+            upright(source, orientation),
+            (decoded.width(), decoded.height()),
+            decoded.into_rgba8().into_raw(),
+            self.strip_rows,
+        ))
+    }
+
+    /// Read the header of an image and hold it to the limits.
+    fn open(self, bytes: &[u8]) -> Result<Opened<'_>, String> {
         let mut reader = ImageReader::new(Cursor::new(bytes))
             .with_guessed_format()
             .map_err(|e| e.to_string())?;
@@ -75,47 +140,51 @@ impl ImageDecodeLimits {
         }
         // Malformed metadata must not lose an otherwise valid image.
         let orientation = decoder.orientation().unwrap_or(Orientation::NoTransforms);
+        Ok(Opened {
+            decoder: Box::new(decoder),
+            is_jpeg,
+            in_rows,
+            source: (width, height),
+            orientation,
+        })
+    }
 
-        let source = (width, height);
-        let target = self.target_size_oriented(source, orientation);
-        let decoded = if in_rows && target != source {
-            // Its colour profile is not kept while the rows are read.
-            drop(decoder);
-            self.decode_png_rows(bytes, source, target, stopped)?
-        } else {
-            let scaled_jpeg = if is_jpeg && target != source {
-                self.decode_scaled_jpeg(bytes, width, height, target)?
-            } else {
-                None
-            };
-            match scaled_jpeg {
-                Some(image) => image,
-                None => {
-                    let mut limits = image::Limits::default();
-                    limits.max_image_width = Some(max_source_dimension);
-                    limits.max_image_height = Some(max_source_dimension);
-                    limits.max_alloc = Some(self.max_alloc);
-                    decoder.set_limits(limits).map_err(|e| e.to_string())?;
-                    // The general decoder allocates the whole source at once, and
-                    // `set_limits` does not check that allocation. Other formats
-                    // are already bounded by `max_source_pixels`, and a PNG that
-                    // keeps its size by `target_pixels`; a JPEG admitted under
-                    // the larger limits must fit `max_alloc` at full size.
-                    if is_jpeg && decoder.total_bytes() > self.max_alloc {
-                        return Err("JPEG exceeds the document decoder's allocation limit".into());
-                    }
-                    DynamicImage::from_decoder(decoder).map_err(|e| e.to_string())?
-                }
+    /// The size of an image whose pixels would take more than
+    /// [`DECODED_AT_ONCE`], from its header. `None` for a smaller one, which
+    /// is as well decoded right away.
+    pub fn measure_large(self, bytes: &[u8]) -> Result<Option<RasterImageData>, String> {
+        let image = self.open(bytes)?;
+        let (width, height) = upright(image.source, image.orientation);
+        let (decoded_width, decoded_height) = self.target_size(width, height);
+        if u64::from(decoded_width) * u64::from(decoded_height) <= DECODED_AT_ONCE {
+            return Ok(None);
+        }
+        // Whether it is refused has to be known before it takes its place.
+        if image.is_jpeg && (decoded_width, decoded_height) != (width, height) {
+            let mut decoder = jpeg_decoder::Decoder::new(Cursor::new(bytes));
+            if decoder.read_info().is_ok()
+                && let Some(info) = decoder.info()
+            {
+                self.check_scans(&info, image.source)?;
             }
-        };
-        let mut decoded = downscale(decoded, target);
-        decoded.apply_orientation(orientation);
-        Ok(RasterImageData::in_strips(
-            upright(source, orientation),
-            (decoded.width(), decoded.height()),
-            decoded.into_rgba8().into_raw(),
-            self.strip_rows,
-        ))
+        }
+        Ok(Some(RasterImageData::of_size(width, height)))
+    }
+
+    /// Progressive and lossless scans keep every full-resolution coefficient
+    /// until the last scan, whatever the output scale. The general decoder
+    /// does the same, so these are refused rather than deferred.
+    fn check_scans(
+        self,
+        info: &jpeg_decoder::ImageInfo,
+        (width, height): (u32, u32),
+    ) -> Result<(), String> {
+        if info.coding_process != jpeg_decoder::CodingProcess::DctSequential
+            && u64::from(width) * u64::from(height) > self.max_source_pixels
+        {
+            return Err("Progressive JPEG exceeds the document decoder limits".into());
+        }
+        Ok(())
     }
 
     /// The size an image stored as `source` is decoded to before `orientation`
@@ -188,7 +257,8 @@ impl ImageDecodeLimits {
         if scale >= 1.0 {
             return (width, height);
         }
-        let fit = |side: f64| ((side * scale).floor() as u32).max(1);
+        // A side that comes to a whole number can be computed a little below it.
+        let fit = |side: f64| ((side * scale + 1e-6).floor() as u32).max(1);
         (fit(w), fit(h))
     }
 
@@ -211,14 +281,7 @@ impl ImageDecodeLimits {
         let Some(info) = decoder.info() else {
             return Ok(None);
         };
-        // Progressive and lossless scans keep every full-resolution coefficient
-        // until the last scan, whatever the output scale. The general decoder
-        // does the same, so these are refused rather than deferred.
-        if info.coding_process != jpeg_decoder::CodingProcess::DctSequential
-            && u64::from(width) * u64::from(height) > self.max_source_pixels
-        {
-            return Err("Progressive JPEG exceeds the document decoder limits".into());
-        }
+        self.check_scans(&info, (width, height))?;
         let channels: u64 = match info.pixel_format {
             jpeg_decoder::PixelFormat::RGB24 => 3,
             jpeg_decoder::PixelFormat::L8 => 1,

@@ -763,6 +763,17 @@ impl GpuEmailRenderer {
             let Some(raster) = raster else {
                 return;
             };
+            // Paper shows more than the screen, where it may have been made
+            // smaller.
+            let url = email.document.base_url().join(source);
+            let whole = url
+                .ok()
+                .and_then(|url| email.document.image_bytes(url.as_str()))
+                .and_then(|bytes| crate::remote::image_decode_limits().decode(bytes).ok());
+            let raster = whole.as_ref().unwrap_or(raster);
+            if raster.is_only_size() {
+                return;
+            }
             // Each strip also holds a row of its neighbours.
             let row_bytes = raster.pixel_width as usize * 4;
             let strips: Vec<&[u8]> = raster

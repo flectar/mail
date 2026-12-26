@@ -917,7 +917,7 @@ pub struct RasterImageData {
     pub width: u32,
     /// The height of the image
     pub height: u32,
-    /// The pixels, from top to bottom.
+    /// The pixels, from top to bottom. None while only the size is known.
     pub strips: Arc<[RasterImageStrip]>,
     /// Whether an image in several strips is known to have no transparent
     /// pixel.
@@ -979,6 +979,23 @@ impl RasterImageData {
             strips,
             opaque: rgba.as_chunks::<4>().0.iter().all(|pixel| pixel[3] == 255),
         }
+    }
+
+    /// An image of which only the size is known, so that it can be laid out.
+    pub fn of_size(width: u32, height: u32) -> Self {
+        Self {
+            pixel_width: 0,
+            pixel_height: 0,
+            width,
+            height,
+            strips: Arc::new([]),
+            opaque: false,
+        }
+    }
+
+    /// Whether only its size is known yet.
+    pub fn is_only_size(&self) -> bool {
+        self.strips.is_empty()
     }
 
     /// The bytes its pixels take.

@@ -317,6 +317,9 @@ pub struct GpuEmailRenderer {
     resources: crate::remote::ResourceLedger,
     resource_priorities: crate::remote::ResourcePriorities,
     image_priority_window: Option<(usize, u64, u32, u32)>,
+    /// The document and its `metadata_revision` that pictures were last decoded
+    /// for.
+    images_decoded_for: Option<(usize, u64)>,
     pub(crate) press_link: Option<(f32, f32, String)>,
     /// Where a press on a section's summary began, and that section.
     pub(crate) press_section: Option<(f32, f32, NodeId)>,
@@ -410,6 +413,7 @@ impl GpuEmailRenderer {
             resources: Arc::default(),
             resource_priorities: Arc::default(),
             image_priority_window: None,
+            images_decoded_for: None,
             press_link: None,
             press_section: None,
             activation: None,
@@ -952,6 +956,24 @@ impl GpuEmailRenderer {
         )
     }
 
+    /// After a layout, or once pictures arrived: have the large ones decoded at
+    /// the size they show, those near the view first.
+    fn decode_shown_images(&mut self) {
+        let Some(email) = self.email.as_mut() else {
+            return;
+        };
+        let shown = (email.document.id(), self.metadata_revision);
+        if self.dirty || self.images_decoded_for == Some(shown) {
+            return;
+        }
+        self.images_decoded_for = Some(shown);
+        let _runtime = self
+            .resource_runtime
+            .as_ref()
+            .map(tokio::runtime::Handle::enter);
+        email.document.decode_shown_images();
+    }
+
     fn update_image_priorities(&mut self) {
         let Some(email) = self.email.as_ref() else {
             return;
@@ -1437,6 +1459,7 @@ impl GpuEmailRenderer {
             }
         };
         self.update_image_priorities();
+        self.decode_shown_images();
         if self.tile_count != tiles {
             // Painting leaves the memory it freed with the allocator.
             crate::memory::release_free_heap_when_idle();
@@ -1675,6 +1698,7 @@ impl GpuEmailRenderer {
             });
         }
         self.update_image_priorities();
+        self.decode_shown_images();
         if self.tile_count != tiles {
             crate::memory::release_free_heap_when_idle();
         }
@@ -2884,6 +2908,7 @@ fn prepare_email_html_at_with_font_ctx(
         &html,
         DocumentConfig {
             image_decode_limits: Some(crate::remote::image_decode_limits()),
+            decode_images_as_shown: true,
             viewport: Some(Viewport::new(
                 size.0,
                 size.1,
