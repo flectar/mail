@@ -19,6 +19,8 @@ use crate::{
     },
 };
 use rusqlite::config::DbConfig;
+use rusqlite::functions::FunctionFlags;
+use rusqlite::types::{Value, ValueRef};
 use rusqlite::{Connection, OpenFlags, OptionalExtension};
 use std::path::{Path, PathBuf};
 use tokio::sync::{mpsc, oneshot};
@@ -290,7 +292,7 @@ impl StatisticsKeeper {
             Ok(false) => {}
             Err(error) => {
                 let error = self.damage.named(error);
-                tracing::debug!("refreshing the planner's statistics: {error}");
+                tracing::debug!(%error, "refreshing the planner's statistics failed");
             }
         }
     }
@@ -558,6 +560,30 @@ fn open_existing(path: &Path, kind: StoreKind) -> Result<Connection> {
     configured(Connection::open_with_flags(path, there)?, kind)
 }
 
+/// Give `conn` the SQL function `search_text`, which cuts text up for the
+/// search tables ([`crate::search::unspaced`]). Triggers of the mail and files
+/// stores call it, so a connection without it can't store a file's name. It
+/// reads nothing but its argument, which the innocuous flag says: a schema
+/// that isn't trusted may call no other function.
+pub(crate) fn add_search_text(conn: &Connection) -> rusqlite::Result<()> {
+    conn.create_scalar_function(
+        "search_text",
+        1,
+        FunctionFlags::SQLITE_UTF8
+            | FunctionFlags::SQLITE_DETERMINISTIC
+            | FunctionFlags::SQLITE_INNOCUOUS,
+        |ctx| {
+            Ok(match ctx.get_raw(0) {
+                ValueRef::Text(text) => {
+                    let text = String::from_utf8_lossy(text);
+                    Value::Text(crate::search::unspaced::indexed(&text).into_owned())
+                }
+                other => other.try_into()?,
+            })
+        },
+    )
+}
+
 /// Set a connection to a store of `kind` up as every one of the app's is.
 fn configured(mut conn: Connection, kind: StoreKind) -> Result<Connection> {
     // Timing every statement costs two clock reads each, so only where
@@ -571,6 +597,7 @@ fn configured(mut conn: Connection, kind: StoreKind) -> Result<Connection> {
     // schema objects from invoking non-innocuous application functions.
     conn.set_db_config(DbConfig::SQLITE_DBCONFIG_DEFENSIVE, true)?;
     conn.set_db_config(DbConfig::SQLITE_DBCONFIG_TRUSTED_SCHEMA, false)?;
+    add_search_text(&conn)?;
     conn.pragma_update(None, "journal_mode", "WAL")?;
     conn.pragma_update(None, "foreign_keys", "ON")?;
     conn.pragma_update(None, "synchronous", "NORMAL")?;
@@ -1167,6 +1194,27 @@ pub(crate) mod testutil {
         c
     }
 
+    /// Wait until a started core has sorted the conversations it found, which
+    /// it does once and then tells of. A test that listens for events and
+    /// adds mail after the start could otherwise hear of it too.
+    pub async fn sorted_after_start(core: &crate::Core) {
+        while !core
+            .db
+            .read(|conn| {
+                Ok(conn.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM route_cache
+                                   WHERE sender_domain = '__routing_backfill__')",
+                    [],
+                    |row| row.get::<_, bool>(0),
+                )?)
+            })
+            .await
+            .unwrap()
+        {
+            tokio::task::yield_now().await;
+        }
+    }
+
     /// Settings of a test account that connects with TLS.
     pub fn account_settings() -> crate::models::AccountSettings {
         use crate::models::{AccountSettings, ConnectionSecurity, MailConnectionSettings};
@@ -1225,6 +1273,20 @@ pub(crate) mod testutil {
         .unwrap();
         let msg_id = c.last_insert_rowid();
         (thread_id, msg_id)
+    }
+
+    /// The kind of each queued action, and whether the app made it by itself
+    /// (see `repo::actions::note_automatic`), in the order they were made.
+    pub fn queued(c: &Connection) -> Vec<(String, bool)> {
+        c.prepare(
+            "SELECT kind, COALESCE(json_extract(payload, '$.automatic'), 0)
+             FROM pending_actions ORDER BY id",
+        )
+        .unwrap()
+        .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
+        .unwrap()
+        .collect::<rusqlite::Result<_>>()
+        .unwrap()
     }
 }
 
@@ -2159,6 +2221,91 @@ mod startup_preference_tests {
                 AppIcon::Orange,
                 "{value}"
             );
+        }
+    }
+}
+
+#[cfg(test)]
+mod search_text_tests {
+    use super::*;
+
+    /// The triggers that index the names of files call `search_text`, so each
+    /// way the app opens a store to write to it has that function.
+    #[tokio::test]
+    async fn every_connection_that_writes_can_store_the_name_of_a_file() {
+        fn add_attachment(conn: &Connection) -> rusqlite::Result<i64> {
+            conn.execute(
+                "INSERT INTO attachments (message_id, filename)
+                 SELECT MAX(id), '十二月会议安排.pdf' FROM messages",
+                [],
+            )?;
+            conn.query_row(
+                "SELECT count(*) FROM attachment_files_fts WHERE attachment_files_fts MATCH ?1",
+                [crate::search::starting("会议")],
+                |row| row.get(0),
+            )
+        }
+        fn add_node(conn: &Connection) -> rusqlite::Result<i64> {
+            conn.execute(
+                "INSERT INTO nodes (space_id, remote_id, name, node_json)
+                 SELECT 1, 'node-' || count(*), '十二月会议安排.pdf', '{}' FROM nodes",
+                [],
+            )?;
+            conn.query_row(
+                "SELECT count(*) FROM nodes_fts WHERE nodes_fts MATCH ?1",
+                [crate::search::starting("会议")],
+                |row| row.get(0),
+            )
+        }
+
+        let temp = tempfile::tempdir().unwrap();
+        let (mail, files) = (temp.path().join("mail.db"), temp.path().join("files.db"));
+
+        // The thread that writes, of a store opened at once and of one that
+        // its first use opens, and again after its connections were closed.
+        let db = Db::open(&mail).unwrap();
+        let added = db
+            .write(|conn| {
+                testutil::seed_account(conn);
+                testutil::seed_message(conn, "sender@test.dev", "Files", false);
+                Ok(add_attachment(conn)?)
+            })
+            .await
+            .unwrap();
+        assert_eq!(added, 1);
+        db.release_idle_connections().await.unwrap();
+        assert_eq!(db.write(|conn| Ok(add_attachment(conn)?)).await.unwrap(), 2);
+        drop(db);
+        let db = Db::open_files(&files).unwrap();
+        let added = db
+            .write(|conn| {
+                conn.execute_batch(
+                    "INSERT INTO connections (account_id, settings_json, updated_at)
+                     VALUES (1, '{}', 0);
+                     INSERT INTO spaces (id, account_id, remote_id, name, protocol)
+                     VALUES (1, 1, 'space', 'Files', 'dav');",
+                )?;
+                Ok(add_node(conn)?)
+            })
+            .await
+            .unwrap();
+        assert_eq!(added, 1);
+        drop(db);
+        let db = Db::deferred_files(files.clone());
+        assert_eq!(db.write(|conn| Ok(add_node(conn)?)).await.unwrap(), 2);
+        drop(db);
+
+        // Bringing a store's schema up to date and repairing or starting it
+        // over: on connections of their own.
+        type Open = fn(&Path, StoreKind) -> Result<Connection>;
+        for (n, open) in [open_connection as Open, open_existing as Open]
+            .into_iter()
+            .enumerate()
+        {
+            let conn = open(&mail, StoreKind::Mail).unwrap();
+            assert_eq!(add_attachment(&conn).unwrap(), 3 + n as i64);
+            let conn = open(&files, StoreKind::Files).unwrap();
+            assert_eq!(add_node(&conn).unwrap(), 3 + n as i64);
         }
     }
 }

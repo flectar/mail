@@ -721,8 +721,10 @@ pub(super) unsafe extern "C" fn files_dropped_napi(
                         .collect(),
                 ),
                 Ok(_) => {}
+                // The error itself can quote the list, which names files.
                 Err(error) => slint_ohos_backend::ohos_error!(
-                    "mail: filesDropped: invalid file list: {error}"
+                    "mail: filesDropped: invalid file list ({:?})",
+                    error.classify()
                 ),
             }
         }
@@ -1044,12 +1046,13 @@ pub(super) unsafe extern "C" fn reduce_motion(
 }
 
 /// `suspendPreview()`: the app is leaving the foreground; release any preview
-/// resource the core keeps alive.
+/// resource the core keeps alive, and keep the messages being written.
 pub(super) unsafe extern "C" fn suspend_preview(
     env: napi_env,
     _info: ffi::napi_callback_info,
 ) -> napi_value {
     flectar_mail::suspend_file_preview();
+    flectar_mail::platform::app_was_hidden();
     undefined(env)
 }
 

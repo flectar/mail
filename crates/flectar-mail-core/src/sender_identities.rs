@@ -28,7 +28,7 @@ const GMAIL_SEND_AS_URL: &str = "https://gmail.googleapis.com/gmail/v1/users/me/
 /// allow, which is 99 on Gmail, 300 to 400 on Exchange Online, and 600 plus
 /// 15 per user for a whole Fastmail account.
 pub(crate) const MAX_IDENTITIES: usize = 1000;
-pub(crate) const MAX_DISPLAY_NAME_CHARS: usize = 256;
+pub const MAX_DISPLAY_NAME_CHARS: usize = 256;
 const MAX_RESPONSE_BYTES: usize = 1024 * 1024;
 
 #[derive(Deserialize)]
@@ -382,7 +382,7 @@ impl Core {
                     if error.is_timeout() || error.is_connect() {
                         CoreError::Offline
                     } else {
-                        CoreError::Network(error.to_string())
+                        CoreError::Network(error.without_url().to_string())
                     }
                 })?;
             let status = response.status();
@@ -513,6 +513,11 @@ pub(crate) fn chosen_sender_name(name: Option<String>) -> Result<Option<String>>
         return Err(CoreError::Other("the sender name is too long".into()));
     }
     Ok(Some(name))
+}
+
+/// Whether a sender name as typed is short enough to be saved.
+pub fn sender_name_fits(name: &str) -> bool {
+    chosen_sender_name(Some(name.to_owned())).is_ok()
 }
 
 pub fn manual_identity_policy(account: &AccountConfig) -> ManualIdentityPolicy {
@@ -1091,6 +1096,12 @@ mod tests {
             Some(MAX_DISPLAY_NAME_CHARS)
         );
         assert!(chosen_sender_name(Some("x".repeat(MAX_DISPLAY_NAME_CHARS + 1))).is_err());
+        // Only what would be saved counts.
+        assert!(sender_name_fits(&format!(
+            " {} ",
+            "x".repeat(MAX_DISPLAY_NAME_CHARS)
+        )));
+        assert!(!sender_name_fits(&"x".repeat(MAX_DISPLAY_NAME_CHARS + 1)));
     }
 
     fn copy(email: &str) -> Address {

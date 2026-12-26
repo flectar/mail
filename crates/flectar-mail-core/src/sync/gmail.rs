@@ -102,6 +102,7 @@ const METADATA_HEADERS: &[&str] = &[
     "Importance",
     "In-Reply-To",
     "List-Id",
+    "List-Post",
     "List-Unsubscribe",
     "List-Unsubscribe-Post",
     "Message-ID",
@@ -760,7 +761,8 @@ impl GmailApi {
     /// `before`, in seconds (#234). The ids come first, so taking UNREAD off
     /// doesn't move the pages; then a thousand at a time, paced so a big
     /// label stays inside a minute's quota. A retry finds only what is
-    /// still unread.
+    /// still unread. Mail in Spam and Trash keeps its labels, but only the
+    /// lists of those two show it.
     async fn mark_label_read(&self, label: &str, before: i64) -> Result<()> {
         let query = format!("is:unread before:{before}");
         let mut ids = Vec::new();
@@ -768,9 +770,10 @@ impl GmailApi {
         let mut seen_page_tokens = HashSet::new();
         loop {
             let mut url = format!(
-                "{GMAIL_API}/messages?labelIds={}&q={}&includeSpamTrash=true&maxResults=500",
+                "{GMAIL_API}/messages?labelIds={}&q={}&includeSpamTrash={}&maxResults=500",
                 urlencode(label),
-                urlencode(&query)
+                urlencode(&query),
+                lists_spam_or_trash(label)
             );
             if let Some(token) = page_token.as_deref() {
                 url.push_str("&pageToken=");
@@ -1205,6 +1208,11 @@ impl GmailApi {
     }
 }
 
+/// Whether a label's list shows mail in Spam and Trash.
+pub(crate) fn lists_spam_or_trash(label: &str) -> bool {
+    matches!(label, "SPAM" | "TRASH")
+}
+
 fn messages_list_url(page_token: Option<&str>, cutoff: Option<chrono::NaiveDate>) -> String {
     let mut url = format!("{GMAIL_API}/messages?maxResults={SYNC_PAGE_SIZE}&includeSpamTrash=true");
     if let Some(cutoff) = cutoff {
@@ -1246,16 +1254,43 @@ fn labels_to_change(labels: &Labels) -> Value {
     json!({ "addLabelIds": turned(true), "removeLabelIds": turned(false) })
 }
 
+/// The address stays out of the error: it may hold the id of a message, or
+/// the Message-ID a search looks for.
 fn network_error(error: reqwest::Error) -> CoreError {
     // A failed TLS handshake reached the server, so the device isn't
     // offline, though the HTTP client counts it as a failure to connect.
     if crate::net::tls::is_handshake_failure(&error) {
-        CoreError::Network(crate::jmap::client::transport_failure(&error))
+        CoreError::Network(crate::jmap::client::transport_failure(error))
     } else if error.is_timeout() || error.is_connect() {
         CoreError::Offline
     } else {
-        CoreError::Network(error.to_string())
+        CoreError::Network(error.without_url().to_string())
     }
+}
+
+/// Why Gmail answers a 403 when the domain's administrator turned the app or
+/// Gmail off, which trying again doesn't change.
+const DOMAIN_POLICY: &str = "domainPolicy";
+const DOMAIN_POLICY_NOTE: &str = " (domainPolicy)";
+
+/// What stands for Gmail's words when neither it nor its status has any.
+const NO_WORDS: &str = "Gmail request failed";
+
+/// Gmail's own words in an error made here from one of its answers, or
+/// `Some(None)` when the answer had none. `None` for what is no answer.
+pub(crate) fn server_words(reason: &str) -> Option<Option<&str>> {
+    let answer = reason.strip_prefix("Gmail ")?;
+    let answer = answer.strip_prefix("batch ").unwrap_or(answer);
+    let (status, words) = answer.split_once(": ")?;
+    status.get(..3)?.parse::<u16>().ok()?;
+    let words = words
+        .strip_suffix(DOMAIN_POLICY_NOTE)
+        .unwrap_or(words)
+        .trim();
+    // Without words the status stands in for them.
+    let own =
+        words.is_empty() || words == status || status.get(4..) == Some(words) || words == NO_WORDS;
+    Some((!own).then_some(words))
 }
 
 async fn google_json(response: reqwest::Response) -> Result<Value> {
@@ -1277,7 +1312,7 @@ async fn google_json(response: reqwest::Response) -> Result<Value> {
     let message = value
         .pointer("/error/message")
         .and_then(Value::as_str)
-        .unwrap_or_else(|| status.canonical_reason().unwrap_or("Gmail request failed"));
+        .unwrap_or_else(|| status.canonical_reason().unwrap_or(NO_WORDS));
     if let Some(limit) = google_limit(status, reason, message, named_wait) {
         return Err(limit);
     }
@@ -1295,6 +1330,11 @@ async fn google_json(response: reqwest::Response) -> Result<Value> {
     }
     if status.is_server_error() {
         return Err(CoreError::Network(format!("Gmail {status}: {message}")));
+    }
+    if reason == DOMAIN_POLICY {
+        return Err(CoreError::Other(format!(
+            "Gmail {status}: {message}{DOMAIN_POLICY_NOTE}"
+        )));
     }
     Err(CoreError::Other(format!("Gmail {status}: {message}")))
 }
@@ -2596,7 +2636,8 @@ async fn store_resources(
                              list_unsubscribe = ?21, list_unsubscribe_post = ?22,
                              sender_addr = ?23, sender_verification = ?24,
                              gmail_sync_generation = COALESCE(?25, gmail_sync_generation),
-                             list_id = ?26, reply_to = ?27
+                             list_id = ?26, reply_to = ?27,
+                             list_post = ?28
                          WHERE id = ?1",
                     )?
                     .execute(params![
@@ -2631,6 +2672,7 @@ async fn store_resources(
                         generation,
                         resource.headers.list_id,
                         repo::messages::addresses_or_null(&resource.headers.reply_to)?,
+                        resource.headers.list_post,
                     ])?;
                     // A draft changed in another app has a new Gmail message
                     // id, thus this is still the draft as it was uploaded.
@@ -2666,6 +2708,7 @@ async fn store_resources(
                         list_unsubscribe: resource.headers.list_unsubscribe.clone(),
                         list_unsubscribe_post: resource.headers.list_unsubscribe_post.clone(),
                         list_id: resource.headers.list_id.clone(),
+                        list_post: resource.headers.list_post.clone(),
                         sender_addr: resource.headers.via.clone(),
                         sender_verification,
                         receipt_to: resource.headers.receipt_to.clone(),
@@ -2704,9 +2747,15 @@ async fn store_resources(
                             text: None,
                             // Metadata lists no parts; the body tells.
                             attachments_known: false,
+                            keywords: Vec::new(),
                         },
                     )?,
-                    _ => Default::default(),
+                    _ => {
+                        if inserted {
+                            crate::ignored_mail::found(&tx, local_message_id)?;
+                        }
+                        Default::default()
+                    }
                 };
 
                 // Only mail Gmail labels as sent says whom the user wrote to.
@@ -2771,7 +2820,7 @@ async fn store_resources(
                     crate::sync::ingest::chime_worthy(resource.headers.is_automated, &from_email)
                 };
                 if sorted.waiting {
-                    if eligible {
+                    if eligible && !sorted.ignored {
                         crate::rules::hold(&tx, local_message_id, audible())?;
                     }
                     outcome.waiting.push(resource.provider_id.clone());
@@ -5478,7 +5527,7 @@ async fn settle(
                 .write(move |conn| repo::gmail::read_again(conn, message_id))
                 .await?;
         }
-        crate::queue::fail_action(ctx, action, message.clone()).await?;
+        crate::queue::fail_action(ctx, action, &error).await?;
     }
     if let Some(first) = again.first() {
         // At one time, to go out together again.
@@ -5487,7 +5536,11 @@ async fn settle(
             + (1_i64 << tries.unwrap_or_default().min(8)) * 1_000
             + first.id.rem_euclid(997);
         let ids = again.iter().map(|action| action.id).collect::<Vec<_>>();
+        let unsure = crate::queue::may_have_run(&error);
         crate::queue::note_each(ctx, &ids, move |conn, id| {
+            if unsure {
+                repo::actions::note_may_have_run(conn, id)?;
+            }
             repo::actions::bump_attempt(conn, id, retry_at, &message)
         })
         .await?;
@@ -5507,6 +5560,7 @@ fn refused(error: &CoreError) -> bool {
     matches!(error, CoreError::NotFound(_))
         || message.contains("400 Bad Request")
         || message.contains("invalidArgument")
+        || message.contains(DOMAIN_POLICY)
 }
 
 pub(super) fn spawn(
@@ -5610,7 +5664,7 @@ async fn run_actor(
     let mut refresh_settings = true;
     // Waits after failures other than Gmail asking to wait. Those the
     // account's pace keeps.
-    let mut backoff = pacing::Backoff::default();
+    let mut retry = pacing::Retry::default();
     // Mail that came in before this worker started is caught up on silently.
     let live_since = crate::sync::ingest::live_since(now_ms());
     // Pages of history read on with at once, since the last wait.
@@ -5714,7 +5768,7 @@ async fn run_actor(
 
         let (delay, rerun) = match result {
             Ok((actions_remaining, reached)) => {
-                backoff.reset();
+                retry.reset();
                 ctx.pace.account(account_id).reached();
                 wakes
                     .signed_in
@@ -5791,10 +5845,11 @@ async fn run_actor(
                     let _ = waiter.send(Err(message.clone()));
                 }
                 // Never later than the next check would be.
-                let retry = backoff.after(&error).duration;
+                let due = retry.failed(&error);
+                let wait = due.saturating_duration_since(tokio::time::Instant::now());
                 let delay = check_interval(&ctx.db, &settings)
                     .await
-                    .map_or(retry, |interval| interval.min(retry));
+                    .map_or(wait, |interval| interval.min(wait));
                 (Some(delay), false)
             }
         };
@@ -5802,30 +5857,36 @@ async fn run_actor(
         if rerun {
             continue;
         }
-        let next = async {
-            let woke = async {
-                tokio::select! {
-                    command = rx.recv() => Woke::Command(command),
-                    Some(()) = wakes.signal.recv() => Woke::Signal,
+        // None checks only when asked.
+        let mut due = delay.map(|delay| tokio::time::Instant::now() + delay);
+        loop {
+            let next = async {
+                let woke = async {
+                    tokio::select! {
+                        command = rx.recv() => Woke::Command(command),
+                        Some(()) = wakes.signal.recv() => Woke::Signal,
+                    }
+                };
+                match due {
+                    Some(due) => tokio::time::timeout_at(due, woke).await,
+                    None => Ok(woke.await),
                 }
             };
-            match delay {
-                Some(delay) => tokio::time::timeout(delay, woke).await,
-                // Only when asked.
-                None => Ok(woke.await),
-            }
-        };
-        match next.await {
-            Ok(Woke::Command(None | Some(SyncCmd::Shutdown))) => return,
-            Ok(Woke::Command(Some(SyncCmd::SyncNow { complete }))) => {
-                refresh_settings = true;
-                if let Some(complete) = complete {
-                    waiters.push(complete);
+            match next.await {
+                Err(_) => break,
+                Ok(Woke::Command(None | Some(SyncCmd::Shutdown))) => return,
+                Ok(Woke::Command(Some(SyncCmd::SyncNow { complete }))) => {
+                    refresh_settings = true;
+                    waiters.extend(complete);
                 }
+                Ok(Woke::Signal) => signal_woke = true,
+                Ok(Woke::Command(Some(SyncCmd::RunActions | SyncCmd::FetchBody { .. }))) => {}
             }
-            Ok(Woke::Signal) => signal_woke = true,
-            Ok(Woke::Command(Some(SyncCmd::RunActions))) | Err(_) => {}
-            Ok(Woke::Command(Some(SyncCmd::FetchBody { .. }))) => {}
+            // After a pass that failed, what wants the next one waits a moment.
+            due = due.map(|due| retry.sooner(due));
+            if due.is_none_or(|due| due <= tokio::time::Instant::now()) {
+                break;
+            }
         }
     }
 }
@@ -6590,6 +6651,51 @@ mod tests {
             .await
             .unwrap();
         (dir, ctx, config)
+    }
+
+    /// The mailing list's address is asked for and kept, for mail already
+    /// here too once it is read again.
+    #[tokio::test]
+    async fn the_lists_address_is_kept() {
+        assert!(METADATA_HEADERS.contains(&"List-Post"));
+        let (_dir, ctx, config) = gmail_account().await;
+        let message = |headers: Value| {
+            json!({
+                "id": "listed", "threadId": "thread-1",
+                "labelIds": ["INBOX"], "internalDate": "1788265800000",
+                "sizeEstimate": 100, "snippet": "Hi",
+                "payload": {"headers": headers}
+            })
+        };
+        let from = json!({"name": "From", "value": "ana@example.org"});
+        let list = json!({"name": "List-Post", "value": "<mailto:users@lists.example>"});
+        for (headers, address) in [
+            (json!([from]), None),
+            (json!([from, list]), Some("users@lists.example")),
+        ] {
+            let resource = message(headers);
+            store_resources(
+                &ctx,
+                &config,
+                std::slice::from_ref(&resource),
+                None,
+                false,
+                false,
+                None,
+                Arrivals::None,
+            )
+            .await
+            .unwrap();
+            let detail = ctx
+                .db
+                .read(|conn| {
+                    let row = repo::messages::by_gm_msgid(conn, 1, "listed")?.unwrap();
+                    repo::messages::detail(conn, row.id)
+                })
+                .await
+                .unwrap();
+            assert_eq!(detail.list_post.as_deref(), address);
+        }
     }
 
     /// A draft whose save waits keeps its newest subject and recipients
@@ -8660,6 +8766,8 @@ mod catch_up_tests {
             .await
             .expect_err("Gmail refused the account");
         assert!(matches!(error, CoreError::Other(_)), "{error}");
+        // Nor does it take a change to mail.
+        assert!(refused(&error), "{error}");
         assert_eq!(listed(&ctx).await, threads);
     }
 
@@ -9290,6 +9398,60 @@ mod body_retry_tests {
         }
     }
 
+    #[tokio::test]
+    async fn a_gmail_account_is_back_soon_after_its_server() {
+        use crate::net::proxy;
+        let server = crate::sync::outage::Outage::start().await;
+        let (_dir, ctx, mut config) = gmail_account().await;
+        // Its requests go to a proxy that is away, so none leaves this
+        // computer. Proxies are kept by account for the whole process, hence
+        // the id of its own.
+        config.id = 9_501;
+        config.auth_kind = AuthKind::Oauth2;
+        let manual = proxy::ManualProxy {
+            kind: proxy::ProxyKind::Http,
+            host: "127.0.0.1".into(),
+            port: server.port,
+            user: String::new(),
+            bypass: String::new(),
+        };
+        proxy::set_account(
+            config.id,
+            Some(proxy::AccountOverride::Own(proxy::Manual::new(
+                &manual, None,
+            ))),
+        );
+        config.settings.connection.proxy = proxy::AccountProxy::Own(manual);
+        ctx.tokens
+            .store_initial(
+                config.id,
+                "token".into(),
+                Some(3600),
+                Some("refresh".into()),
+                "client".into(),
+                None,
+            )
+            .await
+            .unwrap();
+        let (commands, rx) = mpsc::channel(8);
+        let (_settings, settings) = watch::channel(config.settings.clone());
+        let (prefetch, _prefetch) = mpsc::channel(1);
+        let (signed_in, _signed_in) = watch::channel(false);
+        let (_signal, signal) = mpsc::channel(1);
+        let (_send, send) = mpsc::channel(1);
+        let wakes = Wakes {
+            prefetch,
+            signed_in,
+            signal,
+            send,
+        };
+        let worker = tokio::spawn(run_actor(ctx.clone(), config, rx, settings, wakes));
+        server
+            .passes(|| commands.try_send(SyncCmd::RunActions).unwrap())
+            .await;
+        worker.abort();
+    }
+
     /// A failed TLS handshake, such as over a certificate this device
     /// doesn't trust, isn't the device being offline, so the reader doesn't
     /// say to check the connection.
@@ -9298,6 +9460,13 @@ mod body_retry_tests {
         let error = network_error(crate::net::tls::failed_handshake().await);
         assert!(!matches!(error, CoreError::Offline), "{error}");
         assert_eq!(BodyFailure::of(&error), BodyFailure::Failed, "{error}");
+    }
+
+    #[tokio::test]
+    async fn a_failed_request_keeps_its_address_out_of_the_error() {
+        let request = "gmail/v1/users/me/messages/18c?q=rfc822msgid:hidden";
+        let error = network_error(crate::net::unanswered_request(request).await).to_string();
+        assert_eq!(error, "network error: error sending request");
     }
 
     /// When Gmail asks to wait, the reader stops asking, the account

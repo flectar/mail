@@ -419,7 +419,7 @@ fn with_suggested_category(current: &str, suggestion: &str) -> String {
 #[derive(Default)]
 pub(crate) struct CalendarForm {
     document: RichComposeDocument,
-    surface: LazyComposeEditor,
+    surface: Rc<RefCell<LazyComposeEditor>>,
     opened_categories: String,
     opened_text: String,
     opened_html: Option<String>,
@@ -548,13 +548,13 @@ impl CalendarForm {
     }
 
     /// Whom a new event invites, from the attendees field: nobody from an
-    /// event only on this device, whose editor has no such field. Anything
-    /// there that isn't an email address shows under the field, and the
-    /// event isn't saved.
+    /// event only on this device or in a calendar where its owner alone
+    /// invites, whose editor has no such field. Anything there that isn't an
+    /// email address shows under the field, and the event isn't saved.
     pub(crate) fn attendees(&self, app: &AppWindow) -> Result<Vec<Address>, ()> {
         let ui = app.global::<CalendarEditorForm>();
         ui.set_attendees_error("".into());
-        if !self.creating || app.global::<crate::CalendarEditorCalendars>().get_local() {
+        if !self.creating || !app.global::<crate::CalendarEditorCalendars>().get_invites() {
             return Ok(Vec::new());
         }
         parse_attendees(&ui.get_attendees()).map_err(|entry| {
@@ -801,6 +801,8 @@ impl CalendarForm {
         );
         ui.set_active_size(marks.size.map_or("", |size| size.name()).into());
         ui.set_active_align(marks.align.name().into());
+        ui.set_active_direction(marks.direction.name().into());
+        ui.set_auto_align_right(marks.auto_align_right);
         ui.set_active_link(self.document.active_link().unwrap_or_default().into());
         self.render(app);
     }
@@ -810,7 +812,7 @@ impl CalendarForm {
         if ui.get_editor_width() < 1.0 {
             return;
         }
-        let rendered = self.surface.render(
+        let rendered = self.surface.borrow_mut().render(
             &self.document,
             self.document.selection(),
             ui.get_editor_width(),
@@ -941,6 +943,10 @@ pub(crate) fn install(app: &AppWindow) -> Rc<RefCell<CalendarForm>> {
             {
                 state.document.update_selection(anchor, cursor);
                 state.apply(&app);
+                crate::input_method::shows_in_field(
+                    app.window(),
+                    LazyComposeEditor::drawn_text(&state.surface),
+                );
             }
         });
     let weak = app.as_weak();
@@ -1009,7 +1015,7 @@ pub(crate) fn install(app: &AppWindow) -> Rc<RefCell<CalendarForm>> {
                 let CalendarForm {
                     document, surface, ..
                 } = &mut *state;
-                if let Some(selected) = surface.handle_pointer(
+                let selected = surface.borrow_mut().handle_pointer(
                     document,
                     selection,
                     ui.get_editor_width(),
@@ -1020,14 +1026,17 @@ pub(crate) fn install(app: &AppWindow) -> Rc<RefCell<CalendarForm>> {
                     y,
                     &kind,
                     shift,
-                ) {
+                );
+                if let Some(selected) = selected {
                     document.update_selection(selected.start, selected.end);
                 }
                 state.apply(&app);
+                drop(state);
                 #[cfg(mobile)]
-                if kind == "up" {
-                    drop(state);
-                    crate::input_method::show_keyboard_again(app.window());
+                match kind.as_str() {
+                    "down" => crate::input_method::text_pressed(app.window()),
+                    "up" => crate::input_method::show_keyboard_again(app.window()),
+                    _ => {}
                 }
             }
         });
@@ -1042,12 +1051,22 @@ pub(crate) fn install(app: &AppWindow) -> Rc<RefCell<CalendarForm>> {
                 return false;
             };
             let ui = app.global::<CalendarDescription>();
+            if !ui.get_preedit().is_empty() {
+                return false;
+            }
+            if let Some(backward) =
+                crate::compose_editor::delete_key(&key, control, shift, alt, meta)
+            {
+                state.document.delete_beside_caret(backward);
+                state.apply(&app);
+                return true;
+            }
             let style = CalendarForm::style(&app);
             let selection = state.document.selection();
             let CalendarForm {
                 document, surface, ..
             } = &mut *state;
-            let selected = surface.handle_navigation(
+            let selected = surface.borrow_mut().handle_navigation(
                 document,
                 selection,
                 ui.get_editor_width(),
@@ -1143,8 +1162,8 @@ pub(crate) fn install(app: &AppWindow) -> Rc<RefCell<CalendarForm>> {
         });
     let kept = state.clone();
     app.global::<CalendarEditorForm>().on_closed(move || {
-        if let Ok(mut state) = kept.try_borrow_mut() {
-            state.surface.release();
+        if let Ok(state) = kept.try_borrow_mut() {
+            state.surface.borrow_mut().release();
         }
     });
     let weak = app.as_weak();
@@ -1873,10 +1892,10 @@ mod tests {
     // on once the event may go. The editor's own question ends nothing else.
     #[test]
     fn the_app_ends_once_an_unsaved_event_may_go() {
-        use crate::window_controller::{ask_to_quit, end_once_an_event_is_discarded};
+        use crate::window_controller::{ask_to_quit, follow_answers};
         use i_slint_core::accessibility::AccessibilityAction;
         let (window, app, form) = shown_form("");
-        end_once_an_event_is_discarded(&app);
+        follow_answers(&app.global::<crate::UnsavedChanges>(), app.as_weak());
         let editor = app.global::<CalendarEditorForm>();
         assert!(!unsaved(&app), "it opens as the event is");
 

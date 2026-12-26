@@ -7,11 +7,13 @@ import { TypeScale } from "../typography.slint";
 import { InstalledFonts } from "font-picker.slint";
 import { AppTheme, ControlMetrics, LayoutMetrics, MenuMetrics } from "../design-system.slint";
 import { FocusVisibleScope } from "focus-visible-scope.slint";
+import { InputShield } from "input-shield.slint";
 import { SettingsSelect } from "settings-components.slint";
 import { TranslationWords } from "../translation.slint";
-import { PopupMenu, PopupMenuSpace } from "popup-menu.slint";
+import { PopupMenu, PopupMenuEntry, PopupMenuSpace } from "popup-menu.slint";
 import { KeyboardKeys } from "kbd.slint";
-import { DialogSurface, FormTitle, Icons, PopoverSurface } from "../look.slint";
+import { FormCard } from "form-card.slint";
+import { FormTitle, Icons, PopoverSurface } from "../look.slint";
 import { FormAnswers, ThreeAnswers } from "../look-parts.slint";
 
 // How far Tab and Increase indent take a paragraph, in steps, as `MAX_INDENT` in
@@ -216,14 +218,11 @@ component ColorPicker inherits Rectangle {
     }
 
     palette-popup := PopupWindow {
-        x: !root.fit-popup-to-window || PopupMenuSpace.window-width <= 0px ? 0px
-            : clamp(0px, 8px - root.absolute-position.x,
-                max(8px - root.absolute-position.x, PopupMenuSpace.window-width - root.absolute-position.x - root.popup-width - 8px));
-        y: !root.fit-popup-to-window || PopupMenuSpace.window-height <= 0px ? root.height + 4px
-            : clamp(root.absolute-position.y + root.height + 4px + root.popup-height <= PopupMenuSpace.window-height
-                    ? root.height + 4px : -root.popup-height - 4px,
-                8px - root.absolute-position.y,
-                max(8px - root.absolute-position.y, PopupMenuSpace.window-height - root.absolute-position.y - root.popup-height - 8px));
+        x: PopupMenuSpace.clear-x(0px, root.popup-width, root.absolute-position.x, root.fit-popup-to-window ? 8px : 0px);
+        y: PopupMenuSpace.clear-y(!root.fit-popup-to-window || PopupMenuSpace.window-height <= 0px
+                || root.absolute-position.y + root.height + 4px + root.popup-height <= PopupMenuSpace.bottom
+                ? root.height + 4px : -root.popup-height - 4px,
+            root.popup-height, root.absolute-position.y, root.fit-popup-to-window ? 8px : 0px);
         width: root.popup-width;
         height: root.popup-height;
         close-policy: close-on-click-outside;
@@ -435,7 +434,9 @@ export component ComposerToolbar inherits Rectangle {
     in property <string> active-highlight: "none";
     in property <string> active-size: "normal";
     in property <string> active-family: "default";
-    in property <string> active-align: "left";
+    in property <string> active-align: "auto";
+    in property <string> active-direction: "auto";
+    in property <bool> auto-align-right;
     in property <int> active-indent: 0;
     in property <int> active-heading: 0;
     in property <bool> link-active: false;
@@ -492,10 +493,26 @@ export component ComposerToolbar inherits Rectangle {
     private property <bool> templates-tool: root.templates-shown && !root.insert-tool;
     // The writing tools offer translating when they are set up.
     private property <bool> translate-tool: root.translate-shown && !root.improve-shown;
-    // Align shows the alignment the selection has.
+    // The icon shows the edge the paragraph is aligned to. Automatic alignment
+    // follows the paragraph's direction.
     private property <image> alignment-icon: root.active-align == "center" ? Icons.align-center
-        : root.active-align == "right" ? Icons.align-right
+        : root.active-align == "right" || (root.active-align == "auto" && root.auto-align-right) ? Icons.align-right
         : Icons.align-left;
+    // Menu for the current paragraph in the message being written.
+    private property <string> paragraph-label: @tr("Alignment and direction");
+    private property <[PopupMenuEntry]> paragraph-options: [
+        // Align the paragraph to the edge where its writing starts.
+        { id: "align:auto", title: @tr("Automatic alignment"), checkable: true, checked: root.active-align == "auto" },
+        { id: "align:left", title: @tr("Align left"), checkable: true, checked: root.active-align == "left" },
+        { id: "align:center", title: @tr("Align center"), checkable: true, checked: root.active-align == "center" },
+        { id: "align:right", title: @tr("Align right"), checkable: true, checked: root.active-align == "right" },
+        // Detect the writing direction from the paragraph's text.
+        { id: "direction:auto", title: @tr("Automatic direction"), checkable: true, checked: root.active-direction == "auto", group: 1 },
+        // Set the paragraph's writing direction, as in English.
+        { id: "direction:ltr", title: @tr("Left to right"), checkable: true, checked: root.active-direction == "ltr", group: 1 },
+        // Set the paragraph's writing direction, as in Arabic.
+        { id: "direction:rtl", title: @tr("Right to left"), checkable: true, checked: root.active-direction == "rtl", group: 1 },
+    ];
     // The writing tools stay at the start of the row.
     private property <length> writing-end: root.improve-shown ? root.button + root.gap + 1px : -root.gap;
     private property <length> font-end: root.after(root.writing-end, root.font-tools, root.button);
@@ -719,18 +736,14 @@ export component ComposerToolbar inherits Rectangle {
                     icon: root.alignment-icon;
                     icon-color: root.secondary-color;
                     hover-background: root.control-hover-color;
-                    tooltip-text: @tr("Align");
+                    tooltip-text: root.paragraph-label;
                     opens-menu: true;
                     clicked => { align-menu.open-below(self.absolute-position.x, self.absolute-position.y, self.width, self.height, self.focus-visible); }
                 }
 
                 align-menu := PopupMenu {
-                    label: @tr("Align");
-                    entries: [
-                        { id: "align:left", title: @tr("Align left"), checkable: true, checked: root.active-align == "left" },
-                        { id: "align:center", title: @tr("Align center"), checkable: true, checked: root.active-align == "center" },
-                        { id: "align:right", title: @tr("Align right"), checkable: true, checked: root.active-align == "right" },
-                    ];
+                    label: root.paragraph-label;
+                    entries: root.paragraph-options;
                     activated(id, index) => { root.apply-format(id); }
                 }
             }
@@ -852,7 +865,7 @@ export component ComposerToolbar inherits Rectangle {
                         { id: "text-color", title: @tr("Text color"), icon: Icons.text-color, group: 1, hidden: !root.formatted || root.in-row(root.color-end) },
                         { id: "highlight", title: @tr("Highlight"), icon: Icons.highlight, group: 1, hidden: !root.formatted || root.in-row(root.highlight-end) },
                         { id: "clear", title: @tr("Remove formatting"), icon: Icons.remove-formatting, shortcut: KeyboardKeys.text(@keys(Control + BackSlash)), group: 1, hidden: !root.formatted || root.in-row(root.clear-end) },
-                        { id: "align", title: @tr("Align"), icon: root.alignment-icon, submenu: "align", group: 2, hidden: !root.formatted || root.in-row(root.alignment-end) },
+                        { id: "align", title: root.paragraph-label, icon: root.alignment-icon, submenu: "align", group: 2, hidden: !root.formatted || root.in-row(root.alignment-end) },
                         { id: "paragraph", title: @tr("Paragraph style"), icon: Icons.heading, submenu: "paragraph", group: 2, hidden: !root.paragraph-tool || root.in-row(root.paragraph-end) },
                         { id: "bullet", title: @tr("Bulleted list"), icon: Icons.list-unordered, group: 2, hidden: !root.formatted || root.in-row(root.bullets-end) },
                         { id: "number", title: @tr("Numbered list"), icon: Icons.list-ordered, group: 2, hidden: !root.formatted || root.in-row(root.numbers-end) },
@@ -878,9 +891,6 @@ export component ComposerToolbar inherits Rectangle {
                         { id: "size:normal", title: @tr("text size" => "Normal"), checkable: true, checked: root.active-size == "normal", parent: "size" },
                         { id: "size:large", title: @tr("text size" => "Large"), checkable: true, checked: root.active-size == "large", parent: "size" },
                         { id: "size:huge", title: @tr("text size" => "Huge"), checkable: true, checked: root.active-size == "huge", parent: "size" },
-                        { id: "align:left", title: @tr("Align left"), checkable: true, checked: root.active-align == "left", parent: "align" },
-                        { id: "align:center", title: @tr("Align center"), checkable: true, checked: root.active-align == "center", parent: "align" },
-                        { id: "align:right", title: @tr("Align right"), checkable: true, checked: root.active-align == "right", parent: "align" },
                         { id: "heading:0", title: @tr("Normal text"), shortcut: KeyboardKeys.text(@keys(Control + Alt + Digit0)), checkable: true, checked: root.active-heading == 0, parent: "paragraph" },
                         { id: "heading:1", title: @tr("Heading 1"), shortcut: KeyboardKeys.text(@keys(Control + Alt + Digit1)), checkable: true, checked: root.active-heading == 1, parent: "paragraph" },
                         { id: "heading:2", title: @tr("Heading 2"), shortcut: KeyboardKeys.text(@keys(Control + Alt + Digit2)), checkable: true, checked: root.active-heading == 2, parent: "paragraph" },
@@ -891,6 +901,8 @@ export component ComposerToolbar inherits Rectangle {
                         { id: "rule", title: @tr("Horizontal line"), icon: Icons.horizontal-rule, hidden: !root.paragraph-tool, parent: "insert" },
                         { id: "templates", title: @tr("Email template…"), icon: Icons.book, group: 1, hidden: !root.templates-shown, parent: "insert" },
                     ];
+                    model: root.paragraph-options;
+                    model-page: "align";
                     activated(id, index) => {
                         if id == "text-color" {
                             more-color.open-palette();
@@ -1092,7 +1104,7 @@ export component ComposerAttachments inherits Rectangle {
                             y: (parent.height - self.height) / 2;
                             width: LayoutMetrics.icon-size;
                             height: LayoutMetrics.icon-size;
-                            source: Icons.link;
+                            source: link.attached ? Icons.file-added : Icons.link;
                             colorize: link.failed ? AppTheme.destructive-text : root.accent-color;
                             image-fit: contain;
                             accessible-role: none;
@@ -1129,7 +1141,7 @@ export component ComposerAttachments inherits Rectangle {
                             icon: Icons.x;
                             icon-color: root.muted-color;
                             hover-background: root.control-hover-color;
-                            tooltip-text: @tr("Remove link");
+                            tooltip-text: link.attached ? @tr("Remove attachment") : @tr("Remove link");
                             clicked => { root.remove-link(index); }
                         }
                     }
@@ -1225,6 +1237,9 @@ export component ComposerPhotos inherits Rectangle {
 
 export component ComposerFooter inherits Rectangle {
     in property <bool> compact: false;
+    // As low as its buttons, where there is no more room.
+    in property <bool> short: false;
+    out property <length> bar-height: root.short ? 44px : 54px;
     in property <bool> attachment-picker-supported: true;
     // How many files are attached, and their size in all, which the label beside the
     // paperclip gives.
@@ -1281,7 +1296,7 @@ export component ComposerFooter inherits Rectangle {
     // all, as the paperclip says it too, 12 px before what follows it.
     private property <length> attach-label-room: (root.save-draft-in-bar ? save-draft.x : more-area.x) - attach-label.x - 12px;
 
-            height: 54px;
+            height: root.bar-height;
             background: root.raised-color;
 
             Rectangle {
@@ -1331,7 +1346,7 @@ export component ComposerFooter inherits Rectangle {
             schedule-button := IconButton {
                 visible: !root.signature;
                 x: send-button.x + send-button.width + (root.compact ? 4px : 6px);
-                y: root.compact ? 5px : 11px;
+                y: (parent.height - self.height) / 2;
                 width: root.compact ? 44px : 32px;
                 height: root.compact ? 44px : 32px;
                 icon: Icons.clock;
@@ -1364,7 +1379,7 @@ export component ComposerFooter inherits Rectangle {
                 visible: root.attachment-picker-supported && !root.signature;
                 x: (remind-button.visible ? remind-button.x + remind-button.width : schedule-button.x + schedule-button.width)
                     + (root.compact ? 4px : 8px);
-                y: root.compact ? 5px : 11px;
+                y: (parent.height - self.height) / 2;
                 width: root.compact ? 44px : 32px;
                 height: root.compact ? 44px : 32px;
                 icon: Icons.paperclip;
@@ -1419,7 +1434,7 @@ export component ComposerFooter inherits Rectangle {
             more-area := Rectangle {
                 visible: !root.signature;
                 x: root.compact ? parent.width - 48px : discard.x - 2px - self.width;
-                y: root.compact ? 5px : 11px;
+                y: (parent.height - self.height) / 2;
                 width: root.compact ? 44px : 32px;
                 height: root.compact ? 44px : 32px;
 
@@ -1477,7 +1492,7 @@ export component ComposerFooter inherits Rectangle {
             discard := IconButton {
                 visible: !root.signature && !root.compact;
                 x: parent.width - (root.compact ? 48px : 78px);
-                y: root.compact ? 5px : 11px;
+                y: (parent.height - self.height) / 2;
                 width: root.compact ? 44px : 32px;
                 height: root.compact ? 44px : 32px;
                 icon: Icons.trash;
@@ -1746,7 +1761,7 @@ export component ImageAltEditor inherits Rectangle {
     visible: root.open;
     background: AppTheme.scrim;
     z: 6000;
-    TouchArea { }
+    InputShield { }
 
     changed open => {
         if (root.open) {
@@ -1755,12 +1770,13 @@ export component ImageAltEditor inherits Rectangle {
         }
     }
 
-    DialogSurface {
+    FormCard {
         x: (parent.width - self.width) / 2;
         y: (parent.height - self.height) / 2;
         width: root.compact ? min(380px, parent.width - 32px) : 420px;
-        height: alt-answers.y + alt-answers.height + 20px;
-        foot: alt-answers.foot;
+        height: min(self.form-height, parent.height - 16px);
+        form-height: alt-answers.y + alt-answers.height + 20px;
+        form-foot: alt-answers.foot;
         edge: root.frame-border-color;
         corner: LayoutMetrics.container-radius;
         flat: true;
@@ -1846,7 +1862,7 @@ export component LayoutHtmlEditor inherits Rectangle {
     // (docs/design-system.md).
     if root.open : Rectangle {
         background: AppTheme.scrim;
-        TouchArea { }
+        InputShield { }
 
         FocusScope {
             capture-key-pressed(event) => {
@@ -1860,12 +1876,15 @@ export component LayoutHtmlEditor inherits Rectangle {
                 html-input.focus();
             }
 
-            DialogSurface {
+            html-card := FormCard {
                 x: (parent.width - self.width) / 2;
                 y: (parent.height - self.height) / 2;
                 width: root.compact ? parent.width - 32px : min(680px, parent.width - 64px);
-                height: root.compact ? parent.height - 48px : min(520px, parent.height - 64px);
-                foot: html-answers.foot;
+                // Beside the keyboard of a phone held sideways, it takes nearly all there is.
+                height: root.compact ? parent.height - (parent.height < 240px ? 16px : 48px) : min(520px, parent.height - 64px);
+                // A few lines of it, with what is around them.
+                form-height: html-input.y + 120px + html-answers.above + html-answers.height + html-answers.below;
+                form-foot: html-answers.foot;
                 edge: root.frame-border-color;
                 corner: LayoutMetrics.container-radius;
                 flat: true;
@@ -1903,7 +1922,7 @@ export component LayoutHtmlEditor inherits Rectangle {
 
                 html-answers := FormAnswers {
                     x: 20px;
-                    y: parent.height - self.height - self.below;
+                    y: html-card.inner-height - self.height - self.below;
                     width: parent.width - 40px;
                     height: self.preferred-height;
                     above: 14px;
@@ -1934,7 +1953,7 @@ export component LinkEditor inherits Rectangle {
     visible: root.open;
     background: AppTheme.scrim;
     z: 6000;
-    TouchArea { }
+    InputShield { }
 
     changed open => {
         if (root.open) {
@@ -1943,12 +1962,13 @@ export component LinkEditor inherits Rectangle {
         }
     }
 
-    DialogSurface {
+    FormCard {
         x: (parent.width - self.width) / 2;
         y: (parent.height - self.height) / 2;
         width: root.compact ? min(380px, parent.width - 32px) : 420px;
-        height: link-answers.y + link-answers.height + 20px;
-        foot: link-answers.foot;
+        height: min(self.form-height, parent.height - 16px);
+        form-height: link-answers.y + link-answers.height + 20px;
+        form-foot: link-answers.foot;
         edge: root.frame-border-color;
         corner: LayoutMetrics.container-radius;
         flat: true;
@@ -2054,14 +2074,15 @@ export component TranslateEditor inherits Rectangle {
     visible: root.open;
     background: AppTheme.scrim;
     z: 6000;
-    TouchArea { }
+    InputShield { }
 
-    DialogSurface {
+    FormCard {
         x: (parent.width - self.width) / 2;
         y: (parent.height - self.height) / 2;
         width: root.compact ? min(380px, parent.width - 32px) : 420px;
-        height: translate-answers.y + translate-answers.height + 20px;
-        foot: translate-answers.foot;
+        height: min(self.form-height, parent.height - 16px);
+        form-height: translate-answers.y + translate-answers.height + 20px;
+        form-foot: translate-answers.foot;
         edge: root.frame-border-color;
         corner: LayoutMetrics.container-radius;
         flat: true;

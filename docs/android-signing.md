@@ -173,6 +173,22 @@ step in Play Console, where a release that passed testing is promoted. Play
 and GitHub share the version sequence above, and Play accepts each version
 code only once.
 
+If the release step fails after the checks passed, the workflow can release the
+same bundle without building and testing it again. That helps once the cause is
+settled outside the bundle, such as another change that was still in review, a
+missing right of the service account or an outage. Run it from the same tag, or
+from `main` while it is still on the same commit, with the failed run's ID in
+`bundle_run`, the number after `/runs/` in its address. GitHub keeps the bundle
+for 30 days. If the answer to the last step was lost, look in Play Console
+first, because the release may be out and Play wouldn't take its version code
+again.
+
+If Play asks for a declaration about a permission, upload the bundle from that
+run's artifact in Play Console instead and save the release as a draft. Fill
+in the declaration under **Monitor and improve › Policy and programs › App
+content**, then roll the release out. This workflow can't release that bundle
+afterwards.
+
 The **Google Play listing** workflow makes the store listing match
 `fastlane/metadata/android`, changing only what differs. A change there on
 `main` starts it, and it waits for approval like every run in the

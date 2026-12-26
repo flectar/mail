@@ -44,7 +44,7 @@ mod tests;
 pub(crate) mod time_zone;
 mod xml;
 
-pub(crate) use soap::{Problem, TOO_LARGE};
+pub(crate) use soap::{Problem, TOO_LARGE, server_words};
 
 use crate::error::{CoreError, LimitKind, Result};
 use crate::net;
@@ -62,6 +62,10 @@ use std::fmt;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 use tokio_rustls::TlsConnector;
+
+/// What the app says of a server that answers a request with no more than a
+/// status that passes, between its name and the status.
+const UNAVAILABLE: &str = " is unavailable for now (";
 
 /// How long a signed-in connection waits for the next request: well short
 /// of the two minutes after which IIS closes an idle connection, so a
@@ -1019,10 +1023,9 @@ impl Client {
                 retry_after,
                 detail: status.to_string(),
             },
-            StatusCode::BAD_GATEWAY
-            | StatusCode::SERVICE_UNAVAILABLE
-            | StatusCode::GATEWAY_TIMEOUT => {
-                CoreError::Network(format!("{authority} is unavailable for now ({status})"))
+            // A 500 without a fault isn't from EWS either.
+            status if status.is_server_error() => {
+                CoreError::Network(format!("{authority}{UNAVAILABLE}{status})"))
             }
             StatusCode::NOT_FOUND => CoreError::Exchange(format!(
                 "{authority} has no Exchange Web Services at {} ({status})",

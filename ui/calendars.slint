@@ -1,14 +1,15 @@
-import { ScrollView } from "scroll-view.slint";
 import { AccountRow } from "models.slint";
 import { AppTheme, LayoutMetrics } from "design-system.slint";
 import { TypeScale } from "typography.slint";
+import { AccountListCard } from "components/account-list-card.slint";
 import { Badge } from "components/badge.slint";
-import { Button } from "components/button.slint";
 import { CalendarAgendaStyle } from "components/calendar-agenda.slint";
 import { IconButton, Switch } from "components/controls.slint";
+import { FormCard } from "components/form-card.slint";
+import { InputShield } from "components/input-shield.slint";
 import { PopupMenu } from "components/popup-menu.slint";
 import { ProfileColorChoice } from "components/profile-controls.slint";
-import { DialogSurface, FormTitle, Icons } from "look.slint";
+import { FormTitle, Icons } from "look.slint";
 import { FormAnswers } from "look-parts.slint";
 
 // One calendar of a JMAP account (#910).
@@ -73,26 +74,18 @@ export component CalendarsDialog inherits Rectangle {
     in property <AccountRow> account;
     callback close();
 
-    private property <bool> loaded: CalendarsUi.account-id == root.account.id && !CalendarsUi.loading;
-    // The switches' column and the menus', clear of the scroll bar.
-    private property <length> column-width: 52px;
-    private property <length> menu-size: root.compact ? LayoutMetrics.touch-target : LayoutMetrics.desktop-icon-button-size;
-    private property <length> columns-width: root.column-width + root.menu-size + 6px;
-    private property <length> row-height: root.compact ? LayoutMetrics.touch-target : LayoutMetrics.control-height;
-    private property <length> list-height: max(root.row-height, min(root.compact ? 7 : 9, max(1, CalendarsUi.rows.length)) * root.row-height);
     // The calendar whose menu is open.
     private property <int> menu-index: -1;
     private property <CalendarRow> menu-calendar: CalendarsUi.rows[root.menu-index];
 
-    // Up to the content's height; taller content scrolls.
-    out property <length> content-height: content.preferred-height;
+    out property <length> content-height: card.content-height;
 
     // A step names a calendar or colors it in a dialog of its own, or asks
     // before one is deleted, and the keyboard comes back from it, for Escape.
     private property <bool> step-open: CalendarsUi.step != "";
     changed step-open => {
         if !self.step-open {
-            keys.focus();
+            card.take-keyboard();
         }
     }
 
@@ -104,225 +97,117 @@ export component CalendarsDialog inherits Rectangle {
         CalendarsUi.step = step;
     }
 
-    face := DialogSurface {
+    card := AccountListCard {
         // Hidden, not removed, while one is named or colored, as the Move
         // dialog's list is: Cancel comes back to the list as it was.
         visible: !root.step-open || CalendarsUi.step == "delete";
-        edge: AppTheme.border-subtle;
-        clip: true;
+        compact: root.compact;
+        title: @tr("Calendars");
+        email: root.account.email;
+        // New events go to the user's own calendars, not to those of a
+        // shared mailbox.
+        about: root.account.opened-with != ""
+            ? @tr("The calendars shared along with this mailbox. Events only in calendars that don't sync stay on the server.")
+            : @tr("The calendars on this account's server. New events go to the default one, and events only in calendars that don't sync stay on the server.");
+        loaded: CalendarsUi.account-id == root.account.id && !CalendarsUi.loading;
+        reading: @tr("Reading the calendars…");
+        columns: [@tr("Sync")];
+        menu-width: root.compact ? LayoutMetrics.touch-target : LayoutMetrics.desktop-icon-button-size;
+        row-count: CalendarsUi.rows.length;
+        empty-text: @tr("No calendars");
+        error: CalendarsUi.account-id == root.account.id ? CalendarsUi.error : "";
+        create-label: CalendarsUi.may-create ? @tr("New calendar") : "";
+        may-create: !CalendarsUi.busy;
+        create => {
+            CalendarsUi.step-id = "";
+            CalendarsUi.step-name = "";
+            CalendarsUi.step-shared = false;
+            CalendarsUi.step-color = -1;
+            CalendarsUi.step = "create";
+        }
+        close => { root.close(); }
 
-        // Takes the keyboard when it opens, so Escape closes it.
-        keys := FocusScope {
-            init => { self.focus(); }
-            key-pressed(event) => {
-                if event.text == Key.Escape {
-                    root.close();
-                    return accept;
-                }
-                reject
-            }
-
-            content := VerticalLayout {
-                width: root.width;
-                padding-top: 20px;
-                padding-right: 18px;
-                padding-bottom: 20px;
-                padding-left: 18px;
-                spacing: 14px;
-
-                HorizontalLayout {
-                    spacing: 12px;
-                    VerticalLayout {
-                        alignment: center;
-                        spacing: 1px;
-                        FormTitle {
-                            text: @tr("Calendars");
-                            color: AppTheme.title;
-                            overflow: elide;
-                        }
-                        Text {
-                            text: root.account.email;
-                            color: AppTheme.secondary;
-                            font-size: TypeScale.secondary;
-                            overflow: elide;
-                        }
-                    }
-                    IconButton {
-                        width: LayoutMetrics.desktop-icon-button-size;
-                        height: LayoutMetrics.desktop-icon-button-size;
-                        icon: Icons.x;
-                        icon-color: AppTheme.secondary;
-                        ghost: true;
-                        hover-background: AppTheme.accent-soft;
-                        tooltip-text: @tr("Close");
-                        clicked => { root.close(); }
-                    }
-                }
-
-                Text {
-                    text: @tr("The calendars on this account's server. New events go to the default one, and events only in calendars that don't sync stay on the server.");
-                    color: AppTheme.muted;
-                    font-size: TypeScale.caption;
-                    wrap: word-wrap;
-                }
-
-                if !root.loaded : Text {
-                    text: @tr("Reading the calendars…");
-                    color: AppTheme.secondary;
-                    font-size: TypeScale.caption;
-                }
-
-                if root.loaded : VerticalLayout {
-                    spacing: 4px;
-
-                    // The switches' column.
-                    HorizontalLayout {
-                        alignment: end;
-                        padding-right: root.menu-size + 6px;
-                        Text {
-                            width: root.column-width;
-                            text: @tr("Sync");
-                            color: AppTheme.muted;
-                            font-size: TypeScale.caption;
-                            font-weight: 600;
-                            horizontal-alignment: center;
-                            accessible-role: none;
-                        }
-                    }
-
+        for calendar[index] in CalendarsUi.rows : Rectangle {
+            x: 0px;
+            y: index * card.row-height;
+            width: card.row-width;
+            height: card.row-height;
+            HorizontalLayout {
+                x: 0px;
+                width: card.columns-x - 8px;
+                height: parent.height;
+                spacing: 8px;
+                alignment: start;
+                // Its color, as the calendar view shows it, or a ring while
+                // it has none.
+                VerticalLayout {
+                    alignment: center;
                     Rectangle {
-                        height: root.list-height;
-
-                        calendar-list := ScrollView {
-                            accessible-role: list;
-                            accessible-label: @tr("Calendars");
-                            accessible-item-count: CalendarsUi.rows.length;
-                            content-height: max(self.visible-height, CalendarsUi.rows.length * root.row-height);
-                            horizontal-scrollbar-policy: always-off;
-                            mouse-drag-pan-enabled: root.compact;
-
-                            for calendar[index] in CalendarsUi.rows : Rectangle {
-                                x: 0px;
-                                y: index * root.row-height;
-                                width: calendar-list.visible-width;
-                                height: root.row-height;
-                                HorizontalLayout {
-                                    x: 0px;
-                                    width: parent.width - root.columns-width - 8px;
-                                    height: parent.height;
-                                    spacing: 8px;
-                                    alignment: start;
-                                    // Its color, as the calendar view shows
-                                    // it, or a ring while it has none.
-                                    VerticalLayout {
-                                        alignment: center;
-                                        Rectangle {
-                                            width: 12px;
-                                            height: 12px;
-                                            border-radius: self.width / 2;
-                                            background: calendar.color-index >= 0 ? CalendarAgendaStyle.color(calendar.color-index) : transparent;
-                                            border-width: calendar.color-index >= 0 ? 0px : 1.5px;
-                                            border-color: AppTheme.muted;
-                                            opacity: calendar.subscribed ? 1 : 0.55;
-                                        }
-                                    }
-                                    Text {
-                                        min-width: 0px;
-                                        horizontal-stretch: 1;
-                                        text: calendar.name;
-                                        color: calendar.subscribed ? AppTheme.heading : AppTheme.muted;
-                                        font-size: TypeScale.body;
-                                        vertical-alignment: center;
-                                        overflow: elide;
-                                        accessible-role: none;
-                                    }
-                                    if calendar.is-default : VerticalLayout {
-                                        alignment: center;
-                                        Badge {
-                                            text: @tr("calendar" => "Default");
-                                            tone: "accent";
-                                        }
-                                    }
-                                    if calendar.shared : VerticalLayout {
-                                        alignment: center;
-                                        Badge { text: @tr("Shared"); }
-                                    }
-                                    if !calendar.writable : VerticalLayout {
-                                        alignment: center;
-                                        Badge { text: @tr("Read-only"); }
-                                    }
-                                }
-                                Switch {
-                                    x: parent.width - root.columns-width + (root.column-width - self.width) / 2;
-                                    y: (parent.height - self.height) / 2;
-                                    checked: calendar.subscribed;
-                                    enabled: !CalendarsUi.busy;
-                                    control-label: @tr("Sync {}", calendar.name);
-                                    toggled => { CalendarsUi.set-subscribed(root.account.id, calendar.id, self.checked); }
-                                }
-                                // A calendar's name and color are the user's
-                                // own (draft-ietf-jmap-calendars section 4),
-                                // so each calendar has a menu.
-                                IconButton {
-                                    x: parent.width - root.menu-size - 2px;
-                                    y: (parent.height - self.height) / 2;
-                                    width: root.menu-size;
-                                    height: root.menu-size;
-                                    icon: Icons.kebab-horizontal;
-                                    icon-color: AppTheme.secondary;
-                                    ghost: true;
-                                    hover-background: AppTheme.muted-control-bg;
-                                    active-background: AppTheme.muted-control-bg;
-                                    active: calendar-menu.is-open && root.menu-index == index;
-                                    interactive: !CalendarsUi.busy;
-                                    tooltip-text: @tr("Actions for {}", calendar.name);
-                                    accessible-expandable: true;
-                                    accessible-expanded: calendar-menu.is-open && root.menu-index == index;
-                                    opens-menu: true;
-                                    clicked => {
-                                        root.menu-index = index;
-                                        calendar-menu.open-below(self.absolute-position.x, self.absolute-position.y, self.width, self.height, self.focus-visible);
-                                    }
-                                }
-                            }
-                        }
-
-                        if CalendarsUi.rows.length == 0 : Text {
-                            width: parent.width;
-                            height: parent.height;
-                            text: @tr("No calendars");
-                            color: AppTheme.muted;
-                            font-size: TypeScale.body;
-                            horizontal-alignment: center;
-                            vertical-alignment: center;
-                        }
+                        width: 12px;
+                        height: 12px;
+                        border-radius: self.width / 2;
+                        background: calendar.color-index >= 0 ? CalendarAgendaStyle.color(calendar.color-index) : transparent;
+                        border-width: calendar.color-index >= 0 ? 0px : 1.5px;
+                        border-color: AppTheme.muted;
+                        opacity: calendar.subscribed ? 1 : 0.55;
                     }
                 }
-
-                if CalendarsUi.error != "" && CalendarsUi.account-id == root.account.id : Text {
-                    text: CalendarsUi.error;
-                    color: AppTheme.destructive-text;
-                    font-size: TypeScale.caption;
-                    wrap: word-wrap;
+                Text {
+                    min-width: 0px;
+                    horizontal-stretch: 1;
+                    text: calendar.name;
+                    color: calendar.subscribed ? AppTheme.heading : AppTheme.muted;
+                    font-size: TypeScale.body;
+                    vertical-alignment: center;
+                    overflow: elide;
+                    accessible-role: none;
                 }
-
-                if root.loaded && CalendarsUi.may-create : HorizontalLayout {
-                    alignment: root.compact ? stretch : start;
-                    Button {
-                        min-width: max(64px, self.content-width);
-                        height: root.compact ? LayoutMetrics.touch-target : LayoutMetrics.medium-control-height;
-                        text: @tr("New calendar");
-                        has-icon: true;
-                        icon: Icons.plus;
-                        enabled: !CalendarsUi.busy;
-                        clicked => {
-                            CalendarsUi.step-id = "";
-                            CalendarsUi.step-name = "";
-                            CalendarsUi.step-shared = false;
-                            CalendarsUi.step-color = -1;
-                            CalendarsUi.step = "create";
-                        }
+                if calendar.is-default : VerticalLayout {
+                    alignment: center;
+                    Badge {
+                        text: @tr("calendar" => "Default");
+                        tone: "accent";
                     }
+                }
+                if calendar.shared : VerticalLayout {
+                    alignment: center;
+                    Badge { text: @tr("Shared"); }
+                }
+                if !calendar.writable : VerticalLayout {
+                    alignment: center;
+                    Badge { text: @tr("Read-only"); }
+                }
+            }
+            Switch {
+                x: card.columns-x + (card.column-width - self.width) / 2;
+                y: (parent.height - self.height) / 2;
+                checked: calendar.subscribed;
+                enabled: !CalendarsUi.busy;
+                control-label: @tr("Sync {}", calendar.name);
+                toggled => { CalendarsUi.set-subscribed(root.account.id, calendar.id, self.checked); }
+            }
+            // A calendar's name and color are the user's own
+            // (draft-ietf-jmap-calendars section 4), so each calendar has a
+            // menu.
+            IconButton {
+                x: parent.width - card.menu-width - 2px;
+                y: (parent.height - self.height) / 2;
+                width: card.menu-width;
+                height: card.menu-width;
+                icon: Icons.kebab-horizontal;
+                icon-color: AppTheme.secondary;
+                ghost: true;
+                hover-background: AppTheme.muted-control-bg;
+                active-background: AppTheme.muted-control-bg;
+                active: calendar-menu.is-open && root.menu-index == index;
+                interactive: !CalendarsUi.busy;
+                tooltip-text: @tr("Actions for {}", calendar.name);
+                accessible-expandable: true;
+                accessible-expanded: calendar-menu.is-open && root.menu-index == index;
+                opens-menu: true;
+                clicked => {
+                    root.menu-index = index;
+                    calendar-menu.open-below(self.absolute-position.x, self.absolute-position.y, self.width, self.height, self.focus-visible);
                 }
             }
         }
@@ -376,7 +261,7 @@ export component CalendarColorDialog inherits Rectangle {
     accessible-role: groupbox;
     accessible-label: heading.text;
 
-    TouchArea { }
+    InputShield { }
 
     keys := FocusScope {
         init => { self.focus(); }
@@ -391,12 +276,13 @@ export component CalendarColorDialog inherits Rectangle {
         }
 
         // As a name is asked for, in FolderDialog's card.
-        DialogSurface {
+        FormCard {
             width: min(420px, parent.width - 32px);
-            height: card.preferred-height;
+            height: min(self.form-height, parent.height - 16px);
             x: (parent.width - self.width) / 2;
             y: (parent.height - self.height) / 2;
-            foot: color-answers.foot;
+            form-height: card.preferred-height;
+            form-foot: color-answers.foot;
             flat: true;
 
             card := VerticalLayout {

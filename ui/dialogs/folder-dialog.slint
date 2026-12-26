@@ -1,8 +1,10 @@
 import { LineEdit } from "../components/controls.slint";
+import { InputShield } from "../components/input-shield.slint";
 import { Select } from "../components/select.slint";
 import { AppTheme, LayoutMetrics } from "../design-system.slint";
 import { TypeScale } from "../typography.slint";
-import { DialogSurface, FormTitle } from "../look.slint";
+import { FormCard } from "../components/form-card.slint";
+import { FormTitle } from "../look.slint";
 import { FormAnswers } from "../look-parts.slint";
 
 // Folder editing belongs to the application overlay layer. Keeping this out of
@@ -45,7 +47,7 @@ export component FolderDialog inherits Rectangle {
 
     init => { folder-name-input.focus(); }
 
-    TouchArea { }
+    InputShield { }
 
     FocusScope {
         key-pressed(event) => {
@@ -58,14 +60,15 @@ export component FolderDialog inherits Rectangle {
             reject
         }
 
-        dialog-card := DialogSurface {
+        dialog-card := FormCard {
             width: min(420px, parent.width - 32px);
+            height: min(self.form-height, parent.height - 16px);
             // The message, the name field and why a change failed follow the
             // heading, which grows with the platform font.
-            height: folder-answers.y + folder-answers.height + folder-answers.below;
+            form-height: folder-answers.y + folder-answers.height + folder-answers.below;
+            form-foot: folder-answers.foot;
             x: (parent.width - self.width) / 2;
             y: (parent.height - self.height) / 2;
-            foot: folder-answers.foot;
             edge: root.ui-border-color;
             flat: true;
 

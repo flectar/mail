@@ -5,8 +5,11 @@
 //! with English formats standing in for the UI language's.
 use chrono::{Datelike, NaiveDate, Weekday};
 use i_slint_core::accessibility::AccessibleStringProperty;
+use i_slint_core::input::TouchPhase;
 use i_slint_core::item_tree::{ItemRc, ParentItemTraversalMode};
 use i_slint_core::items::Flickable;
+use i_slint_core::lengths::LogicalPoint;
+use i_slint_core::platform::InternalEvent;
 use i_slint_core::window::WindowInner;
 use slint::platform::{
     Key, Platform, PointerEventButton, WindowAdapter, WindowEvent,
@@ -394,6 +397,81 @@ fn targets(ui: &CalendarEditorHarness, targets: Vec<CalendarEditorTarget>) {
     settle();
 }
 
+/// A finger that rests on the description before it scrolls the form leaves the cursor
+/// and the keyboard as they are. One that taps places the cursor as it lifts. One that holds
+/// still does before that, and selects once it moves on.
+#[test]
+fn a_finger_scrolls_past_the_description_or_places_its_cursor() {
+    const DESCRIPTION: &str = "Event description";
+    let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
+    slint::platform::set_platform(Box::new(Headless(window.clone()))).unwrap();
+    let ui = CalendarEditorHarness::new().unwrap();
+    ui.global::<MotionSettings>().set_enabled(false);
+    ui.set_compact(true);
+    ui.window().set_size(slint::PhysicalSize::new(390, 600));
+    ui.show().unwrap();
+    render(&window, "phone-finger");
+    reveal(&ui, DESCRIPTION);
+    render(&window, "phone-finger-description");
+    let heard = Rc::new(RefCell::new(Vec::new()));
+    let told = heard.clone();
+    ui.global::<CalendarDescription>()
+        .on_pointer(move |_, _, kind, _| told.borrow_mut().push(kind.to_string()));
+    let top = || {
+        let item = labelled(&ui, DESCRIPTION).expect("the description shows");
+        item.map_to_window(item.geometry().origin).y
+    };
+    let writes = || {
+        let focused = WindowInner::from_pub(ui.window())
+            .focus_item
+            .borrow()
+            .upgrade();
+        focused
+            .and_then(|item| item.accessible_string_property(AccessibleStringProperty::Label))
+            .is_some_and(|label| label == DESCRIPTION)
+    };
+    let finger = |y: f32, phase, then| {
+        ui.window()
+            .dispatch_event(WindowEvent::internal(InternalEvent::Touch {
+                id: 0,
+                position: LogicalPoint::new(200.0, y),
+                phase,
+                event_time: None,
+                history: Default::default(),
+            }));
+        CLOCK.set(CLOCK.get() + Duration::from_millis(then));
+        slint::platform::update_timers_and_animations();
+    };
+
+    let before = top();
+    let start = before + 40.0;
+    finger(start, TouchPhase::Started, 200);
+    for step in 1..=10 {
+        finger(start + 8.0 * step as f32, TouchPhase::Moved, 16);
+    }
+    finger(start + 80.0, TouchPhase::Ended, 16);
+    render(&window, "phone-finger-scrolled");
+    assert!(top() > before + 40.0, "the form didn't scroll");
+    assert_eq!(heard.take(), ["cancel"]);
+    assert!(!writes());
+
+    let at = top() + 40.0;
+    finger(at, TouchPhase::Started, 200);
+    assert!(heard.borrow().is_empty() && !writes());
+    finger(at, TouchPhase::Ended, 1000);
+    assert_eq!(heard.take(), ["down", "up"]);
+    assert!(writes(), "a tap goes on to the description");
+
+    finger(at, TouchPhase::Started, 100);
+    finger(at + 2.0, TouchPhase::Moved, 500);
+    finger(at + 8.0, TouchPhase::Moved, 16);
+    assert_eq!(heard.take(), ["down"]);
+    finger(at + 20.0, TouchPhase::Moved, 16);
+    finger(at + 20.0, TouchPhase::Ended, 16);
+    assert_eq!(heard.take(), ["move", "up"]);
+    ui.hide().unwrap();
+}
+
 #[test]
 fn the_editor_takes_typed_and_picked_times() {
     let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
@@ -416,6 +494,7 @@ fn the_editor_takes_typed_and_picked_times() {
                 local: false,
                 provider: "generic".into(),
                 paused: false,
+                plain_events_only: false,
             },
             CalendarEditorTarget {
                 calendar_id: "9".into(),
@@ -424,11 +503,20 @@ fn the_editor_takes_typed_and_picked_times() {
                 local: false,
                 paused: true,
                 provider: "generic".into(),
+                plain_events_only: false,
             },
             CalendarEditorTarget {
                 account_id: "0".into(),
                 label: "Local calendar".into(),
                 local: true,
+                ..Default::default()
+            },
+            CalendarEditorTarget {
+                calendar_id: "10".into(),
+                account_id: "4".into(),
+                label: "Family · them@calendar.example".into(),
+                provider: "jmap".into(),
+                plain_events_only: true,
                 ..Default::default()
             },
         ],
@@ -519,8 +607,18 @@ fn the_editor_takes_typed_and_picked_times() {
     ui.global::<CalendarEditorCalendars>().set_current_index(2);
     settle();
     assert!(labelled(&ui, device).is_some() && labelled(&ui, caption).is_none());
+    assert!(labelled(&ui, "Attendees").is_none());
+    // Someone else's calendar where the user adds only plain events says who
+    // invites there, in the place of the attendees.
+    let owner = "You don't have permission to invite people in this calendar.";
+    assert!(labelled(&ui, owner).is_none());
+    ui.global::<CalendarEditorCalendars>().set_current_index(3);
+    settle();
+    assert!(labelled(&ui, owner).is_some() && labelled(&ui, "Attendees").is_none());
+    render(&window, "plain-events-only");
     ui.global::<CalendarEditorCalendars>().set_current_index(0);
     settle();
+    assert!(labelled(&ui, owner).is_none() && labelled(&ui, "Attendees").is_some());
     click(&ui, "Calendar");
     key(&ui, Key::DownArrow.into());
     key(&ui, Key::Return.into());

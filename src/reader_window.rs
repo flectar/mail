@@ -12,6 +12,8 @@
 //! their own.
 
 use super::*;
+use crate::mail::{MailConversation, WindowReads};
+use crate::reader_host::ChangedMail;
 use slint::winit_030::{EventResult, WinitWindowAccessor, winit};
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -455,10 +457,12 @@ fn close(id: u64) {
     let _ = reader.window.hide();
     crate::invitation::forget(key);
     crate::read_receipts::forget(key);
+    crate::sender_contact::forget(key);
     crate::translation::forget(key);
     crate::ai_features::forget(key);
     crate::unsubscribe::forget(key);
     crate::message_source::forget(key);
+    crate::account_mail_preferences::forget(key);
     // The window goes once the event that closed it is handled, as the
     // callback that asked may still be running.
     Timer::single_shot(Duration::ZERO, move || {
@@ -476,8 +480,18 @@ fn close(id: u64) {
 // ---- What the window shows ---------------------------------------------------
 
 /// Read the conversation again, and show the message `selected` of it, else
-/// the one shown, else its last.
+/// the one shown, else the one it opens on.
 fn load(windows: &Rc<Windows>, reader: &Rc<WindowReader>, selected: Option<i64>) {
+    load_with(windows, reader, selected, &Arc::default());
+}
+
+/// `load`, with what the windows loading at once share.
+fn load_with(
+    windows: &Rc<Windows>,
+    reader: &Rc<WindowReader>,
+    selected: Option<i64>,
+    reads: &Arc<WindowReads>,
+) {
     let Some(core) = windows.state.borrow().core.clone() else {
         return;
     };
@@ -492,9 +506,10 @@ fn load(windows: &Rc<Windows>, reader: &Rc<WindowReader>, selected: Option<i64>)
         .loading
         .set(shown.and_then(|id| i32::try_from(id).ok()));
     let id = reader.id;
+    let reads = Arc::clone(reads);
     let task = windows
         .runtime
-        .spawn(async move { core.load_conversation(&row, shown).await });
+        .spawn(async move { core.load_window(&row, shown, &reads).await });
     let spawned = slint::spawn_local(async move {
         let result = task.await.unwrap_or_else(|error| Err(error.to_string()));
         let (Some(windows), Some(reader)) = (registry(), find(id)) else {
@@ -505,18 +520,8 @@ fn load(windows: &Rc<Windows>, reader: &Rc<WindowReader>, selected: Option<i64>)
         }
         reader.loading.set(None);
         match result {
-            Ok(conversation) if !conversation.messages.is_empty() => {
-                let index = shown
-                    .and_then(|shown| {
-                        conversation
-                            .messages
-                            .iter()
-                            .position(|message| i64::from(message.id) == shown)
-                    })
-                    .unwrap_or(conversation.messages.len() - 1);
-                *reader.messages.borrow_mut() = conversation.messages;
-                reader.selected.set(index);
-                render(&windows, &reader);
+            Ok((row, conversation)) if !conversation.messages.is_empty() => {
+                show_loaded(&windows, &reader, row, conversation, shown);
             }
             // The conversation is gone from the mail.
             Ok(_) => close(id),
@@ -537,6 +542,46 @@ fn load(windows: &Rc<Windows>, reader: &Rc<WindowReader>, selected: Option<i64>)
     }
 }
 
+/// Show the conversation a load read, and the message `shown` of it, else the
+/// one it opens on. Its row is newer than the list's, which is read later, or only once
+/// the main window shows mail again.
+fn show_loaded(
+    windows: &Windows,
+    reader: &WindowReader,
+    row: MailMessage,
+    conversation: MailConversation,
+    shown: Option<i64>,
+) {
+    let opening_index = conversation.opening_index();
+    let messages = conversation.messages;
+    let index = shown
+        .and_then(|shown| {
+            messages
+                .iter()
+                .position(|message| i64::from(message.id) == shown)
+        })
+        .unwrap_or(opening_index);
+    *reader.row.borrow_mut() = row;
+    *reader.messages.borrow_mut() = messages;
+    reader.selected.set(index);
+    render(windows, reader);
+}
+
+/// Load window `id`'s conversation again and wait for it, as no event loop
+/// runs in a test. `runtime` itself runs the loads begun before, which this
+/// one may wait for.
+#[cfg(test)]
+pub(crate) fn load_now(id: u64, runtime: &tokio::runtime::Runtime) {
+    let (windows, reader) = (registry().unwrap(), find(id).unwrap());
+    let core = windows.state.borrow().core.clone().unwrap();
+    let row = reader.row.borrow().clone();
+    let shown = shown_conversation_message(id);
+    let (row, conversation) = runtime
+        .block_on(core.load_window(&row, shown, &WindowReads::default()))
+        .unwrap();
+    show_loaded(&windows, &reader, row, conversation, shown);
+}
+
 /// Show what the window's reader shows, as the main window's does for its
 /// selection.
 fn render(windows: &Windows, reader: &WindowReader) {
@@ -544,7 +589,6 @@ fn render(windows: &Windows, reader: &WindowReader) {
         return;
     };
     let host = reader.reader(&app);
-    refresh_row(windows, reader);
     let row = reader.row.borrow().clone();
     let (shown, sent_here, allow_remote) = {
         let state = windows.state.borrow();
@@ -601,9 +645,6 @@ fn render(windows: &Windows, reader: &WindowReader) {
         let allow_remote = state.allow_remote_images(&shown, reader.images_for.get().is_some());
         (shown, sent_here, allow_remote)
     };
-    reader
-        .window
-        .set_trash_view(crate::mail_view_model::is_trash_scope(reader.scope));
     let reminder = host.reminder();
     reminder.set_open_remind_time(
         shown
@@ -614,9 +655,11 @@ fn render(windows: &Windows, reader: &WindowReader) {
     );
     reminder.set_open_due(shown.reply_reminder_due);
     reminder.set_can_remind(sent_here);
+    crate::ignored_mail::show_selected(&host, &windows.state);
     if let Err(error) = apply_email(&host, shown, &reader.renderer, false, allow_remote) {
         app.set_render_status(UiMessage::detail("Could not show the message: {}", error));
     }
+    crate::reader_host::shown_again(&windows.state, &host);
 }
 
 /// The window's row as the list has it now: labels and flags change there.
@@ -627,7 +670,12 @@ fn refresh_row(windows: &Windows, reader: &WindowReader) {
         .iter()
         .find(|row| row.id == reader.row.borrow().id && reader.shows(row));
     if let Some(current) = current {
-        *reader.row.borrow_mut() = current.clone();
+        let mut row = reader.row.borrow_mut();
+        // The window stays with what it was opened from.
+        let (from_trash, archive_list) = (row.from_trash, row.archive_list);
+        row.clone_from(current);
+        row.from_trash = from_trash;
+        row.archive_list = archive_list;
     }
 }
 
@@ -641,13 +689,13 @@ pub(super) fn list_changed() {
         return;
     };
     for reader in all() {
-        let (labels, rights) = {
+        let (labels, rights, in_trash, archives) = {
             let row = reader.row.borrow();
-            (row.labels.clone(), row.rights)
+            (row.labels.clone(), row.rights, row.in_trash, row.archives())
         };
         refresh_row(&windows, &reader);
         let row = reader.row.borrow().clone();
-        if row.rights != rights {
+        if row.rights != rights || row.in_trash != in_trash || row.archives() != archives {
             crate::mail_limits::show_selected(&reader.reader(&app), Some(&row));
         }
         // The rights say which labels the picker lists.
@@ -665,14 +713,15 @@ pub(super) fn list_changed() {
 
 /// Mail changed: windows whose conversation did read it again, and close
 /// when it is gone.
-pub(super) fn mail_changed(changed_threads: &HashSet<i64>, all_mail: bool) {
+pub(super) fn mail_changed(changed: &ChangedMail<'_>) {
     let Some(windows) = registry() else {
         return;
     };
+    let reads = Arc::default();
     for reader in all() {
-        let thread = reader.row.borrow().thread_id;
-        if all_mail || thread.is_some_and(|thread| changed_threads.contains(&thread)) {
-            load(&windows, &reader, None);
+        let reached = changed.reaches(&reader.row.borrow(), &reader.messages.borrow());
+        if reached {
+            load_with(&windows, &reader, None, &reads);
         }
     }
 }
@@ -698,7 +747,7 @@ fn mark_read(windows: &Windows, reader: &WindowReader) {
     let app = windows.app.clone();
     let mark = move || {
         runtime.spawn(async move {
-            if let Err(error) = core.perform_message_action(target, "mark_read").await {
+            if let Err(error) = core.mark_opened(target).await {
                 let _ = app.upgrade_in_event_loop(move |app| {
                     app.set_render_status(UiMessage::detail(
                         "Could not mark message as read: {}",
@@ -837,6 +886,7 @@ fn connect(windows: &Rc<Windows>, app: &AppWindow, reader: &Rc<WindowReader>) {
         });
     let email = host.email();
     email.on_mailbox_text(|name, address| mailbox_text(&name, &address).into());
+    email.on_email_within(|address, room| email_within(&address, room).into());
     email.on_ensure_body(move |message_id| ensure_body(id, message_id));
     email.on_retry_images(move || show_again(id));
     email.on_retry_body(move |message_id| {
@@ -857,6 +907,8 @@ fn connect(windows: &Rc<Windows>, app: &AppWindow, reader: &Rc<WindowReader>) {
     crate::ai_features::attach(&host);
     crate::unsubscribe::attach(&host);
     crate::block_sender::attach(&host);
+    crate::sender_contact::attach(&host);
+    crate::ignored_mail::attach(&host);
     crate::remote_images::attach(&host, &windows.state, &windows.runtime);
     crate::message_source::attach(&host);
     crate::mail_rules::attach(&host);
@@ -903,11 +955,11 @@ fn connect(windows: &Rc<Windows>, app: &AppWindow, reader: &Rc<WindowReader>) {
 
 /// The window's own events: it returns the memory input leaves behind
 /// once it goes still, keeps no pixels while minimized, hands its help to
-/// the keyboard on a key press, and quits the app for Control+Q, as the
-/// main window does.
+/// the keyboard on a key press, takes back what the main window's notice
+/// tells of for Undo's key, and quits the app for Control+Q, as the main
+/// window does.
 fn watch(window: &ReaderWindow, id: u64) {
     let help = window.as_weak();
-    #[cfg(linux_desktop)]
     let modifiers = Cell::new(winit::keyboard::ModifiersState::empty());
     window.window().on_winit_window_event(move |native, event| {
         use winit::event::WindowEvent;
@@ -920,14 +972,25 @@ fn watch(window: &ReaderWindow, id: u64) {
         {
             window.global::<ActionTooltip>().set_keyboard(true);
         }
-        #[cfg(linux_desktop)]
         match event {
             WindowEvent::ModifiersChanged(state) => modifiers.set(state.state()),
             WindowEvent::KeyboardInput { event, .. } => {
-                if let Some(app) = registry().and_then(|windows| windows.app.upgrade())
-                    && crate::window_chrome::quit_key(&app, event, modifiers.get())
-                {
-                    return EventResult::PreventDefault;
+                if let Some(app) = registry().and_then(|windows| windows.app.upgrade()) {
+                    #[cfg(linux_desktop)]
+                    if crate::window_chrome::quit_key(&app, event, modifiers.get()) {
+                        return EventResult::PreventDefault;
+                    }
+                    if let Some(window) = help.upgrade()
+                        && !window.get_dialog_open()
+                        && crate::window_chrome::undo_key(
+                            &app,
+                            window.window(),
+                            event,
+                            modifiers.get(),
+                        )
+                    {
+                        return EventResult::PreventDefault;
+                    }
                 }
             }
             _ => {}
@@ -1052,12 +1115,15 @@ fn act(id: u64, action: &str) {
         return;
     };
     let row = reader.row.borrow().clone();
+    // Nothing here to archive: the key does nothing.
+    let Some(operation) = mail_work::Operation::on_row(action, &row) else {
+        return;
+    };
     // The buttons for it are hidden, but its keys work still.
     if !crate::mail_limits::allows(row.rights, action) {
         crate::undo::not_allowed(&app);
         return;
     }
-    let operation = mail_work::Operation::Action(action.to_owned());
     // Marking by hand settles the read state, as in the main window: the
     // window's wait mustn't change it afterwards.
     if operation.sets_read_state() {

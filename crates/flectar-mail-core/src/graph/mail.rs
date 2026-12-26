@@ -84,8 +84,16 @@ fn refused(status: StatusCode) -> CoreError {
         status if status.is_client_error() && status != StatusCode::REQUEST_TIMEOUT => {
             CoreError::ExchangeRefused(format!("Microsoft Graph refused the request ({status})"))
         }
-        status => CoreError::Exchange(format!("Microsoft Graph request failed ({status})")),
+        status => CoreError::Network(format!("{ANSWERED}{status})")),
     }
+}
+
+const ANSWERED: &str = "Microsoft Graph request failed (";
+
+/// Whether a network error is an answer of the server, which has its status,
+/// and not a request that got none.
+pub(crate) fn is_answer(reason: &str) -> bool {
+    reason.starts_with(ANSWERED)
 }
 
 impl Mail {
@@ -152,10 +160,17 @@ impl Mail {
                     ))),
                     other => other,
                 })
-        } else if self.shared.is_some() {
-            self.tokens.shared_graph_token(self.owner).await
         } else {
-            self.tokens.graph_mail_token(self.owner).await
+            let token = if self.shared.is_some() {
+                self.tokens.shared_graph_token(self.owner).await
+            } else {
+                self.tokens.graph_mail_token(self.owner).await
+            };
+            // Graph saw nothing of a request that got no token.
+            token.map_err(|error| match error {
+                CoreError::Offline => CoreError::NotConnected(Box::new(error)),
+                other => other,
+            })
         }
     }
 
@@ -223,6 +238,9 @@ impl Mail {
             let response = match http.execute(request).await {
                 Ok(response) => response,
                 Err(error) if before.is_some() && !error.is_connect() => return Err(uncertain()),
+                Err(error) if error.is_connect() => {
+                    return Err(CoreError::NotConnected(Box::new(CoreError::Offline)));
+                }
                 Err(error) => return Err(transport_error(error)),
             };
             let status = response.status();

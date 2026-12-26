@@ -300,6 +300,11 @@ impl AccountHandle {
         primary_woken || sender_woken
     }
 
+    /// The queue of requests to the worker that reads for the user.
+    pub(crate) fn reads(&self) -> mpsc::Sender<PriorityFetchCmd> {
+        self.body_tx.clone()
+    }
+
     /// Stop every worker owned by this account immediately. This is used when
     /// credentials or the remote account identity change, so an old in-flight
     /// worker cannot commit data from the previous server after replacement.
@@ -530,6 +535,8 @@ pub struct SyncCtx {
     pub body_failures: Arc<super::body_failures::BodyFailures>,
     /// The push connections of JMAP sign-ins, one for each.
     pub(crate) push_hubs: Arc<crate::jmap::push::PushHubs>,
+    /// The drafts that a composer or an agent's call has open.
+    pub(crate) open_drafts: Arc<crate::open_drafts::OpenDrafts>,
 }
 
 #[cfg(test)]
@@ -566,6 +573,7 @@ impl SyncCtx {
             calendars,
             body_failures: Default::default(),
             push_hubs: Default::default(),
+            open_drafts: Default::default(),
         }
     }
 }
@@ -956,10 +964,10 @@ async fn run_body_fetcher(
             }
             PriorityFetchCmd::Body(first) => first,
         };
-        // Coalesce every request already queued (plus a brief window for the
-        // rest of a thread's messages to land) into ONE batch, so opening a
-        // thread pulls all its bodies in a single FETCH round-trip instead of
-        // one per message. Opening a single message just fetches that one.
+        // Take every request already queued (plus a brief window for the
+        // rest of a thread's messages to land) together, so each folder is
+        // selected once for all of them. Each message is still asked for by
+        // itself.
         let mut ids = vec![first];
         tokio::time::sleep(std::time::Duration::from_millis(50)).await;
         while let Ok(command) = rx.try_recv() {
@@ -1015,7 +1023,19 @@ async fn run_body_fetcher(
                 }
             }
         }
-        if !fetched {
+        if fetched {
+            failure = BodyFailure::Failed;
+            ids = body_failures::still_claimed(&ctx, ids).await;
+            if !ids.is_empty()
+                && let Err(e) = fetch_bodies_batch(&ctx, &config, &mut session, &ids).await
+            {
+                tracing::warn!(account_id, error = %e, "body fetcher: moved messages failed");
+                note_limit(&ctx, account_id, &e);
+                drop(session.take());
+                failure = BodyFailure::of(&e);
+            }
+        }
+        if !ids.is_empty() {
             // Fetch didn't land. Roll body_state back to "none" for all, so
             // the bulk backfill (which only scans body_state = 'none') can
             // pick them up, and tell the reader they failed. Opening them
@@ -1115,8 +1135,8 @@ async fn attachment_location(
         }))
 }
 
-/// Fetch bodies for a set of messages, grouping by folder so each folder's UIDs
-/// go out in a single batched FETCH. Idempotent: already-cached messages are
+/// Fetch bodies for a set of messages, one after the other, grouped by folder
+/// so each folder is selected once. Idempotent: already-cached messages are
 /// skipped, so a retry after a partial failure only refetches what's missing.
 async fn fetch_bodies_batch(
     ctx: &SyncCtx,
@@ -1166,7 +1186,7 @@ async fn fetch_bodies_batch(
         items.sort_unstable_by_key(|(uid, _)| *uid);
         for (uid, message_id) in items {
             if !remote_location_is_current(ctx, message_id, folder_id, i64::from(uid)).await? {
-                body_failures::release_all(ctx, config.id, [message_id], BodyFailure::Failed).await;
+                // It moved. The end of the request asks for it once more.
                 continue;
             }
             if let Err(e) =
@@ -1371,7 +1391,7 @@ async fn run_actor(
     let mut inbox_pushed = PushedChanges::default();
     // Waits after failures other than the server asking to wait. Those the
     // account's pace keeps, for every connection of the account.
-    let mut backoff = pacing::Backoff::default();
+    let mut retry = pacing::Retry::default();
     let mut cycle: u64 = 0;
     let mut immediate_follow_up = false;
     let mut inbox_baseline: Option<InboxBaseline> = None;
@@ -1413,12 +1433,7 @@ async fn run_actor(
                         account_id,
                         idle = offered.idle,
                         list_status = offered.list_status,
-                        "receive: connected; IDLE push {}",
-                        if offered.idle {
-                            "enabled"
-                        } else {
-                            "unavailable, polling"
-                        },
+                        "receive: connected"
                     );
                     session = Some(s);
                     ctx.bus.emit(CoreEvent::NetworkState { online: true });
@@ -1458,7 +1473,7 @@ async fn run_actor(
                 }
                 Err(e) => {
                     crate::events::sync_diagnostic("imap_connect", Some(account_id), e.code());
-                    tracing::warn!(account_id, "imap connect failed: {e}");
+                    tracing::warn!(account_id, error = %e, "imap connect failed");
                     ctx.bus.emit(CoreEvent::NetworkState { online: false });
                     let message = crate::shared_mailboxes::sync_failure(&config, &e);
                     set_state_error(&ctx, account_id, "offline", &message).await;
@@ -1466,18 +1481,19 @@ async fn run_actor(
                     for waiter in sync_waiters.drain(..) {
                         let _ = waiter.send(Err(message.clone()));
                     }
-                    // Backoff, but wake early on commands.
-                    let wait = backoff.after(&e).duration;
-                    match tokio::time::timeout(wait, rx.recv()).await {
-                        Ok(None) | Ok(Some(SyncCmd::Shutdown)) => return,
-                        Ok(Some(SyncCmd::SyncNow { complete })) => {
-                            if let Some(complete) = complete {
-                                sync_waiters.push(complete);
-                            }
-                            continue;
+                    // Never later than the next check would be.
+                    let due = retry.failed(&e);
+                    let settings = settings_rx.borrow().clone();
+                    let due = match check_interval(&ctx.db, &settings).await {
+                        Some(interval) => {
+                            due.min(tokio::time::Instant::now() + pacing::varied(interval))
                         }
-                        _ => continue,
+                        None => due,
+                    };
+                    if !wait_to_try_again(&mut rx, &mut sync_waiters, &retry, due).await {
+                        return;
                     }
+                    continue;
                 }
             }
         }
@@ -1571,7 +1587,7 @@ async fn run_actor(
         let mut rerun_immediately = false;
         match cycle_result {
             Ok(work_remaining) => {
-                backoff.reset();
+                retry.reset();
                 ctx.pace.account(account_id).reached();
                 cycle_due = next_check();
                 session = Some(s);
@@ -1620,7 +1636,7 @@ async fn run_actor(
                 continue;
             }
             Err(e) => {
-                tracing::warn!(account_id, "sync cycle error: {e}");
+                tracing::warn!(account_id, error = %e, "sync cycle failed");
                 imap::logout(s).await;
                 ctx.bus.emit(CoreEvent::NetworkState { online: false });
                 let message = crate::shared_mailboxes::sync_failure(&config, &e);
@@ -1631,8 +1647,12 @@ async fn run_actor(
                 // Try again soon, sooner the first times, as a dropped
                 // connection is usually the network; never later than the
                 // next check would be.
-                let retry = tokio::time::Instant::now() + backoff.after(&e).duration;
-                cycle_due = Some(next_check().map_or(retry, |check| check.min(retry)));
+                let due = retry.failed(&e);
+                let due = next_check().map_or(due, |check| check.min(due));
+                if !wait_to_try_again(&mut rx, &mut sync_waiters, &retry, due).await {
+                    return;
+                }
+                continue;
             }
         }
 
@@ -1730,7 +1750,11 @@ async fn run_actor(
                                             )
                                             .await
                                             {
-                                                tracing::warn!("priority body fetch failed: {e}");
+                                                tracing::warn!(
+                                                    account_id,
+                                                    error = %e,
+                                                    "priority body fetch failed"
+                                                );
                                             }
                                         }
                                         imap::IdleOutcome::Command(SyncCmd::Shutdown)
@@ -1745,14 +1769,14 @@ async fn run_actor(
                                 Err(e) => {
                                     // Session was consumed by idle_wait; drop
                                     // IDLE state and reconnect next iteration.
-                                    tracing::warn!(account_id, "idle failed: {e}");
+                                    tracing::warn!(account_id, error = %e, "idle failed");
                                     capabilities = None;
                                     ctx.bus.emit(CoreEvent::NetworkState { online: false });
                                 }
                             }
                         }
                         Err(e) => {
-                            tracing::warn!(account_id, "select inbox for idle failed: {e}");
+                            tracing::warn!(account_id, error = %e, "select inbox for idle failed");
                             imap::logout(s).await;
                             capabilities = None;
                         }
@@ -1825,7 +1849,11 @@ async fn run_actor(
                             if let Err(e) =
                                 fetch_one_body(&ctx, &config, &mut session, message_id).await
                             {
-                                tracing::warn!("priority body fetch failed: {e}");
+                                tracing::warn!(
+                                    account_id,
+                                    error = %e,
+                                    "priority body fetch failed"
+                                );
                                 deadline = Some(tokio::time::Instant::now());
                             }
                         } else {
@@ -1926,6 +1954,27 @@ pub(crate) async fn wait_out_pause(
             // Queued actions keep until the wait is over.
             Ok(Some(SyncCmd::RunActions | SyncCmd::FetchBody { .. })) => {}
         }
+    }
+}
+
+/// Waits until `due` to try the account's server again, or until sooner when
+/// a command wants the server. Checks someone asks for meanwhile join
+/// `waiters`, for the try to answer. Returns false when the account shuts
+/// down.
+async fn wait_to_try_again(
+    rx: &mut mpsc::Receiver<SyncCmd>,
+    waiters: &mut Vec<oneshot::Sender<std::result::Result<(), String>>>,
+    retry: &pacing::Retry,
+    mut due: tokio::time::Instant,
+) -> bool {
+    loop {
+        match tokio::time::timeout_at(due, rx.recv()).await {
+            Err(_) => return true,
+            Ok(None | Some(SyncCmd::Shutdown)) => return false,
+            Ok(Some(SyncCmd::SyncNow { complete })) => waiters.extend(complete),
+            Ok(Some(SyncCmd::RunActions | SyncCmd::FetchBody { .. })) => {}
+        }
+        due = retry.sooner(due);
     }
 }
 
@@ -2460,11 +2509,16 @@ async fn run_cycle(
             // or deleted since the folder list was read. The connection still
             // serves the others (RFC 9051 7.1).
             Err(CoreError::ImapRefused(reply)) => {
-                tracing::warn!(account_id, folder = %folder.path, "folder sync refused: {reply}");
+                tracing::warn!(
+                    account_id,
+                    folder = %folder.path,
+                    %reply,
+                    "folder sync refused"
+                );
                 refused.push((folder.id, reply));
             }
             Err(e) => {
-                tracing::warn!(folder = %folder.path, "folder sync failed: {e}");
+                tracing::warn!(folder = %folder.path, error = %e, "folder sync failed");
                 return Err(e); // connection likely broken; reconnect
             }
         }
@@ -2569,7 +2623,7 @@ async fn fetch_moved_mail(
         let selected = match imap::select(session, &folder.path).await {
             Ok(selected) => selected,
             Err(CoreError::ImapRefused(reply)) => {
-                tracing::warn!(account_id, folder = %folder.path, "folder refused: {reply}");
+                tracing::warn!(account_id, folder = %folder.path, %reply, "folder refused");
                 continue;
             }
             Err(error) => return Err(error),
@@ -2659,7 +2713,7 @@ async fn count_inbox(ctx: &SyncCtx, session: &mut Session, inbox: &Folder) -> Re
     let status = match imap::status(session, &inbox.path).await {
         Ok(status) => status,
         Err(error) => {
-            tracing::debug!(folder = %inbox.path, "Inbox STATUS failed: {error}");
+            tracing::debug!(folder = %inbox.path, %error, "Inbox STATUS failed");
             return Ok(());
         }
     };
@@ -2709,7 +2763,7 @@ async fn report_folders(
         });
         match imap::list_status(session, paths.as_deref()).await {
             Ok(reported) => return reported,
-            Err(error) => tracing::warn!("LIST-STATUS failed; asking each folder: {error}"),
+            Err(error) => tracing::warn!(%error, "LIST-STATUS failed; asking each folder"),
         }
     }
     let mut reported = HashMap::new();
@@ -2722,7 +2776,7 @@ async fn report_folders(
                 reported.insert(folder.path.clone(), status);
             }
             // The folder's own sync reports a broken connection.
-            Err(error) => tracing::debug!(folder = %folder.path, "STATUS failed: {error}"),
+            Err(error) => tracing::debug!(folder = %folder.path, %error, "STATUS failed"),
         }
     }
     reported
@@ -2849,7 +2903,7 @@ pub(crate) async fn discover_folders(
             Ok(subscribed) => Some(subscribed),
             // A server that keeps no subscriptions has every folder listed.
             Err(CoreError::ImapRefused(reply)) => {
-                tracing::warn!(account_id, "folder subscriptions unavailable: {reply}");
+                tracing::warn!(account_id, %reply, "folder subscriptions unavailable");
                 None
             }
             Err(error) => return Err(error),
@@ -3137,7 +3191,7 @@ async fn sync_folder(
                     &fresh_folder,
                     new,
                     notify_min_uid,
-                    NewHeaders::Insert,
+                    NewHeaders::Arrived,
                 )
                 .await?;
                 if !thread_ids.is_empty() {
@@ -3435,7 +3489,8 @@ async fn run_history_backfill(
                         tracing::warn!(
                             account_id,
                             folder = %folder.path,
-                            "history backfill: folder refused: {reply}",
+                            %reply,
+                            "history backfill: folder refused"
                         );
                         refused.insert(folder.id);
                     }
@@ -4070,6 +4125,8 @@ async fn fetch_waiting_bodies(
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum NewHeaders {
     Insert,
+    /// Mail that came to the folder since sync last looked, in any folder.
+    Arrived,
     /// Mail a server search found, kept like any other, with the folder's scan
     /// position where the live sync left it: it may be past mail the sync
     /// hasn't fetched yet.
@@ -4305,9 +4362,21 @@ async fn store_headers(
                             text: None,
                             // The attachments are known with the body.
                             attachments_known: false,
+                            keywords: fh.flags.keywords.clone(),
                         },
                     )?,
-                    None => Default::default(),
+                    // A filter on the server can put it straight into another
+                    // folder.
+                    None if new_headers == NewHeaders::Arrived => crate::rules::Sorted {
+                        ignored: crate::ignored_mail::arrived(&tx, msg_id, &fh.flags.keywords)?,
+                        ..Default::default()
+                    },
+                    None => {
+                        let keywords = &fh.flags.keywords;
+                        crate::ignored_mail::note_keywords(&tx, msg_id, keywords, true)?;
+                        crate::ignored_mail::found(&tx, msg_id)?;
+                        Default::default()
+                    }
                 };
                 if !sorted.unwanted {
                     importer.learn_contacts(&tx, &parsed, &imported)?;
@@ -4316,13 +4385,13 @@ async fn store_headers(
                 // account was being followed.
                 let live = notify_min_uid.is_some_and(|min_uid| fh.uid >= min_uid);
                 if sorted.waiting {
-                    importer.hold(&tx, &imported, live)?;
+                    importer.hold(&tx, &imported, live && !sorted.ignored)?;
                 } else {
                     importer.announce(&tx, &imported, live && !sorted.silent())?;
                 }
             }
 
-            if max_uid > 0 && new_headers == NewHeaders::Insert {
+            if max_uid > 0 && matches!(new_headers, NewHeaders::Insert | NewHeaders::Arrived) {
                 repo::folders::set_last_seen_uid(&tx, folder_id, max_uid)?;
             }
             let (mut thread_ids, fresh_ids) = importer.finish(&tx)?;
@@ -4379,10 +4448,12 @@ async fn reconcile_flags(ctx: &SyncCtx, session: &mut Session, folder: &Folder) 
                     }
                     let labels_changed =
                         repo::labels::reconcile_keywords(&tx, row.id, &flags.keywords)?;
+                    let ignored_changed =
+                        crate::ignored_mail::note_keywords(&tx, row.id, &flags.keywords, true)?;
                     // Another device sent or declined the read receipt.
                     let receipt_answered =
                         flags.mdn_sent && repo::messages::mark_receipt_handled(&tx, row.id)?;
-                    if (flags_changed || labels_changed || receipt_answered)
+                    if (flags_changed || labels_changed || ignored_changed || receipt_answered)
                         && let Some(tid) = row.thread_id
                     {
                         repo::threads::recompute(&tx, tid)?;
@@ -4458,7 +4529,9 @@ async fn reconcile_mailbox(
                     if repo::actions::has_pending_for_message(&tx, id)? {
                         continue;
                     }
-                    repo::messages::delete(&tx, id)?;
+                    if !repo::messages::detach_edited_draft(&tx, id)? {
+                        repo::messages::delete(&tx, id)?;
+                    }
                     left.extend(row.message_id);
                     if let Some(tid) = row.thread_id {
                         repo::threads::recompute(&tx, tid)?;
@@ -5413,6 +5486,8 @@ async fn drain_missing_bodies(
     let mut exhausted = HashSet::new();
     let mut pass_persisted = 0u64;
     let mut pass_had_chunks = false;
+    // Held from the first body to download until this returns.
+    let mut under_way = None;
 
     // Most ticks find nothing to download, which one read tells.
     let cutoff_ms = settings_rx.borrow().mail_history.cutoff_ms_at(now_ms());
@@ -5524,6 +5599,7 @@ async fn drain_missing_bodies(
             return Ok(());
         }
         did_work = true;
+        under_way.get_or_insert_with(|| ctx.pace.start_body_download());
         pass_had_chunks = true;
         tracing::debug!(
             account_id,
@@ -5782,7 +5858,8 @@ async fn fetch_body_chunk(
                 tracing::warn!(
                     folder_id = chunk.folder_id,
                     folder = %chunk.folder_name,
-                    "body backfill: folder refused; skipping queued rows: {reply}"
+                    %reply,
+                    "body backfill: folder refused; skipping queued rows"
                 );
                 return Ok(0);
             }

@@ -53,8 +53,13 @@ pub(crate) struct LocalCalendarEvent {
     pub(crate) status: String,
     pub(crate) is_local: bool,
     pub(crate) editable: bool,
-    /// The user is among its guests and doesn't organize it.
-    pub(crate) invited: bool,
+    /// An invitation the user may answer.
+    pub(crate) answerable: bool,
+    /// One that someone else cancelled, which the user may take out of its
+    /// calendar.
+    pub(crate) removable: bool,
+    /// Someone else's, of which only its time shows.
+    pub(crate) private: bool,
     /// For one occurrence of a repeating event, its RECURRENCE-ID.
     pub(crate) recurrence_id: Option<i64>,
 }
@@ -129,12 +134,6 @@ impl LocalCalendarEvent {
         self.is_local && self.editable
     }
 
-    /// A cancelled event from someone else, which the user can take out of
-    /// their calendar.
-    pub(crate) fn removable(&self) -> bool {
-        !self.is_local && self.cancelled()
-    }
-
     pub(crate) fn cancelled(&self) -> bool {
         self.status.eq_ignore_ascii_case("cancelled")
     }
@@ -163,6 +162,8 @@ pub(crate) struct LocalCalendarAccount {
     pub(crate) name: String,
     pub(crate) email: String,
     pub(crate) provider: String,
+    /// A shared mailbox, whose calendars are someone else's.
+    pub(crate) shared: bool,
 }
 
 #[derive(Clone)]
@@ -180,6 +181,10 @@ pub(crate) struct LocalCalendarSource {
     pub(crate) last_synced_at: Option<i64>,
     /// The calendar server connection it syncs through.
     pub(crate) connection_id: i64,
+    /// Someone else's, where the user may add only events without guests.
+    pub(crate) plain_events_only: bool,
+    /// A CalDAV server says it is someone else's.
+    pub(crate) shared_in: bool,
 }
 
 pub(crate) struct LocalCalendarState {
@@ -233,6 +238,20 @@ impl LocalCalendarState {
         }
     }
 
+    /// Whether the account is a shared mailbox, whose calendars are someone
+    /// else's.
+    pub(crate) fn is_someone_elses(&self, account_id: i64) -> bool {
+        self.accounts
+            .iter()
+            .any(|account| account.id == account_id && account.shared)
+    }
+
+    /// Whether the event is in a calendar of a shared mailbox, rather than
+    /// known from its mail alone.
+    pub(crate) fn in_someone_elses_calendar(&self, event: &LocalCalendarEvent) -> bool {
+        event.calendar_id.is_some() && self.is_someone_elses(event.account_id)
+    }
+
     pub(crate) fn navigate(&mut self, scope: &str, direction: i32) {
         if scope == "month" || matches!(self.view_mode.as_str(), "month" | "agenda") {
             self.visible_month = shift_month(self.visible_month, direction);
@@ -268,6 +287,7 @@ pub(crate) fn calendar_accounts(accounts: &[Account]) -> Vec<LocalCalendarAccoun
             name: account.label().to_owned(),
             email: account.email.clone(),
             provider: account.provider.as_str().to_owned(),
+            shared: account.shared,
         })
         .collect()
 }
@@ -277,6 +297,8 @@ pub(crate) fn calendar_sources(calendars: Vec<Calendar>) -> Vec<LocalCalendarSou
         .into_iter()
         .map(|calendar| LocalCalendarSource {
             connection_id: calendar.connection_id,
+            plain_events_only: calendar.plain_events_only,
+            shared_in: calendar.shared_in && calendar.kind == CalendarConnectionKind::Generic,
             id: calendar.id,
             account_id: calendar.account_id,
             provider: match calendar.kind {
@@ -298,9 +320,11 @@ pub(crate) fn calendar_sources(calendars: Vec<Calendar>) -> Vec<LocalCalendarSou
 
 /// Snapshot the editor's destinations so a background refresh cannot change
 /// what its selected index means. A new event may go to any enabled calendar
-/// it can write to, the default first, or stay on this device. An event
-/// edited stays where it is: in its calendar, or, saved with an account but
-/// no calendar, in the calendar an edit sends it to.
+/// it can write to, or stay on this device, and starts in a default calendar
+/// of the user's own: those of others, such as a shared mailbox, come after
+/// theirs, and after this device when they have none. An event edited stays
+/// where it is: in its calendar, or, saved with an account but no calendar, in
+/// the calendar an edit sends it to.
 /// `paused` are the connections whose sync is off in Settings.
 pub(crate) fn editor_targets(
     state: &LocalCalendarState,
@@ -333,6 +357,7 @@ pub(crate) fn editor_targets(
             local: false,
             paused: paused.contains(&source.connection_id),
             provider: source.provider.into(),
+            plain_events_only: source.plain_events_only,
         }
     };
     let local = || CalendarEditorTarget {
@@ -344,6 +369,7 @@ pub(crate) fn editor_targets(
         local: true,
         paused: false,
         provider: "".into(),
+        plain_events_only: false,
     };
     if let Some(event) = editing {
         let calendar = match event.calendar_id {
@@ -358,10 +384,27 @@ pub(crate) fn editor_targets(
         .iter()
         .filter(|source| source.enabled && !source.read_only)
         .collect::<Vec<_>>();
-    sources.sort_by_key(|source| !source.is_default);
+    let someone_elses = |source: &LocalCalendarSource| {
+        state.is_someone_elses(source.account_id) || !may_choose(state, source)
+    };
+    sources.sort_by_key(|source| (someone_elses(source), !source.is_default));
+    let none_of_their_own = sources.first().is_none_or(|source| someone_elses(source));
     let mut targets = sources.into_iter().map(target).collect::<Vec<_>>();
-    targets.push(local());
+    let at = if none_of_their_own { 0 } else { targets.len() };
+    targets.insert(at, local());
     targets
+}
+
+/// Whether an event may go to the calendar without the user choosing it: the
+/// account's default calendar, or another of the user's own. The core gives an
+/// account whose calendars are all someone else's no default.
+fn may_choose(state: &LocalCalendarState, source: &LocalCalendarSource) -> bool {
+    source.is_default
+        || (!source.shared_in
+            && state
+                .sources
+                .iter()
+                .any(|other| other.account_id == source.account_id && other.is_default))
 }
 
 /// Where an edit sends an event that has an account but no calendar: the
@@ -377,6 +420,7 @@ fn push_destination<'a>(
         .sources
         .iter()
         .filter(|source| source.account_id == account_id && source.enabled && !source.read_only)
+        .filter(|source| may_choose(state, source))
         .min_by_key(|source| {
             (
                 !source.is_default,
@@ -384,6 +428,16 @@ fn push_destination<'a>(
                 source.id,
             )
         })
+}
+
+/// What the calendar of the events that only this device has is called.
+fn local_calendar_label(app: &AppWindow) -> SharedString {
+    app.global::<I18n>().invoke_ui_message_calendar(
+        "Local calendar".into(),
+        "".into(),
+        "".into(),
+        "".into(),
+    )
 }
 
 /// Shows the editor's destinations. `connections` are the calendar servers
@@ -397,8 +451,7 @@ pub(crate) fn apply_editor_targets(
     let words = app.global::<I18n>();
     let calendar_label =
         words.invoke_ui_message_calendar("Calendar".into(), "".into(), "".into(), "".into());
-    let local_label =
-        words.invoke_ui_message_calendar("Local calendar".into(), "".into(), "".into(), "".into());
+    let local_label = local_calendar_label(app);
     let paused = connections
         .iter()
         .filter(|connection| !connection.enabled)
@@ -543,7 +596,9 @@ pub(crate) fn core_calendar_event(event: CalendarEvent) -> LocalCalendarEvent {
         status: event.status.unwrap_or_default(),
         is_local: event.is_local,
         editable: event.editable,
-        invited: event.invited,
+        answerable: event.answerable,
+        removable: event.removable,
+        private: event.private,
         recurrence_id: event.recurrence_id,
     }
 }
@@ -727,7 +782,7 @@ pub(crate) fn apply_agenda(
     if event_count > 0 && today >= month_start && today < shift_month(month_start, 1) {
         days.entry(today).or_default();
     }
-    let now_minutes = time.hour() as i32 * 60 + time.minute() as i32;
+    let now_minutes = minute_of_day(time);
     let formats = date_format::current();
     let mut rows = Vec::new();
     let mut anchor = 0;
@@ -821,12 +876,7 @@ pub(crate) fn apply_agenda(
     }
     let mut filters = vec![CalendarAgendaFilterRow {
         id: -1,
-        name: app.global::<I18n>().invoke_ui_message_calendar(
-            "Local calendar".into(),
-            "".into(),
-            "".into(),
-            "".into(),
-        ),
+        name: local_calendar_label(app),
         checked: !state.agenda_hidden.contains(&-1),
         ..Default::default()
     }];
@@ -908,10 +958,12 @@ fn event_row(
     CalendarEventRow {
         id: event.id,
         editable: event.editable,
-        title: if event.title.is_empty() {
-            app.global::<I18n>().invoke_untitled_event()
-        } else {
+        title: if !event.title.is_empty() {
             event.title.clone().into()
+        } else if event.private {
+            app.global::<I18n>().invoke_private_event()
+        } else {
+            app.global::<I18n>().invoke_untitled_event()
         },
         detail: if event.all_day {
             let last_day = (event.end - ChronoDuration::nanoseconds(1)).date();
@@ -956,10 +1008,12 @@ fn event_row(
             })
             .unwrap_or_default()
             .into(),
-        calendar: source
-            .map(|source| source.name.as_str())
-            .unwrap_or_default()
-            .into(),
+        calendar: match source {
+            Some(source) => source.name.as_str().into(),
+            // No account's: on this device alone (see `editor_targets`).
+            None if event.account_id == 0 => local_calendar_label(app),
+            None => SharedString::default(),
+        },
         location: event.location.clone().into(),
         organizer: event.organizer.clone().into(),
         description: event.description.clone().into(),
@@ -974,8 +1028,10 @@ fn event_row(
         recurrence: event.recurrence.clone().into(),
         status: event.status.clone().into(),
         source: if event.is_local { "local" } else { "provider" }.into(),
-        answerable: event.invited && !event.cancelled(),
-        removable: event.removable(),
+        answerable: event.answerable && !event.cancelled(),
+        someone_elses: state.is_someone_elses(event.account_id),
+        in_shared_calendar: state.in_someone_elses_calendar(event),
+        removable: event.removable,
         deletable: event.deletable(),
         recurrence_id: event
             .recurrence_id
@@ -1267,7 +1323,30 @@ pub(crate) fn apply_calendar(app: &AppWindow, state: &LocalCalendarState, today:
             .into(),
     );
     apply_hour_labels(app, &formats);
+    let in_week = (week_start..week_start + ChronoDuration::days(7)).contains(&today);
+    app.set_calendar_now_minutes(if in_week {
+        minute_of_day(Local::now().time())
+    } else {
+        -1
+    });
     app.set_calendar_view_mode(state.view_mode.clone().into());
+}
+
+/// Move the current time in the calendar on screen: the agenda's row, or the
+/// week's line while the week is today's.
+pub(crate) fn follow_time(app: &AppWindow, state: &LocalCalendarState, now: NaiveDateTime) {
+    if app.get_active_view() != "calendar" || app.get_render_suspended() {
+        return;
+    }
+    if state.view_mode == "agenda" {
+        apply_agenda(app, state, now.date(), now.time());
+    } else if app.get_calendar_now_minutes() >= 0 {
+        app.set_calendar_now_minutes(minute_of_day(now.time()));
+    }
+}
+
+fn minute_of_day(time: NaiveTime) -> i32 {
+    time.hour() as i32 * 60 + time.minute() as i32
 }
 
 /// The week view's hour ruler. The model is replaced only when the labels
@@ -1304,12 +1383,14 @@ mod tests {
                 name: "Mail only".into(),
                 email: "mail@first.example".into(),
                 provider: "generic".into(),
+                shared: false,
             },
             LocalCalendarAccount {
                 id: 2,
                 name: "Calendar account".into(),
                 email: "owner@calendar.example".into(),
                 provider: "generic".into(),
+                shared: false,
             },
         ];
         let source = |id, read_only, enabled, is_default| LocalCalendarSource {
@@ -1323,6 +1404,8 @@ mod tests {
             is_default,
             last_synced_at: None,
             connection_id: id,
+            plain_events_only: false,
+            shared_in: false,
         };
         // Calendar 7's connection has its sync turned off.
         let paused = HashSet::from([7]);
@@ -1409,7 +1492,9 @@ mod tests {
             status: String::new(),
             is_local: true,
             editable: true,
-            invited: false,
+            answerable: false,
+            removable: false,
+            private: false,
             recurrence_id: None,
         }
     }
@@ -1791,6 +1876,104 @@ mod tests {
     }
 
     #[test]
+    fn new_events_start_in_a_calendar_of_the_users_own() {
+        let mut state = LocalCalendarState::new(date(8));
+        let account = |id, email: &str, shared| LocalCalendarAccount {
+            id,
+            name: String::new(),
+            email: email.into(),
+            provider: "generic".into(),
+            shared,
+        };
+        state.accounts = vec![
+            account(1, "team@calendar.example", true),
+            account(2, "me@calendar.example", false),
+        ];
+        let source = |id, account_id, is_default| LocalCalendarSource {
+            id,
+            account_id,
+            provider: "jmap",
+            name: format!("Calendar {id}"),
+            color: String::new(),
+            read_only: false,
+            enabled: true,
+            is_default,
+            last_synced_at: None,
+            connection_id: account_id,
+            plain_events_only: false,
+            shared_in: false,
+        };
+        let order = |state: &LocalCalendarState| {
+            editor_targets(state, None, &HashSet::new(), "Calendar", "Local")
+                .iter()
+                .map(|target| target.calendar_id.to_string())
+                .collect::<Vec<_>>()
+        };
+        state.sources = vec![
+            source(10, 1, true),
+            source(11, 1, false),
+            source(20, 2, false),
+            source(21, 2, true),
+        ];
+        // This device comes last, without a calendar id.
+        assert_eq!(order(&state), ["21", "20", "10", "11", ""]);
+        // Nor does one start in a calendar somebody shares by itself.
+        state.sources[2].shared_in = true;
+        state.sources[3].is_default = false;
+        state.sources[3].shared_in = true;
+        assert_eq!(order(&state), ["", "10", "11", "20", "21"]);
+        state.sources[3].is_default = true;
+        assert_eq!(order(&state)[..2], ["21", "10"]);
+        // With calendars of a shared mailbox alone, an event stays here
+        // unless the user picks one of them.
+        state.sources.truncate(2);
+        assert_eq!(order(&state), ["", "10", "11"]);
+    }
+
+    /// The answer to one is its owner's all the same.
+    #[test]
+    fn an_event_known_from_a_shared_mailboxs_mail_is_in_no_calendar_of_its() {
+        use slint::platform::software_renderer::{MinimalSoftwareWindow, RepaintBufferType};
+        let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
+        slint::platform::set_platform(Box::new(Headless(window))).unwrap();
+        let app = AppWindow::new().unwrap();
+        let formats = date_format::current();
+        let mut state = LocalCalendarState::new(date(8));
+        state.accounts = [(1, true), (2, false)]
+            .map(|(id, shared)| LocalCalendarAccount {
+                id,
+                name: String::new(),
+                email: String::new(),
+                provider: "generic".into(),
+                shared,
+            })
+            .into();
+        for (account_id, calendar_id, someone_elses, in_shared_calendar) in [
+            (1, Some(10), true, true),
+            (1, None, true, false),
+            (2, Some(20), false, false),
+        ] {
+            let event = LocalCalendarEvent {
+                account_id,
+                calendar_id,
+                ..event(1, 8, 600, 60, false)
+            };
+            let row = event_row(&app, &state, &formats, &event);
+            assert_eq!(
+                (row.someone_elses, row.in_shared_calendar),
+                (someone_elses, in_shared_calendar)
+            );
+            assert_eq!(row.calendar, "");
+        }
+        // One that only this device has names no server's calendar.
+        let row = event_row(&app, &state, &formats, &event(1, 8, 600, 60, false));
+        assert_eq!(
+            (&*row.provider, &*row.calendar),
+            ("local", "Local calendar")
+        );
+    }
+
+    #[test]
     fn synced_events_take_their_rights_from_the_core() {
         let mut event = CalendarEvent {
             id: 1,
@@ -1814,11 +1997,14 @@ mod tests {
             status: None,
             method: None,
             invited: false,
+            answerable: false,
+            removable: false,
+            private: false,
             recurrence_id: None,
         };
         let shown = core_calendar_event(event.clone());
-        assert!(shown.editable);
-        assert!(!shown.deletable() && !shown.removable());
+        assert!(shown.editable && !shown.answerable && !shown.private);
+        assert!(!shown.deletable() && !shown.removable);
         assert_eq!(shown.given_end, None);
         assert_eq!(shown.editor_end().date(), shown.date);
         // One occurrence of a series asks which events the change is for.
@@ -1826,14 +2012,23 @@ mod tests {
         event.recurrence_id = Some(event.starts_at);
         assert!(core_calendar_event(event.clone()).editable);
         event.editable = false;
+        // The core says which invitations the user may answer, and which
+        // cancelled events they may take out of their calendar.
+        event.invited = true;
+        assert!(!core_calendar_event(event.clone()).answerable);
+        event.answerable = true;
+        event.private = true;
+        let theirs = core_calendar_event(event.clone());
+        assert!(theirs.answerable && theirs.private);
         event.status = Some("CANCELLED".into());
+        event.removable = true;
         let cancelled = core_calendar_event(event.clone());
-        assert!(!cancelled.editable && cancelled.removable() && !cancelled.deletable());
+        assert!(!cancelled.editable && cancelled.removable && !cancelled.deletable());
         event.is_local = true;
         event.editable = true;
         event.all_day = true;
         let local = core_calendar_event(event);
-        assert!(local.deletable() && !local.removable());
+        assert!(local.deletable());
         assert_eq!(local.editor_end().date(), local.date);
     }
 
@@ -1905,6 +2100,8 @@ mod tests {
             is_default: false,
             last_synced_at: None,
             connection_id: 0,
+            plain_events_only: false,
+            shared_in: false,
         });
         let days = agenda_occurrences(&state);
         assert_eq!(days.keys().next(), Some(&date(1)));
@@ -2159,5 +2356,135 @@ mod tests {
             r.render(&mut pixels, width as usize);
         });
         app.hide().unwrap();
+    }
+
+    fn week_window() -> (
+        AppWindow,
+        std::rc::Rc<slint::platform::software_renderer::MinimalSoftwareWindow>,
+    ) {
+        use slint::platform::software_renderer::{MinimalSoftwareWindow, RepaintBufferType};
+        let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
+        slint::platform::set_platform(Box::new(Headless(window.clone()))).unwrap();
+        let app = AppWindow::new().unwrap();
+        app.set_startup_ready(true);
+        app.set_startup_hydrated(true);
+        app.set_connected_accounts(slint::ModelRc::new(slint::VecModel::from(vec![
+            crate::AccountRow {
+                id: 1,
+                ..Default::default()
+            },
+        ])));
+        app.set_active_view("calendar".into());
+        (app, window)
+    }
+
+    #[test]
+    fn week_now_line_follows_the_displayed_week() {
+        let (app, window) = week_window();
+        let (width, height) = (1280u32, 800u32);
+        app.window()
+            .set_size(slint::PhysicalSize::new(width, height));
+        app.show().unwrap();
+        let today = date(14);
+        let mut state = LocalCalendarState::new(today);
+        apply_calendar(&app, &state, today);
+        assert!((0..24 * 60).contains(&app.get_calendar_now_minutes()));
+
+        // How many pixels of each row the line changes, whatever the look's
+        // colors are.
+        let draw = |minutes| {
+            app.set_calendar_now_minutes(minutes);
+            let mut pixels = vec![slint::Rgb8Pixel::default(); (width * height) as usize];
+            window.request_redraw();
+            window.draw_if_needed(|r| {
+                r.render(&mut pixels, width as usize);
+            });
+            pixels
+        };
+        let without = draw(-1);
+        let changed = |minutes| {
+            draw(minutes)
+                .chunks(width as usize)
+                .zip(without.chunks(width as usize))
+                .map(|(with, without)| with.iter().zip(without).filter(|(a, b)| a != b).count())
+                .collect::<Vec<_>>()
+        };
+        // Hours the week view opens on.
+        let ten = changed(10 * 60);
+        let week = *ten.iter().max().unwrap();
+        assert!(week > width as usize / 2, "the line crosses the week");
+        let rows = |least: usize| ten.iter().filter(|changed| **changed >= least).count();
+        assert_eq!(rows(week / 2), 1, "it is thin over the other days");
+        assert_eq!(rows(week / 8), 2, "and thicker over today");
+        assert!(rows(1) > 2, "where a dot starts it");
+        let row = |rows: &[usize]| rows.iter().position(|changed| *changed == week).unwrap();
+        assert!(row(&changed(11 * 60)) > row(&ten));
+
+        // An event's title stays whole: struck through it reads as cancelled.
+        state.events = vec![event(1, 14, 600, 60, false)];
+        apply_calendar(&app, &state, today);
+        let title = app.global::<crate::AppTheme>().get_title().to_argb_u8();
+        let without = draw(-1);
+        let is_ink = |p: &slint::Rgb8Pixel| (p.r, p.g, p.b) == (title.red, title.green, title.blue);
+        for minutes in (600..630).step_by(3) {
+            let with = draw(minutes);
+            assert!(with != without);
+            assert!(
+                without
+                    .iter()
+                    .zip(&with)
+                    .all(|(before, after)| !is_ink(before) || is_ink(after)),
+                "at minute {minutes}"
+            );
+        }
+
+        state.navigate("period", 1);
+        apply_calendar(&app, &state, today);
+        assert_eq!(app.get_calendar_now_minutes(), -1);
+        app.hide().unwrap();
+    }
+
+    #[test]
+    fn the_current_time_moves_in_the_calendar_on_screen() {
+        let (app, _window) = week_window();
+        let today = date(14);
+        let at = |hour, minute| today.and_hms_opt(hour, minute, 30).unwrap();
+        let mut state = LocalCalendarState::new(today);
+        apply_calendar(&app, &state, today);
+        follow_time(&app, &state, at(0, 0));
+        assert_eq!(app.get_calendar_now_minutes(), 0);
+        follow_time(&app, &state, at(23, 59));
+        assert_eq!(app.get_calendar_now_minutes(), 23 * 60 + 59);
+
+        // Nothing moves where nobody sees it.
+        app.set_render_suspended(true);
+        follow_time(&app, &state, at(9, 0));
+        app.set_render_suspended(false);
+        app.set_active_view("mail".into());
+        follow_time(&app, &state, at(9, 0));
+        app.set_active_view("calendar".into());
+        assert_eq!(app.get_calendar_now_minutes(), 23 * 60 + 59);
+
+        // Another week has no line, and the time passing brings none.
+        state.navigate("period", -1);
+        apply_calendar(&app, &state, today);
+        follow_time(&app, &state, at(9, 0));
+        assert_eq!(app.get_calendar_now_minutes(), -1);
+
+        state.navigate("period", 1);
+        state.events = vec![event(1, 14, 600, 60, false)];
+        state.set_view("agenda");
+        apply_calendar(&app, &state, today);
+        let now = || {
+            app.get_calendar_agenda_rows()
+                .iter()
+                .find(|row| row.kind == "now")
+                .unwrap()
+                .time_label
+        };
+        follow_time(&app, &state, at(9, 0));
+        let nine = now();
+        follow_time(&app, &state, at(9, 1));
+        assert_ne!(now(), nine);
     }
 }

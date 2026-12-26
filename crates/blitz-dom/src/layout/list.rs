@@ -116,6 +116,11 @@ fn list_item_layout(
                 true,
                 &parley_style,
             );
+            // The point after a number is on the side the item goes on.
+            builder.set_base_direction(stylo_to_parley::base_direction(
+                styles.clone_direction(),
+                styles.clone_unicode_bidi(),
+            ));
 
             match &marker {
                 Marker::Char(char) => {

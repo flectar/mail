@@ -7,6 +7,7 @@ use super::{
     xml,
 };
 use crate::{
+    caldav::lies_in,
     db::{Db, repo},
     error::{CoreError, Result},
     events::{CoreEvent, EventBus},
@@ -16,17 +17,17 @@ use std::collections::{HashMap, HashSet, VecDeque};
 
 const MULTIGET_BATCH: usize = 50;
 
-fn required_etag(href: &str, etag: Option<&str>) -> Result<String> {
+fn required_etag(etag: Option<&str>) -> Result<String> {
     etag.map(str::trim)
         .filter(|etag| !etag.is_empty())
         .map(str::to_owned)
-        .ok_or_else(|| super::err(format!("CardDAV resource {href} has no required ETag")))
+        .ok_or_else(|| super::err("a CardDAV contact has no required ETag"))
 }
 
 fn href_key(collection_url: &str, href: &str) -> Result<String> {
     let resolved = resolve(collection_url, href)?;
     let url = url::Url::parse(&resolved)
-        .map_err(|error| super::err(format!("invalid CardDAV href {href}: {error}")))?;
+        .map_err(|error| super::err(format!("invalid CardDAV href: {error}")))?;
     let mut key = url.path().to_owned();
     if let Some(query) = url.query() {
         key.push('?');
@@ -61,11 +62,11 @@ async fn accept_server_version(
     }
     if !response.ok() {
         return Err(super::err(format!(
-            "GET {target} after an ETag conflict: HTTP {}",
+            "GET after an ETag conflict: HTTP {}",
             response.status
         )));
     }
-    let etag = required_etag(&target, response.etag.as_deref())?;
+    let etag = required_etag(response.etag.as_deref())?;
     let href = href.to_owned();
     let card = response.body;
     let parsed = Card::parse(card);
@@ -74,7 +75,7 @@ async fn accept_server_version(
         match parsed {
             Ok(card) => repo::carddav::apply_remote(&tx, book_id, &href, Some(&etag), &card)?,
             Err(error) => {
-                tracing::warn!(%href, %error, "unsupported CardDAV conflict version");
+                tracing::warn!(book_id, %error, "unsupported CardDAV conflict version");
                 repo::carddav::record_resource_error(
                     &tx,
                     book_id,
@@ -96,26 +97,85 @@ pub async fn sync_account(
     transport: &dyn Transport,
     account_id: i64,
 ) -> Result<bool> {
-    let mut changed = push_dirty(db, transport, account_id).await?;
-    let books = db
-        .read(move |conn| repo::carddav::list_addressbooks(conn, Some(account_id)))
+    let (kept, books, uploads) = db
+        .read(move |conn| {
+            let kept = repo::carddav::get_config(conn, account_id)?
+                .map(|config| config.home_set_url)
+                .filter(|home| !home.is_empty());
+            Ok((
+                kept,
+                repo::carddav::list_addressbooks(conn, Some(account_id))?,
+                repo::carddav::pending_uploads(conn, account_id)?,
+            ))
+        })
         .await?;
-    for book in books.into_iter().filter(|book| book.enabled) {
+    // The user's own first. A book in somebody else's home set that hangs or
+    // refuses the sign-in, while the server answers otherwise, leaves out
+    // only those beside it.
+    let is_own = |url: &str| kept.as_ref().is_none_or(|home| lies_in(url, home));
+    let (own, further): (Vec<_>, Vec<_>) = books
+        .into_iter()
+        .filter(|book| book.enabled)
+        .partition(|book| is_own(&book.url));
+    let (theirs, uploads): (Vec<_>, Vec<_>) = uploads
+        .into_iter()
+        .partition(|upload| further.iter().any(|book| book.id == upload.addressbook_id));
+    let mut changed = push(db, transport, uploads).await?;
+    let mut answered = !own.is_empty();
+    for book in own {
         changed |= sync_addressbook(db, transport, book.id, &book.url).await?;
+    }
+    let mut away: Vec<String> = Vec::new();
+    let mut failure = None;
+    for book in further {
+        let beside = resolve(&book.url, "..")?;
+        if away.contains(&beside) {
+            continue;
+        }
+        let uploads = theirs
+            .iter()
+            .filter(|upload| upload.addressbook_id == book.id)
+            .cloned()
+            .collect();
+        let synced = async {
+            let pushed = push(db, transport, uploads).await?;
+            Ok(pushed | sync_addressbook(db, transport, book.id, &book.url).await?)
+        }
+        .await;
+        match synced {
+            Ok(synced) => {
+                changed |= synced;
+                answered = true;
+            }
+            Err(error @ (CoreError::NeedsReauth | CoreError::Offline)) if answered => {
+                tracing::warn!(book_id = book.id, %error, "address book left out");
+                let name = book.display_name.unwrap_or_default();
+                failure.get_or_insert_with(|| super::err(format!("{name}: {error}")));
+                away.push(beside);
+            }
+            Err(error) => return Err(error),
+        }
     }
     if changed {
         bus.emit(CoreEvent::ContactsUpdated { account_id });
     }
-    Ok(changed)
+    failure.map_or(Ok(changed), Err)
 }
 
-/// Upload local changes. Google takes new contacts by POST to the address
-/// book's add-member URL (RFC 5995): a PUT lands at another address under
-/// another UID, which the next sync would bring back as a second contact.
+/// Send the local changes that wait up.
+#[cfg(test)]
 async fn push_dirty(db: &Db, transport: &dyn Transport, account_id: i64) -> Result<bool> {
-    let objects = db
+    let uploads = db
         .read(move |conn| repo::carddav::pending_uploads(conn, account_id))
         .await?;
+    push(db, transport, uploads).await
+}
+
+async fn push(
+    db: &Db,
+    transport: &dyn Transport,
+    objects: Vec<repo::carddav::PendingUpload>,
+) -> Result<bool> {
     let changed = !objects.is_empty();
     // Where each address book takes new contacts, asked once a run.
     let mut add_members = HashMap::<i64, Option<String>>::new();
@@ -134,10 +194,7 @@ async fn push_dirty(db: &Db, transport: &dyn Transport, account_id: i64) -> Resu
                 continue;
             }
             let etag = object.etag.as_deref().ok_or_else(|| {
-                super::err(format!(
-                    "cannot safely delete {} because the server supplied no ETag",
-                    object.href
-                ))
+                super::err("cannot safely delete a contact because the server supplied no ETag")
             })?;
             let headers = [("If-Match", etag)];
             let response = transport
@@ -161,7 +218,7 @@ async fn push_dirty(db: &Db, transport: &dyn Transport, account_id: i64) -> Resu
                         "CardDAV address book rejected DELETE; marking it read-only"
                     );
                 }
-                status => return Err(super::err(format!("DELETE {target}: HTTP {status}"))),
+                status => return Err(super::err(format!("DELETE: HTTP {status}"))),
             }
             continue;
         }
@@ -185,10 +242,7 @@ async fn push_dirty(db: &Db, transport: &dyn Transport, account_id: i64) -> Resu
         }
         let headers = if object.remote_exists {
             let etag = object.etag.as_deref().ok_or_else(|| {
-                super::err(format!(
-                    "cannot safely update {} because the server supplied no ETag",
-                    object.href
-                ))
+                super::err("cannot safely update a contact because the server supplied no ETag")
             })?;
             vec![("If-Match", etag)]
         } else {
@@ -219,10 +273,7 @@ async fn push_dirty(db: &Db, transport: &dyn Transport, account_id: i64) -> Resu
             continue;
         }
         if !response.ok() {
-            return Err(super::err(format!(
-                "PUT {target}: HTTP {}",
-                response.status
-            )));
+            return Err(super::err(format!("PUT: HTTP {}", response.status)));
         }
         let mut saved_body = body.clone();
         if response
@@ -250,9 +301,9 @@ async fn push_dirty(db: &Db, transport: &dyn Transport, account_id: i64) -> Resu
         let href = object.href.clone();
         record_upload(db, &object, href, body, saved_body, etag).await?;
         if missing_etag {
-            return Err(super::err(format!(
-                "server stored {target} but did not return its required ETag"
-            )));
+            return Err(super::err(
+                "server stored a contact but did not return its required ETag",
+            ));
         }
     }
     Ok(changed)
@@ -357,10 +408,7 @@ async fn post_new_contact(
         return Ok(());
     }
     if !response.ok() {
-        return Err(super::err(format!(
-            "POST {member_url}: HTTP {}",
-            response.status
-        )));
+        return Err(super::err(format!("POST: HTTP {}", response.status)));
     }
     let Some(location) = response
         .location
@@ -390,9 +438,9 @@ async fn post_new_contact(
     let missing_etag = etag.is_none();
     record_upload(db, object, href.clone(), body, saved_body, etag).await?;
     if missing_etag {
-        return Err(super::err(format!(
-            "server stored {href} but did not return its required ETag"
-        )));
+        return Err(super::err(
+            "server stored a contact but did not return its required ETag",
+        ));
     }
     Ok(())
 }
@@ -524,13 +572,13 @@ async fn sync_addressbook(
                     removed.push(href);
                 } else if !(200..300).contains(&item.status) {
                     return Err(super::err(format!(
-                        "sync-collection {href}: HTTP {}",
+                        "sync-collection: HTTP {} for a contact",
                         item.status
                     )));
                 } else if href.trim_end_matches('/') != collection_href.trim_end_matches('/') {
                     // iCloud lists the collection too, without its slash,
                     // and refuses a multiget that asks for it.
-                    let etag = required_etag(&href, item.etag.as_deref())?;
+                    let etag = required_etag(item.etag.as_deref())?;
                     remote.push((href, Some(etag)));
                 }
             }
@@ -584,11 +632,11 @@ async fn sync_addressbook(
             }
             if !(200..300).contains(&item.status) {
                 return Err(super::err(format!(
-                    "{listing} {href}: HTTP {}",
+                    "{listing}: HTTP {} for a contact",
                     item.status
                 )));
             }
-            let etag = required_etag(&href, item.etag.as_deref())?;
+            let etag = required_etag(item.etag.as_deref())?;
             remote.push((href, Some(etag)));
         }
         let remote_set = remote
@@ -735,7 +783,7 @@ async fn sync_addressbook(
                         &card,
                     )?,
                     Err(error) => {
-                        tracing::warn!(href = %item.href, %error, "unsupported CardDAV resource");
+                        tracing::warn!(book_id, %error, "unsupported CardDAV resource");
                         repo::carddav::record_resource_error(
                             &tx,
                             book_id,
@@ -981,7 +1029,7 @@ END:VCARD</address-data></prop><status>HTTP/1.1 200 OK</status></propstat></resp
                 "BEGIN:VCARD\nVERSION:3.0\nUID:temporary\nN:;;;;\nFN:Ada\nEMAIL:ada@example.test\nEND:VCARD",
             )?;
             let id = repo::contact_entries::save(conn, &record)?;
-            repo::carddav::attach_new_contact(conn, 1, id)?;
+            repo::carddav::attach_contact_made_here(conn, 1, id)?;
             Ok(())
         })
         .await
@@ -1087,6 +1135,23 @@ END:VCARD</address-data></prop><status>HTTP/1.1 200 OK</status></propstat></resp
         })
         .await
         .unwrap();
+        // A server version without an ETag fails, and the text leaves the
+        // contact's address out.
+        let untagged = MockTransport::new(vec![
+            DavResponse {
+                status: 412,
+                ..Default::default()
+            },
+            DavResponse {
+                status: 200,
+                ..Default::default()
+            },
+        ]);
+        let failed = push_dirty(&db, &untagged, 1).await;
+        assert_eq!(
+            failed.unwrap_err().to_string(),
+            "carddav error: a CardDAV contact has no required ETag"
+        );
         let transport = MockTransport::new(vec![
             DavResponse {
                 status: 412,
@@ -1148,11 +1213,10 @@ END:VCARD</address-data></prop><status>HTTP/1.1 200 OK</status></propstat></resp
         let state = r#"<d:multistatus xmlns:d="DAV:"><d:response><d:href>/books/me/default/</d:href><d:propstat><d:prop/><d:status>HTTP/1.1 200 OK</d:status></d:propstat></d:response></d:multistatus>"#;
         let failed = r#"<d:multistatus xmlns:d="DAV:"><d:response><d:href>/books/me/default/ada.vcf</d:href><d:status>HTTP/1.1 500 Server Error</d:status></d:response></d:multistatus>"#;
         let transport = MockTransport::new(vec![dav(state), dav(failed)]);
-        assert!(
-            sync_account(&db, &EventBus::new(), &transport, 1)
-                .await
-                .is_err()
-        );
+        let synced = sync_account(&db, &EventBus::new(), &transport, 1).await;
+        let error = synced.err().unwrap().to_string();
+        assert!(error.contains("HTTP 500"), "{error}");
+        assert!(!error.contains("/books/"), "{error}");
         let contacts = db
             .read(|conn| repo::contacts::list_records(conn, "", 10))
             .await

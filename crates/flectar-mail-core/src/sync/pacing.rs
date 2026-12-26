@@ -16,6 +16,7 @@
 use crate::error::{CoreError, LimitKind};
 use crate::models::{AccountSettings, CheckInterval, now_ms};
 use std::collections::{HashMap, HashSet, VecDeque};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 use std::time::Duration;
 use tokio::sync::{OwnedSemaphorePermit, Semaphore};
@@ -25,6 +26,9 @@ use tokio::time::Instant;
 const FAILURE_FIRST: Duration = Duration::from_secs(1);
 /// The longest wait after such failures.
 const FAILURE_MOST: Duration = Duration::from_secs(5 * 60);
+/// How soon after a failed try something that wants the server, such as a
+/// queued change or a check someone asks for, may have the next one.
+pub(crate) const SOONEST: Duration = Duration::from_secs(5);
 /// The longest wait before mail that couldn't reach its server is sent again.
 const SEND_MOST: Duration = Duration::from_secs(30);
 /// A message whose last try is longer ago than this starts over with the
@@ -142,6 +146,62 @@ impl Backoff {
     }
 }
 
+/// When a worker tries again after its server failed it. The waits grow as
+/// [`Backoff`]'s do. What wants the server meanwhile brings the next try
+/// forward, to [`SOONEST`] after the last at best, and such a try leaves the
+/// waits as they were: they grow with the time the server is away, not with
+/// how much there is to do. Only reaching the server starts them over.
+#[derive(Debug, Default)]
+pub(crate) struct Retry {
+    backoff: Backoff,
+    last: Option<FailedTry>,
+}
+
+#[derive(Debug, Clone, Copy)]
+struct FailedTry {
+    at: Instant,
+    /// When the next try is due, if nothing asks for one sooner.
+    due: Instant,
+    /// The server asked to wait.
+    limited: bool,
+}
+
+impl Retry {
+    /// The worker reached its server: the next failure starts over.
+    pub fn reset(&mut self) {
+        *self = Self::default();
+    }
+
+    /// A try failed with `error`. Returns when the next is due.
+    pub fn failed(&mut self, error: &CoreError) -> Instant {
+        self.failed_with(error, rand::random::<f64>())
+    }
+
+    /// As [`Retry::failed`], with `random` in `[0, 1)` choosing the spread.
+    fn failed_with(&mut self, error: &CoreError, random: f64) -> Instant {
+        let at = Instant::now();
+        let limited = matches!(error, CoreError::RateLimited { .. });
+        let due = match self.last {
+            // This try came before its time, so the wait it cut short goes on.
+            Some(last) if last.due > at && last.limited == limited => last.due.max(at + SOONEST),
+            _ => at + self.backoff.after_with(error, random).duration,
+        };
+        self.last = Some(FailedTry { at, due, limited });
+        due
+    }
+
+    /// Something wants the server before the next try, `planned` for then.
+    /// Returns when to try instead, which is now unless the last try failed
+    /// a moment ago.
+    pub fn sooner(&self, planned: Instant) -> Instant {
+        let now = Instant::now();
+        match self.last {
+            Some(last) => planned.min(now.max(last.at + SOONEST)),
+            None => now,
+        }
+    }
+}
+
 /// `first`, doubled `times` times, at most `most`.
 pub(crate) fn doubled(first: Duration, most: Duration, times: u32) -> Duration {
     first
@@ -244,6 +304,17 @@ pub struct Pace {
     accounts: Mutex<HashMap<i64, Arc<AccountPace>>>,
     /// When the last account started, and how many started with it.
     starts: Mutex<Option<(Instant, usize)>>,
+    /// How many accounts download message bodies ahead right now.
+    body_downloads: Arc<AtomicUsize>,
+}
+
+/// An account downloads message bodies ahead while this is held.
+pub(crate) struct BodyDownload(Arc<AtomicUsize>);
+
+impl Drop for BodyDownload {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::Relaxed);
+    }
 }
 
 impl std::fmt::Debug for Pace {
@@ -258,6 +329,17 @@ impl Pace {
             .entry(account_id)
             .or_insert_with(|| Arc::new(AccountPace::new()))
             .clone()
+    }
+
+    /// An account starts to download message bodies ahead.
+    pub(crate) fn start_body_download(&self) -> BodyDownload {
+        self.body_downloads.fetch_add(1, Ordering::Relaxed);
+        BodyDownload(Arc::clone(&self.body_downloads))
+    }
+
+    /// Whether an account downloads message bodies ahead right now.
+    pub(crate) fn bodies_download(&self) -> bool {
+        self.body_downloads.load(Ordering::Relaxed) > 0
     }
 
     /// The account was removed, or now uses another server.
@@ -658,6 +740,52 @@ mod tests {
         assert_eq!(waits, [1, 2, 4, 8, 16, 32, 64, 128, 256, 300, 300, 300]);
         backoff.reset();
         assert_eq!(backoff.after_with(&failure, 0.5).duration, FAILURE_FIRST);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_try_brought_forward_leaves_the_waits_as_they_were() {
+        let failure = CoreError::Network("connection refused".into());
+        let mut retry = Retry::default();
+        let start = Instant::now();
+        // Nothing failed yet, so whatever wants the server gets it at once.
+        assert_eq!(retry.sooner(start + Duration::from_secs(900)), start);
+        // Seven tries that each came when they were due.
+        for seconds in [1, 2, 4, 8, 16, 32, 64] {
+            let due = retry.failed_with(&failure, 0.5);
+            assert_eq!(due, Instant::now() + Duration::from_secs(seconds));
+            tokio::time::advance(Duration::from_secs(seconds)).await;
+        }
+        let due = retry.failed_with(&failure, 0.5);
+        let failed = Instant::now();
+        assert_eq!(due, failed + Duration::from_secs(128));
+
+        // A command has a try five seconds after the last at best, and what
+        // comes later gets no other.
+        assert_eq!(retry.sooner(due), failed + SOONEST);
+        tokio::time::advance(Duration::from_secs(3)).await;
+        assert_eq!(retry.sooner(due), failed + SOONEST);
+        // Ten commands in a minute, each of whose tries fails: the wait that
+        // was planned goes on.
+        for _ in 0..10 {
+            tokio::time::advance(Duration::from_secs(6)).await;
+            assert_eq!(retry.sooner(due), Instant::now());
+            assert_eq!(retry.failed_with(&failure, 0.5), due);
+        }
+        // Just before it ends, the next try leaves the server a moment too.
+        tokio::time::advance(due - Instant::now() - Duration::from_secs(1)).await;
+        let next = retry.failed_with(&failure, 0.5);
+        assert_eq!(next, Instant::now() + SOONEST);
+        // Once it is over, the next is as long as if nothing had asked.
+        tokio::time::advance(SOONEST).await;
+        let next = retry.failed_with(&failure, 0.5);
+        assert_eq!(next, Instant::now() + Duration::from_secs(256));
+
+        retry.reset();
+        assert_eq!(retry.sooner(next), Instant::now());
+        let next = retry.failed_with(&failure, 0.5);
+        assert_eq!(next, Instant::now() + FAILURE_FIRST);
+        // A command never puts a try off.
+        assert_eq!(retry.sooner(next), next);
     }
 
     #[test]

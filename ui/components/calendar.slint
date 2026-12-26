@@ -22,7 +22,7 @@ import { DialogBack } from "../dialog-back.slint";
 import { TabSwitcherButton } from "tab-overview.slint";
 import { TabsUi } from "tabs-ui.slint";
 import { DateTimeFields } from "date-time-fields.slint";
-import { HideOnScroll, SlidingBars } from "hide-on-scroll.slint";
+import { HideOnScroll, ListScrollbar, SlidingBars } from "hide-on-scroll.slint";
 import { PullToRefresh } from "pull-to-refresh.slint";
 import { Icons, PopoverSurface, PressSurface } from "../look.slint";
 
@@ -75,6 +75,9 @@ export component CalendarEvent inherits Rectangle {
     // there, so its rounded end is hidden. These move its text back in.
     in property <length> inset-left: 0px;
     in property <length> inset-top: 0px;
+    // Where the line for the current time crosses, if it does. It goes below
+    // the text: a title struck through is a cancelled event's.
+    in property <length> now-y: -1px;
     callback clicked;
 
     border-radius: LayoutMetrics.corner-base * 0.7;
@@ -90,6 +93,11 @@ export component CalendarEvent inherits Rectangle {
         width: 3px;
         height: parent.height;
         background: root.event-border-color;
+    }
+    if root.now-y >= 0px && root.now-y <= root.height : Rectangle {
+        y: root.now-y - 1px;
+        height: 2px;
+        background: AppTheme.accent;
     }
     event-title := Text {
         x: 9px + root.inset-left;
@@ -480,6 +488,9 @@ export component FunctionalCalendarView inherits Rectangle {
     in property <[CalendarBar]> week-bars: [];
     in property <int> week-lanes: 0;
     in property <[CalendarTimedBlock]> timed-blocks: [];
+    // The current time in minutes from midnight, or -1 while the week on
+    // screen is another one than today's.
+    in property <int> now-minutes: -1;
     // Every event on the selected date, for the phone's list under its month.
     in property <[CalendarEventRow]> selected-day-events: [];
     in property <[CalendarAgendaRow]> agenda-rows: [];
@@ -563,16 +574,20 @@ export component FunctionalCalendarView inherits Rectangle {
     // On phones the bars above the agenda slide away while the user scrolls
     // it down and come back as soon as they scroll it up. The agenda keeps
     // room for them above its first row and shows from below them, so the
-    // rows don't move. The month's grid stays put, and its bars with it.
-    private property <bool> bars-overlay: root.compact && root.view-mode == "agenda";
+    // rows don't move. The month's grid stays put, and its bars with it,
+    // unless the page is too low for the grid and an event below it, as on a
+    // phone held sideways. Then they scroll together, as the agenda does.
+    private property <bool> month-scrolls: root.compact && root.view-mode != "agenda"
+        && root.height - 116px - root.navigation-height < 378px;
+    private property <bool> bars-overlay: root.compact && (root.view-mode == "agenda" || root.month-scrolls);
     private property <length> bars-height: root.view-mode == "agenda" ? 160px : 112px;
     private property <length> bars-room: root.bars-overlay ? root.bars-height : 0px;
-    // The agenda's scroll, which goes away with it.
-    private property <length> agenda-content-y: 0px;
+    // The scroll of the agenda or the month, which goes away with it.
+    private property <length> page-content-y: 0px;
     bars-scroll := HideOnScroll {
         enabled: root.bars-overlay;
         bars-height: root.bars-height;
-        content-y: root.agenda-content-y;
+        content-y: root.page-content-y;
         keep-near-top: root.bars-room;
     }
 
@@ -600,6 +615,9 @@ export component FunctionalCalendarView inherits Rectangle {
     private property <bool> detail-event-editable: false;
     private property <bool> detail-event-deletable: false;
     private property <bool> detail-answerable: false;
+    private property <bool> detail-someone-elses: false;
+    private property <bool> detail-in-shared-calendar: false;
+    private property <bool> detail-cancelled: false;
     private property <bool> detail-removable: false;
     private property <string> detail-my-answer: "";
     private property <bool> detail-repeats: false;
@@ -631,14 +649,14 @@ export component FunctionalCalendarView inherits Rectangle {
     private property <length> day-list-x;
     private property <length> day-list-y;
     private property <length> day-list-width: min(320px, root.width - 16px);
-    private property <length> day-list-height: min(root.height - 16px, 58px + root.day-list-events.length * 56px);
+    private property <length> day-list-height: min(root.height - WindowChrome.end-inset - 16px, 58px + root.day-list-events.length * 56px);
 
     // List every event of a day, in a card over the day's cell at x, y.
     function show-day(title: string, events: [CalendarEventRow], x: length, y: length) {
         root.day-list-title = title;
         root.day-list-events = events;
         root.day-list-x = max(8px, min(x, root.width - root.day-list-width - 8px));
-        root.day-list-y = max(8px, min(y, root.height - root.day-list-height - 8px));
+        root.day-list-y = max(8px, min(y, root.height - WindowChrome.end-inset - root.day-list-height - 8px));
         day-list.show();
     }
 
@@ -669,6 +687,9 @@ export component FunctionalCalendarView inherits Rectangle {
         root.detail-event-editable = false;
         root.detail-event-deletable = false;
         root.detail-answerable = false;
+        root.detail-someone-elses = false;
+        root.detail-in-shared-calendar = false;
+        root.detail-cancelled = false;
         root.detail-removable = false;
         root.detail-my-answer = "";
         root.detail-repeats = false;
@@ -700,6 +721,9 @@ export component FunctionalCalendarView inherits Rectangle {
         root.detail-event-editable = event.editable;
         root.detail-event-deletable = event.deletable;
         root.detail-answerable = event.answerable;
+        root.detail-someone-elses = event.someone-elses;
+        root.detail-in-shared-calendar = event.in-shared-calendar;
+        root.detail-cancelled = root.cancelled(event);
         root.detail-removable = event.removable;
         root.detail-my-answer = event.rsvp-status;
         root.detail-repeats = event.recurrence != "" && event.recurrence-id != "";
@@ -713,14 +737,18 @@ export component FunctionalCalendarView inherits Rectangle {
         return event.answerable && event.rsvp-status == "";
     }
 
+    pure function cancelled(event: CalendarEventRow) -> bool {
+        return event.status == "CANCELLED" || event.status == "cancelled";
+    }
+
     // Declined, or cancelled by its organizer.
     pure function faded(event: CalendarEventRow) -> bool {
-        return event.rsvp-status == "DECLINED" || event.status == "CANCELLED" || event.status == "cancelled";
+        return event.rsvp-status == "DECLINED" || root.cancelled(event);
     }
 
     // How the event stands, as screen readers say it.
     pure function state(event: CalendarEventRow) -> string {
-        return event.status == "CANCELLED" || event.status == "cancelled" ? @tr("Cancelled")
+        return root.cancelled(event) ? @tr("Cancelled")
             : event.rsvp-status == "DECLINED" ? @tr("Declined")
             : root.pending(event) ? @tr("Not answered yet") : "";
     }
@@ -749,6 +777,10 @@ export component FunctionalCalendarView inherits Rectangle {
     // Ten hours fill the window, as with one lane of all-day events; the
     // rest of the day scrolls.
     private property <length> hour-height: max(36px, (root.height - root.grid-top) / 10);
+    // The line for the current time. Its dot stays whole at midnight.
+    private property <bool> now-shown: root.now-minutes >= 0;
+    private property <length> now-dot: 8px;
+    private property <length> now-y: clamp(root.now-minutes / 60 * root.hour-height, root.now-dot / 2, 24 * root.hour-height - root.now-dot / 2);
     // The all-day strip stacks up to three lanes. A busier week shows two
     // and "+N more" on the days with others.
     private property <length> strip-bar-height: root.all-day-height - 6px;
@@ -993,6 +1025,31 @@ export component FunctionalCalendarView inherits Rectangle {
                     Text { visible: index > 0; x: 10px - root.time-gutter; y: -self.height / 2; width: root.time-gutter - 20px; height: max(16px, self.preferred-height); text: hour; color: root.muted-color; font-size: TypeScale.caption; horizontal-alignment: right; vertical-alignment: center; }
                 }
                 for marker in [0, 1, 2, 3, 4, 5, 6, 7] : Rectangle { x: root.time-gutter + marker * root.column-width; width: 1px; height: 24 * root.hour-height; background: root.subtle-border-color; }
+                // The current time: thin over the week, and thicker over today.
+                // The events there draw it below their text.
+                if root.now-shown : Rectangle {
+                    x: root.time-gutter;
+                    y: root.now-y - 0.5px;
+                    width: 7 * root.column-width;
+                    height: 1px;
+                    background: ControlMetrics.contrast ? root.accent-color : root.accent-color.with-alpha(0.5);
+                }
+                for day[index] in root.week-days : Rectangle {
+                    visible: root.now-shown && day.is-today;
+                    x: root.time-gutter + index * root.column-width;
+                    y: root.now-y - 1px;
+                    width: root.column-width;
+                    height: 2px;
+                    background: root.accent-color;
+                    Rectangle {
+                        x: -self.width / 2;
+                        y: (parent.height - self.height) / 2;
+                        width: root.now-dot;
+                        height: root.now-dot;
+                        border-radius: self.height / 2;
+                        background: root.accent-color;
+                    }
+                }
                 for block in root.timed-blocks : CalendarEvent {
                     private property <length> lane-width: (root.column-width - 10px) / block.lanes;
                     // The box keeps a readable size, as the layout placed it.
@@ -1014,6 +1071,7 @@ export component FunctionalCalendarView inherits Rectangle {
                     event-border-color: root.event-color(block.event);
                     title-color: root.title-color;
                     detail-color: root.secondary-color;
+                    now-y: root.now-shown && root.week-days[block.column].is-today ? root.now-y - self.y : -1px;
                     clicked => { root.show-event(block.event); }
                 }
             }
@@ -1186,21 +1244,48 @@ export component FunctionalCalendarView inherits Rectangle {
             }
         }
         }
-        // Above the navigation. Pulling the month down from the top of its
-        // agenda checks the calendars.
-        if root.view-mode != "agenda": PullToRefresh {
+        // Above the navigation, or where it scrolls, under it and from below
+        // the bars.
+        if root.view-mode != "agenda": Rectangle {
             accessible-role: tab-panel;
             accessible-label: compact-view-tabs.labels[0];
-            y: 116px;
+            y: root.month-scrolls ? bars-scroll.bars-cover : 116px;
             width: parent.width;
-            height: max(0px, parent.height - 116px - root.end-cover);
-            at-top: agenda-scroll.content-y >= -1px;
+            height: max(0px, parent.height - self.y - (root.month-scrolls ? 0px : root.end-cover));
+            clip: true;
+
+        // Pulling the month down from its top checks the calendars.
+        PullToRefresh {
+            y: root.month-scrolls ? -bars-scroll.bars-cover : 0px;
+            width: parent.width;
+            height: root.month-scrolls ? root.height : parent.height;
+            top-inset: root.bars-room;
+            at-top: month-scroll.content-y >= -1px && agenda-scroll.content-y >= -1px;
             refreshing: root.refreshing;
             refresh => { root.refresh(); }
+        month-scroll := ScrollView {
+            // The month starts below the bars that go over it.
+            property <length> top: root.month-scrolls ? 116px : 0px;
+            // The end of its scroll. Slint leaves an offset past it where it is
+            // if another scroll shares it, as the scrollbar below does. That
+            // is so once the phone stands upright again, or for a day with
+            // fewer events.
+            property <length> end: min(0px, self.visible-height - self.content-height);
+            width: parent.width;
+            height: parent.height;
+            content-width: self.visible-width;
+            content-height: root.month-scrolls ? agenda-scroll.y + agenda-scroll.height + root.navigation-height : self.visible-height;
+            horizontal-scrollbar-policy: always-off;
+            vertical-scrollbar-policy: always-off;
+            mouse-drag-pan-enabled: true;
+            init => { root.page-content-y = self.content-y; }
+            changed content-y => { root.page-content-y = self.content-y; }
+            changed end => { self.content-y = max(self.content-y, self.end); }
+            scrolled => { bars-scroll.user-scrolled(); }
         Rectangle {
             x: 8px;
-            y: 0px;
-            width: parent.width - 16px;
+            y: month-scroll.top;
+            width: month-scroll.width - 16px;
             height: 264px;
             for name[index] in root.weekday-initials : Text {
                 x: index * parent.width / 7;
@@ -1244,19 +1329,19 @@ export component FunctionalCalendarView inherits Rectangle {
             }
         }
 
-        Rectangle { x: 14px; y: 270px; width: parent.width - 28px; height: 1px; background: root.subtle-border-color; }
-        Text { x: 16px; y: 278px; width: parent.width - 32px; height: 28px; text: @tr("Agenda · {}", root.selected-date-label); color: root.secondary-color; font-size: TypeScale.secondary; font-weight: 700; vertical-alignment: center; }
+        Rectangle { x: 14px; y: month-scroll.top + 270px; width: month-scroll.width - 28px; height: 1px; background: root.subtle-border-color; }
+        Text { x: 16px; y: month-scroll.top + 278px; width: month-scroll.width - 32px; height: 28px; text: @tr("Agenda · {}", root.selected-date-label); color: root.secondary-color; font-size: TypeScale.secondary; font-weight: 700; vertical-alignment: center; }
 
         // From side to side, so that a finger beside the events scrolls them too.
         agenda-scroll := ScrollView {
             x: 0px;
-            y: 306px;
-            width: parent.width;
-            height: max(0px, parent.height - 314px);
+            y: month-scroll.top + 306px;
+            width: month-scroll.width;
+            height: root.month-scrolls ? events.preferred-height : max(0px, month-scroll.height - 314px);
             content-width: self.visible-width;
             horizontal-scrollbar-policy: always-off;
             mouse-drag-pan-enabled: true;
-            VerticalBox {
+            events := VerticalBox {
                 width: agenda-scroll.visible-width;
                 padding-left: 16px;
                 padding-right: 12px;
@@ -1287,6 +1372,19 @@ export component FunctionalCalendarView inherits Rectangle {
                     Text { x: 20px; width: parent.width - 40px; height: parent.height; text: @tr("No events for this date"); color: root.muted-color; font-size: TypeScale.body; horizontal-alignment: center; vertical-alignment: center; }
                 }
             }
+        }
+        }
+        // The month's scrollbar, clear of the bars and the navigation.
+        ListScrollbar {
+            visible: root.month-scrolls;
+            x: parent.width - self.width;
+            y: bars-scroll.bars-cover;
+            height: max(0px, parent.height - self.y - root.end-cover);
+            list-content-height: month-scroll.content-height;
+            list-visible-height: month-scroll.visible-height;
+            content-y <=> month-scroll.content-y;
+            scrolled => { bars-scroll.user-scrolled(); }
+        }
         }
         }
     }
@@ -1323,8 +1421,8 @@ export component FunctionalCalendarView inherits Rectangle {
         bottom-room: root.navigation-height;
         top-cover: root.bars-overlay ? bars-scroll.bars-cover : 0px;
         bottom-cover: root.navigation-cover;
-        init => { root.agenda-content-y = self.scroll-offset; }
-        changed scroll-offset => { root.agenda-content-y = self.scroll-offset; }
+        init => { root.page-content-y = self.scroll-offset; }
+        changed scroll-offset => { root.page-content-y = self.scroll-offset; }
         scrolled => { bars-scroll.user-scrolled(); }
         private property <bool> editor-open: root.editor-open;
         changed editor-open => {
@@ -1458,6 +1556,8 @@ export component FunctionalCalendarView inherits Rectangle {
         editable: root.detail-event-editable;
         deletable: root.detail-event-deletable;
         answerable: root.detail-answerable;
+        someone-elses: root.detail-someone-elses;
+        cancelled: root.detail-cancelled;
         removable: root.detail-removable;
         my-answer: root.detail-my-answer;
         repeats: root.detail-repeats;
@@ -1493,6 +1593,7 @@ export component FunctionalCalendarView inherits Rectangle {
         title: root.detail-repeats ? @tr("Delete a repeating event?") : @tr("Delete this event?");
         description: root.detail-repeats
             ? @tr("Delete only this event, or every event in the series?")
+            : root.detail-in-shared-calendar ? @tr("This event will be removed from the shared calendar.")
             : @tr("This event will be removed from your calendar.");
         detail: @tr("This action cannot be undone.");
         confirm-label: root.detail-repeats ? @tr("Delete this event") : @tr("Delete event");

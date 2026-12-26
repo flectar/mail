@@ -102,7 +102,6 @@ slint::slint! {
         in-out property <bool> text-mode <=> ReaderUi.text_mode;
         in-out property <bool> source-mode <=> ReaderUi.source_mode;
         in-out property <int> checked-count: 0;
-        in-out property <bool> trash: false;
         in-out property <bool> draft: false;
         in-out property <bool> reader-empty: false;
         in-out property <bool> replacing: false;
@@ -139,7 +138,6 @@ slint::slint! {
             compact: root.compact;
             search_query <=> root.query;
             selection-count: root.checked-count;
-            trash_view: root.trash;
             has_selected: !root.reader-empty;
             replacing: root.replacing;
             surface: AppTheme.surface;
@@ -1060,14 +1058,38 @@ fn mail_shortcuts_act_on_what_has_focus() {
     chord(ui.window(), Key::Shift, "A");
     assert!(take().is_empty(), "Shift+A is not Archive");
 
-    ui.set_trash(true);
+    // Mail with nothing to archive keeps the cursor, and that isn't refused.
+    let refused = Rc::new(Cell::new(false));
+    let told = refused.clone();
+    ui.global::<MailLimitsUi>()
+        .on_refused(move || told.set(true));
+    archives_nothing(&ui, true);
+    key(ui.window(), "a");
+    assert!(take().is_empty());
+    assert_eq!(selected.get(), 2);
+    assert!(!refused.get());
+    archives_nothing(&ui, false);
+
+    put_in_trash(&ui, true);
     selected.set(-1);
     key(ui.window(), Key::Delete);
     assert_eq!(take(), [(2, "delete_permanently".to_owned())]);
     assert_eq!(selected.get(), -1, "the cursor waits for the confirmation");
-    ui.set_trash(false);
 
+    // Together with mail that isn't in Trash, checked rows go there.
     ui.set_checked_count(2);
+    key(ui.window(), Key::Delete);
+    assert_eq!(take(), [(-1, "trash".to_owned())]);
+    let limits = ui.global::<MailLimitsUi>();
+    limits.set_checked(MailLimits {
+        deletes_for_good: true,
+        ..Default::default()
+    });
+    key(ui.window(), Key::Delete);
+    assert_eq!(take(), [(-1, "delete_permanently".to_owned())]);
+    limits.set_checked(MailLimits::default());
+    put_in_trash(&ui, false);
+
     key(ui.window(), "a");
     assert_eq!(
         take(),
@@ -1120,6 +1142,26 @@ fn mail_shortcuts_act_on_what_has_focus() {
     assert_eq!(searched.borrow().as_str(), "d");
 }
 
+/// Whether the listed mail is in Trash.
+fn archives_nothing(ui: &MailViewKeyboardHarness, nothing: bool) {
+    let entries = ui.get_entries();
+    let entries = entries.iter().map(|mut entry| {
+        entry.email.limits.archives_nothing = nothing;
+        entry.email.limits.no_archive = nothing;
+        entry
+    });
+    ui.set_entries(ModelRc::new(VecModel::from_iter(entries)));
+}
+
+fn put_in_trash(ui: &MailViewKeyboardHarness, in_trash: bool) {
+    let entries = ui.get_entries();
+    let entries = entries.iter().map(|mut entry| {
+        entry.email.limits.deletes_for_good = in_trash;
+        entry
+    });
+    ui.set_entries(ModelRc::new(VecModel::from_iter(entries)));
+}
+
 /// Mail that a shared mailbox's folder keeps stays under the cursor, and the
 /// app says why nothing happened.
 #[test]
@@ -1165,10 +1207,10 @@ fn keys_leave_mail_where_its_folder_keeps_it() {
     assert_eq!(refused.get(), 2);
     assert_eq!(selected.get(), -1, "the cursor stays on its row");
     // It may go to Spam, and from Trash it's for good, which this one allows.
-    ui.set_trash(true);
+    put_in_trash(&ui, true);
     key(ui.window(), Key::Delete);
     assert_eq!(take(), [(1, "delete_permanently".to_owned())]);
-    ui.set_trash(false);
+    put_in_trash(&ui, false);
     key(ui.window(), "j");
     assert_eq!(take(), [(1, "spam".to_owned())]);
     assert_eq!(selected.get(), 2);
