@@ -176,7 +176,8 @@ async fn mail_that_is_refused_holds_no_other_back() {
     execute_actions(&ctx, &config, &mock.connected)
         .await
         .unwrap();
-    assert_eq!(sizes(&mock, "update"), [4]);
+    // The one that is refused goes again by itself.
+    assert_eq!(sizes(&mock, "update"), [4, 1]);
     for ((id, before), moved) in mail.into_iter().zip(moves) {
         let mut after = match id {
             "locked" => before.to_vec(),
@@ -193,10 +194,15 @@ async fn mail_that_is_refused_holds_no_other_back() {
 
 /// A label the server refuses takes no star or read mark with it (#1514).
 /// What was refused goes again in parts, all in one more request, and the
-/// other mail doesn't.
+/// other mail doesn't. Where the server may mean another message, each label
+/// goes by itself in a third.
 #[tokio::test]
 async fn a_refused_label_leaves_the_star_and_the_read_mark() {
-    for error in ["tooManyKeywords", "invalidProperties", "forbidden"] {
+    for (error, one_by_one) in [
+        ("tooManyKeywords", &[][..]),
+        ("invalidProperties", &[]),
+        ("forbidden", &[1, 1, 1]),
+    ] {
         let server = MockJmap {
             refuse_keyword: Some(("work", error)),
             ..MockJmap::default()
@@ -223,9 +229,11 @@ async fn a_refused_label_leaves_the_star_and_the_read_mark() {
         }
         let requests = mock.calls("request").len();
         run_due(&ctx, &config, &mock).await;
-        assert_eq!(mock.calls("request").len(), requests + 2, "{error}");
+        let asked = 2 + usize::from(!one_by_one.is_empty());
+        assert_eq!(mock.calls("request").len(), requests + asked, "{error}");
         // The stars, the labels and the read marks of the three.
-        assert_eq!(sizes(&mock, "update"), [6, 3, 3, 3], "{error}");
+        let expected = [&[6, 3, 3, 3][..], one_by_one].concat();
+        assert_eq!(sizes(&mock, "update"), expected, "{error}");
         let waiting = [("done".to_owned(), 12), ("pending".to_owned(), 3)];
         assert_eq!(states(&ctx).await, waiting, "{error}");
         let marked = json!({"$flagged": true, "$seen": true});
@@ -316,16 +324,18 @@ async fn what_failed_together_goes_again_in_smaller_parts() {
 }
 
 /// When another device changes a message at that moment, Stalwart refuses all
-/// that is in the request. So mail is only given up once it went alone.
+/// that is in the call. So each goes again at once in a call of its own, all of
+/// them in one request.
 #[tokio::test]
 async fn mail_refused_along_with_other_mail_goes_again() {
-    for (kind, mailbox, change, after) in [
-        (ActionKind::Archive, INBOX, "update", &[ARCHIVE][..]),
-        (ActionKind::DeletePermanently, TRASH, "destroy", &[][..]),
+    // A deletion that goes through leaves the mail in another state than the
+    // next ones ask for, so these wait for the next try.
+    for (kind, mailbox, change, waiting, after) in [
+        (ActionKind::Archive, INBOX, "update", 0, &[ARCHIVE][..]),
+        (ActionKind::DeletePermanently, TRASH, "destroy", 3, &[][..]),
     ] {
         let trouble = Arc::<std::sync::Mutex<Option<Trouble>>>::default();
         let server = MockJmap {
-            max_objects_in_get: 40,
             trouble: trouble.clone(),
             ..MockJmap::default()
         };
@@ -333,13 +343,12 @@ async fn mail_refused_along_with_other_mail_goes_again() {
         for id in &ids {
             act(&ctx, id, kind, NOWHERE).await;
         }
-        *trouble.lock().unwrap() = Some(Trouble::Refused);
-        for _ in 0..MAX_REFUSALS {
-            retry_now(&ctx).await;
-            run_due(&ctx, &config, &mock).await;
-        }
-        assert_eq!(sizes(&mock, change), [4, 4, 2, 2], "{kind:?}");
-        assert_eq!(states(&ctx).await, [("pending".to_owned(), 4)], "{kind:?}");
+        *trouble.lock().unwrap() = Some(Trouble::Conflict);
+        run_due(&ctx, &config, &mock).await;
+        assert_eq!(sizes(&mock, change), [4, 1, 1, 1, 1], "{kind:?}");
+        let mut expected = vec![("done".to_owned(), 4 - waiting)];
+        expected.extend((waiting > 0).then(|| ("pending".to_owned(), waiting)));
+        assert_eq!(states(&ctx).await, expected, "{kind:?}");
         *trouble.lock().unwrap() = None;
         retry_now(&ctx).await;
         run_due(&ctx, &config, &mock).await;
@@ -350,6 +359,74 @@ async fn mail_refused_along_with_other_mail_goes_again() {
         }
         mock.task.abort();
     }
+}
+
+/// Ten messages that the server refuses to change are back as soon as one is:
+/// with the second try, after a few seconds (#1601).
+#[tokio::test]
+async fn mail_refused_together_is_back_with_the_second_try() {
+    for (kind, mailbox) in [
+        (ActionKind::Archive, INBOX),
+        (ActionKind::Star, INBOX),
+        (ActionKind::DeletePermanently, TRASH),
+    ] {
+        let server = MockJmap {
+            trouble: Arc::new(std::sync::Mutex::new(Some(Trouble::Refused))),
+            ..MockJmap::default()
+        };
+        let (_dir, ctx, config, mock, ids) = many(server, 10, mailbox).await;
+        let places = mock.places.lock().unwrap().clone();
+        for id in &ids {
+            act(&ctx, id, kind, NOWHERE).await;
+        }
+        let requests = mock.calls("request").len();
+        run_due(&ctx, &config, &mock).await;
+        // A deletion asks where the mail is before each.
+        let asks = if mailbox == TRASH { 4 } else { 2 };
+        assert_eq!(mock.calls("request").len(), requests + asks, "{kind:?}");
+        assert_eq!(states(&ctx).await, [("pending".to_owned(), 10)], "{kind:?}");
+        let wait = ctx.db.read(|conn| {
+            let last = "SELECT MAX(not_before) FROM pending_actions";
+            Ok(conn.query_row(last, [], |row| row.get::<_, i64>(0))? - now_ms())
+        });
+        assert!(wait.await.unwrap() <= 5_000, "{kind:?}");
+
+        retry_now(&ctx).await;
+        run_due(&ctx, &config, &mock).await;
+        assert_eq!(states(&ctx).await, [("failed".to_owned(), 10)], "{kind:?}");
+        assert_eq!(*mock.places.lock().unwrap(), places, "{kind:?}");
+        for id in &ids {
+            assert_eq!(here(&ctx, id).await, [mailbox], "{kind:?} of {id}");
+        }
+        let starred = "SELECT COUNT(*) FROM messages WHERE is_starred";
+        let starred = ctx
+            .db
+            .read(move |conn| Ok(conn.query_row(starred, [], |row| row.get::<_, i64>(0))?));
+        assert_eq!(starred.await.unwrap(), 0, "{kind:?}");
+        mock.task.abort();
+    }
+}
+
+/// Once the server is busy, it isn't asked for one message after the other.
+#[tokio::test]
+async fn a_busy_server_is_not_asked_for_each_message() {
+    let server = MockJmap {
+        max_objects_in_get: 40,
+        trouble: Arc::new(std::sync::Mutex::new(Some(Trouble::ConflictThenBusy))),
+        ..MockJmap::default()
+    };
+    let (_dir, ctx, config, mock, ids) = many(server, 40, INBOX).await;
+    for id in &ids {
+        act(&ctx, id, ActionKind::Archive, NOWHERE).await;
+    }
+    let requests = mock.calls("request").len();
+    run_due(&ctx, &config, &mock).await;
+    // A request takes 16 calls, one of which asks where the mail is then.
+    let sizes = sizes(&mock, "update");
+    assert_eq!((sizes[0], &sizes[1..]), (40, &[1; 15][..]));
+    assert_eq!(mock.calls("request").len(), requests + 2);
+    assert_eq!(states(&ctx).await, [("pending".to_owned(), 40)]);
+    mock.task.abort();
 }
 
 /// Each turn gets further, even one whose time is over as it starts, and says

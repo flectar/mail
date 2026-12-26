@@ -1,13 +1,15 @@
-//! The log on computers (#1262), so that someone whose account doesn't connect
-//! has something to send. Warnings and errors go to the terminal, and what the
+//! The log (#1262), so that someone whose account doesn't connect has something
+//! to send. On computers, warnings and errors go to the terminal, and what the
 //! app does as well into a file, `Paths::log_dir` says where. Settings copies
-//! the file's end under About. `RUST_LOG` sets another level for both.
+//! the file's end under About. `RUST_LOG` sets another level for both. Phones
+//! have a log of the system's instead, which takes all of it (#1624).
 //!
 //! People send the log to others, so it holds nothing of theirs: no password,
 //! address, subject, file name or server's answer. A value is written only if
 //! it is a number or yes or no, if its field is one of [`OWN_WORDS`], or as
-//! what `log_words` knows of an error. Events of libraries are left out at any
-//! level, since those can write whole messages and headers.
+//! what `log_words` knows of an error. A failure told in the window comes with
+//! the text's own words, without what goes into them. Events of libraries are
+//! left out at any level, since those can write whole messages and headers.
 
 use chrono::{DateTime, SecondsFormat, TimeDelta, Utc};
 use flectar_mail_core::log_words;
@@ -48,7 +50,12 @@ const REMEMBERED: usize = 16;
 const PANIC_WAIT: Duration = Duration::from_millis(100);
 
 /// The crates whose events the log takes.
-const OWN_CRATES: &[&str] = &["flectar_mail", "flectar_mail_core"];
+const OWN_CRATES: &[&str] = &[
+    "flectar_mail",
+    "flectar_mail_core",
+    "flectar_mail_android",
+    "flectar_mail_ohos",
+];
 /// Fields that hold a word of the app's own, such as an action's kind. They are
 /// written as they are, so never put anything of the user's or a server's into
 /// one, such as a folder's or a file's name. Any other field's text is dropped.
@@ -106,6 +113,33 @@ pub(crate) fn install() {
     }));
 }
 
+/// Log to a phone's system log from here on, where `say` writes a line.
+#[cfg(mobile)]
+pub fn log_to_system(say: fn(&str)) {
+    let layer = system_layer(say, cfg!(debug_assertions));
+    if tracing::subscriber::set_global_default(tracing_subscriber::registry().with(layer)).is_ok() {
+        started();
+    }
+}
+
+#[cfg(any(mobile, test))]
+fn system_layer(say: impl Fn(&str) + Send + Sync + 'static, in_full: bool) -> LogLayer {
+    let levels = Targets::new().with_default(LevelFilter::INFO);
+    let say = move |text: &str| text.lines().for_each(&say);
+    LogLayer::new(Arc::default(), Box::new(say), Some(levels), in_full)
+}
+
+/// What a phone's system log may hold of a panic, which is its place. Its
+/// message can hold anything, so only a debug build tells it.
+#[cfg(mobile)]
+pub fn said_of_panic(info: &std::panic::PanicHookInfo<'_>) -> String {
+    if cfg!(debug_assertions) {
+        return info.to_string();
+    }
+    info.location()
+        .map_or_else(|| "an unknown place".to_owned(), place_of)
+}
+
 /// Write the log to files in `dir` as well. A launch that only hands over to
 /// the running app doesn't. A folder that can't be written to leaves the terminal.
 pub(crate) fn keep(dir: Option<PathBuf>) {
@@ -113,6 +147,10 @@ pub(crate) fn keep(dir: Option<PathBuf>) {
         return;
     };
     lock(log).files = Some(LogFiles::new(dir));
+    started();
+}
+
+fn started() {
     tracing::info!(
         version = env!("CARGO_PKG_VERSION"),
         system = std::env::consts::OS,
@@ -176,7 +214,7 @@ fn panicked(log: &Mutex<Log>, place: &std::panic::Location<'_>) {
     let Some(mut log) = lock_within(log, PANIC_WAIT) else {
         return;
     };
-    let text = format!("panic at {}:{}", in_crate(place.file()), place.line());
+    let text = format!("panic at {}", place_of(place));
     let terminal = log.write(
         Line {
             level: Level::ERROR,
@@ -189,6 +227,10 @@ fn panicked(log: &Mutex<Log>, place: &std::panic::Location<'_>) {
     );
     drop(log);
     to_stderr(&terminal);
+}
+
+fn place_of(place: &std::panic::Location<'_>) -> String {
+    format!("{}:{}", in_crate(place.file()), place.line())
 }
 
 /// The log, unless it stays locked for `wait`. Another thread writes its line
@@ -211,6 +253,13 @@ fn lock_within(log: &Mutex<Log>, wait: Duration) -> Option<MutexGuard<'_, Log>> 
 /// the machine that built the app.
 fn in_crate(file: &str) -> String {
     let file = file.replace('\\', "/");
+    // A phone's crate is a workspace of its own, so Cargo gives the compiler
+    // the whole path of the app's and the core's files.
+    let own = env!("CARGO_MANIFEST_DIR").replace('\\', "/");
+    let file = file
+        .strip_prefix(&own)
+        .and_then(|inside| inside.strip_prefix('/'))
+        .unwrap_or(&file);
     let absolute = file.starts_with('/') || file.as_bytes().get(1) == Some(&b':');
     // Where Cargo and the compiler keep the sources of others, with the
     // number of folders before the crate's own: a registry's name, a
@@ -229,7 +278,7 @@ fn in_crate(file: &str) -> String {
     if absolute || file.contains("..") {
         return file.rsplit('/').next().unwrap_or_default().to_owned();
     }
-    file.strip_prefix("crates/").unwrap_or(&file).to_owned()
+    file.strip_prefix("crates/").unwrap_or(file).to_owned()
 }
 
 struct LogLayer {
@@ -284,6 +333,7 @@ impl<S: Subscriber> Layer<S> for LogLayer {
         let (terminal, file) = self.outputs(metadata);
         let mut said = Said {
             by_the_log: metadata.target() == module_path!(),
+            by_the_window: metadata.target() == "flectar_mail::ui_message",
             message: String::new(),
             fields: String::new(),
             full: self.in_full.then(String::new),
@@ -306,6 +356,8 @@ impl<S: Subscriber> Layer<S> for LogLayer {
 struct Said {
     /// Whether the event is one of this file's.
     by_the_log: bool,
+    /// Whether `ui_message` tells of a failure, in a text of the app's own.
+    by_the_window: bool,
     message: String,
     fields: String,
     /// All of it, for a terminal that may show that.
@@ -366,6 +418,8 @@ impl Visit for Said {
         // The start's line names the app's version and the system it is for.
         if self.by_the_log && matches!(field.name(), "version" | "system" | "architecture") {
             self.number(field, &value);
+        } else if self.by_the_window && field.name() == "text" {
+            self.number(field, &format_args!("{value:?}"));
         } else {
             self.text(field, &value, value);
         }
@@ -698,6 +752,23 @@ pub(crate) mod tests {
         }
     }
 
+    /// What a phone's system log gets from `events`.
+    fn logged_by_system(in_full: bool, events: impl FnOnce()) -> String {
+        let lines = Arc::new(Mutex::new(String::new()));
+        let say = {
+            let lines = Arc::clone(&lines);
+            move |line: &str| {
+                assert!(!line.is_empty() && !line.contains('\n'), "{line:?}");
+                let mut lines = lines.lock().unwrap();
+                lines.push_str(line);
+                lines.push('\n');
+            }
+        };
+        let layer = system_layer(say, in_full);
+        tracing::subscriber::with_default(tracing_subscriber::registry().with(layer), events);
+        std::mem::take(&mut *lines.lock().unwrap())
+    }
+
     /// Every way a value can come into an event, with everything that must
     /// stay out of a log people send to others.
     #[test]
@@ -729,7 +800,8 @@ pub(crate) mod tests {
             }
         };
         let (terminal, file) = logged(None, false, events);
-        for log in [&terminal, &file] {
+        let system = logged_by_system(false, events);
+        for log in [&terminal, &file, &system] {
             assert!(log.lines().count() > 8);
             assert!(log.contains("timed out"));
             for secret in SECRETS {
@@ -739,10 +811,12 @@ pub(crate) mod tests {
                 assert!(!log.contains(part), "{part} in {log}");
             }
         }
-        // The one who built the app sees all of it, on the terminal alone.
+        // The one who built the app sees all of it, though never in the file.
         let (terminal, file) = logged(None, true, events);
+        let system = logged_by_system(true, events);
         for secret in SECRETS {
             assert!(terminal.contains(secret), "{secret}");
+            assert!(system.contains(secret), "{secret}");
             assert!(!file.contains(secret), "{secret}");
         }
     }
@@ -775,6 +849,35 @@ pub(crate) mod tests {
         );
     }
 
+    /// The system's log takes what the app does as well, which only the file
+    /// does on computers, and the events of the phones' own crates.
+    #[test]
+    fn a_phones_log_holds_what_the_file_holds() {
+        let log = logged_by_system(false, || {
+            tracing::info!(account_id = 3, "receive: connected");
+            tracing::warn!(target: "flectar_mail_android::proxy", "a phone's");
+            tracing::warn!(target: "flectar_mail_ohos", "another phone's");
+            tracing::error!(target: "h2::codec", "a library's");
+            tracing::debug!("nobody asked");
+        });
+        assert_eq!(log.lines().count(), 3, "{log}");
+        assert!(log.contains("INFO  flectar_mail::app_log::tests:"), "{log}");
+        assert!(log.contains("receive: connected account_id=3"), "{log}");
+        assert!(log.contains("WARN  flectar_mail_android::proxy:"), "{log}");
+        assert!(log.contains("WARN  flectar_mail_ohos:"), "{log}");
+    }
+
+    /// A phone's crate with a subscriber of its own could log everything.
+    #[test]
+    fn the_phones_log_through_this_file_alone() {
+        for phone in ["android", "ohos/mail", "ohos/backend"] {
+            let manifest = format!("{}/platform/{phone}/Cargo.toml", env!("CARGO_MANIFEST_DIR"));
+            let manifest = fs::read_to_string(manifest).unwrap();
+            assert!(manifest.contains("[dependencies]"), "{phone}");
+            assert!(!manifest.contains("tracing-subscriber"), "{phone}");
+        }
+    }
+
     /// The form's message is gone with the form, so nothing else would tell.
     #[test]
     fn an_account_that_could_not_be_set_up_leaves_a_line() {
@@ -802,6 +905,121 @@ pub(crate) mod tests {
         assert!(
             closed.ends_with("error=\"imap, closed before the IMAP greeting\"\n"),
             "{closed}"
+        );
+    }
+
+    /// Where the app's own code logs what the window tells of a failure, with
+    /// the text it gives there.
+    fn failures_told(dir: &Path, told: &mut Vec<String>) {
+        for entry in fs::read_dir(dir).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                failures_told(&path, told);
+                continue;
+            }
+            if path.extension().is_none_or(|extension| extension != "rs")
+                || path.ends_with("app_log.rs")
+                || path.ends_with("ui_message.rs")
+            {
+                continue;
+            }
+            let source = fs::read_to_string(&path).unwrap();
+            // Its texts for OpenPGP keys are named in the test below.
+            assert!(
+                !source.contains("log_failure") || path.ends_with("account_mail_preferences.rs"),
+                "use `failed` of `UiMessage` in {}, or name the texts in the test",
+                path.display()
+            );
+            for (_, rest) in source
+                .match_indices(concat!("UiMessage::", "failed("))
+                .map(|(at, call)| source.split_at(at + call.len()))
+            {
+                let text = rest.trim_start().strip_prefix('"');
+                let text = text.and_then(|text| text.split_once('"'));
+                let (text, _) = text.unwrap_or_else(|| panic!("no text in {}", path.display()));
+                told.push(text.to_owned());
+            }
+        }
+    }
+
+    /// Failures of something a person started, which only the window told.
+    #[test]
+    fn a_failure_told_in_the_window_leaves_a_line_with_nothing_of_the_users() {
+        // The check of the texts takes `UiMessage` itself for one with a fixed text.
+        use crate::ui_message::{UiMessage as Told, log_failure};
+        let sources = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+        let mut told = Vec::new();
+        failures_told(&sources, &mut told);
+        told.sort();
+        told.dedup();
+        for text in [
+            "Certificate import failed: {}",
+            "Could not change the default email app: {}",
+            "Could not delete all local data: {}",
+            "Could not export allowed senders: {}",
+            "Could not export backup: {}",
+            "Could not export contacts: {}",
+            "Could not export database snapshot: {}",
+            "Could not export mail: {}",
+            "Could not import allowed senders: {}",
+            "Could not import contacts: {}",
+            "Could not read the contacts file: {}",
+            "Could not save HTML source: {}",
+            "Could not save the message: {}",
+        ] {
+            assert!(told.iter().any(|known| known == text), "{text}");
+        }
+
+        let error = "writing /home/ana/Biopsies/Offer.pdf for ana.lopez@example.com: \
+                     Permission denied (os error 13)";
+        let known = log_words::known("Permission denied (os error 13)");
+        let line = |text: &'static str, tell: &dyn Fn()| {
+            let (terminal, file) = logged(None, false, tell);
+            let words = text.trim_end_matches(": {}").replace("{}", "...");
+            let said = format!("told in the window text={words:?} error=\"{known}\"\n");
+            for log in [terminal, file] {
+                assert!(log.ends_with(&said), "{log}");
+                for part in ["ana", "Biopsies", "Offer", "lopez", "home"] {
+                    assert!(!log.contains(part), "{part} in {log}");
+                }
+            }
+        };
+        for text in told {
+            let text: &'static str = text.leak();
+            line(text, &|| {
+                assert_eq!(Told::failed(text, error), Told::detail(text, error));
+            });
+        }
+        // A value in the middle stays out as well.
+        let text = "Could not save {} here";
+        line(text, &|| drop(Told::failed(text, error)));
+        for text in [
+            "Could not import an OpenPGP key",
+            "Could not export an OpenPGP key",
+        ] {
+            line(text, &|| log_failure(text, error));
+        }
+    }
+
+    #[test]
+    fn an_import_that_could_not_start_leaves_a_line() {
+        let failed = |code, detail: &str| {
+            let (_, file) = logged(None, false, || {
+                crate::import_controller::log_not_started(code, detail);
+            });
+            let said = file.split_once("an import could not start").unwrap().1;
+            said.trim_end().to_owned()
+        };
+        assert_eq!(failed("unknown-format", ""), " kind=unknown-format");
+        assert_eq!(
+            failed(
+                "unreadable",
+                "/home/ana/Offer.mbox: Permission denied (os error 13)"
+            ),
+            format!(
+                " kind=unreadable error=\"{}\"",
+                log_words::known("Permission denied (os error 13)")
+            )
         );
     }
 
@@ -969,7 +1187,17 @@ pub(crate) mod tests {
 
     #[test]
     fn a_panics_place_starts_at_its_crate() {
+        let own = env!("CARGO_MANIFEST_DIR");
         for (file, said) in [
+            (
+                &*format!("{own}/src/sync_controller.rs"),
+                "src/sync_controller.rs",
+            ),
+            (
+                &*format!("{own}/crates/flectar-mail-core/src/sync/mod.rs"),
+                "flectar-mail-core/src/sync/mod.rs",
+            ),
+            (&*format!("{own}-old/src/app.rs"), "app.rs"),
             ("src/main.rs", "src/main.rs"),
             (
                 "crates/blitz-dom/src/node/mod.rs",

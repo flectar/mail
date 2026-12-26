@@ -1,0 +1,44 @@
+// The reading pane that sender_contact_menu.rs opens, in one look or another.
+import { PopupMenuSpace } from "../ui/components/popup-menu.slint";
+import { Palette } from "std-widgets.slint";
+import { AppTheme } from "../ui/design-system.slint";
+export { MotionSettings } from "../ui/design-system.slint";
+import { BoundReadingPane } from "../ui/reader-ui.slint";
+export { ReaderUi } from "../ui/reader-ui.slint";
+export { SenderContact } from "../ui/sender-contact.slint";
+export { EmailReader, MessageDetails, MessagePerson } from "../ui/models.slint";
+
+export component SenderContactHarness inherits Window {
+    // The phone layout.
+    in property <bool> compact;
+    // Tall enough for the whole More menu.
+    preferred-width: 900px;
+    preferred-height: 1400px;
+    background: AppTheme.surface;
+    changed width => { PopupMenuSpace.window-width = self.width; }
+    changed height => { PopupMenuSpace.window-height = self.height; }
+    public function theme(dark: bool) {
+        Palette.color-scheme = dark ? ColorScheme.dark : ColorScheme.light;
+    }
+    BoundReadingPane {
+        width: parent.width;
+        height: parent.height;
+        compact: root.compact;
+        full-width: true;
+        window-width: root.width;
+        list-navigation: false;
+        show-avatars: true;
+        accent: AppTheme.accent;
+        accent-soft: AppTheme.accent-soft;
+        border: AppTheme.border;
+        border-subtle: AppTheme.border-subtle;
+        control-bg: AppTheme.control-bg;
+        heading: AppTheme.heading;
+        muted-control-bg: AppTheme.muted-control-bg;
+        muted-text: AppTheme.muted;
+        secondary-text: AppTheme.secondary;
+        surface: AppTheme.surface;
+        surface-raised: AppTheme.surface-raised;
+        title-color: AppTheme.title;
+    }
+}

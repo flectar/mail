@@ -1650,16 +1650,19 @@ mod tests {
             attachments: vec![],
             list_unsubscribe: None,
             list_unsubscribe_post: None,
+            list_post: None,
             via: None,
             sender_verification: Default::default(),
             send_state: None,
             send_error: None,
             in_spam: false,
+            in_drafts: false,
             in_shared_mailbox: false,
             sender_blocked: false,
             receipt_request: None,
             returned_receipts: Vec::new(),
             shows_messages_inside: false,
+            text_repair: Default::default(),
         }
     }
 

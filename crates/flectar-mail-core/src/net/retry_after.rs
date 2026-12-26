@@ -1,8 +1,12 @@
 //! How long an HTTP server asked to wait before the next request: its
 //! Retry-After field (RFC 9110 section 10.2.3), in seconds or as a date.
 
+use crate::error::{CoreError, LimitKind};
+use crate::sync::server_wait::now;
 use chrono::{DateTime, NaiveDateTime, Utc};
+use std::sync::{Mutex, PoisonError};
 use std::time::Duration;
+use tokio::time::Instant;
 
 /// The wait a response's Retry-After field names, if it names one.
 pub fn of(headers: &reqwest::header::HeaderMap) -> Option<Duration> {
@@ -36,6 +40,63 @@ fn date(value: &str) -> Option<DateTime<Utc>> {
         .into_iter()
         .find_map(|format| NaiveDateTime::parse_from_str(value, format).ok())
         .map(|date| date.and_utc())
+}
+
+/// The wait a calendar or contacts server named, for the connection it
+/// told: until it is over, no further request goes out.
+#[derive(Debug, Default)]
+pub(crate) struct NamedWait(Mutex<Option<Named>>);
+
+#[derive(Debug, Clone)]
+struct Named {
+    until: Instant,
+    service: String,
+    kind: LimitKind,
+    detail: String,
+}
+
+impl NamedWait {
+    /// The server's word to wait, while the wait it named goes on.
+    pub fn goes_on(&self) -> Option<CoreError> {
+        let named = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        let named = named.as_ref()?;
+        let left = named.until.checked_duration_since(now())?;
+        (!left.is_zero()).then(|| CoreError::RateLimited {
+            service: named.service.clone(),
+            kind: named.kind,
+            retry_after: Some(left),
+            detail: named.detail.clone(),
+        })
+    }
+
+    /// Whether `response` asks to wait: 429 (RFC 6585 section 4), or 503
+    /// that says how long (RFC 9110 section 15.6.4), or 403 that does. A 503
+    /// that doesn't is any other server error, and a 403 a refusal.
+    pub fn asked_by(&self, response: &reqwest::Response) -> Option<CoreError> {
+        let wait = of(response.headers());
+        let kind = match (response.status().as_u16(), wait) {
+            (429, _) | (403, Some(_)) => LimitKind::Requests,
+            (503, Some(_)) => LimitKind::Busy,
+            _ => return None,
+        };
+        let service = response.url().host_str().unwrap_or_default().to_owned();
+        let detail = format!("HTTP {}", response.status().as_u16());
+        if let Some(wait) = wait {
+            let most = crate::sync::pacing::NAMED_MOST;
+            *self.0.lock().unwrap_or_else(PoisonError::into_inner) = Some(Named {
+                until: now() + wait.min(most),
+                service: service.clone(),
+                kind,
+                detail: detail.clone(),
+            });
+        }
+        Some(CoreError::RateLimited {
+            service,
+            kind,
+            retry_after: wait,
+            detail,
+        })
+    }
 }
 
 #[cfg(test)]
@@ -76,6 +137,24 @@ mod tests {
             parse("99999999999999999999999", now()),
             Some(Duration::from_secs(u64::MAX))
         );
+    }
+
+    #[test]
+    fn a_refusal_asks_to_wait_when_it_says_how_long() {
+        let answer = |status: u16, wait: Option<&str>| {
+            let mut answer = hyper::Response::builder().status(status);
+            if let Some(wait) = wait {
+                answer = answer.header("Retry-After", wait);
+            }
+            let named = NamedWait::default();
+            let asked = named.asked_by(&answer.body("").unwrap().into()).is_some();
+            (asked, named.goes_on().is_some())
+        };
+        assert_eq!(answer(403, Some("30")), (true, true));
+        assert_eq!(answer(403, None), (false, false));
+        assert_eq!(answer(429, None), (true, false));
+        assert_eq!(answer(503, Some("30")), (true, true));
+        assert_eq!(answer(503, None), (false, false));
     }
 
     #[test]

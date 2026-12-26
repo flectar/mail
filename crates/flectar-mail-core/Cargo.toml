@@ -111,6 +111,8 @@ rand = "0.9"
 regex = "1"
 once_cell = "1"
 encoding_rs = "0.8"
+# Finds the encoding of text that names none, from its letters (#883).
+chardetng = "1.0"
 tempfile = "3"
 ring = "0.17"
 # Reads settings from Thunderbird profile exports; flate2 is already linked.

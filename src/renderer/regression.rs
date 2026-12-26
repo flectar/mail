@@ -348,6 +348,72 @@ fn issue_23_gpu_paints_text_digits_with_color_emoji_installed() {
     assert!(dark_pixels > 100);
 }
 
+/// A message in 24-pixel text, painted on the CPU with a font whose emoji are pictures, as those of
+/// Linux and Apple's systems are.
+fn with_emoji_pictures(body: &str) -> slint::SharedPixelBuffer<slint::Rgba8Pixel> {
+    let (ctx, _) = font_ctx_with_color_emoji();
+    let mut prepared = prepare_email_html_with_font_ctx(
+        &format!(
+            r#"<body style="margin:0;background:#fff;color:#000;font-size:24px">{body}</body>"#
+        ),
+        ctx,
+    )
+    .unwrap();
+    render_prepared_cpu(&mut prepared, 120, 80, 1.0)
+        .unwrap()
+        .picture()
+}
+
+fn colored_pixels(pixels: &[slint::Rgba8Pixel]) -> usize {
+    let colored = |p: &&slint::Rgba8Pixel| p.r.max(p.g).max(p.b) - p.r.min(p.g).min(p.b) > 60;
+    pixels.iter().filter(colored).count()
+}
+
+#[test]
+fn emoji_that_are_pictures_are_in_color() {
+    let upright = colored_pixels(with_emoji_pictures("<div>😀</div>").as_slice());
+    assert!(upright > 200, "{upright} pixels in color");
+    for (what, style, times) in [
+        ("large", "font-size:48px", 4.0),
+        (
+            "turned",
+            "transform:rotate(30deg);width:30px;margin:20px",
+            1.0,
+        ),
+        ("scaled", "transform:scale(2);transform-origin:0 0", 4.0),
+        ("in italics", "font-style:italic", 1.0),
+        ("on black", "background:#000", 1.0),
+    ] {
+        let picture = with_emoji_pictures(&format!(
+            r#"<div style="height:80px"><div style="{style}">😀</div></div>"#
+        ));
+        let count = colored_pixels(picture.as_slice());
+        let share = count as f64 / upright as f64 / times;
+        assert!(
+            (0.75..1.33).contains(&share),
+            "{what}: {count} pixels in color, upright {upright}"
+        );
+    }
+    let hidden = with_emoji_pictures(r#"<div style="color:transparent">😀</div>"#);
+    assert_eq!(colored_pixels(hidden.as_slice()), 0, "text without a color");
+}
+
+/// Neighbouring tiles are painted in passes, each with a scene of its own.
+#[test]
+fn an_emoji_between_two_passes_is_whole() {
+    let seam = CPU_TILE_ROWS * CPU_TILES_PER_PASS;
+    let rows = |above: u32| {
+        let picture = with_emoji_pictures(&format!(
+            r#"<div style="height:{above}px"></div><div>😀</div>"#
+        ));
+        let width = picture.width() as usize;
+        picture.as_slice()[above as usize * width..][..width * 28].to_vec()
+    };
+    let whole = rows(seam - 100);
+    assert!(colored_pixels(&whole) > 200);
+    assert!(rows(seam - 14) == whole);
+}
+
 /// Fonts built like Calibri, whose outlines come with monochrome bitmap
 /// strikes. See resources/test-fonts/README.md.
 fn bitmap_strike_fonts() -> [(parley::fontique::Blob<u8>, &'static str); 2] {
@@ -1015,6 +1081,188 @@ fn image_updates_preserve_fixed_layout_and_invalidate_only_affected_tiles() {
     );
 }
 
+fn png(width: u32, height: u32) -> Vec<u8> {
+    png_of([0, 180, 0, 255], width, height)
+}
+
+fn png_of(color: [u8; 4], width: u32, height: u32) -> Vec<u8> {
+    let mut png = std::io::Cursor::new(Vec::new());
+    image::RgbaImage::from_pixel(width, height, image::Rgba(color))
+        .write_to(&mut png, image::ImageFormat::Png)
+        .unwrap();
+    png.into_inner()
+}
+
+/// A message whose images arrive when `deliver` says so, shown `width` wide.
+fn deferred(html: &str, width: u32, scale: f32) -> (GpuEmailRenderer, Arc<DeferredImages>) {
+    let provider = Arc::new(DeferredImages::default());
+    let mut r = GpuEmailRenderer::default();
+    r.set_email(prepare_email_html_with_provider(html, Some(provider.clone())).unwrap());
+    r.render_cpu_if_needed(width, 400, scale).unwrap();
+    (r, provider)
+}
+
+fn size_of(r: &GpuEmailRenderer, id: &str) -> (f32, f32) {
+    let doc = &r.email.as_ref().unwrap().document;
+    let node = doc.get_node(doc.get_element_by_id(id).unwrap()).unwrap();
+    let size = node.final_layout().size;
+    (size.width, size.height)
+}
+
+#[test]
+fn a_css_image_takes_the_place_of_the_text_in_a_box_of_fixed_size() {
+    let html = "<style>#logo{width:200px;height:40px;content:url(https://example.com/logo.png)}</style><body style='margin:0'><div id='logo'>Brand</div></body>";
+    let (mut r, images) = deferred(html, 520, 1.0);
+    // Until the image is here, and if it never comes, the text stays.
+    assert!(r.text_at(10.0, 10.0));
+    images.deliver("logo.png", png(200, 40));
+    r.render_cpu_if_needed(520, 400, 1.0).unwrap().unwrap();
+    assert!(!r.text_at(10.0, 10.0));
+    assert_eq!(size_of(&r, "logo"), (200.0, 40.0));
+    let pixels = r.tiles[&0].image.to_rgba8().unwrap();
+    let mut logo = (0..40).flat_map(|y| &pixels.as_slice()[y * 520..y * 520 + 200]);
+    assert!(logo.all(|p| p.r < 10 && p.g > 150 && p.b < 10));
+
+    let (mut r, _) = deferred(html, 520, 1.0);
+    let document = &mut r.email.as_mut().unwrap().document;
+    document.fail_image("https://example.com/logo.png");
+    r.render_cpu_if_needed(520, 400, 1.0).unwrap();
+    assert!(r.text_at(10.0, 10.0));
+}
+
+#[test]
+fn css_images_for_dense_screens_load_only_there() {
+    for (css, dense_size) in [
+        (
+            "@media (-webkit-min-device-pixel-ratio: 2) { #logo { content: url(https://example.com/2x.png) } }",
+            (200.0, 80.0),
+        ),
+        (
+            "@media (min-resolution: 2dppx) { #logo { content: url(https://example.com/2x.png) } }",
+            (200.0, 80.0),
+        ),
+        // The set says how dense each is, so both show at the same size.
+        (
+            "#logo { content: image-set(url(https://example.com/1x.png) 1x, 'https://example.com/2x.png' 2x) }",
+            (100.0, 40.0),
+        ),
+        (
+            "#logo { content: -webkit-image-set(url(https://example.com/1x.png) 1x, url(https://example.com/2x.png) 2x) }",
+            (100.0, 40.0),
+        ),
+    ] {
+        let html = format!(
+            "<style>{css}</style><body style='margin:0'><img id='logo' src='https://example.com/1x.png'></body>"
+        );
+        let asked = |images: &DeferredImages, name: &str| {
+            let queued = images.0.lock().unwrap();
+            queued.iter().any(|(url, _)| url.ends_with(name))
+        };
+        let (mut r, images) = deferred(&html, 520, 1.0);
+        assert!(!asked(&images, "2x.png"), "{css}");
+        images.deliver("1x.png", png(100, 40));
+        r.render_cpu_if_needed(520, 400, 1.0).unwrap();
+        assert_eq!(size_of(&r, "logo"), (100.0, 40.0), "{css}");
+
+        let (mut r, images) = deferred(&html, 520, 2.0);
+        assert!(asked(&images, "2x.png"), "{css}");
+        images.deliver("2x.png", png(200, 80));
+        r.render_cpu_if_needed(520, 400, 2.0).unwrap();
+        assert_eq!(size_of(&r, "logo"), dense_size, "{css}");
+    }
+}
+
+#[test]
+fn a_css_image_with_an_absurd_density_keeps_its_size() {
+    let logo = |density: &str| {
+        let html = format!(
+            "<style>#logo{{content:image-set(url(https://example.com/logo.png) {density})}}</style><body style='margin:0'><div id='logo'>Brand</div></body>"
+        );
+        deferred(&html, 520, 1.0)
+    };
+    let (mut r, images) = logo("1e-38x");
+    images.deliver("logo.png", png(100, 40));
+    r.render_cpu_if_needed(520, 400, 1.0).unwrap();
+    assert_eq!(size_of(&r, "logo"), (100.0, 40.0));
+    // One of zero is no image, so none is asked for and the text stays.
+    let (r, images) = logo("0x");
+    assert!(images.0.lock().unwrap().is_empty());
+    assert!(r.text_at(10.0, 10.0));
+}
+
+#[test]
+fn a_table_gives_way_to_a_css_image_that_arrives_late() {
+    // Its borders would show over the image, and the row's color behind it.
+    let html = "<style>#logo{border-collapse:collapse;content:url(https://example.com/logo.png)}tr{background:#00f}td{border:6px solid #f00}</style><body style='margin:0'><table id='logo'><tr><td>Brand</td><td>Name</td></tr></table></body>";
+    for (color, shown) in [
+        ([0, 180, 0, 255], [0, 180, 0]),
+        ([0, 0, 0, 0], [255, 255, 255]),
+    ] {
+        let (mut r, images) = deferred(html, 520, 1.0);
+        assert!(r.text_at(12.0, 12.0));
+        images.deliver("logo.png", png_of(color, 200, 40));
+        r.render_cpu_if_needed(520, 400, 1.0).unwrap().unwrap();
+        assert!(!r.text_at(12.0, 12.0));
+        assert_eq!(size_of(&r, "logo"), (200.0, 40.0));
+        let pixels = r.tiles[&0].image.to_rgba8().unwrap();
+        let mut logo = (0..40).flat_map(|y| &pixels.as_slice()[y * 520..y * 520 + 200]);
+        let other = logo.find(|p| {
+            let near = |a: u8, b: u8| a.abs_diff(b) < 10;
+            !(near(p.r, shown[0]) && near(p.g, shown[1]) && near(p.b, shown[2]))
+        });
+        assert_eq!(other, None, "{color:?}");
+    }
+}
+
+#[test]
+fn a_css_image_keeps_its_table_cell_as_wide_as_an_ordinary_one() {
+    let cell = |css: &str, content: &str| {
+        let html = format!(
+            "<style>{css}</style><body style='margin:0'><table cellpadding='0' cellspacing='0'><tr><td id='cell'>{content}</td><td>{}</td></tr></table></body>",
+            "word".repeat(60)
+        );
+        let (mut r, images) = deferred(&html, 300, 1.0);
+        images.deliver("logo.png", png(180, 40));
+        r.render_cpu_if_needed(300, 400, 1.0).unwrap();
+        size_of(&r, "cell").0
+    };
+    // The reader lets its images shrink to their cell, a CSS image doesn't.
+    let ordinary = cell(
+        "img{max-width:none}",
+        "<img src='https://example.com/logo.png'>",
+    );
+    assert!(ordinary >= 180.0);
+    let url = "content:url(https://example.com/logo.png)";
+    assert_eq!(
+        cell(&format!("#logo{{{url}}}"), "<span id='logo'>Brand</span>"),
+        ordinary
+    );
+    for side in ["before", "after"] {
+        assert_eq!(
+            cell(&format!("#logo::{side}{{{url}}}"), "<span id='logo'></span>"),
+            ordinary,
+            "{side}"
+        );
+    }
+}
+
+#[test]
+fn css_images_in_view_load_first() {
+    let html = "<style>#top{content:url(https://example.com/top.png)}#badge::before{content:url(https://example.com/badge.png)}#far{content:url(https://example.com/far.png)}</style><body style='margin:0'><div id='top'>Top</div><p id='badge'>Badge</p><div style='height:9000px'></div><div id='far'>Far</div></body>";
+    let (mut r, _) = deferred(html, 520, 1.0);
+    r.set_visible_region(0.0, 400.0);
+    r.render_cpu_if_needed(520, 400, 1.0).unwrap();
+    r.update_image_priorities();
+    let id = r.email.as_ref().unwrap().document.id();
+    let first = r.resource_priorities.lock().unwrap();
+    let is_first = |name: &str| {
+        let url = format!("https://example.com/{name}.png");
+        first.contains(&crate::remote::resource_key(id, &url))
+    };
+    assert!(is_first("top") && is_first("badge"));
+    assert!(!is_first("far"));
+}
+
 #[test]
 fn fixed_image_delivery_retains_intrinsic_size_for_later_responsive_layout() {
     let provider = Arc::new(DeferredImages::default());
@@ -1156,9 +1404,10 @@ fn culled_text_tiles_match_a_full_surface() {
             if name == "cached-lines" {
                 assert!(email.paint_cache.line_count() >= 16);
             }
+            let mut emoji = Default::default();
             let full = render_to_buffer::<VelloCpuImageRenderer, _>(
                 |scene| {
-                    let mut scene = cpu_scene::CpuScene(scene);
+                    let mut scene = cpu_scene::CpuScene(scene, &mut emoji);
                     paint_canvas(&mut scene, canvas, tiled.width, tiled.height);
                     paint_scene(
                         &mut scene,
@@ -1376,6 +1625,71 @@ fn images_name_the_attachment_they_show() {
 }
 
 #[test]
+fn only_an_image_that_was_loaded_and_is_missing_has_an_address_to_open() {
+    use crate::remote::{ResourceState, resource_key};
+    let states = [
+        ("https://a.example/large.png", Some(ResourceState::Limited)),
+        ("http://a.example/gone.png", Some(ResourceState::Failed)),
+        (
+            "https://a.example/blocked.png",
+            Some(ResourceState::Blocked),
+        ),
+        (
+            "https://a.example/loading.png",
+            Some(ResourceState::Loading),
+        ),
+        ("https://a.example/never.png", None),
+        ("data:image/png;base64,AQID", Some(ResourceState::Limited)),
+        ("cid:part@x", Some(ResourceState::Limited)),
+    ];
+    let mut html = String::from("<body style='margin:0'>");
+    for (url, _) in states {
+        // Its text covers the box, and mustn't hide it.
+        html += &format!(
+            "<img style='display:block;width:200px;height:20px' src='{url}' alt='A chart of the year'>"
+        );
+    }
+    let mut r = renderer(&(html + "<p style='margin:0'>Text</p></body>"));
+    r.render_cpu_if_needed(400, 300, 1.0).unwrap();
+    let id = r.email.as_ref().unwrap().document.id();
+    for (url, state) in states {
+        if let Some(state) = state {
+            r.resources
+                .lock()
+                .unwrap()
+                .insert(resource_key(id, url), state);
+        }
+    }
+    for zoom in [1.0, 2.0] {
+        r.set_zoom(zoom);
+        r.render_cpu_if_needed(800, 600, 1.0).unwrap();
+        let found = |index: usize, x: f32| {
+            r.missing_image_url_at(x * zoom, (index as f32 * 20.0 + 10.0) * zoom)
+        };
+        assert_eq!(found(0, 10.0).as_deref(), Some(states[0].0));
+        assert_eq!(found(1, 10.0).as_deref(), Some(states[1].0));
+        for index in 2..=states.len() {
+            assert_eq!(found(index, 10.0), None, "{index}");
+        }
+        assert_eq!(found(0, 210.0), None);
+    }
+}
+
+#[test]
+fn the_messages_own_image_over_the_limits_is_counted_and_opens() {
+    let mut r = renderer(
+        "<body style='margin:0'><img style='display:block' width='200' height='40' src='cid:' data-attachment='7' alt='A chart of the year'><img style='display:block' width='200' height='40' src='cid:other@x'></body>",
+    );
+    r.render_cpu_if_needed(400, 300, 1.0).unwrap();
+    assert_eq!(r.missing_image_counts().limited, 1);
+    assert_eq!(r.image_placeholders()[0].state.as_str(), "limited");
+    assert_eq!(r.image_at(5.0, 10.0), Some(7));
+    assert_eq!(r.image_at(190.0, 35.0), Some(7));
+    assert_eq!(r.image_at(5.0, 50.0), None);
+    assert_eq!(r.missing_image_url_at(5.0, 10.0), None);
+}
+
+#[test]
 fn dragging_from_link_selects_without_navigation() {
     let mut r = renderer(BODY);
     let link = r.email.as_ref().unwrap().links[0].clone();
@@ -1575,6 +1889,24 @@ fn find_handles_unicode_cycles_and_decoded_fragments() {
     assert!(!r.has_selection());
 }
 
+/// By the same rules as in a message being written (`text_search`).
+#[test]
+fn find_has_whole_characters_in_every_script() {
+    let mut r = renderer(
+        "<body><p>Straße STRASSE ΟΔΟΣ οδός οδος cafe\u{301} लड़का กิน 👩\u{200d}💻</p>\
+         <details><summary>More</summary><p>Straße cafe\u{301} लड़के กุ้ง</p></details></body>",
+    );
+    assert_eq!(r.find("strasse", 0).1, 3);
+    assert_eq!(r.selected_text().as_deref(), Some("Straße"));
+    assert_eq!(r.find("οδος", 0).1, 2);
+    assert_eq!(r.find("👩", 0).1, 0);
+    assert_eq!(r.find("cafe\u{301}", 0).1, 2);
+    // Without the marks its last letter has in the message.
+    assert_eq!(r.find("cafe", 0).1, 2);
+    assert_eq!(r.find("लड़क", 0).1, 2);
+    assert_eq!(r.find("ก", 0).1, 2);
+}
+
 #[test]
 fn blocked_images_keep_room_for_their_alt_text() {
     // Remote images are blocked by default. One without a size lays out with
@@ -1598,6 +1930,211 @@ fn blocked_images_keep_room_for_their_alt_text() {
     assert_eq!(placeholders.len(), 1);
     assert_eq!(placeholders[0].alt, "Weekly header");
     assert!(placeholders[0].width > 40.0 && placeholders[0].height >= 10.0);
+}
+
+#[test]
+fn limited_images_are_counted_separately_from_failed_images() {
+    use crate::remote::{ResourceState, resource_key};
+    use base64::Engine as _;
+
+    let mut png = std::io::Cursor::new(Vec::new());
+    image::RgbaImage::new(1, 4_097)
+        .write_to(&mut png, image::ImageFormat::Png)
+        .unwrap();
+    let encoded = base64::engine::general_purpose::STANDARD.encode(png.into_inner());
+    let data_url = format!("data:image/png;base64,{encoded}");
+
+    let rt = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(1)
+        .enable_all()
+        .build()
+        .unwrap();
+    let _guard = rt.enter();
+    let mut e2e = GpuEmailRenderer::default();
+    let (tx, rx) = std::sync::mpsc::channel();
+    let provider = crate::remote::email_image_provider_tracked(
+        Arc::new(move |_| {
+            let _ = tx.send(());
+        }),
+        false,
+        e2e.resources.clone(),
+    )
+    .unwrap();
+    e2e.set_email(
+        prepare_email_html_with_provider(
+            &format!(
+                "<body style='margin:0'><img src='{data_url}' width='100' height='100'></body>"
+            ),
+            Some(provider),
+        )
+        .unwrap(),
+    );
+    e2e.render_cpu_if_needed(400, 300, 1.0).unwrap();
+    rx.recv_timeout(std::time::Duration::from_secs(5))
+        .expect("image provider did not wake");
+    let e2e_counts = e2e.missing_image_counts();
+    assert_eq!(e2e_counts.limited, 1);
+    assert_eq!(e2e_counts.failed, 0);
+    let e2e_placeholders = e2e.image_placeholders();
+    assert_eq!(e2e_placeholders.len(), 1);
+    assert_eq!(e2e_placeholders[0].state.as_str(), "limited");
+
+    let set_state = |r: &GpuEmailRenderer, url: &str, state: ResourceState| {
+        let id = r.email.as_ref().unwrap().document.id();
+        r.resources
+            .lock()
+            .unwrap()
+            .insert(resource_key(id, url), state);
+    };
+
+    let mut mixed = renderer(
+        "<body style='margin:0'>\
+         <img src='https://a.example/limited.png' width='100' height='100'>\
+         <img src='https://a.example/failed.png' width='100' height='100'>\
+         <img src='https://a.example/blocked.png' width='100' height='100'>\
+         <img src='https://a.example/loading.png' width='100' height='100'>\
+         </body>",
+    );
+    mixed.render_cpu_if_needed(400, 300, 1.0).unwrap();
+    set_state(&mixed, "https://a.example/limited.png", ResourceState::Limited);
+    set_state(&mixed, "https://a.example/failed.png", ResourceState::Failed);
+    set_state(&mixed, "https://a.example/blocked.png", ResourceState::Blocked);
+    set_state(&mixed, "https://a.example/loading.png", ResourceState::Loading);
+    let mixed_counts = mixed.missing_image_counts();
+    assert_eq!(mixed_counts.limited, 1);
+    assert_eq!(mixed_counts.failed, 1);
+}
+
+#[test]
+fn tiny_images_and_hidden_ones_are_not_missed() {
+    use crate::remote::{ResourceState, resource_key};
+    let mut r = renderer(
+        "<body style='margin:0'>\
+         <img src='https://a.example/pixel.gif' width='1' height='1'>\
+         <img src='https://a.example/zero.gif' width='0' height='0'>\
+         <img src='https://a.example/styled.gif' style='width:1px;height:1px'>\
+         <img src='https://a.example/line.gif' width='600' height='1'>\
+         <div style='display:none'><img src='https://a.example/phone.png' width='300'></div>\
+         <img src='https://a.example/unsized.png'>\
+         <img src='https://a.example/wide.png' width='100%'>\
+         <img src='https://a.example/flat.png' width='300' style='height:auto;max-height:0'>\
+         <img src='https://a.example/narrow.png' width='300' height='200' style='max-width:1px'>\
+         <img src='https://a.example/widened.png' style='width:1px;min-width:300px;height:200px'>\
+         </body>",
+    );
+    r.render_cpu_if_needed(400, 300, 1.0).unwrap();
+    let all = [
+        "pixel.gif",
+        "zero.gif",
+        "styled.gif",
+        "line.gif",
+        "phone.png",
+        "unsized.png",
+        "wide.png",
+        "flat.png",
+        "narrow.png",
+        "widened.png",
+    ];
+    for state in [ResourceState::Limited, ResourceState::Failed] {
+        let id = r.email.as_ref().unwrap().document.id();
+        for name in all {
+            let url = format!("https://a.example/{name}");
+            r.resources
+                .lock()
+                .unwrap()
+                .insert(resource_key(id, &url), state);
+        }
+        let counts = r.missing_image_counts();
+        // The one without a size, the wide one and the widened one, which
+        // someone would miss.
+        assert_eq!(counts.limited + counts.failed, 3, "{state:?}");
+        assert_eq!(counts.limited == 3, state == ResourceState::Limited);
+    }
+}
+
+#[test]
+fn an_image_is_known_by_its_address_as_loaded() {
+    use crate::remote::{ResourceState, resource_key};
+    let mut r = renderer(
+        "<body style='margin:0'><img src='HTTPS://A.example/tall chart.png' width='100' height='100'></body>",
+    );
+    r.render_cpu_if_needed(400, 300, 1.0).unwrap();
+    let id = r.email.as_ref().unwrap().document.id();
+    r.resources.lock().unwrap().insert(
+        resource_key(id, "https://a.example/tall%20chart.png"),
+        ResourceState::Limited,
+    );
+    assert_eq!(r.missing_image_counts().limited, 1);
+    assert_eq!(r.image_placeholders()[0].state.as_str(), "limited");
+}
+
+/// What is missing of a message with `count` embedded images, each `side`
+/// pixels wide and high. `last` says how the message shows the last one.
+fn limited_after(count: u32, side: u32, last: &str) -> MissingImageCounts {
+    use base64::Engine as _;
+    let picture = |index: u32| {
+        let mut png = std::io::Cursor::new(Vec::new());
+        let color = image::Rgba([index as u8, (index >> 8) as u8, 9, 255]);
+        image::RgbaImage::from_pixel(side, side, color)
+            .write_to(&mut png, image::ImageFormat::Png)
+            .unwrap();
+        let data = base64::engine::general_purpose::STANDARD.encode(png.into_inner());
+        format!("data:image/png;base64,{data}")
+    };
+    let mut html = String::from("<body style='margin:0'>");
+    for index in 1..count {
+        html += &format!("<img src='{}' width='20' height='20'>", picture(index));
+    }
+    html += &format!("<img src='{}' {last}></body>", picture(count));
+
+    let rt = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(2)
+        .enable_all()
+        .build()
+        .unwrap();
+    let _guard = rt.enter();
+    let mut r = GpuEmailRenderer::default();
+    let provider =
+        crate::remote::email_image_provider_tracked(Arc::new(|_| {}), false, r.resources.clone())
+            .unwrap();
+    r.set_email(prepare_email_html_with_provider(&html, Some(provider)).unwrap());
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+    loop {
+        r.set_zoom(if r.zoom == 1.0 { 1.01 } else { 1.0 });
+        r.render_cpu_if_needed(400, 300, 1.0).unwrap();
+        let waiting = r
+            .resources
+            .lock()
+            .unwrap()
+            .values()
+            .any(|state| *state == crate::remote::ResourceState::Loading);
+        if !waiting {
+            r.set_zoom(1.02);
+            r.render_cpu_if_needed(400, 300, 1.0).unwrap();
+            return r.missing_image_counts();
+        }
+        assert!(std::time::Instant::now() < deadline, "images still load");
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+}
+
+#[test]
+fn the_65th_image_is_over_the_limit_unless_nobody_sees_it() {
+    let over = MissingImageCounts {
+        failed: 0,
+        limited: 1,
+    };
+    let none = MissingImageCounts::default();
+    assert_eq!(limited_after(64, 2, "width='20' height='20'"), none);
+    assert_eq!(limited_after(65, 2, "width='20' height='20'"), over);
+    assert_eq!(limited_after(65, 2, "width='1' height='1'"), none);
+}
+
+#[test]
+fn images_too_large_together_are_over_the_limit() {
+    // Each is fine alone, and four fill the message's total of pixels.
+    let counts = limited_after(5, 2_048, "width='20' height='20'");
+    assert_eq!((counts.failed, counts.limited), (0, 1));
 }
 
 #[test]
