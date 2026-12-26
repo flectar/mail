@@ -52,6 +52,8 @@ struct Scan {
     /// a time, and a URL or a block can span lines.
     style: String,
     emit_export: bool,
+    /// For a printed message, the pictures its reader shows, by their addresses.
+    pictures: Option<Pictures>,
     collect_text: bool,
     truncated: bool,
 }
@@ -95,6 +97,50 @@ fn void_element(name: &str) -> bool {
             | "track"
             | "wbr"
     )
+}
+
+/// A picture that a reader shows from the web, to print with its message.
+pub(crate) struct Picture {
+    /// The picture itself, as a `data:` address.
+    pub(crate) data: String,
+    /// How wide it is when the message doesn't say. The reader may keep it smaller.
+    pub(crate) width: u32,
+}
+/// By the addresses that the message has for them.
+pub(crate) type Pictures = std::collections::HashMap<String, Picture>;
+
+/// An `<img>` as a printed message has it: with the picture its reader shows, at once, and
+/// without the other sizes a browser would choose from.
+fn export_picture(output: &mut String, attributes: &[html5ever::Attribute], pictures: &Pictures) {
+    let attribute = |name: &str| {
+        attributes
+            .iter()
+            .find(|attribute| attribute.name.local.as_str() == name)
+    };
+    let shown = attribute("src").and_then(|source| pictures.get(source.value.as_ref()));
+    output.push_str("<img");
+    for attribute in attributes {
+        let name = attribute.name.local.as_str();
+        if name.starts_with("on") || matches!(name, "srcset" | "sizes" | "loading") {
+            continue;
+        }
+        let value = match shown {
+            Some(picture) if name == "src" => &picture.data,
+            _ => attribute.value.as_ref(),
+        };
+        output.push(' ');
+        output.push_str(name);
+        output.push_str("=\"");
+        append_escaped(output, value);
+        output.push('"');
+    }
+    if let Some(picture) = shown
+        && attribute("width").is_none()
+        && attribute("height").is_none()
+    {
+        output.push_str(&format!(" width=\"{}\"", picture.width));
+    }
+    output.push('>');
 }
 
 struct Sink(RefCell<Scan>);
@@ -155,7 +201,15 @@ impl TokenSink for Sink {
                             s.remote = true;
                         }
                     }
-                    if s.emit_export
+                    let s = &mut *s;
+                    if let Some(pictures) = &s.pictures
+                        && matches!(name.as_str(), "img" | "source")
+                    {
+                        // A `<source>` only offers the picture beside it in other sizes.
+                        if name.as_str() == "img" {
+                            export_picture(&mut s.export, &tag.attrs, pictures);
+                        }
+                    } else if s.emit_export
                         && !matches!(name.as_str(), "meta" | "base" | "link" | "script")
                     {
                         s.export.push('<');
@@ -171,6 +225,17 @@ impl TokenSink for Sink {
                             }
                         }
                         s.export.push('>');
+                        // The printed page's own body has a style already, so the message's
+                        // goes on an element inside it.
+                        if s.pictures.is_some()
+                            && name.as_str() == "body"
+                            && let Some(style) =
+                                tag.attrs.iter().find(|a| a.name.local.as_str() == "style")
+                        {
+                            s.export.push_str("<printed-body style=\"");
+                            append_escaped(&mut s.export, &style.value);
+                            s.export.push_str("\">");
+                        }
                     }
                     if name.as_str() == "br" {
                         s.append_text("\n");
@@ -213,16 +278,16 @@ impl TokenSink for Sink {
     }
 }
 fn scan(html: &str, emit_export: bool, collect_text: bool) -> Scan {
-    scan_into(html, emit_export, collect_text, String::new())
-}
-
-fn scan_into(html: &str, emit_export: bool, collect_text: bool, export: String) -> Scan {
-    let sink = Sink(RefCell::new(Scan {
+    let scan = Scan {
         emit_export,
         collect_text,
-        export,
         ..Default::default()
-    }));
+    };
+    scan_into(html, scan)
+}
+
+fn scan_into(html: &str, scan: Scan) -> Scan {
+    let sink = Sink(RefCell::new(scan));
     let tokenizer = Tokenizer::new(sink, Default::default());
     let input = BufferQueue::default();
     input.push_back(html.into());
@@ -482,12 +547,63 @@ pub fn fallback(html: &str) -> String {
     ScannedHtml::new(html).text()
 }
 
-pub fn export_html(html: &str, print: bool) -> String {
+/// The page a browser opens `html` in.
+pub fn export_html(html: &str) -> String {
+    export(html, "", None)
+}
+
+/// What a printed message has beside its own HTML.
+pub(crate) struct PrintedPage<'a> {
+    /// What a browser calls the page, and suggests as the name of a PDF.
+    pub(crate) title: &'a str,
+    /// The HTML above the message.
+    pub(crate) head: &'a str,
+    pub(crate) pictures: Pictures,
+}
+
+/// What the printed page settles for itself, before any style of the message (CSS Cascading 5,
+/// section 6.4). Everything is on the paper that was chosen for it: a message with a page of its
+/// own, as word processors write them, would leave the lines above it on a sheet by themselves.
+const PRINTED_PAGE: &str = "<style>@layer{*{page:auto !important}@page{size:auto !important}\
+     html::before,html::after,body::before,body::after{content:none !important}}\
+     printed-message,printed-body{display:block}</style>";
+
+/// The printed page itself stays in place. A message's styles for `html` and `body` keep their
+/// colors and fonts.
+const PRINTED_BODY: &str = "display:block;position:static;float:none;margin:0;width:auto;\
+     min-width:0;max-width:none;height:auto;min-height:0;max-height:none;overflow:visible;\
+     transform:none;translate:none;rotate:none;scale:none;opacity:1;filter:none;clip-path:none;\
+     mask:none;mix-blend-mode:normal;columns:auto;writing-mode:horizontal-tb;zoom:1;\
+     content-visibility:visible;transition:none;animation:none";
+
+/// The message's place on the printed page, which holds whatever it positions (CSS Will Change 1,
+/// section 3). Layout containment would hold it too, but browsers don't make a page smaller for a
+/// wide table in there, which would be cut off.
+const PRINTED_MESSAGE: &str = "display:flow-root;position:relative;z-index:0;will-change:transform";
+
+/// `declarations` as an inline style that goes before every style sheet of a message (CSS
+/// Cascading 4, sections 3.2 and 6.1).
+pub(crate) fn important(declarations: &str) -> String {
+    declarations
+        .split(';')
+        .map(|declaration| format!("{} !important;", declaration.trim()))
+        .collect()
+}
+
+/// The page `html` prints as, which opens the browser's print dialog.
+pub(crate) fn print_html(html: &str, page: PrintedPage<'_>) -> String {
+    let title = format!("<title>{}</title>", escape(page.title));
+    export(html, &title, Some((page.head, page.pictures)))
+}
+
+fn export(html: &str, title: &str, print: Option<(&str, Pictures)>) -> String {
     // Exports never fetch live remote content. Embedded MIME resources remain
     // available; explicit clicked links still open normally in the browser.
     const PRINT: &str = "window.addEventListener('load',()=>window.print())";
     use base64::Engine;
     use sha2::{Digest, Sha256};
+    let (head, pictures) = print.map_or(("", None), |(head, pictures)| (head, Some(pictures)));
+    let print = pictures.is_some();
     let policy = if print {
         format!(
             "script-src 'sha256-{}'",
@@ -496,10 +612,27 @@ pub fn export_html(html: &str, print: bool) -> String {
     } else {
         "script-src 'none'".into()
     };
+    let (styles, page, message, message_end) = if print {
+        (
+            PRINTED_PAGE,
+            format!(" style=\"{}\"", important(PRINTED_BODY)),
+            format!("<printed-message style=\"{}\">", important(PRINTED_MESSAGE)),
+            "</printed-message>",
+        )
+    } else {
+        Default::default()
+    };
     let prefix = format!(
-        "<!doctype html><html><head><meta charset='utf-8'><meta http-equiv='Content-Security-Policy' content=\"default-src 'none'; img-src data:; style-src 'unsafe-inline'; font-src data:; {policy}; base-uri 'none'; form-action 'none'\"></head><body>"
+        "<!doctype html><html{page}><head><meta charset='utf-8'><meta http-equiv='Content-Security-Policy' content=\"default-src 'none'; img-src data:; style-src 'unsafe-inline'; font-src data:; {policy}; base-uri 'none'; form-action 'none'\">{title}{styles}</head><body{page}>{head}{message}"
     );
-    let mut output = scan_into(html, true, false, prefix).export;
+    let scan = Scan {
+        emit_export: true,
+        export: prefix,
+        pictures,
+        ..Default::default()
+    };
+    let mut output = scan_into(html, scan).export;
+    output.push_str(message_end);
     if print {
         output.push_str("<script>");
         output.push_str(PRINT);
@@ -1299,23 +1432,93 @@ mod tests {
         assert!(fallback(&html).starts_with("Visible recovery"));
     }
 
+    fn printed(pictures: Pictures) -> PrintedPage<'static> {
+        PrintedPage {
+            title: "Plans <1>",
+            head: "<p id=head>From: Ada</p>",
+            pictures,
+        }
+    }
+
+    #[test]
+    fn a_printed_message_has_its_head_and_the_pictures_its_reader_shows() {
+        let picture = Picture {
+            data: "data:image/png;base64,AAAA".into(),
+            width: 300,
+        };
+        let pictures = Pictures::from([("https://example.com/a.png?x=1&y=2".to_owned(), picture)]);
+        let html = "<picture><source srcset='https://example.com/a.webp'>\
+             <img src='https://example.com/a.png?x=1&amp;y=2' srcset='https://example.com/b.png 2x' \
+             loading=lazy onerror='bad()' alt='A &quot;plan&quot;'></picture>\
+             <img src='https://example.com/a.png?x=1&amp;y=2' width=40>\
+             <img src='https://example.com/not-shown.png'>";
+        let page = print_html(html, printed(pictures));
+        assert!(page.contains("<title>Plans &lt;1&gt;</title>"));
+        assert!(page.contains("<p id=head>From: Ada</p><printed-message "));
+        assert!(page.contains(
+            "<picture><img src=\"data:image/png;base64,AAAA\" alt=\"A &quot;plan&quot;\" width=\"300\"></picture>"
+        ));
+        assert!(page.contains("<img src=\"data:image/png;base64,AAAA\" width=\"40\">"));
+        assert!(page.contains("<img src=\"https://example.com/not-shown.png\">"));
+        // The browser gets the message as it is.
+        let browser = export_html(html);
+        assert!(browser.contains("srcset=") && !browser.contains("AAAA"));
+        assert!(!browser.contains("<title>"));
+    }
+
+    #[test]
+    fn a_printed_message_has_a_place_of_its_own() {
+        let html = "<html><head><style>html, body { display: none !important; float: left; \
+             height: 10px; background: #eef } body { color: #223344 }</style></head>\
+             <body bgcolor=white style='width: 600px; font-weight: 700; \
+             font-family: \"Some Font\"'><p>Hello</p></body></html>";
+        let page = print_html(html, printed(Pictures::new()));
+        let mut document = blitz_html::HtmlDocument::from_html(&page, Default::default());
+        document.resolve(0.0);
+        let style = |selector: &str| {
+            let node = document.query_selector(selector).unwrap();
+            let node = document.get_node(node.unwrap_or_else(|| panic!("{selector} in {page}")));
+            node.unwrap().primary_styles().unwrap().clone()
+        };
+        for selector in ["html", "body[bgcolor=white]"] {
+            assert!(!style(selector).clone_display().is_none(), "{selector}");
+            assert!(style(selector).clone_height().is_auto(), "{selector}");
+        }
+        assert_eq!(style("#head").clone_font_weight().value(), 400.0);
+        // The message has what its own body asks for.
+        let text = style("body > printed-message > printed-body > p");
+        assert_eq!(text.clone_font_weight().value(), 700.0);
+        assert_eq!(text.clone_color(), style("body").clone_color());
+        assert!(page.contains("<printed-body style=\"width: 600px;"));
+        let place = important(PRINTED_MESSAGE);
+        assert!(page.contains(&format!("<printed-message style=\"{place}\">")));
+        assert!(place.contains("position:relative !important;z-index:0 !important;"));
+        assert!(place.contains("will-change:transform !important;"));
+        assert!(!export_html(html).contains("printed-"));
+    }
+
     #[test]
     fn browser_and_print_exports_retain_message_and_inline_directions() {
         let html = "<html dir=rtl><body dir=ltr onload='unexpected()'>\
                     <p dir=auto>موعد <bdi dir=ltr>Ada!</bdi></p>\
                     <p dir=rtl>שלום</p><script>unexpected()</script></body></html>";
         for print in [false, true] {
-            let exported = export_html(html, print);
+            let exported = if print {
+                print_html(html, printed(Pictures::new()))
+            } else {
+                export_html(html)
+            };
             assert!(!exported.contains("unexpected"));
             assert!(exported.contains("img-src data:"));
             assert_eq!(exported.contains("window.print()"), print);
             let doc = blitz_html::HtmlDocument::from_html(&exported, Default::default());
+            let place = if print { "printed-message >" } else { "" };
             for selector in [
-                "html[dir=rtl] > body[dir=ltr] > p[dir=auto] > bdi[dir=ltr]",
-                "body > p[dir=rtl]",
+                format!("html[dir=rtl] > body[dir=ltr] > {place} p[dir=auto] > bdi[dir=ltr]"),
+                format!("body > {place} p[dir=rtl]"),
             ] {
                 assert!(
-                    doc.query_selector(selector).unwrap().is_some(),
+                    doc.query_selector(&selector).unwrap().is_some(),
                     "{exported}"
                 );
             }
@@ -1328,7 +1531,6 @@ mod tests {
         assert!(bounded_html(&html).1.is_some());
         let exported = export_html(
             "<meta http-equiv='refresh' content='0;url=https://evil.test'><p>Hello</p><script>bad()</script>",
-            false,
         );
         assert!(!exported.contains("refresh"));
         assert!(!exported.contains("bad()"));
@@ -1348,10 +1550,8 @@ mod tests {
                 .is_some()
         );
         assert!(bounded_html("<div style='display:grid;grid-template-columns:repeat(1000000,1px)'>Large grid</div>").1.is_some());
-        assert!(export_html("<p>Print</p>", true).contains("script-src 'sha256-"));
-        assert!(
-            !export_html("<body onload='steal()'><script>steal()</script>", true)
-                .contains("steal()")
-        );
+        let print = |html: &str| print_html(html, printed(Pictures::new()));
+        assert!(print("<p>Print</p>").contains("script-src 'sha256-"));
+        assert!(!print("<body onload='steal()'><script>steal()</script>").contains("steal()"));
     }
 }
