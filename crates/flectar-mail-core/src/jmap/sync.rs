@@ -1,5 +1,6 @@
 //! Durable JMAP Mail synchronization and submission actor.
 
+use crate::archive_by_date;
 use crate::db::repo;
 use crate::db::repo::folders::FolderPermissions;
 use crate::db::repo::messages::NewMessage;
@@ -3626,10 +3627,20 @@ async fn execute_actions_until(
     let account_id = config.id;
     // What the last plan had, if none of it could be claimed.
     let mut unclaimed = Vec::new();
+    let more = || {
+        ctx.db
+            .read(move |conn| repo::actions::has_due(conn, account_id, now_ms()))
+    };
     loop {
+        let server = archive_by_date::Server::Jmap(c);
+        archive_by_date::make_folders(ctx, config, server, ends).await?;
         let plan = ctx.db.read(move |conn| changes::plan(conn, account_id));
         let mut plan = plan.await?;
         let planned = std::mem::take(&mut plan.actions);
+        if planned.is_empty() {
+            // Mail can wait for a folder that the next turn makes.
+            return more().await;
+        }
         if planned == unclaimed {
             return Ok(false);
         }
@@ -3638,10 +3649,7 @@ async fn execute_actions_until(
             went_on |= execute_alone(ctx, config, c, action).await?;
         }
         if Instant::now() >= ends {
-            return ctx
-                .db
-                .read(move |conn| repo::actions::has_due(conn, account_id, now_ms()))
-                .await;
+            return more().await;
         }
         // Undo can have taken back all that was planned. What came after it
         // is next then.
@@ -5901,14 +5909,21 @@ async fn search_server(
 ) -> Result<ServerHits> {
     use crate::search::server::{JmapSearch, jmap};
     let account_id = config.id;
-    let folders = ctx
+    let (folders, archived) = ctx
         .db
-        .read(move |conn| repo::folders::list(conn, Some(account_id)))
+        .read(move |conn| {
+            let folders = repo::folders::list(conn, Some(account_id))?;
+            Ok((folders, repo::folders::archived(conn, account_id)?))
+        })
         .await?;
-    let mailboxes = folders
-        .iter()
-        .filter_map(|folder| Some((folder.role.as_deref()?, folder.jmap_id.clone()?)))
-        .collect::<HashMap<_, _>>();
+    let mut mailboxes = HashMap::<_, Vec<_>>::new();
+    for folder in &folders {
+        let role = folder.role.as_deref();
+        let role = role.or(archived.contains(&folder.id).then_some(roles::ARCHIVE));
+        if let (Some(role), Some(id)) = (role, folder.jmap_id.clone()) {
+            mailboxes.entry(role).or_default().push(id);
+        }
+    }
     let filter = match jmap(tree, &mailboxes) {
         JmapSearch::Nothing => {
             return Ok(ServerHits {

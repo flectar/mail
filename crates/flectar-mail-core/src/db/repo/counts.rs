@@ -213,6 +213,9 @@ struct Tally<'db> {
     /// The account of the previous item, since items come account by account.
     last_account: Option<(i64, usize)>,
     roles: HashMap<i64, Mailbox>,
+    /// Those of them with a role of their own, unlike an Archive's folders by
+    /// date, which also count by themselves.
+    standard: HashSet<i64>,
     /// The folders inside Spam and Trash, which count as those where an
     /// account leaves them out.
     inside_away: HashSet<i64>,
@@ -246,11 +249,13 @@ impl<'db> Tally<'db> {
             .enumerate()
             .map(|(index, counts)| (counts.account_id, index))
             .collect();
+        let mut standard = HashSet::new();
         let roles = conn
-            .prepare(
-                "SELECT id, role FROM folders
-                 WHERE role IN ('inbox', 'sent', 'archive', 'spam', 'trash')",
-            )?
+            .prepare(&format!(
+                "SELECT id, COALESCE(role, 'archive'), role IS NOT NULL FROM folders
+                 WHERE role IN ('inbox', 'sent', 'spam', 'trash') OR id IN {}",
+                super::folders::ARCHIVED
+            ))?
             .query_map([], |row| {
                 let mailbox = match row.get_ref(1)?.as_str()? {
                     roles::INBOX => Mailbox::Inbox,
@@ -259,7 +264,11 @@ impl<'db> Tally<'db> {
                     roles::SPAM => Mailbox::Spam,
                     _ => Mailbox::Trash,
                 };
-                Ok((row.get(0)?, mailbox))
+                let id = row.get(0)?;
+                if row.get(2)? {
+                    standard.insert(id);
+                }
+                Ok((id, mailbox))
             })?
             .collect::<rusqlite::Result<HashMap<_, _>>>()?;
         let away = super::folders::ids_with_role(conn, &[roles::TRASH, roles::SPAM])?;
@@ -283,6 +292,7 @@ impl<'db> Tally<'db> {
             positions,
             last_account: None,
             roles,
+            standard,
             inside_away,
             unread_outside,
             in_sent,
@@ -372,7 +382,7 @@ impl<'db> Tally<'db> {
             overlap.sent += i64::from(sent);
             overlap.archive += i64::from(archive);
             for folder in &item.folders {
-                if !roles.contains_key(folder) && !self.inside_away.contains(folder) {
+                if !self.standard.contains(folder) && !self.inside_away.contains(folder) {
                     *overlap.folders.entry(*folder).or_default() += 1;
                 }
             }
