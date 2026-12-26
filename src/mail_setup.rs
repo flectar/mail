@@ -47,7 +47,7 @@ pub(super) fn register(
                 }
                 Ok(None) => {}
                 Err(error) => {
-                    app.set_sync_status(UiMessage::detail("Certificate import failed: {}", error))
+                    app.set_sync_status(UiMessage::failed("Certificate import failed: {}", error))
                 }
             }
         });
