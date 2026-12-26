@@ -11598,9 +11598,131 @@ impl Core {
             })
             .await?;
         if saved.is_some() {
+            self.bus.emit(CoreEvent::ContactsUpdated { account_id: 0 });
             self.nudge_card(None).await;
         }
         Ok(saved)
+    }
+
+    /// Save someone a message of `account_id` is from or to as a contact,
+    /// with their name and address, in one step. It goes to the account's
+    /// address book when it has one that takes new contacts, and stays on
+    /// this device otherwise, as it does from a shared mailbox's mail, whose
+    /// address books are someone else's. A suggestion mail made of the
+    /// address becomes the contact and keeps what mail counted of it. An
+    /// address a saved contact has already, in any account's address book,
+    /// changes nothing, and that contact is returned.
+    pub async fn add_contact_from_message(
+        &self,
+        account_id: i64,
+        name: &str,
+        address: &str,
+    ) -> Result<ContactRecord> {
+        let address = address.trim().to_lowercase();
+        if !carddav::vcard::usable_email(&address) {
+            return Err(CoreError::Other(
+                "There is no email address to save.".into(),
+            ));
+        }
+        // Asked of the name as it was written, before it is tidied.
+        let named = link_safety::names_a_person(name);
+        // The sender of the message wrote the name: it is kept on one line,
+        // without controls, and no longer than a sender name may be.
+        let name = mime::collapse_whitespace(
+            &mime::without_bidi_controls(name).replace(char::is_control, " "),
+            Some(sender_identities::MAX_DISPLAY_NAME_CHARS),
+        );
+        let name = if named { name } else { String::new() };
+        let (saved, added, uploads) = self
+            .db
+            .write(move |conn| {
+                let tx = conn.transaction()?;
+                if let Some(id) = repo::contacts::saved_with_email(&tx, account_id, &address)? {
+                    let saved = repo::contacts::get_record(&tx, id)?
+                        .ok_or_else(|| CoreError::Other("Contact no longer exists".into()))?;
+                    return Ok((saved, false, false));
+                }
+                // Mail's suggestion of them. Its name stays out: mail of any
+                // account may have taught it, and the contact can go to this
+                // account's address book. Without the message's, the
+                // contact is named by the address.
+                let suggestion = tx
+                    .query_row(
+                        "SELECT id FROM contacts WHERE email = ?1",
+                        [&address],
+                        |row| row.get::<_, i64>(0),
+                    )
+                    .optional()?;
+                let mut record = ContactRecord {
+                    details: ContactDetails {
+                        emails: vec![ContactValue {
+                            value: address,
+                            preference: ContactValue::NO_PREFERENCE,
+                            ..Default::default()
+                        }],
+                        // As the form suggests them for someone not saved yet.
+                        name_parts: Some(contact_name::suggest(&name).unwrap_or_default()),
+                        ..Default::default()
+                    },
+                    id: suggestion.map_or(0, |id| -id),
+                    name,
+                    email: String::new(),
+                    phone: String::new(),
+                    company: String::new(),
+                    job_title: String::new(),
+                    website: String::new(),
+                    birthday: String::new(),
+                    postal_address: String::new(),
+                    notes: String::new(),
+                    tags: String::new(),
+                    is_favorite: false,
+                    interactions: 0,
+                    last_interacted: None,
+                    account_ids: vec![account_id],
+                    is_managed: true,
+                };
+                record.refresh_primary_values();
+                let id = repo::contact_entries::save(&tx, &record)?;
+                let uploads = !repo::accounts::is_shared(&tx, account_id)?
+                    && (repo::carddav::attach_contact_made_here(&tx, account_id, id)?
+                        || repo::jmap_contacts::attach_new_contact(&tx, account_id, id)?);
+                let saved = repo::contacts::get_record(&tx, id)?
+                    .ok_or_else(|| CoreError::Other("Contact no longer exists".into()))?;
+                tx.commit()?;
+                Ok((saved, true, uploads))
+            })
+            .await?;
+        if added {
+            self.bus.emit(CoreEvent::ContactsUpdated { account_id });
+        }
+        // Only the account's address book has it to upload, if one took it.
+        if uploads {
+            self.nudge_card(Some(account_id)).await;
+        }
+        Ok(saved)
+    }
+
+    /// Contact `id`, unless it no longer exists.
+    pub async fn contact_record(&self, id: i64) -> Result<Option<ContactRecord>> {
+        self.db
+            .read(move |conn| repo::contacts::get_record(conn, id))
+            .await
+    }
+
+    /// The saved contact of each of `addresses` that has one among its
+    /// addresses, by the address in lowercase, found in one read. A card of
+    /// `account_id` comes before one of another account.
+    pub async fn saved_contacts_with(
+        &self,
+        account_id: i64,
+        addresses: Vec<String>,
+    ) -> Result<HashMap<String, i64>> {
+        if addresses.is_empty() {
+            return Ok(HashMap::new());
+        }
+        self.db
+            .read(move |conn| repo::contacts::saved_with_emails(conn, account_id, &addresses))
+            .await
     }
 
     /// What importing a vCard file would do: how many of its contacts are
@@ -11729,6 +11851,7 @@ impl Core {
                 Ok(())
             })
             .await?;
+        self.bus.emit(CoreEvent::ContactsUpdated { account_id: 0 });
         self.nudge_card(None).await;
         Ok(())
     }
@@ -31622,6 +31745,479 @@ mod contact_import_tests {
             .await
             .unwrap();
         assert_eq!(preview.problem, Some(ContactFileProblem::TooLarge));
+    }
+}
+
+#[cfg(test)]
+mod sender_contact_tests {
+    use super::*;
+
+    /// A core with account 1, whose address book takes new contacts when
+    /// `with_book`.
+    async fn core(with_book: bool) -> (tempfile::TempDir, Core) {
+        let temp = tempfile::tempdir().unwrap();
+        let core = Core::start_mail_ui(Paths::for_tests(temp.path()))
+            .await
+            .unwrap();
+        core.db
+            .write(move |conn| {
+                db::testutil::seed_account(conn);
+                if with_book {
+                    repo::carddav::upsert_addressbook(
+                        conn,
+                        1,
+                        "https://dav.example/books/personal/",
+                        Some("Personal"),
+                        false,
+                    )?;
+                }
+                Ok(())
+            })
+            .await
+            .unwrap();
+        (temp, core)
+    }
+
+    /// The contacts saved, and the ones of them waiting to upload.
+    async fn entries(core: &Core) -> (i64, Vec<i64>) {
+        core.db
+            .read(|conn| {
+                let saved =
+                    conn.query_row("SELECT COUNT(*) FROM contact_entries", [], |row| row.get(0))?;
+                let mut statement = conn.prepare(
+                    "SELECT entry_id FROM carddav_objects WHERE dirty = 1 ORDER BY entry_id",
+                )?;
+                let uploads = statement
+                    .query_map([], |row| row.get(0))?
+                    .collect::<rusqlite::Result<Vec<_>>>()?;
+                Ok((saved, uploads))
+            })
+            .await
+            .unwrap()
+    }
+
+    fn second_account(conn: &rusqlite::Connection) -> Result<()> {
+        conn.execute(
+            "INSERT INTO accounts (id, email, provider, auth_kind, username,
+                     incoming_host, incoming_port, smtp_host, smtp_port, created_at,
+                     mail_protocol, settings_json)
+                     VALUES (2, 'me@home.example', 'generic', 'password', 'me', 'h', 993,
+                     'h', 587, 0, 'imap',
+                     '{\"connection\":{\"incomingSecurity\":\"tls\",\"smtpSecurity\":\"tls\"}}')",
+            [],
+        )?;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_card_of_another_account_counts_as_saved_after_the_message_account_s_own() {
+        let (_temp, core) = core(true).await;
+        core.db
+            .write(|conn| {
+                second_account(conn)?;
+                repo::carddav::upsert_addressbook(
+                    conn,
+                    2,
+                    "https://dav.example/books/work/",
+                    Some("Work"),
+                    false,
+                )?;
+                Ok(())
+            })
+            .await
+            .unwrap();
+        let address = "ada@lovelace.example";
+        let personal = core
+            .add_contact_from_message(1, "Personal", address)
+            .await
+            .unwrap();
+        // Contacts lists every account's cards together, so a message of
+        // account 2 opens that card rather than adding a second.
+        let found = core
+            .saved_contacts_with(2, vec![address.into()])
+            .await
+            .unwrap();
+        assert_eq!(found[address], personal.id);
+        assert_eq!(
+            core.add_contact_from_message(2, "Work", address)
+                .await
+                .unwrap()
+                .id,
+            personal.id
+        );
+        // Others made in Contacts come first: one only on this device, and
+        // before it one in the message account's address book.
+        let made_in = |account_ids: Vec<i64>| ContactRecord {
+            id: 0,
+            account_ids,
+            details: ContactDetails {
+                emails: personal.details.emails.clone(),
+                ..Default::default()
+            },
+            ..personal.clone()
+        };
+        let here = core.save_contact(made_in(vec![])).await.unwrap();
+        let found = core
+            .saved_contacts_with(2, vec![address.into()])
+            .await
+            .unwrap();
+        assert_eq!(found[address], here.id);
+        let work = core.save_contact(made_in(vec![2])).await.unwrap();
+        assert_ne!(personal.id, work.id);
+        for (account, id) in [(1, personal.id), (2, work.id)] {
+            let found = core
+                .saved_contacts_with(account, vec![address.into()])
+                .await
+                .unwrap();
+            assert_eq!(found[address], id);
+            assert_eq!(
+                core.add_contact_from_message(account, "Other", address)
+                    .await
+                    .unwrap()
+                    .id,
+                id
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn local_edits_and_deletes_notify_readers_without_sync() {
+        let (_temp, core) = core(false).await;
+        let mut record = core
+            .add_contact_from_message(1, "Ada", "ada@old.example")
+            .await
+            .unwrap();
+        let mut events = core.bus.subscribe();
+        record.details.emails[0].value = "ada@new.example".into();
+        record.refresh_primary_values();
+        let saved = core.save_contact(record).await.unwrap();
+        assert!(matches!(
+            events.try_recv(),
+            Ok(CoreEvent::ContactsUpdated { .. })
+        ));
+        let addresses = vec!["ada@old.example".to_owned(), "ada@new.example".to_owned()];
+        assert_eq!(
+            core.saved_contacts_with(1, addresses.clone())
+                .await
+                .unwrap(),
+            HashMap::from([("ada@new.example".into(), saved.id)])
+        );
+        core.delete_contact(saved.id, saved.details.revision)
+            .await
+            .unwrap();
+        assert!(matches!(
+            events.try_recv(),
+            Ok(CoreEvent::ContactsUpdated { .. })
+        ));
+        assert!(
+            core.saved_contacts_with(1, addresses)
+                .await
+                .unwrap()
+                .is_empty()
+        );
+    }
+
+    #[tokio::test]
+    async fn a_sender_is_saved_to_the_address_book_of_the_message_account() {
+        let (_temp, core) = core(true).await;
+        let ada = vec!["ada@lovelace.example".to_owned()];
+        assert!(core.saved_contacts_with(1, ada).await.unwrap().is_empty());
+        let saved = core
+            .add_contact_from_message(1, " Ada Lovelace ", "Ada@Lovelace.example")
+            .await
+            .unwrap();
+        assert!(saved.is_managed);
+        assert_eq!(saved.name, "Ada Lovelace");
+        assert_eq!(saved.email, "ada@lovelace.example");
+        assert_eq!(entries(&core).await, (1, vec![saved.id]));
+        let ada = vec!["ADA@lovelace.example".to_owned()];
+        assert_eq!(
+            core.saved_contacts_with(1, ada).await.unwrap(),
+            HashMap::from([("ada@lovelace.example".to_owned(), saved.id)])
+        );
+    }
+
+    #[tokio::test]
+    async fn a_sender_stays_on_this_device_without_an_address_book() {
+        let (_temp, core) = core(false).await;
+        // A sender known only by address is named by it.
+        let saved = core
+            .add_contact_from_message(1, "grace@hopper.example", "grace@hopper.example")
+            .await
+            .unwrap();
+        assert_eq!(saved.name, "grace@hopper.example");
+        assert_eq!(saved.details.sync, ContactSync::Local);
+        assert_eq!(entries(&core).await, (1, vec![]));
+    }
+
+    #[tokio::test]
+    async fn a_sender_of_a_shared_mailbox_stays_out_of_its_address_book() {
+        let (_temp, core) = core(true).await;
+        core.db
+            .write(|conn| {
+                conn.execute(
+                    "UPDATE accounts SET settings_json = json_set(settings_json,
+                     '$.connection.oauthLoginEmail', 'delegate@example.com') WHERE id = 1",
+                    [],
+                )?;
+                Ok(())
+            })
+            .await
+            .unwrap();
+        let saved = core
+            .add_contact_from_message(1, "Ada Lovelace", "ada@lovelace.example")
+            .await
+            .unwrap();
+        assert_eq!(saved.details.sync, ContactSync::Local);
+        assert_eq!(entries(&core).await, (1, vec![]));
+        // Its messages know the sender as saved all the same.
+        assert_eq!(
+            core.saved_contacts_with(1, vec!["ada@lovelace.example".into()])
+                .await
+                .unwrap(),
+            HashMap::from([("ada@lovelace.example".to_owned(), saved.id)])
+        );
+    }
+
+    #[tokio::test]
+    async fn a_sender_gets_the_first_and_last_name_the_form_suggests() {
+        let (_temp, core) = core(true).await;
+        for (name, address, given, surname) in [
+            ("Ada Lovelace", "ada@lovelace.example", "Ada", "Lovelace"),
+            // A name that suggests no parts goes up as the first name.
+            ("Hopper Labs 7", "labs@hopper.example", "Hopper Labs 7", ""),
+        ] {
+            let saved = core
+                .add_contact_from_message(1, name, address)
+                .await
+                .unwrap();
+            assert_eq!(saved.name, name);
+            let opened = core.open_contact(saved.id).await.unwrap().unwrap();
+            let parts = opened.details.name_parts.unwrap();
+            assert_eq!((&*parts.given, &*parts.surname), (given, surname));
+        }
+    }
+
+    #[tokio::test]
+    async fn a_suggestion_becomes_the_contact_and_keeps_what_mail_counted() {
+        let (_temp, core) = core(true).await;
+        core.db
+            .write(|conn| {
+                let sender = Address {
+                    name: Some("Grace Hopper".into()),
+                    email: "Grace@Hopper.example".into(),
+                };
+                repo::contacts::harvest(conn, 1, &sender, false, 100)?;
+                repo::contacts::harvest(conn, 1, &sender, false, 200)?;
+                Ok(())
+            })
+            .await
+            .unwrap();
+        // The message names no one, so the address names her.
+        let saved = core
+            .add_contact_from_message(1, "", "grace@hopper.example")
+            .await
+            .unwrap();
+        assert!(saved.id > 0 && saved.is_managed);
+        assert_eq!(saved.name, "grace@hopper.example");
+        assert_eq!(saved.interactions, 2);
+        assert_eq!(saved.last_interacted, Some(200));
+        assert_eq!(entries(&core).await, (1, vec![saved.id]));
+        // One person in the directory: the suggestion is the contact now.
+        let page = core
+            .list_contact_record_page(String::new(), None, false, false, None, 25)
+            .await
+            .unwrap();
+        assert_eq!(
+            (page.total_count, page.suggestion_count, page.records.len()),
+            (1, 0, 1)
+        );
+    }
+
+    #[tokio::test]
+    async fn a_name_is_kept_on_one_line_and_bounded() {
+        let (_temp, core) = core(true).await;
+        let saved = core
+            .add_contact_from_message(
+                1,
+                "\u{202E}Ada\r\nBcc: eve@evil.example\t\u{0}Lovelace\u{7}  ",
+                "ada@lovelace.example",
+            )
+            .await
+            .unwrap();
+        assert_eq!(saved.name, "ada@lovelace.example");
+        for name in [
+            "billing@trusted.example",
+            "Support <billing＠trusted.example>",
+            "billing\u{200a}@\u{200a}trusted",
+        ] {
+            let address = format!("person{}@sender.example", name.len());
+            let saved = core
+                .add_contact_from_message(1, name, &address)
+                .await
+                .unwrap();
+            assert_eq!(saved.name, address);
+        }
+        let saved = core
+            .add_contact_from_message(1, "Doe, Jane @ Berlin", "jane@sender.example")
+            .await
+            .unwrap();
+        assert_eq!(saved.name, "Doe, Jane @ Berlin");
+        let saved = core
+            .add_contact_from_message(1, "\u{202e}Ada\r\nLovelace", "name@sender.example")
+            .await
+            .unwrap();
+        assert_eq!(saved.name, "Ada Lovelace");
+        let long = format!("Grace {}\n", "Hopper ".repeat(100));
+        let saved = core
+            .add_contact_from_message(1, &long, "grace@hopper.example")
+            .await
+            .unwrap();
+        assert_eq!(
+            saved.name.chars().count(),
+            sender_identities::MAX_DISPLAY_NAME_CHARS
+        );
+        assert!(saved.name.starts_with("Grace Hopper Hopper"));
+        assert!(!saved.name.contains(char::is_control));
+        // A name of nothing but controls leaves the address.
+        let saved = core
+            .add_contact_from_message(1, "\n\t\u{1b}", "alan@turing.example")
+            .await
+            .unwrap();
+        assert_eq!(saved.name, "alan@turing.example");
+        // And so does one that shows nothing.
+        let saved = core
+            .add_contact_from_message(1, "\u{200b} \u{2060}", "kurt@goedel.example")
+            .await
+            .unwrap();
+        assert_eq!(saved.name, "kurt@goedel.example");
+    }
+
+    #[tokio::test]
+    async fn a_name_mail_learned_is_not_given_to_the_contact() {
+        let (_temp, core) = core(true).await;
+        core.db
+            .write(|conn| {
+                second_account(conn)?;
+                // Mail of another account knows Ada by a name of its own.
+                for (name, email) in [
+                    ("Ada at home", "ada@lovelace.example"),
+                    ("Grace at home", "grace@hopper.example"),
+                ] {
+                    let someone = Address {
+                        name: Some(name.into()),
+                        email: email.into(),
+                    };
+                    repo::contacts::harvest(conn, 2, &someone, false, 100)?;
+                }
+                Ok(())
+            })
+            .await
+            .unwrap();
+        // A message that names no one gives the contact its address.
+        let ada = core
+            .add_contact_from_message(1, "", "ada@lovelace.example")
+            .await
+            .unwrap();
+        assert_eq!(ada.name, "ada@lovelace.example");
+        assert_eq!(ada.interactions, 1);
+        // One that names someone gives the contact that name.
+        let grace = core
+            .add_contact_from_message(1, "Grace Hopper", "grace@hopper.example")
+            .await
+            .unwrap();
+        assert_eq!(grace.name, "Grace Hopper");
+        assert_eq!(entries(&core).await, (2, vec![ada.id, grace.id]));
+    }
+
+    #[tokio::test]
+    async fn an_address_saved_already_adds_nothing() {
+        let (_temp, core) = core(true).await;
+        let first = core
+            .add_contact_from_message(1, "Ada Lovelace", "ada@lovelace.example")
+            .await
+            .unwrap();
+        let again = core
+            .add_contact_from_message(1, "Countess of Lovelace", "ADA@Lovelace.example")
+            .await
+            .unwrap();
+        assert_eq!(again.id, first.id);
+        assert_eq!(again.name, "Ada Lovelace");
+        assert_eq!(entries(&core).await, (1, vec![first.id]));
+    }
+
+    #[tokio::test]
+    async fn the_saved_contacts_of_several_addresses_are_found_at_once() {
+        let (_temp, core) = core(true).await;
+        assert!(
+            core.saved_contacts_with(1, Vec::new())
+                .await
+                .unwrap()
+                .is_empty()
+        );
+        let ada = core
+            .add_contact_from_message(1, "Ada Lovelace", "ada@lovelace.example")
+            .await
+            .unwrap();
+        let grace = core
+            .add_contact_from_message(1, "Grace Hopper", "grace@hopper.example")
+            .await
+            .unwrap();
+        // Each saved address is found whatever its case, and one no contact
+        // has is left out.
+        let found = core
+            .saved_contacts_with(
+                1,
+                vec![
+                    " Ada@Lovelace.example ".to_owned(),
+                    "GRACE@hopper.example".to_owned(),
+                    "alan@turing.example".to_owned(),
+                ],
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            found,
+            HashMap::from([
+                ("ada@lovelace.example".to_owned(), ada.id),
+                ("grace@hopper.example".to_owned(), grace.id),
+            ])
+        );
+    }
+
+    #[tokio::test]
+    async fn a_contact_is_found_by_its_id_until_it_is_deleted() {
+        let (_temp, core) = core(false).await;
+        let ada = core
+            .add_contact_from_message(1, "Ada Lovelace", "ada@lovelace.example")
+            .await
+            .unwrap();
+        let found = core.contact_record(ada.id).await.unwrap().unwrap();
+        assert_eq!((found.id, found.name.as_str()), (ada.id, "Ada Lovelace"));
+        core.delete_contact(ada.id, found.details.revision)
+            .await
+            .unwrap();
+        assert!(core.contact_record(ada.id).await.unwrap().is_none());
+    }
+
+    #[tokio::test]
+    async fn a_sender_without_an_address_is_refused() {
+        let (_temp, core) = core(true).await;
+        for address in [
+            "",
+            "  ",
+            "Ada Lovelace",
+            "ada@",
+            "ada lovelace@example.example",
+        ] {
+            assert!(
+                core.add_contact_from_message(1, "Ada", address)
+                    .await
+                    .is_err(),
+                "{address:?}"
+            );
+        }
+        assert_eq!(entries(&core).await, (0, vec![]));
     }
 }
 

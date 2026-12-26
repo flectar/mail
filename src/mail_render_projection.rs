@@ -142,6 +142,7 @@ pub(super) fn clear_reader_projection(host: &ReaderRef) {
     let block = host.block_sender();
     block.set_available(false);
     block.set_blocked(false);
+    crate::sender_contact::clear(host);
     crate::invitation::clear(host);
     crate::read_receipts::clear(host);
     let reader = host.email();
@@ -218,25 +219,46 @@ pub(super) fn project_send_later(host: &ReaderRef, email: &MailMessage) {
 }
 
 /// Who a message is from and to, each with their address, and when it was
-/// sent, as the reader's details list them.
-pub(super) fn message_details(email: &MailMessage) -> MessageDetails {
+/// sent, as the reader's details list them. Each person says whether they
+/// can be saved as a contact, which no one can be when it is `withheld`,
+/// nor the user's `own` addresses or the sender of mail the user sent
+/// (`sender_contact::offered`).
+pub(super) fn message_details(
+    email: &MailMessage,
+    withheld: bool,
+    own: &[String],
+) -> MessageDetails {
     let shown_email = flectar_mail_core::link_safety::shown_email;
-    let line = |name: Option<&str>, raw: &str| -> slint::SharedString {
-        let shown = shown_email(raw);
-        match name.map(str::trim).filter(|name| {
-            !name.is_empty()
-                && !name.eq_ignore_ascii_case(raw.trim())
-                && !name.eq_ignore_ascii_case(&shown)
-        }) {
-            Some(name) => format!("{name} <{shown}>").into(),
-            None => shown.into(),
+    let person = |name: Option<&str>, address: &str, offered: bool| {
+        let shown = shown_email(address);
+        let name = name
+            .map(str::trim)
+            .filter(|name| {
+                !name.is_empty()
+                    && !name.eq_ignore_ascii_case(address)
+                    && !name.eq_ignore_ascii_case(&shown)
+            })
+            .unwrap_or_default();
+        MessagePerson {
+            text: if name.is_empty() {
+                shown.into()
+            } else {
+                format!("{name} <{shown}>").into()
+            },
+            name: name.into(),
+            address: address.into(),
+            offered,
+            saved: false,
         }
     };
-    let lines = |people: &[flectar_mail_core::models::Address]| {
+    let people = |people: &[flectar_mail_core::models::Address]| {
         ModelRc::new(VecModel::from(
             people
                 .iter()
-                .map(|person| line(person.name.as_deref(), &person.email))
+                .map(|someone| {
+                    let offered = crate::sender_contact::offered(&someone.email, withheld, own);
+                    person(someone.name.as_deref(), someone.email.trim(), offered)
+                })
                 .collect::<Vec<_>>(),
         ))
     };
@@ -251,11 +273,21 @@ pub(super) fn message_details(email: &MailMessage) -> MessageDetails {
         .unwrap_or_default();
     let reply_to = email.reply_to_line.as_ref();
     MessageDetails {
-        from: line(Some(&email.sender), &email.address),
-        to: lines(&email.to_people),
-        cc: lines(&email.cc_people),
+        from: person(
+            Some(&email.sender),
+            &email.address,
+            crate::sender_contact::sender_offered(email, withheld, own),
+        ),
+        to: people(&email.to_people),
+        cc: people(&email.cc_people),
         date: date.into(),
-        reply_to: lines(&email.reply_to_people),
+        reply_to: ModelRc::new(VecModel::from(
+            email
+                .reply_to_people
+                .iter()
+                .map(|a| person(a.name.as_deref(), a.email.trim(), false).text)
+                .collect::<Vec<_>>(),
+        )),
         reply_to_addresses: reply_to
             .map(|reply_to| {
                 reply_to
@@ -295,7 +327,12 @@ pub(super) fn apply_email(
     ui.set_selected_subject(email.subject.clone().into());
     ui.set_selected_time(message_time(email.date_ms, &Local::now()).into());
     ui.set_selected_to(email.to.clone().into());
-    ui.set_selected_details(message_details(&email));
+    let draft = email.folder == "Drafts" || email.send_at.is_some() || email.label == "DRAFT";
+    let own = crate::sender_contact::own_addresses();
+    // No one is offered from a draft, nor from the list's row that stands in
+    // for the message while its conversation loads.
+    let withheld = draft || !crate::sender_contact::loaded(host, &email);
+    ui.set_selected_details(message_details(&email, withheld, &own));
     ui.set_selected_label(email.label.clone().into());
     ui.set_selected_is_draft(email.opens_as_draft());
     project_send_later(host, &email);
@@ -309,6 +346,7 @@ pub(super) fn apply_email(
     block.set_available(email.can_block);
     block.set_offered(email.sender_blocked || !email.in_shared_mailbox);
     block.set_blocked(email.sender_blocked);
+    crate::sender_contact::project(host, &email, withheld, &own);
     crate::invitation::project(host, &email);
     crate::read_receipts::project(host, &email);
     crate::translation::project(host, &email);

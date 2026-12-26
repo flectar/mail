@@ -171,6 +171,7 @@ msgstr ""
 
 #: ui/address-books.slint
 #: ui/calendars.slint
+#: ui/views/mail-reading-pane.slint
 msgid "Actions for {}"
 msgstr ""
 
@@ -2524,6 +2525,14 @@ msgstr ""
 
 #: ui/app.slint
 msgid "Saved to contacts."
+msgstr ""
+
+#: ui/app.slint
+msgid "This contact no longer exists."
+msgstr ""
+
+#: ui/app.slint
+msgid "Could not open contact: {}"
 msgstr ""
 
 #: ui/app.slint
@@ -10427,6 +10436,7 @@ msgid "Write email"
 msgstr ""
 
 #: ui/dialogs/company-directory-dialog.slint
+#: ui/views/mail-reading-pane.slint
 msgid "Add to contacts"
 msgstr ""
 
@@ -17077,6 +17087,18 @@ msgstr ""
 msgid "Rendering message…"
 msgstr ""
 
+#: ui/views/mail-reading-pane.slint
+msgid "Open in contacts"
+msgstr ""
+
+#: ui/views/mail-reading-pane.slint
+msgid "Copy email address"
+msgstr ""
+
+#: ui/views/mail-reading-pane.slint
+msgid "Copy name and email address"
+msgstr ""
+
 #. A label: the addresses Reply sends an answer to.
 #: ui/views/mail-reading-pane.slint
 msgid "Reply to"
@@ -17132,14 +17154,6 @@ msgstr ""
 #. {} is one or more email addresses, separated by commas.
 #: ui/views/mail-reading-pane.slint
 msgid "Reply to {}"
-msgstr ""
-
-#: ui/views/mail-reading-pane.slint
-msgid "Copy email address"
-msgstr ""
-
-#: ui/views/mail-reading-pane.slint
-msgid "Copy name and email address"
 msgstr ""
 
 #: ui/views/mail-reading-pane.slint
@@ -17229,6 +17243,14 @@ msgstr ""
 
 #: ui/views/mail-reading-pane.slint
 msgid "Unsubscribe…"
+msgstr ""
+
+#: ui/views/mail-reading-pane.slint
+msgid "Open sender in contacts"
+msgstr ""
+
+#: ui/views/mail-reading-pane.slint
+msgid "Add sender to contacts"
 msgstr ""
 
 #: ui/views/mail-reading-pane.slint

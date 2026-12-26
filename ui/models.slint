@@ -319,11 +319,23 @@ export struct ProfileMemberRow {
 // Messages remain separate inside a conversation. The native side keeps the
 // bodies and renderer state; this lightweight model is safe to virtualize even
 // for long threads.
+// Someone a message is from or to, as the reader's details list them.
+export struct MessagePerson {
+    name: string,
+    address: string,
+    // Their name and address, or the address alone when they have no name.
+    text: string,
+    // They can be saved as a contact (src/sender_contact.rs).
+    offered: bool,
+    // A saved contact has their address.
+    saved: bool,
+}
+
 // Who a message is from and to, and when, as the reader's details list them.
 export struct MessageDetails {
-    from: string,
-    to: [string],
-    cc: [string],
+    from: MessagePerson,
+    to: [MessagePerson],
+    cc: [MessagePerson],
     date: string,
     // Where Reply sends an answer, when the header shows it (#1111): each
     // address as the details list it, and the addresses on one line.

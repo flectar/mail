@@ -1197,6 +1197,15 @@ changed, so everything else in the name stays as your other devices have it.
 When you add someone from your mail or the company directory, the form suggests
 a first and last name where it can tell them, for you to check before saving.
 
+To save the sender of a message in one step, click their name or picture above
+it and choose **Add to contacts**, or **Add sender to contacts** in the message's
+**More** menu. The line under the name opens the message's details, where a
+click on anyone in From, To or Cc has the same choice. The contact goes to the
+address book of the account the message came to, and stays on this device when
+the account has none or is a shared mailbox. Someone who is saved already, in
+any account's address book, has **Open in contacts** there instead. The same
+menus copy their address, with or without the name.
+
 Flectar Mail asks before unsaved changes are lost, when you open another
 contact, choose another list, go back on a phone, or close or quit the app. The
 event editor, email templates, signatures, profiles and rules ask in the same

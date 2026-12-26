@@ -43,6 +43,7 @@ export { Unsubscribe } from "unsubscribe.slint";
 export { AccountDiscovery, DavLookup } from "account-discovery.slint";
 export { NewSenderName } from "new-sender-name.slint";
 export { BlockSender } from "block-sender.slint";
+export { SenderContact } from "sender-contact.slint";
 export { RemoteImages, RemoteImageEntry } from "remote-images.slint";
 import { ContactEditor, ContactExit, ContactNameForm } from "contact-editor.slint";
 export { ContactEditor, ContactNameForm }
@@ -94,7 +95,7 @@ import { LoadingSkeletonBlock } from "components/loading-skeleton.slint";
 import { AccountRow, CalendarAgendaRow, CalendarAgendaFilterRow, CalendarBar, CalendarDay, CalendarEventRow, CalendarSourceRow, CalendarTimedBlock, CalendarWeekDay, ComposeAttachment, ComposeContact, ComposeEditorTile, ContactSidebarRow, ContactRow, ContactSyncState, ContactValueRow, EmailLink, EmailRow, EmailTemplateRow, EmailTile, LocalizedMessage, MailListEntry, MailProfileRow, ProfileMemberRow, SidebarRow, MailLabelRow, MessageDetails, StorageUsageRow, ThreadMessageRow } from "models.slint";
 export { EmailReader, OpenMessages, ReaderCaret, ReaderImage, ReaderItem, MailDragApi } from "models.slint";
 export { MailListNavigation, MailNavigationTarget } from "models.slint";
-export { MessageDetails, ThreadMessageRow, StorageUsageRow, RecipientChip, RecipientChips } from "models.slint";
+export { MessageDetails, MessagePerson, ThreadMessageRow, StorageUsageRow, RecipientChip, RecipientChips } from "models.slint";
 export { CalendarAgendaNavigation } from "components/calendar-agenda.slint";
 export { KeyboardKeys, KeyChord } from "components/kbd.slint";
 import { FunctionalCalendarView } from "components/calendar.slint";
@@ -802,6 +803,8 @@ export global I18n {
         if (key == "Could not save contact: {}") { return @tr("Could not save contact: {}", argument); }
         if (key == "Contact saved.") { return @tr("Contact saved."); }
         if (key == "Saved to contacts.") { return @tr("Saved to contacts."); }
+        if (key == "This contact no longer exists.") { return @tr("This contact no longer exists."); }
+        if (key == "Could not open contact: {}") { return @tr("Could not open contact: {}", argument); }
         if (key == "Could not delete: contact storage is unavailable.") { return @tr("Could not delete: contact storage is unavailable."); }
         if (key == "Could not delete contact: {}") { return @tr("Could not delete contact: {}", argument); }
         if (key == "Contact deleted.") { return @tr("Contact deleted."); }
@@ -1575,6 +1578,9 @@ export component AppWindow inherits Window {
     // series.
     callback calendar-save-event(bool);
     callback select-contact(int);
+    // Contacts, on the saved contact `id` that has the address given, as the
+    // sender menu of a message opens it.
+    callback show-contact(int, string);
     callback search-contacts(string);
     callback select-contact-scope(string);
     callback toggle-contact-section(string, bool);
@@ -1905,6 +1911,10 @@ export component AppWindow inherits Window {
             MailRules.close();
         }
         UnsavedChanges.answered(form, true);
+    }
+    // Someone in a message is to be shown while the form has unsaved changes.
+    public function ask-to-leave-contact(id: int) {
+        root.leave-contact(ContactExit.contact, id, "");
     }
     function go-from-contact(exit: ContactExit, id: int, scope: string) {
         root.contacts-detail-visible = exit == ContactExit.contact || exit == ContactExit.new;
