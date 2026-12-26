@@ -37,6 +37,9 @@ const FIRST_RETRY_AFTER: Duration = Duration::from_secs(2);
 const RETRY_AT_LEAST_EVERY: Duration = Duration::from_secs(60);
 /// The composer says so when this many notes in a row failed.
 const FAILURES_TOLD: u32 = 3;
+/// How long the window waits for the draft that a message took the place of, whose text may
+/// have to come from the server.
+const DRAFT_BEFORE_WAIT: Duration = Duration::from_secs(2);
 
 /// What a composer keeps of its message, and what for.
 #[derive(Default)]
@@ -678,8 +681,21 @@ impl ComposeSession {
             return None;
         }
         let store = core.file_core();
-        let before = draft_as_it_is(&store, draft_id);
-        self.composers()?.runtime.block_on(before).ok()
+        let before = async {
+            tokio::time::timeout(DRAFT_BEFORE_WAIT, draft_as_it_is(&store, draft_id)).await
+        };
+        match self.composers()?.runtime.block_on(before) {
+            Ok(Ok(before)) => Some(before),
+            Ok(Err(error)) => {
+                let error = without_names(&error);
+                tracing::warn!(%error, "could not read a draft before it was sent");
+                None
+            }
+            Err(_) => {
+                tracing::warn!("reading a draft before it was sent took too long");
+                None
+            }
+        }
     }
 
     /// What discarding the message takes back, now that sending it saved it to draft
