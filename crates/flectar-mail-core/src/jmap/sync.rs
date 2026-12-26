@@ -4949,8 +4949,9 @@ pub(super) async fn prepared_email(
 
 /// Refuse to send a draft whose message went out already as a copy of it, as
 /// after an upload whose answer was lost: a message here with its Message-ID
-/// is no draft, or the server has one. That is asked only for a draft with an
-/// upload that this device knows no end of.
+/// is no draft or waits in Scheduled, or the server has one that is no draft.
+/// The server is asked only for a draft with an upload that this device knows
+/// no end of.
 async fn refuse_second_send(ctx: &SyncCtx, c: &ConnectedClient, draft_id: i64) -> Result<()> {
     let (mut sent, unsure) = ctx
         .db

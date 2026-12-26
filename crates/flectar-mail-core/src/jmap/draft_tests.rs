@@ -1425,6 +1425,70 @@ async fn a_change_elsewhere_leaves_the_text_that_is_only_here() {
     }
 }
 
+/// The draft stays beside its version that another app scheduled, whether the
+/// server still marks that one as a draft or not. Sent from here, also after a
+/// save, it ends with the question, and goes out when it's sent again.
+#[tokio::test]
+async fn a_draft_beside_its_scheduled_version_asks_before_it_goes_out() {
+    let marked = json!({"mailboxIds": {"scheduled-remote": true}, "keywords": {"$draft": true}});
+    for place in [waiting(), marked] {
+        for saved in [false, true] {
+            let case = format!("{place}, saved: {saved}");
+            let change = json!({"created": [], "updated": ["E1"], "destroyed": []});
+            let (_dir, ctx, config, mock, draft) = with_draft(MockJmap {
+                emails: vec![plans_draft("E1")],
+                changes: Some(change),
+                places: draft_e1(),
+                imported: Some(Arc::default()),
+                no_header_search: true,
+                ..MockJmap::default()
+            })
+            .await;
+            written_since(&ctx, draft).await;
+            put(&mock, "E1", place.clone());
+            sync_again(&ctx, &config, &mock).await;
+            assert_eq!(here(&ctx).await, [None, Some("E1".to_owned())], "{case}");
+            if saved {
+                let save = save(&ctx, draft).await;
+                run_due(&ctx, &config, &mock).await;
+                assert_eq!(action(&ctx, save).await.0, "done", "{case}");
+            }
+            let first = send_of(&ctx, draft, json!({})).await;
+            run_due(&ctx, &config, &mock).await;
+            let (state, _, payload) = action(&ctx, first).await;
+            assert_eq!(
+                (state.as_str(), &payload["uncertain"]),
+                ("failed", &json!(true)),
+                "{case}"
+            );
+            assert!(submitted(&mock).is_empty(), "{case}");
+            let again = send_of(&ctx, draft, json!({})).await;
+            run_due(&ctx, &config, &mock).await;
+            assert_eq!(action(&ctx, again).await.0, "done", "{case}");
+            let new = if saved {
+                "E-uploaded-2"
+            } else {
+                "E-uploaded-1"
+            };
+            assert_eq!(submitted(&mock), [new], "{case}");
+            assert_eq!(there(&mock), [new, "E1"], "{case}");
+            mock.task.abort();
+        }
+    }
+}
+
+/// Have the draft hold a text that was changed since its version on the server.
+async fn written_since(ctx: &SyncCtx, draft: i64) {
+    let written = ctx.db.write(move |conn| {
+        repo::messages::store_body(conn, draft, Some("Lunch?"), None, None, false, None)?;
+        let sql = "UPDATE messages SET internal_date = date, subject = 'Newer plans', date = 2
+                   WHERE id = ?1";
+        conn.execute(sql, [draft])?;
+        Ok(())
+    });
+    written.await.unwrap();
+}
+
 /// A draft goes back to the version it had before, and the text here is on the
 /// server no more. It stays when that version goes. An agent's goes with it.
 #[tokio::test]
