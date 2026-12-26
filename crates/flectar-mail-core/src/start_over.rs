@@ -2328,14 +2328,18 @@ pub(crate) fn forget_mail_folder(
 
 /// Remove every account's mail folder: no account is left, and nothing of
 /// one stays on the device, the files of mail that did not read among it.
+/// One that can't be removed keeps none of the others, and is told of.
 pub(crate) fn forget_mail_folders(paths: &Paths) -> Result<()> {
+    let mut removed = Ok(());
     for account in numbered(&paths.mail_root())? {
         match std::fs::remove_dir_all(paths.mail_dir(account)) {
-            Err(error) if error.kind() != std::io::ErrorKind::NotFound => return Err(error.into()),
+            Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
+                removed = removed.and(Err(error.into()));
+            }
             _ => {}
         }
     }
-    Ok(())
+    removed
 }
 
 #[cfg(test)]

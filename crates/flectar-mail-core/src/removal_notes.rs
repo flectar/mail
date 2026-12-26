@@ -13,11 +13,16 @@ use crate::Core;
 use crate::accounts::credentials::{self, Slot};
 use crate::db::repo;
 use crate::error::{CoreError, Result};
+use crate::links::LinkServiceKind;
 use crate::models::{CalendarConnectionKind, MailProtocol, now_ms};
 
 /// The keys in `app_settings` of what the keyring holds of the accounts
 /// being removed: this, and the account's number.
 const IN_KEYRING: &str = "accounts.removed:";
+
+/// The number of the app's own secrets, which no account has. Only the
+/// passwords of services for large files are noted under it.
+pub(crate) const APP: i64 = 0;
 
 /// What the keyring holds of an account being removed.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -27,18 +32,24 @@ struct InKeyring {
     sign_ins: bool,
     /// The calendar connections with a password.
     calendar_connections: BTreeSet<i64>,
+    /// The services for large files with a password. They belong to no
+    /// account, so only [`APP`] has some.
+    #[serde(default)]
+    link_services: BTreeSet<i64>,
 }
 
 impl InKeyring {
     const NOTHING: Self = Self {
         sign_ins: false,
         calendar_connections: BTreeSet::new(),
+        link_services: BTreeSet::new(),
     };
 
     /// What to look for where nothing says what the keyring holds.
     const UNKNOWN: Self = Self {
         sign_ins: true,
         calendar_connections: BTreeSet::new(),
+        link_services: BTreeSet::new(),
     };
 
     fn key(account_id: i64) -> String {
@@ -56,6 +67,16 @@ impl InKeyring {
             )
             .optional()?;
         Ok(value.and_then(|value| serde_json::from_str(&value).ok()))
+    }
+
+    /// What is left of it once `deleted` is gone.
+    fn without(mut self, deleted: &Self) -> Self {
+        self.sign_ins &= !deleted.sign_ins;
+        self.calendar_connections
+            .retain(|id| !deleted.calendar_connections.contains(id));
+        self.link_services
+            .retain(|id| !deleted.link_services.contains(id));
+        self
     }
 
     fn note(&self, conn: &Connection, account_id: i64) -> Result<()> {
@@ -77,13 +98,14 @@ fn note(conn: &Connection, account_id: i64, calendar_connections: BTreeSet<i64>)
          ON CONFLICT(kind, account_id) DO NOTHING",
         params![account_id, now_ms()],
     )?;
+    let protocol = repo::accounts::protocol(conn, account_id)?;
     let mut held = match InKeyring::noted(conn, account_id)? {
         Some(noted) => noted,
-        None => InKeyring {
-            sign_ins: repo::accounts::protocol(conn, account_id)? != Some(MailProtocol::Local),
-            calendar_connections: BTreeSet::new(),
-        },
+        None if protocol == Some(MailProtocol::Local) => InKeyring::NOTHING,
+        None => InKeyring::UNKNOWN,
     };
+    // What was noted may be of an earlier account with the number.
+    held.sign_ins |= protocol.is_some_and(|protocol| protocol != MailProtocol::Local);
     held.calendar_connections.extend(calendar_connections);
     held.note(conn, account_id)
 }
@@ -103,6 +125,65 @@ fn note_passwords(
     held.calendar_connections.extend(calendar_connections);
     held.note(conn, account_id)?;
     repo::accounts::numbers_taken_up_to(conn, account_id)
+}
+
+/// Note the password of the service for large files with this id, or of all
+/// of them, before it goes from the store. The app's own keys stay: a launch
+/// could otherwise delete one that was entered since. Returns whether there
+/// was one: an account's storage has no password of its own.
+pub(crate) fn note_link_services(conn: &Connection, id: Option<i64>) -> Result<bool> {
+    let services: BTreeSet<i64> = conn
+        .prepare("SELECT id FROM link_services WHERE kind = ?1 AND id = COALESCE(?2, id)")?
+        .query_map(params![LinkServiceKind::Nextcloud.as_str(), id], |row| {
+            row.get(0)
+        })?
+        .collect::<rusqlite::Result<_>>()?;
+    if services.is_empty() {
+        return Ok(false);
+    }
+    let mut held = InKeyring::noted(conn, APP)?.unwrap_or(InKeyring::NOTHING);
+    held.link_services.extend(services);
+    held.note(conn, APP)?;
+    Ok(true)
+}
+
+/// What to delete from the keyring under the number. A service for large
+/// files that is there has the number of one that is gone, and keeps its
+/// password: that is taken out of the note.
+fn to_delete(conn: &Connection, account_id: i64) -> Result<InKeyring> {
+    let noted = InKeyring::noted(conn, account_id)?;
+    if account_id != APP {
+        return Ok(noted.unwrap_or(InKeyring::UNKNOWN));
+    }
+    let mut held = noted.unwrap_or(InKeyring::NOTHING);
+    held.sign_ins = false;
+    let there: BTreeSet<i64> = conn
+        .prepare("SELECT id FROM link_services WHERE kind = ?1")?
+        .query_map([LinkServiceKind::Nextcloud.as_str()], |row| row.get(0))?
+        .collect::<rusqlite::Result<_>>()?;
+    held.link_services.retain(|id| !there.contains(id));
+    held.note(conn, account_id)?;
+    Ok(held)
+}
+
+/// Note that the keyring may hold the sign-ins of an account that a start
+/// over could not read. The files under its number that didn't read stay, so
+/// this is no note of a removal.
+pub(crate) fn note_lost(conn: &Connection, account_id: i64) -> Result<()> {
+    let mut held = InKeyring::noted(conn, account_id)?.unwrap_or(InKeyring::UNKNOWN);
+    held.sign_ins = true;
+    held.note(conn, account_id)
+}
+
+/// Whether something may be left of the number, and no account has it.
+fn is_left(conn: &Connection, account_id: i64) -> Result<bool> {
+    let noted = is_noted(conn, account_id)?
+        || conn.query_row(
+            "SELECT EXISTS (SELECT 1 FROM app_settings WHERE key = ?1)",
+            [InKeyring::key(account_id)],
+            |row| row.get(0),
+        )?;
+    Ok(noted && repo::accounts::protocol(conn, account_id)?.is_none())
 }
 
 fn is_noted(conn: &Connection, account_id: i64) -> Result<bool> {
@@ -152,9 +233,12 @@ pub(crate) fn noted(conn: &Connection) -> Result<Vec<i64>> {
         .collect::<rusqlite::Result<_>>()?)
 }
 
-/// Nothing is left of the account.
+/// Nothing is left of the account, unless more was noted meanwhile.
 fn forget(conn: &mut Connection, account_id: i64) -> Result<()> {
     let tx = conn.transaction()?;
+    if InKeyring::noted(&tx, account_id)?.is_some_and(|held| held != InKeyring::NOTHING) {
+        return Ok(());
+    }
     tx.execute(
         "DELETE FROM cross_store_operations
          WHERE kind = 'remove_account' AND account_id = ?1",
@@ -234,6 +318,12 @@ impl Core {
     /// files, and what the keyring holds of it. The note stays while
     /// something is left, and the next launch tries again.
     pub(crate) async fn finish_removal(&self, account_id: i64) -> Result<()> {
+        let _cleanup = self.removal_cleanup_lock.lock().await;
+        // Another clean-up may have been here meanwhile, and a new account
+        // may have the number since.
+        if !self.db.read(move |conn| is_left(conn, account_id)).await? {
+            return Ok(());
+        }
         // Only passwords are noted of a number that a start over left files
         // of: those that didn't read stay.
         let removed = self.db.read(move |conn| is_noted(conn, account_id)).await?;
@@ -284,25 +374,29 @@ impl Core {
     async fn forget_in_keyring(&self, account_id: i64) -> Result<()> {
         let held = self
             .db
-            .read(move |conn| InKeyring::noted(conn, account_id))
-            .await?
-            .unwrap_or(InKeyring::UNKNOWN);
+            .write(move |conn| to_delete(conn, account_id))
+            .await?;
         if held == InKeyring::NOTHING {
             return Ok(());
         }
-        for connection_id in held.calendar_connections {
-            credentials::delete_async(
-                self.credentials.clone(),
-                account_id,
-                Slot::CaldavPassword(connection_id),
-            )
-            .await?;
+        let calendars = held.calendar_connections.iter().copied();
+        let services = held.link_services.iter().copied();
+        let slots: Vec<Slot> = calendars
+            .map(Slot::CaldavPassword)
+            .chain(services.map(Slot::LinkServicePassword))
+            .collect();
+        for slot in slots {
+            credentials::delete_async(self.credentials.clone(), account_id, slot).await?;
         }
         if held.sign_ins {
             credentials::delete_all_async(self.credentials.clone(), account_id).await?;
         }
         self.db
-            .write(move |conn| InKeyring::NOTHING.note(conn, account_id))
+            .write(move |conn| {
+                InKeyring::noted(conn, account_id)?
+                    .map_or(InKeyring::NOTHING, |noted| noted.without(&held))
+                    .note(conn, account_id)
+            })
             .await
     }
 }
@@ -664,6 +758,216 @@ mod tests {
         assert!(core.finish_removals().await.unwrap().is_none());
         assert!(!keyring.has(1, Slot::Password));
         assert_eq!(waiting(&core).await, nothing());
+    }
+
+    /// A clean-up that comes to a number after another one was done with it.
+    #[tokio::test]
+    async fn an_account_that_is_there_keeps_its_sign_ins() {
+        let directory = tempfile::tempdir().unwrap();
+        let paths = Paths::for_tests(directory.path());
+        let keyring = Keyring::new(directory.path());
+        let core = start(&paths, &keyring).await;
+        seed(&core, &paths, &keyring).await;
+
+        core.finish_removal(1).await.unwrap();
+        assert!(keyring.has(1, Slot::Password));
+
+        // Also while something is noted of an earlier account.
+        core.db
+            .write(|conn| InKeyring::UNKNOWN.note(conn, 1))
+            .await
+            .unwrap();
+        core.finish_removal(1).await.unwrap();
+        assert!(keyring.has(1, Slot::Password));
+        assert!(paths.mail_dir(1).exists());
+        assert_eq!(keyring.asked(), 0);
+    }
+
+    #[tokio::test]
+    async fn what_was_noted_of_an_earlier_account_hides_no_sign_in() {
+        let directory = tempfile::tempdir().unwrap();
+        let paths = Paths::for_tests(directory.path());
+        let keyring = Keyring::new(directory.path());
+        let core = start(&paths, &keyring).await;
+        seed(&core, &paths, &keyring).await;
+        core.db
+            .write(|conn| InKeyring::NOTHING.note(conn, 1))
+            .await
+            .unwrap();
+        core.remove_account(1).await.unwrap();
+        assert!(!keyring.has(1, Slot::Password));
+        assert_eq!(waiting(&core).await, nothing());
+    }
+
+    /// The launch after a start over that could not read an account.
+    #[tokio::test]
+    async fn a_lost_account_leaves_the_keyring_once_the_window_is_up() {
+        let directory = tempfile::tempdir().unwrap();
+        let paths = Paths::for_tests(directory.path());
+        let keyring = Keyring::new(directory.path());
+        let core = start(&paths, &keyring).await;
+        keyring.store(9, Slot::Password, "secret").unwrap();
+        let unread = paths.mail_dir(9).join("4.outgoing.eml.unreadable");
+        std::fs::create_dir_all(paths.mail_dir(9)).unwrap();
+        std::fs::write(&unread, b"a message").unwrap();
+        core.db
+            .write(|conn| {
+                start_over::Aftermath {
+                    lost_accounts: vec![9],
+                    ..Default::default()
+                }
+                .leave(conn)
+            })
+            .await
+            .unwrap();
+        drop(core);
+
+        keyring.lock(true);
+        let core = start(&paths, &keyring).await;
+        assert_eq!(keyring.asked(), 0, "a launch asks once its window is up");
+        let left = core
+            .db
+            .read(|conn| start_over::Aftermath::left(conn))
+            .await
+            .unwrap();
+        assert_eq!(left, None);
+        assert!(core.finish_removals().await.unwrap().is_some());
+        drop(core);
+
+        keyring.lock(false);
+        let core = start(&paths, &keyring).await;
+        assert!(core.finish_removals().await.unwrap().is_none());
+        assert!(!keyring.has(9, Slot::Password));
+        assert_eq!(waiting(&core).await, nothing());
+        assert!(unread.exists());
+    }
+
+    #[tokio::test]
+    async fn delete_all_local_data_goes_on_after_a_folder_that_stays() {
+        let directory = tempfile::tempdir().unwrap();
+        let paths = Paths::for_tests(directory.path());
+        let keyring = Keyring::new(directory.path());
+        let core = start(&paths, &keyring).await;
+        seed(&core, &paths, &keyring).await;
+        // A file in the place of the account's folder, which can't be
+        // removed as one. The other folder has the same number.
+        std::fs::remove_dir_all(paths.mail_dir(1)).unwrap();
+        std::fs::write(paths.mail_dir(1), b"not a folder").unwrap();
+        std::fs::create_dir_all(paths.mail_dir(1).with_file_name("01")).unwrap();
+        std::fs::create_dir_all(paths.mail_dir(9)).unwrap();
+
+        let left = core.delete_all_local_data().await.unwrap();
+        assert!(matches!(left, Some(CoreError::Io(_))));
+        assert_eq!(accounts(&core).await, 0);
+        assert!(!paths.mail_dir(9).exists());
+        assert!(!keyring.has(1, Slot::Password));
+        assert!(!keyring.has(1, Slot::CaldavPassword(7)));
+        assert_eq!(waiting(&core).await.0, [1]);
+    }
+
+    /// Service 3 for large files, which has a password.
+    async fn seed_service(core: &Core, keyring: &Keyring) {
+        core.db
+            .write(|conn| {
+                conn.execute(
+                    "INSERT INTO link_services
+                         (id, kind, server_url, login_name, display_name, created_at)
+                     VALUES (3, 'nextcloud', 'https://files.test/', 'ana', 'Files', 0)",
+                    [],
+                )?;
+                Ok(())
+            })
+            .await
+            .unwrap();
+        keyring
+            .store(APP, Slot::LinkServicePassword(3), "secret")
+            .unwrap();
+    }
+
+    /// What the test's keyring deletes with the app's own secrets stands for
+    /// a key that was entered since.
+    #[tokio::test]
+    async fn the_password_of_a_service_goes_after_delete_all_local_data() {
+        let directory = tempfile::tempdir().unwrap();
+        let paths = Paths::for_tests(directory.path());
+        let keyring = Keyring::new(directory.path());
+        let core = start(&paths, &keyring).await;
+        seed_service(&core, &keyring).await;
+        keyring.lock(true);
+        assert!(core.delete_all_local_data().await.unwrap().is_some());
+        assert_eq!(waiting(&core).await.1, ["accounts.removed:0"]);
+        drop(core);
+
+        keyring.lock(false);
+        keyring.store(APP, Slot::Password, "a new key").unwrap();
+        let core = start(&paths, &keyring).await;
+        assert!(core.finish_removals().await.unwrap().is_none());
+        assert!(!keyring.has(APP, Slot::LinkServicePassword(3)));
+        assert!(keyring.has(APP, Slot::Password));
+        assert_eq!(waiting(&core).await, nothing());
+    }
+
+    #[tokio::test]
+    async fn a_service_with_the_number_of_one_that_is_gone_keeps_its_password() {
+        let directory = tempfile::tempdir().unwrap();
+        let paths = Paths::for_tests(directory.path());
+        let keyring = Keyring::new(directory.path());
+        let core = start(&paths, &keyring).await;
+        seed_service(&core, &keyring).await;
+        keyring.lock(true);
+        assert!(core.delete_all_local_data().await.unwrap().is_some());
+        keyring.lock(false);
+        seed_service(&core, &keyring).await;
+        assert!(core.finish_removals().await.unwrap().is_none());
+        assert!(keyring.has(APP, Slot::LinkServicePassword(3)));
+        assert_eq!(waiting(&core).await, nothing());
+    }
+
+    #[tokio::test]
+    async fn a_removed_service_leaves_the_keyring_once_it_is_open() {
+        let directory = tempfile::tempdir().unwrap();
+        let paths = Paths::for_tests(directory.path());
+        let keyring = Keyring::new(directory.path());
+        let core = start(&paths, &keyring).await;
+        seed_service(&core, &keyring).await;
+        keyring.lock(true);
+        core.remove_link_service(3).await.unwrap_err();
+        assert!(core.link_services().await.unwrap().is_empty());
+        drop(core);
+
+        keyring.lock(false);
+        let core = start(&paths, &keyring).await;
+        assert!(core.finish_removals().await.unwrap().is_none());
+        assert!(!keyring.has(APP, Slot::LinkServicePassword(3)));
+        assert_eq!(waiting(&core).await, nothing());
+    }
+
+    /// An entry of the app's own that doesn't read, or asks for more.
+    #[tokio::test]
+    async fn no_note_deletes_the_apps_own_keys() {
+        let directory = tempfile::tempdir().unwrap();
+        let paths = Paths::for_tests(directory.path());
+        let keyring = Keyring::new(directory.path());
+        let core = start(&paths, &keyring).await;
+        keyring.store(APP, Slot::Password, "a key").unwrap();
+        for value in [
+            "broken",
+            r#"{"signIns":true,"calendarConnections":[],"linkServices":[3]}"#,
+        ] {
+            core.db
+                .write(move |conn| {
+                    conn.execute(
+                        "INSERT INTO app_settings (key, value) VALUES ('accounts.removed:0', ?1)",
+                        [value],
+                    )?;
+                    Ok(())
+                })
+                .await
+                .unwrap();
+            assert!(core.finish_removals().await.unwrap().is_none());
+            assert!(keyring.has(APP, Slot::Password), "{value}");
+            assert_eq!(waiting(&core).await, nothing(), "{value}");
+        }
     }
 
     /// Nothing says that all is deleted while the keyring holds something,
