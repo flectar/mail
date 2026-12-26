@@ -120,7 +120,11 @@ pub(super) fn parsed<T>(
 fn edits(message: &Message<'_>, raw: &[u8], reading: Reading, part: ReadPart<'_>) -> Vec<Edit> {
     let (country, body, tested): (_, _, &[String]) = match part {
         ReadPart::Whole => (None, None, &[]),
-        ReadPart::Header(body) => (None, body.cloned(), &[]),
+        // A repair goes by the letters of the text, not by its name alone.
+        ReadPart::Header(body) => {
+            let body = body.filter(|body| reading == Reading::AsNamed || body.is_shown());
+            (None, body.cloned(), &[])
+        }
         ReadPart::Tested(names) => (None, None, names),
         ReadPart::Section { country } => (country, None, &[]),
     };
