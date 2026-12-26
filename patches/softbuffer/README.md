@@ -1,7 +1,17 @@
+# Buffers of windows drawn by the CPU
+
+On Wayland, softbuffer draws frames into two buffers of the window's size in
+turns. Compositors that make a texture of a buffer are done with it at once, as
+GNOME, Hyprland, Weston and wlroots with OpenGL are, but the next frame still
+goes into the other buffer and draws the changes of two frames. KWin and COSMIC
+hold a buffer for as long as it is shown and need the second one, though not
+while nothing is drawn. At 4K each of the two takes 32 MB, and a window that
+was once that large keeps them when it gets small again.
+
 ## Sources and adaptation
 
 `crates/softbuffer` is the published 0.4.8 archive, revision
-`d871852faa1137d4615b99b9ad31c3ba80f345b5`, plus one patch, which is ours.
+`d871852faa1137d4615b99b9ad31c3ba80f345b5`, plus two patches, which are ours.
 
 `0040-wayland-one-buffer-at-rest.patch` has one rule for all compositors, and
 nothing in it asks which one is running:
@@ -18,6 +28,14 @@ nothing in it asks which one is running:
   zeros there and gets no error. Flectar Mail calls it once the window rests.
 - A buffer that gets another size counts as empty. Before, it kept its age,
   though its rows no longer matched.
+
+`0041-x11-no-list-of-collected-replies.patch` stops a list that grew by 8 bytes
+with every frame on X11 until the window was closed, about 1.7 MB for an hour of
+drawing at 60 frames a second. After each frame softbuffer asks the X server for
+a small reply, to learn when it has read the picture, and collects it before the
+next one. It dropped x11rb's cookie for that reply all the same, and x11rb then
+keeps its number in a list that only reading events through the same connection
+empties, which nobody does.
 
 `0042-dependency-scanner.patch` lists eight dependencies that `cargo machete`
 can't see used: `wayland-backend` and `wayland-sys`, which only the features

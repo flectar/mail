@@ -504,6 +504,8 @@ roxmltree = "0.21.1"
 [target.'cfg(all(target_os = "linux", not(target_env = "ohos")))'.dev-dependencies]
 # The patched softbuffer's pages in tests/window_buffers.rs.
 rustix = { version = "1.0.1", features = ["fs", "mm"] }
+# The same crate's frames on X11 in tests/x11_frames.rs.
+softbuffer = { version = "0.4.8", default-features = false, features = ["x11", "x11-dlopen"] }
 bytes = "1"
 http = "1"
 http-body-util = "0.1"
