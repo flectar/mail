@@ -162,7 +162,8 @@ fixture_row!(MailLabelRow {
     role,
     count,
     gmail,
-    listing
+    listing,
+    place
 });
 fixture_row!(MailboxRow {
     account_id,

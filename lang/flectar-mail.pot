@@ -3486,26 +3486,6 @@ msgid "Could not update label: {}"
 msgstr ""
 
 #: ui/app.slint
-msgid "Label added: {}"
-msgstr ""
-
-#: ui/app.slint
-msgid "Labels added: {}"
-msgstr ""
-
-#: ui/app.slint
-msgid "Label removed: {}"
-msgstr ""
-
-#: ui/app.slint
-msgid "Labels removed: {}"
-msgstr ""
-
-#: ui/app.slint
-msgid "A label was deleted in the meantime and can't be put back."
-msgstr ""
-
-#: ui/app.slint
 msgid "Could not save label: {}"
 msgstr ""
 
