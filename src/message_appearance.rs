@@ -115,6 +115,7 @@ impl EmailAppearance {
         if color.components[3] == 0.0 || background.image {
             return color;
         }
+        let minimum = if large { READABLE_LARGE } else { READABLE };
         if neutral(color) {
             let l = luminance(color);
             // Neutral prose on the reading surface uses the palette. So does
@@ -127,7 +128,7 @@ impl EmailAppearance {
                 && self.reading_surface(background.low)
                 && self.reading_surface(background.high);
             if prose
-                || (background.contrast(color) < READABLE
+                || (background.contrast(color) < minimum
                     && authored.contrast(color) >= SEEN
                     && authored.is_darker_than(color) != background.suits_light_text())
             {
@@ -135,10 +136,7 @@ impl EmailAppearance {
                 if self.dark && l > 0.08 {
                     text = mix(text, background.low, 0.2);
                 }
-                if large && background.contrast(text) >= READABLE_LARGE {
-                    return text;
-                }
-                return ensure_contrast(text, background, READABLE);
+                return ensure_contrast(text, background, minimum);
             }
         }
         let candidate = if same_color(color, Color::from_rgb8(9, 105, 218)) {
@@ -146,7 +144,7 @@ impl EmailAppearance {
         } else {
             color
         };
-        ensure_contrast(candidate, background, READABLE)
+        ensure_contrast(candidate, background, minimum)
     }
 
     /// Whether `surface` has no hue of its own. A theme's background may have
@@ -167,7 +165,9 @@ impl EmailAppearance {
 /// eight-bit color channels.
 const READABLE: f32 = 4.55;
 const READABLE_LARGE: f32 = 3.05;
-/// Text with less contrast than this is hidden by its sender rather than shown.
+/// Text its sender drew with less contrast than this doesn't take the theme's
+/// color where it has to change, only as much gray as it needs to be read. The
+/// number is our own choice, no standard names one.
 const SEEN: f32 = 1.5;
 
 /// Whether WCAG counts text as large, which is from 18 points, or from 14
