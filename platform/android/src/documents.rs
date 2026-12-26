@@ -194,9 +194,26 @@ impl DocumentProvider for AndroidDocuments {
             Ok(())
         })
     }
+    fn copy_shared(
+        &self,
+        files: Vec<String>,
+        limit: usize,
+    ) -> DocumentFuture<Vec<ImportedDocument>> {
+        let limit = i32::try_from(limit).unwrap_or(i32::MAX);
+        self.start(PendingReply::Many, SEVERAL_TIMEOUT, |env, activity, id| {
+            let files = crate::java::string_array(env, &files)?;
+            env.call_method(
+                activity,
+                "copyShared",
+                "(J[Ljava/lang/String;I)V",
+                &[JValue::Long(id), JValue::Object(&files), JValue::Int(limit)],
+            )?;
+            Ok(())
+        })
+    }
 }
 /// The strings in a Java `String[]`.
-fn strings(env: &mut JNIEnv, array: &JObjectArray) -> jni::errors::Result<Vec<String>> {
+pub(super) fn strings(env: &mut JNIEnv, array: &JObjectArray) -> jni::errors::Result<Vec<String>> {
     let count = env.get_array_length(array)?;
     let mut values = Vec::with_capacity(usize::try_from(count).unwrap_or(0));
     for index in 0..count {

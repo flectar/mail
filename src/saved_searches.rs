@@ -147,17 +147,19 @@ impl Controller {
         let Some(app) = self.app.upgrade() else {
             return;
         };
-        let (query, active) = {
+        let (name, query, active) = {
             let state = self.state.borrow();
             (
                 state.query.trim().to_owned(),
+                // It opens from the Inbox, so it names the folder it looked in.
+                mail::scoped_search_query_for_scope(&state.query, state.scope),
                 state.account_presentation.active_profile.clone(),
             )
         };
         if query.is_empty() {
             return;
         }
-        self.fill(&app, "save", -1, &query, &query, active.as_deref());
+        self.fill(&app, "save", -1, &name, &query, active.as_deref());
     }
 
     fn start_edit(&self, id: i64) {

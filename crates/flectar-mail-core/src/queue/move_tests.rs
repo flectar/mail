@@ -467,8 +467,8 @@ async fn blocking_a_sender_moves_their_inbox_mail_to_spam_until_undone() {
     );
 }
 
-/// A draft written on an IMAP account is only on this device. Move to trash,
-/// its Undo and Archive change it here, also if the server has no such mailbox.
+/// A draft written on an IMAP account is only on this device. Move to trash
+/// and its Undo change it here, also if the server has no such mailbox.
 #[tokio::test]
 async fn a_draft_the_server_does_not_have_moves_to_trash_and_back() {
     let temp = tempfile::tempdir().unwrap();
@@ -515,11 +515,7 @@ async fn a_draft_the_server_does_not_have_moves_to_trash_and_back() {
         core.perform_action(PerformActionArgs {
             kind,
             target: ActionTarget::Threads(vec![thread_id]),
-            // Of these, Archive alone goes by the list: that of Drafts.
-            params: Some(ActionParams {
-                archive_from: ArchiveFrom::Drafts,
-                ..Default::default()
-            }),
+            params: None,
         })
     };
     let folder = || {
@@ -535,9 +531,10 @@ async fn a_draft_the_server_does_not_have_moves_to_trash_and_back() {
     execute_due(&ctx, &config, &mut session).await.unwrap();
     assert_eq!(folder().await.unwrap(), Some(2));
 
-    perform(ActionKind::Archive).await.unwrap();
-    execute_due(&ctx, &config, &mut session).await.unwrap();
-    assert_eq!(folder().await.unwrap(), Some(4));
+    // There is no archive for it.
+    let archived = perform(ActionKind::Archive).await;
+    assert!(matches!(archived, Err(crate::CoreError::NotAllowed(_))));
+    assert_eq!(folder().await.unwrap(), Some(2));
 
     let states = core
         .db
@@ -554,7 +551,6 @@ async fn a_draft_the_server_does_not_have_moves_to_trash_and_back() {
         [
             ("trash".into(), "done".into()),
             ("move".into(), "done".into()),
-            ("archive".into(), "done".into()),
         ]
     );
 }

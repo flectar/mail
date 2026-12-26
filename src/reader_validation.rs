@@ -979,13 +979,17 @@ fn mailto_links_open_without_losing_the_draft(
     let saved = Rc::new(RefCell::new(Vec::new()));
     let weak = app.as_weak();
     let recorded = saved.clone();
-    ui.on_save(move |_, to, _, _, subject, _, send| {
-        assert!(!send, "a link must never send");
-        recorded
-            .borrow_mut()
-            .push((to.to_string(), subject.to_string()));
-        weak.unwrap().global::<ComposerUi>().invoke_close();
-    });
+    let record_saves = || {
+        let (weak, recorded) = (weak.clone(), recorded.clone());
+        ui.on_save(move |_, to, _, _, subject, _, send| {
+            assert!(!send, "a link must never send");
+            recorded
+                .borrow_mut()
+                .push((to.to_string(), subject.to_string()));
+            weak.unwrap().global::<ComposerUi>().invoke_close();
+        });
+    };
+    record_saves();
     // The reader's link handler was replaced by a recorder above; open the
     // link the way it does.
     mailto_links::open(
@@ -1011,6 +1015,29 @@ fn mailto_links_open_without_losing_the_draft(
     );
     assert_eq!(ui.get_message().argument, "/etc/passwd");
     assert!(ui.get_attachments().row_count() == 0);
+
+    // What another app shares opens as a link does, and is never sent.
+    // The message that opened since connected its own way to save.
+    record_saves();
+    app.global::<AccountMailPreferences>()
+        .set_composer_sender_email("me@example.test".into());
+    mailto_links::open_from_share(
+        app,
+        mailto_links::Shared {
+            extras: flectar_mail_core::mailto::Extras {
+                subject: Some("Shared page".into()),
+                text: Some("https://example.com/page".into()),
+                ..Default::default()
+            },
+            ..Default::default()
+        },
+    );
+    frame();
+    assert_eq!(saved.borrow().len(), 2);
+    assert!(ui.get_open());
+    assert_eq!(ui.get_to(), "");
+    assert_eq!(ui.get_subject(), "Shared page");
+    assert!(ui.get_body().starts_with("https://example.com/page"));
 }
 
 /// The desktop mail view at scale 2, drawn by Slint's software renderer like
@@ -1193,7 +1220,6 @@ fn showing_the_original_restores_its_direction_and_keeps_remote_images_blocked()
     assert!(ui.get_remote_images_blocked());
 
     crate::translation::shown(
-        ReaderKey::Main,
         id,
         Ok(MessageTranslation {
             html: Some(body("rtl", "مرحباً")),
@@ -1201,6 +1227,7 @@ fn showing_the_original_restores_its_direction_and_keeps_remote_images_blocked()
             source: Some("en".to_owned()),
             target: "ar".to_owned(),
             right_to_left: true,
+            partial: false,
         }),
     );
     assert_ne!(view.renderer.borrow().loaded_key, Some(original_key));
@@ -1214,6 +1241,76 @@ fn showing_the_original_restores_its_direction_and_keeps_remote_images_blocked()
     assert!(ui.get_selected_plain_text().contains("Hello"));
     assert_eq!(ui.get_selected_source(), original.as_str());
     assert!(ui.get_remote_images_blocked());
+    view.app.hide().unwrap();
+}
+
+/// A translation the service left out parts of stays, with both ways out of
+/// it, whatever becomes of the next try.
+#[test]
+fn a_translation_with_parts_missing_can_be_tried_again_or_undone() {
+    use flectar_mail_core::translate::{MessageTranslation, TranslationError};
+
+    let message = blocks_message();
+    let id = i64::from(message.id);
+    let view = SoftwareReader::new(vec![message]);
+    crate::translation::install(&view.app, &view.state, view.runtime.handle());
+    view.render();
+    let ui = view.app.global::<Translation>();
+    let comes = |text: &str, partial| {
+        crate::translation::shown(
+            id,
+            Ok(MessageTranslation {
+                html: Some(format!("<p>{text}</p>")),
+                text: None,
+                source: Some("de".to_owned()),
+                target: "en".to_owned(),
+                right_to_left: false,
+                partial,
+            }),
+        );
+    };
+    let shows = |text: &str| {
+        let shown = view.app.global::<ReaderUi>().get_selected_plain_text();
+        shown.contains(text)
+    };
+    let bar = || (ui.get_state().to_string(), ui.get_partial());
+    let partial = ("partial".to_owned(), true);
+
+    comes("Hello Anhang", true);
+    assert_eq!(bar(), partial);
+    assert!(shows("Hello Anhang"));
+
+    // The next try brings nothing new, is cancelled or fails.
+    ui.set_state("translating".into());
+    comes("Hello Anhang", true);
+    assert_eq!(bar(), partial);
+    let try_again = || {
+        let task = view.runtime.spawn(std::future::pending::<()>());
+        crate::translation::runs(id, task.abort_handle());
+        ui.set_state("translating".into());
+        task
+    };
+    try_again();
+    ui.invoke_cancel();
+    assert_eq!(bar(), partial);
+    ui.set_state("translating".into());
+    let offline = TranslationError::Unreachable.into();
+    crate::translation::shown(id, Err(offline));
+    assert_eq!(bar(), ("failed".to_owned(), true));
+    assert!(shows("Hello Anhang"));
+
+    // The way back ends a try under way.
+    let task = try_again();
+    ui.invoke_show_original();
+    let ended = view
+        .runtime
+        .block_on(async { tokio::time::timeout(std::time::Duration::from_secs(10), task).await });
+    assert!(ended.unwrap().unwrap_err().is_cancelled());
+    assert_eq!(bar(), ("offer".to_owned(), false));
+    assert!(shows("End of message"));
+
+    comes("Hello attachment", false);
+    assert_eq!(bar(), ("shown".to_owned(), false));
     view.app.hide().unwrap();
 }
 

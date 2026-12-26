@@ -30,6 +30,9 @@ struct Seen {
     connections: usize,
     /// The server closes this many of the first connections at once.
     turn_away: usize,
+    /// The first connection goes unanswered from now on, as one from before
+    /// a sleep does.
+    dead: bool,
     /// The server keeps its answer to EXAMINE back while this is true.
     hold_examine: bool,
 }
@@ -45,6 +48,13 @@ struct Server {
 impl Server {
     /// `refuse` turns every sign-in down, as Gmail does when IMAP is off.
     async fn start(refuse: bool) -> Self {
+        Self::answering(refuse.then_some("[AUTHENTICATIONFAILED] Invalid credentials (Failure)"))
+            .await
+    }
+
+    /// As [`Self::start`], and turns every sign-in down with the words of
+    /// `refusal`, if any.
+    async fn answering(refusal: Option<&'static str>) -> Self {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let port = listener.local_addr().unwrap().port();
         let seen = Arc::new(Mutex::new(Seen::default()));
@@ -77,7 +87,7 @@ impl Server {
                     let Ok(tls) = acceptor.accept(tcp).await else {
                         return;
                     };
-                    let _ = serve(BufReader::new(tls), refuse, seen, pushes).await;
+                    let _ = serve(BufReader::new(tls), refusal, seen, pushes).await;
                 });
             }
         });
@@ -121,7 +131,7 @@ impl Server {
 
 async fn serve(
     mut stream: BufReader<tokio_rustls::server::TlsStream<tokio::net::TcpStream>>,
-    refuse: bool,
+    refusal: Option<&'static str>,
     seen: Arc<Mutex<Seen>>,
     pushes: Arc<tokio::sync::Mutex<mpsc::UnboundedReceiver<String>>>,
 ) -> std::io::Result<()> {
@@ -142,8 +152,8 @@ async fn serve(
                 stream.write_all(b"+ \r\n").await?;
                 let mut response = String::new();
                 stream.read_line(&mut response).await?;
-                if refuse {
-                    format!("{tag} NO [AUTHENTICATIONFAILED] Invalid credentials (Failure)\r\n")
+                if let Some(words) = refusal {
+                    format!("{tag} NO {words}\r\n")
                 } else {
                     format!("{tag} OK me@gmail.example authenticated (Success)\r\n")
                 }
@@ -169,6 +179,10 @@ async fn serve(
                         read = stream.read_line(&mut done) => {
                             if read? == 0 {
                                 return Ok(());
+                            }
+                            if seen.lock().unwrap().dead {
+                                seen.lock().unwrap().dead = false;
+                                std::future::pending::<()>().await;
                             }
                             seen.lock().unwrap().commands.push(done.trim_end().to_owned());
                             break;
@@ -200,6 +214,7 @@ struct Signal {
     signed_in: watch::Sender<bool>,
     in_front: watch::Sender<bool>,
     wakes: mpsc::Receiver<()>,
+    returns: pacing::Pace,
     task: tokio::task::JoinHandle<()>,
 }
 
@@ -259,11 +274,14 @@ impl Signal {
         let (signed_in, signed_in_rx) = watch::channel(signed_in);
         let (in_front, in_front_rx) = watch::channel(in_front);
         let (wake, wakes) = mpsc::channel(8);
+        let returns = pacing::Pace::default();
         let actor = Actor {
             wake,
             signed_in: signed_in_rx,
             in_front: in_front_rx,
             catch_up: false,
+            returned: returns.returned(1),
+            back: false,
         };
         let task = tokio::spawn(run_with(
             ctx.clone(),
@@ -280,6 +298,7 @@ impl Signal {
             signed_in,
             in_front,
             wakes,
+            returns,
             task,
         }
     }
@@ -652,7 +671,8 @@ fn waits_after_failures_grow_to_a_limit() {
         .map(|_| retry_wait(TIMING.failed_first, TIMING.failed_most, &mut failures))
         .map(|wait| wait.as_secs())
         .collect();
-    assert_eq!(waits, [30, 60, 120, 240, 480, 960, 1800, 1800]);
+    // No longer than an IMAP account waits.
+    assert_eq!(waits, [30, 60, 120, 240, 300, 300, 300, 300]);
     let mut refusals = 0;
     let waits: Vec<_> = (0..8)
         .map(|_| retry_wait(TIMING.refused_first, TIMING.refused_most, &mut refusals))
@@ -667,4 +687,161 @@ fn waits_after_failures_grow_to_a_limit() {
 fn only_gmail_s_own_server_receives_the_token() {
     assert_eq!((GMAIL.host, GMAIL.port), ("imap.gmail.com", 993));
     assert_eq!(GMAIL.trusted_certificate_pem, "");
+}
+
+#[tokio::test]
+async fn a_connection_that_lives_is_kept_once_the_network_is_back() {
+    let server = Server::start(false).await;
+    let mut signal = Signal::start(&server, |_| {}).await;
+    server.idling(1).await;
+    signal.returns.note_return(1);
+    server.idling(2).await;
+    assert_eq!(server.connections(), 1);
+    server.send("* 4 EXISTS");
+    assert_eq!(signal.wakes_in(Duration::from_secs(2)).await, 1);
+    signal.task.abort();
+}
+
+#[tokio::test]
+async fn a_dead_connection_is_replaced_once_the_network_is_back() {
+    use crate::sync::outage::{settle, until};
+    let server = Server::start(false).await;
+    // As after an hour in IDLE.
+    let timing = Timing {
+        steady: Duration::ZERO,
+        ..FAST
+    };
+    let signal = Signal::start_with(&server, |_| {}, true, timing).await;
+    server.idling(1).await;
+    server.seen.lock().unwrap().dead = true;
+    tokio::time::pause();
+    signal.returns.note_return(1);
+    until(|| !server.seen.lock().unwrap().dead).await;
+    tokio::time::advance(Duration::from_millis(5_100)).await;
+    // The wait before the next connection.
+    settle().await;
+    tokio::time::advance(Duration::from_millis(200)).await;
+    until(|| server.connections() == 2).await;
+    signal.task.abort();
+}
+
+#[tokio::test]
+async fn the_network_s_return_does_not_try_a_refused_sign_in_again() {
+    let server = Server::start(true).await;
+    let mut signal = Signal::start(&server, |_| {}).await;
+    let tried = tokio::time::timeout(Duration::from_secs(5), async {
+        while server.connections() == 0 {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    });
+    tried.await.unwrap();
+    assert_eq!(signal.wakes_in(Duration::from_millis(500)).await, 0);
+    signal.returns.note_return(1);
+    assert_eq!(signal.wakes_in(Duration::from_millis(500)).await, 0);
+    assert_eq!(server.connections(), 1);
+    signal.task.abort();
+}
+
+/// Waits until the first connection ended and the wait after it began.
+async fn first_failed(server: &Server) {
+    let tried = tokio::time::timeout(Duration::from_secs(5), async {
+        while server.connections() == 0 {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    });
+    tried.await.unwrap();
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert_eq!(server.connections(), 1);
+}
+
+#[tokio::test]
+async fn a_check_someone_asks_for_ends_the_wait_after_a_failure() {
+    use crate::sync::outage::{settle, until};
+    let server = Server::start(false).await;
+    server.seen.lock().unwrap().turn_away = 1;
+    let timing = Timing {
+        failed_first: Duration::from_secs(240),
+        failed_most: pacing::FAILURE_MOST,
+        ..FAST
+    };
+    let signal = Signal::start_with(&server, |_| {}, true, timing).await;
+    first_failed(&server).await;
+    tokio::time::pause();
+    // Other accounts' checks don't.
+    signal.ctx.pace.note_asked(2);
+    settle().await;
+    tokio::time::advance(pacing::SOONEST).await;
+    settle().await;
+    assert_eq!(server.connections(), 1);
+    signal.ctx.pace.note_asked(1);
+    until(|| server.connections() == 2).await;
+    signal.task.abort();
+}
+
+#[tokio::test]
+async fn a_check_someone_asks_for_does_not_try_a_refused_sign_in_again() {
+    use crate::sync::outage::settle;
+    let server = Server::start(true).await;
+    let signal = Signal::start(&server, |_| {}).await;
+    first_failed(&server).await;
+    tokio::time::pause();
+    signal.ctx.pace.note_asked(1);
+    settle().await;
+    tokio::time::advance(pacing::SOONEST * 2).await;
+    settle().await;
+    assert_eq!(server.connections(), 1);
+    signal.task.abort();
+}
+
+#[tokio::test]
+async fn a_limit_gmail_names_is_waited_out_as_an_imap_account_does() {
+    use crate::sync::outage::{settle, until};
+    let server =
+        Server::answering(Some("[ALERT] Too many simultaneous connections. (Failure)")).await;
+    // The waits after plain failures would be over long before.
+    let signal = Signal::start(&server, |_| {}).await;
+    first_failed(&server).await;
+    tokio::time::pause();
+    let nobody_cuts_it_short = async |tries: usize| {
+        signal.ctx.pace.note_asked(1);
+        signal.returns.note_return(1);
+        settle().await;
+        tokio::time::advance(Duration::from_secs(40)).await;
+        settle().await;
+        assert_eq!(server.connections(), tries);
+    };
+    // The first wait is a minute, a quarter longer or shorter.
+    nobody_cuts_it_short(1).await;
+    tokio::time::advance(Duration::from_secs(40)).await;
+    until(|| server.connections() == 2).await;
+    settle().await;
+    // The next is twice as long.
+    nobody_cuts_it_short(2).await;
+    nobody_cuts_it_short(2).await;
+    // A night's sleep counts as waited.
+    crate::net::sleep_for(Duration::from_secs(8 * 3600));
+    signal.returns.note_return(1);
+    until(|| server.connections() == 3).await;
+    signal.task.abort();
+}
+
+#[tokio::test]
+async fn a_check_asked_for_while_connected_does_not_cut_a_later_wait_short() {
+    use crate::sync::outage::settle;
+    let server = Server::start(false).await;
+    let timing = Timing {
+        failed_first: Duration::from_secs(240),
+        failed_most: pacing::FAILURE_MOST,
+        ..FAST
+    };
+    let signal = Signal::start_with(&server, |_| {}, true, timing).await;
+    server.idling(1).await;
+    signal.ctx.pace.note_asked(1);
+    server.send("DROP");
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    tokio::time::pause();
+    tokio::time::advance(pacing::SOONEST * 2).await;
+    settle().await;
+    assert_eq!(server.connections(), 1);
+    signal.task.abort();
 }

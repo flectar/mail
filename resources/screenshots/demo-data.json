@@ -75,9 +75,9 @@
     { "id": 3, "name": "Follow up", "name_has_emoji": false, "color": "#8b5cf6", "applied": false, "is_auto": false }
   ],
   "mail_label_results": [
-    { "id": 1, "name": "Reports", "name_has_emoji": false, "color": "#4a86e8", "applied": true, "is_auto": false },
+    { "id": 1, "name": "Reports", "name_has_emoji": false, "color": "#4a86e8", "applied": true, "is_auto": false, "place": 1 },
     { "id": 2, "name": "Marketing", "name_has_emoji": false, "color": "#e0708a", "applied": true, "is_auto": true, "role": "marketing" },
-    { "id": 3, "name": "Follow up", "name_has_emoji": false, "color": "#8b5cf6", "applied": false, "is_auto": false }
+    { "id": 3, "name": "Follow up", "name_has_emoji": false, "color": "#8b5cf6", "applied": false, "is_auto": false, "place": 2 }
   ],
   "calendar_agenda_rows": [
     {

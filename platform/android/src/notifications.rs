@@ -6,14 +6,14 @@
 //! notifications (NotificationActionReceiver, and JoinActivity for a
 //! reminder's Join).
 
-use crate::{credentials::AndroidCredentialStore, oauth::AndroidOAuthBroker};
+use crate::{credentials::AndroidCredentialStore, java::string_array, oauth::AndroidOAuthBroker};
 use flectar_mail::{
     Act, Alert, AlertId, Availability, Controls, EngineServices, Failure, FixedWords, HostFuture,
     NotificationHost, Response, parse_payload, payload,
 };
 use jni::{
     JNIEnv, JavaVM,
-    objects::{GlobalRef, JBooleanArray, JClass, JObject, JObjectArray, JString, JValue},
+    objects::{GlobalRef, JBooleanArray, JClass, JObject, JString, JValue},
     sys::{JNI_FALSE, JNI_TRUE, jboolean, jint, jstring},
 };
 use std::{
@@ -162,8 +162,8 @@ impl AndroidNotifications {
             let details = env.new_string(&details)?;
             let account = env.new_string(alert.account.as_deref().unwrap_or_default())?;
             let open = env.new_string(payload(alert.open, Act::Open))?;
-            let labels = strings(env, &labels)?;
-            let requests = strings(env, &requests)?;
+            let labels = string_array(env, &labels)?;
+            let requests = string_array(env, &requests)?;
             let joins = booleans(env, &joins)?;
             let hidden = env.new_string(hidden)?;
             env.call_static_method(
@@ -204,23 +204,6 @@ impl AndroidNotifications {
     }
 }
 
-/// A Java `String[]` of `values`.
-fn strings<'local>(
-    env: &mut JNIEnv<'local>,
-    values: &[impl AsRef<str>],
-) -> jni::errors::Result<JObjectArray<'local>> {
-    let array = env.new_object_array(
-        i32::try_from(values.len()).unwrap_or(i32::MAX),
-        "java/lang/String",
-        JObject::null(),
-    )?;
-    for (index, value) in values.iter().enumerate() {
-        let value = env.new_string(value.as_ref())?;
-        env.set_object_array_element(&array, i32::try_from(index).unwrap_or(i32::MAX), value)?;
-    }
-    Ok(array)
-}
-
 /// A Java `boolean[]` of `values`.
 fn booleans<'local>(
     env: &mut JNIEnv<'local>,
@@ -249,7 +232,7 @@ impl NotificationHost for AndroidNotifications {
     fn withdraw(&self, ids: Vec<AlertId>) -> HostFuture<()> {
         let tags = ids.into_iter().map(AlertId::key).collect::<Vec<_>>();
         let withdrawn = self.call(NOTIFICATIONS, |env, class, context| {
-            let tags = strings(env, &tags)?;
+            let tags = string_array(env, &tags)?;
             env.call_static_method(
                 class,
                 "withdraw",
@@ -458,6 +441,9 @@ fn background_services(env: &mut JNIEnv, context: &JObject) -> Result<EngineServ
         .map_err(|error| format!("Android certificate checks: {error}"))?;
     let vm = env.get_java_vm().map_err(|error| error.to_string())?;
     crate::proxy::install(vm);
+    if let Err(error) = crate::metered::install_from(env, context) {
+        tracing::warn!(%error, "whether the network is metered is unavailable");
+    }
     let directory = |env: &mut JNIEnv, method: &str| -> Result<PathBuf, String> {
         let file = env
             .call_method(context, method, "()Ljava/io/File;", &[])
