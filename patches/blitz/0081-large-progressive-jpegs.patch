@@ -1,5 +1,5 @@
 diff --git a/crates/blitz-dom/src/net/image_decode.rs b/crates/blitz-dom/src/net/image_decode.rs
-index a10be3ff88..3ac8dc462e 100644
+index 3a83d3f688..253355e91b 100644
 --- a/crates/blitz-dom/src/net/image_decode.rs
 +++ b/crates/blitz-dom/src/net/image_decode.rs
 @@ -9,9 +9,10 @@ pub struct ImageDecodeLimits {
@@ -16,12 +16,31 @@ index a10be3ff88..3ac8dc462e 100644
      pub max_reduced_source_dimension: u32,
      pub max_reduced_source_pixels: u64,
      /// The largest pixel buffer a decode of such an image may allocate.
-@@ -214,10 +215,14 @@ impl ImageDecodeLimits {
-         // Progressive and lossless scans keep every full-resolution coefficient
-         // until the last scan, whatever the output scale. The general decoder
-         // does the same, so these are refused rather than deferred.
+@@ -165,7 +166,7 @@ impl ImageDecodeLimits {
+             if decoder.read_info().is_ok()
+                 && let Some(info) = decoder.info()
+             {
+-                self.check_scans(&info, image.source)?;
++                self.check_scans(bytes, &info, image.source)?;
+             }
+         }
+         Ok(Some(RasterImageData::of_size(width, height)))
+@@ -173,18 +174,24 @@ impl ImageDecodeLimits {
+ 
+     /// Progressive and lossless scans keep every full-resolution coefficient
+     /// until the last scan, whatever the output scale. The general decoder
+-    /// does the same, so these are refused rather than deferred.
++    /// does the same, so these are refused rather than deferred. Returns
++    /// whether it is one above `max_source_pixels` that is allowed.
+     fn check_scans(
+         self,
++        bytes: &[u8],
+         info: &jpeg_decoder::ImageInfo,
+         (width, height): (u32, u32),
+-    ) -> Result<(), String> {
 -        if info.coding_process != jpeg_decoder::CodingProcess::DctSequential
 -            && u64::from(width) * u64::from(height) > self.max_source_pixels
++    ) -> Result<bool, String> {
 +        let held_whole = info.coding_process != jpeg_decoder::CodingProcess::DctSequential
 +            && u64::from(width) * u64::from(height) > self.max_source_pixels;
 +        if held_whole
@@ -32,9 +51,21 @@ index a10be3ff88..3ac8dc462e 100644
 -            return Err("Progressive JPEG exceeds the document decoder limits".into());
 +            return Err("JPEG held whole exceeds the document decoder limits".into());
          }
+-        Ok(())
++        Ok(held_whole)
+     }
+ 
+     /// The size an image stored as `source` is decoded to before `orientation`
+@@ -281,7 +288,7 @@ impl ImageDecodeLimits {
+         let Some(info) = decoder.info() else {
+             return Ok(None);
+         };
+-        self.check_scans(&info, (width, height))?;
++        let held_whole = self.check_scans(bytes, &info, (width, height))?;
          let channels: u64 = match info.pixel_format {
              jpeg_decoder::PixelFormat::RGB24 => 3,
-@@ -243,8 +248,10 @@ impl ImageDecodeLimits {
+             jpeg_decoder::PixelFormat::L8 => 1,
+@@ -306,8 +313,10 @@ impl ImageDecodeLimits {
          ) else {
              return Ok(None);
          };
@@ -47,7 +78,7 @@ index a10be3ff88..3ac8dc462e 100644
          };
          let (w, h) = (u32::from(w), u32::from(h));
          Ok(match info.pixel_format {
-@@ -259,6 +266,41 @@ impl ImageDecodeLimits {
+@@ -322,6 +331,41 @@ impl ImageDecodeLimits {
      }
  }
  
@@ -89,7 +120,7 @@ index a10be3ff88..3ac8dc462e 100644
  /// How many rows of a PNG are read before asking again whether to stop.
  const ROWS_BETWEEN_STOPS: u32 = 64;
  
-@@ -787,4 +829,111 @@ mod tests {
+@@ -914,4 +958,116 @@ mod tests {
          assert!(error.contains("no longer wanted"), "{error}");
          assert_eq!(asked.get(), 3);
      }
@@ -152,6 +183,11 @@ index a10be3ff88..3ac8dc462e 100644
 +        ] {
 +            assert!(decode(size, sampling).is_err(), "{size:?} {sampling:?}");
 +        }
++        // Its size is asked for first, which has to agree.
++        let measure =
++            |sampling: &[(u8, u8)]| LIMITS.measure_large(&progressive((4000, 3000), sampling));
++        assert!(measure(&HALF).unwrap().is_some());
++        assert!(measure(&FULL).is_err());
 +    }
 +
 +    #[test]

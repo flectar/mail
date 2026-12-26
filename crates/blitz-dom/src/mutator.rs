@@ -1233,6 +1233,7 @@ impl<'doc> DocumentMutator<'doc> {
         self.doc
             .pending_images
             .insert(src_string.to_string(), vec![(target_id, ImageType::Image)]);
+        let size_first = self.doc.decode_images_as_shown;
 
         self.doc.net_provider.fetch(
             self.doc.id(),
@@ -1244,6 +1245,7 @@ impl<'doc> DocumentMutator<'doc> {
                 self.doc.shell_provider.clone(),
                 ImageHandler::new(ImageType::Image)
                     .with_limits(self.doc.image_decode_limits)
+                    .size_first(size_first)
                     .with_signal(self.doc.abort_signal.as_ref()),
             ),
         );

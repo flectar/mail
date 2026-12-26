@@ -736,15 +736,18 @@ impl GpuEmailRenderer {
         });
     }
 
-    /// Whether the message's decoded pictures hold `LARGE_PICTURES` or more.
+    /// Whether the pictures it has hold `LARGE_PICTURES` or more with all their
+    /// pixels. It keeps fewer of a picture that shows smaller, but reading that
+    /// again takes as long.
     pub fn has_large_pictures(&self) -> bool {
         let mut bytes = 0;
         if let Some(email) = &self.email {
             email.document.visit(|_, node| {
                 let element = node.element_data();
-                if let Some(image) = element.and_then(|element| element.raster_image_data()) {
-                    let strips = image.strips.iter();
-                    bytes += strips.map(|strip| strip.data.data().len()).sum::<usize>();
+                if let Some(image) = element.and_then(|element| element.raster_image_data())
+                    && !image.is_only_size()
+                {
+                    bytes += 4 * image.width as usize * image.height as usize;
                 }
             });
         }
@@ -782,6 +785,17 @@ impl GpuEmailRenderer {
             let Some(raster) = raster else {
                 return;
             };
+            // Paper shows more than the screen, where it may have been made
+            // smaller.
+            let url = email.document.base_url().join(source);
+            let whole = url
+                .ok()
+                .and_then(|url| email.document.image_bytes(url.as_str()))
+                .and_then(|bytes| crate::remote::image_decode_limits().decode(bytes).ok());
+            let raster = whole.as_ref().unwrap_or(raster);
+            if raster.is_only_size() {
+                return;
+            }
             // Each strip also holds a row of its neighbours.
             let row_bytes = raster.pixel_width as usize * 4;
             let strips: Vec<&[u8]> = raster

@@ -196,11 +196,29 @@ impl NetProvider for LimitedImageProvider {
                     false
                 }
             };
+        // A document asks for a picture once, and again only for one whose size
+        // it knows, to have it at the size it shows. That took its share of the
+        // limits the first time. One from the web comes with its bytes, and its
+        // server is never asked a second time.
+        let kept = match &request.body {
+            Body::Bytes(bytes) if !embedded => Some(bytes.clone()),
+            _ => None,
+        };
+        // The first time may not be recorded as ready yet.
+        let again = kept.is_some()
+            || embedded
+            && matches!(
+                self.ledger
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .get(&resource_key(document_id, request.url.as_str())),
+                Some(ResourceState::Loading | ResourceState::Ready)
+            );
         // Rejected trackers must not spend the embedded-image allowance.
         if request.method != blitz_traits::net::http::Method::GET
             || !permitted
             || request.signal.as_ref().is_some_and(|s| s.aborted())
-            || !reserve_request(&self.budgets, document_id, embedded)
+            || !(again || reserve_request(&self.budgets, document_id, embedded))
         {
             record(
                 &self.ledger,
@@ -215,12 +233,14 @@ impl NetProvider for LimitedImageProvider {
             self.waker.wake(document_id);
             return;
         }
-        record(
-            &self.ledger,
-            document_id,
-            request.url.as_str(),
-            ResourceState::Loading,
-        );
+        if !again {
+            record(
+                &self.ledger,
+                document_id,
+                request.url.as_str(),
+                ResourceState::Loading,
+            );
+        }
         let ledger = self.ledger.clone();
         let waker = Arc::clone(&self.waker);
         let scheduler = self.scheduler.clone();
@@ -231,16 +251,28 @@ impl NetProvider for LimitedImageProvider {
             let work = async {
                 let permit = scheduler
                     .clone()
-                    .acquire(document_id, request.url.as_str(), embedded, priorities)
+                    .acquire(
+                        document_id,
+                        request.url.as_str(),
+                        embedded || kept.is_some(),
+                        priorities,
+                    )
                     .await;
                 let queued = started.map(|start| start.elapsed());
                 // Queueing behind other images must not consume the download
                 // deadline. A newsletter can use all 64 request slots.
                 let bytes = tokio::time::timeout(std::time::Duration::from_secs(16), async {
+                    if let Some(bytes) = kept {
+                        return Ok(bytes);
+                    }
                     match request.url.scheme() {
-                        "data" => load_data_image_checked(data_address(&request)),
+                        "data" => load_data_image_checked(data_address(&request)).map(Bytes::from),
                         #[cfg(feature = "remote-content")]
-                        "http" | "https" => load_http_image(&request).await,
+                        "http" | "https" => load_http_image(&request).await.map(|mut bytes| {
+                            // The document may keep them.
+                            bytes.shrink_to_fit();
+                            Bytes::from(bytes)
+                        }),
                         _ => Err(ImageRejection::Failed),
                     }
                 })
@@ -311,10 +343,17 @@ impl NetProvider for LimitedImageProvider {
                     if signal.as_ref().is_some_and(|s| s.aborted()) {
                         return;
                     }
-                    if reserve_image(&budgets, document_id, bytes.len() as u64, image_work.pixels) {
+                    if again
+                        || reserve_image(
+                            &budgets,
+                            document_id,
+                            bytes.len() as u64,
+                            image_work.pixels,
+                        )
+                    {
                         let decoded =
                             std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                                handler.bytes(url.clone(), Bytes::from(bytes));
+                                handler.bytes(url.clone(), bytes);
                             }));
                         if signal.as_ref().is_some_and(|s| s.aborted()) {
                             // Navigation may abort while Blitz is decoding.
@@ -1158,6 +1197,36 @@ mod tests {
                 ledger.lock().unwrap().get(&resource_key(1, PIXEL)),
                 Some(&ResourceState::Ready)
             );
+        });
+    }
+    #[test]
+    #[cfg(feature = "remote-content")]
+    fn a_picture_the_document_kept_is_decoded_again_without_its_server() {
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        rt.block_on(async {
+            let count = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+            let provider =
+                email_image_provider_tracked(Arc::new(|_| {}), true, ResourceLedger::default())
+                    .unwrap();
+            // More often than a message may load pictures, from a name that
+            // never leads to a server.
+            let times = usize::from(MAX_DOCUMENT_REQUESTS) + 1;
+            let address = url::Url::parse("https://pictures.invalid/a.png").unwrap();
+            for _ in 0..times {
+                let mut request = Request::get(address.clone());
+                request.body = Body::Bytes(load_data_image(PIXEL).unwrap().into());
+                provider.fetch(1, request, Box::new(Counter(count.clone())));
+            }
+            for _ in 0..1000 {
+                if count.load(std::sync::atomic::Ordering::SeqCst) == times {
+                    return;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+            }
+            panic!("{count:?} of {times} were decoded");
         });
     }
     #[test]
