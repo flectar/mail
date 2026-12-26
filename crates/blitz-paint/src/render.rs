@@ -1540,7 +1540,9 @@ impl ElementCx<'_, '_> {
     }
 
     fn draw_image(&self, scene: &mut impl PaintScene) {
-        if let Some(image) = self.element.raster_image_data() {
+        if let Some(image) = self.element.raster_image_data()
+            && !image.is_only_size()
+        {
             let width = self.frame.content_box.width() as u32;
             let height = self.frame.content_box.height() as u32;
             let x = self.frame.content_box.origin().x;

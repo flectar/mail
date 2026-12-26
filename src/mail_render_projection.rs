@@ -560,6 +560,11 @@ pub(super) fn apply_email(
         }
     };
     reader.set_available(true);
+    if reader.get_unshown() {
+        reader.set_unshown(false);
+        reader.set_notice("".into());
+        ui.set_text_mode(false);
+    }
     ui.set_has_plain_text(prepared.has_text());
     text_changed(&ui);
 
@@ -924,7 +929,6 @@ mod tests {
         renderer
             .configure_resources(runtime.handle().clone(), false)
             .unwrap();
-        renderer.set_suspended(true);
         let renderer = Rc::new(RefCell::new(renderer));
         let show = |id: i32, html: String| {
             let email = MailMessage::from(MailContent {
@@ -945,11 +949,16 @@ mod tests {
                 break;
             }
             std::thread::sleep(std::time::Duration::from_millis(5));
-            renderer.borrow_mut().poll_resources();
+            {
+                let mut renderer = renderer.borrow_mut();
+                renderer.poll_resources();
+                renderer.render_cpu_if_needed(700, 700, 1.0).unwrap();
+            }
             sync_reader_metadata(&host, &renderer);
         }
         assert!(ui.get_large_pictures(), "the photo should load");
 
+        renderer.borrow_mut().set_suspended(true);
         show(2, "<p>Hello</p>".into());
         assert!(!ui.get_large_pictures());
     }

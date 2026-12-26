@@ -98,10 +98,10 @@ index 64b3e96258..4dbdf21c54 100644
  
      #[inline]
 diff --git a/crates/blitz-dom/src/node/element.rs b/crates/blitz-dom/src/node/element.rs
-index b7f9133061..debc7b89e8 100644
+index 24bc2c0038..ed9c487e93 100644
 --- a/crates/blitz-dom/src/node/element.rs
 +++ b/crates/blitz-dom/src/node/element.rs
-@@ -134,6 +134,9 @@ pub struct LayoutData {
+@@ -133,6 +133,9 @@ pub struct LayoutData {
      /// Temporary table-cell style used only during layout; authored paint styles stay intact.
      pub(crate) style_override: Option<style::servo_arc::Arc<style::properties::ComputedValues>>,
      pub cache: Cache,
@@ -111,7 +111,7 @@ index b7f9133061..debc7b89e8 100644
      pub unrounded_layout: Layout,
      pub final_layout: Layout,
      pub scroll_offset: crate::Point<f64>,
-@@ -152,6 +155,7 @@ impl LayoutData {
+@@ -151,6 +154,7 @@ impl LayoutData {
          Self {
              style_override: None,
              cache: Cache::new(),

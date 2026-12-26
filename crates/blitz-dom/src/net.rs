@@ -60,6 +60,9 @@ pub struct FontFaceOverrides {
 #[derive(Clone, Debug)]
 pub enum Resource {
     Raster(ImageType, crate::node::RasterImageData),
+    /// An image of which only the size was read, and its bytes, to decode it
+    /// once its place is known.
+    ImageSize(ImageType, crate::node::RasterImageData, Bytes),
     Image(ImageType, u32, u32, Arc<Vec<u8>>),
     #[cfg(feature = "svg")]
     Svg(ImageType, crate::node::SvgImageData),
@@ -563,6 +566,7 @@ impl NetHandler for ResourceHandler<DocumentSrcHandler> {
 pub struct ImageHandler {
     kind: ImageType,
     limits: Option<ImageDecodeLimits>,
+    size_first: bool,
     signal: Option<AbortSignal>,
 }
 impl ImageHandler {
@@ -570,11 +574,17 @@ impl ImageHandler {
         Self {
             kind,
             limits: None,
+            size_first: false,
             signal: None,
         }
     }
     pub fn with_limits(mut self, limits: Option<ImageDecodeLimits>) -> Self {
         self.limits = limits;
+        self
+    }
+    /// Whether to deliver only the size of a large image.
+    pub fn size_first(mut self, size_first: bool) -> Self {
+        self.size_first = size_first;
         self
     }
     /// The signal of the document's requests, which stops a long decode too.
@@ -598,6 +608,11 @@ impl ImageHandler {
             // still be an SVG, which is parsed below as without limits.
             match image::guess_format(&bytes) {
                 Ok(_) => {
+                    if self.size_first
+                        && let Some(image) = limits.measure_large(&bytes)?
+                    {
+                        return Ok(Resource::ImageSize(self.kind, image, bytes));
+                    }
                     return limits
                         .decode_unless(&bytes, || {
                             self.signal.as_ref().is_some_and(AbortSignal::aborted)

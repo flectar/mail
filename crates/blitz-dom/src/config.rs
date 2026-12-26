@@ -32,6 +32,13 @@ pub enum StyleThreading {
 pub struct DocumentConfig {
     /// Optional bounded raster decoding for untrusted email content.
     pub image_decode_limits: Option<crate::net::ImageDecodeLimits>,
+    /// Whether the document only learns the size of a large `<img>` at first,
+    /// within `image_decode_limits`. The embedder then calls
+    /// [`BaseDocument::decode_shown_images`](crate::BaseDocument::decode_shown_images)
+    /// after each layout, which decodes it at the size it shows. For that the
+    /// net provider gets another request, whose body is the image. An embedded
+    /// image has no body, as the provider can read it from the URL again.
+    pub decode_images_as_shown: bool,
     /// The initial `Viewport`
     pub viewport: Option<Viewport>,
     /// The base url which relative URLs are resolved against
@@ -76,6 +83,7 @@ impl Default for DocumentConfig {
     fn default() -> Self {
         Self {
             image_decode_limits: None,
+            decode_images_as_shown: false,
             viewport: None,
             base_url: None,
             ua_stylesheets: vec![UserAgentStylesheet::default_sheet()],
