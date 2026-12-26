@@ -298,8 +298,11 @@ fn the_folders_scroll_bar_is_not_the_edge() {
         .set_sidebar_rows(ModelRc::new(VecModel::from(folders)));
     harness.draw();
     let first = harness.at("Folder 0");
-    // The last pixel of the bar's thumb, near the line.
-    let thumb = LogicalPosition::new(harness.left(EDGE) + 1.0 - 3.5, first.y + 40.0);
+    // On the bar, 3.5 px before the line. Counted from the sidebar, because the
+    // edge's own place is what this checks.
+    let metrics = harness.app.global::<LayoutMetrics>();
+    let line = metrics.get_product_rail_width() + harness.width() - 1.0;
+    let thumb = LogicalPosition::new(line - 3.5, first.y + 40.0);
     harness.press(thumb);
     harness.moved(LogicalPosition::new(thumb.x, thumb.y + 150.0));
     harness.draw();

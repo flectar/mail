@@ -297,7 +297,8 @@ export component SidebarResizeHandle inherits Rectangle {
         maximum-leading-width: SidebarPane.widest;
         usual-leading-width: LayoutMetrics.sidebar-width;
         // The scroll bar of the sidebar's list reaches almost to the line. The
-        // rows on the other side keep more than this away from it.
+        // rows on the other side start behind the edge. Only the month in
+        // Calendar starts at the line, and its days are wide enough for both.
         hit-before: 1px;
         divider-color: AppTheme.accent.with-alpha(0);
         backdrop: transparent;
