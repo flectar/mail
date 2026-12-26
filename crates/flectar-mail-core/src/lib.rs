@@ -21588,9 +21588,9 @@ mod replaced_worker_tests {
         }
         let _removing = RemovingAccount::mark(&core.removing_account, 1);
         drop(swap);
-        for start in starts {
-            start.await;
-        }
+        // Together, as the lock goes to the next in line, which has to run to
+        // pass it on.
+        futures::future::join_all(starts).await;
         assert!(core.handles.read().await.is_empty());
         assert!(core.cal_tasks.is_empty().await);
         assert!(core.card_handles.read().await.is_empty());
