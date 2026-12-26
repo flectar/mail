@@ -1,0 +1,17 @@
+diff --git a/crates/winit/src/platform_impl/linux/wayland/seat/pointer/mod.rs b/crates/winit/src/platform_impl/linux/wayland/seat/pointer/mod.rs
+index 94c4fdb4f..5b0565601 100644
+--- a/crates/winit/src/platform_impl/linux/wayland/seat/pointer/mod.rs
++++ b/crates/winit/src/platform_impl/linux/wayland/seat/pointer/mod.rs
+@@ -190,8 +190,10 @@ impl PointerHandler for WinitState {
+                         }
+                     };
+ 
+-                    // Update the phase.
+-                    pointer_data.phase = phase;
++                    // Update the phase. A wheel doesn't end, and the swipe after it still starts.
++                    if !has_discrete_scroll {
++                        pointer_data.phase = phase;
++                    }
+ 
+                     // Mice events have both pixel and discrete delta's at the same time. So prefer
+                     // the discrete values if they are present.

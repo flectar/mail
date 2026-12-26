@@ -360,6 +360,16 @@ drag back from what was pressed in it only in the first half second, and it
 counted that by the application's clock. One that was busy in between got to the
 swipe too late, and the content stayed where it was.
 
+`0032-glide-after-a-swipe-on-a-touchpad.patch` lets a list on a Linux desktop
+glide on after a swipe on a touchpad as far as GTK 4 does, a quarter of what the
+swipe covers in a second. Android's glide, which touches keep, grows faster than
+the speed, and with the distances of slint-winit's patch 0030 a quick swipe
+would run through thousands of pixels. A Mac sends its own glide. The speed goes
+by the times at which the fingers moved, which slint-winit's patch 0031 tells.
+Slint took the time at which it got to an event. Those that waited while the
+application was busy were then a moment apart, and one flick in a mail list went
+27,000 pixels where others went 500. The tests are in `tests/wheel_step.rs`.
+
 `Cargo.toml.orig` is kept unchanged for provenance. The standalone lockfile is
 omitted, and the application lockfiles resolve the patched crate.
 
@@ -389,9 +399,10 @@ mouse after scrolling, keeps a step of the wheel in view, keeps the cursor's
 line of a tall text input in view, tells the backend when an input is pressed
 and which part of it shows, lets a list on iOS give at its top, taps nothing
 with a finger that stops a list, takes a swipe by the finger's own times, asks
-the application where the text is that it draws itself and places each end of a
-selection beside its own letter, remove the vendored crate, this directory, the
-three manifest patches, the root workspace exclusion, the `.gitattributes`
-entry, the verifier, its CI step, and its paragraph in
+the application where the text is that it draws itself, places each end of a
+selection beside its own letter and glides after a touchpad as other apps do,
+remove the vendored crate, this directory, the three manifest patches, the root
+workspace exclusion, the `.gitattributes` entry, the verifier, its CI step, and
+its paragraph in
 `THIRD_PARTY_NOTICES.md`. Then update the three lockfiles and
 `packaging/flatpak/cargo-sources.json`.

@@ -1,12 +1,14 @@
 # The vendored winit
 
-The vendored winit differs from the published one in nine things. On macOS
+The vendored winit differs from the published one in eleven things. On macOS
 these are the accent menu of a held key, where the window buttons sit, what
 the application learns when a window leaves full screen and what becomes of a
 word an input method hasn't finished, on Windows that word too and how winit
 learns whether apps are light or dark, on Linux when it loads the compose
 tables, and on X11 when it tells an input method where the cursor is, which
-preedits it passes on and how often it counts a step of the wheel.
+preedits it passes on and how often it counts a step of the wheel. Under
+Wayland it also tells when a scroll event happened, and that a swipe starts
+when the wheel was used before it.
 
 ## The accent menu of a held key
 
@@ -211,6 +213,15 @@ more places reach the input method in the middle of an answer.
 for 0.30. A wheel that arrives as presses of a mouse button, as from tools that
 send input, scrolled at the press and again at the release.
 
+`0017-wayland-when-a-scroll-event-happened.patch` passes on the time that Wayland
+gives with a scroll event. Slint's glide after a swipe on a touchpad starts at
+the speed of the fingers, and takes it from these times (slint-winit's patch 0031
+and slint-core's patch 0032). Upstream has no such field.
+
+`0018-wayland-start-a-swipe-after-the-wheel.patch` keeps a step of the wheel out
+of the phase of a swipe. The first swipe on a touchpad after the wheel had no
+start, so Slint took it for steps of the wheel and the content didn't glide on.
+
 `Cargo.toml.orig` is kept unchanged for provenance. The standalone lockfile is
 omitted, and the application lockfiles resolve the patched crate.
 
@@ -244,9 +255,10 @@ tables on demand. Patch 0005 can go once such a release has winit#3960 and both
 additions, or once `src/window_chrome/macos.rs` makes them itself on the
 window's toolbar and delegate. Patches 0006, 0008, 0011 and 0012 can go once
 such a release has winit#4453, winit#4745, winit#4887 and winit commit 03dad26c,
-patch 0007 once winit announces a window's new state after the change, as
-winit#2334 asks, patch 0009
-once winit ends a composition itself when an input method is no longer allowed,
+patch 0017 with Slint core patch 0032, patch 0018 once winit starts such a swipe
+itself, patch 0007 once winit announces a window's new state after the change,
+as winit#2334 asks, patch 0009 once winit ends a composition
+itself when an input method is no longer allowed,
 and patch 0010 once winit#4777 is fixed, or once the oldest libX11 that Flectar
 Mail runs on has
 [libX11!313](https://gitlab.freedesktop.org/xorg/lib/libx11/-/merge_requests/313).
