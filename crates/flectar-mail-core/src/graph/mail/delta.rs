@@ -379,6 +379,10 @@ impl Mail {
                         changes.push(ItemChange::Deleted { id });
                         continue;
                     }
+                    Err(CoreError::ExchangeRefused(reason)) => {
+                        tracing::warn!(%reason, "Microsoft Graph: skipping unreadable delta message");
+                        continue;
+                    }
                     Err(error) => return Err(error),
                 },
             };
@@ -397,5 +401,42 @@ impl Mail {
             },
             items,
         }))
+    }
+
+    /// Fetch the newest messages in `folder_id` without touching its delta
+    /// cursor. Used to deliver newly arriving Inbox mail immediately while a
+    /// long initial delta listing is still paginating older history.
+    pub(crate) async fn recent_messages(&self, folder_id: &str, top: usize) -> Result<MessagePage> {
+        let mut url = self.endpoint(&["mailFolders", folder_id, "messages"])?;
+        url.query_pairs_mut()
+            .append_pair("$select", MESSAGE_FIELDS)
+            .append_pair("$orderby", "receivedDateTime desc")
+            .append_pair("$top", &top.clamp(1, 100).to_string());
+        let response: Value = self.get(url).await?;
+        let rows = response["value"]
+            .as_array()
+            .ok_or_else(|| invalid("recent message list"))?;
+        let mut changes = Vec::new();
+        let mut items = HashMap::new();
+        for row in rows {
+            let Ok(item) = message(row) else {
+                continue;
+            };
+            let id = item.id.clone();
+            changes.push(ItemChange::Created {
+                id: id.clone(),
+                kind: ItemKind::Message,
+                received_ms: item.received_ms,
+            });
+            items.insert(id, item);
+        }
+        Ok(MessagePage {
+            page: ItemPage {
+                state: String::new(),
+                last: false,
+                changes,
+            },
+            items,
+        })
     }
 }

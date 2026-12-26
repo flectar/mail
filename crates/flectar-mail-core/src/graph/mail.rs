@@ -30,8 +30,9 @@ pub(crate) use upload::{Upload, prepare};
 const MAX_MIME: usize = 3 * 1024 * 1024;
 
 /// What each request asks for. Immutable IDs stay the same when messages move,
-/// and a request without this gets the other kind.
-const PREFER: &str = r#"IdType="ImmutableId", odata.maxpagesize=50"#;
+/// and a request without this gets the other kind. Larger pages cut delta
+/// backfill round-trips on long-lived Outlook/Hotmail mailboxes.
+const PREFER: &str = r#"IdType="ImmutableId", odata.maxpagesize=200"#;
 
 /// The same for a change to a message, which would answer with all of it.
 const PREFER_MINIMAL: &str = r#"IdType="ImmutableId", return=minimal"#;

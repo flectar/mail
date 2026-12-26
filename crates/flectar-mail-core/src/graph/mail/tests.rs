@@ -816,3 +816,35 @@ async fn a_request_that_found_no_server_says_so() {
         ("offline", "offline")
     );
 }
+
+#[tokio::test]
+async fn recent_messages_reads_newest_inbox_items_without_delta_cursor() {
+    let (_dir, mut mock, mail) = mailbox(vec![Reply::json(json!({
+        "value": [{
+            "id": "fresh-1",
+            "parentFolderId": "inbox",
+            "isRead": false,
+            "isDraft": false,
+            "hasAttachments": false,
+            "subject": "Arrived during backfill",
+            "receivedDateTime": "2026-12-26T12:00:00Z"
+        }]
+    }))])
+    .await;
+    let page = mail.recent_messages("inbox", 50).await.unwrap();
+    assert!(page.page.state.is_empty());
+    assert!(!page.page.last);
+    assert_eq!(page.page.changes.len(), 1);
+    assert_eq!(
+        page.items["fresh-1"].subject.as_deref(),
+        Some("Arrived during backfill")
+    );
+    let requests = mock.finish().await;
+    assert_eq!(requests.len(), 1);
+    assert!(
+        requests[0]
+            .path
+            .starts_with("/v1.0/me/mailFolders/inbox/messages?")
+    );
+    assert!(requests[0].path.contains("%24top=50"));
+}

@@ -56,6 +56,9 @@ use tokio::sync::{mpsc, oneshot, watch};
 /// has its turn, so a folder that lists thousands of messages keeps the
 /// Inbox waiting for no more than 2,048 of them.
 const PAGES_PER_PASS: usize = 4;
+/// Graph delta pages are fast JSON responses; advancing more pages per pass
+/// finishes long Outlook/Hotmail initial listings much sooner.
+const GRAPH_PAGES_PER_PASS: usize = 10;
 
 /// Pages of folder changes a pass reads at most. Exchange sends them all in
 /// one.
@@ -437,7 +440,16 @@ async fn actor(
                             Scope::Pushed(changes)
                         }
                     });
-                    Some(std::time::Duration::ZERO)
+                    // When Inbox already covers the requested mail history and
+                    // we are only draining older pre-cutoff delta pages, give
+                    // idle body downloads and the UI a brief breather instead
+                    // of spinning non-stop at 0ms.
+                    let breather = if pass.inbox_current {
+                        std::time::Duration::from_secs(2)
+                    } else {
+                        std::time::Duration::ZERO
+                    };
+                    Some(breather)
                 } else {
                     due.map(|due| due.saturating_duration_since(tokio::time::Instant::now()))
                 };
@@ -753,7 +765,7 @@ async fn sync_mail(
                 pass.unfinished_checks.push(folder.id);
             }
         }
-        if read.current {
+        if read.current || read.history_caught_up {
             if folder.role.as_deref() == Some(roles::INBOX) {
                 pass.inbox_current = true;
             }
@@ -1173,6 +1185,10 @@ struct FolderRead {
     more: bool,
     /// It's up to date.
     current: bool,
+    /// A Graph initial listing already passed the account's mailHistory cutoff
+    /// (ordered newest-first) so the requested history window is complete even
+    /// while older delta pages continue draining toward `@odata.deltaLink`.
+    history_caught_up: bool,
     /// Its mail changed on the server, or here, so its unread count may
     /// have. Changes to mail before the account's history count too.
     changed: bool,
@@ -1210,9 +1226,52 @@ async fn sync_items(
             .await?;
         folder.history_from = cutoff;
     }
+    // While a Graph Inbox is still paginating an initial historical delta
+    // listing (walking backwards via `$skiptoken`), check the newest 50
+    // messages first so newly arriving mail appears immediately instead of
+    // waiting hours for the entire mailbox history to reach `@odata.deltaLink`.
+    if let Mailbox::Graph(graph) = client
+        && folder.listing
+        && folder.item_state.is_some()
+        && folder.role.as_deref() == Some(roles::INBOX)
+    {
+        match graph.recent_messages(&folder.ews_id, 50).await {
+            Ok(mut recent) => {
+                if !recent.page.changes.is_empty() {
+                    apply_page(
+                        ctx,
+                        config,
+                        client,
+                        places,
+                        &folder,
+                        &mut recent,
+                        cutoff,
+                        live_since,
+                        true,
+                    )
+                    .await?;
+                    read.changed = true;
+                }
+            }
+            Err(
+                error @ (CoreError::Auth(_)
+                | CoreError::NeedsReauth
+                | CoreError::RateLimited { .. }),
+            ) => {
+                return Err(error);
+            }
+            Err(error) => {
+                tracing::warn!(account_id = config.id, %error, "Microsoft Graph: recent Inbox overlay check failed");
+            }
+        }
+    }
+    let pages_limit = match client {
+        Mailbox::Graph(_) => GRAPH_PAGES_PER_PASS,
+        Mailbox::Ews(_) => PAGES_PER_PASS,
+    };
     let mut relisted = false;
     let mut visited = HashSet::new();
-    for _ in 0..PAGES_PER_PASS {
+    for _ in 0..pages_limit {
         let next = match client {
             Mailbox::Graph(graph) => {
                 graph
@@ -1260,8 +1319,38 @@ async fn sync_items(
             }
             resolve_graph_moves(ctx, config.id, graph, folder.id, &mut page).await?;
         }
+        if let Mailbox::Graph(_) = client
+            && folder.listing
+            && let Some(cutoff_ms) = cutoff
+        {
+            // Graph delta pages are ordered `receivedDateTime desc`. Once a
+            // non-empty page contains only messages older than the history
+            // cutoff, the entire requested window is already stored locally.
+            let mut saw_timestamp = false;
+            let mut all_older = true;
+            for change in &page.page.changes {
+                if let ItemChange::Created {
+                    received_ms: Some(ms),
+                    ..
+                }
+                | ItemChange::Updated {
+                    received_ms: Some(ms),
+                    ..
+                } = change
+                {
+                    saw_timestamp = true;
+                    if *ms >= cutoff_ms {
+                        all_older = false;
+                        break;
+                    }
+                }
+            }
+            if saw_timestamp && all_older {
+                read.history_caught_up = true;
+            }
+        }
         apply_page(
-            ctx, config, client, places, &folder, &mut page, cutoff, live_since,
+            ctx, config, client, places, &folder, &mut page, cutoff, live_since, false,
         )
         .await?;
         let page = page.page;
@@ -1371,6 +1460,7 @@ async fn apply_page(
     data: &mut MessagePage,
     cutoff: Option<i64>,
     live_since: i64,
+    recent_overlay: bool,
 ) -> Result<()> {
     let account_id = config.id;
     let page = &data.page;
@@ -1432,7 +1522,7 @@ async fn apply_page(
     let state = page.state.clone();
     let folder = folder.clone();
     let places = places.clone();
-    let live = !folder.listing;
+    let live = !folder.listing || recent_overlay;
     let proves = places
         .get(&folder.ews_id)
         .is_some_and(|(_, role)| matches!(role.as_deref(), Some(roles::SENT | roles::INBOX)));
@@ -1656,7 +1746,9 @@ async fn apply_page(
                     thread_ids.push(thread_id);
                 }
             }
-            repo::ews::set_item_state(&tx, folder.id, &state)?;
+            if !recent_overlay {
+                repo::ews::set_item_state(&tx, folder.id, &state)?;
+            }
             tx.commit()?;
             Ok((thread_ids, notified, removed.paths, waiting))
         })
