@@ -209,6 +209,18 @@ pub fn note_automatic(conn: &Connection, ids: &[i64]) -> Result<()> {
     Ok(())
 }
 
+/// Whether another send of the same account as `id` is under way.
+pub fn behind_another_send(conn: &Connection, id: i64) -> Result<bool> {
+    Ok(conn.query_row(
+        "SELECT EXISTS (SELECT 1 FROM pending_actions other
+                        JOIN pending_actions send ON send.account_id = other.account_id
+                        WHERE send.id = ?1 AND other.id != ?1
+                          AND other.kind = 'send' AND other.state = 'inflight')",
+        params![id],
+        |row| row.get(0),
+    )?)
+}
+
 /// Queue emptying `account_id`'s Trash. One that still waits makes way, as it
 /// goes before what was thrown away since.
 pub fn enqueue_empty_trash(conn: &Connection, account_id: i64, folder_id: i64) -> Result<i64> {

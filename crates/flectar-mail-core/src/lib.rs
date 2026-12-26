@@ -9675,7 +9675,16 @@ impl Core {
         let observed_at = now_ms();
         let mut permissions = None;
         let mut first_unreached = None;
+        // When another send of the account was last under way. They go out
+        // one after another, so the message couldn't start until then.
+        let mut held_up = None;
         loop {
+            let behind = self
+                .db
+                .read(move |conn| repo::actions::behind_another_send(conn, action_id));
+            if behind.await? {
+                held_up = Some(now_ms());
+            }
             let status = self
                 .db
                 .read(move |conn| {
@@ -9753,7 +9762,7 @@ impl Core {
                         return Err(CoreError::Other(last_error.unwrap()));
                     }
                 }
-                "pending" if send_start_expired(now_ms(), observed_at, not_before) => {
+                "pending" if send_start_expired(now_ms(), observed_at, not_before.max(held_up)) => {
                     if self.cancel_send(action_id).await? {
                         return Err(CoreError::Smtp(format!(
                             "message delivery did not start within {} seconds of its scheduled time",
@@ -23885,6 +23894,43 @@ mod send_confirmation_tests {
             .unwrap()
             .unwrap()
             .unwrap();
+    }
+
+    /// The account's sends go out one after another, so a message waits
+    /// for one that takes long, and is taken back only when nothing keeps
+    /// it from starting (#1701).
+    #[tokio::test]
+    async fn issue_1701_a_send_waits_while_another_one_is_under_way() {
+        let (core, _temp, action_id) = send_action().await;
+        let other = core
+            .db
+            .write(move |conn| {
+                conn.execute(
+                    "UPDATE pending_actions SET not_before = ?2 WHERE id = ?1",
+                    rusqlite::params![action_id, now_ms() - 120_000],
+                )?;
+                let payload = serde_json::json!({ "draftId": 2 });
+                let other = repo::actions::enqueue(conn, 1, "send", None, None, &payload, None)?;
+                repo::actions::set_state(conn, other, "inflight", None)?;
+                Ok(other)
+            })
+            .await
+            .unwrap();
+        let waiting_core = core.clone();
+        let waiter = tokio::spawn(async move { waiting_core.wait_for_send(action_id).await });
+        tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+        // Its own time to start begins once the other one is done.
+        core.db
+            .write(move |conn| repo::actions::set_state(conn, other, "done", None))
+            .await
+            .unwrap();
+        tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+        assert!(!waiter.is_finished());
+        waiter.abort();
+
+        // With nothing before it, the time it had is over.
+        let error = core.wait_for_send(action_id).await.unwrap_err();
+        assert!(error.to_string().contains("did not start"), "{error}");
     }
 
     #[tokio::test]
