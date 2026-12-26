@@ -979,7 +979,7 @@ fn dragged_mail(state: &InboxState, message_id: i32, account_id: i32) -> MailDra
         .into_iter()
         .map(|id| {
             let message = state.messages.iter().find(|message| message.id == id);
-            leaves |= message.is_none_or(|message| message.rights.remove);
+            leaves |= message.is_none_or(|message| message.rights.remove || message.rights.unsent);
             MailDragItem {
                 message_id: id,
                 account_id: message.map_or(account_id, |message| {
@@ -1113,6 +1113,44 @@ fn resolve_single_mail_drop<'a>(
     Ok((message, target, destination))
 }
 
+/// Whether `message` is a draft that can't go to the target: there is no
+/// archive or spam for one in Drafts, and none leaves its account.
+fn draft_stays(message: &MailMessage, target_scope: Scope, target_account_id: i32) -> bool {
+    let to_archive_or_spam = matches!(
+        target_scope,
+        Scope::Unified(StandardMailbox::Archive | StandardMailbox::Spam)
+            | Scope::Account {
+                mailbox: StandardMailbox::Archive | StandardMailbox::Spam,
+                ..
+            }
+    );
+    let to_other_account = matches!(target_scope, Scope::Folder(_) | Scope::Account { .. })
+        && message.account_id != i64::from(target_account_id);
+    let unsent = message.rights.unsent;
+    unsent && to_archive_or_spam || (unsent || message.is_draft()) && to_other_account
+}
+
+/// The moves of some mail, each with whether it is of a draft that stays (see
+/// [`draft_stays`]). Those are left out as the others go. When there are no
+/// others, and `more` says that none are elsewhere, that is an error.
+fn without_drafts_that_stay<T>(
+    moves: impl Iterator<Item = (bool, Result<T, String>)>,
+    more: bool,
+) -> Result<Vec<T>, String> {
+    let mut going = Vec::new();
+    let mut stayed = None;
+    for (stays, found) in moves {
+        match found {
+            Err(error) if stays => stayed = Some(error),
+            found => going.push(found?),
+        }
+    }
+    match stayed {
+        Some(error) if going.is_empty() && !more => Err(error),
+        _ => Ok(going),
+    }
+}
+
 /// Where moving the mail of `message`, which `from` shows, to the target
 /// takes it.
 fn resolve_mail_move(
@@ -1127,6 +1165,9 @@ fn resolve_mail_move(
         MailTarget::of(message).ok_or_else(|| "message thread is unavailable".to_owned())?;
     if from == target_scope {
         return Err("message is already in this destination".to_owned());
+    }
+    if draft_stays(message, target_scope, target_account_id) {
+        return Err("a draft can't go there".to_owned());
     }
     let folder = |id| MailDropDestination::Folder {
         id,
@@ -1368,8 +1409,8 @@ fn drop_operation(
 }
 
 /// What dropping the dragged mail on the target does. Of several messages,
-/// those that may not go there stay as the others go, which the core sees to,
-/// but at least one has to go.
+/// those that may not go there stay as the others go, which the core sees to
+/// but for drafts, and at least one has to go.
 fn resolve_mail_drop(
     state: &InboxState,
     payload: &MailDragPayload,
@@ -1382,23 +1423,26 @@ fn resolve_mail_drop(
     }
     // Of a selection that reaches past the loaded rows, other mail may go.
     let mut any_goes = payload.past_loaded;
-    let operations = payload
-        .items
-        .iter()
-        .map(|item| {
-            let (message, target, destination) = resolve_single_mail_drop(
-                state,
-                item,
-                target_scope,
-                target_account_id,
-                target_folder_id,
-            )?;
+    let moves = payload.items.iter().map(|item| {
+        let stays = state.messages.iter().any(|message| {
+            message.id == item.message_id && draft_stays(message, target_scope, target_account_id)
+        });
+        let found = resolve_single_mail_drop(
+            state,
+            item,
+            target_scope,
+            target_account_id,
+            target_folder_id,
+        );
+        let operation = found.map(|(message, target, destination)| {
             let account_id = message.account_id;
             let operation = drop_operation(state, account_id, destination, payload.copies);
             any_goes |= may_go(state, account_id, message.rights, &operation);
-            Ok((item.message_id, target, operation))
-        })
-        .collect::<Result<Vec<_>, String>>()?;
+            (item.message_id, target, operation)
+        });
+        (stays, operation)
+    });
+    let operations = without_drafts_that_stay(moves, payload.past_loaded)?;
     if any_goes {
         Ok(operations)
     } else {
@@ -1425,20 +1469,22 @@ fn perform_mail_move(
             .core
             .clone()
             .ok_or_else(|| "mail core is unavailable".to_owned())?;
-        let operations = rows
-            .iter()
-            .map(|row| {
-                let (target, destination) = resolve_mail_move(
-                    &state,
-                    row,
-                    from,
-                    target_scope,
-                    target_account_id,
-                    target_folder_id,
-                )?;
-                Ok((row.id, target, mail_work::Operation::Drop(destination)))
-            })
-            .collect::<Result<Vec<_>, String>>()?;
+        let moves = rows.iter().map(|row| {
+            let found = resolve_mail_move(
+                &state,
+                row,
+                from,
+                target_scope,
+                target_account_id,
+                target_folder_id,
+            );
+            let operation = found.map(|(target, destination)| {
+                (row.id, target, mail_work::Operation::Drop(destination))
+            });
+            let stays = draft_stays(row, target_scope, target_account_id);
+            (stays, operation)
+        });
+        let operations = without_drafts_that_stay(moves, false)?;
         (core, operations)
     };
     mail_work::enqueue(state, core, operations)
@@ -1563,6 +1609,10 @@ fn perform_mail_list_action(
                 if needs_roles && Some(message.account_id) == local_mail {
                     return None;
                 }
+                // Nor do drafts have them.
+                if message.drafts_lack(action) {
+                    return None;
+                }
                 // Nor does Trash take what is there already.
                 if action == "trash" && message.in_trash == InTrash::All {
                     return None;
@@ -1584,7 +1634,7 @@ fn perform_mail_list_action(
             operations,
         )
     };
-
+    // None of it is mail that the action is for.
     if operations.is_empty() {
         return Ok(());
     }
@@ -2997,7 +3047,12 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
     app.global::<MailDragApi>()
         .on_copies_mail(|data| mail_drag_payload(&data).is_some_and(|payload| payload.copies));
     let app_for_limits = app.as_weak();
-    app.global::<MailLimitsUi>().on_refused(move || {
+    let state_for_limits = Rc::clone(&state);
+    app.global::<MailLimitsUi>().on_refused(move |id, action| {
+        let lacks = |row: &MailMessage| row.id == id && row.drafts_lack(&action);
+        if state_for_limits.borrow().messages.iter().any(lacks) {
+            return;
+        }
         if let Some(app) = app_for_limits.upgrade() {
             undo::not_allowed(&app);
         }
@@ -7913,7 +7968,9 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
                         .find(|message| message.id == id)
                         .and_then(MailTarget::of)
                     {
-                        Some(MailTarget::Thread(thread)) => threads.push(thread),
+                        Some(MailTarget::Thread(thread) | MailTarget::Drafts(thread)) => {
+                            threads.push(thread)
+                        }
                         Some(MailTarget::Message { id, .. }) => messages.push(id),
                         None => {}
                     }
@@ -7925,7 +7982,8 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
                 .into_iter()
                 .filter(|target| match target {
                     flectar_mail_core::models::ActionTarget::Threads(ids)
-                    | flectar_mail_core::models::ActionTarget::Messages(ids) => !ids.is_empty(),
+                    | flectar_mail_core::models::ActionTarget::Messages(ids)
+                    | flectar_mail_core::models::ActionTarget::Drafts(ids) => !ids.is_empty(),
                 })
                 .collect::<Vec<_>>()
             };

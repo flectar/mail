@@ -1062,7 +1062,7 @@ fn mail_shortcuts_act_on_what_has_focus() {
     let refused = Rc::new(Cell::new(false));
     let told = refused.clone();
     ui.global::<MailLimitsUi>()
-        .on_refused(move || told.set(true));
+        .on_refused(move |_, _| told.set(true));
     archives_nothing(&ui, true);
     key(ui.window(), "a");
     assert!(take().is_empty());
@@ -1196,7 +1196,7 @@ fn keys_leave_mail_where_its_folder_keeps_it() {
     let refused = Rc::new(Cell::new(0));
     let count = refused.clone();
     ui.global::<MailLimitsUi>()
-        .on_refused(move || count.set(count.get() + 1));
+        .on_refused(move |_, _| count.set(count.get() + 1));
     let take = || std::mem::take(&mut *acted.borrow_mut());
     ui.show().unwrap();
     ui.invoke_focus_list();
