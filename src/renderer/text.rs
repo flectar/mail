@@ -1,4 +1,5 @@
 //! Map between logical message text and the visual clusters in a Blitz line.
+use crate::text_search::{self, Sought};
 use blitz_dom::{
     BaseDocument, NodeId,
     node::{GeneratedText, TextLayout},
@@ -252,28 +253,16 @@ pub(super) fn move_cursor(
     target.or(Some((id, cursor)))
 }
 
-/// Match a lowercased query in reading order. Keep the original UTF-8 byte
-/// offsets even across generated placeholders and expanding lowercases.
+/// The places in `inline` that say `sought`, without what the layout added to the text, such
+/// as the box of a picture.
 pub(super) fn matches<'a>(
     inline: &'a TextLayout,
-    query: &'a str,
+    sought: &'a Sought,
 ) -> impl Iterator<Item = Range<usize>> + 'a {
-    let mut folded = String::new();
-    let mut offsets = Vec::new();
-    for (i, c) in inline.document_char_indices(0..inline.text.len()) {
-        for lower in c.to_lowercase() {
-            offsets.extend(std::iter::repeat_n(i, lower.len_utf8()));
-            folded.push(lower);
-        }
-    }
-    let mut from = 0;
-    std::iter::from_fn(move || {
-        if query.is_empty() {
-            return None;
-        }
-        let i = from + folded[from..].find(query)?;
-        from = i + query.len();
-        let last = offsets[from - 1];
-        Some(offsets[i]..last + inline.text[last..].chars().next()?.len_utf8())
-    })
+    text_search::places(
+        &inline.text,
+        inline.document_char_indices(0..inline.text.len()),
+        sought,
+        true,
+    )
 }

@@ -20,6 +20,9 @@ mod email_document;
 // pinned Parley and Blitz layout without starting a Slint window.
 #[path = "../../../src/renderer/text.rs"]
 mod text;
+#[path = "../../../src/text_search.rs"]
+#[allow(dead_code)]
+mod text_search;
 
 fn document(html: &str) -> HtmlDocument {
     let mut doc = HtmlDocument::from_html(
@@ -1420,13 +1423,16 @@ fn mixed_search_and_touch_use_the_same_visible_clusters_as_links() {
     let r = node(&doc, "#r");
     let a = node(&doc, "#a");
     let inline = text::inline(&doc, r.id).unwrap();
-    let matches: Vec<_> = text::matches(inline, "مرحبا ada اليوم").collect();
+    let matches: Vec<_> =
+        text::matches(inline, &text_search::Sought::new("مرحبا ada اليوم")).collect();
     assert_eq!(matches.len(), 1);
     assert_eq!(
         inline.document_text(matches[0].clone()).unwrap(),
         "مرحبا Ada اليوم"
     );
-    let word = text::matches(inline, "ada").next().unwrap();
+    let word = text::matches(inline, &text_search::Sought::new("ada"))
+        .next()
+        .unwrap();
     let at =
         |i, side| Cursor::from_byte_index(&inline.layout, i, side).geometry(&inline.layout, 1.0);
     let start = at(word.start, Affinity::Downstream);
@@ -1458,7 +1464,9 @@ fn logical_copy_spans_and_disjoint_find_highlights_cover_the_same_letters() {
     );
     let p = node(&doc, "#p").id;
     let inline = text::inline(&doc, p).unwrap();
-    let range = text::matches(inline, "ום ada").next().unwrap();
+    let range = text::matches(inline, &text_search::Sought::new("ום ada"))
+        .next()
+        .unwrap();
     let parts = text::spans(inline, range.clone());
     let copied: String = parts.iter().map(|(r, _)| &inline.text[r.clone()]).collect();
     assert_eq!(copied, "ום Ada");

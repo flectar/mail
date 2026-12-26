@@ -391,7 +391,11 @@ impl Menus {
                 self.edit(app, front?, name)
             }
             "find" => {
-                let reader = front?.reader()?;
+                let front = front?;
+                if let Some(composer) = front.composer() {
+                    return when(true, move || ask(&composer.global(), "find-in-text", ""));
+                }
+                let reader = front.reader()?;
                 when(true, move || ask(&reader.global(), "find", ""))
             }
             "search" => {

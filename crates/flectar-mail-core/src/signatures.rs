@@ -137,45 +137,66 @@ const STYLE_PROPERTIES: &[&str] = &[
 /// each layout it keeps the same way.
 pub fn sanitize_html(html: &str) -> String {
     static SANITIZER: std::sync::LazyLock<ammonia::Builder<'static>> =
+        std::sync::LazyLock::new(|| sanitizer(is_embedded_picture));
+    cleaned(&SANITIZER, html)
+}
+
+/// [`sanitize_html`] for a part of a draft another app wrote, whose pictures on the web keep
+/// their addresses, for whoever gets the message. The composer never loads them.
+pub fn sanitize_draft_html(html: &str) -> String {
+    static SANITIZER: std::sync::LazyLock<ammonia::Builder<'static>> =
         std::sync::LazyLock::new(|| {
-            let mut builder = ammonia::Builder::default();
-            builder
-                // Signatures written in older mail apps set their type with `<font>`.
-                .add_tags(["font", "tfoot"])
-                .add_generic_attributes([
-                    "style",
-                    "align",
-                    "dir",
-                    // The attributes signatures lay their tables out with, which mail apps
-                    // render and other mail clients' sanitizers keep.
-                    "valign",
-                    "width",
-                    "height",
-                    "border",
-                    "cellpadding",
-                    "cellspacing",
-                    "bgcolor",
-                    // Tells screen readers a table only lays the signature out.
-                    "role",
-                ])
-                .add_tag_attributes("font", ["color", "face", "size"])
-                .add_tag_attributes("hr", ["color", "noshade"])
-                .add_tag_attributes("td", ["nowrap"])
-                .add_tag_attributes("th", ["nowrap"])
-                .add_allowed_classes("div", [LAYOUT_CLASS])
-                .add_url_schemes(["data"])
-                .filter_style_properties(STYLE_PROPERTIES.iter().copied().collect())
-                .attribute_filter(|element, attribute, value| match (element, attribute) {
-                    ("img", "src") => is_embedded_picture(value).then(|| value.into()),
-                    (_, "href") if has_data_scheme(value) => None,
-                    _ => Some(value.into()),
-                })
-                .link_rel(Some("noopener noreferrer"));
-            builder
+            sanitizer(|src| is_embedded_picture(src) || is_on_the_web(src))
         });
+    cleaned(&SANITIZER, html)
+}
+
+fn cleaned(sanitizer: &ammonia::Builder<'static>, html: &str) -> String {
     with_layout_tables_marked(without_unsourced_pictures(
-        SANITIZER.clean(html).to_string(),
+        sanitizer.clean(html).to_string(),
     ))
+}
+
+/// Cleans HTML, keeping the pictures whose address `keeps_picture` takes.
+fn sanitizer(
+    keeps_picture: impl Fn(&str) -> bool + Send + Sync + 'static,
+) -> ammonia::Builder<'static> {
+    let mut builder = ammonia::Builder::default();
+    builder
+        // Signatures written in older mail apps set their type with `<font>`.
+        .add_tags(["font", "tfoot"])
+        .add_generic_attributes([
+            "style",
+            "align",
+            "dir",
+            // The attributes signatures lay their tables out with, which mail apps
+            // render and other mail clients' sanitizers keep.
+            "valign",
+            "width",
+            "height",
+            "border",
+            "cellpadding",
+            "cellspacing",
+            "bgcolor",
+            // Tells screen readers a table only lays the signature out.
+            "role",
+        ])
+        .add_tag_attributes("font", ["color", "face", "size"])
+        .add_tag_attributes("hr", ["color", "noshade"])
+        .add_tag_attributes("td", ["nowrap"])
+        .add_tag_attributes("th", ["nowrap"])
+        .add_allowed_classes("div", [LAYOUT_CLASS])
+        .add_url_schemes(["data"])
+        .filter_style_properties(STYLE_PROPERTIES.iter().copied().collect())
+        .attribute_filter(
+            move |element, attribute, value| match (element, attribute) {
+                ("img", "src") => keeps_picture(value).then(|| value.into()),
+                (_, "href") if has_data_scheme(value) => None,
+                _ => Some(value.into()),
+            },
+        )
+        .link_rel(Some("noopener noreferrer"));
+    builder
 }
 
 /// A tag or a text of HTML ammonia wrote, read back.
@@ -345,6 +366,14 @@ fn is_embedded_picture(src: &str) -> bool {
     })
 }
 
+fn is_on_the_web(src: &str) -> bool {
+    let src = src.trim();
+    ["http://", "https://"].iter().any(|scheme| {
+        src.get(..scheme.len())
+            .is_some_and(|start| start.eq_ignore_ascii_case(scheme))
+    })
+}
+
 fn has_data_scheme(url: &str) -> bool {
     url.trim()
         .get(..5)
@@ -496,6 +525,22 @@ impl Core {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_drafts_layout_keeps_pictures_on_the_web_and_nothing_else_from_there() {
+        let html = "<table><tr><td style=\"background-image:url(https://a.example/b.png)\">\
+                    <img src=\"https://a.example/l.png\" alt=\"Logo\" onerror=\"run()\">\
+                    <img src=\"file:///etc/logo.png\"><script>run()</script></td></tr></table>";
+        let kept = sanitize_draft_html(html);
+        assert!(
+            kept.contains("<img src=\"https://a.example/l.png\" alt=\"Logo\">"),
+            "{kept}"
+        );
+        for left_out in ["b.png", "run()", "file:"] {
+            assert!(!kept.contains(left_out), "{left_out} in {kept}");
+        }
+        assert!(!sanitize_html(html).contains("<img"));
+    }
     #[test]
     fn inserts_before_history_and_escapes_text() {
         assert_eq!(

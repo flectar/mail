@@ -360,6 +360,10 @@ drag back from what was pressed in it only in the first half second, and it
 counted that by the application's clock. One that was busy in between got to the
 swipe too late, and the content stayed where it was.
 
+`0033-a-pasted-line-without-its-end.patch` leaves out the line breaks at the ends of
+what is pasted in a `TextInput` of one line. It made a space of each, so that a word
+copied with its line was looked for with a space after it.
+
 `Cargo.toml.orig` is kept unchanged for provenance. The standalone lockfile is
 omitted, and the application lockfiles resolve the patched crate.
 
@@ -389,8 +393,8 @@ mouse after scrolling, keeps a step of the wheel in view, keeps the cursor's
 line of a tall text input in view, tells the backend when an input is pressed
 and which part of it shows, lets a list on iOS give at its top, taps nothing
 with a finger that stops a list, takes a swipe by the finger's own times, asks
-the application where the text is that it draws itself and places each end of a
-selection beside its own letter, remove the vendored crate, this directory, the
+the application where the text is that it draws itself, places each end of a
+selection beside its own letter and pastes a line without its line break, remove the vendored crate, this directory, the
 three manifest patches, the root workspace exclusion, the `.gitattributes`
 entry, the verifier, its CI step, and its paragraph in
 `THIRD_PARTY_NOTICES.md`. Then update the three lockfiles and

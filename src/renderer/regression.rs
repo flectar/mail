@@ -1823,6 +1823,24 @@ fn find_handles_unicode_cycles_and_decoded_fragments() {
     assert!(!r.has_selection());
 }
 
+/// By the same rules as in a message being written (`text_search`).
+#[test]
+fn find_has_whole_characters_in_every_script() {
+    let mut r = renderer(
+        "<body><p>Straße STRASSE ΟΔΟΣ οδός οδος cafe\u{301} लड़का กิน 👩\u{200d}💻</p>\
+         <details><summary>More</summary><p>Straße cafe\u{301} लड़के กุ้ง</p></details></body>",
+    );
+    assert_eq!(r.find("strasse", 0).1, 3);
+    assert_eq!(r.selected_text().as_deref(), Some("Straße"));
+    assert_eq!(r.find("οδος", 0).1, 2);
+    assert_eq!(r.find("👩", 0).1, 0);
+    assert_eq!(r.find("cafe\u{301}", 0).1, 2);
+    // Without the marks its last letter has in the message.
+    assert_eq!(r.find("cafe", 0).1, 2);
+    assert_eq!(r.find("लड़क", 0).1, 2);
+    assert_eq!(r.find("ก", 0).1, 2);
+}
+
 #[test]
 fn blocked_images_keep_room_for_their_alt_text() {
     // Remote images are blocked by default. One without a size lays out with

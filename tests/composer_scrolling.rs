@@ -31,7 +31,8 @@ slint::slint! {
     import { ComposeDialog } from "../ui/dialogs/compose-dialog.slint";
     import { ComposerUi } from "../ui/components/composer-ui.slint";
     import { ComposeAttachment, LocalizedMessage, RecipientChip, RecipientChips } from "../ui/models.slint";
-    export { ComposeAttachment, ComposerUi, LocalizedMessage, RecipientChip, RecipientChips }
+    import { FindInText } from "../ui/components/composer-find.slint";
+    export { ComposeAttachment, ComposerUi, FindInText, LocalizedMessage, RecipientChip, RecipientChips }
     export { MotionSettings } from "../ui/design-system.slint";
     export { PopupMenuSpace } from "../ui/components/popup-menu.slint";
 
@@ -772,6 +773,56 @@ fn a_low_page_shows_the_line_being_written() {
     }
 }
 
+/// The bar for finding text has two rows, or on a phone on its side the one with the cursor.
+#[test]
+fn the_find_bar_leaves_send_above_a_phones_keyboard() {
+    let phone = Harness::phone(844, 600);
+    phone.write();
+    let find = phone.ui.global::<FindInText>();
+    find.invoke_show();
+    phone.frame();
+    let has_rows = |rows: [bool; 2]| {
+        let shown = ["Find in message", "Replace with"].map(|row| phone.item(row).is_visible());
+        assert_eq!(shown, rows);
+    };
+    has_rows([true, true]);
+    for (field, rows) in [
+        ("Replace with", [false, true]),
+        ("Find in message", [true, false]),
+    ] {
+        phone.tap(field);
+        for keyboard in [0, 200, 250, 290, 310, 350, 390, 430] {
+            phone.raise_keyboard(keyboard);
+            phone.frame();
+            let edge = 600.0 - keyboard as f32;
+            let (send, view) = (place(&phone.item("Send")), phone.view());
+            let field = place(&phone.item(field));
+            assert!(
+                field.end <= view.start && view.end - view.start >= 40.0,
+                "at {edge}: the field is at {field:?} and the text at {view:?}"
+            );
+            assert!(
+                view.end <= send.start && send.end <= edge,
+                "at {edge}: the text is at {view:?} and Send at {send:?}"
+            );
+        }
+        has_rows(rows);
+        // On the lowest pages the bar with Send goes, as for a row.
+        for page in [124, 111, 101, 88] {
+            phone.raise_keyboard(600 - page);
+            phone.frame();
+            let (field, view) = (place(&phone.item(field)), phone.view());
+            assert!(
+                field.end <= view.start && view.end - view.start >= 24.0 && view.end <= page as f32,
+                "on {page}: the field is at {field:?} and the text at {view:?}"
+            );
+        }
+        phone.raise_keyboard(0);
+        phone.frame();
+        has_rows([true, true]);
+    }
+}
+
 /// The keyboard goes and leaves the cursor in To. The page's head, which has the
 /// button that closes it, is back as soon as there is room.
 #[test]
@@ -825,6 +876,24 @@ fn a_tapped_line_stays_above_a_phones_keyboard() {
             phone.assert_line_in_view();
         }
         phone.raise_keyboard(0);
+    }
+}
+
+/// The match that the find bar shows does as well, as the keyboard opens for the bar.
+#[test]
+fn a_match_stays_above_the_keyboard_of_the_find_bar() {
+    OPERATING_SYSTEM_OVERRIDE.set(Some(OperatingSystemType::Android));
+    let phone = Harness::phone(375, 667);
+    phone.write_a_long_message();
+    phone.scroll_to(700.0);
+    phone.tap_at(phone.view().end - 1.5 * LINE);
+    phone.ui.global::<FindInText>().invoke_show();
+    phone.frame();
+    phone.assert_cursor_in("Find in message");
+    phone.frame();
+    for keyboard in (10..=300).step_by(10) {
+        phone.raise_keyboard(keyboard);
+        phone.assert_line_in_view();
     }
 }
 

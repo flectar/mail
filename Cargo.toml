@@ -226,7 +226,7 @@ fontique_0_12 = { package = "fontique", version = "=0.12.0", features = ["fontco
 chrono.workspace = true
 # The composer finds fonts in the folders Fontconfig lists, as Slint and Blitz do. In the
 # Flatpak those include the host's, which it shares as /run/host/fonts and the like.
-cosmic-text = { version = "0.19", default-features = false, features = ["std", "swash", "fontconfig"] }
+cosmic-text = { version = "0.19", default-features = false, features = ["std", "swash", "fontconfig", "peniko"] }
 # The script type of cosmic-text's font fallback lists (src/han_fallback.rs).
 unicode-script = "0.5"
 image = { version = "0.25", default-features = false, features = ["gif", "ico", "jpeg", "png", "webp"] }
@@ -264,7 +264,7 @@ tokio = { version = "1", features = ["rt-multi-thread", "sync", "time", "net", "
 tracing.workspace = true
 # The log (src/app_log.rs). `Targets` reads RUST_LOG without a regex engine.
 tracing-subscriber = { version = "0.3", default-features = false, features = ["registry", "std"] }
-unicode-properties = { version = "0.1", default-features = false, features = ["emoji"] }
+unicode-properties = { version = "0.1", default-features = false, features = ["emoji", "general-category"] }
 url = "2"
 webbrowser = "1.2"
 

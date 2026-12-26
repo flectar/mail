@@ -28,10 +28,11 @@ slint::slint! {
     import { EmailComposer } from "../ui/components/email-composer.slint";
     import { ComposeContact, EmailTemplateRow, RecipientChip, RecipientChips } from "../ui/models.slint";
     import { AccountMailPreferences } from "../ui/components/account-mail-preferences.slint";
+    import { FindInText } from "../ui/components/composer-find.slint";
     import { InstalledFonts } from "../ui/components/font-picker.slint";
     export { KeyChord, KeyboardKeys } from "../ui/components/kbd.slint";
     export { MotionSettings } from "../ui/design-system.slint";
-    export { AccountMailPreferences, InstalledFonts, RecipientChip, RecipientChips }
+    export { AccountMailPreferences, FindInText, InstalledFonts, RecipientChip, RecipientChips }
     export { TemplateForm } from "../ui/template-form.slint";
     export { UnsavedChanges, UnsavedForm } from "../ui/unsaved-changes.slint";
 
@@ -335,6 +336,32 @@ fn a_question_goes_with_the_message_it_is_about() {
     draw();
     assert!(shown(&ui, ASKED).is_none());
     assert_eq!(ui.get_closings(), 0, "the new message stays");
+}
+
+/// Back closes the bar for finding text, and only the next one the message.
+#[test]
+fn back_closes_the_find_bar() {
+    let (ui, draw) = composer();
+    ui.set_body("Hello world".into());
+    draw();
+    let find = ui.global::<FindInText>();
+    find.invoke_show();
+    draw();
+    assert!(shown(&ui, "Find in message").is_some(), "the bar opens");
+
+    ui.invoke_back();
+    draw();
+    assert!(!find.get_open(), "Back closes the bar");
+    assert!(shown(&ui, "Find in message").is_none());
+    assert!(shown(&ui, ASKED).is_none(), "Back leaves the message alone");
+    assert_eq!(ui.get_closings(), 0);
+
+    ui.invoke_back();
+    draw();
+    assert!(
+        shown(&ui, ASKED).is_some(),
+        "the next one is for the message"
+    );
 }
 
 /// Back closes the link editor and leaves the message as it was.

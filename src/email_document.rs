@@ -571,7 +571,7 @@ pub(crate) fn is_remote(value: &str) -> bool {
 /// a CSS parser reads them, escapes resolved. Any string that reads as a
 /// web address counts, since this only decides whether to offer loading
 /// remote content.
-fn css_remote(css: &str) -> bool {
+pub(crate) fn css_remote(css: &str) -> bool {
     css_tokens_remote(&mut cssparser::Parser::new(css), 0)
 }
 
@@ -642,6 +642,14 @@ impl<'a> ScannedHtml<'a> {
         readable_fallback(&self.scan.text)
     }
 
+    /// Its text as a page of its own, for when the rest can't be laid out.
+    pub fn as_text(&self) -> String {
+        format!(
+            "<pre style='margin:16px;font-size:16px;white-space:pre-wrap;overflow-wrap:anywhere;color:#111;background:#fff'>{}</pre>",
+            escape(&self.text())
+        )
+    }
+
     /// What to lay out, and a notice if that isn't the message as it came.
     pub fn bounded(&self) -> (Cow<'a, str>, Option<String>) {
         if self.html.len() > MAX_HTML_BYTES {
@@ -649,11 +657,7 @@ impl<'a> ScannedHtml<'a> {
         }
         if self.scan.excessive {
             return (
-                format!(
-                    "<pre style='margin:16px;font-size:16px;white-space:pre-wrap;overflow-wrap:anywhere;color:#111;background:#fff'>{}</pre>",
-                    escape(&self.text())
-                )
-                .into(),
+                self.as_text().into(),
                 Some(if self.scan.truncated { "Message text exceeds the display limit. Full content is available in the original source." } else { "Complex message shown as plain text." }.into()),
             );
         }
@@ -844,6 +848,8 @@ pub(crate) fn open_quote(block: &mut String, rtl: bool) {
 pub(crate) struct QuotedBody {
     pub(crate) html: String,
     pub(crate) rtl: bool,
+    /// It has style sheets whose rules aren't on the elements, as it's too big for that.
+    pub(crate) unstyled: bool,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -1068,6 +1074,7 @@ pub(crate) fn quoted_body(html: &str) -> QuotedBody {
     }
     let html = &html[..html.floor_char_boundary(html.len().min(MAX_HTML_BYTES))];
     let inlined = inline_style_sheets(html);
+    let unstyled = inlined.is_none() && contains_ascii_case_insensitive(html, b"<style");
     let html = inlined.as_deref().unwrap_or(html);
     let sink = QuoteSink(RefCell::new(Quote {
         output: String::with_capacity(html.len()),
@@ -1101,6 +1108,7 @@ pub(crate) fn quoted_body(html: &str) -> QuotedBody {
     QuotedBody {
         html: quote.output,
         rtl,
+        unstyled,
     }
 }
 
