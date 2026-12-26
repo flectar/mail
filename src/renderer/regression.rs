@@ -92,7 +92,7 @@ fn plain_text_reads_and_copies_mixed_paragraphs_in_logical_order() {
         )
         .unwrap();
         message.text = Some(part.content);
-        let mut r = renderer(&crate::plain_text_view::shown_html(&message).unwrap());
+        let mut r = renderer(&crate::plain_text_view::shown_html(&message, None).unwrap());
         let email = r.email.as_ref().unwrap();
         assert_line_edge(&email.document, "body > div:first-child", true);
         assert_line_edge(&email.document, "body > blockquote > div", false);

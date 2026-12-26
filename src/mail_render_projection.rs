@@ -395,9 +395,17 @@ pub(super) fn apply_email(
     // A message the user translated shows its translation (#240), and plain
     // text shows laid out for reading (#544).
     let translation = crate::translation::shown_html(i64::from(email.id));
+    // An earlier message can arrive while this one is read. What shows by then
+    // stays where it is.
+    let repeated_end = email_renderer
+        .borrow()
+        .repeated_end
+        .clone()
+        .filter(|_| same_message)
+        .unwrap_or_else(|| email.repeated_end.clone());
     let plain = translation
         .is_none()
-        .then(|| crate::plain_text_view::shown_html(&email))
+        .then(|| crate::plain_text_view::shown_html(&email, repeated_end.text.as_deref()))
         .flatten();
     reader.set_plain_text(translation.is_none() && crate::plain_text_view::shows_plain(&email));
     reader.set_html_part(email.html_part);
@@ -446,15 +454,7 @@ pub(super) fn apply_email(
     email_renderer
         .borrow_mut()
         .prepare_for(viewport_width, viewport_height, scale);
-    // An earlier message can arrive while this one is read. What shows by then
-    // stays where it is.
     let loaded = email.html.is_some() && !email.body_pending;
-    let repeated_end = email_renderer
-        .borrow()
-        .repeated_end
-        .clone()
-        .filter(|_| same_message)
-        .unwrap_or_else(|| email.repeated_end.clone());
     let look = email_renderer.borrow().appearance();
     let repeated = renderer::Repeated {
         end: kept_messages::shown_end(&email, &repeated_end, look),

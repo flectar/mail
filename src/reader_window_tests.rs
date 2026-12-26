@@ -2828,7 +2828,7 @@ fn folds(
         .unwrap()
         .messages
         .remove(0);
-    let html = crate::plain_text_view::shown_html(&message)
+    let html = crate::plain_text_view::shown_html(&message, message.repeated_end.text.as_deref())
         .or_else(|| message.html.clone())
         .unwrap();
     let repeated = renderer::Repeated {

@@ -181,7 +181,9 @@ impl KeptMessages {
 /// body loads.
 fn shown_html(message: &MailMessage) -> String {
     crate::translation::shown_html(i64::from(message.id))
-        .or_else(|| crate::plain_text_view::shown_html(message))
+        .or_else(|| {
+            crate::plain_text_view::shown_html(message, message.repeated_end.text.as_deref())
+        })
         .or_else(|| message.html.clone())
         .unwrap_or_else(|| preview_document(&message.preview))
 }

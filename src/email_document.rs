@@ -1592,6 +1592,16 @@ mod tests {
         assert!(!browser.contains("<title>"));
     }
 
+    /// Several lines of plain text share a `div`, which keeps their line ends.
+    #[test]
+    fn printed_and_exported_plain_text_keeps_its_lines() {
+        let html = crate::plain_text_view::document("One\n\n  <two>\nthree", Default::default());
+        for page in [print_html(&html, printed(Pictures::new())), export_html(&html)] {
+            assert!(page.contains(">One\n\n  &lt;two&gt;\nthree</div>"), "{page}");
+            assert!(page.contains("white-space:pre-wrap"), "{page}");
+        }
+    }
+
     #[test]
     fn a_printed_messages_styles_stay_with_it() {
         let html = "<html class=mail style='font-size: 20px'><head><style>\
