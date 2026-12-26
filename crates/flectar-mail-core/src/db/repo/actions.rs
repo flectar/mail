@@ -1186,7 +1186,8 @@ pub fn claim(conn: &Connection, id: i64) -> Result<Option<Vec<i64>>> {
 /// Have a send that waits or failed go out at `not_before`, as `payload` says
 /// now. A version of its draft that an earlier try may have left on a JMAP
 /// server stays noted (see [`super::draft_versions`]), and so does what an
-/// earlier try sent (see [`super::sent_drafts`]).
+/// earlier try sent (see [`super::sent_drafts`]) and that a save made the draft
+/// anew (see [`note_made_anew`]).
 pub fn queue_send_again(
     conn: &Connection,
     id: i64,
@@ -1196,6 +1197,14 @@ pub fn queue_send_again(
     let mut payload = payload.clone();
     if let Some(sent) = super::sent_drafts::kept(conn, id)? {
         payload["sent"] = sent;
+    }
+    let made_anew: Option<String> = conn.query_row(
+        "SELECT json_extract(payload, '$.madeAnew') FROM pending_actions WHERE id = ?1",
+        params![id],
+        |row| row.get(0),
+    )?;
+    if let Some(made_anew) = made_anew {
+        payload["madeAnew"] = made_anew.into();
     }
     // One that failed before the server got the text: another app may have
     // changed the draft there since (see [`sends_beside`]).
@@ -1684,8 +1693,39 @@ fn save_draft_of(conn: &Connection, id: i64) -> Result<()> {
         )
         .optional()?;
     if let Some(draft) = draft {
-        save_again(conn, draft)?;
+        // Its Message-ID may be that of an older text that went out.
+        if made_anew(conn, id)? {
+            save_with_new_id(conn, draft)?;
+        } else {
+            save_again(conn, draft)?;
+        }
     }
+    Ok(())
+}
+
+/// Whether a save made the draft of the send `id` anew under the Message-ID
+/// that the draft still has (see [`note_made_anew`]).
+pub fn made_anew(conn: &Connection, id: i64) -> Result<bool> {
+    Ok(conn.query_row(
+        "SELECT EXISTS (
+           SELECT 1 FROM pending_actions pa JOIN messages m ON m.id = pa.message_id
+           WHERE pa.id = ?1 AND pa.kind = 'send'
+             AND json_extract(pa.payload, '$.madeAnew') = trim(m.message_id, '<> '))",
+        params![id],
+        |row| row.get(0),
+    )?)
+}
+
+/// Give a draft another Message-ID and save it, over the version of it that
+/// the server has.
+pub fn save_with_new_id(conn: &Connection, draft_id: i64) -> Result<()> {
+    super::messages::renew_message_id(conn, draft_id)?;
+    // A JMAP sync before that save must not bring the old one back.
+    conn.execute(
+        "UPDATE messages SET internal_date = NULL WHERE id = ?1 AND jmap_id IS NOT NULL",
+        params![draft_id],
+    )?;
+    queue_save_of(conn, draft_id)?;
     Ok(())
 }
 
@@ -1693,14 +1733,16 @@ fn save_draft_of(conn: &Connection, id: i64) -> Result<()> {
 /// text than the draft: the newest save of that waits, failed for good or made
 /// way for a send, or it made the draft anew (see [`note_made_anew`]).
 pub fn may_have_newer_text(conn: &Connection, draft_id: i64) -> Result<bool> {
-    let made_anew: bool = conn.query_row(
-        "SELECT EXISTS (SELECT 1 FROM pending_actions
-           WHERE message_id = ?1 AND kind = 'send' AND state IN ('pending', 'inflight')
-             AND json_extract(payload, '$.madeAnew') IS 1)",
-        params![draft_id],
-        |row| row.get(0),
-    )?;
-    Ok(made_anew
+    let send: Option<i64> = conn
+        .query_row(
+            "SELECT id FROM pending_actions
+             WHERE message_id = ?1 AND kind = 'send' AND state IN ('pending', 'inflight')
+             ORDER BY id DESC LIMIT 1",
+            params![draft_id],
+            |row| row.get(0),
+        )
+        .optional()?;
+    Ok(send.map_or(Ok(false), |send| made_anew(conn, send))?
         || conn
             .query_row(
                 "SELECT state <> 'done' FROM pending_actions
@@ -1713,11 +1755,27 @@ pub fn may_have_newer_text(conn: &Connection, draft_id: i64) -> Result<bool> {
 }
 
 /// Note for the send of a draft that waits that the draft was gone from the
-/// server, and a save made it anew under the same Message-ID. It may have gone
-/// out as it was before, which the server's search doesn't show at once.
-pub fn note_made_anew(conn: &Connection, draft_id: i64) -> Result<()> {
+/// server, or may have been, and a save made it anew under the same Message-ID,
+/// which the note keeps. It may have gone out as it was before, which the server
+/// doesn't show at once. When another of the user's devices sends the text here,
+/// the send still asks, once too often. Returns whether that is new.
+pub fn note_made_anew(conn: &Connection, draft_id: i64) -> Result<bool> {
+    Ok(conn.execute(
+        "UPDATE pending_actions
+         SET payload = json_set(payload, '$.madeAnew', trim(m.message_id, '<> '))
+         FROM messages m
+         WHERE m.id = ?1 AND m.message_id <> ''
+           AND pending_actions.message_id = m.id AND pending_actions.kind = 'send'
+           AND pending_actions.state IN ('pending', 'inflight')
+           AND json_extract(payload, '$.madeAnew') IS NOT trim(m.message_id, '<> ')",
+        params![draft_id],
+    )? > 0)
+}
+
+/// Take back [`note_made_anew`]: the save itself removed the version before.
+pub fn forget_made_anew(conn: &Connection, draft_id: i64) -> Result<()> {
     conn.execute(
-        "UPDATE pending_actions SET payload = json_set(payload, '$.madeAnew', json('true'))
+        "UPDATE pending_actions SET payload = json_remove(payload, '$.madeAnew')
          WHERE message_id = ?1 AND kind = 'send' AND state IN ('pending', 'inflight')",
         params![draft_id],
     )?;
@@ -1791,6 +1849,12 @@ pub fn save_again(conn: &Connection, draft_id: i64) -> Result<bool> {
     if !text_is_only_here(conn, draft_id)? {
         return Ok(false);
     }
+    queue_save_of(conn, draft_id)
+}
+
+/// Queue a save of the draft if its account uploads drafts. Returns whether it
+/// does.
+fn queue_save_of(conn: &Connection, draft_id: i64) -> Result<bool> {
     let (account_id, thread_id): (i64, Option<i64>) = conn.query_row(
         "SELECT account_id, thread_id FROM messages WHERE id = ?1",
         params![draft_id],
@@ -2815,6 +2879,53 @@ mod tests {
             assert!(cancel_draft_send(&conn, draft, 5).unwrap().is_some());
             assert_eq!(waiting_saves(&conn), waiting, "{case}");
         }
+    }
+
+    /// A save made the draft anew while its send waits. That stays known when
+    /// the send gets another time. Taken back, the draft gets a Message-ID of
+    /// its own and is saved with it.
+    #[test]
+    fn a_draft_made_anew_stays_in_doubt_until_its_message_id_changes() {
+        let conn = testutil::conn();
+        let draft = draft_with_saves(&conn, "jmap", &["done"]);
+        let id = || -> String {
+            let sql = "SELECT message_id FROM messages WHERE id = ?1";
+            conn.query_row(sql, [draft], |row| row.get(0)).unwrap()
+        };
+        conn.execute(
+            "UPDATE messages SET message_id = 'plans@test.dev', jmap_id = 'E1',
+                                 internal_date = date
+             WHERE id = ?1",
+            [draft],
+        )
+        .unwrap();
+        let payload = serde_json::json!({ "draftId": draft });
+        let send = enqueue(&conn, 1, "send", Some(draft), None, &payload, None).unwrap();
+        assert!(!may_have_newer_text(&conn, draft).unwrap());
+        assert!(note_made_anew(&conn, draft).unwrap());
+        assert!(!note_made_anew(&conn, draft).unwrap(), "noted already");
+        assert!(may_have_newer_text(&conn, draft).unwrap());
+        for state in ["pending", "failed"] {
+            set_state(&conn, send, state, None).unwrap();
+            queue_send_again(&conn, send, 2_000, &payload).unwrap();
+            assert!(may_have_newer_text(&conn, draft).unwrap(), "{state}");
+        }
+
+        assert!(take_back(&conn, send).unwrap());
+        assert_ne!(id(), "plans@test.dev");
+        assert_eq!(waiting_saves(&conn), 1);
+        let kept: (String, Option<i64>) = conn
+            .query_row(
+                "SELECT jmap_id, internal_date FROM messages WHERE id = ?1",
+                [draft],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!(kept, ("E1".to_owned(), None));
+        conn.execute("UPDATE pending_actions SET state = 'done'", [])
+            .unwrap();
+        queue_send_again(&conn, send, 0, &payload).unwrap();
+        assert!(!may_have_newer_text(&conn, draft).unwrap());
     }
 
     #[test]

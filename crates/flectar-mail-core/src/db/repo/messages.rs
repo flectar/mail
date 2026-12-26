@@ -766,6 +766,11 @@ pub fn set_apart_unless_sending(conn: &Connection, id: i64) -> Result<bool> {
 /// Gmail's messages it was, and gets a new Message-ID.
 pub fn set_apart(conn: &Connection, id: i64) -> Result<()> {
     forget_gmail_remote(conn, id)?;
+    renew_message_id(conn, id)
+}
+
+/// Give a draft a new Message-ID. What the server has of it stays its own.
+pub fn renew_message_id(conn: &Connection, id: i64) -> Result<()> {
     let (account_id, old): (i64, Option<String>) = conn.query_row(
         "SELECT account_id, message_id FROM messages WHERE id = ?1",
         params![id],

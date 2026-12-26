@@ -187,6 +187,10 @@ pub(super) async fn set_apart(ctx: &SyncCtx, draft_id: i64) -> Result<bool> {
 pub(super) async fn leave_gone(ctx: &SyncCtx, draft_id: i64, sent: bool) -> Result<bool> {
     let left = ctx.db.write(move |conn| {
         let tx = conn.transaction()?;
+        if sent {
+            // The one that an earlier save made anew is gone as well.
+            repo::actions::forget_made_anew(&tx, draft_id)?;
+        }
         let ended = match sent {
             true => repo::sent_drafts::end_waiting(&tx, draft_id)?,
             false => None,
@@ -271,8 +275,15 @@ pub(super) async fn sent_without(
         {
             return Ok(false);
         }
+        let made_anew = repo::actions::made_anew(&tx, action_id)?;
         repo::actions::fail_uncertain(&tx, action_id, &said)?;
-        leave_theirs(&tx, draft_id)?;
+        if made_anew {
+            // What Gmail has of the draft since is the text here.
+            repo::gmail::read_again(&tx, draft_id)?;
+            repo::actions::save_with_new_id(&tx, draft_id)?;
+        } else {
+            leave_theirs(&tx, draft_id)?;
+        }
         tx.commit()?;
         Ok(true)
     });

@@ -5205,6 +5205,18 @@ async fn save_draft_action(
         drafts::take_users(ctx, config, c, draft_id, found).await?;
         return Ok(());
     }
+    // The version from before them may have gone out, or been replaced by one
+    // that did. Nobody asks for it below, once theirs take its place.
+    if saving
+        && !unknown.is_empty()
+        && let Some(known) = &existing_remote
+        && matches!(
+            super::held::standing(ctx, config.id, c, known, &draft_mailbox).await?,
+            Standing::Gone | Standing::Sent
+        )
+    {
+        note_made_anew(ctx, draft_id).await?;
+    }
     // What earlier saves left there may be older than the draft is here. Each
     // takes the place of the one before, and the new version that of the last.
     for left in unknown {
@@ -5278,6 +5290,18 @@ async fn save_draft_action(
         }
         Standing::Draft | Standing::Scheduled | Standing::Sent | Standing::Gone => {}
     }
+    // Another app may have replaced the Email with one that went out since.
+    if saving
+        && standing == Standing::Gone
+        && let Some(gone) = &existing_remote
+    {
+        if !noted.is_empty() {
+            // What an interrupted save adds late is known by the Message-ID.
+            note_made_anew(ctx, draft_id).await?;
+        } else if leave_gone(ctx, draft_id, gone).await? {
+            return Box::pin(save_draft_action(ctx, config, c, action)).await;
+        }
+    }
     let replaces = existing_remote
         .as_deref()
         .filter(|_| matches!(standing, Standing::Draft | Standing::Scheduled));
@@ -5308,8 +5332,32 @@ async fn save_draft_action(
     }
     // A send counts the draft as the version that went out, and an agent's
     // draft gives way to it.
-    let place = (draft_mailbox.as_str(), saving && agents.is_none());
+    let users = saving && agents.is_none();
+    let place = (draft_mailbox.as_str(), users);
+    // Until the version before is removed, it may have gone out. Noted before
+    // the link to it goes, so that no stop loses that.
+    let in_doubt = users && replaces.is_some() && note_made_anew(ctx, draft_id).await?;
     let before = drafts::replace_version(ctx, config, c, draft_id, new, copies, place).await?;
+    let settled = match &before {
+        // None when the server had no room for both, and it went before.
+        Ok(Some(drafts::Before::Removed) | None) => true,
+        // It went out with the text that is here.
+        Ok(Some(drafts::Before::Sent)) => !changed,
+        Ok(Some(drafts::Before::Gone)) | Err(_) => false,
+    };
+    if in_doubt && settled {
+        ctx.db
+            .write(move |conn| repo::actions::forget_made_anew(conn, draft_id))
+            .await?;
+    }
+    if users
+        && matches!(before, Ok(Some(drafts::Before::Gone)))
+        && let Some(gone) = &existing_remote
+        && leave_gone(ctx, draft_id, gone).await?
+    {
+        // The version just added has the Message-ID of that one.
+        return Box::pin(save_draft_action(ctx, config, c, action)).await;
+    }
     let went_out = matches!(before, Ok(Some(drafts::Before::Sent)));
     let changed_elsewhere = match before {
         Ok(Some(drafts::Before::Sent)) => !saving || agents.is_some(),
@@ -5346,6 +5394,8 @@ async fn save_draft_action(
 async fn end_waiting_send(ctx: &SyncCtx, draft_id: i64) -> Result<bool> {
     let ended = ctx.db.write(move |conn| {
         let tx = conn.transaction()?;
+        // The save that asks runs again, so none has to follow.
+        repo::actions::forget_made_anew(&tx, draft_id)?;
         let ended = repo::sent_drafts::end_waiting(&tx, draft_id)?;
         tx.commit()?;
         Ok(ended)
@@ -5355,6 +5405,39 @@ async fn end_waiting_send(ctx: &SyncCtx, draft_id: i64) -> Result<bool> {
         crate::queue::tell_uncertain(ctx, send);
     }
     Ok(ended.is_some())
+}
+
+/// Note for a send of the draft that waits what
+/// [`repo::actions::note_made_anew`] says. Returns whether that is new.
+async fn note_made_anew(ctx: &SyncCtx, draft_id: i64) -> Result<bool> {
+    ctx.db
+        .write(move |conn| repo::actions::note_made_anew(conn, draft_id))
+        .await
+}
+
+/// A save found that the server has the draft's Email `gone` no more: another
+/// app deleted the draft, or replaced it with a version that may have gone out
+/// since, with the same Message-ID. The draft gets another one, unless a send
+/// of it waits, by whose Message-ID the other devices know it. That send then
+/// asks before it counts such a message as this one. Returns whether the draft
+/// has to be saved with another Message-ID.
+async fn leave_gone(ctx: &SyncCtx, draft_id: i64, gone: &str) -> Result<bool> {
+    let gone = gone.to_owned();
+    ctx.db
+        .write(move |conn| {
+            let tx = conn.transaction()?;
+            let apart = repo::messages::set_apart_unless_sending(&tx, draft_id)?;
+            if !apart {
+                repo::actions::note_made_anew(&tx, draft_id)?;
+            } else if repo::messages::get_row(&tx, draft_id)?
+                .is_some_and(|row| row.jmap_id == Some(gone))
+            {
+                repo::messages::forget_jmap_remote(&tx, draft_id)?;
+            }
+            tx.commit()?;
+            Ok(apart)
+        })
+        .await
 }
 
 /// Whether the account may take the draft out of Drafts, as the server last
@@ -5405,12 +5488,17 @@ pub(super) async fn send_action(
         && action.payload["checkFirst"].as_bool() == Some(true)
         && let Some(sent) = went_out(ctx, config, c, action, draft_id).await?
     {
-        // It went out from there as it was before it changed here.
-        if ctx
-            .db
-            .read(move |conn| changed_here(conn, draft_id))
-            .await?
-        {
+        // It went out from there as it was before it changed here. Of an Email
+        // that isn't the draft's, only the draft's saves tell.
+        let email = sent.clone();
+        let pinned = action.payload["jmapPreparedEmailId"].as_str() == Some(&sent);
+        let newer = ctx.db.read(move |conn| {
+            let row = repo::messages::get_row(conn, draft_id)?;
+            let own = pinned || row.is_some_and(|row| row.jmap_id == Some(email));
+            Ok(changed_here(conn, draft_id)?
+                || !own && repo::actions::may_have_newer_text(conn, draft_id)?)
+        });
+        if newer.await? {
             return Err(changed_since_sent(ctx, config, c, draft_id, &sent).await?);
         }
         mark_send_prepared(ctx, action, &sent).await?;
@@ -5535,6 +5623,11 @@ pub(super) async fn prepared_email(
             if action.payload["asIs"].as_bool() != Some(true) {
                 return Err(leave_version(ctx, draft_id, true, error).await?);
             }
+            // That device may just have saved it, and shares the new version
+            // next.
+            if another_in_drafts(ctx, config, c, draft_id, remote).await? {
+                return Err(CoreError::Other(crate::error::NEWER_VERSION.into()));
+            }
             return Err(error);
         }
         remote.to_owned()
@@ -5576,6 +5669,28 @@ pub(super) async fn prepared_email(
         remote
     };
     Ok(remote_email)
+}
+
+/// Whether Drafts has another Email than `email_id` with the draft's Message-ID.
+async fn another_in_drafts(
+    ctx: &SyncCtx,
+    config: &AccountConfig,
+    c: &ConnectedClient,
+    draft_id: i64,
+    email_id: &str,
+) -> Result<bool> {
+    let row = ctx
+        .db
+        .read(move |conn| repo::messages::get_row(conn, draft_id));
+    let message_id = row.await?.and_then(|row| row.message_id);
+    let Some(message_id) = message_id.filter(|id| !id.is_empty()) else {
+        return Ok(false);
+    };
+    let drafts =
+        ensure_role_mailbox(ctx, config.id, c, roles::DRAFTS, "Drafts", Role::Drafts).await?;
+    let message_id = message_id.trim_matches(['<', '>', ' ']);
+    let found = drafts::in_drafts_with(c, &drafts, message_id).await?;
+    Ok(found.iter().any(|id| id != email_id))
 }
 
 /// Refuse to send a draft whose message went out already as a copy of it, as
@@ -5635,7 +5750,8 @@ async fn second_send(ctx: &SyncCtx, draft_id: i64, went_out: bool) -> Result<Cor
 
 /// End the send of the draft with `error`, and make the draft a message of its
 /// own, beside what the server has with its Message-ID. With `unlink` its Email
-/// isn't the draft's any more. Returns `error`.
+/// isn't the draft's any more. Without, the next save replaces that one, and no
+/// sync before it brings the Message-ID back. Returns `error`.
 async fn leave_version(
     ctx: &SyncCtx,
     draft_id: i64,
@@ -5652,6 +5768,11 @@ async fn leave_version(
             )?;
             if unlink {
                 repo::messages::forget_jmap_remote(&tx, draft_id)?;
+            } else {
+                tx.execute(
+                    "UPDATE messages SET internal_date = NULL WHERE id = ?1 AND is_draft = 1",
+                    params![draft_id],
+                )?;
             }
             repo::draft_versions::forget_import(&tx, draft_id)?;
             tx.commit()?;
@@ -5674,7 +5795,14 @@ async fn changed_since_sent(
     sent: &str,
 ) -> Result<CoreError> {
     let emails = drafts::read_sent(c, sent).await?;
-    let question = second_send(ctx, draft_id, true).await?;
+    let row = ctx
+        .db
+        .read(move |conn| repo::messages::get_row(conn, draft_id));
+    // Another app may have sent it as an Email of its own.
+    let own = row
+        .await?
+        .is_some_and(|row| row.jmap_id.as_deref() == Some(sent));
+    let question = second_send(ctx, draft_id, own).await?;
     if let Err(error) = drafts::store_sent(ctx, config, emails).await {
         tracing::warn!(account_id = config.id, %error, "a draft's sent version doesn't show here yet");
     }

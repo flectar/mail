@@ -635,7 +635,18 @@ async fn a_save_of_a_scheduled_draft_sent_elsewhere() {
             )?)
         });
         assert_eq!(ended.await.unwrap(), ("failed".to_owned(), true));
-        assert_eq!(case.gmail().calls, ["create offer2", "create offer3"]);
+        let mut calls = vec!["create offer2", "create offer3"];
+        if behind {
+            // The draft made anew gets a Message-ID of its own.
+            wait_for("saved the draft on Gmail again", async || {
+                case.gmail().calls.len() > calls.len()
+            })
+            .await;
+            calls.push("update offer3");
+            let id = message_id(&case.gmail().drafts["offer3"].mime);
+            assert_ne!(id, ids[1]);
+        }
+        assert_eq!(case.gmail().calls, calls);
         assert_eq!(case.text(draft).await, "Second");
         let send = case.send(draft, None).await;
         case.send_now(send).await;
