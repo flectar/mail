@@ -105,6 +105,9 @@ export component QuickReplyCard inherits Rectangle {
     accessible-label: @tr("Your reply");
 
     content := VerticalLayout {
+        // With a place of its own it has no part in the card's width, which its
+        // buttons read.
+        x: 0px;
         padding-left: 16px;
         padding-right: 16px;
         padding-top: 14px;
