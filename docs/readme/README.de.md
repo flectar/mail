@@ -161,23 +161,32 @@ Die Diagramme vergleichen neun E-Mail-Programme auf demselben Linux-Rechner mit 
 
 ### Im Vergleich
 
-Die Diagramme oben vergleichen Speicher und Geschwindigkeit. Diese Tabelle vergleicht die Funktionen mit denen von Thunderbird 162, Evolution 3.62, Geary 51 und Mailspring 2.0.3, Stand Dezember 2026.
+Die Diagramme oben vergleichen Speicher und Geschwindigkeit. Diese Tabelle vergleicht die Funktionen mit denen von Thunderbird 162, Evolution 3.62, Geary 51 und Mailspring 2.0.3, Stand Dezember 2026. Alle fünf sind Open Source, laufen unter Linux und arbeiten mit IMAP.
 
-| Funktion | Flectar Mail | Thunderbird | Evolution | Geary | Mailspring |
-| --- | --- | --- | --- | --- | --- |
-| Plattformen | Windows, macOS, Linux, Android, iOS (per Sideloading) | Windows, macOS, Linux, Android | Linux | Linux | Windows, macOS, Linux |
-| Technik | Rust, keine WebView | Gecko, die Engine von Firefox | GTK, WebKit | GTK, WebKit | Electron |
-| Konten | IMAP, POP3, JMAP, Microsoft 365 | IMAP, POP3, Exchange, Microsoft 365 | IMAP, POP3, Exchange, Microsoft 365 | IMAP | IMAP, Microsoft 365 |
-| Kalender und Kontakte | Ja | Ja, auch Aufgaben | Ja, auch Aufgaben | Nur Kontakte | Ja |
-| Gemeinsamer Posteingang | Ja | Ja | Als Suchordner | Nein | Ja |
-| Zurückstellen | Ja | Nicht eingebaut | Nein | Nein | 15 pro Woche, mit Pro unbegrenzt |
-| Später senden | Ja | Mit einem Add-on | Nein | Nein | 5 pro Woche, mit Pro unbegrenzt |
-| Ende-zu-Ende-Verschlüsselung | OpenPGP, auf dem Desktop | OpenPGP, S/MIME | OpenPGP, S/MIME | Nein | Nein |
-| Sperrt externe Bilder standardmäßig | Ja | Ja | Ja | Ja | Nein |
-| Folgt deinem Omarchy-Design | Ja | Mit einem Add-on | Nur hell oder dunkel | Nur hell oder dunkel | Hat eigene Designs |
-| Add-ons | Nein | Ja | Eingebaute Plugins | Eingebaute Plugins | Ja |
-| Preis | Kostenlos, Synchronisierung zwischen Geräten kostenpflichtig | Kostenlos | Kostenlos | Kostenlos | Kostenlos, Pro kostet 8 $ im Monat |
-| Status | Beta | Stabil | Stabil | Stabil | Stabil |
+| Funktion | Flectar&nbsp;Mail | Thunderbird | Evolution | Geary | Mailspring |
+| --- | :-: | :-: | :-: | :-: | :-: |
+| Windows und macOS | ✅ | ✅ | ❌ | ❌ | ✅ |
+| Android | ✅ | ✅ | ❌ | ❌ | ❌ |
+| iPhone und iPad | ✅¹ | ❌ | ❌ | ❌ | ❌ |
+| Verschlüsselte Synchronisierung von Konten und Einstellungen | ✅² | ❌ | ❌ | ❌ | ❌ |
+| Kommt ohne Browser-Engine aus | ✅ | ❌ | ❌ | ❌ | ❌ |
+| Kalender und Adressbuch | ✅ | ✅ | ✅ | ❌ | ✅ |
+| Aufgaben | ❌ | ✅ | ✅ | ❌ | ❌ |
+| Gemeinsamer Posteingang | ✅ | ✅ | ✅³ | ❌ | ✅ |
+| Zurückstellen | ✅ | 🧩 | ❌ | ❌ | ✅⁴ |
+| Später senden | ✅ | 🧩 | ❌ | ❌ | ✅⁴ |
+| Microsoft 365 | ✅ | ✅ | ✅ | ❌ | ✅ |
+| Exchange Server | ❌ | ✅ | ✅ | ❌ | ❌ |
+| POP3 | ✅ | ✅ | ✅ | ❌ | ❌ |
+| JMAP | ✅ | ❌ | ❌ | ❌ | ❌ |
+| OpenPGP | ✅⁵ | ✅ | ✅ | ❌ | ❌ |
+| S/MIME | ❌ | ✅ | ✅ | ❌ | ❌ |
+| Externe Bilder standardmäßig gesperrt | ✅ | ✅ | ✅ | ✅ | ❌ |
+| Folgt deinem Omarchy-Design | ✅ | 🧩 | ❌ | ❌ | 🧩 |
+| Add-ons | ❌ | ✅ | ✅ | ❌ | ✅ |
+| Stabile Version | ❌ | ✅ | ✅ | ✅ | ✅ |
+
+🧩 Mit einem Add-on. ¹ Per Sideloading. ² [Flectar Mail Sync](../features.md#flectar-mail-sync), ein kostenpflichtiger Zusatz mit kostenloser Testphase, synchronisiert auch Signaturen sowie zurückgestellte und geplante Nachrichten. ³ Als Suchordner, den du selbst anlegst. ⁴ Ohne Pro bis zu 15 zurückgestellte und 5 geplante Nachrichten pro Woche. ⁵ Auf dem Desktop.
 
 Diese Tabelle zeigt, wie einige Clients gebaut sind und wie sie E-Mails darstellen.
 

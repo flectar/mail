@@ -161,23 +161,32 @@ Flectar Mail 有自己的风格，也就是上图和本页其他图片中的样�
 
 ### 与其他客户端对比
 
-上方的图表比较内存和速度。下表比较 Flectar Mail 与 Thunderbird 162、Evolution 3.62、Geary 51 和 Mailspring 2.0.3 的功能，信息截至 2026 年 12 月。
+上方的图表比较内存和速度。下表比较 Flectar Mail 与 Thunderbird 162、Evolution 3.62、Geary 51 和 Mailspring 2.0.3 的功能，信息截至 2026 年 12 月。这五款均为开源软件，都能在 Linux 上运行，并支持 IMAP。
 
-| 功能 | Flectar Mail | Thunderbird | Evolution | Geary | Mailspring |
-| --- | --- | --- | --- | --- | --- |
-| 平台 | Windows、macOS、Linux、Android、iOS（侧载） | Windows、macOS、Linux、Android | Linux | Linux | Windows、macOS、Linux |
-| 技术 | Rust，不使用 WebView | Gecko（Firefox 的引擎） | GTK、WebKit | GTK、WebKit | Electron |
-| 账户 | IMAP、POP3、JMAP、Microsoft 365 | IMAP、POP3、Exchange、Microsoft 365 | IMAP、POP3、Exchange、Microsoft 365 | IMAP | IMAP、Microsoft 365 |
-| 日历和联系人 | 支持 | 支持，另有任务 | 支持，另有任务 | 仅联系人 | 支持 |
-| 统一收件箱 | 支持 | 支持 | 通过搜索文件夹 | 不支持 | 支持 |
-| 延后邮件 | 支持 | 未内置 | 不支持 | 不支持 | 每周 15 次，Pro 不限次数 |
-| 定时发送 | 支持 | 需要附加组件 | 不支持 | 不支持 | 每周 5 次，Pro 不限次数 |
-| 端到端加密 | OpenPGP（桌面端） | OpenPGP、S/MIME | OpenPGP、S/MIME | 不支持 | 不支持 |
-| 默认拦截远程图片 | 是 | 是 | 是 | 是 | 否 |
-| 跟随 Omarchy 主题 | 支持 | 需要附加组件 | 仅浅色或深色 | 仅浅色或深色 | 有自己的主题 |
-| 附加组件 | 不支持 | 支持 | 内置插件 | 内置插件 | 支持 |
-| 价格 | 免费，设备间同步需付费 | 免费 | 免费 | 免费 | 免费，Pro 每月 8 美元 |
-| 阶段 | 测试版 | 稳定版 | 稳定版 | 稳定版 | 稳定版 |
+| 功能 | Flectar&nbsp;Mail | Thunderbird | Evolution | Geary | Mailspring |
+| --- | :-: | :-: | :-: | :-: | :-: |
+| Windows 和 macOS | ✅ | ✅ | ❌ | ❌ | ✅ |
+| Android | ✅ | ✅ | ❌ | ❌ | ❌ |
+| iPhone 和 iPad | ✅¹ | ❌ | ❌ | ❌ | ❌ |
+| 加密同步账户和设置 | ✅² | ❌ | ❌ | ❌ | ❌ |
+| 无需浏览器引擎 | ✅ | ❌ | ❌ | ❌ | ❌ |
+| 日历和通讯录 | ✅ | ✅ | ✅ | ❌ | ✅ |
+| 任务 | ❌ | ✅ | ✅ | ❌ | ❌ |
+| 统一收件箱 | ✅ | ✅ | ✅³ | ❌ | ✅ |
+| 延后邮件 | ✅ | 🧩 | ❌ | ❌ | ✅⁴ |
+| 定时发送 | ✅ | 🧩 | ❌ | ❌ | ✅⁴ |
+| Microsoft 365 | ✅ | ✅ | ✅ | ❌ | ✅ |
+| Exchange Server | ❌ | ✅ | ✅ | ❌ | ❌ |
+| POP3 | ✅ | ✅ | ✅ | ❌ | ❌ |
+| JMAP | ✅ | ❌ | ❌ | ❌ | ❌ |
+| OpenPGP | ✅⁵ | ✅ | ✅ | ❌ | ❌ |
+| S/MIME | ❌ | ✅ | ✅ | ❌ | ❌ |
+| 默认拦截远程图片 | ✅ | ✅ | ✅ | ✅ | ❌ |
+| 跟随 Omarchy 主题 | ✅ | 🧩 | ❌ | ❌ | 🧩 |
+| 附加组件 | ❌ | ✅ | ✅ | ❌ | ✅ |
+| 稳定版 | ❌ | ✅ | ✅ | ✅ | ✅ |
+
+🧩 需要附加组件。¹ 侧载。² [Flectar Mail Sync](../features.md#flectar-mail-sync) 是可免费试用的付费服务，还会同步签名、延后的邮件和定时发送的邮件。³ 需自行创建搜索文件夹。⁴ 没有 Pro 时，每周最多延后 15 次、定时发送 5 次。⁵ 仅桌面端。
 
 下面这张表介绍一些客户端的构建方式，以及它们如何渲染邮件。
 

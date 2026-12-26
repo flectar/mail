@@ -181,23 +181,37 @@ para copiar y explica cómo medimos.
 
 Los gráficos de arriba comparan la memoria y la velocidad. Esta tabla compara
 las funciones con las de Thunderbird 162, Evolution 3.62, Geary 51 y Mailspring
-2.0.3, a diciembre de 2026.
+2.0.3, a diciembre de 2026. Los cinco son de código abierto, funcionan en Linux
+y admiten IMAP.
 
-| Función | Flectar Mail | Thunderbird | Evolution | Geary | Mailspring |
-| --- | --- | --- | --- | --- | --- |
-| Plataformas | Windows, macOS, Linux, Android, iOS (mediante sideloading) | Windows, macOS, Linux, Android | Linux | Linux | Windows, macOS, Linux |
-| Tecnología | Rust, sin WebView | Gecko, el motor de Firefox | GTK, WebKit | GTK, WebKit | Electron |
-| Cuentas | IMAP, POP3, JMAP, Microsoft 365 | IMAP, POP3, Exchange, Microsoft 365 | IMAP, POP3, Exchange, Microsoft 365 | IMAP | IMAP, Microsoft 365 |
-| Calendario y contactos | Sí | Sí, y también tareas | Sí, y también tareas | Solo contactos | Sí |
-| Bandeja de entrada unificada | Sí | Sí | Como carpeta de búsqueda | No | Sí |
-| Posponer mensajes | Sí | No viene incluido | No | No | 15 por semana, sin límite con Pro |
-| Programar el envío | Sí | Con un complemento | No | No | 5 por semana, sin límite con Pro |
-| Cifrado de extremo a extremo | OpenPGP, en el escritorio | OpenPGP, S/MIME | OpenPGP, S/MIME | No | No |
-| Bloquea las imágenes remotas por defecto | Sí | Sí | Sí | Sí | No |
-| Sigue tu tema de Omarchy | Sí | Con un complemento | Solo claro u oscuro | Solo claro u oscuro | Tiene sus propios temas |
-| Complementos | No | Sí | Complementos integrados | Complementos integrados | Sí |
-| Precio | Gratis, la sincronización entre dispositivos es de pago | Gratis | Gratis | Gratis | Gratis, Pro cuesta 8 $ al mes |
-| Estado | Beta | Estable | Estable | Estable | Estable |
+| Función | Flectar&nbsp;Mail | Thunderbird | Evolution | Geary | Mailspring |
+| --- | :-: | :-: | :-: | :-: | :-: |
+| Windows y macOS | ✅ | ✅ | ❌ | ❌ | ✅ |
+| Android | ✅ | ✅ | ❌ | ❌ | ❌ |
+| iPhone y iPad | ✅¹ | ❌ | ❌ | ❌ | ❌ |
+| Sincronización cifrada de cuentas y ajustes | ✅² | ❌ | ❌ | ❌ | ❌ |
+| Funciona sin motor de navegador | ✅ | ❌ | ❌ | ❌ | ❌ |
+| Calendario y libreta de direcciones | ✅ | ✅ | ✅ | ❌ | ✅ |
+| Tareas | ❌ | ✅ | ✅ | ❌ | ❌ |
+| Bandeja de entrada unificada | ✅ | ✅ | ✅³ | ❌ | ✅ |
+| Posponer mensajes | ✅ | 🧩 | ❌ | ❌ | ✅⁴ |
+| Programar el envío | ✅ | 🧩 | ❌ | ❌ | ✅⁴ |
+| Microsoft 365 | ✅ | ✅ | ✅ | ❌ | ✅ |
+| Exchange Server | ❌ | ✅ | ✅ | ❌ | ❌ |
+| POP3 | ✅ | ✅ | ✅ | ❌ | ❌ |
+| JMAP | ✅ | ❌ | ❌ | ❌ | ❌ |
+| OpenPGP | ✅⁵ | ✅ | ✅ | ❌ | ❌ |
+| S/MIME | ❌ | ✅ | ✅ | ❌ | ❌ |
+| Imágenes remotas bloqueadas por defecto | ✅ | ✅ | ✅ | ✅ | ❌ |
+| Sigue tu tema de Omarchy | ✅ | 🧩 | ❌ | ❌ | 🧩 |
+| Complementos | ❌ | ✅ | ✅ | ❌ | ✅ |
+| Versión estable | ❌ | ✅ | ✅ | ✅ | ✅ |
+
+🧩 Con un complemento. ¹ Mediante sideloading. ² [Flectar Mail
+Sync](../features.md#flectar-mail-sync), un extra de pago con prueba gratuita,
+también sincroniza firmas, mensajes pospuestos y envíos programados. ³ Como
+carpeta de búsqueda que creas tú. ⁴ Sin Pro, hasta 15 mensajes pospuestos y 5
+envíos programados por semana. ⁵ En el escritorio.
 
 Esta otra tabla muestra cómo están hechos algunos clientes y cómo renderizan el
 correo.

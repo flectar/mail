@@ -161,23 +161,32 @@ Les graphiques comparent neuf clients de messagerie sur le même ordinateur Linu
 
 ### Comparatif
 
-Les graphiques ci-dessus comparent la mémoire et la vitesse. Ce tableau compare les fonctionnalités avec celles de Thunderbird 162, d’Evolution 3.62, de Geary 51 et de Mailspring 2.0.3, en décembre 2026.
+Les graphiques ci-dessus comparent la mémoire et la vitesse. Ce tableau compare les fonctionnalités avec celles de Thunderbird 162, d’Evolution 3.62, de Geary 51 et de Mailspring 2.0.3, en décembre 2026. Les cinq sont open source, fonctionnent sous Linux et prennent en charge IMAP.
 
-| Fonctionnalité | Flectar Mail | Thunderbird | Evolution | Geary | Mailspring |
-| --- | --- | --- | --- | --- | --- |
-| Plateformes | Windows, macOS, Linux, Android, iOS (par sideloading) | Windows, macOS, Linux, Android | Linux | Linux | Windows, macOS, Linux |
-| Technologie | Rust, aucune WebView | Gecko, le moteur de Firefox | GTK, WebKit | GTK, WebKit | Electron |
-| Comptes | IMAP, POP3, JMAP, Microsoft 365 | IMAP, POP3, Exchange, Microsoft 365 | IMAP, POP3, Exchange, Microsoft 365 | IMAP | IMAP, Microsoft 365 |
-| Calendrier et contacts | Oui | Oui, avec les tâches | Oui, avec les tâches | Contacts seulement | Oui |
-| Boîte de réception unifiée | Oui | Oui | Avec un dossier de recherche | Non | Oui |
-| Reporter des messages | Oui | Pas intégré | Non | Non | 15 par semaine, sans limite avec Pro |
-| Programmer l’envoi | Oui | Avec un module | Non | Non | 5 par semaine, sans limite avec Pro |
-| Chiffrement de bout en bout | OpenPGP, sur ordinateur | OpenPGP, S/MIME | OpenPGP, S/MIME | Non | Non |
-| Bloque les images distantes par défaut | Oui | Oui | Oui | Oui | Non |
-| Suit votre thème Omarchy | Oui | Avec un module | Clair ou sombre seulement | Clair ou sombre seulement | A ses propres thèmes |
-| Modules complémentaires | Non | Oui | Modules intégrés | Modules intégrés | Oui |
-| Prix | Gratuit, la synchronisation entre appareils est payante | Gratuit | Gratuit | Gratuit | Gratuit, Pro coûte 8 $ par mois |
-| Stade | Bêta | Stable | Stable | Stable | Stable |
+| Fonctionnalité | Flectar&nbsp;Mail | Thunderbird | Evolution | Geary | Mailspring |
+| --- | :-: | :-: | :-: | :-: | :-: |
+| Windows et macOS | ✅ | ✅ | ❌ | ❌ | ✅ |
+| Android | ✅ | ✅ | ❌ | ❌ | ❌ |
+| iPhone et iPad | ✅¹ | ❌ | ❌ | ❌ | ❌ |
+| Synchronisation chiffrée des comptes et des paramètres | ✅² | ❌ | ❌ | ❌ | ❌ |
+| Fonctionne sans moteur de navigateur | ✅ | ❌ | ❌ | ❌ | ❌ |
+| Calendrier et carnet d’adresses | ✅ | ✅ | ✅ | ❌ | ✅ |
+| Tâches | ❌ | ✅ | ✅ | ❌ | ❌ |
+| Boîte de réception unifiée | ✅ | ✅ | ✅³ | ❌ | ✅ |
+| Reporter des messages | ✅ | 🧩 | ❌ | ❌ | ✅⁴ |
+| Programmer l’envoi | ✅ | 🧩 | ❌ | ❌ | ✅⁴ |
+| Microsoft 365 | ✅ | ✅ | ✅ | ❌ | ✅ |
+| Exchange Server | ❌ | ✅ | ✅ | ❌ | ❌ |
+| POP3 | ✅ | ✅ | ✅ | ❌ | ❌ |
+| JMAP | ✅ | ❌ | ❌ | ❌ | ❌ |
+| OpenPGP | ✅⁵ | ✅ | ✅ | ❌ | ❌ |
+| S/MIME | ❌ | ✅ | ✅ | ❌ | ❌ |
+| Images distantes bloquées par défaut | ✅ | ✅ | ✅ | ✅ | ❌ |
+| Suit votre thème Omarchy | ✅ | 🧩 | ❌ | ❌ | 🧩 |
+| Modules complémentaires | ❌ | ✅ | ✅ | ❌ | ✅ |
+| Version stable | ❌ | ✅ | ✅ | ✅ | ✅ |
+
+🧩 Avec un module complémentaire. ¹ Par sideloading. ² [Flectar Mail Sync](../features.md#flectar-mail-sync), une option payante avec un essai gratuit, synchronise aussi les signatures, les messages reportés et les envois programmés. ³ Avec un dossier de recherche à créer vous-même. ⁴ Sans Pro, jusqu’à 15 messages reportés et 5 envois programmés par semaine. ⁵ Sur ordinateur.
 
 Cet autre tableau montre comment certains clients sont conçus et comment ils affichent les e-mails.
 
