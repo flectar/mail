@@ -61,7 +61,7 @@ impl ArchiveBy {
         let year = || date.format("%Y").to_string();
         match self {
             Self::OneFolder => Vec::new(),
-            Self::Year => vec![year()],
+            Self::Year => vec![date.format("%y").to_string()],
             Self::Month => vec![year(), date.format("%Y-%m").to_string()],
         }
     }
@@ -81,7 +81,7 @@ fn filing_date(date: i64, arrived: Option<i64>) -> i64 {
     let arrived = arrived
         .filter(|arrived| *arrived >= FIRST_DATE)
         .unwrap_or_else(now_ms);
-    if date < FIRST_DATE || date > arrived.saturating_add(DAY_MS) {
+    if date < FIRST_DATE {
         arrived
     } else {
         date
@@ -109,7 +109,7 @@ impl Filing {
         Ok(archive.map(|archive| Self {
             archive,
             by: account.settings.archive_by,
-            on_device: account.mail_protocol == MailProtocol::Pop3,
+            on_device: account.mail_protocol == MailProtocol::Local,
         }))
     }
 

@@ -1525,7 +1525,6 @@ impl From<&AccountConfig> for PortableAccountConfig {
             settings: {
                 let mut settings = config.settings.clone();
                 settings.company_directory = false;
-                settings.archive_refused = None;
                 // A proxy belongs to the network a device is on, so an
                 // account moving to another device leaves its own behind.
                 settings.connection.proxy = crate::net::proxy::AccountProxy::App;

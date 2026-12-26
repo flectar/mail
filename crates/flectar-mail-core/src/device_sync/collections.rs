@@ -297,7 +297,6 @@ const PER_DEVICE_ACCOUNT_SETTINGS: &[&str] = &[
     "checkInterval",
     "push",
     "security",
-    "archiveRefused",
 ];
 
 /// Connection settings each device keeps to itself, the proxy and how long

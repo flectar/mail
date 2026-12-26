@@ -682,7 +682,7 @@ pub(super) const ARCHIVED: &str = "(WITH years(id, account_id, path, year) AS (
        FROM folders a
        JOIN accounts c ON c.id = a.account_id
        JOIN folders y ON y.account_id = a.account_id AND y.parent_id = a.id
-       WHERE a.role = 'archive' AND json_extract(c.settings_json, '$.archivedByDate') = 1
+       WHERE a.role = 'archive' AND json_extract(c.settings_json, '$.archivedByDate') = 2
          AND y.role IS NULL AND substr(y.path, -4) GLOB '[0-9][0-9][0-9][0-9]'
          AND y.path IN (a.path || COALESCE(y.delimiter, '/') || substr(y.path, -4),
                         a.path || ' / ' || substr(y.path, -4)))

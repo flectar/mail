@@ -308,7 +308,7 @@ fn jmap_part(
             Filter::In(role) => match mailboxes.get(role).map(Vec::as_slice) {
                 Some([id]) => condition(Condition::in_mailbox(id.as_str())),
                 Some(ids) => Part::Some(JmapFilter::or(
-                    ids.iter().map(|id| Condition::in_mailbox(id.as_str())),
+                    ids.iter().take(1).map(|id| Condition::in_mailbox(id.as_str())),
                 )),
                 None => Part::unsearchable(widening),
             },

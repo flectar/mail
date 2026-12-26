@@ -20464,7 +20464,7 @@ pub(crate) fn apply_thread_action_in(
                     mail_protocol,
                     one_by_one,
                 )?;
-                if let Some(aid) = aid.filter(|_| !wanted.is_empty()) {
+                if let Some(aid) = aid.filter(|_| wanted.len() > 9) {
                     archive_by_date::want(tx, aid, &wanted)?;
                 }
                 applied.moved(*id, aid, account_id);
