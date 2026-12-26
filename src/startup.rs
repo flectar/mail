@@ -655,6 +655,8 @@ pub(crate) struct StartupCalendarSnapshot {
     pub(crate) calendar_events: Vec<LocalCalendarEvent>,
     pub(crate) calendar_accounts: Vec<LocalCalendarAccount>,
     pub(crate) calendar_sources: Vec<LocalCalendarSource>,
+    /// The calendars the filter hides, None where that couldn't be read.
+    pub(crate) hidden_calendars: Option<std::collections::HashSet<i64>>,
 }
 
 pub(crate) enum StartupUpdate {
@@ -854,7 +856,7 @@ pub(crate) async fn load_startup_calendar_snapshot(
     visible_month: chrono::NaiveDate,
 ) -> StartupCalendarSnapshot {
     let calendar_range = calendar_range_millis(visible_month);
-    let (connections, carddav_connections, jmap_contacts, events, calendars) = tokio::join!(
+    let (connections, carddav_connections, jmap_contacts, events, calendars, hidden) = tokio::join!(
         core.load_calendar_connections(),
         core.load_carddav_connections(),
         core.load_jmap_contacts(),
@@ -865,6 +867,7 @@ pub(crate) async fn load_startup_calendar_snapshot(
             }
         },
         core.load_calendars(None),
+        core.hidden_calendars(),
     );
 
     StartupCalendarSnapshot {
@@ -878,6 +881,11 @@ pub(crate) async fn load_startup_calendar_snapshot(
             .collect(),
         calendar_accounts: calendar_accounts(accounts),
         calendar_sources: calendar_sources(calendars.unwrap_or_default()),
+        hidden_calendars: hidden
+            .inspect_err(
+                |error| tracing::warn!(%error, "could not read which calendars are hidden"),
+            )
+            .ok(),
     }
 }
 

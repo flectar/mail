@@ -209,6 +209,12 @@ fn an_event_saved_out_of_view_can_be_shown() {
         assert!(!notice.get_shown());
         assert_eq!(asked.take(), [(id as i32, true)]);
     }
+    // Shown again in the filter's list, the calendar needs no notice.
+    for (shown, gone) in [(Some(7), false), (Some(12), true), (None, true)] {
+        saved_out_of_view(app, 12);
+        back_in_view(shown);
+        assert_eq!(!notice.get_shown(), gone, "{shown:?}");
+    }
 }
 
 /// The notice about a change that wasn't made says why in plain words, and

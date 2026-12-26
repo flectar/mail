@@ -6288,6 +6288,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
                     calendar_events,
                     calendar_accounts,
                     calendar_sources,
+                    hidden_calendars,
                 }} => {
                     if generation != startup_product_generation.get()
                         || app.get_active_view() != "calendar"
@@ -6306,6 +6307,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
                         calendar.events = calendar_events;
                         calendar.accounts = calendar_accounts;
                         calendar.sources = calendar_sources;
+                        calendar.keep_hidden(hidden_calendars);
                         apply_calendar(&app, &calendar, Local::now().date_naive());
                         calendar::reveal_asked_event(&app, &mut calendar);
                         calendar.prefill.is_some()

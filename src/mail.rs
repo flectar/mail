@@ -4764,6 +4764,8 @@ impl CoreMailSource {
         .map_err(|error| error.to_string())
     }
 
+    /// Show and sync a calendar, or do neither. One that is shown again
+    /// isn't left to the filter to hide.
     pub async fn set_calendar_enabled(
         &self,
         calendar_id: i64,
@@ -4772,7 +4774,11 @@ impl CoreMailSource {
         self.core
             .set_calendar_enabled(calendar_id, enabled)
             .await
-            .map_err(|error| error.to_string())
+            .map_err(|error| error.to_string())?;
+        if enabled {
+            self.filter_calendar(Some(calendar_id), true).await?;
+        }
+        Ok(())
     }
 
     pub fn cancel_oauth(&self) {

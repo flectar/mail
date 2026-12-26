@@ -1741,6 +1741,7 @@ pub(super) fn register_data_management_callbacks(
                     {
                         let mut calendar = data_reset_calendar.borrow_mut();
                         calendar.events.clear();
+                        calendar.agenda_hidden.clear();
                         calendar.selected_date = today;
                         calendar.visible_month = first_of_month(today);
                     }

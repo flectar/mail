@@ -225,6 +225,14 @@ pub(crate) struct EventPrefill {
 }
 
 impl LocalCalendarState {
+    /// Take over which calendars the filter hides. What is known stays if
+    /// that couldn't be read, so that nothing hidden shows by accident.
+    pub(crate) fn keep_hidden(&mut self, read: Option<HashSet<i64>>) {
+        if let Some(hidden) = read {
+            self.agenda_hidden = hidden;
+        }
+    }
+
     pub(crate) fn new(today: NaiveDate) -> Self {
         Self {
             selected_date: today,
@@ -653,6 +661,9 @@ pub(crate) fn filter_calendar(
             state.agenda_hidden.insert(id);
         }
         None => state.agenda_hidden.clear(),
+    }
+    if shown {
+        crate::undo::back_in_view(id);
     }
     apply_calendar(app, state, Local::now().date_naive());
 }
@@ -2477,10 +2488,20 @@ mod tests {
             let mut state = LocalCalendarState::new(date(8));
             filter_calendar(&inbox.app, Some(&core), runtime, &mut state, id, shown);
         };
+        // A start opens the calendar with a snapshot. What changes after
+        // that is read by itself.
         let started = || {
             let mut state = LocalCalendarState::new(date(8));
+            let snapshot = runtime.block_on(crate::startup::load_startup_calendar_snapshot(
+                &core,
+                &[],
+                date(1),
+            ));
+            state.keep_hidden(snapshot.hidden_calendars);
+            let opened = std::mem::take(&mut state.agenda_hidden);
             refresh_calendar_events(&core, runtime, &mut state, &[]).unwrap();
-            state.agenda_hidden
+            assert_eq!(state.agenda_hidden, opened);
+            opened
         };
         assert!(started().is_empty());
         filter(Some(ON_THIS_DEVICE), false);
@@ -2490,6 +2511,46 @@ mod tests {
         filter(Some(ON_THIS_DEVICE), false);
         filter(None, true);
         assert!(started().is_empty());
+
+        // Not read, what is known stays.
+        let mut state = LocalCalendarState::new(date(8));
+        state.agenda_hidden.insert(12);
+        state.keep_hidden(None);
+        assert_eq!(state.agenda_hidden, HashSet::from([12]));
+    }
+
+    /// Switched on in the sidebar, a calendar shows, also if the filter hid
+    /// it before. Switched off, it changes nothing in the filter.
+    #[test]
+    fn a_calendar_switched_on_is_out_of_the_filter() {
+        let inbox = crate::reader_window_tests::inbox();
+        let core = inbox.state.borrow().core.clone().unwrap();
+        let runtime = inbox.runtime.handle();
+        runtime
+            .block_on(core.file_core().calendar_db.write(|conn| {
+                conn.execute_batch(
+                    "INSERT INTO calendar_connections (id, account_id, kind, base_url)
+                     VALUES (1, 1, 'generic', 'https://dav.example.test/');
+                     INSERT INTO calendars (id, account_id, connection_id, url)
+                     VALUES (12, 1, 1, 'https://dav.example.test/work/');",
+                )?;
+                Ok(())
+            }))
+            .unwrap();
+        let hidden = || runtime.block_on(core.hidden_calendars()).unwrap();
+        for id in [12, ON_THIS_DEVICE] {
+            runtime
+                .block_on(core.filter_calendar(Some(id), false))
+                .unwrap();
+        }
+        runtime
+            .block_on(core.set_calendar_enabled(12, false))
+            .unwrap();
+        assert_eq!(hidden(), HashSet::from([12, ON_THIS_DEVICE]));
+        runtime
+            .block_on(core.set_calendar_enabled(12, true))
+            .unwrap();
+        assert_eq!(hidden(), HashSet::from([ON_THIS_DEVICE]));
     }
 
     /// Before Slint 1.19, the software renderer panicked when it painted a

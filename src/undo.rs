@@ -338,6 +338,20 @@ pub(super) fn saved_out_of_view(app: &AppWindow, id: i64) {
     });
 }
 
+/// Calendar `id` shows again, or all of them do with no `id`: the notice of
+/// an event saved out of view goes.
+pub(super) fn back_in_view(id: Option<i64>) {
+    with_undo(|undo| {
+        let told = match &*undo.shown.borrow() {
+            Some(Shown::SavedOutOfView(told)) => id.is_none_or(|id| id == *told),
+            _ => false,
+        };
+        if told {
+            undo.hide_notice();
+        }
+    });
+}
+
 /// Mail stays as it was, as the folders it is in don't let the user do what
 /// they asked for.
 pub(super) fn not_allowed(app: &AppWindow) {
