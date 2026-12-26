@@ -51,6 +51,12 @@ new one, so only what something else drew again got it. In the Apple-style look
 on a Mac the sidebar's material showed in a strip under the scroll bar, and the
 rest stayed painted.
 
+## Pictures and glyphs of a hidden window
+
+The renderer keeps the glyphs and SVG renderings it drew for as long as the
+program runs, up to 1 MiB and 3.9 MiB of them. Flectar Mail runs in the tray
+with its window hidden, where nothing is drawn.
+
 ## Sources and adaptation
 
 `crates/i-slint-renderer-software` is the published 1.19.1 archive, revision
@@ -94,6 +100,10 @@ the pixels stay the same. Slint 1.20 blends such rows with SIMD instructions
 `0006-background-of-the-frame-drawn.patch` is ours. It reads the background once
 the parts are created, for whole frames and line by line. Its test is
 `tests/background_turning_clear.rs`.
+
+`0007-clear-rendering-caches.patch` is ours. It adds `clear_rendering_caches`,
+which frees both, storage included. The app calls it once its window has been
+hidden for a while, and the first frame afterwards renders what it shows again.
 
 `Cargo.toml.orig` is kept unchanged for provenance. The standalone lockfile is
 omitted, and the application lockfiles resolve the patched crate.

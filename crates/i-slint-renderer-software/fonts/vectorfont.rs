@@ -90,14 +90,21 @@ type GlyphCache = clru::CLruCache<
     RenderableGlyphWeightScale,
 >;
 
-i_slint_core::thread_local!(static GLYPH_CACHE: core::cell::RefCell<GlyphCache>  =
-    core::cell::RefCell::new(
-        clru::CLruCache::with_config(
-            clru::CLruCacheConfig::new(core::num::NonZeroUsize::new(1024 * 1024).unwrap())
-                .with_scale(RenderableGlyphWeightScale)
-        )
+fn empty_glyph_cache() -> GlyphCache {
+    clru::CLruCache::with_config(
+        clru::CLruCacheConfig::new(core::num::NonZeroUsize::new(1024 * 1024).unwrap())
+            .with_scale(RenderableGlyphWeightScale),
     )
+}
+
+i_slint_core::thread_local!(static GLYPH_CACHE: core::cell::RefCell<GlyphCache>  =
+    core::cell::RefCell::new(empty_glyph_cache())
 );
+
+/// Drops the rendered glyphs of this thread, and the cache's own storage with them.
+pub(crate) fn clear_glyph_cache() {
+    GLYPH_CACHE.with(|cache| *cache.borrow_mut() = empty_glyph_cache());
+}
 
 pub struct VectorFont {
     font_index: u32,

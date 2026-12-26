@@ -37,12 +37,13 @@ const REPEAT_INTERVAL: Duration = Duration::from_secs(15);
 
 /// How long overscan stays off after a signal. Linux, Android and iOS never
 /// report that pressure is over.
-pub(crate) const PRESSURE_WINDOW: Duration = Duration::from_secs(20);
+const PRESSURE_WINDOW: Duration = Duration::from_secs(20);
 
 static LAST_SIGNAL: Mutex<Option<(Instant, MemoryPressure)>> = Mutex::new(None);
 
-/// What the UI thread frees under pressure.
-type PressureRelease = Box<dyn Fn(MemoryPressure)>;
+/// What the UI thread frees under pressure, and how long overscan stays off
+/// afterwards.
+type PressureRelease = Box<dyn Fn(MemoryPressure, Duration)>;
 
 thread_local! {
     static RELEASE: RefCell<Option<PressureRelease>> = const { RefCell::new(None) };
@@ -60,8 +61,18 @@ fn should_handle(
 }
 
 /// Register, on the UI thread, how the app frees memory under pressure.
-pub(crate) fn on_memory_pressure(release: impl Fn(MemoryPressure) + 'static) {
+pub(crate) fn on_memory_pressure(release: impl Fn(MemoryPressure, Duration) + 'static) {
     RELEASE.with_borrow_mut(|current| *current = Some(Box::new(release)));
+}
+
+/// The window stays hidden: free, on the UI thread, what pressure would. The
+/// window paints as always once it shows again.
+pub(crate) fn release_while_hidden() {
+    RELEASE.with_borrow(|release| {
+        if let Some(release) = release {
+            release(MemoryPressure::Moderate, Duration::ZERO);
+        }
+    });
 }
 
 /// Report memory pressure from the operating system. Callable from any
@@ -79,7 +90,7 @@ pub(crate) fn memory_pressure(level: MemoryPressure) {
     let _ = slint::invoke_from_event_loop(move || {
         RELEASE.with_borrow(|release| {
             if let Some(release) = release {
-                release(level);
+                release(level, PRESSURE_WINDOW);
             }
         });
     });

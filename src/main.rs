@@ -9836,7 +9836,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
     let pressure_renderer = Rc::downgrade(&email_renderer);
     let pressure_state = Rc::downgrade(&state);
     let pressure_runtime = runtime.clone();
-    memory::on_memory_pressure(move |level| {
+    memory::on_memory_pressure(move |level, overscan_off| {
         let (Some(app), Some(renderer), Some(state)) = (
             pressure_app.upgrade(),
             pressure_renderer.upgrade(),
@@ -9844,7 +9844,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
         ) else {
             return;
         };
-        let until = std::time::Instant::now() + memory::PRESSURE_WINDOW;
+        let until = std::time::Instant::now() + overscan_off;
         if renderer.borrow_mut().release_caches(until) {
             let tiles = renderer.borrow().retained_tiles();
             let host = ReaderRef::main(&app);
