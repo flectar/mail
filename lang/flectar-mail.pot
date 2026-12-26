@@ -10661,6 +10661,11 @@ msgstr ""
 msgid "The event has not been saved."
 msgstr ""
 
+#. An AI agent wrote the rule, and it is stored nowhere yet.
+#: ui/dialogs/discard-question.slint
+msgid "The rule has not been saved."
+msgstr ""
+
 #: ui/dialogs/discard-question.slint
 msgid "What you changed since it was last saved won't be kept."
 msgstr ""

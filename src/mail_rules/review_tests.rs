@@ -370,6 +370,7 @@ fn an_agents_rule_goes_only_once_the_user_discards_it() {
     let kept = || {
         opened.draw();
         assert!(opened.shows(question));
+        assert!(opened.shows("The rule has not been saved."));
         // Neither the same rule nor another one takes the question away.
         for rule in [&first, &second] {
             assert_eq!(opened.arrives(rule.clone()), Some(RuleReviewAnswer::Busy));
@@ -425,6 +426,14 @@ fn an_agents_rule_goes_only_once_the_user_discards_it() {
     assert!(ui.get_editing() && !ui.invoke_unsaved());
     ui.invoke_leave();
     gone();
+    // With changes, the question is about those.
+    with_controller(|controller| {
+        controller.show(&opened.app, opened.choices(), Some(opened.saved.clone()));
+    });
+    ui.set_name("My receipts".into());
+    ui.invoke_leave();
+    opened.draw();
+    assert!(opened.shows("What you changed since it was last saved won't be kept."));
 }
 
 #[test]

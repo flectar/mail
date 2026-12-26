@@ -1,6 +1,7 @@
 import { ConfirmationDialog } from "../components/confirmation-dialog.slint";
 import { AppTheme } from "../design-system.slint";
 import { Icons } from "../look.slint";
+import { MailRules } from "../rules.slint";
 import { UnsavedChanges, UnsavedForm } from "../unsaved-changes.slint";
 
 // Asks before the changes in a form are thrown away. Where it is used,
@@ -15,6 +16,8 @@ export component DiscardQuestion inherits ConfirmationDialog {
         : root.form == UnsavedForm.rule ? @tr("Discard changes to this rule?")
         : @tr("Discard changes to this signature?");
     description: root.form == UnsavedForm.event ? @tr("The event has not been saved.")
+        // An AI agent wrote the rule, and it is stored nowhere yet.
+        : root.form == UnsavedForm.rule && MailRules.review-note != "" ? @tr("The rule has not been saved.")
         : @tr("What you changed since it was last saved won't be kept.");
     detail: "";
     confirm-label: @tr("Discard changes");
