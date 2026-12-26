@@ -2563,7 +2563,11 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
     mailto_links::note(launch_links.iter().flatten());
     // A mail link launch always shows the window, whatever else it says.
     #[cfg(desktop)]
-    let background_launch = launch_links.is_none() && autostart::launched_in_background();
+    let background_launch = if launch_links.is_none() {
+        autostart::launched_in_background()
+    } else {
+        None
+    };
     #[cfg(desktop)]
     let launch_token = window_chrome::launch_activation_token();
     #[cfg(desktop)]
@@ -2571,7 +2575,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
     #[cfg(desktop)]
     let instance = {
         use single_instance::{Acquired, Activation, Request};
-        let request = if background_launch {
+        let request = if background_launch.is_some() {
             Request::Nothing
         } else {
             Request::Show(Activation {
@@ -2828,8 +2832,12 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
     let (start_in_background, start_for_reader) = {
         let settings = startup_presentation.background;
         let notification = launch_links.is_none() && notifications::launched_for_click();
-        let background = ((background_launch && settings.start_in_background)
-            || (notification && settings.keep_running_on_close))
+        let launched_hidden = match background_launch {
+            Some(autostart::BackgroundLaunch::SignIn) => settings.start_in_background,
+            Some(autostart::BackgroundLaunch::Upgrade) => true,
+            None => false,
+        };
+        let background = (launched_hidden || (notification && settings.keep_running_on_close))
             && window_controller::can_reopen(instance.as_deref());
         let reader = !background && notification && app.get_notification_open_in_window();
         (background, reader)
@@ -10329,7 +10337,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
             }
         });
     }
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "windows"))]
     {
         let app = app.as_weak();
         closing::stay_open_while(move || {
