@@ -226,7 +226,7 @@ fn transfers_keep_the_keyboard_and_say_what_waits() {
         files.set_busy(false);
         stage.draw();
     };
-    let review = "Interrupted changes need review";
+    let review = "A change that needs review may have gone through.";
     let first = |state, error| change(3, "rename", "plan.ods", state, error);
     let second = |state| change(2, "upload", "bill.pdf", state, "");
     let done = || change(1, "delete", "old.txt", "completed", "");

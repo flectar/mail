@@ -1229,7 +1229,7 @@ export global I18n {
         if (key == "{} attachments · synchronized mail") { return @tr("{n} attachment · synchronized mail" | "{n} attachments · synchronized mail" % round(argument.to-float())); }
         if (key == "{} items · search covers this folder") { return @tr("{n} item · search covers this folder" | "{n} items · search covers this folder" % round(argument.to-float())); }
         if (key == "{} items") { return @tr("{n} item" | "{n} items" % round(argument.to-float())); }
-        if (key == "Queued operation #{}. Reconnect and review it in Transfers.") { return @tr("Queued operation #{}. Reconnect and review it in Transfers.", argument); }
+        if (key == "This change waits for a connection. Once you are online again, resume it in Transfers.") { return @tr("This change waits for a connection. Once you are online again, resume it in Transfers."); }
         if (key == "Indexed {} cached text attachments. Text, JSON and XML up to 1 MiB are supported; other formats remain searchable by metadata.") { return @tr("Indexed {n} cached text attachment. Text, JSON and XML up to 1 MiB are supported; other formats remain searchable by metadata." | "Indexed {n} cached text attachments. Text, JSON and XML up to 1 MiB are supported; other formats remain searchable by metadata." % round(argument.to-float())); }
         if (key == "Offline copy may now be removed when cache space is needed.") { return @tr("Offline copy may now be removed when cache space is needed."); }
         if (key == "File is available offline.") { return @tr("File is available offline."); }

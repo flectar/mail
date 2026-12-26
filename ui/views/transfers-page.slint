@@ -228,7 +228,7 @@ export component TransfersPage inherits Rectangle {
                     padding-bottom: 24px + root.end-room;
                     spacing: 16px;
                     if root.review-needed : Text {
-                        text: @tr("Interrupted changes need review before retrying. Refresh storage and inspect the destination first.");
+                        text: @tr("A change that needs review may have gone through. Look in your storage before you make it again.");
                         color: AppTheme.secondary;
                         font-size: TypeScale.secondary;
                         wrap: word-wrap;

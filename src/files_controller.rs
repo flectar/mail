@@ -835,9 +835,8 @@ fn status_message(status: Status) -> UiMessage {
             UiMessage::detail("{} items · search covers this folder", count)
         }
         Status::Items(count) => UiMessage::detail("{} items", count),
-        Status::Queued(id) => UiMessage::detail(
-            "Queued operation #{}. Reconnect and review it in Transfers.",
-            id,
+        Status::Queued(_) => UiMessage::plain(
+            "This change waits for a connection. Once you are online again, resume it in Transfers.",
         ),
         Status::Indexed(count) => UiMessage::detail(
             "Indexed {} cached text attachments. Text, JSON and XML up to 1 MiB are supported; other formats remain searchable by metadata.",
@@ -1667,7 +1666,7 @@ mod tests {
         );
         assert_eq!(
             said(Status::Queued(7)),
-            "Queued operation #7. Reconnect and review it in Transfers."
+            "This change waits for a connection. Once you are online again, resume it in Transfers."
         );
         assert_eq!(said(Status::FolderCreated), "Folder created.");
         assert_eq!(said(Status::Quiet), "");

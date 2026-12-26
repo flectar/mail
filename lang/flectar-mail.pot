@@ -4231,7 +4231,9 @@ msgstr[0] ""
 msgstr[1] ""
 
 #: ui/app.slint
-msgid "Queued operation #{}. Reconnect and review it in Transfers."
+msgid ""
+"This change waits for a connection. Once you are online again, resume it in "
+"Transfers."
 msgstr ""
 
 #: ui/app.slint
@@ -17575,8 +17577,8 @@ msgstr ""
 
 #: ui/views/transfers-page.slint
 msgid ""
-"Interrupted changes need review before retrying. Refresh storage and inspect "
-"the destination first."
+"A change that needs review may have gone through. Look in your storage "
+"before you make it again."
 msgstr ""
 
 #: ui/window-chrome.slint
