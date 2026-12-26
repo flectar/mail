@@ -814,19 +814,21 @@ pub fn from_known_senders(
 }
 
 /// Of `ids`, the messages whose invitations stay out of the calendar: mail
-/// in Spam or Trash, as a folder or a label, and mail from a blocked sender.
+/// in Spam or Trash or in a folder inside them, as a folder or a label, and
+/// mail from a blocked sender.
 pub fn kept_from_calendar(
     conn: &Connection,
     ids: &[i64],
 ) -> Result<std::collections::HashSet<i64>> {
-    let mut statement = conn.prepare(
-        "SELECT EXISTS (SELECT 1 FROM folders f
-                        WHERE f.id = m.folder_id AND f.role IN ('spam', 'trash'))
-             OR EXISTS (SELECT 1 FROM message_folders mf JOIN folders f ON f.id = mf.folder_id
-                        WHERE mf.message_id = m.id AND f.role IN ('spam', 'trash'))
+    let away = super::folders::ids_with_role(conn, &[roles::TRASH, roles::SPAM])?;
+    let away = super::folders::id_list(&away);
+    let mut statement = conn.prepare(&format!(
+        "SELECT COALESCE(m.folder_id IN ({away}), 0)
+             OR EXISTS (SELECT 1 FROM message_folders mf
+                        WHERE mf.message_id = m.id AND +mf.folder_id IN ({away}))
              OR EXISTS (SELECT 1 FROM blocked_senders b WHERE b.address = LOWER(m.from_addr))
-         FROM messages m WHERE m.id = ?1",
-    )?;
+         FROM messages m WHERE m.id = ?1"
+    ))?;
     let mut kept = std::collections::HashSet::new();
     for &id in ids {
         let out: Option<bool> = statement.query_row([id], |row| row.get(0)).optional()?;
@@ -2931,6 +2933,52 @@ fn missing_bodies_at(
 mod tests {
     use super::*;
     use crate::db::{repo::sync_failures, testutil};
+
+    /// Invitations in a folder that was moved into Trash as a whole stay out
+    /// of the calendar like those in Trash (#1622), also when it is one of
+    /// several the message is in.
+    #[test]
+    fn invitations_in_folders_inside_trash_and_spam_stay_out_of_the_calendar() {
+        let conn = testutil::conn();
+        testutil::seed_account(&conn);
+        testutil::seed_folders_inside_trash(&conn);
+        let (_, message) = testutil::seed_message(&conn, "ana@example.org", "Lunch", false);
+        let kept = |home: Option<i64>, others: &[i64]| {
+            conn.execute(
+                "DELETE FROM message_folders WHERE message_id = ?1",
+                [message],
+            )
+            .unwrap();
+            for folder in others {
+                conn.execute(
+                    "INSERT INTO message_folders (message_id, folder_id) VALUES (?1, ?2)",
+                    [message, *folder],
+                )
+                .unwrap();
+            }
+            conn.execute(
+                "UPDATE messages SET folder_id = ?1 WHERE id = ?2",
+                params![home, message],
+            )
+            .unwrap();
+            kept_from_calendar(&conn, &[message])
+                .unwrap()
+                .contains(&message)
+        };
+        let inside = |folder: i64| !(7..=10).contains(&folder);
+        for folder in 2..=11 {
+            assert_eq!(kept(Some(folder), &[]), inside(folder), "{folder}");
+            assert_eq!(kept(Some(1), &[1, folder]), inside(folder), "{folder}");
+        }
+        // Mail in no folder is in none of them, and may be from a blocked sender.
+        assert!(!kept(None, &[]));
+        conn.execute(
+            "INSERT INTO blocked_senders (address, blocked_at) VALUES ('ana@example.org', 0)",
+            [],
+        )
+        .unwrap();
+        assert!(kept(None, &[]));
+    }
 
     /// The topmost Authentication-Results field of a message whose one field
     /// is `field`.

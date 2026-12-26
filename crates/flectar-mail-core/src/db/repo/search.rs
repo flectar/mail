@@ -247,6 +247,7 @@ fn filter_clause(filter: &Filter, bind: &mut Vec<Box<dyn rusqlite::types::ToSql>
         Filter::In(roles::ARCHIVE) => {
             format!("m.folder_id IN {}", super::folders::ARCHIVED)
         }
+        Filter::In(role @ (roles::TRASH | roles::SPAM)) => in_away_folders(&[role]),
         Filter::In(role) => {
             bind.push(Box::new(*role));
             format!(
@@ -412,10 +413,15 @@ fn match_clause(
 }
 
 fn outside_trash_and_spam() -> String {
+    format!("NOT {}", in_away_folders(&[roles::TRASH, roles::SPAM]))
+}
+
+/// Whether message `m` is in Trash or Spam, as `away` names them, or in a
+/// folder inside. Mail in no folder isn't, rather than NULL.
+fn in_away_folders(away: &[&str]) -> String {
     format!(
-        "NOT EXISTS (SELECT 1 FROM folders f WHERE f.id = m.folder_id AND f.role IN ('{}','{}'))",
-        roles::TRASH,
-        roles::SPAM
+        "COALESCE(m.folder_id IN ({}), 0)",
+        super::folders::ids_with_role_sql(away)
     )
 }
 
@@ -1318,6 +1324,48 @@ mod tests {
 
         // ...but an explicit `in:trash` opts back in.
         assert_eq!(ids("in:trash from:sender"), vec![thread_id]);
+    }
+
+    /// Mail in a folder that was moved into Trash as a whole is in Trash for
+    /// a search too (#1622).
+    #[test]
+    fn folders_inside_trash_and_spam_are_searched_as_trash_and_spam() {
+        let c = testutil::conn();
+        testutil::seed_account(&c);
+        testutil::seed_folders_inside_trash(&c);
+        let mail = (2..=11)
+            .map(|folder: i64| {
+                let (thread, message) = testutil::seed_message(&c, "a@test.dev", "Hello", false);
+                c.execute(
+                    "UPDATE messages SET folder_id = ?1 WHERE id = ?2",
+                    [folder, message],
+                )
+                .unwrap();
+                (thread, folder)
+            })
+            .collect::<std::collections::HashMap<_, _>>();
+        let folders = |q: &str| {
+            let found = search(&c, &crate::search::parse(q), 20).unwrap();
+            let mut folders = found.iter().map(|t| mail[&t.id]).collect::<Vec<_>>();
+            folders.sort_unstable();
+            folders
+        };
+        assert_eq!(folders("from:a@test.dev"), [7, 8, 9, 10]);
+        assert_eq!(folders("in:trash from:a@test.dev"), [2, 3, 4]);
+        assert_eq!(folders("in:spam from:a@test.dev"), [5, 6, 11]);
+        assert_eq!(folders("in:archive from:a@test.dev"), [8]);
+        assert_eq!(folders("in:anywhere from:a@test.dev").len(), 10);
+        // Mail in no folder is in neither.
+        c.execute(
+            "UPDATE messages SET folder_id = NULL WHERE folder_id = 7",
+            [],
+        )
+        .unwrap();
+        assert_eq!(folders("from:a@test.dev"), [7, 8, 9, 10]);
+        assert_eq!(
+            folders("-in:trash from:a@test.dev"),
+            [5, 6, 7, 8, 9, 10, 11]
+        );
     }
 
     #[test]

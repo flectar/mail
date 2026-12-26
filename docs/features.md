@@ -236,10 +236,10 @@ Operators narrow a search, as in Gmail:
 - `is:unread`, `is:starred` and `has:attachment` keep those messages, and
   `filename:pdf` messages with an attachment whose name has that text.
 - `in:inbox`, `in:sent`, `in:drafts`, `in:archive`, `in:spam` and `in:trash`
-  search one kind of folder. Trash and Spam are left out unless a search names
-  them, and `in:anywhere` takes them in too. A search started in Trash, Spam
-  or Drafts looks in that folder, and `in:anywhere` or another `in:` looks
-  elsewhere.
+  search one kind of folder. Trash and Spam, with the folders inside them, are
+  left out unless a search names them, and `in:anywhere` takes them in too. A
+  search started in Trash, Spam or Drafts looks in that folder, and
+  `in:anywhere` or another `in:` looks elsewhere.
 - `after:2026/01/31` and `before:2026/02/28` keep mail received from the start
   of that day, or before it, in your time zone. `newer_than:7d` and
   `older_than:1y` count back from now in days (`d`), months (`m`) or years
@@ -560,6 +560,11 @@ days, so they offer no **If not empty**. The Inbox always shows, and so does the
 mailbox you have open, below **More** when it's under it. A mailbox with folders
 in it keeps its row while it's empty.
 
+Starred, Sent and labels leave out mail in Trash and Spam, and in the folders
+inside them, such as one that was deleted as a whole. Such a folder still shows
+its mail when you open it. An archive or another mailbox inside Trash isn't left
+out, nor are the folders in it.
+
 With more than one account, the **Accounts** heading has a button beside **Add
 account** that collapses every account while any is expanded, and expands them
 all when every account is collapsed. Its tooltip reads **Collapse all accounts**
@@ -570,11 +575,12 @@ The next start shows the accounts, folders and sections expanded or collapsed
 as you left them on this device.
 
 A collapsed account shows the sum of its folders' unread counts, except for
-Starred and Drafts. To leave out Spam and Trash too, turn off **Include Spam
-and Trash in account unread counts** in Settings → General → Appearance →
-Sidebar. This also leaves out conversations whose only unread mail is in Spam
-or Trash. Each folder keeps its own count when you expand the account. The
-choice syncs across devices and is included in account backups.
+Starred and Drafts. To leave out Spam and Trash too, turn off **Include Spam and
+Trash in account unread counts** in Settings → General → Appearance → Sidebar.
+This also leaves out conversations whose only unread mail is in Spam or Trash.
+Folders inside Spam and Trash are left out with them. Each folder keeps its own
+count when you expand the account. The choice syncs across devices and is
+included in account backups.
 
 Mail dragged from the list to a mailbox, folder or label in the sidebar goes
 there. Held for a second over a closed row, such as **More**, an account, or a
@@ -1999,8 +2005,8 @@ The card also shows updates, cancellations, and answers to your own
 invitations. A cancelled event in a calendar you can change offers **Remove
 from calendar**, which takes it out without telling anyone. An invitation that a
 newer version has replaced says so and is answered from the newer one.
-Invitations in Spam or Trash, and from blocked senders, stay out of your
-calendar, so their card has no answers.
+Invitations in Spam or Trash, or in a folder inside them, and from blocked
+senders, stay out of your calendar, so their card has no answers.
 
 An invitation to one occurrence of a repeating event, such as one meeting of a
 weekly series moved to another day, is answered for that occurrence alone.
