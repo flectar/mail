@@ -392,10 +392,11 @@ fn finished(work: &Work) {
     unfinished().retain(|(other, _)| other != work);
 }
 
-/// `work` won't get any further when it is too long.
-fn too_long(work: &Work) -> impl Fn(&TranslationError) {
+/// `work` won't get any further when it is too long. A service that says so
+/// of one request leaves what is translated already.
+fn too_long(work: &Work, progress: &Progress) -> impl Fn(&TranslationError) {
     move |error| {
-        if *error == TranslationError::TooLong {
+        if *error == TranslationError::TooLong && progress.is_empty() {
             finished(work);
         }
     }
@@ -869,7 +870,7 @@ impl Core {
             (Some(html), _) if !html.trim().is_empty() => {
                 let translated = translate_html(&service, html, &target, &subject, true, &progress)
                     .await
-                    .inspect_err(too_long(&work))?;
+                    .inspect_err(too_long(&work, &progress))?;
                 let TranslatedBody {
                     body,
                     source,
@@ -880,7 +881,7 @@ impl Core {
             (_, Some(text)) if !text.trim().is_empty() => {
                 let translated = translate_text(&service, &text, &target, &subject, &progress)
                     .await
-                    .inspect_err(too_long(&work))?;
+                    .inspect_err(too_long(&work, &progress))?;
                 let TranslatedBody {
                     body,
                     source,
@@ -961,7 +962,7 @@ impl Core {
         let progress = begin(&work);
         let translated = translate_html(&service, html, &work.1, "", false, &progress)
             .await
-            .inspect_err(too_long(&work))?;
+            .inspect_err(too_long(&work, &progress))?;
         whole(translated, &work)
     }
 
@@ -978,7 +979,7 @@ impl Core {
         let progress = begin(&work);
         let translated = translate_text(&service, &work.0, &work.1, "", &progress)
             .await
-            .inspect_err(too_long(&work))?;
+            .inspect_err(too_long(&work, &progress))?;
         whole(translated, &work)
     }
 }

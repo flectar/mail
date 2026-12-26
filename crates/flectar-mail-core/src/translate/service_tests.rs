@@ -669,7 +669,7 @@ async fn a_model_too_slow_for_its_gateway_gets_smaller_requests() {
     let got = service
         .translate_rest(&texts, "en", "English", "", &progress)
         .await;
-    assert!(got.is_err());
+    assert_eq!(got.unwrap_err(), TranslationError::TooMany);
     assert_eq!(requests.lock().unwrap().len(), 1);
     let out = service
         .translate_rest(&texts, "en", "English", "", &progress)
@@ -683,6 +683,33 @@ async fn a_model_too_slow_for_its_gateway_gets_smaller_requests() {
         .map(|request| model_answers(request).len())
         .collect();
     assert_eq!(sizes, [10, 5, 5]);
+}
+
+/// A paragraph that came whole isn't cut for the smaller requests after it,
+/// which would ask for all of it again.
+#[tokio::test]
+async fn a_paragraph_translated_before_a_slow_request_is_not_asked_for_again() {
+    let (origin, requests) = server(|n, request| {
+        if n == 1 {
+            return (524, Vec::new(), "{}".to_owned());
+        }
+        says(&shouted(&model_answers(request)).to_string())
+    })
+    .await;
+    let service = small_model(origin);
+    let first = "Ein Satz steht hier. ".repeat(95);
+    let second = "Noch ein Satz. ".repeat(80);
+    let (first, second) = (first.trim(), second.trim());
+    assert!(first.len() > MODEL_BYTES / 2 && first.len() + second.len() > MODEL_BYTES);
+    let texts = pieces(&[first, second]);
+    let progress = Progress::default();
+    let translate = || service.translate_rest(&texts, "en", "English", "", &progress);
+    assert_eq!(translate().await.unwrap_err(), TranslationError::TooMany);
+    let out = translate().await.unwrap();
+    assert_eq!(out.texts, [first.to_uppercase(), second.to_uppercase()]);
+    let requests = requests.lock().unwrap();
+    assert_eq!(requests.len(), 3);
+    assert_eq!(model_answers(&requests[2]), [(1, second.to_owned())]);
 }
 
 /// Two readers may translate the same message at once.
@@ -706,10 +733,15 @@ async fn deepl_is_asked_only_for_the_rest_after_an_error() {
             return (456, Vec::new(), "{}".to_owned());
         }
         let texts = request.json()["text"].as_array().unwrap().clone();
-        ok(json!({ "translations": texts.iter().map(|text| json!({
-            "detected_source_language": if n == 0 { "DE" } else { "NL" },
-            "text": text.as_str().unwrap().to_uppercase(),
-        })).collect::<Vec<_>>() }))
+        // Most of the rest alone would be Dutch.
+        let language = |at: usize| if n == 0 || at >= 30 { "DE" } else { "NL" };
+        let texts = texts.iter().enumerate().map(|(at, text)| {
+            json!({
+                "detected_source_language": language(at),
+                "text": text.as_str().unwrap().to_uppercase(),
+            })
+        });
+        ok(json!({ "translations": texts.collect::<Vec<_>>() }))
     })
     .await;
     let service = Service::DeepL {
@@ -781,14 +813,22 @@ fn a_model_text_counts_only_when_it_is_whole() {
             "quotes that aren't escaped",
         ),
         (r#"{"id":1,"text":"Taste "}" drücken"}"#, "a quoted brace"),
+        (
+            r#"{"id":1,"text":"Taste "} drücken"}"#,
+            "a quote before a brace",
+        ),
         (r#"{"id":1,"text":"Ein 27" Monitor"}"#, "an inch mark"),
         (r#"{"id":1,"text":"Falsch \d"}"#, "an unknown escape"),
     ] {
         let answer = format!("{{\"texts\":[{first},{second}");
-        assert_eq!(answer_entries(&answer, 2), [two.clone()], "{why}");
+        assert_eq!(
+            answer_entries(&answer, 2),
+            std::slice::from_ref(&two),
+            "{why}"
+        );
     }
     let cut_off = r#"{"texts":[{"id":2,"text":"Zwei"},{"id":1,"text":"Hal"#;
-    assert_eq!(answer_entries(cut_off, 2), [two.clone()]);
+    assert_eq!(answer_entries(cut_off, 2), std::slice::from_ref(&two));
     // Line breaks as they are, and an entry that ends without its brace.
     let raw = "{\"texts\":[{\"id\":1,\"text\":\"Eins\n\tzwei\", \"id\":2,\"text\":\"Zwei\"}]}";
     assert_eq!(
