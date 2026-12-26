@@ -1,7 +1,7 @@
 import { HorizontalBox, VerticalBox } from "std-widgets.slint";
 import { ListView } from "../scroll-view.slint";
 import { CalendarAgendaRow, CalendarAgendaFilterRow, CalendarEventRow } from "../models.slint";
-import { AppTheme, ControlMetrics, LayoutMetrics, RailMetrics, TabStripMetrics } from "../design-system.slint";
+import { AppTheme, ControlMetrics, LayoutMetrics, RailMetrics, TabStripMetrics, UiDirection } from "../design-system.slint";
 import { TypeScale } from "../typography.slint";
 import { Button } from "button.slint";
 import { ToolbarIconButton } from "controls.slint";
@@ -108,7 +108,7 @@ export component CalendarAgendaFilter inherits Rectangle {
                                 Image { visible: filter.checked; x: 3px; y: 3px; width: 12px; height: 12px; source: Icons.check; colorize: white; }
                             }
                             filter-name := Text { x: 36px; y: filter.account == "" ? max(14px, (52px - self.height) / 2) : 6px; width: parent.width - 44px; height: max(24px, self.preferred-height); text: filter.name; color: AppTheme.heading; font-size: TypeScale.body; overflow: elide; vertical-alignment: center; }
-                            filter-account := Text { x: 36px; y: filter-name.y + filter-name.height - 1px; width: parent.width - 44px; height: max(17px, self.preferred-height); text: filter.account; color: AppTheme.secondary; font-size: TypeScale.caption; overflow: elide; }
+                            filter-account := Text { x: 36px; y: filter-name.y + filter-name.height - 1px; width: parent.width - 44px; height: max(17px, self.preferred-height); text: UiDirection.address-label(filter.account); color: AppTheme.secondary; font-size: TypeScale.caption; overflow: elide; }
                             filter-keyboard := FocusVisibleScope {
                                 key-pressed(event) => {
                                     if event.text == Key.Return || event.text == Key.Space { root.toggled(filter.id, !filter.checked); return accept; }
@@ -279,7 +279,7 @@ export component CalendarAgenda inherits Rectangle {
                         padding: 0px;
                         spacing: 3px;
                         Text { text: entry.event.title; color: agenda-row.cancelled || agenda-row.declined ? AppTheme.muted : AppTheme.heading; font-size: TypeScale.body; font-weight: 600; overflow: elide; }
-                        Text { text: root.compact ? (entry.event.calendar != "" ? entry.event.calendar : @tr("Local calendar")) + (entry.event.location != "" ? " · " + entry.event.location : "") : entry.event.location != "" ? entry.event.location : entry.event.account; color: AppTheme.secondary; font-size: TypeScale.caption; overflow: elide; }
+                        Text { text: root.compact ? UiDirection.join(entry.event.calendar != "" ? entry.event.calendar : @tr("Local calendar"), " · ", entry.event.location) : entry.event.location != "" ? entry.event.location : entry.event.account; color: AppTheme.secondary; font-size: TypeScale.caption; overflow: elide; }
                     }
                     if agenda-row.cancelled: Text { text: @tr("Cancelled"); color: AppTheme.muted; font-size: TypeScale.caption; }
                     if !agenda-row.cancelled && agenda-row.declined: Text { text: @tr("Declined"); color: AppTheme.muted; font-size: TypeScale.caption; }

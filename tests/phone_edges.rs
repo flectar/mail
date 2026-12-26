@@ -1,13 +1,13 @@
 //! A phone's pages go on behind the system's own bars in their own colors, a
 //! question dims those parts with the rest, and what a page or a form ends
 //! with stays above the on-screen keyboard. A message can be written above it
-//! on a phone held sideways too.
+//! on a phone held sideways too, whose camera covers nothing.
 
 use flectar_mail::{
     AccountImport, AccountRow, AppWindow, CalendarEventRow, CompanyDirectory, ComposerUi,
     ContactRow, DirectoryRow, DirectoryStatus, EmailRow, FileRow, FilesUi, ImportAccountRow,
     MailLabelRow, MailListEntry, MailboxRow, MotionSettings, MovePickerUi, MoveTargetRow, ReaderUi,
-    SavedSearchUi, SidebarRow, SidebarRowKind, WindowChrome,
+    SavedSearchUi, SidebarRow, SidebarRowKind, UiDirection, WindowChrome,
 };
 use i_slint_core::InternalToken;
 use i_slint_core::accessibility::{AccessibilityAction, AccessibleStringProperty};
@@ -179,6 +179,9 @@ impl Phone {
         let inner = WindowInner::from_pub(self.app.window());
         ItemRc::new_root(inner.component()).visit_descendants(|item| {
             let label = item.accessible_string_property(AccessibleStringProperty::Label);
+            // From right to left marks keep a value apart from the words
+            // around it.
+            let label = label.map(|text| text.replace(['\u{200f}', '\u{2068}', '\u{2069}'], ""));
             if item.is_visible() && label.is_some_and(|label| wanted(&label)) {
                 ControlFlow::Break(item.clone())
             } else {
@@ -271,6 +274,27 @@ fn place(item: &ItemRc) -> Range<f32> {
     let geometry = item.geometry();
     let start = item.map_to_window(geometry.origin).y;
     start..start + geometry.height()
+}
+
+/// From which side to which.
+fn across(item: &ItemRc) -> Range<f32> {
+    let geometry = item.geometry();
+    let start = item.map_to_window(geometry.origin).x;
+    start..start + geometry.width()
+}
+
+/// A folder in the sidebar.
+fn folder(name: &str) -> SidebarRow {
+    SidebarRow {
+        kind: SidebarRowKind::Folder,
+        mailbox: MailboxRow {
+            label: name.into(),
+            is_selectable: true,
+            ..Default::default()
+        },
+        show_row: true,
+        ..Default::default()
+    }
 }
 
 /// Where the outermost scroll view around an element is.
@@ -791,16 +815,7 @@ fn a_page_scrolls_from_the_screens_very_side() {
             "{label} scrolls up to {end}"
         );
     };
-    app.set_sidebar_rows(ModelRc::new(VecModel::from(vec![SidebarRow {
-        kind: SidebarRowKind::Folder,
-        mailbox: MailboxRow {
-            label: "Trips".into(),
-            is_selectable: true,
-            ..Default::default()
-        },
-        show_row: true,
-        ..Default::default()
-    }])));
+    app.set_sidebar_rows(ModelRc::new(VecModel::from(vec![folder("Trips")])));
     drawer("Trips");
 
     let files = app.global::<FilesUi>();
@@ -864,6 +879,34 @@ fn a_page_scrolls_from_the_screens_very_side() {
     import.set_open(true);
     assert_eq!(from_the_side("Import ann@example.com"), ACROSS.end);
     phone.app.hide().unwrap();
+}
+
+/// A phone held sideways has its camera at one side of the screen, whichever
+/// side the interface starts from. The list and the folders stay clear of it.
+#[test]
+fn a_page_stays_clear_of_the_camera_from_either_side() {
+    const ACROSS: f32 = HEIGHT as f32;
+    const CAMERA: f32 = 59.0;
+    let phone = Phone::of_size(HEIGHT, WIDTH, LogicalEdges::new(0.0, 21.0, CAMERA, 0.0));
+    let app = &phone.app;
+    phone.show_messages(40);
+    app.set_sidebar_rows(ModelRc::new(VecModel::from(vec![folder("Trips")])));
+    let clear = |label: &str| {
+        phone.picture();
+        let place = across(&phone.item(label));
+        let clear = place.start >= CAMERA && place.end <= ACROSS;
+        assert!(clear, "{label} goes from {place:?}");
+        place
+    };
+    for right_to_left in [false, true] {
+        i_slint_core::mirroring::set_right_to_left(right_to_left);
+        app.global::<UiDirection>().set_right_to_left(right_to_left);
+        clear("Sender 1, Subject");
+        app.invoke_swiped_from_edge();
+        let drawer = clear("Trips");
+        assert_eq!(drawer.start > ACROSS / 2.0, right_to_left);
+        assert!(app.invoke_system_back_requested());
+    }
 }
 
 /// Beside the open message, as on a tablet, the list has no navigation below

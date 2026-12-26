@@ -6,7 +6,12 @@
 
 use super::shaping::{Brush, TextParagraph};
 use super::*;
-use crate::items::TextCursorAffinity;
+use crate::item_rendering::RenderString;
+use crate::items::{
+    TextCursorAffinity, TextCursorDirection, next_word_boundary, prev_word_boundary,
+};
+use parley::editing::{Cursor, Selection};
+use parley::layout::Affinity;
 
 impl From<TextCursorAffinity> for parley::layout::Affinity {
     fn from(affinity: TextCursorAffinity) -> Self {
@@ -33,6 +38,8 @@ pub(super) struct LayoutOptions {
     /// Maximum number of visible lines across all paragraphs.
     pub(super) max_lines: Option<usize>,
     pub(super) horizontal_align: TextHorizontalAlignment,
+    /// See [`RenderString::follows_letters`].
+    pub(super) follows_letters: bool,
     pub(super) vertical_align: TextVerticalAlignment,
     pub(super) text_overflow: TextOverflow,
 }
@@ -48,6 +55,7 @@ impl LayoutOptions {
             max_height,
             max_lines: None,
             horizontal_align: text_input.horizontal_alignment(),
+            follows_letters: text_input.follows_letters(),
             vertical_align: text_input.vertical_alignment(),
             text_overflow: TextOverflow::Clip,
         }
@@ -64,6 +72,7 @@ struct LineBreakingInputs {
     max_physical_width: Option<PhysicalLength>,
     /// The alignment as parley receives it, so `Start` and `Left` don't spuriously differ.
     alignment: parley::Alignment,
+    follows_letters: bool,
     max_lines: Option<usize>,
     text_overflow: TextOverflow,
 }
@@ -81,6 +90,7 @@ impl LineBreakingInputs {
                     parley::Alignment::Right
                 }
             },
+            follows_letters: options.follows_letters,
             max_lines: options.max_lines,
             text_overflow: options.text_overflow,
         }
@@ -172,7 +182,17 @@ pub(super) fn layout(
     let mut para_y = 0.0;
     for para in paragraphs.iter_mut() {
         para.layout.break_all_lines(max_physical_width.map(|width| width.get()));
-        para.layout.align(inputs.alignment, parley::AlignmentOptions::default());
+        if let (true, Some(width)) = (para.range.is_empty(), max_physical_width) {
+            // parley lays an empty text out as a space. It takes no room beside the cursor.
+            let space = para.layout.full_width();
+            para.layout.break_all_lines(Some(width.get() + space));
+        }
+        let alignment = if inputs.follows_letters && para.has_letters {
+            parley::Alignment::Start
+        } else {
+            inputs.alignment
+        };
+        para.layout.align(alignment, parley::AlignmentOptions::default());
 
         para.y = PhysicalLength::new(para_y);
         para_y += para.layout.height();
@@ -273,6 +293,33 @@ struct ElisionInfo {
 /// rounding the height up so a sub-pixel overflow still counts as fitting.
 fn line_fits_height(block_max_coord: f32, max_physical_height: PhysicalLength) -> bool {
     max_physical_height.get().ceil() >= block_max_coord
+}
+
+/// The place one letter further on that side, or in the next line that way.
+///
+/// parley's own [`Cursor::previous_visual`] goes up a line at the left end of a line, also in a
+/// paragraph from right to left, which goes on below there.
+fn cursor_beside(layout: &parley::Layout<Brush>, cursor: Cursor, left: bool) -> Option<Cursor> {
+    let line = match cursor.affinity() {
+        Affinity::Upstream => cursor.upstream_cluster(layout),
+        Affinity::Downstream => cursor.downstream_cluster(layout),
+    }?
+    .path()
+    .line_index();
+    let beside = cursor.visual_clusters(layout)[usize::from(!left)]
+        .filter(|cluster| cluster.path().line_index() == line);
+    let (index, affinity) = if let Some(cluster) = beside {
+        if left == cluster.is_rtl() {
+            (cluster.text_range().end, Affinity::Upstream)
+        } else {
+            (cluster.text_range().start, Affinity::Downstream)
+        }
+    } else if left == layout.is_rtl() {
+        (layout.get(line + 1)?.text_range().start, Affinity::Downstream)
+    } else {
+        (layout.get(line.checked_sub(1)?)?.text_range().end, Affinity::Upstream)
+    };
+    Some(Cursor::from_byte_index(layout, index, affinity))
 }
 
 /// Where `overflow: elide` cuts text off, computed across all paragraphs (each explicit `\n`
@@ -526,6 +573,84 @@ impl Layout {
             ),
             PhysicalSize::new(rect.width() as _, rect.height() as _),
         )
+    }
+
+    /// Whether the text goes on at the left of this paragraph. One without letters goes the way
+    /// of the one before it that has some, or else of the one after it, as GTK lays it out.
+    fn goes_left(&self, index: usize) -> bool {
+        let (before, rest) = self.paragraphs.split_at(index);
+        let mut nearest = rest.iter().take(1).chain(before.iter().rev()).chain(rest);
+        nearest.find(|p| p.has_letters || p.layout.is_rtl()).is_some_and(|p| p.layout.is_rtl())
+    }
+
+    /// See [`super::text_input_cursor_after_key`].
+    pub(super) fn cursor_after_key(
+        &self,
+        text: &str,
+        (byte_offset, affinity): (usize, TextCursorAffinity),
+        selection: Option<Range<usize>>,
+        direction: &TextCursorDirection,
+    ) -> Option<(usize, TextCursorAffinity)> {
+        let index = self.paragraphs.iter().rposition(|p| p.range.start <= byte_offset)?;
+        let paragraph = &self.paragraphs[index];
+        let layout = &paragraph.layout;
+        let is_rtl = layout.is_rtl();
+        let goes_left = self.goes_left(index);
+        if !goes_left && !layout.lines().any(|line| line.runs().any(|run| run.is_rtl())) {
+            return None;
+        }
+        let start = paragraph.range.start;
+        let cursor = Cursor::from_byte_index(layout, byte_offset - start, affinity.into());
+        let place = |cursor: Cursor| Some((start + cursor.index(), cursor.affinity().into()));
+        let line = Selection::from(cursor);
+        let line_start = || place(line.line_start(layout, false).focus());
+        let line_end = || place(line.line_end(layout, false).focus());
+        let word = |byte_offset| Some((byte_offset, TextCursorAffinity::NextCharacter));
+
+        let left = match direction {
+            TextCursorDirection::StartOfLine => return line_start(),
+            TextCursorDirection::EndOfLine => return line_end(),
+            TextCursorDirection::LeftEndOfLine if is_rtl => return line_end(),
+            TextCursorDirection::LeftEndOfLine => return line_start(),
+            TextCursorDirection::RightEndOfLine if is_rtl => return line_start(),
+            TextCursorDirection::RightEndOfLine => return line_end(),
+            TextCursorDirection::LeftByWord if goes_left => {
+                return word(next_word_boundary(text, byte_offset + 1));
+            }
+            TextCursorDirection::RightByWord if goes_left => {
+                return word(prev_word_boundary(text, byte_offset.saturating_sub(1)));
+            }
+            TextCursorDirection::Left => true,
+            TextCursorDirection::Right => false,
+            _ => return None,
+        };
+        if let Some(selection) = selection {
+            let first = (selection.start, TextCursorAffinity::NextCharacter);
+            let last = (selection.end, TextCursorAffinity::PreviousCharacter);
+            let [a, b] = [first, last].map(|(byte_offset, affinity)| {
+                self.cursor_rect_for_byte_offset(byte_offset, affinity, PhysicalLength::zero())
+                    .origin
+            });
+            let starts_on_the_left = if a.y == b.y { a.x <= b.x } else { !goes_left };
+            return Some(if left == starts_on_the_left { first } else { last });
+        }
+
+        // The end of a wrapped line and the start of the next are one place in the text
+        let next = match cursor_beside(layout, cursor, left) {
+            Some(next) if next.index() == cursor.index() => cursor_beside(layout, next, left),
+            next => next,
+        };
+        if let Some(next) = next {
+            return place(next);
+        }
+        let beyond = if left == goes_left {
+            self.paragraphs.get(index + 1).map(|paragraph| paragraph.range.start)
+        } else {
+            index.checked_sub(1).map(|index| self.paragraphs[index].range.end)
+        };
+        Some(beyond.map_or((byte_offset, affinity), |byte_offset| {
+            (byte_offset, TextCursorAffinity::NextCharacter)
+        }))
     }
 
     /// Decides where `line`, the last line drawn, is cut and where its ellipsis goes.

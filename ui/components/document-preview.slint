@@ -2,6 +2,7 @@ import { HorizontalBox, VerticalBox } from "std-widgets.slint";
 import { ScrollView } from "../scroll-view.slint";
 import { ZoomControls, ZoomApi } from "zoom-controls.slint";
 import { ToolbarIconButton } from "controls.slint";
+import { LeftToRight } from "left-to-right.slint";
 import { AppTheme, LayoutMetrics } from "../design-system.slint";
 import { TypeScale } from "../typography.slint";
 import { Icons } from "../look.slint";
@@ -143,10 +144,13 @@ export component TextPreview inherits Rectangle {
         width: parent.width - 2 * LayoutMetrics.divider-width; height: parent.height - 2 * LayoutMetrics.divider-width;
         content-width: self.visible-width;
         content-height: body.height + 2 * root.inset;
-        body := Text {
+        LeftToRight {
             x: root.inset; y: root.inset;
-            width: scroll.visible-width - 2 * root.inset; height: self.preferred-height;
-            text: root.text; wrap: word-wrap; color: AppTheme.body; font-size: TypeScale.body;
+            width: scroll.visible-width - 2 * root.inset; height: body.preferred-height;
+            body := Text {
+                width: parent.width;
+                text: root.text; wrap: word-wrap; color: AppTheme.body; font-size: TypeScale.body;
+            }
         }
     }
 }

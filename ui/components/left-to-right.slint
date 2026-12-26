@@ -1,0 +1,29 @@
+// A part whose inside counts from the left in every language, while the
+// interface around it can go from right to left: an email's page, code, or a
+// text the Rust code lays out. The part itself is placed as any other. Slint
+// knows it by this property, which does nothing else at this value
+// (crates/i-slint-core/mirroring.rs).
+//
+// A menu's own inside is always the interface's, so declare it outside.
+export component LeftToRight inherits Rectangle {
+    private property <bool> cached: false;
+    cache-rendering-hint: root.cached;
+}
+
+// The same for a part that takes the keyboard, where the arrow keys keep their
+// sides as well, for one that takes the pointer, and for a text.
+export component LeftToRightScope inherits FocusScope {
+    private property <bool> cached: false;
+    cache-rendering-hint: root.cached;
+}
+
+export component LeftToRightArea inherits TouchArea {
+    private property <bool> cached: false;
+    cache-rendering-hint: root.cached;
+}
+
+export component LeftToRightInput inherits TextInput {
+    private property <bool> cached: false;
+    cache-rendering-hint: root.cached;
+    horizontal-alignment: left;
+}

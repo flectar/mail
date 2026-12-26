@@ -22,6 +22,7 @@ slint::slint! {
     import { ListView } from "std-widgets.slint";
     export { MailboxRole, MailDragApi, SidebarVisibility }
     export { SidebarViewsUi } from "../ui/sidebar-views.slint";
+    export { UiDirection } from "../ui/design-system.slint";
 
     // Mail, or another payload, dragged from the right onto sidebar rows.
     export component SidebarDragHarness inherits Window {
@@ -295,6 +296,22 @@ fn rows_take_taps_and_open_their_menus_on_right_click_or_hold() {
     assert_eq!(ui.get_checks(), 1, "a right-click opens the account's menu");
     assert_eq!(ui.get_account_toggles(), 1, "without folding the account");
 
+    // From right to left the disclosure is on the right, and the row reaches
+    // to the left edge.
+    i_slint_core::mirroring::set_right_to_left(true);
+    ui.global::<UiDirection>().set_right_to_left(true);
+    advance(16);
+    ui.set_selected_scope("".into());
+    click(ui.window(), 250.0, 14.0, PointerEventButton::Left);
+    assert_eq!(ui.get_folder_toggles(), 2);
+    assert_eq!(ui.get_selected_scope(), "");
+    click(ui.window(), 10.0, 14.0, PointerEventButton::Left);
+    assert_eq!(ui.get_folder_toggles(), 2);
+    assert_eq!(ui.get_selected_scope(), "Folder:5");
+    i_slint_core::mirroring::set_right_to_left(false);
+    ui.global::<UiDirection>().set_right_to_left(false);
+    advance(16);
+
     // A built-in mailbox's menu opens a page of choices for when the sidebar
     // shows it, where Sent has no "If not empty", which it would never be.
     let chosen = Rc::new(RefCell::new(Vec::new()));
@@ -330,13 +347,17 @@ fn pointer_to(window: &slint::Window, x: f32, y: f32) {
 
 /// Presses on the drag source at `y` and moves past the drag threshold.
 fn start_drag(window: &slint::Window, y: f32) {
-    let position = slint::LogicalPosition::new(350.0, y);
+    drag_from(window, 350.0, 320.0, y);
+}
+
+fn drag_from(window: &slint::Window, x: f32, next_x: f32, y: f32) {
+    let position = slint::LogicalPosition::new(x, y);
     window.dispatch_event(WindowEvent::PointerMoved { position });
     window.dispatch_event(WindowEvent::PointerPressed {
         position,
         button: PointerEventButton::Left,
     });
-    pointer_to(window, 320.0, y);
+    pointer_to(window, next_x, y);
 }
 
 fn release(window: &slint::Window, x: f32, y: f32) {
@@ -475,6 +496,19 @@ fn closed_rows_open_while_mail_is_held_over_them() {
     assert!(!ui.get_more_open() && !ui.get_folder_open());
     assert_eq!(drops.get(), 1);
     assert_eq!(drags.take(), ["started", "not dropped"]);
+
+    // From right to left the mail comes from the left, and the rows reach to
+    // the right edge.
+    i_slint_core::mirroring::set_right_to_left(true);
+    ui.global::<UiDirection>().set_right_to_left(true);
+    advance(300);
+    drag_from(w, 50.0, 80.0, 20.0);
+    pointer_to(w, 390.0, 16.0);
+    advance(1500);
+    assert!(ui.get_folder_open());
+    release(w, 390.0, 16.0);
+    assert_eq!(drops.get(), 2);
+    assert_eq!(drags.take(), ["started", "dropped"]);
 }
 
 // Mail held near the top or bottom of the sidebar scrolls it, so the mail can

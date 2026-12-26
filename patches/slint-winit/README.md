@@ -463,6 +463,10 @@ has yet. The number of a part that is gone, such as a row scrolled away, isn't
 given to the next new one, so a screen reader that still holds the old row
 doesn't reach another one.
 
+`0060-accessibility-from-right-to-left.patch` tells screen readers the new places
+once the interface turns around while it runs. It goes together with the core's
+`0060-an-interface-from-right-to-left.patch`.
+
 `Cargo.toml.orig` is kept unchanged for provenance. The standalone lockfile is
 omitted, and the application lockfiles resolve the patched manifest.
 
@@ -546,5 +550,6 @@ the number of lines on Windows would count twice. Its tests are
 a Slint release replaces the text in one edit. Patch 0031 stays until
 a Slint release no longer builds the tree in every frame. Its tests in
 `tests/accesskit_pace.rs` use the patched module directly.
-Patch 0032 goes with the first Slint release that has #14852.
+Patch 0032 goes with the first Slint release that has #14852, and patch 0060
+with the core's.
 Remove the vendored crate when none is left.

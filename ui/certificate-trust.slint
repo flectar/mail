@@ -7,7 +7,7 @@
 
 import { CertificateExceptionRow } from "models.slint";
 import { Button } from "components/button.slint";
-import { AppTheme, LayoutMetrics } from "design-system.slint";
+import { AppTheme, LayoutMetrics, UiDirection } from "design-system.slint";
 import { TypeScale } from "typography.slint";
 
 // Where the certification path shown ends. The app rebuilds the path for
@@ -208,8 +208,8 @@ export component CertificateTrustPanel inherits VerticalLayout {
 
             title := Text {
                 text: root.certificate.changed
-                    ? @tr("The certificate of {}:{} changed", root.certificate.host, root.certificate.port)
-                    : @tr("The certificate of {} is issued for other names", root.certificate.host);
+                    ? @tr("The certificate of {}:{} changed", UiDirection.address-label(root.certificate.host), root.certificate.port)
+                    : @tr("The certificate of {} is issued for other names", UiDirection.address-label(root.certificate.host));
                 color: AppTheme.heading;
                 font-size: TypeScale.body;
                 font-weight: 600;
@@ -217,7 +217,7 @@ export component CertificateTrustPanel inherits VerticalLayout {
             }
             Text {
                 text: root.certificate.changed
-                    ? @tr("The server presents a different certificate from the one you trusted, and it isn't issued for {}. Your provider may have renewed it, or someone may be impersonating the server to read your mail and password. Trust it only if your provider confirms that its servers use it.", root.certificate.host)
+                    ? @tr("The server presents a different certificate from the one you trusted, and it isn't issued for {}. Your provider may have renewed it, or someone may be impersonating the server to read your mail and password. Trust it only if your provider confirms that its servers use it.", UiDirection.address-label(root.certificate.host))
                     : @tr("The certificate is otherwise valid, but it's issued for other names. It may belong to the company that hosts your mail, or someone may be impersonating the server to read your mail and password. Trust it only if your provider confirms that its servers use this certificate.");
                 color: AppTheme.destructive-text;
                 font-size: TypeScale.caption;
@@ -227,7 +227,7 @@ export component CertificateTrustPanel inherits VerticalLayout {
             Detail {
                 label-width: root.label-width;
                 label: @tr("Server");
-                value: root.certificate.protocol + " " + root.certificate.host + ":" + root.certificate.port;
+                value: root.certificate.protocol + " " + UiDirection.address-label(root.certificate.host + ":" + root.certificate.port);
             }
             if root.compares && !root.stacked : HorizontalLayout {
                 spacing: 8px;
@@ -329,7 +329,7 @@ export component CertificateTrustPanel inherits VerticalLayout {
             }
             if root.certificate.also-covers != "" : Text {
                 // {} is the account's other server, as "SMTP smtp.example.com:465".
-                text: @tr("Trusting it also covers {}, if that server presents this same certificate.", root.certificate.also-covers);
+                text: @tr("Trusting it also covers {}, if that server presents this same certificate.", UiDirection.address-label(root.certificate.also-covers));
                 color: AppTheme.body;
                 font-size: TypeScale.caption;
                 wrap: word-wrap;
@@ -404,7 +404,7 @@ export component CertificateExceptionList inherits VerticalLayout {
             horizontal-stretch: 1;
             alignment: center;
             Text {
-                text: exception.host + ":" + exception.port;
+                text: UiDirection.address-label(exception.host + ":" + exception.port);
                 color: AppTheme.body;
                 font-size: TypeScale.caption;
                 overflow: elide;

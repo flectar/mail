@@ -314,8 +314,9 @@ fn save_draft_stays_in_the_bar_while_it_fits() {
 fn the_bar_and_each_chip_word_the_attached_files() {
     let harness = Harness::new();
     let ui = &harness.ui;
-    let file = |name: &str, format: &str, size: &str| ComposeAttachment {
-        name: name.into(),
+    let file = |stem: &str, extension: &str, format: &str, size: &str| ComposeAttachment {
+        stem: stem.into(),
+        extension: extension.into(),
         format: format.into(),
         size: size.into(),
     };
@@ -327,7 +328,7 @@ fn the_bar_and_each_chip_word_the_attached_files() {
     };
 
     attach(
-        vec![file("report.pdf", "PDF", "1.5\u{a0}MB")],
+        vec![file("report", ".pdf", "PDF", "1.5\u{a0}MB")],
         "1.5\u{a0}MB",
     );
     assert!(find(ui.window(), "1 file · 1.5\u{a0}MB").is_some());
@@ -335,8 +336,8 @@ fn the_bar_and_each_chip_word_the_attached_files() {
 
     attach(
         vec![
-            file("report.pdf", "PDF", "1.5\u{a0}MB"),
-            file("README", "", "900\u{a0}B"),
+            file("report", ".pdf", "PDF", "1.5\u{a0}MB"),
+            file("README", "", "", "900\u{a0}B"),
         ],
         "1.5\u{a0}MB",
     );

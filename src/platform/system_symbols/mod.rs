@@ -66,7 +66,11 @@ type Pixels = SharedPixelBuffer<Rgba8Pixel>;
 /// A renderer asks the image for its pixels at the size it takes, which may
 /// be at every frame, so the image keeps what it drew: showing it again
 /// costs a reference count. Windows that show the same image share that.
-pub(crate) fn image(names: &'static [&'static str], size: u32) -> Image {
+///
+/// From right to left the system turns the symbols with a direction around,
+/// such as `chevron.backward`, and draws a few in another way, such as a list
+/// with numbers.
+pub(crate) fn image(names: &'static [&'static str], size: u32, right_to_left: bool) -> Image {
     let chosen = OnceCell::new();
     let kept = RefCell::new(Vec::<((u32, u32), Option<Pixels>)>::new());
     Image::from_drawn(size, size, move |width, height| {
@@ -80,7 +84,8 @@ pub(crate) fn image(names: &'static [&'static str], size: u32) -> Image {
             if kept.len() == KEPT_SIZES {
                 kept.remove(0);
             }
-            kept.push(((width, height), draw(name, width, height)));
+            let pixels = draw(name, width, height, right_to_left);
+            kept.push(((width, height), pixels));
         }
         kept.last().and_then(|(_, pixels)| pixels.clone())
     })
@@ -99,13 +104,13 @@ pub(crate) fn newest(names: &'static [&'static str]) -> Option<&'static str> {
 /// Its point size is `POINT_SIZE_SHARE` of the box's shorter side, at
 /// regular weight, so the icons of a row share one weight of line. `None`
 /// when this system has no symbol of that name.
-fn draw(name: &str, width: u32, height: u32) -> Option<Pixels> {
+fn draw(name: &str, width: u32, height: u32, right_to_left: bool) -> Option<Pixels> {
     if width == 0 || height == 0 {
         return None;
     }
     autoreleasepool(|_| {
         let within = (f64::from(width), f64::from(height));
-        let (symbol, placed) = fitting(name, within)?;
+        let (symbol, placed) = fitting(name, within, right_to_left)?;
         let mut pixels = bitmap(width, height, |context| {
             symbol.paint(context, &placed, within.1);
         })?;
@@ -146,11 +151,15 @@ struct Ink {
 /// lines, and on iOS it does not land where it was sent. So a symbol that
 /// is too wide is the system's at a smaller point size. `None` when this
 /// system has no symbol of that name.
-fn fitting(name: &str, within: (f64, f64)) -> Option<(system::Symbol, Placed)> {
+fn fitting(
+    name: &str,
+    within: (f64, f64),
+    right_to_left: bool,
+) -> Option<(system::Symbol, Placed)> {
     let mut point_size = POINT_SIZE_SHARE * within.0.min(within.1);
     let mut left = POINT_SIZES_TRIED;
     loop {
-        let symbol = system::Symbol::new(name, point_size)?;
+        let symbol = system::Symbol::new(name, point_size, right_to_left)?;
         let own = symbol.size();
         if !(own.0 > 0.0 && own.1 > 0.0) {
             return None;
@@ -309,6 +318,7 @@ fn bitmap(width: u32, height: u32, paint: impl FnOnce(&CGContext)) -> Option<Pix
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::cmp::Ordering;
 
     fn at(x: f64, y: f64, width: f64, height: f64) -> Placed {
         Placed {
@@ -449,8 +459,8 @@ mod tests {
 
     #[test]
     fn the_system_draws_a_symbol_as_a_black_template() {
-        assert!(draw("no.such.symbol", 32, 32).is_none());
-        let pixels = draw("folder", 32, 32).unwrap();
+        assert!(draw("no.such.symbol", 32, 32, false).is_none());
+        let pixels = draw("folder", 32, 32, false).unwrap();
         assert!(pixels.as_slice().iter().any(|pixel| pixel.a == 255));
         assert!(
             pixels
@@ -468,16 +478,16 @@ mod tests {
             let within = (32.0, 32.0);
             let size = POINT_SIZE_SHARE * 32.0;
             // A folder's own box is wider than this one, and its ink is not.
-            let folder = system::Symbol::new("folder", size).unwrap();
+            let folder = system::Symbol::new("folder", size, false).unwrap();
             assert!(folder.size().0 > within.0, "{:?}", folder.size());
-            let (fitting_folder, placed) = fitting("folder", within).unwrap();
+            let (fitting_folder, placed) = fitting("folder", within, false).unwrap();
             assert_eq!(fitting_folder.size(), folder.size());
             assert_eq!((placed.width, placed.height), folder.size());
             assert_eq!((placed.x.fract(), placed.y.fract()), (0.0, 0.0));
             // Two people's ink is wider too. They are the system's at a
             // smaller point size, at their own size from a whole pixel.
-            let people = system::Symbol::new("person.2", size).unwrap();
-            let (fitting_people, placed) = fitting("person.2", within).unwrap();
+            let people = system::Symbol::new("person.2", size, false).unwrap();
+            let (fitting_people, placed) = fitting("person.2", within, false).unwrap();
             assert!(
                 fitting_people.size().0 < people.size().0,
                 "{:?}",
@@ -488,12 +498,35 @@ mod tests {
         });
         // What is smaller still takes most of its box's width, and the
         // corners stay clear.
-        let pixels = draw("person.2", 32, 32).unwrap();
+        let pixels = draw("person.2", 32, 32, false).unwrap();
         let inked = |x: &u32| (0..32).any(|y| pixels.as_slice()[(y * 32 + x) as usize].a >= INK);
         let columns: Vec<u32> = (0..32).filter(inked).collect();
         let (left, right) = (columns[0], columns[columns.len() - 1]);
         assert!(right - left >= 26, "{left} to {right}");
         assert_eq!(pixels.as_slice()[0].a, 0);
+    }
+
+    #[test]
+    fn the_system_turns_a_symbol_with_a_direction_around() {
+        let drawn = |name: &str, right_to_left: bool| {
+            let pixels = draw(name, 32, 32, right_to_left).unwrap();
+            pixels.as_slice().to_vec()
+        };
+        // Most of an arrow's ink is in its head.
+        let left_against_right = |arrow: Vec<Rgba8Pixel>| {
+            let ink = |half: std::ops::Range<usize>| {
+                let lines = arrow.chunks(32).flat_map(|line| &line[half.clone()]);
+                lines.map(|pixel| u32::from(pixel.a)).sum::<u32>()
+            };
+            ink(0..16).cmp(&ink(16..32))
+        };
+        let arrow = |right_to_left| left_against_right(drawn("arrow.backward", right_to_left));
+        assert_eq!(arrow(false), Ordering::Greater);
+        assert_eq!(arrow(true), Ordering::Less);
+        // One named by its side keeps it, as does one without a direction.
+        for name in ["arrow.left", "folder"] {
+            assert!(drawn(name, true) == drawn(name, false), "{name}");
+        }
     }
 
     #[test]
@@ -512,14 +545,14 @@ mod tests {
             assert_eq!((pixels.width(), pixels.height()), (24, 24));
             pixels
         };
-        let folder = drawn(image(&["folder"], 24));
+        let folder = drawn(image(&["folder"], 24, false));
         assert!(folder.as_slice().iter().any(|pixel| pixel.a >= INK));
-        let after_a_newer_name = drawn(image(&["no.such.symbol", "folder"], 24));
+        let after_a_newer_name = drawn(image(&["no.such.symbol", "folder"], 24, false));
         assert!(after_a_newer_name.as_slice() == folder.as_slice());
         // A symbol the system lacks shows nothing.
-        let none = drawn(image(&["no.such.symbol"], 24));
+        let none = drawn(image(&["no.such.symbol"], 24, false));
         assert!(none.as_slice().iter().all(|pixel| pixel.a == 0));
-        let no_names = drawn(image(&[], 24));
+        let no_names = drawn(image(&[], 24, false));
         assert!(no_names.as_slice().iter().all(|pixel| pixel.a == 0));
     }
 }

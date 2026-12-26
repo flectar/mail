@@ -669,7 +669,7 @@ impl Controller {
         ui.set_folders(ModelRc::new(VecModel::from(
             folders
                 .iter()
-                .map(|(_, place)| SharedString::from(place.as_str()))
+                .map(|(_, place)| crate::direction::path(place))
                 .collect::<Vec<_>>(),
         )));
         ui.set_labels(ModelRc::new(VecModel::from(

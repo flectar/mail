@@ -355,7 +355,7 @@ fn project_identities(
     ui.set_sender_identity_names(ModelRc::new(VecModel::from(
         choices
             .iter()
-            .map(|identity| identity.label.clone())
+            .map(|identity| crate::direction::person_label(&identity.label))
             .collect::<Vec<_>>(),
     )));
     ui.set_sender_identities(ModelRc::new(VecModel::from(choices)));

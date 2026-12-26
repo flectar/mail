@@ -173,12 +173,7 @@ fn row(person: &Person) -> DirectoryRow {
         surname: person.surname.clone().into(),
         email: person.email.clone().into(),
         job_title: person.job_title.clone().into(),
-        detail: [person.job_title.as_str(), person.department.as_str()]
-            .into_iter()
-            .filter(|s| !s.is_empty())
-            .collect::<Vec<_>>()
-            .join(" · ")
-            .into(),
+        detail: crate::direction::join(&[&person.job_title, &person.department], " · "),
         initials: compose_controller::contact_initials(&address(person)).into(),
         avatar_tone: avatar_tone::avatar_tone(&person.email),
         ..Default::default()
