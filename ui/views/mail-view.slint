@@ -1,4 +1,4 @@
-import { EmailLink, EmailRow, EmailTile, EmailReader, MailboxRole, MailDragApi, MailProfileRow, SidebarRow, MailLabelRow, MailListEntry, MessageDetails, ThreadMessageRow } from "../models.slint";
+import { EmailLink, EmailTile, EmailReader, MailboxRole, MailDragApi, MailProfileRow, SidebarRow, MailLabelRow, MailListEntry, MessageDetails, ThreadMessageRow } from "../models.slint";
 import { LayoutMetrics, MotionSettings, TabStripMetrics } from "../design-system.slint";
 import { InputShield } from "../components/input-shield.slint";
 import { MailSidebar } from "../components/sidebar.slint";
@@ -33,7 +33,7 @@ export component MailView inherits FocusScope {
     in property <bool> loading: false;
     // Another list is about to show. The rows of the last one can't be opened.
     in property <bool> replacing: false;
-    in property <[EmailRow]> emails: [];
+    in property <int> email_count;
     in property <[MailListEntry]> list_entries: [];
     in property <bool> group_mail_by_date: true;
     in property <[SidebarRow]> sidebar_rows: [];
@@ -495,7 +495,7 @@ export component MailView inherits FocusScope {
                 navigation-cover: root.single-pane ? root.navigation-cover : 0px;
                 show-avatars: root.show-avatars;
                 dense: root.single-pane && !root.compact;
-                emails: root.emails;
+                email_count: root.email_count;
                 list_entries: root.list_entries;
                 group_mail_by_date: root.group_mail_by_date;
                 selected_scope: root.selected_scope;

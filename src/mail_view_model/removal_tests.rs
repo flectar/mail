@@ -397,7 +397,6 @@ fn background_removal_keeps_the_reader_and_visible_selection_in_sync() {
         if case.paginated {
             state.next_cursor = cursor(50);
         }
-        app.set_emails(ModelRc::from(state.email_rows.clone()));
         app.set_mail_list_entries(ModelRc::from(state.mail_list_entries.clone()));
         let state = Rc::new(RefCell::new(state));
         render_current(&app, &state, runtime.handle()).unwrap();

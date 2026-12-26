@@ -497,7 +497,7 @@ export component MailListPane inherits FocusScope {
     in property <bool> compact-rows: false;
     in property <int> preview-lines: 1;
     in property <bool> loading: false;
-    in property <[EmailRow]> emails: [];
+    in property <int> email_count;
     in property <[MailListEntry]> list_entries: [];
     in property <bool> group_mail_by_date: true;
     in property <string> selected_scope: "Unified Inbox";
@@ -1451,7 +1451,7 @@ export component MailListPane inherits FocusScope {
                             width: LayoutMetrics.desktop-icon-button-size;
                             height: LayoutMetrics.desktop-icon-button-size;
                             opacity: root.selection-mode ? 1 : 0;
-                            enabled: root.selection-mode && root.emails.length > 0;
+                            enabled: root.selection-mode && root.email_count > 0;
                             checked: WholeListUi.all;
                             indeterminate: root.selection-mode && !WholeListUi.all;
                             accessible-label: self.checked ? @tr("Clear selection") : @tr("Select all");
@@ -1724,7 +1724,7 @@ export component MailListPane inherits FocusScope {
                             horizontal-scrollbar-policy: always-off;
                             mouse-drag-pan-enabled: root.compact;
                             accessible-label: root.scope_title;
-                            accessible-item-count: root.emails.length;
+                            accessible-item-count: root.email_count;
                             accessible-delegate-focus: list-keyboard.has-focus ? root.keyboard-entry-index : -1;
                             // Its own would start behind the bars. The one
                             // below takes its place.
@@ -2742,7 +2742,7 @@ export component MailListPane inherits FocusScope {
                             scrolled => { root.list-scrolled(); }
                         }
 
-                        if root.loading && root.emails.length == 0 : Rectangle {
+                        if root.loading && root.email_count == 0 : Rectangle {
                             x: LayoutMetrics.list-row-inset;
                             y: root.bars-room;
                             width: max(0px, parent.width - 2 * LayoutMetrics.list-row-inset);
@@ -2763,7 +2763,7 @@ export component MailListPane inherits FocusScope {
                             }
                         }
 
-                        if !root.loading && root.emails.length == 0 : Rectangle {
+                        if !root.loading && root.email_count == 0 : Rectangle {
                             x: LayoutMetrics.list-row-inset;
                             y: root.bars-room;
                             width: max(0px, parent.width - 2 * LayoutMetrics.list-row-inset);

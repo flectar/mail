@@ -845,7 +845,6 @@ struct InboxState {
     /// What the reader's label picker searches for, so that a refresh of the
     /// list leaves it the labels it found.
     label_search: String,
-    email_rows: Rc<VecModel<EmailRow>>,
     mail_list_entries: Rc<VecModel<MailListEntry>>,
     mail_groups: MailGroupState,
     mailboxes: Vec<MailboxEntry>,
@@ -1948,7 +1947,6 @@ impl InboxState {
             kept: kept_messages::KeptMessages::default(),
             labels: Vec::new(),
             label_search: String::new(),
-            email_rows: Rc::new(VecModel::default()),
             mail_list_entries: Rc::new(VecModel::default()),
             mail_groups: MailGroupState::default(),
             scope: Scope::UNIFIED_INBOX,
@@ -3259,7 +3257,6 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
             }).map_err(|error| renderer_preferences::startup_error(error, true))?;
     }
 
-    app.set_emails(Rc::clone(&initial_state.email_rows).into());
     app.set_mail_list_entries(Rc::clone(&initial_state.mail_list_entries).into());
     // The reader is empty until the first message shows.
     app.set_has_selected(false);
@@ -8113,11 +8110,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
         let Some(app) = app_weak.upgrade() else {
             return;
         };
-        let rows = Rc::clone(&state_for_check.borrow().email_rows);
-        let is_visible = (0..rows.row_count())
-            .filter_map(|index| rows.row_data(index))
-            .any(|row| row.id == id);
-        if !is_visible {
+        if !mail_view_model::listed_ids(&state_for_check.borrow()).contains(&id) {
             return;
         }
         {
@@ -8139,11 +8132,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
             return;
         };
         if checked {
-            let rows = Rc::clone(&state_for_check_all.borrow().email_rows);
-            let loaded = (0..rows.row_count())
-                .filter_map(|index| rows.row_data(index))
-                .map(|row| row.id)
-                .collect();
+            let loaded = mail_view_model::listed_ids(&state_for_check_all.borrow());
             whole_list::select(&app, &state_for_check_all, &runtime_for_check_all, loaded);
         } else {
             state_for_check_all.borrow_mut().clear_checks();

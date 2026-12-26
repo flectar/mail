@@ -1754,7 +1754,6 @@ mod warm_start_tests {
                 false,
                 WarmStartCacheWriter::spawn(runtime.handle(), cache.path().join("warm.json")),
             );
-            app.set_emails(state.email_rows.clone().into());
             app.set_mail_list_entries(state.mail_list_entries.clone().into());
             app.set_sidebar_rows(state.sidebar_rows.clone().into());
             Self {
@@ -1951,11 +1950,14 @@ mod warm_start_tests {
         assert!(state.borrow().messages[0].html.is_none());
         assert_eq!(app.get_connected_accounts().row_count(), 1);
         assert_eq!(app.get_connected_accounts().row_data(0).unwrap().id, 7);
-        assert_eq!(app.get_emails().row_count(), 1);
-        assert_eq!(
-            app.get_emails().row_data(0).unwrap().subject,
-            "Cached subject"
-        );
+        assert_eq!(app.get_email_count(), 1);
+        let listed = app
+            .get_mail_list_entries()
+            .iter()
+            .filter(|entry| !entry.is_header)
+            .map(|entry| entry.email.subject)
+            .collect::<Vec<_>>();
+        assert_eq!(listed, ["Cached subject"]);
         // The cached unified selection resolves to the only account's inbox,
         // which the sidebar lists first, without a unified section.
         assert_eq!(state.borrow().scope, PERSON_INBOX);
