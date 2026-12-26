@@ -98,6 +98,19 @@ impl<VTable: VTableMeta, X> VRcInner<'_, VTable, X> {
     }
 }
 
+/// Writes the default value of `T` to `place`, without dropping what is there.
+///
+/// For a function that writes a large value field by field, see [`VRc::new_in_place`].
+///
+/// # Safety
+/// `place` must be valid for writes and aligned.
+#[inline]
+pub unsafe fn write_default<T: Default>(place: *mut T) {
+    // A function of its own, so that without optimizations
+    // the caller doesn't have a stack slot for each value it writes.
+    unsafe { place.write(T::default()) }
+}
+
 /// A reference counted pointer to an object matching the virtual table `T`
 ///
 /// Similar to [`alloc::rc::Rc`] where the `VTable` type parameter is a VTable struct
@@ -182,6 +195,20 @@ impl<VTable: VTableMetaDropInPlace, X: HasStaticVTable<VTable>> VRc<VTable, X> {
     ///
     /// If `init` panics, the allocation leaks.
     pub fn new_with(init: impl FnOnce() -> X) -> Self {
+        // Safety: the closure writes the whole value.
+        unsafe { Self::new_in_place(|data| data.write(init())) }
+    }
+
+    /// Create a new VRc whose value `init` writes to the heap.
+    ///
+    /// Unlike with [`Self::new_with`], the value is never on the stack, whatever the optimizer does.
+    ///
+    /// If `init` panics, the allocation and what `init` has written so far leak.
+    ///
+    /// # Safety
+    /// `init` gets a pointer to uninitialized memory, aligned and valid for writes of an `X`.
+    /// A valid `X` must be there when it returns.
+    pub unsafe fn new_in_place(init: impl FnOnce(*mut X)) -> Self {
         let data_offset = core::mem::offset_of!(VRcInner<'static, VTable, X>, data);
         let layout = allocation_layout(data_offset, core::alloc::Layout::new::<X>());
         let mem = unsafe { alloc::alloc::alloc(layout) as *mut VRcInner<VTable, X> };
@@ -192,7 +219,7 @@ impl<VTable: VTableMetaDropInPlace, X: HasStaticVTable<VTable>> VRc<VTable, X> {
             // All the VRc together hold a weak_ref to the memory
             (&raw mut (*mem).weak_ref).write(AtomicU32::new(1));
             (&raw mut (*mem).data_offset).write(data_offset as u16);
-            (&raw mut (*mem).data).cast::<X>().write(init());
+            init((&raw mut (*mem).data).cast::<X>());
         }
         VRc { inner }
     }

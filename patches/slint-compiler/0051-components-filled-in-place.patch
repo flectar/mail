@@ -1,0 +1,256 @@
+diff --git a/crates/i-slint-compiler/generator/rust.rs b/crates/i-slint-compiler/generator/rust.rs
+index 1d008b841..e51ebf3f4 100644
+--- a/crates/i-slint-compiler/generator/rust.rs
++++ b/crates/i-slint-compiler/generator/rust.rs
+@@ -2221,29 +2221,46 @@ fn generate_sub_component_body(
+         )
+     });
+ 
+-    let default = quote!(::core::default::Default::default());
+-    let parent_init = parent_ctx.map(|_| quote!(parent: #default,));
++    // Every field of the struct below but the sub-components, which are filled in place.
++    let parent_name = parent_ctx.map(|_| format_ident!("parent"));
++    let default_names = item_names
++        .iter()
++        .chain(&popup_id_names)
++        .chain(&declared_property_vars)
++        .chain(&declared_callbacks)
++        .chain(&callback_tracker_names)
++        .chain(&repeater_names)
++        .chain(&change_tracker_names)
++        .chain(&timer_names)
++        .chain(&parent_name)
++        .collect::<Vec<_>>();
+     quote!(
+-        impl ::core::default::Default for #inner_component_id {
+-            // Not inlined, so the optimizer can build each nested sub-component in place
+-            // instead of in a stack temporary that is then moved.
++        impl #inner_component_id {
++            /// Fills a new component where it lies, so that no part of it is ever on the stack.
++            ///
++            /// If this panics, the fields that are already filled leak.
++            ///
++            /// # Safety
++            /// `this` must be valid for writes and aligned.
++            /// All of it is initialized when this returns.
+             #[inline(never)]
+-            fn default() -> Self {
+-                Self {
+-                    #(#item_names: #default,)*
+-                    #(#sub_component_names: #default,)*
+-                    #(#popup_id_names: #default,)*
+-                    #(#declared_property_vars: #default,)*
+-                    #(#declared_callbacks: #default,)*
+-                    #(#callback_tracker_names: #default,)*
+-                    #(#repeater_names: #default,)*
+-                    #(#change_tracker_names: #default,)*
+-                    #(#timer_names: #default,)*
+-                    self_weak: #default,
+-                    #parent_init
+-                    globals: #default,
+-                    tree_index: #default,
+-                    tree_index_of_first_child: #default,
++            pub(super) unsafe fn fill(this: *mut Self) {
++                // Doesn't compile if a field is missing here.
++                let _ = |&Self {
++                    #(#default_names: _,)*
++                    #(#sub_component_names: _,)*
++                    self_weak: _,
++                    globals: _,
++                    tree_index: _,
++                    tree_index_of_first_child: _,
++                }: &Self| ();
++                unsafe {
++                    #(sp::vtable::write_default(&raw mut (*this).#default_names);)*
++                    #(#sub_component_types::fill(&raw mut (*this).#sub_component_names);)*
++                    sp::vtable::write_default(&raw mut (*this).self_weak);
++                    sp::vtable::write_default(&raw mut (*this).globals);
++                    sp::vtable::write_default(&raw mut (*this).tree_index);
++                    sp::vtable::write_default(&raw mut (*this).tree_index_of_first_child);
+                 }
+             }
+         }
+@@ -2864,7 +2881,7 @@ fn generate_item_tree_body(
+ 
+     let new_body = if is_root_component {
+         quote!(
+-            let self_rc = sp::VRc::new_with(Self::default);
++            let self_rc = unsafe { sp::VRc::new_in_place(|this| Self::fill(this)) };
+             let self_dyn_rc = sp::VRc::into_dyn(self_rc.clone());
+             let globals = #globals;
+             let _ = sp::VRc::map(self_rc.clone(), |x| x).as_pin_ref().globals.set(globals.clone());
+@@ -2876,7 +2893,9 @@ fn generate_item_tree_body(
+     } else {
+         quote!(
+             let globals = #globals;
+-            let self_rc = sp::VRc::<sp::ItemTreeVTable, Self>::new_with(Self::default);
++            let self_rc = unsafe {
++                sp::VRc::<sp::ItemTreeVTable, Self>::new_in_place(|this| Self::fill(this))
++            };
+             #(let _ = self_rc.parent.set(parent as #parent_component_type);)*
+             let _ = self_rc.globals.set(globals.clone());
+             slint::private_unstable_api::new_item_tree(self_rc, #register_window_adapter_arg, globals, Self::init)
+diff --git a/crates/vtable/CHANGELOG.md b/crates/vtable/CHANGELOG.md
+index 0dc24503c..3ee4d580d 100644
+--- a/crates/vtable/CHANGELOG.md
++++ b/crates/vtable/CHANGELOG.md
+@@ -5,6 +5,8 @@ All notable changes to this crate will be documented in this file.
+ ## [0.5.2] - Unreleased
+ 
+  - Added `VRc::new_with`, which allocates before building the value.
++ - Added `VRc::new_in_place`, which lets a function write the value to the heap,
++   and `write_default` for the fields of such a value.
+ 
+ ## [0.5.1] - 2026-11-16
+ 
+diff --git a/crates/vtable/src/vrc.rs b/crates/vtable/src/vrc.rs
+index 90ee2ab09..d4754535a 100644
+--- a/crates/vtable/src/vrc.rs
++++ b/crates/vtable/src/vrc.rs
+@@ -98,6 +98,19 @@ impl<VTable: VTableMeta, X> VRcInner<'_, VTable, X> {
+     }
+ }
+ 
++/// Writes the default value of `T` to `place`, without dropping what is there.
++///
++/// For a function that writes a large value field by field, see [`VRc::new_in_place`].
++///
++/// # Safety
++/// `place` must be valid for writes and aligned.
++#[inline]
++pub unsafe fn write_default<T: Default>(place: *mut T) {
++    // A function of its own, so that without optimizations
++    // the caller doesn't have a stack slot for each value it writes.
++    unsafe { place.write(T::default()) }
++}
++
+ /// A reference counted pointer to an object matching the virtual table `T`
+ ///
+ /// Similar to [`alloc::rc::Rc`] where the `VTable` type parameter is a VTable struct
+@@ -182,6 +195,20 @@ impl<VTable: VTableMetaDropInPlace, X: HasStaticVTable<VTable>> VRc<VTable, X> {
+     ///
+     /// If `init` panics, the allocation leaks.
+     pub fn new_with(init: impl FnOnce() -> X) -> Self {
++        // Safety: the closure writes the whole value.
++        unsafe { Self::new_in_place(|data| data.write(init())) }
++    }
++
++    /// Create a new VRc whose value `init` writes to the heap.
++    ///
++    /// Unlike with [`Self::new_with`], the value is never on the stack, whatever the optimizer does.
++    ///
++    /// If `init` panics, the allocation and what `init` has written so far leak.
++    ///
++    /// # Safety
++    /// `init` gets a pointer to uninitialized memory, aligned and valid for writes of an `X`.
++    /// A valid `X` must be there when it returns.
++    pub unsafe fn new_in_place(init: impl FnOnce(*mut X)) -> Self {
+         let data_offset = core::mem::offset_of!(VRcInner<'static, VTable, X>, data);
+         let layout = allocation_layout(data_offset, core::alloc::Layout::new::<X>());
+         let mem = unsafe { alloc::alloc::alloc(layout) as *mut VRcInner<VTable, X> };
+@@ -192,7 +219,7 @@ impl<VTable: VTableMetaDropInPlace, X: HasStaticVTable<VTable>> VRc<VTable, X> {
+             // All the VRc together hold a weak_ref to the memory
+             (&raw mut (*mem).weak_ref).write(AtomicU32::new(1));
+             (&raw mut (*mem).data_offset).write(data_offset as u16);
+-            (&raw mut (*mem).data).cast::<X>().write(init());
++            init((&raw mut (*mem).data).cast::<X>());
+         }
+         VRc { inner }
+     }
+diff --git a/crates/vtable/tests/test_vrc.rs b/crates/vtable/tests/test_vrc.rs
+index f3292ec47..2bd5c0c90 100644
+--- a/crates/vtable/tests/test_vrc.rs
++++ b/crates/vtable/tests/test_vrc.rs
+@@ -76,6 +76,92 @@ fn rc_test() {
+     assert!(w.upgrade().is_none());
+ }
+ 
++/// A component as Slint's generated code writes it: parts with a `Drop`, one of them nested.
++#[derive(const_field_offset::FieldOffsets)]
++#[repr(C)]
++#[pin]
++struct Outer {
++    first: Rc<String>,
++    inner: Inner,
++    last: std::cell::OnceCell<Rc<String>>,
++}
++
++#[derive(const_field_offset::FieldOffsets)]
++#[repr(C)]
++#[pin]
++struct Inner {
++    small: u8,
++    foo: Rc<String>,
++    large: [u64; 100],
++}
++
++impl Outer {
++    /// # Safety
++    /// `this` must be valid for writes and aligned.
++    #[inline(never)]
++    unsafe fn fill(this: *mut Self, string: &Rc<String>, panics: bool) {
++        unsafe {
++            (&raw mut (*this).first).write(string.clone());
++            Inner::fill(&raw mut (*this).inner, string, panics);
++            vtable::write_default(&raw mut (*this).last);
++        }
++    }
++}
++
++impl Inner {
++    /// # Safety
++    /// `this` must be valid for writes and aligned.
++    #[inline(never)]
++    unsafe fn fill(this: *mut Self, string: &Rc<String>, panics: bool) {
++        unsafe {
++            (&raw mut (*this).small).write(7);
++            (&raw mut (*this).foo).write(string.clone());
++            assert!(!panics, "halfway");
++            (&raw mut (*this).large).write([9; 100]);
++        }
++    }
++}
++
++impl Foo for Outer {
++    fn rc_string(&self) -> Rc<String> {
++        self.inner.foo.clone()
++    }
++}
++
++FooVTable_static!(static OUTER_TYPE for Outer);
++
++#[test]
++fn rc_new_in_place_test() {
++    let string = Rc::new("hello".to_string());
++    let rc = unsafe { VRc::<FooVTable, Outer>::new_in_place(|p| Outer::fill(p, &string, false)) };
++    assert_eq!(VRc::strong_count(&rc), 1);
++    assert_eq!(Rc::strong_count(&string), 3);
++    assert_eq!((rc.inner.small, rc.inner.large[99]), (7, 9));
++    assert!(rc.last.set(string.clone()).is_ok());
++
++    let weak = VRc::downgrade(&rc);
++    let inner = VRc::map(rc.clone(), |outer| Outer::FIELD_OFFSETS.inner().apply_pin(outer));
++    let dyn_rc: VRc<FooVTable> = VRc::into_dyn(rc);
++    assert!(Rc::ptr_eq(&string, &VRc::borrow(&dyn_rc).rc_string()));
++    drop(dyn_rc);
++    assert_eq!(inner.large[0], 9);
++    assert!(weak.upgrade().is_some());
++    drop(inner);
++    assert!(weak.upgrade().is_none());
++    assert_eq!(Rc::strong_count(&string), 1);
++}
++
++#[test]
++fn rc_new_in_place_panic_test() {
++    let string = Rc::new("hello".to_string());
++    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| unsafe {
++        VRc::<FooVTable, Outer>::new_in_place(|p| Outer::fill(p, &string, true))
++    }));
++    assert!(result.is_err());
++    // What was written before the panic leaks, and nothing is dropped that was never written.
++    assert_eq!(Rc::strong_count(&string), 3);
++}
++
+ #[test]
+ fn rc_dyn_test() {
+     let string = Rc::new("hello".to_string());
