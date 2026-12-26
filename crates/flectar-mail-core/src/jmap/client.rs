@@ -464,7 +464,7 @@ impl ConnectedClient {
         let response = self
             .http
             .post(url)
-            .timeout(self.timeout)
+            .timeout(net::timeouts::for_size(self.timeout, blob.len() as u64))
             .header(reqwest::header::CONTENT_TYPE, content_type)
             .body(blob)
             .send()
@@ -549,9 +549,16 @@ impl ConnectedClient {
         Client::handle_error(asked_to_wait(request.send().await?)?).await
     }
 
-    /// Starts a download over the session's connection.
+    /// Starts a small download over the session's connection.
     pub fn get(&self, url: impl reqwest::IntoUrl) -> reqwest::RequestBuilder {
         self.http.get(url).timeout(self.timeout)
+    }
+
+    /// Starts the download of a message or a file in one, which may take as
+    /// long as it needs. It has no deadline: whoever reads it waits no more
+    /// than [`Self::timeout`] for the answer and for each piece.
+    pub(crate) fn get_large(&self, url: impl reqwest::IntoUrl) -> reqwest::RequestBuilder {
+        self.http.get(url)
     }
 
     /// The server reported another Session state than this one: capabilities,
@@ -2065,6 +2072,120 @@ pub(crate) mod tests {
                 .to_ascii_lowercase()
                 .contains("authorization:")
         );
+    }
+
+    /// A connection to a server on a slow line, which waits a second where an
+    /// account waits 30. The blob it's asked for says how it answers, and so
+    /// does the content type of an upload.
+    async fn on_a_slow_line() -> (ConnectedClient, tokio::task::JoinHandle<()>) {
+        async fn answer(mut stream: tokio::net::TcpStream, session: String) {
+            const TENTH: &str = "ten bytes.";
+            let mut request = Vec::new();
+            let mut chunk = vec![0; 64 * 1024];
+            let (head, body) = loop {
+                let size = stream.read(&mut chunk).await.unwrap();
+                if size == 0 {
+                    return;
+                }
+                request.extend_from_slice(&chunk[..size]);
+                if let Some(end) = request.windows(4).position(|part| part == b"\r\n\r\n") {
+                    let head = String::from_utf8(request[..end].to_vec()).unwrap();
+                    break (head.to_ascii_lowercase(), request.len() - end - 4);
+                }
+            };
+            let length = head
+                .lines()
+                .find_map(|line| line.strip_prefix("content-length: "))
+                .map_or(0, |length| length.trim().parse::<usize>().unwrap());
+            let mut left = length - body;
+            while left > 0 {
+                let size = stream.read(&mut chunk).await.unwrap();
+                assert_ne!(size, 0, "the upload ended early");
+                left -= size;
+            }
+            let pause = std::time::Duration::from_millis;
+            let ok = |length: usize| {
+                format!("HTTP/1.1 200 OK\r\nContent-Length: {length}\r\nConnection: close\r\n\r\n")
+            };
+            let reply = if head.starts_with("post /upload/") {
+                tokio::time::sleep(pause(1500)).await;
+                r#"{"accountId":"mail-account","blobId":"b","type":"message/rfc822","size":1}"#
+                    .to_owned()
+            } else if head.starts_with("get /download/") {
+                if head.contains("/silent/") {
+                    std::future::pending::<()>().await;
+                }
+                stream.write_all(ok(100).as_bytes()).await.unwrap();
+                for _ in 0..10 {
+                    stream.write_all(TENTH.as_bytes()).await.unwrap();
+                    if head.contains("/stops/") {
+                        std::future::pending::<()>().await;
+                    }
+                    tokio::time::sleep(pause(200)).await;
+                }
+                return;
+            } else {
+                session
+            };
+            let reply = format!("{}{reply}", ok(reply.len()));
+            // One that gave up closed the connection.
+            let _ = stream.write_all(reply.as_bytes()).await;
+        }
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let origin = format!("http://{}", listener.local_addr().unwrap());
+        let session = session_body(&origin, true);
+        let task = tokio::spawn(async move {
+            let mut answers = tokio::task::JoinSet::new();
+            while let Ok((stream, _)) = listener.accept().await {
+                answers.spawn(answer(stream, session.clone()));
+            }
+        });
+        let mut connected = connect_with("me@example.test", "", "secret", &origin, None)
+            .await
+            .unwrap();
+        connected.timeout = std::time::Duration::from_secs(1);
+        (connected, task)
+    }
+
+    /// A message on a slow line takes longer than a small request may, and
+    /// comes for as long as its data does (#1701).
+    #[tokio::test]
+    async fn issue_1701_a_jmap_message_comes_for_as_long_as_data_does() {
+        use crate::jmap::sync::download_message_bounded;
+
+        let (connected, server) = on_a_slow_line().await;
+        // Two seconds in all, without a pause near the limit of one.
+        let whole = download_message_bounded(&connected, "slow").await.unwrap();
+        assert_eq!(whole.len(), 100);
+
+        // One that stops in the middle, or never starts, ends all the same.
+        for blob in ["stops", "silent"] {
+            let started = std::time::Instant::now();
+            let error = download_message_bounded(&connected, blob)
+                .await
+                .unwrap_err();
+            assert!(
+                error.to_string().contains("did not answer in time"),
+                "{error}"
+            );
+            let took = started.elapsed();
+            assert!(took >= std::time::Duration::from_millis(900), "{took:?}");
+            assert!(took < std::time::Duration::from_secs(20), "{took:?}");
+        }
+        server.abort();
+    }
+
+    /// What goes up gets time for its size (#1701).
+    #[tokio::test]
+    async fn issue_1701_a_jmap_upload_gets_time_for_its_size() {
+        let (connected, server) = on_a_slow_line().await;
+        // The server answers after a second and a half. 256 KiB have four.
+        let large = vec![b'a'; 256 * 1024];
+        connected.upload(large, "message/rfc822").await.unwrap();
+        let small = connected.upload(b"mail".to_vec(), "message/rfc822").await;
+        assert!(is_timeout(&small.err().unwrap()));
+        server.abort();
     }
 
     #[tokio::test]

@@ -17,13 +17,13 @@ use crate::models::{
 use crate::queue::{batch::in_parts, note_each};
 use crate::sync::body_failures::{self, BodyFailure};
 use crate::sync::engine::{
-    FolderChecks, PauseEnd, PriorityFetchCmd, SERVER_SEARCH_PAGES, ServerHits, SyncCmd, SyncCtx,
-    caught_up, check_interval, note_limit, set_state, set_state_error, wait_for_turn,
+    BodyFetch, FolderChecks, PauseEnd, PriorityFetchCmd, SERVER_SEARCH_PAGES, ServerHits, SyncCmd,
+    SyncCtx, caught_up, check_interval, note_limit, set_state, set_state_error, wait_for_turn,
     wait_out_pause,
 };
 use crate::sync::pacing;
 use crate::waiting::large_step;
-use futures::{FutureExt, StreamExt};
+use futures::FutureExt;
 use jmap_client::core::error::MethodErrorType;
 use jmap_client::core::query::QueryResponse;
 use jmap_client::core::response::{
@@ -2646,8 +2646,9 @@ async fn fetch_waiting_bodies(
     waiting: Vec<i64>,
 ) {
     for message_id in waiting {
+        let connection = BodyConnection::Shared(c);
         if let Err(error) =
-            fetch_body_over(ctx, config, BodyConnection::Shared(c), message_id).await
+            fetch_body_over(ctx, config, connection, message_id, BodyFetch::Open).await
         {
             tracing::warn!(account_id = config.id, message_id, %error, "receive: a body for rules failed");
         }
@@ -3313,7 +3314,7 @@ async fn store_bodies(
             let Some(blob) = part.blob_id() else {
                 continue;
             };
-            match download_message_bounded(c, blob).await {
+            match download_ahead(c, blob).await {
                 Ok(bytes) => calendars.add(calendar, String::from_utf8_lossy(&bytes).into_owned()),
                 Err(error) => {
                     calendars_failed = Some(error);
@@ -3344,9 +3345,12 @@ async fn store_bodies(
         });
     }
     persist_bodies(ctx, config.id, bodies).await?;
+    // Whatever downloads here comes ahead of time, so the account's sync has
+    // to get on with other work in time.
     for message_id in whole {
+        let connection = BodyConnection::Shared(c);
         if let Err(error) =
-            fetch_body_over(ctx, config, BodyConnection::Shared(c), message_id).await
+            fetch_body_over(ctx, config, connection, message_id, BodyFetch::Background).await
         {
             failed.push((message_id, error.to_string()));
         }
@@ -5181,6 +5185,15 @@ pub(super) async fn send_action(
             == Standing::Sent;
     if !already_submitted {
         let (sender_email, identity_id) = draft_sending_identity(ctx, c, draft_id).await?;
+        // What came before this can outlast the device's turn to send.
+        let action_id = action.id;
+        if !ctx
+            .db
+            .read(move |conn| repo::synced_sends::may_go_out(conn, action_id, now_ms()))
+            .await?
+        {
+            return Err(CoreError::Network("scheduled send claim expired".into()));
+        }
         let (request, create_id) = submission_request(
             c,
             &remote_email,
@@ -5869,10 +5882,15 @@ async fn body_actor(ctx: SyncCtx, config: AccountConfig, mut rx: mpsc::Receiver<
             }
             PriorityFetchCmd::Attachment {
                 attachment_id,
-                complete,
+                mut complete,
             } => {
                 let fetch = fetch_attachment(&ctx, &config, &mut session, attachment_id);
-                let result = large_step(fetch).await.map_err(|error| {
+                // One nobody waits for anymore makes way for the next.
+                let fetched = tokio::select! {
+                    fetched = large_step(fetch) => fetched,
+                    () = complete.closed() => continue,
+                };
+                let result = fetched.map_err(|error| {
                     session = None;
                     error.to_string()
                 });
@@ -6034,7 +6052,8 @@ async fn fetch_body(
     session: &mut Option<ConnectedClient>,
     message_id: i64,
 ) -> Result<()> {
-    fetch_body_over(ctx, config, BodyConnection::Own(session), message_id).await
+    let connection = BodyConnection::Own(session);
+    fetch_body_over(ctx, config, connection, message_id, BodyFetch::Open).await
 }
 
 /// The session a body comes over: the body fetcher's own, opened when it
@@ -6049,6 +6068,7 @@ async fn fetch_body_over(
     config: &AccountConfig,
     connection: BodyConnection<'_>,
     message_id: i64,
+    fetch: BodyFetch,
 ) -> Result<()> {
     let row = ctx
         .db
@@ -6076,7 +6096,12 @@ async fn fetch_body_over(
         BodyConnection::Own(session) => body_session(ctx, config, session).await?,
         BodyConnection::Shared(connected) => connected,
     };
-    let raw = download_message_bounded(connected, &expected_blob).await?;
+    let raw = match fetch {
+        BodyFetch::Background => download_ahead(connected, &expected_blob).await?,
+        BodyFetch::Open | BodyFetch::Refresh => {
+            download_message_bounded(connected, &expected_blob).await?
+        }
+    };
     let parsed = crate::mime::parse_message(&raw)?;
     let calendar_events = crate::sync::ingest::calendar_parts(&parsed);
     let path = crate::mail_files::write(
@@ -6141,6 +6166,20 @@ async fn fetch_body_over(
     Ok(())
 }
 
+/// A message or one of its parts that comes ahead of time. It ends after
+/// `c.timeout`, however much of it came, as the account's sync waits
+/// for it (#1701).
+async fn download_ahead(c: &ConnectedClient, blob_id: &str) -> Result<Vec<u8>> {
+    tokio::time::timeout(c.timeout, download_message_bounded(c, blob_id))
+        .await
+        .map_err(|_| {
+            CoreError::Network("JMAP message download took too long ahead of time".into())
+        })?
+}
+
+/// A message or one of its parts that somebody or a rule waits for, or that
+/// is saved, moved or edited. It comes for as long as its data does, and ends
+/// when the server is silent for `c.timeout` (#1701).
 pub(crate) async fn download_message_bounded(
     c: &ConnectedClient,
     blob_id: &str,
@@ -6148,12 +6187,19 @@ pub(crate) async fn download_message_bounded(
     use reqwest::header::CONTENT_LENGTH;
 
     let url = c.blob_url(blob_id, "message.eml", "message/rfc822");
-    let response = c.get(url).send().await.map_err(|error| {
+    let failed = |error| {
         CoreError::Network(format!(
             "JMAP message download failed: {}",
             client::transport_failure(error)
         ))
-    })?;
+    };
+    let silent = |_| {
+        CoreError::Network("JMAP message download failed: the server did not answer in time".into())
+    };
+    let mut response = tokio::time::timeout(c.timeout, c.get_large(url).send())
+        .await
+        .map_err(silent)?
+        .map_err(failed)?;
     let status = response.status();
     if matches!(status.as_u16(), 401 | 403) {
         return Err(CoreError::Auth(
@@ -6178,14 +6224,12 @@ pub(crate) async fn download_message_bounded(
         )));
     }
     let mut bytes = Vec::new();
-    let mut stream = response.bytes_stream();
-    while let Some(chunk) = stream.next().await {
-        let chunk = chunk.map_err(|error| {
-            CoreError::Network(format!(
-                "JMAP message download failed: {}",
-                client::transport_failure(error)
-            ))
-        })?;
+    // It goes on for as long as data keeps coming.
+    while let Some(chunk) = tokio::time::timeout(c.timeout, response.chunk())
+        .await
+        .map_err(silent)?
+        .map_err(failed)?
+    {
         if bytes.len().saturating_add(chunk.len()) > MAX_JMAP_MESSAGE_BYTES {
             return Err(CoreError::Jmap(format!(
                 "message exceeds the {} MiB local safety limit",
