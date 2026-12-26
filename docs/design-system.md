@@ -136,6 +136,13 @@ separated by commas, such as an event's attendees. It looks like a text field
 and wraps the addresses onto more lines as they grow, up to five, then scrolls
 to the caret. Return doesn't start a new line.
 
+**Text menu** (`TextMenu` in `text-menu.slint`) is the menu of these fields, of
+the recipient row, the composer's subject and an event's description, with Cut,
+Copy, Paste and Select all. A right click opens it, and the Menu key and
+Shift+F10 open it under the cursor. A password can be pasted but not copied.
+The menu has the focus while it is open. A field's `has-focus` stays true
+meanwhile, so it keeps its focus ring and doesn't save or make a chip yet.
+
 **Recipient row** (`RecipientRow` in `composer-controls.slint`) is the
 composer's To, Cc and Bcc. Each address is a chip that shows the person's name
 when it has one, and a chip that isn't an email address takes the destructive
@@ -458,6 +465,13 @@ measures in `SidebarStyle`. Every sidebar has the same background.
   as for a message's text, Rust calls `input_method::text_pressed` once the press
   has moved the cursor and `input_method::show_keyboard_again` when the finger
   lifts.
+- What a finger holds answers after the phone's own time, which people can choose
+  on Android. Ask `TouchFeedback.left-to-hold` for the rest of it as a press comes
+  and call `TouchFeedback.held` as the thing answers, so that the finger feels it.
+  A swipe or a pull that acts once it has gone far enough calls `begun` and
+  `armed`. Nothing else is felt, since
+  [too much of it](https://developer.apple.com/design/human-interface-guidelines/playing-haptics)
+  tells people nothing.
 
 ## Looks
 
@@ -947,14 +961,17 @@ a comment by the token it is. On Android 12 and later its colors are the light
 and the dark scheme Android makes from the user's wallpaper, which the Java host
 reads and `src/look/material.rs` hands the look (`MaterialSchemes`), and
 elsewhere Material 3's baseline schemes. Slint can't give them, since it takes
-the accent of the app's own theme. What can be pressed has Material's ripple,
-which starts where the finger went down (`ripple.slint`). Its shapes and its
-icons of one color are Material's too, so Settings leaves the palette, the
-corners and the icon style out here as well. Its font is the app's own. A
-destination in its rail shows its name under the icon and the floating button
-its name beside it, each from the `label` an `IconButton` hands its face. An
-icon that only decorates is the plain symbol, and the filled one marks what is
-chosen or switched on (`ui/icons/material/README.md`).
+the accent of the app's own theme. A view draws with the page's colors on what
+is chosen. Where those can't be read on the scheme's own color for it, as with
+the stronger contrast that Android's settings offer, it stands on the highest
+surface instead (`M3.ground`). What can be pressed has Material's ripple, which
+starts where the finger went down (`ripple.slint`). Its shapes and its icons of
+one color are Material's too, so Settings leaves the palette, the corners and
+the icon style out here as well. Its font is the app's own. A destination in its
+rail shows its name under the icon and the floating button its name beside it,
+each from the `label` an `IconButton` hands its face. An icon that only
+decorates is the plain symbol, and the filled one marks what is chosen or
+switched on (`ui/icons/material/README.md`).
 
 The Apple-style look, `ui/looks/apple`, is built in with the Cargo feature
 `look-apple`. It follows macOS 27, and its measures were taken from the system's

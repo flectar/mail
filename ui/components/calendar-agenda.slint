@@ -161,9 +161,12 @@ export component CalendarAgenda inherits Rectangle {
     background: TabStripMetrics.layered ? TabStripMetrics.content : AppTheme.surface;
     forward-focus: agenda-keyboard;
 
+    // The list doesn't know yet how high its rows are as the agenda opens or
+    // gets those of another month, so they are counted.
     public function scroll-to-selection() {
+        let height = (root.top-slots + root.rows.length + root.bottom-slots) * root.slot;
         root.keyboard-key = "";
-        root.scroll-y = -min(max(0px, root.anchor * 1px - root.edge-gutter), max(0px, agenda-list.content-height - agenda-list.visible-height));
+        root.scroll-y = -min(max(0px, root.anchor * 1px - root.edge-gutter), max(0px, height - agenda-list.visible-height));
     }
     changed selected-date => { root.scroll-to-selection(); }
     changed period-title => { root.scroll-to-selection(); }

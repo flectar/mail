@@ -46,6 +46,7 @@ import { MessageSource } from "../message-source.slint";
 import { FormCard } from "../components/form-card.slint";
 import { FormTitle, Icons, PopoverSurface, PressSurface } from "../look.slint";
 import { FormAnswers } from "../look-parts.slint";
+import { TouchFeedback } from "../touch-feedback.slint";
 
 component ReaderControl inherits ToolbarIconButton {
     tooltip-above: true;
@@ -115,8 +116,10 @@ component SelectionHandle inherits Rectangle {
                     (root.x + self.mouse-x - root.body-origin-x) / 1px - self.grab-x,
                     (root.y + self.mouse-y - root.body-origin-y) / 1px - self.grab-y,
                 );
+                let body-x = (root.absolute-position.x - root.x + root.body-origin-x) / 1px;
                 let loupe-y = (root.absolute-position.y - root.y + root.body-origin-y) / 1px + root.caret.y + root.caret.height / 2;
-                EmailReader.show-magnifier(loupe-x, loupe-y);
+                // Past the end of the line it keeps to the last letter.
+                EmailReader.show-magnifier(clamp(loupe-x, body-x + root.caret.line-left, body-x + root.caret.line-right), loupe-y);
             }
             if event.kind == PointerEventKind.up || event.kind == PointerEventKind.cancel {
                 EmailReader.dismiss-magnifier();
@@ -715,13 +718,15 @@ component ThreadMessageHeader inherits Rectangle {
     private property <bool> address-long-pressed: false;
     private property <length> address-touch-x: 0px;
     private property <length> address-touch-y: 0px;
+    private property <duration> address-hold-time;
 
     Timer {
-        interval: 550ms;
+        interval: root.address-hold-time;
         running: root.address-touch-pending;
         triggered => {
             root.address-touch-pending = false;
             root.address-long-pressed = true;
+            TouchFeedback.held();
             address-menu.open-at(header-hit.absolute-position.x + root.address-touch-x, header-hit.absolute-position.y + root.address-touch-y, false);
         }
     }
@@ -749,6 +754,7 @@ component ThreadMessageHeader inherits Rectangle {
                     root.address-long-pressed = false;
                     root.address-touch-x = self.mouse-x;
                     root.address-touch-y = self.mouse-y;
+                    root.address-hold-time = TouchFeedback.left-to-hold(event, 550ms);
                     root.address-touch-pending = true;
                 } else if event.kind == PointerEventKind.move && root.address-touch-pending
                     && (abs(self.mouse-x - root.address-touch-x) > 8px || abs(self.mouse-y - root.address-touch-y) > 8px)
@@ -1524,22 +1530,25 @@ export component MailReadingPane inherits FocusScope {
     private property <bool> touch-pending: false;
     private property <float> touch-x: 0;
     private property <float> touch-y: 0;
+    private property <duration> hold-time;
     // The body's menu opened by a long press, which offers only what the
     // press landed on.
     private property <bool> context-by-touch: false;
     Timer {
-        interval: 550ms;
+        interval: root.hold-time;
         running: root.touch-pending;
         triggered => {
             root.touch-pending = false;
             // On an image or a link, a long press offers what to do with it,
             // as a right-click does; on text it selects a word.
             if EmailReader.context-image != "" || EmailReader.context-link != "" {
+                TouchFeedback.held();
                 root.context-by-touch = true;
                 email-context.open-at(email-input.absolute-position.x + root.touch-x * 1px, email-input.absolute-position.y + root.touch-y * 1px, false);
             } else {
                 root.selecting = true;
                 root.email-pointer-event(root.touch-x,root.touch-y,"long-press",false,false,false,false);
+                if EmailReader.selection-end.valid { TouchFeedback.held(); }
             }
         }
     }
@@ -2689,7 +2698,9 @@ export component MailReadingPane inherits FocusScope {
                                                             if event.kind == PointerEventKind.down && event.button == PointerEventButton.left {
                                                                 root.drag-kind = "move";
                                                                 if root.compact {
-                                                                    root.touch-x = root.drag-x; root.touch-y = root.drag-y; root.touch-pending = true;
+                                                                    root.touch-x = root.drag-x; root.touch-y = root.drag-y;
+                                                                    root.hold-time = TouchFeedback.left-to-hold(event, 550ms);
+                                                                    root.touch-pending = true;
                                                                 } else { root.selecting = true; }
                                                             }
                                                             if event.kind == PointerEventKind.move && root.touch-pending && (abs(root.drag-x - root.touch-x) > 8 || abs(root.drag-y - root.touch-y) > 8) { root.touch-pending = false; }
@@ -2721,18 +2732,21 @@ export component MailReadingPane inherits FocusScope {
                                                                     event.modifiers.meta
                                                                 ); }
                                                                 if root.compact && root.selecting && event.kind == PointerEventKind.move {
+                                                                    let finger-x = email-input.mouse-x / 1px;
                                                                     let finger-y = email-input.mouse-y / 1px;
-                                                                    let start-mid = EmailReader.selection-start.y + EmailReader.selection-start.height / 2;
-                                                                    let end-mid = EmailReader.selection-end.y + EmailReader.selection-end.height / 2;
-                                                                    let line-mid = EmailReader.selection-start.valid && EmailReader.selection-end.valid
-                                                                        ? (abs(finger-y - start-mid) <= abs(finger-y - end-mid) ? start-mid : end-mid)
-                                                                        : EmailReader.selection-end.valid ? end-mid
-                                                                        : EmailReader.selection-start.valid ? start-mid
-                                                                        : finger-y;
-                                                                    EmailReader.show-magnifier(
-                                                                        (email-input.absolute-position.x + email-input.mouse-x) / 1px,
-                                                                        email-input.absolute-position.y / 1px + line-mid,
-                                                                    );
+                                                                    let start = EmailReader.selection-start;
+                                                                    let end = EmailReader.selection-end;
+                                                                    let from-start = abs(finger-y - start.y - start.height / 2);
+                                                                    let from-end = abs(finger-y - end.y - end.height / 2);
+                                                                    // The end that the finger drags is the one nearest to it.
+                                                                    let caret = !start.valid || (end.valid && (from-end < from-start
+                                                                        || (from-end == from-start && abs(finger-x - end.x) < abs(finger-x - start.x)))) ? end : start;
+                                                                    if caret.valid {
+                                                                        EmailReader.show-magnifier(
+                                                                            email-input.absolute-position.x / 1px + clamp(finger-x, caret.line-left, caret.line-right),
+                                                                            email-input.absolute-position.y / 1px + caret.y + caret.height / 2,
+                                                                        );
+                                                                    }
                                                                 }
                                                                 if event.kind == PointerEventKind.up || event.kind == PointerEventKind.cancel {
                                                                     if root.compact && root.selecting {

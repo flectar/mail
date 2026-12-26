@@ -138,6 +138,7 @@ mod photo_shrink;
 mod plain_text_view;
 pub mod platform;
 mod popup_back;
+mod popup_place;
 mod preview_controls;
 pub mod qr_scanner;
 pub use qr_scanner::{QrScannerHost, ScanError, ScanFuture, ScanResult, ScanTexts};
@@ -213,6 +214,8 @@ mod text_links;
 mod text_size;
 mod theme;
 mod tile_rows;
+#[cfg(mobile)]
+mod touch_feedback;
 mod translation;
 mod tray;
 mod ui_dispatch;
@@ -2515,6 +2518,8 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
     app.global::<MailListNavigation>()
         .on_target(mail_navigation::target);
     app.global::<KeyboardKeys>().on_chord(keyboard_keys::chord);
+    app.global::<PopupMenuSpace>()
+        .on_popup_place(popup_place::on_top(&app));
     if let Some(width) = startup_presentation.workspace_list_pane_width {
         app.set_workspace_list_pane_width(width as f32);
     }
@@ -2544,6 +2549,8 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
     window_chrome::appearance_changed(&app);
     #[cfg(mobile)]
     platform::watch_edge_swipes(&app);
+    #[cfg(mobile)]
+    touch_feedback::watch(&app);
     app_icon::apply(&app, startup_presentation.app_icon);
     app.set_app_version(app_version().into());
     #[cfg(desktop)]

@@ -452,12 +452,14 @@ impl GpuEmailRenderer {
         let rect = cursor.geometry(&inline.layout, 1.0);
         let origin = node.absolute_position(0.0, 0.0);
         let layout = node.final_layout();
+        let shown = |x: f32| {
+            let left = origin.x + layout.border.left + layout.padding.left;
+            (left + x / inline.layout.scale()) * self.zoom
+        };
+        let x = rect.x0 as f32;
+        let (line_left, line_right) = text::line_ends(inline, rect.y0 as f32, x);
         crate::ReaderCaret {
-            x: (origin.x
-                + layout.border.left
-                + layout.padding.left
-                + rect.x0 as f32 / inline.layout.scale())
-                * self.zoom,
+            x: shown(x),
             y: (origin.y
                 + layout.border.top
                 + layout.padding.top
@@ -465,6 +467,8 @@ impl GpuEmailRenderer {
                 + rect.y0 as f32 / inline.layout.scale())
                 * self.zoom,
             height: (rect.y1 - rect.y0) as f32 / inline.layout.scale() * self.zoom,
+            line_left: shown(line_left),
+            line_right: shown(line_right),
             valid: true,
         }
     }

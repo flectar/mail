@@ -837,6 +837,9 @@ fn new_window(app: &AppWindow) -> Option<Host> {
         crate::look::apple::show(&window);
         crate::look::apple::serve(&window);
     }
+    window
+        .global::<crate::PopupMenuSpace>()
+        .on_popup_place(crate::popup_place::on_top(&window));
     crate::date_fields_ui::install(&window, crate::date_format::current);
     crate::date_fields_ui::set_today(&window, chrono::Local::now().date_naive());
     crate::installed_fonts::connect(&window);
@@ -4001,8 +4004,8 @@ impl ComposeSession {
 
     /// Shows the system's magnifier while a finger drags the selection, as
     /// text fields do for touch: once the finger has left where it pressed,
-    /// at its x on the line it selects, until it lifts. A mouse or touchpad
-    /// drag gets none.
+    /// at its x on the line it selects, until it lifts. Past the end of that
+    /// line it keeps to the last letter. A mouse or touchpad drag gets none.
     fn magnify(
         &self,
         host: &HostRef,
@@ -4027,14 +4030,20 @@ impl ComposeSession {
                 {
                     return;
                 }
-                self.magnifying.set(true);
                 // The caret is the end the finger drags, so its line is the one
                 // the finger selects.
+                let Some((left, right)) = self.editor.borrow().line_ends() else {
+                    return;
+                };
+                self.magnifying.set(true);
                 let ui = host.ui();
                 let line_middle =
                     window_y - y + ui.get_editor_caret_y() + ui.get_editor_caret_height() / 2.0;
                 let scale = host.window().scale_factor();
-                crate::platform::show_magnifier(window_x * scale, line_middle * scale);
+                crate::platform::show_magnifier(
+                    (window_x - x + x.clamp(left, right)) * scale,
+                    line_middle * scale,
+                );
             }
             "up" | "cancel" => {
                 self.touch_down.set(None);
@@ -7401,8 +7410,31 @@ mod tests {
         let scale = host.window().scale_factor();
         let line_middle = 200.0 + ui.get_editor_caret_y() + ui.get_editor_caret_height() / 2.0;
         assert_eq!(taken(), vec![Some((160.0 * scale, line_middle * scale))]);
+        // Nothing stands that far to the right. The line's last letter shows.
+        pointer("move", true, 500.0, 40.0);
+        let last = 100.0 + ui.get_editor_caret_x();
+        assert!(last < 400.0, "the line is short");
+        assert_eq!(taken(), vec![Some((last * scale, line_middle * scale))]);
         pointer("up", true, 60.0, 40.0);
         assert_eq!(taken(), vec![None]);
+
+        // After two taps the selection grows by words, and the magnifier still
+        // goes along with the finger.
+        let words = "In internationalization";
+        session.document.borrow_mut().load(words, 0, 0);
+        for kind in ["down", "up", "down"] {
+            pointer(kind, true, 4.0, 4.0);
+        }
+        for x in [40.0, 60.0, 80.0] {
+            pointer("move", true, x, 4.0);
+            let selected = (ui.get_selection_start(), ui.get_selection_end());
+            assert_eq!(selected, (0, words.len() as i32), "at {x}");
+            let line_middle = 200.0 + ui.get_editor_caret_y() + ui.get_editor_caret_height() / 2.0;
+            assert_eq!(
+                taken(),
+                vec![Some(((100.0 + x) * scale, line_middle * scale))]
+            );
+        }
     }
 
     fn signature(html: &str) -> Signature {

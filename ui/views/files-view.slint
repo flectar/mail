@@ -380,6 +380,11 @@ export component FilesView inherits Rectangle {
     // sideways, which has less room than the page takes.
     private property <bool> lists-nothing: FilesUi.rows.length == 0 && !FilesUi.list-loading;
     private property <length> empty-page-y;
+    // On phones the list also has a button for something new.
+    private property <bool> new-button-shown: root.compact && !FilesUi.attachments;
+    // How high both are together, for a notice that stands above them.
+    out property <length> foot-height: root.compact
+        ? root.status-height + (root.new-button-shown ? ControlMetrics.floating-button-size + 4px : 0px) : 0px;
     changed active => { if !root.active { root.search-pending = false; FilesUi.command("release-preview", "", ""); FilesUi.preview-open = false; } }
     public function close-navigation() -> bool {
         if root.setup { root.setup = false; return true; }
@@ -811,7 +816,7 @@ export component FilesView inherits Rectangle {
                 }
                 // On phones, Upload and New folder leave the toolbar for one
                 // floating "+", like the mail and contacts create actions.
-                if root.compact && !FilesUi.attachments : Rectangle {
+                if root.new-button-shown : Rectangle {
                     x: parent.width - self.width - 16px;
                     // Above the status line, riding along as the navigation
                     // slides.

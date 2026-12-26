@@ -3,6 +3,7 @@ import { ComposeEditorTile } from "../models.slint";
 import { AppTheme, LayoutMetrics, ThemeUtilities } from "../design-system.slint";
 import { TypeScale } from "../typography.slint";
 import { ComposerToolbar, LinkEditor } from "composer-actions.slint";
+import { TextMenu } from "text-menu.slint";
 import { TextPressArea } from "text-press-area.slint";
 
 // The same rich document and cosmic-text surface as the mail composer.
@@ -147,7 +148,7 @@ export component CalendarDescriptionEditor inherits VerticalLayout {
     Rectangle {
         height: 210px;
         border-width: 1px;
-        border-color: input.has-focus ? AppTheme.focus-ring : AppTheme.input-border;
+        border-color: input.has-focus || text-menu.is-open ? AppTheme.focus-ring : AppTheme.input-border;
         border-radius: LayoutMetrics.corner-radius;
         background: AppTheme.input-bg;
         clip: true;
@@ -215,6 +216,7 @@ export component CalendarDescriptionEditor inherits VerticalLayout {
                 }
                 key-pressed(event) => {
                     if self.preedit-text != "" { return reject; }
+                    if text-menu.takes-key(event) { return accept; }
                     if (event.modifiers.control || event.modifiers.meta) && event.text.to-lowercase() == "b" { root.format("bold"); return accept; }
                     if (event.modifiers.control || event.modifiers.meta) && event.text.to-lowercase() == "i" { root.format("italic"); return accept; }
                     if (event.modifiers.control || event.modifiers.meta) && event.text.to-lowercase() == "u" { root.format("underline"); return accept; }
@@ -235,6 +237,21 @@ export component CalendarDescriptionEditor inherits VerticalLayout {
                 x: CalendarDescription.caret-x * 1px; y: CalendarDescription.caret-y * 1px;
                 width: 1px; height: CalendarDescription.caret-height * 1px; background: AppTheme.heading;
             }
+            text-menu := TextMenu {
+                width: scroll.visible-width;
+                height: input.height;
+                has-text: CalendarDescription.text != "";
+                has-selection: input.has-selection;
+                line-height: CalendarDescription.caret-height * 1px;
+                cursor: { x: CalendarDescription.caret-x * 1px, y: CalendarDescription.caret-y * 1px };
+                view-top: -scroll.content-y;
+                view-height: scroll.visible-height;
+                take-focus => { input.focus(); }
+                cut => { input.cut(); }
+                copy => { input.copy(); }
+                paste => { input.paste(); }
+                select-all => { input.select-all(); }
+            }
             TextPressArea {
                 width: scroll.visible-width;
                 height: max(scroll.visible-height,CalendarDescription.content-height * 1px);
@@ -245,6 +262,7 @@ export component CalendarDescriptionEditor inherits VerticalLayout {
                     input.focus();
                 }
                 take-focus => { input.focus(); }
+                menu-requested(at) => { text-menu.open(at); }
                 pointed(kind,at,event) => {
                     CalendarDescription.pointer(at.x / 1px,at.y / 1px,kind,event.modifiers.shift);
                     // Placing the cursor would scroll back to it.

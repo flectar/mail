@@ -1,7 +1,11 @@
 // The window that look_menus.rs opens in one look after the other.
 import { PopupMenu, PopupMenuSpace } from "../ui/components/popup-menu.slint";
+import { SelectableText } from "../ui/components/selectable-text.slint";
 
-// A window with one menu, two of whose entries have their own.
+export { PopupMenuSpace }
+
+// A window with one menu, two of whose entries have their own, and a popup with
+// a text that has a menu.
 export component Menus inherits Window {
     in-out property <string> chosen;
     out property <bool> is-open: menu.is-open;
@@ -22,6 +26,10 @@ export component Menus inherits Window {
         menu.open-below(x, y, width, height, false);
     }
 
+    public function open-details() {
+        details.show();
+    }
+
     menu := PopupMenu {
         label: "Message";
         compact: root.compact;
@@ -37,5 +45,21 @@ export component Menus inherits Window {
             { id: "notes", title: "Notes", parent: "copy" },
         ];
         activated(id, index) => { root.chosen = id; }
+    }
+
+    // As a message's details with its addresses.
+    details := PopupWindow {
+        x: 240px;
+        y: 120px;
+        width: 240px;
+        height: 100px;
+        close-policy: close-on-click-outside;
+
+        SelectableText {
+            x: 10px;
+            y: 10px;
+            width: 220px;
+            text: "ada@example.com";
+        }
     }
 }
