@@ -136,7 +136,8 @@ impl OhosOAuthBroker {
     }
 
     /// Take the custom-scheme callback the ability received. Only the current
-    /// sign-in accepts it, and only after its redirect and state match.
+    /// sign-in accepts it, and only after its redirect and state match. A
+    /// refusal, such as Cancel on the page, ends the sign-in as well.
     pub(super) fn deliver_redirect(&self, uri: &str) -> Result<()> {
         if !microsoft_callback(uri) {
             return Err(CoreError::Auth(
@@ -151,13 +152,13 @@ impl OhosOAuthBroker {
         let response = pending
             .as_mut()
             .ok_or_else(|| CoreError::Auth("OAuth callback is expired or already used".into()))?;
-        let code = response.guard.accept(uri)?;
+        let answer = response.guard.accept(uri)?;
         let pending = pending
             .take()
             .ok_or_else(|| CoreError::Auth("OAuth callback is already used".into()))?;
         pending
             .sender
-            .send(Ok(code))
+            .send(answer)
             .map_err(|_| CoreError::Auth("OAuth request is no longer active".into()))
     }
 }
@@ -263,6 +264,24 @@ mod tests {
         let code = session.wait(Duration::from_secs(1)).await.unwrap();
         assert_eq!(code.code, "right");
         assert_eq!(code.state.as_deref(), Some("right"));
+    }
+
+    #[tokio::test]
+    async fn a_refusal_ends_only_its_own_sign_in() {
+        let broker = OhosOAuthBroker::new();
+        let session = broker.begin(Provider::Microsoft, "right").await.unwrap();
+        let refusal = "msauth.com.flectar.mail://auth?error=access_denied";
+        assert!(broker.deliver_redirect(refusal).is_err());
+        assert!(
+            broker
+                .deliver_redirect(&format!("{refusal}&state=wrong"))
+                .is_err()
+        );
+        broker
+            .deliver_redirect(&format!("{refusal}&state=right"))
+            .unwrap();
+        let error = session.wait(Duration::from_secs(1)).await.unwrap_err();
+        assert!(error.to_string().ends_with("access_denied"), "{error}");
     }
 
     #[tokio::test]

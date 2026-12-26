@@ -93,8 +93,9 @@ pub trait OAuthRedirectBroker: Send + Sync {
 pub type OAuthRedirectBrokerHandle = Arc<dyn OAuthRedirectBroker>;
 
 /// Single-use, expiring verifier shared by redirect brokers. A rejected
-/// callback does not consume the transaction, but the first valid callback
-/// does, so browser retries cannot redeem the same request twice.
+/// callback does not consume the transaction, but the first one with the
+/// sign-in's state does, so browser retries cannot redeem the same request
+/// twice.
 pub struct OAuthRedirectGuard {
     expected_state: String,
     expires_at: Instant,
@@ -110,7 +111,10 @@ impl OAuthRedirectGuard {
         }
     }
 
-    pub fn accept(&mut self, uri: &str) -> Result<AuthCode> {
+    /// The provider's answer in `uri`: its code, or why the sign-in ends
+    /// without one. The outer error is for a callback that isn't an answer to
+    /// this sign-in, which goes on waiting.
+    pub fn accept(&mut self, uri: &str) -> Result<Result<AuthCode>> {
         if self.consumed {
             return Err(CoreError::Auth(
                 "OAuth callback is expired or already used".into(),
@@ -119,12 +123,26 @@ impl OAuthRedirectGuard {
         if Instant::now() >= self.expires_at {
             return Err(CoreError::Auth("OAuth callback has expired".into()));
         }
-        let response = parse_redirect_uri(uri)?;
-        if response.state.as_deref() != Some(self.expected_state.as_str()) {
+        let uri = url::Url::parse(uri)
+            .map_err(|_| CoreError::Auth("OAuth redirect URI is invalid".into()))?;
+        let mut code = None;
+        let mut state = None;
+        let mut error = None;
+        for (key, value) in uri.query_pairs() {
+            match key.as_ref() {
+                "code" => code = Some(value.into_owned()),
+                "state" => state = Some(value.into_owned()),
+                "error" => error = Some(value.into_owned()),
+                _ => {}
+            }
+        }
+        // The state comes first: any page or app can open such an address, and
+        // only the provider's answer may end the sign-in.
+        if state.as_deref() != Some(self.expected_state.as_str()) {
             return Err(CoreError::Auth("oauth state mismatch".into()));
         }
         self.consumed = true;
-        Ok(response)
+        Ok(answer(error, code, state))
     }
 }
 
@@ -154,7 +172,7 @@ const ERRORS: &[&str] = &[
 /// The provider's `error` in its redirect, by name only where it is a known
 /// one: an address can hold any words. The window looks for the code at the
 /// end, so it stays there.
-pub(super) fn refused(error: &str) -> CoreError {
+fn refused(error: &str) -> CoreError {
     CoreError::Auth(match error {
         "access_denied" => format!("access wasn't allowed on the sign-in page: {error}"),
         error if ERRORS.contains(&error) => format!("oauth error: {error}"),
@@ -162,27 +180,20 @@ pub(super) fn refused(error: &str) -> CoreError {
     })
 }
 
-pub fn parse_redirect_uri(uri: &str) -> Result<AuthCode> {
-    let uri = url::Url::parse(uri)
-        .map_err(|_| CoreError::Auth("OAuth redirect URI is invalid".into()))?;
-    let mut code = None;
-    let mut state = None;
-    let mut provider_error = None;
-    for (key, value) in uri.query_pairs() {
-        match key.as_ref() {
-            "code" => code = Some(value.into_owned()),
-            "state" => state = Some(value.into_owned()),
-            "error" => provider_error = Some(value.into_owned()),
-            _ => {}
-        }
+/// The provider's answer to a sign-in, from a redirect with its state. An
+/// error beside a code is an error.
+pub(super) fn answer(
+    error: Option<String>,
+    code: Option<String>,
+    state: Option<String>,
+) -> Result<AuthCode> {
+    match (error, code) {
+        (Some(error), _) => Err(refused(&error)),
+        (None, Some(code)) => Ok(AuthCode { code, state }),
+        (None, None) => Err(CoreError::Auth(
+            "the sign-in page came back without an answer; try again".into(),
+        )),
     }
-    if let Some(error) = provider_error {
-        return Err(refused(&error));
-    }
-    Ok(AuthCode {
-        code: code.ok_or_else(|| CoreError::Auth("OAuth redirect has no code".into()))?,
-        state,
-    })
 }
 
 #[derive(Default)]
@@ -194,13 +205,13 @@ struct PendingRedirect {
     redirect_uri: String,
     expected_state: String,
     guard: OAuthRedirectGuard,
-    sender: Option<tokio::sync::oneshot::Sender<AuthCode>>,
+    sender: Option<tokio::sync::oneshot::Sender<Result<AuthCode>>>,
 }
 
 struct LoopbackRedirectSession {
     redirect_uri: String,
     server: LoopbackServer,
-    manual_redirect: tokio::sync::oneshot::Receiver<AuthCode>,
+    manual_redirect: tokio::sync::oneshot::Receiver<Result<AuthCode>>,
     expected_state: String,
     pending: Arc<Mutex<Option<PendingRedirect>>>,
 }
@@ -295,13 +306,13 @@ impl OAuthRedirectBroker for LoopbackRedirectBroker {
                 "paste the complete localhost address from the final browser page".into(),
             ));
         }
-        let code = pending.guard.accept(uri)?;
+        let answer = pending.guard.accept(uri)?;
         let sender = pending
             .sender
             .take()
             .ok_or_else(|| CoreError::Auth("OAuth callback is expired or already used".into()))?;
         sender
-            .send(code)
+            .send(answer)
             .map_err(|_| CoreError::Auth("browser authorization is no longer active".into()))
     }
 }
@@ -318,7 +329,7 @@ impl OAuthRedirectSession for LoopbackRedirectSession {
             result = tokio::time::timeout(timeout, &mut self.manual_redirect) => {
                 result
                     .map_err(|_| CoreError::Auth("sign-in timed out".into()))?
-                    .map_err(|_| CoreError::Auth("browser authorization is no longer active".into()))
+                    .map_err(|_| CoreError::Auth("browser authorization is no longer active".into()))?
             }
         }
     }
@@ -356,18 +367,37 @@ mod tests {
     use super::*;
 
     #[test]
-    fn redirect_parser_decodes_code_and_state_and_rejects_denial() {
+    fn redirect_guard_decodes_code_and_state() {
+        let mut guard = OAuthRedirectGuard::new("o/k", Duration::from_secs(300));
         assert_eq!(
-            parse_redirect_uri("com.flectar.mail.oauth://callback?code=a%2Fb&state=ok").unwrap(),
+            guard
+                .accept("com.flectar.mail.oauth://callback?code=a%2Fb&state=o%2Fk")
+                .unwrap()
+                .unwrap(),
             AuthCode {
                 code: "a/b".into(),
-                state: Some("ok".into())
+                state: Some("o/k".into())
             }
         );
-        assert!(
-            parse_redirect_uri("com.flectar.mail.oauth://callback?error=access_denied&state=ok")
-                .is_err()
-        );
+    }
+
+    #[test]
+    fn only_an_answer_with_the_state_ends_a_sign_in() {
+        for (answer, said) in [
+            ("error=access_denied", "access_denied"),
+            ("code=real&error=access_denied", "access_denied"),
+            ("session_state=1", "without an answer"),
+        ] {
+            let mut guard = OAuthRedirectGuard::new("right", Duration::from_secs(300));
+            let callback = format!("com.flectar.mail.oauth://callback?{answer}");
+            for foreign in [callback.clone(), format!("{callback}&state=wrong")] {
+                let ignored = guard.accept(&foreign).unwrap_err().to_string();
+                assert!(ignored.contains("state mismatch"), "{ignored}");
+            }
+            let ended = guard.accept(&format!("{callback}&state=right")).unwrap();
+            let ended = ended.unwrap_err().to_string();
+            assert!(ended.contains(said), "{ended}");
+        }
     }
 
     #[test]
@@ -408,6 +438,7 @@ mod tests {
             guard
                 .accept("com.flectar.mail.oauth://callback?code=usable&state=right")
                 .unwrap()
+                .unwrap()
                 .code,
             "usable"
         );
@@ -446,6 +477,16 @@ mod tests {
                 state: Some("right".into()),
             }
         );
+    }
+
+    #[tokio::test]
+    async fn a_pasted_refusal_ends_the_sign_in() {
+        let broker = LoopbackRedirectBroker::default();
+        let session = broker.begin(Provider::Gmail, "right").await.unwrap();
+        let callback = format!("{}?error=access_denied&state=right", session.redirect_uri());
+        broker.submit_redirect(&callback).unwrap();
+        let error = session.wait(Duration::from_secs(5)).await.unwrap_err();
+        assert!(error.to_string().ends_with("access_denied"), "{error}");
     }
 
     #[tokio::test]

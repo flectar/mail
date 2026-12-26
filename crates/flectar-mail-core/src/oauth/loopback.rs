@@ -5,7 +5,7 @@
 //! page.
 
 use crate::error::{CoreError, Result};
-use crate::oauth::redirect::refused;
+use crate::oauth::redirect;
 use std::net::{Ipv4Addr, Ipv6Addr};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
@@ -167,16 +167,7 @@ async fn handle_connection(
         let _ = stream.shutdown().await;
         return Ok(None);
     }
-    let answer = match (error, code) {
-        (Some(error), _) => {
-            tracing::warn!(%error, "oauth: provider redirected back with an error");
-            Err(refused(&error))
-        }
-        (None, Some(code)) => Ok(Some(AuthCode { code, state })),
-        (None, None) => Err(CoreError::Auth(
-            "the sign-in page came back without an answer; try again".into(),
-        )),
-    };
+    let answer = redirect::answer(error, code, state).map(Some);
     let body = if answer.is_ok() { SIGNED_IN } else { FAILED };
     let resp = format!(
         "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
@@ -286,6 +277,7 @@ mod tests {
         // Another program's requests neither end the sign-in nor finish it.
         request(port, "/?error=access_denied&state=other").await;
         request(port, "/?error=access_denied").await;
+        request(port, "/?session_state=1&state=other").await;
         request(port, "/?code=forged&state=other").await;
         request(port, "/elsewhere?code=forged&state=expected").await;
         request(port, "/?code=real&state=expected").await;

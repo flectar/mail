@@ -172,14 +172,15 @@ impl AndroidOAuthBroker {
                 "OAuth callback does not match this signed application".into(),
             ));
         }
-        let response = response.guard.accept(uri)?;
+        // A refusal, such as Cancel on the page, ends the sign-in as well.
+        let answer = response.guard.accept(uri)?;
         let pending = pending
             .take()
             .ok_or_else(|| CoreError::Auth("OAuth callback is already used".into()))?;
         let _ = std::fs::remove_file(&self.state.transaction_path);
         pending
             .sender
-            .send(Ok(response))
+            .send(answer)
             .map_err(|_| CoreError::Auth("OAuth request is no longer active".into()))
     }
 
