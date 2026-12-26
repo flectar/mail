@@ -657,6 +657,28 @@ fn detach_edited_draft(conn: &Connection, id: i64) -> Result<bool> {
         == 1)
 }
 
+/// The draft `id` stood for the copy in Sent of what it was when it went out,
+/// and is another message now. The copy comes as one of its own with the next
+/// listing of Sent.
+pub fn leave_copy(conn: &Connection, id: i64) -> Result<()> {
+    let account_id: Option<i64> = conn
+        .query_row(
+            "UPDATE messages SET ews_id = NULL, ews_unlisted = 0
+             WHERE id = ?1 AND is_draft = 1 AND ews_id IS NOT NULL
+             RETURNING account_id",
+            params![id],
+            |row| row.get(0),
+        )
+        .optional()?;
+    let Some(account_id) = account_id else {
+        return Ok(());
+    };
+    match super::folders::by_role(conn, account_id, crate::models::roles::SENT)? {
+        Some(sent) => list_again(conn, sent.id),
+        None => Ok(()),
+    }
+}
+
 /// Removes a message that is no longer on the server, unless work queued on
 /// it waits. Returns what that removed; its thread is the caller's to
 /// recompute.

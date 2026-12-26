@@ -495,6 +495,37 @@ async fn a_listing_that_starts_over_during_a_sync_goes_first() {
     assert!(!fixture.sent_items().await.listing);
 }
 
+/// Changed before it is sent again, it is another message. Outlook's draft
+/// goes with that one, and both that went out are in Sent here too.
+#[tokio::test]
+async fn a_changed_draft_sent_after_its_copy_came_leaves_that_one() {
+    let mailbox = Mailbox::new();
+    let (mut fixture, draft, send) = draft_that_stands_for_its_copy(&mailbox).await;
+    let again = fixture.ctx.db.write(move |conn| {
+        let sql = "UPDATE messages SET subject = 'New plans' WHERE id = ?1";
+        conn.execute(sql, [draft])?;
+        repo::sent_drafts::renew_if_changed(conn, draft)?;
+        let payload = serde_json::json!({ "draftId": draft });
+        repo::actions::queue_send_again(conn, send, 0, &payload)
+    });
+    again.await.unwrap();
+    // A sync that has begun by then gets to Sent Items after the send.
+    let before = fixture.sent_items().await;
+    assert_eq!(fixture.sends().await, 1);
+    fixture.actions().await;
+    assert!(mailbox.items_in("f-drafts").is_empty());
+    assert_eq!(mailbox.items_in("f-sent").len(), 2);
+    assert!(fixture.goes_on_with(before).await.more);
+    fixture.pass().await;
+    assert_eq!(
+        fixture.messages().await,
+        [
+            kept("Sent Items", "New plans", true, false),
+            kept("Sent Items", "Plans", false, false)
+        ]
+    );
+}
+
 #[tokio::test]
 async fn emptying_trash_keeps_its_place_among_the_changes() {
     let mailbox = full(2);

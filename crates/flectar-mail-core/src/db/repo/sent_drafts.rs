@@ -113,6 +113,17 @@ pub fn note_started(conn: &Connection, action_id: i64) -> Result<()> {
     let mut sent = match noted(conn, action_id)? {
         // Another try of the same message.
         Some(sent) if sent["id"].is_null() || sent["id"].as_str() == id.as_deref() => sent,
+        // Another version of it. What the server has of the draft is still to
+        // go, and the copy that came is a message of its own.
+        Some(mut sent) if sent.get("serverDraft").is_some() => {
+            super::ews::leave_copy(conn, draft)?;
+            let mut take = |key: &str| sent[key].take();
+            serde_json::json!({
+                "serverDraft": take("serverDraft"),
+                "serverVersion": take("serverVersion"),
+                "serverSize": take("serverSize"),
+            })
+        }
         _ => serde_json::json!({}),
     };
     sent["draft"] = version.into();
@@ -483,6 +494,22 @@ mod tests {
                 assert!(actions::try_claim(&conn, send).unwrap());
                 assert_eq!(server_draft(&conn, send, draft).unwrap(), noted);
             }
+            // Changed, it goes out as another message, and the server's draft
+            // is the same.
+            actions::fail_uncertain(&conn, send, "no reply").unwrap();
+            change(&conn, draft, SUBJECT);
+            let payload = serde_json::json!({ "draftId": draft });
+            actions::queue_send_again(&conn, send, 0, &payload).unwrap();
+            assert!(actions::try_claim(&conn, send).unwrap());
+            assert_eq!(server_draft(&conn, send, draft).unwrap(), noted);
+            let copy: Option<String> = conn
+                .query_row(
+                    "SELECT ews_id FROM messages WHERE id = ?1",
+                    [draft],
+                    |row| row.get(0),
+                )
+                .unwrap();
+            assert_eq!(copy, None);
         }
     }
 
