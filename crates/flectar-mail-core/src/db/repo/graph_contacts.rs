@@ -220,7 +220,7 @@ pub(crate) fn apply(
         updated = true;
     }
     if changed_books || old.iter().any(|b| b.enabled && !urls.contains(&b.url)) {
-        carddav::retain_addressbooks(conn, account, &urls)?;
+        carddav::retain_addressbooks(conn, account, &urls, &[])?;
         updated = true;
     }
     conn.execute(

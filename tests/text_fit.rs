@@ -20,9 +20,9 @@ use flectar_mail::{
     ContactSyncState, ContactValueRow, EmailRow, ImportAccountRow, ImportFailureRow,
     ImportFindingRow, ImportProfileRow, LocalizedMessage, MailAttachment, MailAttachments,
     MailLabelRow, MailListEntry, MailProfileRow, MailboxRole, MailboxRow, MessageDetails,
-    MotionSettings, ProfileEditor, ProfileMemberRow, ProfileMenu, ReaderUi, SidebarRow,
-    SidebarRowKind, SidebarViewChoice, SidebarViewsUi, SidebarVisibility, StorageUsageRow,
-    SyncDeviceRow, SyncUi, TabsUi, ThreadMessageRow,
+    MessagePerson, MotionSettings, ProfileEditor, ProfileMemberRow, ProfileMenu, ReaderUi,
+    SidebarRow, SidebarRowKind, SidebarViewChoice, SidebarViewsUi, SidebarVisibility,
+    StorageUsageRow, SyncDeviceRow, SyncUi, TabsUi, ThreadMessageRow,
 };
 use i_slint_core::accessibility::{
     AccessibilityAction, AccessibleStringProperty, SupportedAccessibilityAction,
@@ -224,6 +224,7 @@ fn emails() -> Vec<EmailRow> {
         message_count: if id == 1 { 3 } else { 1 },
         label_summary: if id == 3 { "Travel".into() } else { "".into() },
         selected: id == 1,
+        ignored: id == 3,
         ..Default::default()
     };
     vec![
@@ -509,13 +510,20 @@ fn apply_fixture(app: &AppWindow) {
             .into(),
     );
     // Every row the message's details can have.
+    let person = |name: &str, address: &str| MessagePerson {
+        name: name.into(),
+        address: address.into(),
+        text: format!("{name} <{address}>").into(),
+        offered: true,
+        saved: false,
+    };
     reader.set_selected_details(MessageDetails {
-        from: "Alex Morgan <alex.morgan@example.com>".into(),
+        from: person("Alex Morgan", "alex.morgan@example.com"),
         to: model(vec![
-            "Jamie Rivera <jamie.rivera@example.com>".into(),
-            "Priya Shah <priya.shah@example.org>".into(),
+            person("Jamie Rivera", "jamie.rivera@example.com"),
+            person("Priya Shah", "priya.shah@example.org"),
         ]),
-        cc: model(vec!["Sam Okafor <sam.okafor@example.net>".into()]),
+        cc: model(vec![person("Sam Okafor", "sam.okafor@example.net")]),
         date: "Monday, October 19, 2026 at 9:41 AM".into(),
         reply_to: model(vec!["Support Team <support@example.org>".into()]),
         ..Default::default()

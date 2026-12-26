@@ -3,7 +3,7 @@ import { PopupMenu, PopupMenuEntry, PopupMenuSpace } from "../components/popup-m
 import { ZoomControls } from "../components/zoom-controls.slint";
 import { HorizontalBox, VerticalBox } from "std-widgets.slint";
 import { ListView, ScrollView } from "../scroll-view.slint";
-import { MailAttachments, EmailReader, EmailLink, EmailTile, MailLabelRow, MailboxRole, MessageDetails, OpenMessages, ReaderCaret, ThreadMessageRow } from "../models.slint";
+import { MailAttachments, EmailReader, EmailLink, EmailTile, MailLabelRow, MailboxRole, MessageDetails, MessagePerson, OpenMessages, ReaderCaret, ThreadMessageRow } from "../models.slint";
 import { Avatar } from "../components/avatar.slint";
 import { Button } from "../components/button.slint";
 import { CheckBox, LineEdit, TextEdit, ToolbarIconButton } from "../components/controls.slint";
@@ -37,6 +37,8 @@ import { ReadReceipts, ReceiptRequestBar, ReturnedReceiptList } from "../read-re
 import { Translation, TranslationBar } from "../translation.slint";
 import { AiSummary, SummaryCard } from "../ai-summary.slint";
 import { BlockSender } from "../block-sender.slint";
+import { SenderContact } from "../sender-contact.slint";
+import { IgnoreMail } from "../ignored-mail.slint";
 import { RemoteImages } from "../remote-images.slint";
 import { MessageEvent } from "../message-event.slint";
 import { MailRules } from "../rules.slint";
@@ -44,7 +46,7 @@ import { Invitation } from "../invitation.slint";
 import { InvitationCard } from "../components/invitation-card.slint";
 import { MessageSource } from "../message-source.slint";
 import { FormCard } from "../components/form-card.slint";
-import { FormTitle, Icons, PopoverSurface, PressSurface } from "../look.slint";
+import { FocusRing, FormTitle, Icons, PopoverSurface, PressSurface } from "../look.slint";
 import { FormAnswers } from "../look-parts.slint";
 
 component ReaderControl inherits ToolbarIconButton {
@@ -256,30 +258,212 @@ component MessageLoadingSkeleton inherits Rectangle {
     }
 }
 
-// One line of a message's details: what it is, and each person or date.
+// The menu of someone a message is from or to: saving them as a contact,
+// or opening their contact once they are saved, then copying their address.
+component PersonMenu {
+    in property <string> name;
+    in property <string> address;
+    // Their address in the message, where `address` is how the header shows
+    // it, such as with an international domain in its own letters.
+    in property <string> contact-address: root.address;
+    // Whether it offers to save them, and whether a contact has them.
+    in property <bool> offered;
+    in property <bool> saved;
+    // On a phone, where the entries take a finger's size.
+    in property <bool> compact;
+    callback copy-text(string);
+    // Contacts shows their contact.
+    callback contact-opened();
+
+    width: 0px;
+    height: 0px;
+
+    public function open-below(x: length, y: length, width: length, height: length, keyboard: bool) {
+        menu.open-below(x, y, width, height, keyboard);
+    }
+
+    public function open-at(x: length, y: length, keyboard: bool) {
+        menu.open-at(x, y, keyboard);
+    }
+
+    menu := PopupMenu {
+        label: root.address;
+        compact: root.compact;
+        entries: [
+            { id: "contact", title: root.saved ? @tr("Open in contacts") : @tr("Add to contacts"), hidden: !root.offered },
+            { id: "address", title: @tr("Copy email address"), group: 1 },
+            { id: "mailbox", title: @tr("Copy name and email address"), group: 1 },
+        ];
+        activated(id, index) => {
+            if id == "contact" {
+                if root.saved {
+                    SenderContact.open(root.contact-address);
+                    root.contact-opened();
+                } else {
+                    SenderContact.add(root.name, root.contact-address);
+                }
+                return;
+            }
+            root.copy-text(id == "address" ? root.contact-address : EmailReader.mailbox-text(root.name, root.contact-address));
+        }
+    }
+}
+
+// Someone in a message's details. A click on them, a right-click or a long
+// press on a phone opens their menu, as the sender's name does in the
+// header, and so do Enter and Space.
+component MessageDetailPerson inherits FocusVisibleScope {
+    in property <MessagePerson> person;
+    in property <color> color;
+    in property <bool> compact: false;
+    // Their menu under them, as a click or the keyboard opens it, with the
+    // first entry highlighted from the keyboard.
+    callback open-menu-below(x: length, y: length, width: length, height: length, keyboard: bool);
+    // Their menu at a point of the window, as a right-click or a long press
+    // opens it.
+    callback open-menu-at(x: length, y: length);
+
+    private property <bool> touch-pending: false;
+    private property <bool> long-pressed: false;
+    private property <length> touch-x: 0px;
+    private property <length> touch-y: 0px;
+    // As far as the text reaches, so the space after a short name is not
+    // them.
+    private property <length> text-width: min(label.preferred-width, root.width);
+
+    // A finger's height on a phone.
+    preferred-height: root.compact ? max(label.preferred-height, LayoutMetrics.touch-target) : label.preferred-height;
+    min-height: self.preferred-height;
+    focus-on-tab-navigation: true;
+    accessible-role: button;
+    accessible-label: @tr("Actions for {}", root.person.text);
+    accessible-action-default => { root.open-below(true); }
+    key-pressed(event) => {
+        if event.text == Key.Return || event.text == Key.Space {
+            root.open-below(true);
+            return accept;
+        }
+        reject
+    }
+
+    function open-below(keyboard: bool) {
+        root.open-menu-below(hit.absolute-position.x, hit.absolute-position.y, hit.width, hit.height, keyboard);
+    }
+
+    Timer {
+        interval: 550ms;
+        running: root.touch-pending;
+        triggered => {
+            root.touch-pending = false;
+            root.long-pressed = true;
+            root.open-menu-at(hit.absolute-position.x + root.touch-x, hit.absolute-position.y + root.touch-y);
+        }
+    }
+
+    Rectangle {
+        x: -4px;
+        width: root.text-width + 8px;
+        border-radius: LayoutMetrics.small-radius;
+        background: hit.has-hover ? AppTheme.popover-hover : transparent;
+    }
+    label := Text {
+        width: root.width;
+        height: root.height;
+        text: root.person.text;
+        color: root.color;
+        font-size: TypeScale.secondary;
+        vertical-alignment: center;
+        wrap: word-wrap;
+        accessible-role: none;
+    }
+    if root.focus-visible : FocusRing {
+        x: -4px - LayoutMetrics.focus-ring-width;
+        radius: LayoutMetrics.small-radius;
+        around-width: root.text-width + 8px;
+        around-height: root.height;
+    }
+    hit := TouchArea {
+        x: 0px;
+        width: root.text-width;
+        mouse-cursor: pointer;
+        clicked => {
+            if root.long-pressed {
+                root.long-pressed = false;
+                return;
+            }
+            root.focus();
+            root.pointer-activated();
+            root.open-below(false);
+        }
+        pointer-event(event) => {
+            if event.button == PointerEventButton.right && event.kind == PointerEventKind.down {
+                root.open-menu-at(self.absolute-position.x + self.mouse-x, self.absolute-position.y + self.mouse-y);
+            } else if root.compact {
+                if event.kind == PointerEventKind.down && event.button == PointerEventButton.left {
+                    root.long-pressed = false;
+                    root.touch-x = self.mouse-x;
+                    root.touch-y = self.mouse-y;
+                    root.touch-pending = true;
+                } else if event.kind == PointerEventKind.move && root.touch-pending
+                    && (abs(self.mouse-x - root.touch-x) > 8px || abs(self.mouse-y - root.touch-y) > 8px)
+                {
+                    root.touch-pending = false;
+                } else if event.kind == PointerEventKind.up || event.kind == PointerEventKind.cancel {
+                    root.touch-pending = false;
+                }
+            }
+        }
+    }
+}
+
+// One line of a message's details: what it is, then each person, whose
+// menu a click opens, or the date.
 component MessageDetailRow inherits HorizontalLayout {
     in property <string> label;
+    in property <[MessagePerson]> people;
     // The width of the labels' column, which every row shares.
     in property <length> label-width;
     in property <[string]> values;
+    in property <string> text;
     in property <color> label-color;
     in property <color> value-color;
     in property <bool> compact: false;
+    // The menu of the person at `index`.
+    callback open-menu-below(index: int, x: length, y: length, width: length, height: length, keyboard: bool);
+    callback open-menu-at(index: int, x: length, y: length);
     spacing: 12px;
 
-    Text {
-        width: root.label-width;
-        text: root.label;
-        color: root.label-color;
-        font-size: TypeScale.secondary;
-        wrap: word-wrap;
-        vertical-alignment: top;
+    VerticalLayout {
+        // Level with the first person, whom a phone makes taller.
+        padding-top: root.compact && root.people.length > 0
+            ? max(0px, (LayoutMetrics.touch-target - row-label.preferred-height) / 2) : 0px;
+        row-label := Text {
+            width: root.label-width;
+            text: root.label;
+            color: root.label-color;
+            font-size: TypeScale.secondary;
+            wrap: word-wrap;
+            vertical-alignment: top;
+        }
     }
     VerticalLayout {
         horizontal-stretch: 1;
         spacing: 3px;
+        for person[index] in root.people : MessageDetailPerson {
+            person: person;
+            color: root.value-color;
+            compact: root.compact;
+            open-menu-below(x, y, width, height, keyboard) => { root.open-menu-below(index, x, y, width, height, keyboard); }
+            open-menu-at(x, y) => { root.open-menu-at(index, x, y); }
+        }
         for value in root.values : SelectableText {
             text: value;
+            color: root.value-color;
+            font-size: TypeScale.secondary;
+            compact: root.compact;
+        }
+        if root.text != "" : SelectableText {
+            text: root.text;
             color: root.value-color;
             font-size: TypeScale.secondary;
             compact: root.compact;
@@ -378,11 +562,12 @@ component SourceBar {
     }
 }
 
-// A message's details, which its header opens: who it's from and to, and
-// when. They open under the line they describe, or over the header when they
-// don't fit there and it has more room over it, as the menus do. Taller than
-// the room, as a long list of recipients can be, they scroll, 8px clear of its
-// end. A plain root, so Slint builds them once and not into each header.
+// A message's details, which its header opens: who it's from and to, each
+// with their menu, and when. They open under the line they describe, or over
+// the header when they don't fit there and it has more room over it, as the
+// menus do. Taller than the room, as a long list of recipients can be, they
+// scroll, 8px clear of its end. A plain root, so Slint builds them once and
+// not into each header.
 component MessageDetailsPopup {
     in property <MessageDetails> details;
     // Where the details start across the header, and how far under its top.
@@ -392,9 +577,17 @@ component MessageDetailsPopup {
     in property <color> heading;
     in property <color> secondary-text;
     in property <bool> compact: false;
+    callback copy-text(string);
 
     private property <length> room-below: PopupMenuSpace.bottom - root.absolute-position.y - root.top;
     private property <length> room-above: root.absolute-position.y - 4px - PopupMenuSpace.covered-top;
+    // The person whose menu is open, as the details list them now, so the
+    // menu follows them being saved: the sender in row 0, else the one at
+    // `menu-index` among the To (row 1) or Cc (row 2) people.
+    private property <int> menu-row;
+    private property <int> menu-index;
+    private property <MessagePerson> menu-person: root.menu-row == 1 ? root.details.to[root.menu-index]
+        : root.menu-row == 2 ? root.details.cc[root.menu-index] : root.details.from;
 
     public function open() {
         popup.show();
@@ -416,6 +609,19 @@ component MessageDetailsPopup {
         width: min(460px, max(240px, root.width - self.x - 8px));
         height: root.fitted-height(rows.preferred-height + 2px);
         close-policy: close-on-click-outside;
+
+        // The menu of someone in the details, which only the popup reaches.
+        function open-menu-below(row: int, index: int, x: length, y: length, width: length, height: length, keyboard: bool) {
+            root.menu-row = row;
+            root.menu-index = index;
+            person-menu.open-below(x, y, width, height, keyboard);
+        }
+
+        function open-menu-at(row: int, index: int, x: length, y: length) {
+            root.menu-row = row;
+            root.menu-index = index;
+            person-menu.open-at(x, y, false);
+        }
 
         card := PopoverSurface {
             // The labels line up in one column, as wide as the widest that
@@ -458,26 +664,32 @@ component MessageDetailsPopup {
                     MessageDetailRow {
                         label: from-label.text;
                         label-width: card.label-width;
-                        values: [root.details.from];
+                        people: [root.details.from];
                         label-color: root.secondary-text;
                         value-color: root.heading;
                         compact: root.compact;
+                        open-menu-below(index, x, y, width, height, keyboard) => { popup.open-menu-below(0, index, x, y, width, height, keyboard); }
+                        open-menu-at(index, x, y) => { popup.open-menu-at(0, index, x, y); }
                     }
                     if root.details.to.length > 0 : MessageDetailRow {
                         label: to-label.text;
                         label-width: card.label-width;
-                        values: root.details.to;
+                        people: root.details.to;
                         label-color: root.secondary-text;
                         value-color: root.heading;
                         compact: root.compact;
+                        open-menu-below(index, x, y, width, height, keyboard) => { popup.open-menu-below(1, index, x, y, width, height, keyboard); }
+                        open-menu-at(index, x, y) => { popup.open-menu-at(1, index, x, y); }
                     }
                     if root.details.cc.length > 0 : MessageDetailRow {
                         label: cc-label.text;
                         label-width: card.label-width;
-                        values: root.details.cc;
+                        people: root.details.cc;
                         label-color: root.secondary-text;
                         value-color: root.heading;
                         compact: root.compact;
+                        open-menu-below(index, x, y, width, height, keyboard) => { popup.open-menu-below(2, index, x, y, width, height, keyboard); }
+                        open-menu-at(index, x, y) => { popup.open-menu-at(2, index, x, y); }
                     }
                     if root.details.reply_to.length > 0 : MessageDetailRow {
                         label: reply-to-label.text;
@@ -490,13 +702,25 @@ component MessageDetailsPopup {
                     MessageDetailRow {
                         label: date-label.text;
                         label-width: card.label-width;
-                        values: [root.details.date];
+                        text: root.details.date;
                         label-color: root.secondary-text;
                         value-color: root.heading;
                         compact: root.compact;
                     }
                 }
             }
+        }
+
+        // In the details, so it opens over them and they stay open under it.
+        person-menu := PersonMenu {
+            name: root.menu-person.name;
+            address: root.menu-person.address;
+            offered: root.menu-person.offered;
+            saved: root.menu-person.saved;
+            compact: root.compact;
+            copy-text(text) => { root.copy-text(text); }
+            // Contacts takes the reader's place.
+            contact-opened => { popup.close(); }
         }
     }
 }
@@ -561,7 +785,7 @@ component ThreadMessageHeader inherits Rectangle {
     accessible-role: button;
     accessible-enabled: root.thread-interactive || root.selected;
     accessible-label: @tr("Message from {}", root.outgoing ? @tr("You") : root.sender)
-        + ", " + (root.body-pending ? @tr("Loading message…") : root.preview);
+        + (root.body-pending ? ", " + @tr("Loading message…") : root.preview == "" ? "" : ", " + root.preview);
     accessible-description: root.selected ? @tr("Show who it was sent to") : "";
     accessible-action-default => { root.activate(); }
 
@@ -574,7 +798,28 @@ component ThreadMessageHeader inherits Rectangle {
         }
     }
 
-    Avatar {
+    // Whether a point of the header is on the sender: their picture, or the
+    // name as far as it reaches.
+    pure function on-sender(x: length, y: length) -> bool {
+        let on-avatar = root.show-avatar
+            && x >= sender-avatar.x && x < sender-avatar.x + sender-avatar.width
+            && y >= sender-avatar.y && y < sender-avatar.y + sender-avatar.height;
+        let on-name = x >= sender-label.x && x < sender-label.x + min(sender-label.preferred-width, sender-label.width)
+            && y >= sender-label.y && y < sender-label.y + sender-label.height;
+        return on-avatar || on-name;
+    }
+
+    // The open message's sender menu, under their name.
+    function open-sender-menu(keyboard: bool) {
+        address-menu.open-below(
+            sender-label.absolute-position.x,
+            sender-label.absolute-position.y,
+            min(sender-label.preferred-width, sender-label.width),
+            sender-label.height,
+            keyboard);
+    }
+
+    sender-avatar := Avatar {
         visible: root.show-avatar;
         x: 16px;
         y: (parent.height - self.height) / 2;
@@ -726,6 +971,56 @@ component ThreadMessageHeader inherits Rectangle {
         }
     }
 
+    // Keep the pointer hit area shared, with distinct keyboard targets.
+    // Tab goes to the name first, which is above the line under it. Screen
+    // readers reach the open message's sender menu from the name, as a click on
+    // it does.
+    if root.selected && root.address != "" : sender-focus := FocusVisibleScope {
+        x: sender-label.x;
+        y: sender-label.y;
+        width: min(sender-label.preferred-width, sender-label.width);
+        height: sender-label.height;
+        accessible-role: button;
+        focus-on-tab-navigation: true;
+        key-pressed(event) => {
+            if event.text == Key.Return || event.text == Key.Space {
+                root.open-sender-menu(true);
+                return accept;
+            }
+            reject
+        }
+        if sender-focus.focus-visible : FocusRing {
+            radius: LayoutMetrics.small-radius;
+            around-width: parent.width;
+            around-height: parent.height;
+        }
+        accessible-label: @tr("Actions for {}", sender-label.text);
+        accessible-action-default => { root.open-sender-menu(true); }
+    }
+
+    if root.selected : details-focus := FocusVisibleScope {
+        x: detail-line.x;
+        y: detail-line.y;
+        width: detail-line.width;
+        height: detail-line.height;
+        focus-on-tab-navigation: true;
+        accessible-role: button;
+        accessible-label: @tr("Show who it was sent to");
+        accessible-action-default => { root.activate(); }
+        key-pressed(event) => {
+            if event.text == Key.Return || event.text == Key.Space {
+                root.activate();
+                return accept;
+            }
+            reject
+        }
+        if details-focus.focus-visible : FocusRing {
+            radius: LayoutMetrics.small-radius;
+            around-width: parent.width;
+            around-height: parent.height;
+        }
+    }
+
     header-hit := TouchArea {
         // Also on for the right-click menu of a header that can't be opened.
         enabled: root.thread-interactive || root.selected || root.address != "";
@@ -733,6 +1028,12 @@ component ThreadMessageHeader inherits Rectangle {
         clicked => {
             if root.address-long-pressed {
                 root.address-long-pressed = false;
+                return;
+            }
+            // On the open message, the sender's picture and name open their
+            // menu, and the rest of the header its details.
+            if root.selected && root.address != "" && root.on-sender(self.mouse-x, self.mouse-y) {
+                root.open-sender-menu(false);
                 return;
             }
             if root.thread-interactive || root.selected {
@@ -761,15 +1062,15 @@ component ThreadMessageHeader inherits Rectangle {
         }
     }
 
-    address-menu := PopupMenu {
-        label: root.address;
-        entries: [
-            { id: "address", title: @tr("Copy email address") },
-            { id: "mailbox", title: @tr("Copy name and email address") },
-        ];
-        activated(id, index) => {
-            root.copy-text(id == "address" ? root.address : EmailReader.mailbox-text(root.sender, root.address));
-        }
+    address-menu := PersonMenu {
+        name: root.sender;
+        address: root.address;
+        contact-address: root.selected ? root.details.from.address : root.address;
+        // The open message's sender, whom SenderContact is about.
+        offered: root.selected && SenderContact.available;
+        saved: SenderContact.saved;
+        compact: root.compact;
+        copy-text(text) => { root.copy-text(text); }
     }
 
     if root.can-collapse : ToolbarIconButton {
@@ -795,6 +1096,7 @@ component ThreadMessageHeader inherits Rectangle {
         heading: root.heading;
         secondary-text: root.secondary-text;
         compact: root.compact;
+        copy-text(text) => { root.copy-text(text); }
     }
 }
 
@@ -895,10 +1197,26 @@ export component MailReadingPane inherits FocusScope {
     private property <bool> menu-draft: root.selected_is_draft;
     private property <bool> menu-local: LocalMailUi.selected && !root.selected_is_draft;
     private property <bool> menu-send-off: root.menu-local && !LocalMailUi.can-send;
+    // Wide enough in a pointer layout for a mailing list's address and its key.
+    private property <length> menu-width: root.compact ? 360px : 560px;
+    // How wide that title can be, beside the row's icon, padding and key.
+    private property <length> reply-list-width: root.menu-width - 2px - 2 * MenuMetrics.side
+        - MenuMetrics.title-x-marked - MenuMetrics.end-inset
+        - (root.compact || reply-list-key-probe.text == "" ? 0px : MenuMetrics.gap + reply-list-key-probe.preferred-width);
+    // The room for the address in it, as `email-within` counts it, 0.22 of
+    // the text's size at most for each. The longest translation of "Reply to"
+    // takes 36.
+    private property <length> menu-text: TypeScale.body;
+    private property <int> reply-list-room: max(0, floor(root.reply-list-width / root.menu-text / 0.22) - 36);
+    // A title that is too wide even so would lose the end of the domain, so
+    // the entry has its plain name then. The composer's To names the address.
+    private property <string> reply-list-title: reply-list-probe.preferred-width <= root.reply-list-width
+        ? reply-list-probe.text : @tr("Reply to list");
     private property <[PopupMenuEntry]> message-menu-entries: [
         { id: "edit_draft", title: @tr("Continue editing"), icon: Icons.compose, hidden: !root.menu-draft },
         { id: "reply", title: @tr("Reply"), icon: Icons.reply, shortcut: Shortcuts.menu-text(Shortcuts.reply), hidden: root.menu-draft, disabled: root.menu-send-off },
         { id: "reply_all", title: @tr("Reply all"), icon: Icons.reply-all, shortcut: Shortcuts.menu-text(Shortcuts.reply-all), hidden: root.menu-draft, disabled: root.menu-send-off },
+        { id: "reply_list", title: root.reply-list-title, icon: Icons.reply-all, shortcut: Shortcuts.menu-text(Shortcuts.reply-list), hidden: root.menu-draft || EmailReader.reply-list == "", disabled: root.menu-send-off },
         { id: "forward", title: @tr("Forward"), icon: Icons.forward, shortcut: Shortcuts.menu-text(Shortcuts.forward), hidden: root.menu-draft, disabled: root.menu-send-off },
         { id: "forward_attachment", title: @tr("Forward as attachment"), icon: Icons.paperclip, hidden: root.menu-draft, disabled: root.menu-send-off },
         { id: "edit_as_new", title: @tr("Edit as new"), icon: Icons.compose, shortcut: Shortcuts.menu-text(Shortcuts.edit-as-new), hidden: root.menu-draft, disabled: root.menu-send-off },
@@ -925,7 +1243,10 @@ export component MailReadingPane inherits FocusScope {
         { id: "copy", title: @tr("Copy to…"), icon: Icons.copy, shortcut: Shortcuts.menu-text(Shortcuts.copy-to), group: 4, hidden: root.menu-draft },
         { id: "unsubscribe", title: @tr("Unsubscribe…"), icon: Icons.mail-x, group: 5, hidden: root.menu-draft || root.menu-local, disabled: !Unsubscribe.available },
         { id: "spam", title: @tr("Move to spam"), icon: Icons.alert, shortcut: Shortcuts.menu-text(Shortcuts.spam), group: 5, hidden: root.menu-draft || !root.can-spam },
+        { id: "sender_contact", title: SenderContact.saved ? @tr("Open sender in contacts") : @tr("Add sender to contacts"), icon: Icons.contacts, group: 5, hidden: root.menu-draft || !SenderContact.available },
         { id: "block", title: BlockSender.blocked ? @tr("Unblock sender") : @tr("Block sender…"), icon: Icons.ban, group: 5, hidden: root.menu-draft || root.menu-local || !BlockSender.offered, disabled: !BlockSender.available },
+        { id: "ignore", title: IgnoreMail.conversation-ignored ? @tr("Stop ignoring conversation") : @tr("Ignore conversation"), icon: Icons.eye-off, group: 5, hidden: root.menu-draft || root.menu-local },
+        { id: "ignore_replies", title: @tr("Ignore replies to this message"), icon: Icons.eye-off, checkable: true, checked: IgnoreMail.replies-ignored, group: 5, hidden: root.menu-draft || root.menu-local || !IgnoreMail.one-message || IgnoreMail.conversation-ignored },
         { id: "rule", title: @tr("Create rule…"), icon: Icons.list-filter-plus, group: 5, hidden: root.menu-draft || root.menu-local },
         { id: MailLimitsUi.delete-action(root.delete-limits), title: root.delete-limits.deletes_for_good ? @tr("Delete permanently…") : @tr("Move to trash"), icon: Icons.trash, shortcut: Shortcuts.menu-text(Shortcuts.trash), group: 6, destructive: true, hidden: !root.can-delete },
     ];
@@ -1077,6 +1398,18 @@ export component MailReadingPane inherits FocusScope {
     private property <length> thread-sender-height: max(23px, thread-sender-probe.preferred-height);
     private property <length> thread-detail-height: max(24px, thread-detail-probe.preferred-height);
     private property <length> thread-header-height: 17px + root.thread-sender-height + root.thread-detail-height;
+    reply-list-probe := Text {
+        visible: false;
+        text: EmailReader.reply-list == "" ? "" : EmailReader.reply-list-title(root.reply-list-room);
+        font-size: TypeScale.body;
+        font-weight: MenuMetrics.title-weight;
+    }
+    reply-list-key-probe := Text {
+        visible: false;
+        text: Shortcuts.menu-text(Shortcuts.reply-list);
+        font-size: MenuMetrics.key-size;
+        letter-spacing: MenuMetrics.key-tracking;
+    }
     thread-sender-probe := Text { visible: false; text: "Ag"; font-size: TypeScale.body; font-weight: 700; }
     thread-detail-probe := Text { visible: false; text: "Ag"; font-size: TypeScale.secondary; }
     attachment-heading-probe := Text { visible: false; text: "Ag"; font-weight: 600; }
@@ -1311,6 +1644,11 @@ export component MailReadingPane inherits FocusScope {
         enabled: root.compose-keys && Shortcuts.on(shortcut);
         activated => { root.compose_message_action("reply_all"); }
     }
+    for shortcut in Shortcuts.reply-list : KeyBinding {
+        keys: shortcut.keys;
+        enabled: root.compose-keys && EmailReader.reply-list != "" && Shortcuts.on(shortcut);
+        activated => { root.compose_message_action("reply_list"); }
+    }
     for shortcut in Shortcuts.forward : KeyBinding {
         keys: shortcut.keys;
         enabled: root.compose-keys && Shortcuts.on(shortcut);
@@ -1534,7 +1872,7 @@ export component MailReadingPane inherits FocusScope {
             root.touch-pending = false;
             // On an image or a link, a long press offers what to do with it,
             // as a right-click does; on text it selects a word.
-            if EmailReader.context-image != "" || EmailReader.context-link != "" {
+            if EmailReader.context-image != "" || EmailReader.context-image-url != "" || EmailReader.context-link != "" {
                 root.context-by-touch = true;
                 email-context.open-at(email-input.absolute-position.x + root.touch-x * 1px, email-input.absolute-position.y + root.touch-y * 1px, false);
             } else {
@@ -1665,6 +2003,7 @@ export component MailReadingPane inherits FocusScope {
                             align-end: true;
                             compact: root.compact;
                             label: @tr("More message actions");
+                            max-menu-width: root.menu-width;
                             max-menu-height: max(160px, root.height - (root.compact ? LayoutMetrics.compact-header-height : LayoutMetrics.desktop-mail-toolbar-height) - 12px - WindowChrome.end-inset);
                             entries: root.message-menu-entries;
                             activated(action, index) => {
@@ -1680,7 +2019,7 @@ export component MailReadingPane inherits FocusScope {
                                     ReminderUi.remind-open();
                                     return;
                                 }
-                                if action == "edit_draft" || action == "reply" || action == "reply_all" || action == "forward" || action == "forward_attachment" || action == "edit_as_new" {
+                                if action == "edit_draft" || action == "reply" || action == "reply_all" || action == "reply_list" || action == "forward" || action == "forward_attachment" || action == "edit_as_new" {
                                     root.compose_message_action(action);
                                 } else if action == "star" {
                                     root.message_action(root.selected_starred ? "unstar" : "star");
@@ -1698,8 +2037,18 @@ export component MailReadingPane inherits FocusScope {
                                     }
                                 } else if action == "unsubscribe" {
                                     Unsubscribe.start();
+                                } else if action == "sender_contact" {
+                                    if SenderContact.saved {
+                                        SenderContact.open(root.selected_details.from.address);
+                                    } else {
+                                        SenderContact.add(root.selected_sender, root.selected_details.from.address);
+                                    }
                                 } else if action == "block" {
                                     BlockSender.start();
+                                } else if action == "ignore" {
+                                    IgnoreMail.ignore-conversation(!IgnoreMail.conversation-ignored);
+                                } else if action == "ignore_replies" {
+                                    IgnoreMail.ignore-replies(!IgnoreMail.replies-ignored);
                                 } else if action == "rule" {
                                     MailRules.create-from-message();
                                 } else if action == "event" {
@@ -2342,6 +2691,7 @@ export component MailReadingPane inherits FocusScope {
                                                 secondary-text: root.secondary-text;
                                                 sender-height: root.thread-sender-height;
                                                 detail-height: root.thread-detail-height;
+                                                compact: root.compact;
                                                 copy-text(text) => { root.copy-to-clipboard(text); }
                                             }
 
@@ -2469,6 +2819,15 @@ export component MailReadingPane inherits FocusScope {
                                                     height: root.compact ? 44px : 32px; padding: 0px; padding-left: root.card-notice-padding; spacing: 6px;
                                                     Text { text: @tr("Some images could not be loaded."); overflow: elide; color: root.secondary-text; vertical-alignment: center; horizontal-stretch: 1; }
                                                     ReaderControl { compact: root.compact; icon: Icons.sync; tooltip-text: @tr("Retry images"); clicked => { EmailReader.retry-images(); } }
+                                                }
+                                                if EmailReader.limited-images > 0 && !root.alternate-body-active : HorizontalLayout {
+                                                    padding-left: root.card-notice-padding;
+                                                    padding-right: root.card-notice-padding;
+                                                    Text {
+                                                        height: self.preferred-height;
+                                                        text: @tr("Some images can't be shown here because of their size or number."); wrap: word-wrap; color: root.secondary-text; font-size: TypeScale.secondary;
+                                                        accessible-role: text;
+                                                    }
                                                 }
                                                 if EmailReader.body-pending && EmailReader.body-failure == "" : HorizontalBox {
                                                     height: root.compact ? 44px : 32px; padding: 0px; padding-left: root.card-notice-padding; spacing: 8px;
@@ -2631,13 +2990,15 @@ export component MailReadingPane inherits FocusScope {
                                                         visible: !root.alternate-body-active;
                                                         x: email-scroll.content-x + missing.x * 1px; y: missing.y * 1px + root.banner-offset;
                                                         width: missing.width * 1px; height: missing.height * 1px;
-                                                        clip: true; accessible-role: image; accessible-label: missing.alt;
+                                                        clip: true; accessible-role: image; accessible-label: missing-text.text;
                                                         Rectangle {
                                                             background: root.control-bg; border-width: 1px; border-color: root.border;
                                                         }
-                                                        Text {
+                                                        missing-text := Text {
                                                             x: 4px; y: 2px; width: max(0px,parent.width - 8px); height: max(0px,parent.height - 4px);
-                                                            text: missing.alt != "" ? missing.alt : missing.state == "loading" ? @tr("Loading image…") : missing.state == "blocked" ? @tr("Blocked image") : missing.state == "limited" ? @tr("Image exceeds limits") : @tr("Image unavailable");
+                                                            // The box has it as its name.
+                                                            accessible-role: none;
+                                                            text: missing.alt != "" ? missing.alt : missing.state == "loading" ? @tr("Loading image…") : missing.state == "blocked" ? @tr("Blocked image") : missing.state == "limited" ? @tr("Image can't be shown here") : @tr("Image unavailable");
                                                             wrap: word-wrap; color: root.secondary-text; font-size: TypeScale.caption;
                                                         }
                                                     }
@@ -2697,6 +3058,7 @@ export component MailReadingPane inherits FocusScope {
                                                                 EmailReader.context-link = EmailReader.link-at(email-input.mouse-x / 1px, email-input.mouse-y / 1px);
                                                                 EmailReader.context-link-text = EmailReader.link-text-at(email-input.mouse-x / 1px, email-input.mouse-y / 1px);
                                                                 EmailReader.context-image = EmailReader.image-at(email-input.mouse-x / 1px, email-input.mouse-y / 1px);
+                                                                EmailReader.context-image-url = EmailReader.missing-image-url-at(email-input.mouse-x / 1px, email-input.mouse-y / 1px);
                                                             }
                                                             if (event.button == PointerEventButton.right && event.kind == PointerEventKind.down) {
                                                                 if root.has_selected {
@@ -2899,8 +3261,8 @@ export component MailReadingPane inherits FocusScope {
                                                     entries: [
                                                         { id: "open-link", title: @tr("Open link"), hidden: EmailReader.context-link == "" },
                                                         { id: "copy-link", title: @tr("Copy link"), hidden: EmailReader.context-link == "" },
-                                                        // A picture in the message, opened or saved like an attachment.
-                                                        { id: "open-image", title: @tr("Open image"), group: 1, hidden: EmailReader.context-image == "" },
+                                                        // A picture opens and saves like an attachment, or opens in the browser.
+                                                        { id: "open-image", title: @tr("Open image"), group: 1, hidden: EmailReader.context-image == "" && EmailReader.context-image-url == "" },
                                                         { id: "save-image", title: @tr("Save image"), group: 1, hidden: EmailReader.context-image == "" },
                                                         { id: "copy-selection", title: @tr("Copy selected text"), group: 2, disabled: !root.has_selection, hidden: root.context-by-touch },
                                                         { id: "copy-rich", title: @tr("Copy formatted selection"), group: 2, disabled: !root.has_selection, hidden: root.context-by-touch },
@@ -2923,7 +3285,11 @@ export component MailReadingPane inherits FocusScope {
                                                         } else if id == "copy-link" {
                                                             root.copy-to-clipboard(EmailReader.context-link);
                                                         } else if id == "open-image" {
-                                                            MailAttachments.command("preview", EmailReader.context-image);
+                                                            if EmailReader.context-image != "" {
+                                                                MailAttachments.command("preview", EmailReader.context-image);
+                                                            } else {
+                                                                EmailReader.open-link(EmailReader.context-image-url, "");
+                                                            }
                                                         } else if id == "save-image" {
                                                             MailAttachments.command("download", EmailReader.context-image);
                                                         } else if id == "copy-selection" {

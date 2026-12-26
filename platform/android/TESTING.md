@@ -163,6 +163,12 @@ Record the APK version, Android version and test results before closing #64.
 If Google authorization still fails, preserve the provider's error separately
 from JNI linkage failures; never include access tokens or mailbox data in logs.
 
+## Reading the log
+
+`adb logcat -s flectar-mail` shows the app's log. A debug build writes the
+app's own messages in full. For those of a library, add it to `OWN_CRATES` in
+`src/app_log.rs`.
+
 ## OAuth configuration and issue #65
 
 Preview builds may omit either `FLECTAR_GOOGLE_ANDROID_CLIENT_ID` or

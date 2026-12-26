@@ -312,9 +312,7 @@ impl Controller {
             app.global::<MailRules>().invoke_leave();
             return;
         }
-        let target = crate::reader_host::row(&self.state, reader)
-            .as_ref()
-            .and_then(crate::mail::MailTarget::of);
+        let target = crate::reader_host::shown_target(&self.state, reader);
         let core = self.state.borrow().core.clone();
         let (Some(core), Some(target)) = (core, target) else {
             return;

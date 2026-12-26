@@ -189,11 +189,16 @@ async fn undo_moves_nothing_when_two_messages_match() {
         ]
     );
     assert_eq!(fixture.failed().await, 1);
-    let told = fixture
-        .events()
-        .into_iter()
+    let events = fixture.events();
+    let told = events
+        .iter()
         .any(|event| matches!(event, CoreEvent::ActionState { state, .. } if state == "failed"));
     assert!(told, "the app hears that Undo failed");
+    let why = events.into_iter().find_map(|event| match event {
+        CoreEvent::ChangeFailed { why, .. } => Some(why),
+        _ => None,
+    });
+    assert_eq!(why, Some(crate::events::ChangeFailure::MovedOn));
 }
 
 /// One that was here before the move isn't the message that moved, however

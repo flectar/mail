@@ -115,10 +115,16 @@ fn flag_of(action: &PendingAction) -> Option<(String, bool)> {
         "mark_unread" => ("\\Seen".into(), false),
         "star" => ("\\Flagged".into(), true),
         "unstar" => ("\\Flagged".into(), false),
-        "add_label" => (keyword()?, true),
-        "remove_label" => (keyword()?, false),
+        "add_label" | "set_keyword" => (keyword()?, true),
+        "remove_label" | "clear_keyword" => (keyword()?, false),
         _ => return None,
     })
+}
+
+/// Whether the open folder `selected` keeps `flag`, where that is a keyword of
+/// ours to set. Without a place there `$muted` stays this device's.
+pub(super) fn takes_keyword(selected: &imap::SelectedFolder, flag: &str) -> bool {
+    !crate::ignored_mail::KEYWORDS.contains(&flag) || selected.keeps_keyword(flag)
 }
 
 /// Plans the changes at the front of the queue, up to an action of another
@@ -304,6 +310,13 @@ impl OnImap<'_> {
         for ((change, tries), mail) in changes {
             if self.turn.is_over() {
                 return Ok(());
+            }
+            if let Change::Flag { name, .. } = &change
+                && !takes_keyword(&selected, name)
+            {
+                let mail = self.turn.claim(mail).await?;
+                self.turn.done(actions_of(mail)).await?;
+                continue;
             }
             if numbered && self.takes_many(&change).await? {
                 self.change(&folder, &change, tries, mail).await?;

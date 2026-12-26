@@ -136,6 +136,13 @@ separated by commas, such as an event's attendees. It looks like a text field
 and wraps the addresses onto more lines as they grow, up to five, then scrolls
 to the caret. Return doesn't start a new line.
 
+**Text menu** (`TextMenu` in `text-menu.slint`) is the menu of these fields, of
+the recipient row, the composer's subject and an event's description, with Cut,
+Copy, Paste and Select all. A right click opens it, and the Menu key and
+Shift+F10 open it under the cursor. A password can be pasted but not copied.
+The menu has the focus while it is open. A field's `has-focus` stays true
+meanwhile, so it keeps its focus ring and doesn't save or make a chip yet.
+
 **Recipient row** (`RecipientRow` in `composer-controls.slint`) is the
 composer's To, Cc and Bcc. Each address is a chip that shows the person's name
 when it has one, and a chip that isn't an email address takes the destructive
@@ -1232,13 +1239,15 @@ The program has 121,896,960 bytes of them and the look's library 121,782,272.
 The README shows each look on the system it is made for, since a look's font,
 its icons and the ground of its window may be that system's own.
 
-Ten pictures are made as photographs of the released app, which the system takes
-from its own screen with its own wallpaper behind the window. Windows 11 takes the
-Windows-style look's and `frameless/windows-*`, and macOS takes the
-Apple-style look's, `frameless/macos-*`, `desktop-light` and `desktop-dark`. Only
-the desktop around the window is cut away, and on Windows the thin border the
-system draws around it. No color is changed and nothing is scaled. Remote images
-are switched on for the pictures, which the app leaves off at first.
+Twelve pictures are made as photographs of the released app, which the system
+takes from its own screen. Windows 11 takes the Windows-style look's and
+`frameless/windows-*`, macOS takes the Apple-style look's, `frameless/macos-*`,
+`desktop-light` and `desktop-dark`, and an iPhone takes
+`looks/apple-mobile-*`. On a computer the system's own wallpaper is behind the
+window. Only the desktop around the window is cut away, and on Windows the thin
+border the system draws around it. No color is changed and nothing is scaled.
+Remote images are switched on for the pictures, which the app leaves off at
+first. `FLECTAR_LOOK` names the look, which people choose in Settings.
 
 GitHub's machines have no screen of high resolution, so the script adds one. On a
 Mac it also shows macOS's own wallpaper file in a window under all others where
@@ -1246,29 +1255,39 @@ macOS leaves it off, and sets transparency, motion and scroll bars as on a new
 Mac. On Windows it has Mica drawn without a graphics card. The clock stands at the
 demo mail's day.
 
+The iPhone is Apple's simulator. The released iPhone package runs on a real
+iPhone only, so the simulator gets the same version built for it from the
+release's tag, with nothing changed in it. It is built without the app's Google
+and Microsoft registrations, which only a release gets. It is optimized less,
+which no picture shows. The app has the permission for notifications beforehand,
+since iOS would otherwise ask for it in front of the list. simctl takes the
+photograph with the round corners and the black island of the iPhone's display.
+
 `scripts/photographs/photograph.py` takes them. It starts a small mail
 server with the demo mailbox on the same machine, and the app fetches its mail
 from there. It deletes the app's data on the machine first, so it runs only on
 GitHub's. The Photographs workflow starts it for a release when asked to, with
 the release's tag:
 
-1. Run it once the release is out: `gh workflow run photographs.yml -f tag=v0.1.0-beta.2`.
+1. Run it once the release is out:
+   `gh workflow run photographs.yml -f tag=v0.1.0-beta.2`. Windows and macOS
+   take minutes. The iPhone's app is compiled first, which takes about two
+   hours.
 2. Look at every picture closely, and at the uncut photographs in `screens`.
 3. Make the files smaller without loss, with `oxipng -o 4`, and copy what is in
    `pictures` over `resources/screenshots`.
 
 What a system needs for this is in a module of its own beside the script, such
-as `windows.py` and `mac.py`. The script's first lines say what each of its
-functions does.
+as `windows.py`, `mac.py` and `iphone.py`. The script's first lines say what
+each of its functions does.
 
 `scripts/generate-look-screenshots.sh` draws the pictures of the other looks
 offscreen, from the app's real window and the fixture of the other screenshots
-(`src/screenshot_looks.rs`): Omarchy's and the Material-style look's on Linux
-and the Apple-style look's on macOS. The Look screenshots workflow runs it on a
-machine of each when asked to, and the pictures in its artifacts go in
-`resources/screenshots/looks`. `apple-light.png` and `apple-dark.png` there are
-still drawn ones, until a release's photographs take their place. Don't copy new
-drawn ones over the photographs.
+(`src/screenshot_looks.rs`): Omarchy's and the Material-style look's, both on
+Linux. The Look screenshots workflow runs it when asked to, and the pictures in
+its artifacts go in `resources/screenshots/looks`. `apple-light.png` and
+`apple-dark.png` there are still drawn ones, until a release's photographs take
+their place.
 
 ### Keeping a face free
 

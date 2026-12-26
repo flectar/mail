@@ -3,6 +3,7 @@
 //! passwords go to the keyring under their connection, Google and Microsoft
 //! ride the account's OAuth tokens.
 
+use crate::caldav::lies_in;
 use crate::error::Result;
 use crate::models::{Calendar, CalendarConnection, CalendarConnectionKind, now_ms};
 use rusqlite::{Connection, OptionalExtension, Row, params};
@@ -473,10 +474,15 @@ pub fn take_up_listed(
     for found in listed {
         let identity = crate::caldav::collection_identity(&found.url);
         if let Some(calendar) = known.get(&identity) {
-            if calendar.connection_id == connection.id
-                && found.display_name.is_some()
-                && found.display_name != calendar.display_name
-            {
+            if calendar.connection_id != connection.id {
+                continue;
+            }
+            let whose = crate::caldav::discovery::Rights {
+                writable: None,
+                ..found.rights
+            };
+            changed |= set_calendar_rights(conn, calendar.id, whose)?;
+            if found.display_name.is_some() && found.display_name != calendar.display_name {
                 conn.execute(
                     "UPDATE calendars SET display_name = ?2 WHERE id = ?1",
                     params![calendar.id, found.display_name],
@@ -510,6 +516,66 @@ fn is_current(conn: &Connection, connection: &ConnectionConfig) -> Result<bool> 
     Ok(get_connection(conn, connection.id)?.is_some_and(|now| {
         now.base_url == connection.base_url && now.home_set_url == connection.home_set_url
     }))
+}
+
+/// Have `connection` keep the home set at `home` instead of the one it has.
+/// When the server says it is the user's own, `is_own`, the default calendar
+/// goes there too (see [`leave_home_set`]). False, with nothing changed, when
+/// the connection was changed or removed meanwhile.
+pub fn set_home_set(
+    conn: &Connection,
+    connection: &ConnectionConfig,
+    home: &str,
+    is_own: bool,
+) -> Result<bool> {
+    if !is_current(conn, connection)? {
+        return Ok(false);
+    }
+    conn.execute(
+        "UPDATE calendar_connections SET home_set_url = ?2 WHERE id = ?1",
+        params![connection.id, home],
+    )?;
+    if is_own && let Some(before) = &connection.home_set_url {
+        let connection = ConnectionConfig {
+            home_set_url: Some(home.to_owned()),
+            ..connection.clone()
+        };
+        leave_home_set(conn, &connection, before)?;
+    }
+    Ok(true)
+}
+
+/// Take the default from a calendar in the home set `before`, which
+/// `connection` kept until it found the user's own, and give it to the first
+/// calendar there that takes events. The user could choose only among
+/// somebody else's calendars, so theirs was no choice against their own.
+pub fn leave_home_set(
+    conn: &Connection,
+    connection: &ConnectionConfig,
+    before: &str,
+) -> Result<()> {
+    let home = connection.home_set_url.as_deref().unwrap_or_default();
+    let calendars = connection_calendars(conn, connection.id)?;
+    let leaves = calendars.iter().any(|calendar| {
+        calendar.is_default && lies_in(&calendar.url, before) && !lies_in(&calendar.url, home)
+    });
+    if !leaves {
+        return Ok(());
+    }
+    conn.execute(
+        "UPDATE calendars SET is_default = 0 WHERE account_id = ?1",
+        params![connection.account_id],
+    )?;
+    let first = own_calendars(conn, connection.account_id)?
+        .into_iter()
+        .map(|(calendar, _)| calendar)
+        .filter(|calendar| calendar.connection_id == connection.id)
+        .min_by_key(|calendar| (!calendar.enabled, calendar.id));
+    ensure_default_calendar(
+        conn,
+        connection.account_id,
+        first.map(|calendar| calendar.id),
+    )
 }
 
 /// The events of the calendars `calendars`.
@@ -686,9 +752,20 @@ pub fn retain_calendars(
 /// invitation's state, tombstones included) and edits that never reached
 /// the server, to a whole event or to one occurrence of a series, which
 /// become events of the user's own here, to edit or delete, or conflict
-/// copies when another calendar of the account has the event. Detached rows
-/// are no longer pending, so they cannot surface in another calendar.
+/// copies when another calendar of the account has the event. These are no
+/// account's, as an event made without one is: with an account, their next
+/// edit would go to its default calendar.
 pub fn forget_calendar(conn: &Connection, calendar_id: i64) -> Result<()> {
+    let Some(account_id) = conn
+        .query_row(
+            "SELECT account_id FROM calendars WHERE id = ?1",
+            params![calendar_id],
+            |row| row.get::<_, i64>(0),
+        )
+        .optional()?
+    else {
+        return Ok(());
+    };
     let occurrences = conn
         .prepare(
             "SELECT a.id FROM pending_actions a
@@ -708,16 +785,16 @@ pub fn forget_calendar(conn: &Connection, calendar_id: i64) -> Result<()> {
         .prepare(
             "UPDATE calendar_events
          SET calendar_id = NULL, caldav_href = NULL, etag = NULL, dirty = 0, edited_fields = 0,
-             server_raw = NULL, is_local = 1, message_id = NULL
+             server_raw = NULL, is_local = 1, message_id = NULL, account_id = 0
          WHERE calendar_id = ?1 AND deleted = 0
            AND ((dirty = 1 AND (message_id IS NULL OR is_local = 1 OR edited_fields <> 0))
                 OR id IN (SELECT json_extract(payload, '$.eventId') FROM pending_actions
                           WHERE kind = 'cal_occurrence' AND state IN ('pending', 'inflight')
                             AND json_extract(payload, '$.change') IS NOT NULL))
-         RETURNING account_id, ical_uid",
+         RETURNING ical_uid",
         )?
-        .query_map(params![calendar_id], |row| Ok((row.get(0)?, row.get(1)?)))?
-        .collect::<rusqlite::Result<Vec<(i64, String)>>>()?;
+        .query_map(params![calendar_id], |row| row.get(0))?
+        .collect::<rusqlite::Result<Vec<String>>>()?;
     conn.execute(
         "UPDATE calendar_events
          SET calendar_id = NULL, caldav_href = NULL, etag = NULL, dirty = 0, edited_fields = 0,
@@ -734,7 +811,7 @@ pub fn forget_calendar(conn: &Connection, calendar_id: i64) -> Result<()> {
         conn.execute("DELETE FROM pending_actions WHERE id = ?1", params![id])?;
     }
     conn.execute("DELETE FROM calendars WHERE id = ?1", params![calendar_id])?;
-    for (account_id, uid) in kept {
+    for uid in kept {
         let elsewhere: bool = conn.query_row(
             "SELECT EXISTS (SELECT 1 FROM calendar_events
                             WHERE account_id = ?1 AND ical_uid = ?2 AND calendar_id IS NOT NULL)",
@@ -762,7 +839,8 @@ pub fn hand_over_calendar(conn: &Connection, calendar_id: i64, to: i64) -> Resul
         "UPDATE calendar_events
          SET calendar_id = NULL, caldav_href = NULL, etag = NULL, dirty = 0, edited_fields = 0,
              server_raw = NULL,
-             is_local = CASE WHEN message_id IS NULL THEN 1 ELSE is_local END
+             is_local = CASE WHEN message_id IS NULL THEN 1 ELSE is_local END,
+             account_id = CASE WHEN message_id IS NULL THEN 0 ELSE account_id END
          WHERE calendar_id = ?1
            AND (message_id IS NOT NULL OR (dirty = 1 AND deleted = 0))",
         params![calendar_id],
@@ -796,7 +874,7 @@ pub fn list_calendars(conn: &Connection, account_id: Option<i64>) -> Result<Vec<
         Some(id) => {
             let mut stmt = conn.prepare(calendar_select!(
                 "WHERE c.account_id = ?1
-                 ORDER BY c.is_default DESC, c.display_name COLLATE NOCASE, c.id"
+                 ORDER BY c.is_default DESC, c.shared_in, c.display_name COLLATE NOCASE, c.id"
             ))?;
             for row in stmt.query_map(params![id], calendar_row)? {
                 out.push(row?);
@@ -804,7 +882,7 @@ pub fn list_calendars(conn: &Connection, account_id: Option<i64>) -> Result<Vec<
         }
         None => {
             let mut stmt = conn.prepare(calendar_select!(
-                "ORDER BY c.account_id, c.is_default DESC, c.display_name COLLATE NOCASE, c.id"
+                "ORDER BY c.account_id, c.is_default DESC, c.shared_in, c.display_name COLLATE NOCASE, c.id"
             ))?;
             for row in stmt.query_map([], calendar_row)? {
                 out.push(row?);
@@ -817,7 +895,7 @@ pub fn list_calendars(conn: &Connection, account_id: Option<i64>) -> Result<Vec<
 pub fn connection_calendars(conn: &Connection, connection_id: i64) -> Result<Vec<Calendar>> {
     let mut stmt = conn.prepare(calendar_select!(
         "WHERE c.connection_id = ?1
-         ORDER BY c.is_default DESC, c.display_name COLLATE NOCASE, c.id"
+         ORDER BY c.is_default DESC, c.shared_in, c.display_name COLLATE NOCASE, c.id"
     ))?;
     let rows = stmt
         .query_map(params![connection_id], calendar_row)?
@@ -868,23 +946,56 @@ pub fn set_default_calendar(conn: &Connection, account_id: i64, calendar_id: i64
     Ok(())
 }
 
+/// The account's calendars that new events may go to without anyone choosing
+/// one, each with whether its connection syncs: the user's own that take
+/// events. A CalDAV server may list what others share along with those, by
+/// calendar or in home sets of their own (see [`crate::caldav::listing`]), so
+/// of its calendars only those in the home set the connection keeps count,
+/// and none it says is somebody else's.
+fn own_calendars(conn: &Connection, account_id: i64) -> Result<Vec<(Calendar, bool)>> {
+    let connections = account_connections(conn, account_id)?;
+    Ok(list_calendars(conn, Some(account_id))?
+        .into_iter()
+        .filter(|calendar| !calendar.read_only)
+        .filter_map(|calendar| {
+            let connection = connections
+                .iter()
+                .find(|connection| connection.id == calendar.connection_id)?;
+            let home = connection.home_set_url.as_ref();
+            let own = connection.kind != CalendarConnectionKind::Generic
+                || (!calendar.shared_in && home.is_none_or(|home| lies_in(&calendar.url, home)));
+            own.then_some((calendar, connection.enabled))
+        })
+        .collect())
+}
+
 /// Where a new event without a chosen calendar goes: the account's default,
-/// else a writable calendar, preferring connections that sync.
+/// else one of the user's own (see [`own_calendars`]), preferring connections
+/// that sync. Without one the event stays on this device until there is.
 pub fn default_calendar(conn: &Connection, account_id: i64) -> Result<Option<Calendar>> {
-    conn.query_row(
-        calendar_select!(
-            "WHERE c.account_id = ?1 AND c.enabled = 1 AND c.read_only = 0
-             ORDER BY c.is_default DESC, k.enabled DESC, c.id ASC LIMIT 1"
-        ),
-        params![account_id],
-        calendar_row,
-    )
-    .optional()
-    .map_err(Into::into)
+    let chosen = conn
+        .query_row(
+            calendar_select!(
+                "WHERE c.account_id = ?1 AND c.is_default = 1 AND c.enabled = 1
+                   AND c.read_only = 0"
+            ),
+            params![account_id],
+            calendar_row,
+        )
+        .optional()?;
+    if chosen.is_some() {
+        return Ok(chosen);
+    }
+    Ok(own_calendars(conn, account_id)?
+        .into_iter()
+        .filter(|(calendar, _)| calendar.enabled)
+        .min_by_key(|(calendar, syncs)| (!syncs, calendar.id))
+        .map(|(calendar, _)| calendar))
 }
 
 /// Give the account a default calendar when it has none: `preferred` when it
-/// is one of the account's writable calendars, else its first writable one.
+/// is one of those that may be (see [`own_calendars`]), else the first of
+/// them. The user may choose any other calendar that takes events.
 pub fn ensure_default_calendar(
     conn: &Connection,
     account_id: i64,
@@ -898,19 +1009,14 @@ pub fn ensure_default_calendar(
     if has_default {
         return Ok(());
     }
-    let chosen: Option<i64> = conn
-        .query_row(
-            "SELECT c.id FROM calendars c
-             JOIN calendar_connections k ON k.id = c.connection_id
-             WHERE c.account_id = ?1 AND c.read_only = 0
-             ORDER BY c.id = ?2 DESC, k.enabled DESC, c.enabled DESC, c.id
-             LIMIT 1",
-            params![account_id, preferred],
-            |row| row.get(0),
-        )
-        .optional()?;
-    if let Some(id) = chosen {
-        set_default_calendar(conn, account_id, id)?;
+    let chosen = own_calendars(conn, account_id)?
+        .into_iter()
+        .min_by_key(|(calendar, syncs)| {
+            let is_preferred = Some(calendar.id) == preferred;
+            (!is_preferred, !syncs, !calendar.enabled, calendar.id)
+        });
+    if let Some((calendar, _)) = chosen {
+        set_default_calendar(conn, account_id, calendar.id)?;
     }
     Ok(())
 }
@@ -1182,6 +1288,35 @@ pub(crate) mod tests {
         assert_eq!(waiting.len(), 2, "those of the forgotten calendar are gone");
     }
 
+    /// A switch to the server's JMAP calendars keeps them the same way.
+    #[test]
+    fn what_a_switch_leaves_here_is_no_accounts() {
+        let c = testutil::calendar_conn();
+        let cfg = add_connection(&c, 1, CalendarConnectionKind::Generic);
+        let url = "https://dav.example.com/cal/work/";
+        let calendar = upsert_calendar(&c, &cfg, url, None, None, false).unwrap();
+        let to = add_connection(&c, 1, CalendarConnectionKind::Generic).id;
+        c.execute(
+            "INSERT INTO calendar_events
+                 (account_id, ical_uid, summary, starts_at, calendar_id, is_local, dirty)
+             VALUES (1, 'new', 'New', 1000, ?1, 1, 1),
+                    (1, 'theirs', 'Theirs', 1000, ?1, 0, 0)",
+            params![calendar],
+        )
+        .unwrap();
+
+        hand_over_calendar(&c, calendar, to).unwrap();
+
+        let left: Vec<(String, i64)> = c
+            .prepare("SELECT ical_uid, account_id FROM calendar_events ORDER BY id")
+            .unwrap()
+            .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
+            .unwrap()
+            .collect::<rusqlite::Result<_>>()
+            .unwrap();
+        assert_eq!(left, [("new".to_owned(), 0), ("theirs".to_owned(), 1)]);
+    }
+
     /// A change of one date of the series `event` that waits to go up.
     fn queue_change(c: &Connection, event: i64) {
         let payload = serde_json::json!({
@@ -1261,7 +1396,7 @@ pub(crate) mod tests {
         let left: Vec<(String, String, bool)> = c
             .prepare(
                 "SELECT ical_uid, summary, calendar_id IS NULL FROM calendar_events
-                 WHERE account_id = 1 ORDER BY id",
+                 WHERE ical_uid NOT LIKE '%-conflict-%' ORDER BY id",
             )
             .unwrap()
             .query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))
@@ -1277,6 +1412,88 @@ pub(crate) mod tests {
             })
             .collect();
         assert_eq!(left, expected);
+    }
+
+    #[test]
+    fn calendars_others_share_come_after_the_users_own() {
+        let c = testutil::calendar_conn();
+        let cfg = add_connection(&c, 1, CalendarConnectionKind::Generic);
+        for (name, shared) in [
+            ("Birthdays", true),
+            ("work", false),
+            ("Allotment", true),
+            ("Family", false),
+        ] {
+            let url = format!("https://a.example/{name}/");
+            let id = upsert_calendar(&c, &cfg, &url, Some(name), None, false).unwrap();
+            c.execute(
+                "UPDATE calendars SET shared_in = ?2 WHERE id = ?1",
+                params![id, shared],
+            )
+            .unwrap();
+        }
+        c.execute(
+            "UPDATE calendars SET is_default = display_name = 'work'",
+            [],
+        )
+        .unwrap();
+        let sorted = ["work", "Family", "Allotment", "Birthdays"];
+        for calendars in [
+            list_calendars(&c, Some(1)).unwrap(),
+            list_calendars(&c, None).unwrap(),
+            connection_calendars(&c, cfg.id).unwrap(),
+        ] {
+            let names: Vec<_> = calendars
+                .iter()
+                .filter_map(|c| c.display_name.as_deref())
+                .collect();
+            assert_eq!(names, sorted);
+        }
+    }
+
+    /// Whether the server says whose a calendar is or only keeps it in
+    /// another home set, new events go there only when the user says so.
+    #[test]
+    fn the_app_chooses_no_calendar_of_somebody_else() {
+        for says_so in [true, false] {
+            let c = testutil::calendar_conn();
+            let mut cfg = connection(1, CalendarConnectionKind::Generic);
+            cfg.home_set_url = Some("https://a.example/me/".into());
+            cfg.id = insert_connection(&c, &cfg).unwrap();
+            let add = |url: &str| upsert_calendar(&c, &cfg, url, None, None, false).unwrap();
+            // Theirs came first.
+            let theirs = add(if says_so {
+                "https://a.example/me/kim.plans/"
+            } else {
+                "https://a.example/kim/plans/"
+            });
+            c.execute(
+                "UPDATE calendars SET shared_in = ?2 WHERE id = ?1",
+                params![theirs, says_so],
+            )
+            .unwrap();
+            let default = || default_calendar(&c, 1).unwrap().map(|calendar| calendar.id);
+            ensure_default_calendar(&c, 1, Some(theirs)).unwrap();
+            assert_eq!(default(), None);
+            let mine = add("https://a.example/me/work/");
+            ensure_default_calendar(&c, 1, None).unwrap();
+            assert_eq!(default(), Some(mine));
+
+            set_calendar_enabled(&c, mine, false).unwrap();
+            assert_eq!(default(), None);
+            set_calendar_enabled(&c, mine, true).unwrap();
+            assert_eq!(default(), Some(mine));
+            assert!(forget_gone_calendars(&c, &cfg, &[mine]).unwrap());
+            assert_eq!(default(), None);
+            // It is back.
+            let mine = add("https://a.example/me/work/");
+            ensure_default_calendar(&c, 1, None).unwrap();
+            assert_eq!(default(), Some(mine));
+
+            set_default_calendar(&c, 1, theirs).unwrap();
+            ensure_default_calendar(&c, 1, None).unwrap();
+            assert_eq!(default(), Some(theirs));
+        }
     }
 
     /// An answer the organizer hasn't heard of yet doesn't read as given
