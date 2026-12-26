@@ -122,8 +122,7 @@ mod tests {
     fn an_imported_certificate_is_no_error() {
         const IMPORTED: &str = "Certificate imported. Connect to verify the server.";
         const REFUSED: &str = "Certificate import failed: The certificate file is empty";
-        // The page behind the form in Settings has the status too, but only the
-        // form's note is read out by itself.
+        // The form's note is read out by itself.
         let success = |app: &AppWindow| {
             let live = parts(app, AccessibleRole::Text, IMPORTED)
                 .iter()
@@ -166,15 +165,20 @@ mod tests {
             assert!(!success(&app), "{open}");
             show_import(&app, Ok(Some("another".into())));
             assert!(success(&app), "{open}");
-            let behind = fields(&app, IMPORTED);
-            assert_eq!(behind, usize::from(settings), "{open}");
+            assert_eq!(fields(&app, IMPORTED), 0, "{open}");
 
             show_import(&app, Err("The certificate file is empty".into()));
-            assert_eq!(fields(&app, REFUSED), behind + 1, "{open}");
+            // Once, in the form, and not on the page behind it as well.
+            assert_eq!(fields(&app, REFUSED), 1, "{open}");
             // An error stays until there is a new result.
             forget_import(&app);
-            assert_eq!(fields(&app, REFUSED), behind + 1, "{open}");
+            assert_eq!(fields(&app, REFUSED), 1, "{open}");
             assert!(!success(&app), "{open}");
+            if settings {
+                // The page has it once the form is closed.
+                app.set_account_form_open(false);
+                assert_eq!(fields(&app, REFUSED), 1, "{open}");
+            }
         }
     }
 }
