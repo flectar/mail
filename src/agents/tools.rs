@@ -65,7 +65,8 @@ pub(crate) const TOOLS: &[Tool] = &[
         title: "List email accounts",
         description: "The email accounts the user lets agents read, with their ids. sync tells \
 how far Flectar Mail got with each: up_to_date, catching_up, not_synced, needs_sign_in, offline or \
-waiting. history_from is the date its mail goes back to, null for all of it.",
+waiting. With checks_only_when_asked, up_to_date means as of last_complete_sync. history_from is \
+the date its mail goes back to, null for all of it.",
         input_schema: no_arguments,
         effect: READS,
     },
@@ -90,8 +91,9 @@ sent, drafts or archive.",
         description: "Messages in a folder, newest first: sender, subject, date, a short \
 preview and their ids. Pass the cursor from the result to get older ones. Only mail on \
 this device is listed. Unless sync says up_to_date, the server can have more, as it can from \
-before history_from. unread_only_on_server counts the folder's unread mail that is only there, \
-null when unknown. If a page said otherwise, start again without the cursor.",
+before history_from and, with checks_only_when_asked, since last_complete_sync. \
+unread_only_on_server counts the folder's unread mail that is only there, null when unknown. If a \
+page said otherwise, start again without the cursor.",
         input_schema: list_messages,
         effect: READS,
     },
@@ -104,8 +106,9 @@ from:, to:, subject:, filename:, has:attachment, is:unread, is:starred, after: a
 with YYYY/MM/DD dates, newer_than: and older_than: with 7d, 2m or 1y, and larger: and \
 smaller: with sizes such as 5M, as in Gmail. Pass the cursor from the result to get older \
 matches. Only mail on this device is searched. Unless sync says up_to_date for each account, \
-the server can have more, as it can from before history_from and in folders_not_synced. If a page \
-said otherwise, start again without the cursor.",
+the server can have more, as it can from before history_from, in folders_not_synced and, with \
+checks_only_when_asked, since last_complete_sync. If a page said otherwise, start again without \
+the cursor.",
         input_schema: search_messages,
         effect: READS,
     },

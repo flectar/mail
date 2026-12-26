@@ -3742,7 +3742,7 @@ async fn sync_once(
     live_since: i64,
 ) -> Result<Reached> {
     let account_id = config.id;
-    let mut started = now_ms();
+    let started = now_ms();
     let mut state = ctx
         .db
         .read(move |conn| repo::gmail::state(conn, account_id))
@@ -3851,7 +3851,6 @@ async fn sync_once(
         sync_draft_map(ctx, config, api).await?;
         // Gmail's history since the download began has what changed
         // meanwhile, which doesn't wait for the next check.
-        started = now_ms();
         state = ctx
             .db
             .read(move |conn| repo::gmail::state(conn, account_id))
