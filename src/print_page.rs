@@ -1,7 +1,7 @@
 //! The page a message prints as: its subject, sender, recipients and date, and then the message
 //! with the pictures that its reader shows.
 
-use crate::email_document::{Pictures, PrintedPage, append_escaped, print_html};
+use crate::email_document::{Pictures, PrintedPage, append_escaped, important, print_html};
 use crate::mail::MailMessage;
 use crate::renderer::HEADER_VALUE;
 use crate::ui_message::{UiMessage, translated};
@@ -34,11 +34,13 @@ pub(crate) fn of(app: &AppWindow, message: &MailMessage, pictures: Pictures) -> 
     print_html(html, page)
 }
 
-/// The head has only its own text, whatever styles the message brings. Inline styles can't say
+/// The head has only its own text and looks, whatever styles the message brings. Inline styles can't say
 /// that, but the important rules of a page's first layer go before all later ones (CSS Cascading
 /// 5, section 6.4).
 const OWN_TEXT_ONLY: &str = "<style>@layer{#printed-head::before,#printed-head::after,\
-     #printed-head *::before,#printed-head *::after{content:none !important}}</style>";
+     #printed-head *::before,#printed-head *::after{content:none !important}\
+     #printed-head::first-line,#printed-head::first-letter,\
+     #printed-head *::first-line,#printed-head *::first-letter{all:unset !important}}</style>";
 
 /// The lines above the message: who it is from, to and copied to, and when it was sent. `lines`
 /// says them as a forwarded message's header does, with [`HEADER_VALUE`] where the value goes.
@@ -101,15 +103,11 @@ fn element(output: &mut String, name: &str, style: &str, text: &str) {
     output.push_str(&format!("</{name}>"));
 }
 
-/// `declarations` as an inline style that looks the same whatever styles the message brings (CSS
-/// Cascading 4, sections 3.2 and 6.1).
+/// `declarations` for an element that looks the same whatever styles the message brings.
 fn style(declarations: &str) -> String {
     let common =
         "all:initial;color:#000;font-family:sans-serif;line-height:1.4;overflow-wrap:anywhere";
-    let declarations = common.split(';').chain(declarations.split(';'));
-    declarations
-        .map(|declaration| format!("{declaration} !important;"))
-        .collect()
+    important(&format!("{common};{declarations}"))
 }
 
 #[cfg(test)]

@@ -225,6 +225,17 @@ impl TokenSink for Sink {
                             }
                         }
                         s.export.push('>');
+                        // The printed page's own body has a style already, so the message's
+                        // goes on an element inside it.
+                        if s.pictures.is_some()
+                            && name.as_str() == "body"
+                            && let Some(style) =
+                                tag.attrs.iter().find(|a| a.name.local.as_str() == "style")
+                        {
+                            s.export.push_str("<printed-body style=\"");
+                            append_escaped(&mut s.export, &style.value);
+                            s.export.push_str("\">");
+                        }
                     }
                     if name.as_str() == "br" {
                         s.append_text("\n");
@@ -546,6 +557,35 @@ pub(crate) struct PrintedPage<'a> {
     pub(crate) pictures: Pictures,
 }
 
+/// What the printed page settles for itself, before any style of the message (CSS Cascading 5,
+/// section 6.4). Everything is on the paper that was chosen for it: a message with a page of its
+/// own, as word processors write them, would leave the lines above it on a sheet by themselves.
+const PRINTED_PAGE: &str = "<style>@layer{*{page:auto !important}@page{size:auto !important}\
+     html::before,html::after,body::before,body::after{content:none !important}}\
+     printed-message,printed-body{display:block}</style>";
+
+/// The printed page itself stays in place. A message's styles for `html` and `body` keep their
+/// colors and fonts.
+const PRINTED_BODY: &str = "display:block;position:static;float:none;margin:0;width:auto;\
+     min-width:0;max-width:none;height:auto;min-height:0;max-height:none;overflow:visible;\
+     transform:none;translate:none;rotate:none;scale:none;opacity:1;filter:none;clip-path:none;\
+     mask:none;mix-blend-mode:normal;columns:auto;writing-mode:horizontal-tb;zoom:1;\
+     content-visibility:visible;transition:none;animation:none";
+
+/// The message's place on the printed page, which holds whatever it positions (CSS Will Change 1,
+/// section 3). Layout containment would hold it too, but browsers don't make a page smaller for a
+/// wide table in there, which would be cut off.
+const PRINTED_MESSAGE: &str = "display:flow-root;position:relative;z-index:0;will-change:transform";
+
+/// `declarations` as an inline style that goes before every style sheet of a message (CSS
+/// Cascading 4, sections 3.2 and 6.1).
+pub(crate) fn important(declarations: &str) -> String {
+    declarations
+        .split(';')
+        .map(|declaration| format!("{} !important;", declaration.trim()))
+        .collect()
+}
+
 /// The page `html` prints as, which opens the browser's print dialog.
 pub(crate) fn print_html(html: &str, page: PrintedPage<'_>) -> String {
     let title = format!("<title>{}</title>", escape(page.title));
@@ -568,8 +608,18 @@ fn export(html: &str, title: &str, print: Option<(&str, Pictures)>) -> String {
     } else {
         "script-src 'none'".into()
     };
+    let (styles, page, message, message_end) = if print {
+        (
+            PRINTED_PAGE,
+            format!(" style=\"{}\"", important(PRINTED_BODY)),
+            format!("<printed-message style=\"{}\">", important(PRINTED_MESSAGE)),
+            "</printed-message>",
+        )
+    } else {
+        Default::default()
+    };
     let prefix = format!(
-        "<!doctype html><html><head><meta charset='utf-8'><meta http-equiv='Content-Security-Policy' content=\"default-src 'none'; img-src data:; style-src 'unsafe-inline'; font-src data:; {policy}; base-uri 'none'; form-action 'none'\">{title}</head><body>{head}"
+        "<!doctype html><html{page}><head><meta charset='utf-8'><meta http-equiv='Content-Security-Policy' content=\"default-src 'none'; img-src data:; style-src 'unsafe-inline'; font-src data:; {policy}; base-uri 'none'; form-action 'none'\">{title}{styles}</head><body{page}>{head}{message}"
     );
     let scan = Scan {
         emit_export: true,
@@ -578,6 +628,7 @@ fn export(html: &str, title: &str, print: Option<(&str, Pictures)>) -> String {
         ..Default::default()
     };
     let mut output = scan_into(html, scan).export;
+    output.push_str(message_end);
     if print {
         output.push_str("<script>");
         output.push_str(PRINT);
@@ -1394,9 +1445,8 @@ mod tests {
              <img src='https://example.com/a.png?x=1&amp;y=2' width=40>\
              <img src='https://example.com/not-shown.png'>";
         let page = print_html(html, printed(pictures));
-        assert!(
-            page.contains("<title>Plans &lt;1&gt;</title></head><body><p id=head>From: Ada</p>")
-        );
+        assert!(page.contains("<title>Plans &lt;1&gt;</title>"));
+        assert!(page.contains("<p id=head>From: Ada</p><printed-message "));
         assert!(page.contains(
             "<picture><img src=\"data:image/png;base64,AAAA\" alt=\"A &quot;plan&quot;\" width=\"300\"></picture>"
         ));
@@ -1406,6 +1456,37 @@ mod tests {
         let browser = export_html(html);
         assert!(browser.contains("srcset=") && !browser.contains("AAAA"));
         assert!(!browser.contains("<title>"));
+    }
+
+    #[test]
+    fn a_printed_message_has_a_place_of_its_own() {
+        let html = "<html><head><style>html, body { display: none !important; float: left; \
+             height: 10px; background: #eef } body { color: #223344 }</style></head>\
+             <body bgcolor=white style='width: 600px; font-weight: 700; \
+             font-family: \"Some Font\"'><p>Hello</p></body></html>";
+        let page = print_html(html, printed(Pictures::new()));
+        let mut document = blitz_html::HtmlDocument::from_html(&page, Default::default());
+        document.resolve(0.0);
+        let style = |selector: &str| {
+            let node = document.query_selector(selector).unwrap();
+            let node = document.get_node(node.unwrap_or_else(|| panic!("{selector} in {page}")));
+            node.unwrap().primary_styles().unwrap().clone()
+        };
+        for selector in ["html", "body[bgcolor=white]"] {
+            assert!(!style(selector).clone_display().is_none(), "{selector}");
+            assert!(style(selector).clone_height().is_auto(), "{selector}");
+        }
+        assert_eq!(style("#head").clone_font_weight().value(), 400.0);
+        // The message has what its own body asks for.
+        let text = style("body > printed-message > printed-body > p");
+        assert_eq!(text.clone_font_weight().value(), 700.0);
+        assert_eq!(text.clone_color(), style("body").clone_color());
+        assert!(page.contains("<printed-body style=\"width: 600px;"));
+        let place = important(PRINTED_MESSAGE);
+        assert!(page.contains(&format!("<printed-message style=\"{place}\">")));
+        assert!(place.contains("position:relative !important;z-index:0 !important;"));
+        assert!(place.contains("will-change:transform !important;"));
+        assert!(!export_html(html).contains("printed-"));
     }
 
     #[test]
@@ -1423,12 +1504,13 @@ mod tests {
             assert!(exported.contains("img-src data:"));
             assert_eq!(exported.contains("window.print()"), print);
             let doc = blitz_html::HtmlDocument::from_html(&exported, Default::default());
+            let place = if print { "printed-message >" } else { "" };
             for selector in [
-                "html[dir=rtl] > body[dir=ltr] > p[dir=auto] > bdi[dir=ltr]",
-                "body > p[dir=rtl]",
+                format!("html[dir=rtl] > body[dir=ltr] > {place} p[dir=auto] > bdi[dir=ltr]"),
+                format!("body > {place} p[dir=rtl]"),
             ] {
                 assert!(
-                    doc.query_selector(selector).unwrap().is_some(),
+                    doc.query_selector(&selector).unwrap().is_some(),
                     "{exported}"
                 );
             }
