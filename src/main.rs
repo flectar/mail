@@ -8563,7 +8563,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
                 email: email.to_string(),
                 display_name: None,
                 username: username.to_string(),
-                password: password.to_string(),
+                password: password_to_send(mail_protocol, &incoming_host, &password),
                 mail_protocol,
                 jmap_url: jmap_url.to_string(),
                 ews_url: if exchange {

@@ -102,6 +102,22 @@ pub(super) fn misses_google_sign_in(
         })
 }
 
+/// The password a form connects with. Google shows an app password in groups,
+/// so for Gmail's servers it loses its spaces, also the no-break ones a web
+/// page may have. Other servers may take spaces as part of a password.
+pub(super) fn password_to_send(protocol: MailProtocol, server: &str, password: &str) -> String {
+    let gmail = match protocol {
+        MailProtocol::Imap => flectar_mail_core::accounts::providers::GMAIL.incoming_host,
+        MailProtocol::Pop3 => "pop.gmail.com",
+        _ => return password.to_owned(),
+    };
+    if server.trim().eq_ignore_ascii_case(gmail) {
+        password.split_whitespace().collect()
+    } else {
+        password.to_owned()
+    }
+}
+
 /// The servers to fill in for a new manual account. The user's other
 /// accounts on the domain come first, then Gmail's for a Gmail address.
 pub(super) fn suggested_mail_transport(
@@ -1264,6 +1280,24 @@ mod mail_transport_suggestion_tests {
         assert!(!misses(" JaneDoe@googlemail.com ", true));
         assert!(!misses("jane@example.com", false));
         assert!(!misses("jane@gmail.com", false));
+    }
+
+    #[test]
+    fn a_google_app_password_loses_its_spaces() {
+        const PASTED: &str = "abcd efgh\u{a0}ijkl mnop";
+        let sent = |protocol, server| password_to_send(protocol, server, PASTED);
+        assert_eq!(
+            sent(MailProtocol::Imap, " IMAP.gmail.com"),
+            "abcdefghijklmnop"
+        );
+        assert_eq!(
+            sent(MailProtocol::Pop3, "pop.gmail.com"),
+            "abcdefghijklmnop"
+        );
+        assert_eq!(sent(MailProtocol::Imap, "imap.example.com"), PASTED);
+        // The form keeps the servers of a type that was chosen before.
+        assert_eq!(sent(MailProtocol::Jmap, "imap.gmail.com"), PASTED);
+        assert_eq!(sent(MailProtocol::Exchange, "imap.gmail.com"), PASTED);
     }
 
     #[test]
