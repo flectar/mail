@@ -988,6 +988,7 @@ pub(super) fn register_import_callbacks(
                                     // A failure part way may still have added
                                     // accounts; show whatever exists now.
                                     refresh_accounts(&app, &core, &state, &runtime_for_restore);
+                                    tracing::warn!(%error, "a backup could not be restored");
                                     show_error(&app, "restore-failed", error);
                                 }
                             }

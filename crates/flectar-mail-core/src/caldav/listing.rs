@@ -16,14 +16,14 @@
 //! same holds for a calendar that is no longer shared, which refuses the
 //! user instead: it goes when the principal no longer names its home set
 //! either. A home set that lists nothing at all may have lost its data, so
-//! its calendars stay. If the server was wrong, the calendar comes back with the next
-//! list, in the server's color and shown.
+//! its calendars stay. If the server was wrong, the calendar comes back with
+//! the next list, in the server's color and shown.
 //! Changes to one that isn't found at its own address wait from the first
 //! time on, whatever the list says.
 //! A list that failed is asked for again at the next check, then less and
 //! less often, down to once an hour for a server that can't list its
-//! calendars, unless someone asks for a check. One that asks to wait ends the check (see
-//! [`crate::sync::server_wait`]).
+//! calendars, unless someone asks for a check. One that asks to wait ends the
+//! check (see [`crate::sync::server_wait`]).
 
 use std::collections::{HashMap, HashSet};
 use std::sync::LazyLock;

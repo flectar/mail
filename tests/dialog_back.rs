@@ -6,9 +6,9 @@
 
 use flectar_mail::{
     AccountMailPreferences, AccountRow, AppWindow, AutoReplies, BlockSender, CalendarEditorForm,
-    CalendarEventRow, ComposerUi, ContactImport, EmailRow, ExchangeSetup, FilesUi, LinkWarning,
-    MailListEntry, MailRules, MotionSettings, MovePickerUi, MoveTargetRow, ReaderUi, RemoteImages,
-    SavedSearchUi, SyncUi, TabsUi, Unsubscribe, WhenUi, WindowChrome,
+    CalendarEventRow, ComposerUi, ContactImport, EmailReader, EmailRow, ExchangeSetup, FilesUi,
+    LinkWarning, MailListEntry, MailRules, MotionSettings, MovePickerUi, MoveTargetRow, ReaderUi,
+    RemoteImages, SavedSearchUi, SyncUi, TabsUi, Unsubscribe, WhenUi, WindowChrome,
 };
 use i_slint_core::accessibility::{AccessibilityAction, AccessibleStringProperty};
 use i_slint_core::item_tree::ItemRc;
@@ -18,7 +18,11 @@ use slint::platform::{
     software_renderer::{MinimalSoftwareWindow, RepaintBufferType},
 };
 use slint::{ComponentHandle, LogicalPosition, ModelRc, Rgb8Pixel, VecModel};
-use std::{cell::Cell, ops::ControlFlow, rc::Rc};
+use std::{
+    cell::{Cell, RefCell},
+    ops::ControlFlow,
+    rc::Rc,
+};
 
 struct Headless(Rc<MinimalSoftwareWindow>);
 
@@ -580,6 +584,92 @@ fn back_closes_a_messages_own_dialogs() {
         draw();
         assert!(!app.get_dialog_open());
     }
+
+    // The list of labels goes with its message too.
+    press(&app, &draw, "Manage labels");
+    assert!(shown(&app, "Create label…").is_some());
+    app.global::<EmailReader>().set_message_id(7);
+    draw();
+    assert!(shown(&app, "Create label…").is_none());
+    app.hide().unwrap();
+}
+
+/// On a phone the labels are a page over the message too. Back and Escape leave
+/// what is over the message, and the message only after that.
+#[test]
+fn back_and_escape_leave_a_phones_labels_before_the_message() {
+    let (app, draw) = window(390, 844, true);
+    let draw = settled(draw);
+    let email = EmailRow {
+        sender: "Ann".into(),
+        subject: "Lunch".into(),
+        ..Default::default()
+    };
+    // Mail of one account, whose name no row tells.
+    app.set_mail_spans_accounts(false);
+    app.set_mail_list_entries(ModelRc::new(VecModel::from(vec![MailListEntry {
+        email: email.clone(),
+        ..Default::default()
+    }])));
+    app.set_emails(ModelRc::new(VecModel::from(vec![email])));
+    draw();
+    let open = |labels: &[&str]| {
+        for label in labels {
+            press(&app, &draw, label);
+        }
+        assert!(app.get_dialog_open(), "{labels:?} opens it");
+    };
+    let message_shows = || app.get_mail_compact_page() == "message";
+    press(&app, &draw, "Ann, Lunch");
+    assert!(message_shows());
+    for steps in [&["Manage labels"][..], &["Manage labels", "Create label…"]] {
+        for leave in [
+            |app: &AppWindow| assert!(app.invoke_navigate_back()),
+            |app: &AppWindow| key(app, Key::Escape),
+        ] {
+            open(steps);
+            leave(&app);
+            draw();
+            assert!(!app.get_dialog_open(), "{steps:?}");
+            assert!(message_shows(), "{steps:?}");
+        }
+        // Another message, as one that a notification opens, has labels of its own.
+        open(steps);
+        let reader = app.global::<EmailReader>();
+        reader.set_message_id(reader.get_message_id() + 1);
+        draw();
+        assert!(!app.get_dialog_open(), "{steps:?}");
+        assert!(message_shows(), "{steps:?}");
+    }
+    // The message has the focus again, and hears its keys.
+    key(&app, Key::Escape);
+    draw();
+    assert!(!message_shows());
+    app.hide().unwrap();
+}
+
+/// A new label's name has the cursor, and Return makes the label.
+#[test]
+fn return_makes_the_label_being_named() {
+    let (app, draw) = window(1320, 800, true);
+    let draw = settled(draw);
+    let made = Rc::new(RefCell::new(Vec::new()));
+    let names = made.clone();
+    app.on_save_mail_label(move |id, _, name, _, _, _| names.borrow_mut().push((id, name)));
+    press(&app, &draw, "Manage labels");
+    press(&app, &draw, "Create label…");
+    key(&app, Key::Return);
+    draw();
+    assert!(app.get_dialog_open(), "a label needs a name");
+    for letter in ["T", "r", "i", "p", "s"] {
+        app.window().dispatch_event(WindowEvent::KeyPressed {
+            text: letter.into(),
+        });
+    }
+    key(&app, Key::Return);
+    draw();
+    assert_eq!(*made.borrow(), [(-1, "Trips".into())]);
+    assert!(!app.get_dialog_open());
     app.hide().unwrap();
 }
 

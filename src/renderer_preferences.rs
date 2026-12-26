@@ -56,7 +56,7 @@ pub(crate) fn load(path: &Path) -> RendererMode {
         Ok(preference) => preference.renderer,
         Err(error) => {
             if path.exists() {
-                eprintln!("renderer preference unavailable; defaulting to CPU: {error}");
+                tracing::warn!(%error, "renderer preference unavailable; defaulting to CPU");
             }
             RendererMode::Cpu
         }
@@ -152,7 +152,7 @@ pub(crate) fn register(
                 settings.set_gpu_failed(false);
             }
             Err(error) => {
-                eprintln!("could not save renderer preference: {error}");
+                tracing::warn!(%error, "could not save renderer preference");
                 settings.set_error("Could not save renderer preference. Please try again.".into());
             }
         }

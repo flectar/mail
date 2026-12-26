@@ -44,7 +44,7 @@ impl KeptMessage {
                 }
                 Ok(None) => false,
                 Err(error) => {
-                    eprintln!("a message kept open could not be painted: {error}");
+                    tracing::warn!(%error, "a message kept open could not be painted");
                     self.tiles.set_vec(Vec::new());
                     true
                 }
@@ -104,7 +104,7 @@ impl KeptMessages {
         if let Some(runtime) = self.runtime.as_ref()
             && let Err(error) = renderer.configure_resources(runtime.clone(), allow_remote)
         {
-            eprintln!("images of a message kept open are unavailable: {error}");
+            tracing::warn!(%error, "images of a message kept open are unavailable");
         }
         renderer
     }
@@ -250,7 +250,7 @@ pub(super) fn reconcile(app: &AppWindow, state: &mut InboxState, active: i32) {
         match kept.renderer.prepare_email_html(&html, allow_remote) {
             Ok(prepared) => kept.renderer.set_email(prepared),
             Err(error) => {
-                eprintln!("a message kept open could not be laid out: {error}");
+                tracing::warn!(%error, "a message kept open could not be laid out");
                 kept.renderer.clear();
             }
         }
