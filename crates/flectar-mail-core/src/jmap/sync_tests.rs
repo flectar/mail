@@ -5077,6 +5077,94 @@ async fn issue_1701_an_attachment_nobody_waits_for_makes_way() {
     silent.abort();
 }
 
+/// A file that comes ahead of time ends after the account's server timeout,
+/// though its data still comes. A message opened meanwhile comes then (#1701).
+#[tokio::test]
+async fn issue_1701_a_slow_file_ahead_of_time_makes_way() {
+    let dir = tempfile::tempdir().unwrap();
+    let credentials = Arc::new(DevelopmentFileCredentialStore::new(
+        dir.path().join("credentials.json"),
+    ));
+    let paths = Paths::for_tests(dir.path());
+    let core = crate::Core::start_mail_ui_with_credentials(paths, credentials)
+        .await
+        .unwrap();
+    let ctx = core.sync_ctx();
+    let mock = MockJmap {
+        slow_downloads: Some(Duration::from_secs(4)),
+        ..MockJmap::default()
+    }
+    .start()
+    .await;
+    let (message, file) = ctx
+        .db
+        .write(|conn| {
+            crate::db::testutil::seed_account(conn);
+            conn.execute(
+                "UPDATE accounts SET mail_protocol = 'jmap', settings_json =
+                   json_set(settings_json, '$.connection.serverTimeoutSecs', 1)",
+                [],
+            )?;
+            let (_, message) =
+                crate::db::testutil::seed_message(conn, "sender@mail.example", "Plans", false);
+            repo::messages::set_jmap_remote(conn, message, "E1", Some("blob-E1"))?;
+            conn.execute(
+                "UPDATE messages SET body_state = 'none' WHERE id = ?1",
+                [message],
+            )?;
+            conn.execute(
+                "INSERT INTO attachments (message_id, filename, size, jmap_blob_id)
+                 VALUES (?1, 'plans.pdf', 10, 'file')",
+                [message],
+            )?;
+            Ok((message, conn.last_insert_rowid()))
+        })
+        .await
+        .unwrap();
+    persist_session(&ctx, 1, &mock.connected).await.unwrap();
+    credentials::store_async(
+        ctx.credentials.clone(),
+        1,
+        Slot::Password,
+        "example-password".into(),
+    )
+    .await
+    .unwrap();
+    let config = ctx
+        .db
+        .read(|conn| Ok(repo::accounts::get_config(conn, 1)?.unwrap()))
+        .await
+        .unwrap();
+    let limit = Duration::from_secs(1);
+    assert_eq!(config.settings.connection.server_timeout(), limit);
+    let (requests, rx) = mpsc::channel(4);
+    let worker = tokio::spawn(body_actor(ctx.clone(), config, rx));
+    core.handles.write().await.insert(
+        1,
+        crate::sync::engine::AccountHandle::for_test_bodies(1, requests.clone(), worker),
+    );
+
+    let open = async {
+        while mock.downloads.lock().unwrap().is_empty() {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        requests.try_send(PriorityFetchCmd::Body(message)).unwrap();
+    };
+    let (ahead, ()) = tokio::join!(core.attachment_ahead(file, 1), open);
+    let error = ahead.expect_err("the file kept its place").to_string();
+    assert!(error.contains("ahead of time"), "{error}");
+    let opened = async {
+        while message_with(&ctx, "E1").await.body_state != "cached" {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    };
+    tokio::time::timeout(Duration::from_secs(20), opened)
+        .await
+        .expect("the message didn't open");
+    assert_eq!(*mock.downloads.lock().unwrap(), ["file", "blob-E1"]);
+    mock.task.abort();
+}
+
 /// A message sent leaves Drafts for Sent and is no longer a draft, on the
 /// server and here after the next sync, where the server takes a keyword
 /// off only with null (RFC 8620 section 5.3), as Cyrus does (#876).
