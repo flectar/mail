@@ -15,10 +15,12 @@ const IS_REPAIRED: &str = "COALESCE(
                 WHERE p.account_id = m.account_id AND p.original_message_id = m.message_id))";
 
 /// SQL for what [`text_repair`] reads of message row `m`: how its own text is
-/// stored, whatever another copy of it reads as.
+/// stored, whatever another copy of it reads as. A repair that took the
+/// original as it names itself has nothing to take back.
 pub(super) const STATE_COLUMN: &str = "CASE WHEN m.is_draft = 1 THEN 0
               WHEN EXISTS (SELECT 1 FROM text_readings r WHERE r.message_id = m.id)
-              THEN (SELECT CASE WHEN r.repaired = 1 THEN 2 ELSE r.repairable END
+              THEN (SELECT CASE WHEN r.repaired = 1 AND r.repairable = 1 THEN 2
+                                ELSE r.repairable END
                     FROM text_readings r WHERE r.message_id = m.id)
               WHEN m.is_outgoing = 0 AND m.id < (SELECT MAX(below) FROM text_readings_kept_from)
               THEN 3 ELSE 0 END";
@@ -59,7 +61,8 @@ pub fn was_repaired(conn: &Connection, account_id: i64, message_id: Option<&str>
 }
 
 /// The user had message `id` repaired, or took that back. Its Message-ID is
-/// kept while any copy of it in the account is repaired.
+/// kept while any copy of it in the account is repaired, so a server that
+/// hands over this one anew gives it repaired as well.
 pub fn set_repaired(conn: &Connection, id: i64, repaired: bool) -> Result<()> {
     conn.execute(
         "INSERT INTO text_readings (message_id, repairable, repaired) VALUES (?1, 1, ?2)

@@ -269,7 +269,6 @@ async fn older_mail_offers_a_repair_until_none_is_found() {
     assert_eq!(shown.text_body.as_deref().unwrap().trim(), TEXT);
 }
 
-/// Without its original, a message stays as it is and still offers it.
 /// A text that shows its letters right has nothing to gain from its original,
 /// however its server laid it out.
 #[tokio::test]
@@ -292,11 +291,23 @@ async fn a_repair_that_shows_the_same_letters_is_none() {
             .unwrap();
         assert_eq!(core.repair_text_encoding(id).await.unwrap(), better);
         let shown = detail(&core, id).await;
-        assert_eq!(shown.text_repair == TextRepair::Repaired, better);
         assert_eq!(shown.text_body.as_deref().unwrap().trim() == TEXT, better);
+        // The original names its encoding right, so there is nothing to take
+        // back, and it stays when the server hands it over anew.
+        assert_eq!(shown.text_repair, TextRepair::None);
+        let account_id = shown.account_id;
+        let kept = core
+            .db
+            .read(move |conn| {
+                repo::text_readings::was_repaired(conn, account_id, Some("bill@example.pl"))
+            })
+            .await
+            .unwrap();
+        assert_eq!(kept, better);
     }
 }
 
+/// Without its original, a message stays as it is and still offers it.
 #[tokio::test]
 async fn a_repair_without_the_original_changes_nothing() {
     let (_directory, core) = core().await;

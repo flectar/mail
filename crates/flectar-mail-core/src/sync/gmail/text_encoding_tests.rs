@@ -184,5 +184,6 @@ async fn a_large_message_gmail_lost_letters_of_waits_for_a_repair() {
     let (fetched, _, detail) = fixture.read(&resource, true).await;
     assert_eq!(fetched, 1);
     assert_reads_right(&detail);
-    assert_eq!(detail.text_repair, TextRepair::Repaired);
+    // The original reads right as it is, so there is nothing to take back.
+    assert_eq!(detail.text_repair, TextRepair::None);
 }
