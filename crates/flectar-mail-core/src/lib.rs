@@ -15439,6 +15439,34 @@ impl Core {
         Ok(())
     }
 
+    /// The calendars the calendar's filter hides, on this device alone. None
+    /// stands for the events kept on this device.
+    pub async fn calendars_out_of_view(&self) -> Result<HashSet<Option<i64>>> {
+        self.calendar_db
+            .read(|conn| repo::caldav::calendars_out_of_view(conn))
+            .await
+    }
+
+    /// Hide a calendar from the calendar's views, or show it there again. It
+    /// syncs and reminds as before, unlike one that is off
+    /// ([`Self::set_calendar_enabled`]).
+    pub async fn set_calendar_in_view(
+        &self,
+        calendar_id: Option<i64>,
+        in_view: bool,
+    ) -> Result<()> {
+        self.calendar_db
+            .write(move |conn| repo::caldav::set_calendar_in_view(conn, calendar_id, in_view))
+            .await
+    }
+
+    /// Show every calendar in the calendar's views again.
+    pub async fn show_calendars_in_view(&self) -> Result<()> {
+        self.calendar_db
+            .write(|conn| repo::caldav::show_calendars_in_view(conn))
+            .await
+    }
+
     /// User override of the calendar's display color (`#RRGGBB`). None
     /// clears the override so the next discovery restores the server color.
     pub async fn set_calendar_color(&self, calendar_id: i64, color: Option<String>) -> Result<()> {
