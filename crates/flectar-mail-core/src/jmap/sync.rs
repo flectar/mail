@@ -68,14 +68,15 @@ const BODY_DOWNLOAD_EMAILS: usize = ATTACHMENT_LISTING_EMAILS;
 /// longer one downloads whole, as when it's opened.
 const MAX_BODY_VALUE_BYTES: usize = 1024 * 1024;
 /// The header fields a body downloaded ahead of time reads, as the whole
-/// message would give them: whether its sender is verified, and how to
-/// unsubscribe.
-const BODY_HEADERS: [&str; 5] = [
+/// message would give them: whether its sender is verified, how to
+/// unsubscribe, and where the list takes mail.
+const BODY_HEADERS: [&str; 6] = [
     "From",
     "Authentication-Results",
     "List-Unsubscribe",
     "List-Unsubscribe-Post",
     "List-Id",
+    "List-Post",
 ];
 
 /// `folder_checks` holds the folders left out of the account's sync that
@@ -2445,6 +2446,7 @@ async fn persist_emails(
                         list_unsubscribe: None,
                         list_unsubscribe_post: None,
                         list_id: header_text(&email, "List-Id").and_then(crate::mime::list_id),
+                        list_post: None,
                         sender_addr: None,
                         sender_verification: crate::models::SenderVerification::None,
                         receipt_to,
@@ -3340,6 +3342,7 @@ async fn persist_bodies(ctx: &SyncCtx, account_id: i64, bodies: Vec<DownloadedBo
                         headers.list_unsubscribe.as_deref(),
                         headers.list_unsubscribe_post.as_deref(),
                         headers.list_id.as_deref(),
+                        headers.list_post.as_deref(),
                     )?;
                 }
                 repo::search::index_message(&tx, message_id)?;

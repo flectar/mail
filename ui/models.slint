@@ -883,6 +883,16 @@ export global EmailReader {
     in-out property <[ReaderImage]> images;
     in-out property <int> revision: -1;
     in-out property <int> message-id: -1;
+    // The mailing list's address that Reply to list writes to, or none while
+    // that isn't offered. Menus name it before the choice is made.
+    in property <string> reply-list;
+    // An address as the reader shows it, shortened to take `room` at most and
+    // still say where mail to it goes (shown_email_within in link_safety.rs).
+    pure callback email-within(address: string, room: int) -> string;
+    // That entry's title with `room` for the address.
+    public pure function reply-list-title(room: int) -> string {
+        return @tr("Reply to {}", root.email-within(root.reply-list, room));
+    }
     callback ensure-body(int);
     // Ask again for the body of the message with this id.
     callback retry-body(int);

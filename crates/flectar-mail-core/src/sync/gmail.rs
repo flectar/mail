@@ -102,6 +102,7 @@ const METADATA_HEADERS: &[&str] = &[
     "Importance",
     "In-Reply-To",
     "List-Id",
+    "List-Post",
     "List-Unsubscribe",
     "List-Unsubscribe-Post",
     "Message-ID",
@@ -2635,7 +2636,8 @@ async fn store_resources(
                              list_unsubscribe = ?21, list_unsubscribe_post = ?22,
                              sender_addr = ?23, sender_verification = ?24,
                              gmail_sync_generation = COALESCE(?25, gmail_sync_generation),
-                             list_id = ?26, reply_to = ?27
+                             list_id = ?26, reply_to = ?27,
+                             list_post = ?28
                          WHERE id = ?1",
                     )?
                     .execute(params![
@@ -2670,6 +2672,7 @@ async fn store_resources(
                         generation,
                         resource.headers.list_id,
                         repo::messages::addresses_or_null(&resource.headers.reply_to)?,
+                        resource.headers.list_post,
                     ])?;
                     // A draft changed in another app has a new Gmail message
                     // id, thus this is still the draft as it was uploaded.
@@ -2705,6 +2708,7 @@ async fn store_resources(
                         list_unsubscribe: resource.headers.list_unsubscribe.clone(),
                         list_unsubscribe_post: resource.headers.list_unsubscribe_post.clone(),
                         list_id: resource.headers.list_id.clone(),
+                        list_post: resource.headers.list_post.clone(),
                         sender_addr: resource.headers.via.clone(),
                         sender_verification,
                         receipt_to: resource.headers.receipt_to.clone(),
@@ -6647,6 +6651,51 @@ mod tests {
             .await
             .unwrap();
         (dir, ctx, config)
+    }
+
+    /// The mailing list's address is asked for and kept, for mail already
+    /// here too once it is read again.
+    #[tokio::test]
+    async fn the_lists_address_is_kept() {
+        assert!(METADATA_HEADERS.contains(&"List-Post"));
+        let (_dir, ctx, config) = gmail_account().await;
+        let message = |headers: Value| {
+            json!({
+                "id": "listed", "threadId": "thread-1",
+                "labelIds": ["INBOX"], "internalDate": "1788265800000",
+                "sizeEstimate": 100, "snippet": "Hi",
+                "payload": {"headers": headers}
+            })
+        };
+        let from = json!({"name": "From", "value": "ana@example.org"});
+        let list = json!({"name": "List-Post", "value": "<mailto:users@lists.example>"});
+        for (headers, address) in [
+            (json!([from]), None),
+            (json!([from, list]), Some("users@lists.example")),
+        ] {
+            let resource = message(headers);
+            store_resources(
+                &ctx,
+                &config,
+                std::slice::from_ref(&resource),
+                None,
+                false,
+                false,
+                None,
+                Arrivals::None,
+            )
+            .await
+            .unwrap();
+            let detail = ctx
+                .db
+                .read(|conn| {
+                    let row = repo::messages::by_gm_msgid(conn, 1, "listed")?.unwrap();
+                    repo::messages::detail(conn, row.id)
+                })
+                .await
+                .unwrap();
+            assert_eq!(detail.list_post.as_deref(), address);
+        }
     }
 
     /// A draft whose save waits keeps its newest subject and recipients

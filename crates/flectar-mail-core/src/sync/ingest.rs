@@ -154,6 +154,7 @@ impl Importer {
             list_unsubscribe: headers.list_unsubscribe.clone(),
             list_unsubscribe_post: headers.list_unsubscribe_post.clone(),
             list_id: headers.list_id.clone(),
+            list_post: headers.list_post.clone(),
             sender_addr: headers.via.clone(),
             sender_verification,
             receipt_to: headers.receipt_to.clone(),
@@ -378,6 +379,7 @@ pub(crate) fn store_body(
         parsed.headers.list_unsubscribe.as_deref(),
         parsed.headers.list_unsubscribe_post.as_deref(),
         parsed.headers.list_id.as_deref(),
+        parsed.headers.list_post.as_deref(),
     )?;
     repo::messages::fill_reply_to(conn, message_id, &parsed.headers.reply_to)?;
     let attachments: Vec<_> = parsed

@@ -1225,10 +1225,26 @@ export component MailReadingPane inherits FocusScope {
     private property <bool> menu-draft: root.selected_is_draft;
     private property <bool> menu-local: LocalMailUi.selected && !root.selected_is_draft;
     private property <bool> menu-send-off: root.menu-local && !LocalMailUi.can-send;
+    // Wide enough in a pointer layout for a mailing list's address and its key.
+    private property <length> menu-width: root.compact ? 360px : 560px;
+    // How wide that title can be, beside the row's icon, padding and key.
+    private property <length> reply-list-width: root.menu-width - 2px - 2 * MenuMetrics.side
+        - MenuMetrics.title-x-marked - MenuMetrics.end-inset
+        - (root.compact || reply-list-key-probe.text == "" ? 0px : MenuMetrics.gap + reply-list-key-probe.preferred-width);
+    // The room for the address in it, as `email-within` counts it, 0.22 of
+    // the text's size at most for each. The longest translation of "Reply to"
+    // takes 36.
+    private property <length> menu-text: TypeScale.body;
+    private property <int> reply-list-room: max(0, floor(root.reply-list-width / root.menu-text / 0.22) - 36);
+    // A title that is too wide even so would lose the end of the domain, so
+    // the entry has its plain name then. The composer's To names the address.
+    private property <string> reply-list-title: reply-list-probe.preferred-width <= root.reply-list-width
+        ? reply-list-probe.text : @tr("Reply to list");
     private property <[PopupMenuEntry]> message-menu-entries: [
         { id: "edit_draft", title: @tr("Continue editing"), icon: Icons.compose, hidden: !root.menu-draft },
         { id: "reply", title: @tr("Reply"), icon: Icons.reply, shortcut: Shortcuts.menu-text(Shortcuts.reply), hidden: root.menu-draft, disabled: root.menu-send-off },
         { id: "reply_all", title: @tr("Reply all"), icon: Icons.reply-all, shortcut: Shortcuts.menu-text(Shortcuts.reply-all), hidden: root.menu-draft, disabled: root.menu-send-off },
+        { id: "reply_list", title: root.reply-list-title, icon: Icons.reply-all, shortcut: Shortcuts.menu-text(Shortcuts.reply-list), hidden: root.menu-draft || EmailReader.reply-list == "", disabled: root.menu-send-off },
         { id: "forward", title: @tr("Forward"), icon: Icons.forward, shortcut: Shortcuts.menu-text(Shortcuts.forward), hidden: root.menu-draft, disabled: root.menu-send-off },
         { id: "forward_attachment", title: @tr("Forward as attachment"), icon: Icons.paperclip, hidden: root.menu-draft, disabled: root.menu-send-off },
         { id: "edit_as_new", title: @tr("Edit as new"), icon: Icons.compose, shortcut: Shortcuts.menu-text(Shortcuts.edit-as-new), hidden: root.menu-draft, disabled: root.menu-send-off },
@@ -1410,6 +1426,18 @@ export component MailReadingPane inherits FocusScope {
     private property <length> thread-sender-height: max(23px, thread-sender-probe.preferred-height);
     private property <length> thread-detail-height: max(24px, thread-detail-probe.preferred-height);
     private property <length> thread-header-height: 17px + root.thread-sender-height + root.thread-detail-height;
+    reply-list-probe := Text {
+        visible: false;
+        text: EmailReader.reply-list == "" ? "" : EmailReader.reply-list-title(root.reply-list-room);
+        font-size: TypeScale.body;
+        font-weight: MenuMetrics.title-weight;
+    }
+    reply-list-key-probe := Text {
+        visible: false;
+        text: Shortcuts.menu-text(Shortcuts.reply-list);
+        font-size: MenuMetrics.key-size;
+        letter-spacing: MenuMetrics.key-tracking;
+    }
     thread-sender-probe := Text { visible: false; text: "Ag"; font-size: TypeScale.body; font-weight: 700; }
     thread-detail-probe := Text { visible: false; text: "Ag"; font-size: TypeScale.secondary; }
     attachment-heading-probe := Text { visible: false; text: "Ag"; font-weight: 600; }
@@ -1643,6 +1671,11 @@ export component MailReadingPane inherits FocusScope {
         keys: shortcut.keys;
         enabled: root.compose-keys && Shortcuts.on(shortcut);
         activated => { root.compose_message_action("reply_all"); }
+    }
+    for shortcut in Shortcuts.reply-list : KeyBinding {
+        keys: shortcut.keys;
+        enabled: root.compose-keys && EmailReader.reply-list != "" && Shortcuts.on(shortcut);
+        activated => { root.compose_message_action("reply_list"); }
     }
     for shortcut in Shortcuts.forward : KeyBinding {
         keys: shortcut.keys;
@@ -1998,6 +2031,7 @@ export component MailReadingPane inherits FocusScope {
                             align-end: true;
                             compact: root.compact;
                             label: @tr("More message actions");
+                            max-menu-width: root.menu-width;
                             max-menu-height: max(160px, root.height - (root.compact ? LayoutMetrics.compact-header-height : LayoutMetrics.desktop-mail-toolbar-height) - 12px - WindowChrome.end-inset);
                             entries: root.message-menu-entries;
                             activated(action, index) => {
@@ -2013,7 +2047,7 @@ export component MailReadingPane inherits FocusScope {
                                     ReminderUi.remind-open();
                                     return;
                                 }
-                                if action == "edit_draft" || action == "reply" || action == "reply_all" || action == "forward" || action == "forward_attachment" || action == "edit_as_new" {
+                                if action == "edit_draft" || action == "reply" || action == "reply_all" || action == "reply_list" || action == "forward" || action == "forward_attachment" || action == "edit_as_new" {
                                     root.compose_message_action(action);
                                 } else if action == "star" {
                                     root.message_action(root.selected_starred ? "unstar" : "star");

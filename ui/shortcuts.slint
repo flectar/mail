@@ -61,6 +61,8 @@ export global Shortcuts {
     // web; Ctrl+F finds.
     in property <[Shortcut]> reply: [{ keys: @keys(Control + R) }];
     in property <[Shortcut]> reply-all: [{ keys: @keys(Control + Shift + R) }];
+    // On a Mac that key stars mail.
+    in property <[Shortcut]> reply-list: KeyboardKeys.apple ? [] : [{ keys: @keys(Control + Shift + L) }];
     in property <[Shortcut]> forward: KeyboardKeys.apple
         ? [{ keys: @keys(Control + Shift + F) }]
         : [{ keys: @keys(Control + L) }, { keys: @keys(Control + Shift + F) }];
@@ -186,6 +188,7 @@ export global Shortcuts {
         if action == "trash" { return trash; }
         if action == "reply" { return reply; }
         if action == "reply-all" { return reply-all; }
+        if action == "reply-list" { return reply-list; }
         if action == "forward" { return forward; }
         if action == "toggle-read" { return toggle-read; }
         if action == "toggle-star" { return toggle-star; }
@@ -227,6 +230,7 @@ export global Shortcuts {
         if action == "trash" { return @tr("Move to trash"); }
         if action == "reply" { return @tr("Reply"); }
         if action == "reply-all" { return @tr("Reply all"); }
+        if action == "reply-list" { return @tr("Reply to list"); }
         if action == "forward" { return @tr("Forward"); }
         if action == "toggle-read" { return @tr("Mark as read or unread"); }
         if action == "toggle-star" { return @tr("Star or remove star"); }

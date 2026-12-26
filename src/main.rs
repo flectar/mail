@@ -4825,6 +4825,8 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
     ));
     app.global::<EmailReader>()
         .on_mailbox_text(|name, address| mailbox_text(&name, &address).into());
+    app.global::<EmailReader>()
+        .on_email_within(|address, room| email_within(&address, room).into());
     let body_state = Rc::clone(&state);
     let pending = body_pending.clone();
     let generation = body_generation.clone();

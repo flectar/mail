@@ -136,6 +136,8 @@ struct Command {
     checked: bool,
     /// It has its other title, as it takes back what it did.
     opposite: bool,
+    /// The title it has for this mail, in place of its own.
+    title: Option<slint::SharedString>,
 }
 
 /// `run` for an item that `can` run now.
@@ -144,6 +146,7 @@ fn when(can: bool, run: impl FnOnce() + 'static) -> Option<Command> {
         run: Box::new(run),
         checked: false,
         opposite: false,
+        title: None,
     })
 }
 
@@ -496,6 +499,20 @@ impl Menus {
                 let action = name.replace('-', "_");
                 when(can, move || reader.compose_message_action(action.into()))
             }
+            "reply-list" => {
+                let reader = front?.reader()?;
+                let can = !reader.ui().get_selected_is_draft()
+                    && !reader.email().get_reply_list().is_empty()
+                    && reader.global::<LocalMailUi>().get_can_send();
+                let title = reader.email().invoke_reply_list_title(LIST_ROOM);
+                when(can, move || {
+                    reader.compose_message_action("reply_list".into())
+                })
+                .map(|command| Command {
+                    title: Some(title),
+                    ..command
+                })
+            }
             "toggle-read" | "toggle-star" | "move-to" | "copy-to" | "archive" | "spam"
             | "trash" => self.target(front?)?.command(name),
             "message-source" => {
@@ -635,6 +652,10 @@ fn format(composer: HostRef, tool: &str) -> Option<Command> {
     when(can, move || ask(&composer.global(), "format", &tool)).map(|command| command.checked(on))
 }
 
+/// The room for a mailing list's address in Reply to list, as wide as the More
+/// menu of a message has it (ui/views/mail-reading-pane.slint).
+const LIST_ROOM: i32 = 95;
+
 /// The items the app's icon in the Dock has too. Apple's guidelines give a
 /// mail app these two
 /// (<https://developer.apple.com/design/human-interface-guidelines/dock-menus>).
@@ -712,6 +733,7 @@ const CHOSEN_KEYS: &[&str] = &[
     "check-all-mail",
     "reply",
     "reply-all",
+    "reply-list",
     "forward",
     "edit-as-new",
     "toggle-read",

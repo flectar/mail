@@ -139,6 +139,7 @@ pub(super) fn clear_reader_projection(host: &ReaderRef) {
     host.colors().set_original(false);
     host.preferences().invoke_close_reader();
     host.unsubscribe().set_available(false);
+    host.email().set_reply_list(Default::default());
     let block = host.block_sender();
     block.set_available(false);
     block.set_blocked(false);
@@ -181,6 +182,12 @@ pub(super) fn retry_body(
     };
     host.email().set_body_failure("".into());
     runtime.spawn(async move { core.retry_body(i64::from(message_id)).await });
+}
+
+/// `address` shortened for a menu (flectar_mail_core::link_safety).
+pub(super) fn email_within(address: &str, room: i32) -> String {
+    let room = usize::try_from(room).unwrap_or_default();
+    flectar_mail_core::link_safety::shown_email_within(address, room)
 }
 
 /// A name and address as one mailbox for the clipboard, as a header writes it
@@ -343,6 +350,8 @@ pub(super) fn apply_email(
     ui.set_selected_unread(email.unread);
     ui.set_selected_sender_verification(email.sender_verification.clone().into());
     host.unsubscribe().set_available(email.can_unsubscribe);
+    host.email()
+        .set_reply_list(email.reply_list.clone().unwrap_or_default().into());
     let block = host.block_sender();
     block.set_available(email.can_block);
     block.set_offered(email.sender_blocked || !email.in_shared_mailbox);
