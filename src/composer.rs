@@ -7191,7 +7191,7 @@ mod tests {
         app.invoke_open_compose("".into());
         let ui = app.global::<ComposerUi>();
         let (notice, _) = attachments_notice(1, 1);
-        ui.set_message(notice.clone());
+        ui.set_notice(notice.clone(), false);
         let notice = translated(&app, &notice);
         let item = |label: &str| labelled(app.window(), label).unwrap();
         // Send is in the middle of its bar.
