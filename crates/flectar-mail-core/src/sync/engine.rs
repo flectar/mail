@@ -517,6 +517,18 @@ impl AccountHandle {
         (handle, settings_rx)
     }
 
+    /// [`Self::for_test`], whose wake-ups of the sends go to `send_tx`.
+    pub(crate) fn for_test_sends(
+        account_id: i64,
+        tx: mpsc::Sender<SyncCmd>,
+        send_tx: mpsc::Sender<()>,
+    ) -> Self {
+        Self {
+            send_tx: Some(send_tx),
+            ..Self::for_test(account_id, tx)
+        }
+    }
+
     /// A handle whose body requests go to `body_tx`, with `task` as its
     /// worker.
     pub(crate) fn for_test_bodies(

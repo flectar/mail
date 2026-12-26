@@ -4,7 +4,7 @@ use crate::archive_by_date;
 use crate::db::repo;
 use crate::db::repo::folders::FolderPermissions;
 use crate::db::repo::messages::NewMessage;
-use crate::error::{CoreError, Result};
+use crate::error::{CoreError, LimitKind, Result};
 use crate::events::CoreEvent;
 use crate::jmap::client::{self, ConnectedClient};
 use crate::jmap::held::Standing;
@@ -3824,17 +3824,19 @@ async fn execute_alone(
     if !claimed {
         return Ok(put_off);
     }
-    execute_claimed(ctx, config, c, action).await?;
+    execute_claimed(ctx, config, c, action, false).await?;
     Ok(true)
 }
 
 /// Carries out an action that was claimed, and notes how it went. Returns an
-/// error that ends the pass.
+/// error that ends the pass. One that the server has no room for `beside` the
+/// account's other requests waits as it did, without a word of it.
 async fn execute_claimed(
     ctx: &SyncCtx,
     config: &AccountConfig,
     c: &ConnectedClient,
     action: repo::actions::PendingAction,
+    beside: bool,
 ) -> Result<()> {
     let action_id = action.id;
     // A send can end held or cancelled, not only done.
@@ -3867,6 +3869,18 @@ async fn execute_claimed(
                 error: Some(message),
             });
             return Ok(());
+        }
+        Err(
+            error @ CoreError::RateLimited {
+                kind: LimitKind::Connections,
+                ..
+            },
+        ) if beside => {
+            note_each(ctx, &[action_id], |conn, id| {
+                repo::actions::set_state(conn, id, "pending", None)
+            })
+            .await?;
+            return Err(error);
         }
         Err(error) => return failed(ctx, config.id, c, &[action], error).await,
     };

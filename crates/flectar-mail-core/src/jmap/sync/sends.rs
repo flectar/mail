@@ -57,7 +57,10 @@ impl Sends {
     }
 
     /// A send of the message ended, however it went. It has to be noted before
-    /// its action is, so that one of the two always tells of it.
+    /// its action is, so that one of the two always tells of it. A send that
+    /// the server or this device now holds until its time is noted as waiting
+    /// first, and waiting keeps its message by itself (see
+    /// [`repo::actions::has_pending_remote_creation`]).
     pub(super) fn ended(&self, message_id: i64) {
         let mut ended = self.lock();
         ended.count += 1;
@@ -183,7 +186,10 @@ pub(super) async fn beside<T>(
         (work.await, go_out(ctx, config, c, wake, over).await)
     };
     match (done, went) {
-        // The account waits as a whole then, for as long as the server said.
+        // The account waits as a whole from here on, for as long as the server
+        // said. The work isn't dropped before, as nobody would carry out the
+        // changes that it has claimed. It ends when it is refused itself, or
+        // is done.
         (_, Err(error @ CoreError::RateLimited { .. })) => Err(error),
         (Err(error), _) | (Ok(_), Err(error)) => Err(error),
         (Ok(done), Ok(went)) => Ok((done, went)),
@@ -210,15 +216,26 @@ async fn go_out(
 ) -> Result<Went> {
     let account_id = config.id;
     let mut went = Went::default();
+    // The server took no request beside the work's.
+    let mut refused = false;
     // Once the work is done, until when more may start.
     let mut ends: Option<Instant> = None;
     loop {
         if ends.is_none() {
-            match over.try_recv() {
-                Ok(true) => ends = Some(Instant::now() + crate::queue::MAX_SLICE_DURATION),
+            let ok = if refused {
+                Some((&mut over).await.unwrap_or(false))
+            } else {
+                match over.try_recv() {
+                    Ok(ok) => Some(ok),
+                    Err(oneshot::error::TryRecvError::Closed) => Some(false),
+                    Err(oneshot::error::TryRecvError::Empty) => None,
+                }
+            };
+            match ok {
+                Some(true) => ends = Some(Instant::now() + crate::queue::MAX_SLICE_DURATION),
                 // The next pass sends what is left.
-                Ok(false) | Err(oneshot::error::TryRecvError::Closed) => return Ok(went),
-                Err(oneshot::error::TryRecvError::Empty) => {}
+                Some(false) => return Ok(went),
+                None => {}
             }
         }
         // The query covers every wake-up that came so far.
@@ -229,13 +246,15 @@ async fn go_out(
             .await?;
         if let Some(action) = claimed {
             went.any = true;
-            match execute_claimed(ctx, config, c, action).await {
-                // The account's other requests took the room for this one,
-                // which is put off. They go on.
+            match execute_claimed(ctx, config, c, action, ends.is_none()).await {
+                // It waits as it did, and goes out once the work is done.
                 Err(CoreError::RateLimited {
                     kind: LimitKind::Connections,
                     ..
-                }) if ends.is_none() => {}
+                }) if ends.is_none() => {
+                    refused = true;
+                    continue;
+                }
                 sent => sent?,
             }
             if ends.is_some_and(|ends| Instant::now() >= ends) {

@@ -9768,7 +9768,7 @@ impl Core {
             let left = UNHOLD_WAIT.saturating_sub(started.elapsed());
             // A try that failed, or no more time: it stays held, unless the
             // server is answering for it right now.
-            let failure = if attempts > 0 {
+            let failure = if attempts > 0 || last_error.is_some() {
                 Some(last_error.unwrap_or_default())
             } else if left.is_zero() {
                 Some("the mail server did not answer in time".to_owned())
@@ -9776,9 +9776,30 @@ impl Core {
                 None
             } else {
                 match account_id {
-                    // A sync of the account runs the cancel, and says whether
-                    // it reached the server.
-                    Some(account_id) => self.sync_account_once(account_id, left).await.err(),
+                    // A sync of the account runs the cancel, beside the rest
+                    // of its work, and says whether it reached the server.
+                    Some(account_id) => {
+                        let woken = self
+                            .handles
+                            .read()
+                            .await
+                            .get(&account_id)
+                            .is_some_and(|handle| handle.wake_sender());
+                        let synced = async {
+                            let synced = self.sync_account_once(account_id, left).await;
+                            // A long sync takes no more commands once enough
+                            // wait, and the cancel still runs beside it.
+                            if woken && synced.is_err() {
+                                let left = UNHOLD_WAIT.saturating_sub(started.elapsed());
+                                tokio::time::sleep(left.min(UNHOLD_BESIDE_WAIT)).await;
+                            }
+                            synced
+                        };
+                        tokio::select! {
+                            synced = synced => synced.err(),
+                            () = self.unsend_tried(action_id) => None,
+                        }
+                    }
                     None => Some("the account is not syncing".to_owned()),
                 }
             };
@@ -9794,6 +9815,30 @@ impl Core {
                 }
             }
             tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+        }
+    }
+
+    /// Waits until the cancel that a held send waits for was tried, however it
+    /// went.
+    async fn unsend_tried(&self, action_id: i64) {
+        loop {
+            tokio::time::sleep(SEND_STATUS_POLL_INTERVAL).await;
+            // One that the server put off has an error, but no attempt.
+            let waits = self
+                .db
+                .read(move |conn| {
+                    Ok(conn.query_row(
+                        "SELECT EXISTS (SELECT 1 FROM pending_actions
+                           WHERE id = ?1 AND state IN ('pending', 'inflight')
+                             AND attempts = 0 AND last_error IS NULL)",
+                        [action_id],
+                        |row| row.get::<_, bool>(0),
+                    )?)
+                })
+                .await;
+            if !waits.unwrap_or(false) {
+                return;
+            }
         }
     }
 
@@ -19099,6 +19144,8 @@ fn schedule_shared_send(
 
 /// How long cancelling a send the mail server holds waits for the server.
 const UNHOLD_WAIT: std::time::Duration = std::time::Duration::from_secs(20);
+/// How much of it is left to a cancel whose account takes no sync now.
+const UNHOLD_BESIDE_WAIT: std::time::Duration = std::time::Duration::from_secs(5);
 
 /// Remove the `originals` no message in `store` refers to, returning how
 /// many. One that did not read as the store started over is none of them:
