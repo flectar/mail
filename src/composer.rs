@@ -7907,6 +7907,9 @@ mod tests {
         assert_eq!(ui.get_subject(), "Second");
 
         // One made from a message is over the whole window, not this message.
+        composers.in_app().unwrap().close();
+        composers.open(&app).unwrap();
+        settle(app.window());
         template.invoke_start(-1, "".into(), "".into(), "".into(), "".into());
         template.set_from_message(true);
         settle(app.window());
