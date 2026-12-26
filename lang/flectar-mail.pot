@@ -7595,6 +7595,12 @@ msgstr ""
 msgid "Translating…"
 msgstr ""
 
+#: ui/components/composer-actions.slint
+#: ui/translation.slint
+#: ui/views/mail-reading-pane.slint
+msgid "Translate with Google"
+msgstr ""
+
 #: ui/components/composer-contact-menu.slint
 msgid "Directory"
 msgstr ""

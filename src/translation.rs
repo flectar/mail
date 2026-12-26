@@ -550,6 +550,12 @@ pub(super) fn ready() -> bool {
     })
 }
 
+/// Google Translate is the service set up, which what starts a translation
+/// says.
+pub(super) fn with_google() -> bool {
+    SETTINGS.with_borrow(|settings| settings.service == GOOGLE)
+}
+
 /// The composer's Translate dialog's choices: the service's languages by name,
 /// with the one a message was last translated into chosen, else the language
 /// of the message a reply answers.
@@ -636,6 +642,14 @@ fn project_settings(app: &AppWindow) {
     ui.set_service_index(i32::try_from(index).unwrap_or(0));
     ui.set_libretranslate_url(settings.libretranslate_url.as_str().into());
     ui.set_microsoft_region(settings.microsoft_region.as_str().into());
+    ui.set_with_google(with_google());
+    for key in OPEN.with(PerReader::keys) {
+        if let Some(reader) = key.host(&app.as_weak()).and_then(|host| host.upgrade()) {
+            reader
+                .global::<Translation>()
+                .set_with_google(with_google());
+        }
+    }
     ui.set_offer(settings.offer);
     ui.set_always_languages(languages(&settings.always));
     ui.set_never_languages(languages(&settings.never));
@@ -893,6 +907,7 @@ pub(super) fn install(
 /// Translate from the bar and menu of a reader.
 pub(super) fn attach(reader: &ReaderRef) {
     let ui = reader.global::<Translation>();
+    ui.set_with_google(with_google());
     let host = reader.host();
     ui.on_translate(move || {
         let Some(reader) = host.upgrade() else { return };

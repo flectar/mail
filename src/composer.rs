@@ -1002,6 +1002,7 @@ pub(super) fn services_changed() {
                 ui.set_improve_shown(crate::ai_features::ready());
                 ui.set_ai_prompts(crate::ai_features::prompt_names());
                 ui.set_translate_shown(crate::translation::ready());
+                ui.set_translate_with_google(crate::translation::with_google());
             }
         }
     });
@@ -1036,6 +1037,7 @@ fn copy_composer(from: &ComposerUi<'_>, to: &ComposerUi<'_>) {
     to.set_link_sharing(from.get_link_sharing());
     to.set_plain_text(from.get_plain_text());
     to.set_translate_shown(from.get_translate_shown());
+    to.set_translate_with_google(from.get_translate_with_google());
     to.set_translate_choices(from.get_translate_choices());
     to.set_translate_index(from.get_translate_index());
     to.set_improve_shown(from.get_improve_shown());
@@ -2433,6 +2435,7 @@ impl ComposeSession {
         photos::apply_photos(&ui, &photos::PhotoSummary::default());
         ui.set_plain_text(false);
         ui.set_translate_shown(crate::translation::ready());
+        ui.set_translate_with_google(crate::translation::with_google());
         ui.set_translate_open(false);
         self.end_translation();
         ui.set_translating(false);

@@ -203,6 +203,7 @@ export component EmailComposer inherits Rectangle {
     // translate into and the one chosen, and how the translation goes. The
     // app closes the dialog once the translation is in.
     in property <bool> translate-shown: false;
+    in property <bool> translate-with-google: false;
     in property <[string]> translate-choices: [];
     in-out property <int> translate-index: 0;
     in-out property <bool> translate-open: false;
@@ -1924,6 +1925,7 @@ export component EmailComposer inherits Rectangle {
         choices: root.translate-choices;
         choice-index <=> root.translate-index;
         busy: root.translating;
+        with-google: root.translate-with-google;
         failure: root.translate-failure;
         detail: root.translate-detail;
         body-color: root.body-color;

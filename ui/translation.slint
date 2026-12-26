@@ -34,6 +34,9 @@ export global Translation {
     // Google Translate made the translation that shows, whichever service is
     // set up now, so its badge shows too.
     in property <bool> google-attribution;
+    // Google Translate is the service that would translate it. What starts a
+    // translation says so then, as Google asks.
+    in property <bool> with-google;
     // The message's language is on the Always list.
     in property <bool> always;
     // Why it failed: "not-set-up", "key", "quota", "busy", "offline",
@@ -202,6 +205,7 @@ export component TranslationBar {
         text: Translation.state == "shown" ? @tr("Show original")
             : Translation.state == "translating" ? @tr("Cancel")
             : Translation.state == "failed" && (Translation.failure == "not-set-up" || Translation.failure == "key" || Translation.failure == "address") ? @tr("Settings")
+            : Translation.with-google ? @tr("Translate with Google")
             : Translation.state == "failed" || Translation.state == "partial" ? @tr("Try again")
             : @tr("Translate");
         accessible-id: "message-translate";
