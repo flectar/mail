@@ -2,7 +2,7 @@
 //! small JMAP server that treats names as the file storage draft says.
 use super::{
     CollisionPolicy, ConnectionSettings, jmap,
-    service::{FilesService, Output, Status},
+    service::{Entry, FilesService, Output, Status},
     store,
 };
 use crate::{
@@ -32,6 +32,18 @@ struct Storage {
     blobs: Vec<String>,
     /// What each change asked for.
     changes: Vec<Value>,
+    /// What becomes of a request for a further page of a list.
+    further: Further,
+    /// The requests that never get an answer.
+    silent: Vec<tokio::net::TcpStream>,
+}
+
+#[derive(Clone, Copy, Default)]
+enum Further {
+    #[default]
+    Answered,
+    Silent,
+    Lost,
 }
 
 impl Storage {
@@ -252,6 +264,18 @@ async fn serve(storage: Arc<Mutex<Storage>>) -> String {
                 }
             };
             let path = head.split(' ').nth(1).unwrap().to_owned();
+            if body.contains("FileNode/query") && !body.contains("\"position\":0") {
+                let mut storage = storage.lock().unwrap();
+                let further = storage.further;
+                match further {
+                    Further::Answered => {}
+                    Further::Silent => {
+                        storage.silent.push(stream);
+                        continue;
+                    }
+                    Further::Lost => continue,
+                }
+            }
             let answer = storage.lock().unwrap().answer(&path, &body).to_string();
             let length = answer.len();
             stream
@@ -337,6 +361,21 @@ impl Profile {
         profile.files.offline = true;
         profile.files.collision = CollisionPolicy::Replace;
         profile.files.case_insensitive = true;
+        profile
+    }
+
+    /// Connected, with the first of more than two pages of files.
+    async fn with_many_files() -> Self {
+        let mut profile = Self::offline().await;
+        profile.files.offline = false;
+        for number in 0..250 {
+            let id = format!("more{number:03}");
+            let name = format!("{id}.txt");
+            let item = (id, name, Some("docs".into()), Some("more".into()));
+            profile.storage.lock().unwrap().items.push(item);
+        }
+        profile.run("refresh", "", "").await.unwrap();
+        assert_eq!(profile.files.entries.len(), 100);
         profile
     }
 
@@ -888,21 +927,82 @@ async fn the_whole_list_is_counted_and_not_what_is_loaded() {
 /// The preview of a file far down the list would otherwise lose it.
 #[tokio::test]
 async fn a_change_leaves_as_much_of_the_list_as_was_loaded() {
-    let mut profile = Profile::offline().await;
-    profile.files.offline = false;
-    for number in 0..250 {
-        let id = format!("more{number:03}");
-        let name = format!("{id}.txt");
-        let item = (id, name, Some("docs".into()), Some("more".into()));
-        profile.storage.lock().unwrap().items.push(item);
-    }
-    profile.run("refresh", "", "").await.unwrap();
+    let mut profile = Profile::with_many_files().await;
     profile.run("rename", "first.txt", "").await.unwrap();
     assert_eq!(profile.files.entries.len(), 100);
     profile.run("more", "", "").await.unwrap();
     profile.run("rename", "second.txt", "").await.unwrap();
     assert_eq!(profile.files.entries.len(), 200);
     assert!(profile.files.next.is_some());
+}
+
+/// The server has confirmed it by then.
+#[tokio::test]
+async fn a_change_is_completed_before_the_list_is_loaded_on() {
+    let mut profile = Profile::with_many_files().await;
+    profile.run("more", "", "").await.unwrap();
+    let storage = profile.storage.clone();
+    storage.lock().unwrap().further = Further::Silent;
+    let asked = async {
+        while storage.lock().unwrap().silent.is_empty() {
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        }
+    };
+    // As Cancel does, and closing the app.
+    tokio::select! {
+        _ = profile.run("rename", "first.txt", "") => panic!("the page came"),
+        () = asked => {}
+    }
+    let Ok(Output::Operations(listed)) = profile.run("transfers", "", "").await else {
+        panic!("no list");
+    };
+    let entry = (listed[0].state.as_str(), listed[0].error.as_str());
+    assert_eq!(entry, ("completed", ""));
+}
+
+#[tokio::test]
+async fn a_page_that_is_lost_after_a_change_leaves_the_list_as_it_is_now() {
+    let mut profile = Profile::with_many_files().await;
+    profile.run("more", "", "").await.unwrap();
+    profile.storage.lock().unwrap().further = Further::Lost;
+    profile.run("rename", "first.txt", "").await.unwrap();
+    assert!(!profile.files.offline);
+    assert_eq!(profile.files.entries.len(), 100);
+    assert!(profile.files.next.is_some());
+    let Entry::Remote(first) = &profile.files.entries[0] else {
+        panic!("no file");
+    };
+    assert_eq!(first.name, "first.txt");
+
+    // Scrolling goes on from there.
+    profile.storage.lock().unwrap().further = Further::Answered;
+    profile.run("more", "", "").await.unwrap();
+    assert_eq!(profile.files.entries.len(), 200);
+}
+
+/// The server's search is wider than what was asked for.
+#[tokio::test]
+async fn the_list_goes_on_after_a_page_without_a_match() {
+    let mut profile = Profile::offline().await;
+    profile.files.offline = false;
+    for number in 0..250 {
+        let mark = if (50..200).contains(&number) {
+            ""
+        } else {
+            "[x]"
+        };
+        let name = format!("{number:03}{mark}.txt");
+        let item = (format!("top{number:03}"), name, None, Some("top".into()));
+        profile.storage.lock().unwrap().items.push(item);
+    }
+    profile.run("search", "[x]", "").await.unwrap();
+    assert_eq!(profile.files.entries.len(), 50);
+    for loaded in [50, 100] {
+        profile.run("more", "", "").await.unwrap();
+        assert_eq!(profile.files.entries.len(), loaded);
+    }
+    profile.run("rename", "000[x] new.txt", "").await.unwrap();
+    assert_eq!(profile.files.entries.len(), 100);
 }
 
 #[tokio::test]

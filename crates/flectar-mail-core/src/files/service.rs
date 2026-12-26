@@ -5,6 +5,8 @@ use crate::Core;
 use serde_json::json;
 use std::path::{Path, PathBuf};
 type Result<T> = std::result::Result<T, String>;
+/// How long a change asks for further pages of the list after it.
+const LOADING_ON: std::time::Duration = std::time::Duration::from_secs(10);
 pub enum Output {
     Operations(Vec<super::store::Operation>),
     Status(Status),
@@ -715,6 +717,7 @@ impl FilesService {
         } else {
             None
         };
+        let loaded = self.entries.len();
         let result = perform(self, core, action, a, b, selected, local_path).await;
         if let Some(account) = self.account_id() {
             // Without an operation this is what a cancelled one left behind.
@@ -742,8 +745,26 @@ impl FilesService {
                 )
                 .await;
             }
+            if matches!(result, Ok(Output::Status(_))) && !self.offline {
+                self.load_on(core, loaded).await;
+            }
         }
         result
+    }
+    /// After a change is settled, the list goes on for as long as it did
+    /// before, with `loaded` entries. Pages that fail or take too long come by
+    /// scrolling, as always.
+    async fn load_on(&mut self, core: &Core, loaded: usize) {
+        let started = std::time::Instant::now();
+        while self.next.is_some() && self.entries.len() < loaded && started.elapsed() < LOADING_ON {
+            // OneDrive goes by the link alone. A page can come without a match.
+            let page = (self.next, self.next_link.clone());
+            if self.refresh_remote(core, true).await.is_err()
+                || page == (self.next, self.next_link.clone())
+            {
+                break;
+            }
+        }
     }
     async fn refresh(&mut self, core: &Core, more: bool) -> Result<()> {
         let result = self.refresh_remote(core, more).await;
@@ -1902,14 +1923,6 @@ async fn perform(
             dir.entries = shown;
         }
         return Ok(Output::Status(Status::ListNotRead));
-    }
-    // The list goes on for as long as it did before the change.
-    let loaded = shown.map_or(0, |entries| entries.len());
-    while dir.next.is_some() && dir.entries.len() < loaded {
-        let before = dir.entries.len();
-        if dir.refresh(core, true).await.is_err() || dir.entries.len() == before {
-            break;
-        }
     }
     if dir.awaits_onedrive() {
         return Ok(Output::Status(Status::Quiet));
