@@ -9639,9 +9639,21 @@ msgstr ""
 msgid "Fit to width"
 msgstr ""
 
-#. The words on a scanner the app draws itself, as on iOS.
+#. The words on a scanner or a scan menu the app shows itself.
 #: ui/device-sync.slint
 msgid "Scan the QR code your other device shows."
+msgstr ""
+
+#: ui/device-sync.slint
+msgid "Scan QR code"
+msgstr ""
+
+#: ui/device-sync.slint
+msgid "Take a photo"
+msgstr ""
+
+#: ui/device-sync.slint
+msgid "Choose a picture"
 msgstr ""
 
 #: ui/device-sync.slint
@@ -9845,10 +9857,6 @@ msgstr ""
 
 #: ui/device-sync.slint
 msgid "Enter code"
-msgstr ""
-
-#: ui/device-sync.slint
-msgid "Scan QR code"
 msgstr ""
 
 #: ui/device-sync.slint
@@ -10074,6 +10082,11 @@ msgstr ""
 
 #: ui/device-sync.slint
 msgid "The QR code scanner didn't start. Try again, or use a code instead."
+msgstr ""
+
+#: ui/device-sync.slint
+msgid ""
+"There's no QR code in that picture. Try again with the whole code in view."
 msgstr ""
 
 #: ui/device-sync.slint

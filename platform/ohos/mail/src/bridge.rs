@@ -19,6 +19,7 @@ use std::sync::atomic::{AtomicI32, AtomicI64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
+use flectar_mail::{ScanError, ScanResult, ScanTexts};
 use slint_ohos_backend::ffi::{self, napi_env, napi_value};
 use slint_ohos_backend::hold::PresentationHold;
 use tokio::sync::oneshot;
@@ -54,6 +55,9 @@ static APP_ICON: Mutex<Option<String>> = Mutex::new(None);
 static NEXT_REQUEST: AtomicI64 = AtomicI64::new(1);
 /// A picker's reported path and picked name, or why it failed.
 type PickerReply = Result<(String, String), String>;
+
+/// In place of a name: the scanned picture has no QR code.
+const NO_CODE: &str = "no-code";
 
 /// How long one picked or saved document may take, picker included.
 const PICKER_TIMEOUT: Duration = Duration::from_secs(600);
@@ -138,7 +142,7 @@ pub(super) unsafe extern "C" fn set_bridge(
             call_pick_open_many,
         );
         install_property(env, argv[0], b"pickSave\0", &PICK_SAVE, call_pick_save);
-        install_property(env, argv[0], b"scanQr\0", &SCAN_QR, call_request_id);
+        install_property(env, argv[0], b"scanQr\0", &SCAN_QR, call_scan_qr);
         install_property(env, argv[0], b"showIme\0", &SHOW_IME, call_show_ime);
         install_property(env, argv[0], b"hideIme\0", &HIDE_IME, call_zero_arg);
         install_property(
@@ -291,29 +295,30 @@ pub(super) unsafe extern "C" fn submit_bridge_result(
         } else {
             String::new()
         };
-        let request = pending().lock().ok().and_then(|mut map| map.remove(&id));
-        let accepted = match request {
-            Some(Pending { sender, .. }) => {
-                // Empty path + empty error means "the user cancelled".
-                let outcome = if !path.is_empty() || error.is_empty() {
-                    Ok((path, name))
-                } else {
-                    Err(error)
-                };
-                sender.send(outcome).is_ok()
-            }
-            None => {
-                slint_ohos_backend::ohos_info!(
-                    "mail: bridge result for an unknown request id (dropped)"
-                );
-                false
-            }
-        };
+        // Empty path + empty error means "the user cancelled".
+        let accepted = finish(
+            id,
+            if !path.is_empty() || error.is_empty() {
+                Ok((path, name))
+            } else {
+                Err(error)
+            },
+        );
         // The page deletes a staged import when the request timed out or was
         // cancelled before the result arrived; otherwise it would leak a copy
         // in the cache directory.
         boolean(env, accepted)
     }
+}
+
+/// Answers the request `id`. `false` when nobody waits for it any more.
+fn finish(id: i64, reply: PickerReply) -> bool {
+    let request = pending().lock().ok().and_then(|mut map| map.remove(&id));
+    let Some(Pending { sender, .. }) = request else {
+        slint_ohos_backend::ohos_info!("mail: bridge result for an unknown request id (dropped)");
+        return false;
+    };
+    sender.send(reply).is_ok()
 }
 
 /// Create a JS boolean return value for a NAPI callback.
@@ -416,15 +421,26 @@ fn staged_files(json: &str) -> Result<Vec<PickedFile>, serde_json::Error> {
     Ok(files)
 }
 
-/// Scan a QR code with Scan Kit's scanner, which needs no camera permission.
-/// `Ok(None)` = the person closed it.
-pub(super) async fn scan_qr() -> Result<Option<String>, String> {
-    let (id, receiver) = register_picker()?;
+/// Scan a QR code with Scan Kit's scanner, or in a picture from the camera or
+/// the gallery, whose menu shows `texts`. `Ok(None)` = the person closed it.
+pub(super) async fn scan_qr(texts: ScanTexts) -> ScanResult {
+    let (id, receiver) = register_picker().map_err(ScanError::Unavailable)?;
     let guard = PendingGuard(id);
-    call_closure(&SCAN_QR, "scanQr", id)?;
-    let (text, _name) = await_result(receiver, PICKER_TIMEOUT).await?;
+    let request = ScanRequest { id, texts };
+    call_closure(&SCAN_QR, "scanQr", request).map_err(ScanError::Unavailable)?;
+    let reply = await_result(receiver, PICKER_TIMEOUT).await;
     drop(guard);
-    Ok((!text.is_empty()).then_some(text))
+    scanned(reply)
+}
+
+/// What a scan's reply means.
+fn scanned(reply: PickerReply) -> ScanResult {
+    match reply {
+        Ok((code, _)) if !code.is_empty() => Ok(Some(code)),
+        Ok((_, why)) if why == NO_CODE => Err(ScanError::NoCode),
+        Ok(_) => Ok(None),
+        Err(error) => Err(ScanError::Unavailable(error)),
+    }
 }
 
 /// Ask the system file picker for a destination and copy `source_path` there.
@@ -732,6 +748,75 @@ pub(super) unsafe extern "C" fn files_dropped_napi(
     }
 }
 
+/// `findQrCode(requestId, pixels, width, height)` from the ArkTS page: ends the
+/// scan with the QR code in a decoded picture. The pixels are copied during
+/// the call, and the search runs on a thread of its own, so the page goes on
+/// meanwhile.
+#[cfg(not(feature = "scan-kit"))]
+pub(super) unsafe extern "C" fn find_qr_code(
+    env: napi_env,
+    info: ffi::napi_callback_info,
+) -> napi_value {
+    // SAFETY: live `env`/`info` from the NAPI runtime; `argv` holds the four
+    // expected arguments, and the pixels are only read during this call.
+    unsafe {
+        let mut argc: usize = 4;
+        let mut argv: [napi_value; 4] = [core::ptr::null_mut(); 4];
+        let rc = ffi::napi_get_cb_info(
+            env,
+            info,
+            &mut argc,
+            argv.as_mut_ptr(),
+            core::ptr::null_mut(),
+            core::ptr::null_mut(),
+        );
+        if rc != ffi::NAPI_OK || argc < 4 {
+            slint_ohos_backend::ohos_error!("mail: findQrCode: bad arguments (rc={rc})");
+            return undefined(env);
+        }
+        let id = read_int64(env, argv[0]).unwrap_or(0);
+        let side = |value| {
+            read_int64(env, value)
+                .and_then(|side| usize::try_from(side).ok())
+                .unwrap_or(0)
+        };
+        let mut data: *mut c_void = core::ptr::null_mut();
+        let mut length: usize = 0;
+        let rc = ffi::napi_get_arraybuffer_info(env, argv[1], &mut data, &mut length);
+        let picture = if rc == ffi::NAPI_OK && !data.is_null() {
+            let pixels = core::slice::from_raw_parts(data.cast::<u8>(), length);
+            super::qr::Picture::new(pixels, side(argv[2]), side(argv[3]))
+        } else {
+            None
+        };
+        let search = std::thread::Builder::new()
+            .name("qr-code".into())
+            .spawn(move || finish_scan(id, picture));
+        if let Err(error) = search {
+            finish(id, Err(error.to_string()));
+        }
+        undefined(env)
+    }
+}
+
+/// Answers the scan `id` with the code in `picture`, or that there is none, as
+/// for a picture the system couldn't decode.
+#[cfg(not(feature = "scan-kit"))]
+fn finish_scan(id: i64, picture: Option<super::qr::Picture>) {
+    // The search must not take the scan's answer with it if it ever panics on
+    // a picture.
+    let code = std::panic::catch_unwind(|| picture.and_then(|picture| picture.code()));
+    let code = code.ok().flatten();
+    slint_ohos_backend::ohos_info!("mail: QR code found: {}", code.is_some());
+    finish(
+        id,
+        Ok(match code {
+            Some(code) => (code, String::new()),
+            None => (String::new(), NO_CODE.to_owned()),
+        }),
+    );
+}
+
 /// `dropFailed(message)` from the ArkTS page: the files another app dropped
 /// couldn't be copied, and why.
 pub(super) unsafe extern "C" fn drop_failed_napi(
@@ -790,6 +875,12 @@ struct CursorUpdate {
     top: f32,
     width: f32,
     height: f32,
+}
+
+/// Arguments of one `scanQr` call, boxed into the thread-safe-function data.
+struct ScanRequest {
+    id: i64,
+    texts: ScanTexts,
 }
 
 /// Arguments of one `pickSave` call, boxed into the thread-safe-function data.
@@ -1348,7 +1439,7 @@ unsafe extern "C" fn call_pick_open(
     }
 }
 
-/// JS-thread half of [`scan_qr`] and [`read_clipboard`] (request id).
+/// JS-thread half of [`read_clipboard`] (request id).
 unsafe extern "C" fn call_request_id(
     env: napi_env,
     js_callback: napi_value,
@@ -1364,6 +1455,32 @@ unsafe extern "C" fn call_request_id(
             return;
         };
         call_with_args(env, js_callback, &[argument], "request");
+    }
+}
+
+/// JS-thread half of [`scan_qr`].
+unsafe extern "C" fn call_scan_qr(
+    env: napi_env,
+    js_callback: napi_value,
+    _context: *mut c_void,
+    data: *mut c_void,
+) {
+    // SAFETY: `data` is the `ScanRequest` boxed in `scan_qr`; this callback
+    // owns it.
+    let request = unsafe { Box::from_raw(data.cast::<ScanRequest>()) };
+    let texts = &request.texts;
+    // SAFETY: NAPI calls are made on the JS thread with live handles, and the
+    // argument strings outlive the call.
+    unsafe {
+        let (Some(id), Some(title), Some(photo), Some(picture)) = (
+            int_value(env, request.id),
+            string_value(env, texts.title.as_bytes()),
+            string_value(env, texts.photo.as_bytes()),
+            string_value(env, texts.picture.as_bytes()),
+        ) else {
+            return;
+        };
+        call_with_args(env, js_callback, &[id, title, photo, picture], "scanQr");
     }
 }
 
@@ -1753,6 +1870,34 @@ unsafe fn read_string(env: napi_env, value: napi_value) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_scan_ends_with_a_code_without_one_or_closed() {
+        let said = |code: &str, why: &str| scanned(Ok((code.to_owned(), why.to_owned())));
+        assert_eq!(said("code", ""), Ok(Some("code".to_owned())));
+        assert_eq!(said("", NO_CODE), Err(ScanError::NoCode));
+        assert_eq!(said("", ""), Ok(None));
+        assert_eq!(
+            scanned(Err("no camera".to_owned())),
+            Err(ScanError::Unavailable("no camera".to_owned()))
+        );
+    }
+
+    /// A picture the system couldn't decode arrives as none.
+    #[cfg(not(feature = "scan-kit"))]
+    #[test]
+    fn a_picture_that_cannot_be_read_ends_the_scan_without_a_code() {
+        let id = NEXT_REQUEST.fetch_add(1, Ordering::SeqCst);
+        let (sender, mut receiver) = oneshot::channel();
+        let request = Pending { sender, hold: None };
+        pending().lock().unwrap().insert(id, request);
+        finish_scan(id, None);
+        assert_eq!(
+            scanned(receiver.try_recv().unwrap()),
+            Err(ScanError::NoCode)
+        );
+        assert!(!pending().lock().unwrap().contains_key(&id));
+    }
 
     #[test]
     fn notification_ids_are_stable_and_in_range() {

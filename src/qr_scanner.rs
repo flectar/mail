@@ -3,7 +3,9 @@
 //!
 //! Each phone scans with what its platform has: Google's code scanner on
 //! Android and Scan Kit on HarmonyOS, which need no camera permission of the
-//! app, and the camera on iOS. Computers show QR codes but don't scan them.
+//! app, and the camera on iOS. OpenHarmony has no scanner of its own, so there
+//! the app offers the system's camera and gallery and finds the code in the
+//! picture itself. Computers show QR codes but don't scan them.
 
 /// Why a scan ended without a code.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -11,6 +13,8 @@ pub enum ScanError {
     /// The person turned down camera access, or it is off in the system's
     /// settings.
     CameraDenied,
+    /// The picture taken or chosen has no QR code that can be read.
+    NoCode,
     /// The scanner couldn't start. The text is the platform's reason, for the
     /// log.
     Unavailable(String),
@@ -31,6 +35,12 @@ pub struct ScanTexts {
     pub hint: String,
     /// The button that closes the scanner.
     pub close: String,
+    /// The heading over the ways to scan, where there are several.
+    pub title: String,
+    /// Scanning with a photo taken now.
+    pub photo: String,
+    /// Scanning a picture that is on the device already.
+    pub picture: String,
 }
 
 /// The platform's QR code scanner.
@@ -45,7 +55,7 @@ pub trait QrScannerHost: Send + Sync + 'static {
 
 /// Whether `text` is a Flectar Mail Sync pairing code, which both ways of
 /// pairing share. Any other code never reaches the sync server.
-pub(crate) fn is_pairing_code(text: &str) -> bool {
+pub fn is_pairing_code(text: &str) -> bool {
     text.starts_with("flectar-mail-sync:pair?")
 }
 

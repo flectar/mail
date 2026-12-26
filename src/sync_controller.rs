@@ -431,6 +431,9 @@ impl Actions {
         let texts = ScanTexts {
             hint: ui.get_scan_hint().into(),
             close: ui.get_scan_close().into(),
+            title: ui.get_scan_title().into(),
+            photo: ui.get_scan_photo().into(),
+            picture: ui.get_scan_picture().into(),
         };
         let scan = scanner.scan(texts);
         let actions = self.clone();
@@ -459,6 +462,7 @@ impl Actions {
                     }
                     let stage = match outcome {
                         Err(ScanError::CameraDenied) => "camera",
+                        Err(ScanError::NoCode) => "no-code",
                         Err(ScanError::Unavailable(reason)) => {
                             tracing::warn!(%reason, "the QR code scanner didn't start");
                             "scanner"
