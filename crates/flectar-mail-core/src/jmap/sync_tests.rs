@@ -701,7 +701,12 @@ impl MockJmap {
                 self.answering.fetch_sub(1, Ordering::SeqCst);
             }
             if let Some(whole) = self.slow_downloads.filter(|_| download) {
-                for piece in http.as_bytes().chunks(http.len().div_ceil(10)) {
+                // Its headers come at once.
+                let (headers, content) = http.as_bytes().split_at(http.len() - response.len());
+                if stream.get_mut().write_all(headers).await.is_err() {
+                    return;
+                }
+                for piece in content.chunks(content.len().div_ceil(10)) {
                     tokio::time::sleep(whole / 10).await;
                     if stream.get_mut().write_all(piece).await.is_err() {
                         return;
