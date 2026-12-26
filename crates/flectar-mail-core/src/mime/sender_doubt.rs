@@ -115,8 +115,20 @@ fn reason(results: &[AuthenticationResult], from_domain: &str) -> Option<DoubtRe
     if own || gave("compauth", "softpass") {
         return None;
     }
-    let undecided = |method| gave(method, "temperror");
-    if !passed.is_empty() || ["spf", "dkim", "dmarc"].into_iter().any(undecided) {
+    // A check that couldn't run leaves it open when it was the sender's own.
+    // Microsoft gives DMARC's error as "action" too.
+    let own_domain = |domain: Option<String>| {
+        domain.is_some_and(|domain| same_organization(&domain, from_domain))
+    };
+    let undecided = results.iter().any(|result| {
+        result.gave("dmarc", "temperror")
+            || result.gave("spf", "temperror") && own_domain(spf_domain(result))
+            || result.gave("dkim", "temperror")
+                && own_domain(dkim_domain(result).and_then(host_name))
+    }) || dmarc
+        .and_then(|dmarc| dmarc.property("action"))
+        .is_some_and(|action| action.eq_ignore_ascii_case("temperror"));
+    if !passed.is_empty() || undecided {
         return Some(DoubtReason::Unclear);
     }
     // Every message from outside has an SPF result. Without one the server

@@ -312,8 +312,24 @@ fn a_check_that_could_not_run_is_unclear() {
         &[
             "spf=temperror smtp.mailfrom=shop.example; dkim=none",
             "spf=none; dkim=temperror header.d=shop.example",
+            "spf=temperror smtp.mailfrom=bounce.shop.example; dkim=none",
+            "spf=fail smtp.mailfrom=shop.example; dmarc=temperror action=none \
+             header.from=mail.shop.example",
+            "spf=fail smtp.mailfrom=shop.example; dmarc=none action=temperror \
+             header.from=mail.shop.example",
             // Something passed, and the server doesn't say for whom.
             "spf=pass; dkim=none",
+        ],
+    );
+}
+
+#[test]
+fn a_check_of_another_domain_that_could_not_run_does_not_count() {
+    all(
+        UNCONFIRMED,
+        &[
+            "spf=fail smtp.mailfrom=shop.example; dkim=temperror header.d=example.org",
+            "spf=temperror smtp.mailfrom=lists.example.org; dkim=none",
         ],
     );
 }
