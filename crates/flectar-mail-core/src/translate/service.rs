@@ -752,11 +752,13 @@ fn answer_entries(content: &str, count: usize) -> Vec<(usize, String)> {
 }
 
 /// Whether an entry ends before `rest`. A quote that a model forgot to
-/// escape ends the text too early, and words of it follow.
+/// escape ends the text too early, and words of it follow, also after a `}`
+/// of its own.
 fn ends_entry(rest: &str) -> bool {
     let rest = rest.trim_start();
     if let Some(after) = rest.strip_prefix('}') {
-        return !after.trim_start().starts_with('"');
+        let after = after.trim_start();
+        return after.is_empty() || after.starts_with([',', ']', '}', '{']);
     }
     rest.strip_prefix(',')
         .is_some_and(|after| after.trim_start().starts_with("\"id\""))

@@ -808,6 +808,10 @@ fn a_model_text_counts_only_when_it_is_whole() {
             "quotes that aren't escaped",
         ),
         (r#"{"id":1,"text":"Taste "}" drücken"}"#, "a quoted brace"),
+        (
+            r#"{"id":1,"text":"Taste "} drücken"}"#,
+            "a quote before a brace",
+        ),
         (r#"{"id":1,"text":"Ein 27" Monitor"}"#, "an inch mark"),
         (r#"{"id":1,"text":"Falsch \d"}"#, "an unknown escape"),
     ] {
