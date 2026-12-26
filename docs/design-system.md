@@ -458,6 +458,13 @@ measures in `SidebarStyle`. Every sidebar has the same background.
   as for a message's text, Rust calls `input_method::text_pressed` once the press
   has moved the cursor and `input_method::show_keyboard_again` when the finger
   lifts.
+- What a finger holds answers after the phone's own time, which people can choose
+  on Android. Ask `TouchFeedback.left-to-hold` for the rest of it as a press comes
+  and call `TouchFeedback.held` as the thing answers, so that the finger feels it.
+  A swipe or a pull that acts once it has gone far enough calls `begun` and
+  `armed`. Nothing else is felt, since
+  [too much of it](https://developer.apple.com/design/human-interface-guidelines/playing-haptics)
+  tells people nothing.
 
 ## Looks
 

@@ -363,3 +363,12 @@ pub(crate) fn appearance_changed(_app: &crate::AppWindow) {}
 
 /// The system has a Back of its own, which takes the swipes from its edges.
 pub(crate) fn watch_edge_swipes(_app: &crate::AppWindow) {}
+
+/// HarmonyOS plays it only for apps with a permission that this one doesn't ask
+/// for.
+pub(crate) fn touch_feedback(_window: &slint::Window, _touch: crate::touch_feedback::Touch) {}
+
+/// `TouchFeedback` starts with the time that the app takes here.
+pub(crate) fn hold_time(_window: &slint::Window) -> Option<std::time::Duration> {
+    None
+}

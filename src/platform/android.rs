@@ -1,6 +1,7 @@
 //! Android integration used by platform/android. The Kotlin/Java activity and
 //! JNI services live in that shell; this module only holds what the shared
 //! application needs at runtime.
+use crate::touch_feedback::Touch;
 use flectar_mail_core::models::AppIcon;
 use std::{
     path::PathBuf,
@@ -283,6 +284,33 @@ pub(crate) fn watch_reduce_motion() {}
 
 /// Slint gives the icons in the system's bars a color that shows on the window.
 pub(crate) fn appearance_changed(_app: &crate::AppWindow) {}
+
+type Feel = Box<dyn Fn(i32) + Send + Sync>;
+
+static FEEL: OnceLock<Feel> = OnceLock::new();
+
+/// Supply the bridge to FlectarActivity.feel, once.
+pub fn configure_touch_feedback(feel: impl Fn(i32) + Send + Sync + 'static) {
+    let _ = FEEL.set(Box::new(feel));
+}
+
+pub(crate) fn touch_feedback(_window: &slint::Window, touch: Touch) {
+    if let Some(feel) = FEEL.get() {
+        match touch {
+            Touch::Held => feel(0),
+            Touch::Begun => {}
+            Touch::Armed(true) => feel(1),
+            Touch::Armed(false) => feel(2),
+        }
+    }
+}
+
+/// How long people hold something, which they choose in Android's settings.
+pub(crate) fn hold_time(window: &slint::Window) -> Option<std::time::Duration> {
+    let window = i_slint_core::window::WindowInner::from_pub(window);
+    let platform = window.context().platform();
+    Some(platform.long_press_interval(i_slint_core::InternalToken))
+}
 
 type SystemSwipes = Box<dyn Fn(f32) -> bool + Send + Sync>;
 

@@ -2315,9 +2315,9 @@ messages, events, and contacts the full screen when they need it.
 
 Swipe a message in the list to the left to archive it, or to the right to mark
 it as read or unread. The row uncovers what the swipe does, in color once it
-has moved far enough. Let go then to do it, or move the row back first to leave
-the message as it is. [Undo](#undo) works as it does for the same action chosen
-from a menu.
+has moved far enough, which an iPhone or an Android phone also lets you feel.
+Let go then to do it, or move the row back first to leave the message as it is.
+[Undo](#undo) works as it does for the same action chosen from a menu.
 
 **Swipe left** and **Swipe right** in Settings → General → Reading choose what
 each does: archive, move to trash, mark as read or unread, star, move to a

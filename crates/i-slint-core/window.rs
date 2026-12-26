@@ -1311,6 +1311,21 @@ impl WindowInner {
         Some(MouseDispatchResult { drag_action, accepted })
     }
 
+    /// How long ago the last press reached the window. An item in something that scrolls gets it
+    /// later than that, or not at all.
+    pub fn time_since_press(&self) -> core::time::Duration {
+        self.click_state.time_since_press(self.context())
+    }
+
+    /// The text input that a finger or a button is down on. On phones it doesn't need to have the
+    /// focus, which a finger only brings as it lifts.
+    pub fn pressed_text_input(&self) -> Option<ItemRc> {
+        let state = self.mouse_input_state.take();
+        let pressed = state.top_item();
+        self.mouse_input_state.set(state);
+        pressed.filter(|item| item.downcast::<crate::items::TextInput>().is_some())
+    }
+
     /// Follows the mouse for [`Self::content_scrolled`].
     fn track_scrolling_pointer(&self, event: &MouseEvent) {
         match event {
