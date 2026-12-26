@@ -89,6 +89,118 @@ fn quitting_keeps_a_message_with_half_a_recipient() {
     assert_eq!(ui.get_to(), "ben@example.test, anna");
 }
 
+/// The composer of a draft that may have been sent says so, where it can be
+/// sent again (#1621).
+#[test]
+fn a_draft_that_may_be_out_says_so_when_it_opens() {
+    let (setup, core) = setup_with_core();
+    setup.app.invoke_open_compose("ben@example.test".into());
+    let session = setup.composers.in_app().unwrap();
+    session.host().unwrap().ui().set_subject("Plans".into());
+    save_open_messages();
+    let draft_id = drafts(&setup, &core)[0];
+    let opened = |uncertain: bool| {
+        setup
+            ._runtime
+            .block_on(core.file_core().db.write(move |conn| {
+                conn.execute("DELETE FROM pending_actions", [])?;
+                conn.execute(
+                    "INSERT INTO pending_actions
+                         (account_id, kind, message_id, payload, state, created_at)
+                     VALUES (1, 'send', ?1, json_object('uncertain', json(?2)), 'failed', 1)",
+                    (draft_id, uncertain.to_string()),
+                )?;
+                Ok(())
+            }))
+            .unwrap();
+        let (draft, _hold) = setup
+            ._runtime
+            .block_on(core.draft_to_edit(draft_id))
+            .unwrap();
+        if let Some(open) = setup.composers.in_app() {
+            open.dispose();
+        }
+        setup.composers.show_draft(&setup.app, draft);
+        let ui = setup.app.global::<ComposerUi>();
+        (ui.get_message().key.to_string(), ui.get_notice_is_error())
+    };
+    let asks = "This message may already have been sent. If you send it again, it may arrive twice. Your draft is kept.";
+    assert_eq!(opened(true), (asks.to_owned(), true));
+    assert_ne!(opened(false).0, asks);
+}
+
+/// The notice of a message that may have been sent ends once its draft is
+/// open. Why one doesn't open is said, and the user counts as told only of
+/// what they could read (#1621).
+#[test]
+fn the_notice_of_a_message_that_may_be_out_ends_with_its_draft_open() {
+    let (setup, core) = setup_with_core();
+    crate::undo::install(
+        &setup.app,
+        &setup.composers.state,
+        setup._runtime.handle(),
+        crate::ExternalUrlOpener::default(),
+    );
+    let write = |sql: &'static str| {
+        setup
+            ._runtime
+            .block_on(
+                core.file_core()
+                    .db
+                    .write(move |conn| Ok(conn.execute_batch(sql)?)),
+            )
+            .unwrap()
+    };
+    let told = || {
+        setup
+            ._runtime
+            .block_on(core.file_core().db.read(|conn| {
+                Ok(conn.query_row(
+                    "SELECT json_extract(payload, '$.uncertainTold') IS 1
+                     FROM pending_actions WHERE id = 21",
+                    [],
+                    |row| row.get::<_, bool>(0),
+                )?)
+            }))
+            .unwrap()
+    };
+    write(
+        "INSERT INTO messages (id, account_id, subject, from_addr, date, is_draft)
+         VALUES (11, 1, 'Plans', 'me@example.test', 1, 1);
+         INSERT INTO pending_actions (id, account_id, kind, message_id, payload, state, created_at)
+         VALUES (21, 1, 'send', 11, '{\"uncertain\":true}', 'failed', 1);",
+    );
+    let notice = setup.app.global::<Notice>();
+    crate::undo::sends_uncertain(&setup.app);
+    assert!(notice.get_shown() && !told());
+    // Gone since, as on another device.
+    write(
+        "UPDATE pending_actions SET message_id = NULL;
+         DELETE FROM messages WHERE id = 11;",
+    );
+    notice.invoke_act();
+    assert!(notice.get_shown());
+    assert_eq!(notice.get_message().key, "Could not open draft: {}");
+    assert!(!told());
+    notice.invoke_dismiss();
+
+    write(
+        "INSERT INTO messages (id, account_id, subject, from_addr, date, is_draft)
+         VALUES (11, 1, 'Plans', 'me@example.test', 1, 1);
+         INSERT INTO message_bodies (message_id, text_body) VALUES (11, 'Hello.');
+         UPDATE pending_actions SET message_id = 11;",
+    );
+    crate::undo::sends_uncertain(&setup.app);
+    assert_eq!(notice.get_action(), "open-draft");
+    notice.invoke_act();
+    assert!(!notice.get_shown() && told());
+    assert_eq!(
+        setup.app.global::<ComposerUi>().get_subject(),
+        "Plans",
+        "the draft is open"
+    );
+}
+
 #[test]
 fn a_forward_waits_for_files_that_could_not_be_fetched() {
     let (setup, core) = setup_with_core();

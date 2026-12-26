@@ -1314,3 +1314,20 @@ async fn a_saved_draft_that_is_deleted_elsewhere_goes() {
         mock.task.abort();
     }
 }
+
+/// A sync has added the user's version of an agent's draft as a message of its
+/// own, so the agent's goes (#1127).
+#[tokio::test]
+async fn an_agents_draft_goes_when_the_users_version_is_here() {
+    let (_dir, ctx, config, mock, draft, copy) = with_copy(MockJmap::default()).await;
+    let agents = ctx
+        .db
+        .write(move |conn| repo::agent_drafts::record(conn, draft, "Test agent"));
+    agents.await.unwrap();
+    let dropped = drafts::take_users(&ctx, &config, &mock.connected, draft, None);
+    assert!(dropped.await.unwrap());
+    let (messages, threads) = shown(&ctx).await;
+    assert_eq!(messages.len(), 1);
+    assert_eq!((messages[0].0, threads), (copy, 1));
+    mock.task.abort();
+}

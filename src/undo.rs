@@ -15,6 +15,7 @@ use super::*;
 use crate::mail_work::UndoableBatch;
 use flectar_mail_core::{
     db::repo, error::CoreError, events::ChangeFailure, models::QueueSendResult,
+    unshared_drafts::MovedDrafts,
 };
 use i_slint_core::window::WindowInner;
 
@@ -77,6 +78,10 @@ enum Shown {
     Ignore(flectar_mail_core::ignored_mail::Ignoring),
     /// The mail of an account waits for the user's permission to send it.
     Permission(Request),
+    /// A message that may have been sent already, and its draft.
+    Uncertain { action_id: i64, draft_id: i64 },
+    /// Unsent messages moved to Drafts, as their mailbox is no longer shared.
+    Moved(MovedDrafts),
     /// An action on a lot of mail still runs.
     Working,
     /// A draft is on its way from the server.
@@ -96,6 +101,12 @@ struct Undo {
     /// The accounts whose mail waits for a permission to send it. Their
     /// notice comes back after others, until the user decides.
     asking: RefCell<std::collections::BTreeMap<i64, Request>>,
+    /// The core may know of sends that may have gone out. Their notices come
+    /// back after others too, until the user closes each.
+    uncertain: Cell<bool>,
+    /// The moved drafts the user hasn't closed the notice of. It comes back
+    /// after others too, as nothing else tells of them.
+    moved: RefCell<Vec<MovedDrafts>>,
     /// The browser asks for one now.
     consenting: Cell<Option<Request>>,
     cancel_consent: RefCell<Option<tokio::sync::oneshot::Sender<()>>>,
@@ -137,6 +148,8 @@ pub(super) fn install(
             runtime: runtime.clone(),
             opener,
             asking: RefCell::default(),
+            uncertain: Cell::new(false),
+            moved: RefCell::default(),
             consenting: Cell::new(None),
             cancel_consent: RefCell::default(),
             pending: RefCell::default(),
@@ -338,6 +351,32 @@ pub(super) fn warn(app: &AppWindow, message: UiMessage) {
     with_undo(|undo| undo.show(app, Shown::Note, message, "", None));
 }
 
+/// Unsent messages moved to Drafts, as their mailboxes are no longer shared:
+/// tell of each mailbox until the user closes the notice of it.
+pub(super) fn drafts_moved(app: &AppWindow, moved: Vec<MovedDrafts>) {
+    with_undo(|undo| {
+        undo.moved.replace(moved);
+        if undo.shown.borrow().is_none() {
+            undo.ask_again(app);
+        }
+    });
+}
+
+fn moved_message(moved: &MovedDrafts) -> UiMessage {
+    let mailbox = flectar_mail_core::link_safety::shown_email(&moved.mailbox);
+    if moved.may_be_sent {
+        UiMessage::detail(
+            "{} is no longer shared with you. Unsent messages that were only on this device are now in Drafts. One of them may have been sent already.",
+            mailbox,
+        )
+    } else {
+        UiMessage::detail(
+            "{} is no longer shared with you. Unsent messages that were only on this device are now in Drafts.",
+            mailbox,
+        )
+    }
+}
+
 /// The server didn't make changes: say why. A notice that told of them as
 /// done gives way, or says so in its second line while Undo still takes back
 /// the rest. One of something else stays until its time is over.
@@ -516,8 +555,38 @@ pub(super) fn send_before_exit(runtime: &tokio::runtime::Handle, limit: Duration
     });
 }
 
-pub(super) fn handed_over_finished(action_id: i64, result: Result<(), String>) {
+pub(super) fn handed_over_finished(action_id: i64, result: Result<(), mail::NotSent>) {
     with_undo(|undo| undo.finished(action_id, result));
+}
+
+/// Messages may have been sent, now or before the app started: tell of each
+/// until the user closes its notice.
+pub(super) fn sends_uncertain(app: &AppWindow) {
+    with_undo(|undo| {
+        undo.uncertain.set(true);
+        if undo.shown.borrow().is_none() {
+            undo.ask_again(app);
+        }
+    });
+}
+
+/// A composer tells that its message may have been sent.
+pub(super) fn told_of_uncertain(action_id: i64) {
+    with_undo(|undo| undo.told_of_uncertain(action_id));
+}
+
+/// Mail, a send or the accounts changed: the notice of a message that may have
+/// been sent goes once that is over, as when it was sent again or deleted.
+pub(super) fn sends_changed() {
+    with_undo(|undo| {
+        let Some(Shown::Uncertain { action_id, .. }) = undo.shown.borrow().clone() else {
+            return;
+        };
+        let untold = undo.untold_uncertain();
+        if untold.is_some_and(|sends| sends.iter().all(|send| send.action_id != action_id)) {
+            undo.hide_notice();
+        }
+    });
 }
 
 /// A question that was answered takes the focus with it when it closes, and
@@ -668,8 +737,24 @@ impl Undo {
                 self.cancel_allow()
             }
             Some(Shown::Permission(request)) => self.decline(request),
+            Some(Shown::Uncertain { action_id, .. }) => self.told_of_uncertain(action_id),
+            Some(Shown::Moved(moved)) => self.told_of(moved),
             _ => self.hide_notice(),
         }
+    }
+
+    /// The user has read which drafts moved.
+    fn told_of(self: &Rc<Self>, moved: MovedDrafts) {
+        self.moved.borrow_mut().retain(|other| *other != moved);
+        if let Some(core) = self.state.borrow().core.clone() {
+            let core = core.file_core();
+            self.runtime.spawn(async move {
+                if let Err(error) = core.told_of_moved_drafts(moved).await {
+                    tracing::warn!(%error, "the notice of moved drafts comes back");
+                }
+            });
+        }
+        self.hide_notice();
     }
 
     /// The notice's button: take back what it tells of, or open the draft
@@ -700,9 +785,78 @@ impl Undo {
                 self.hide_notice();
                 composer::reopen_draft(draft_id);
             }
+            (
+                "open-draft",
+                Shown::Uncertain {
+                    action_id,
+                    draft_id,
+                },
+            ) => {
+                if composer::reopen_draft(draft_id) {
+                    self.told_of_uncertain(action_id);
+                }
+            }
             ("allow-send", Shown::Permission(request)) => self.allow(&app, request),
             ("cancel-allow", Shown::Permission(_)) => self.cancel_allow(),
             _ => {}
+        }
+    }
+
+    /// The sends the user hasn't been told may have gone out, oldest first.
+    fn untold_uncertain(&self) -> Option<Vec<flectar_mail_core::models::UncertainSend>> {
+        let core = self.state.borrow().core.clone()?;
+        self.runtime
+            .block_on(core.file_core().untold_uncertain_sends())
+            .inspect_err(|error| tracing::warn!(%error, "could not read which sends may be out"))
+            .ok()
+    }
+
+    /// The oldest send the user hasn't been told may have gone out.
+    fn show_uncertain(self: &Rc<Self>, app: &AppWindow) {
+        let Some(sends) = self.untold_uncertain() else {
+            return;
+        };
+        let Some(send) = sends.into_iter().next() else {
+            self.uncertain.set(false);
+            return;
+        };
+        let subject = flectar_mail_core::mime::without_bidi_controls(&send.subject);
+        let subject = subject.replace(char::is_control, " ");
+        let message = match subject.trim() {
+            "" => mail::NotSent::MayBeOut.message(),
+            subject => UiMessage::detail(
+                "“{}” may already have been sent. If you send it again, it may arrive twice. Your draft is kept.",
+                subject,
+            ),
+        };
+        let shown = Shown::Uncertain {
+            action_id: send.action_id,
+            draft_id: send.draft_id,
+        };
+        self.show(app, shown, message, "open-draft", None);
+    }
+
+    /// The user has read that this send may have gone out.
+    fn told_of_uncertain(self: &Rc<Self>, action_id: i64) {
+        if let Some(core) = self.state.borrow().core.clone()
+            && let Err(error) = self
+                .runtime
+                .block_on(core.file_core().told_of_uncertain_send(action_id))
+        {
+            tracing::warn!(%error, "the notice of a send that may be out comes back");
+            // Not right away, or its Close button would do nothing.
+            self.uncertain.set(false);
+        }
+        self.hide_uncertain(action_id);
+    }
+
+    fn hide_uncertain(self: &Rc<Self>, action_id: i64) {
+        let shows = matches!(
+            &*self.shown.borrow(),
+            Some(Shown::Uncertain { action_id: shown, .. }) if *shown == action_id
+        );
+        if shows {
+            self.hide_notice();
         }
     }
 
@@ -829,7 +983,7 @@ impl Undo {
     }
 
     /// A message left, or could not.
-    fn finished(self: &Rc<Self>, action_id: i64, result: Result<(), String>) {
+    fn finished(self: &Rc<Self>, action_id: i64, result: Result<(), mail::NotSent>) {
         let ended = {
             let mut pending = self.pending.borrow_mut();
             pending
@@ -863,14 +1017,17 @@ impl Undo {
                 Some(SENT_NOTICE_FOR),
             ),
             Ok(()) => {}
+            // A notice of its own, that comes back until the user closes it.
+            Err(mail::NotSent::MayBeOut) => {
+                self.uncertain.set(true);
+                if showing {
+                    self.hide_notice();
+                } else if self.shown.borrow().is_none() {
+                    self.ask_again(&app);
+                }
+            }
             // The draft stays in Drafts to fix and send again.
-            Err(error) => self.show(
-                &app,
-                shown,
-                UiMessage::detail("Message was not sent: {} Your draft is preserved.", error),
-                "open-draft",
-                None,
-            ),
+            Err(error) => self.show(&app, shown, error.message(), "open-draft", None),
         }
     }
 }
