@@ -57,8 +57,6 @@ pub struct SavedMessage {
     pub detail: MessageDetail,
     /// Its Message-ID, which a reply names.
     pub message_id: Option<String>,
-    /// The Message-IDs a reply passes on, oldest first.
-    pub references: Vec<String>,
     /// Set when its text can't show as it is.
     pub sealed: Option<Sealed>,
     /// The body as it was written, when it shows messages it carries below
@@ -322,7 +320,6 @@ impl SavedMessage {
                 shows_messages_inside: parsed.written.is_some(),
             },
             message_id: headers.message_id,
-            references: headers.reference_chain,
             sealed: None,
             written: parsed.written,
             plain_html: parsed.html,

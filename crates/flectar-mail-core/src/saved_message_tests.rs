@@ -8,7 +8,7 @@ const MESSAGE: &[u8] =
     b"Authentication-Results: mx.example.com; dmarc=pass header.from=example.com\r\n\
     From: Anna <anna@example.com>\r\nTo: ben@example.org\r\nCc: Cleo <cleo@example.org>\r\n\
     Reply-To: desk@example.com\r\nDate: Mon, 2 Mar 2026 10:00:00 +0000\r\nSubject: Offer\r\n\
-    Message-ID: <offer@example.com>\r\nReferences: <first@example.org>\r\n\
+    Message-ID: <offer@example.com>\r\n\
     List-Unsubscribe: <https://example.com/leave>\r\n\
     List-Unsubscribe-Post: List-Unsubscribe=One-Click\r\n\
     Disposition-Notification-To: anna@example.com\r\n\
@@ -35,7 +35,6 @@ fn a_saved_message_reads_as_the_reader_shows_mail() {
     assert_eq!(detail.subject, "Offer");
     assert_eq!(detail.date, 1_772_445_600_000);
     assert_eq!(message.message_id.as_deref(), Some("offer@example.com"));
-    assert_eq!(message.references, ["first@example.org"]);
     assert_eq!(message.sealed, None);
 
     let html = detail.html_body.as_deref().unwrap();
