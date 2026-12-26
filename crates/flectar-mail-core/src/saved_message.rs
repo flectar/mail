@@ -10,9 +10,7 @@
 use crate::error::{CoreError, Result};
 use crate::mail_import::scan;
 use crate::mime::{self, CidImage, WrittenBody};
-use crate::models::{
-    Address, Archivable, AttachmentMeta, MessageDetail, SenderVerification, TextRepair,
-};
+use crate::models::{Address, AttachmentMeta, MessageDetail, SenderVerification, TextRepair};
 use crate::{Core, InlineImageLimits, MAX_CACHED_MESSAGE_BYTES, file_io};
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
@@ -293,7 +291,6 @@ impl SavedMessage {
                 in_spam: false,
                 in_drafts: false,
                 in_shared_mailbox: false,
-                archivable: Archivable::Never,
                 sender_blocked: false,
                 receipt_request: None,
                 returned_receipts: Vec::new(),
