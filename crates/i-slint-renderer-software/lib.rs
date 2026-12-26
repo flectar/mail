@@ -4109,6 +4109,11 @@ mod svg_cache {
 
     std::thread_local!(static CACHE: RefCell<Cache> = RefCell::default());
 
+    /// Drops the renderings of this thread.
+    pub(crate) fn clear() {
+        CACHE.with(|cache| *cache.borrow_mut() = Cache::default());
+    }
+
     pub(super) fn render(
         image: &ImageInner,
         size: euclid::Size2D<u32, PhysicalPx>,
