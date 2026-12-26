@@ -386,10 +386,11 @@ async fn load_http_image(request: &Request) -> Result<Vec<u8>, ImageRejection> {
 
 /// The picture at `url` on the web, loaded as remote images in mail are: from public addresses
 /// only, through the app's proxy, and within the same limits. For pictures a signature links,
-/// which it keeps (#549).
+/// which it keeps (#549), so those it can't show are left out.
 #[cfg(feature = "remote-content")]
 pub(crate) async fn load_picture(url: url::Url) -> Option<Vec<u8>> {
-    load_http_image(&Request::get(url)).await.ok()
+    let bytes = load_http_image(&Request::get(url)).await.ok()?;
+    composer_shows(&bytes).then_some(bytes)
 }
 
 #[cfg(feature = "remote-content")]
@@ -562,8 +563,24 @@ fn load_data_image_checked(url: &str) -> Result<Vec<u8>, ImageRejection> {
     Ok(bytes)
 }
 
+/// The embedded picture at `url`, for the composer.
 pub(crate) fn load_data_image(url: &str) -> Option<Vec<u8>> {
-    load_data_image_checked(url).ok()
+    load_data_image_checked(url)
+        .ok()
+        .filter(|bytes| composer_shows(bytes))
+}
+
+/// The composer reads its pictures one after another as it draws, without the
+/// reader's budgets, so a PNG has to fit the general limits there.
+fn composer_shows(bytes: &[u8]) -> bool {
+    !blitz_dom::net::png_reads_in_rows(bytes)
+        || ImageReader::with_format(Cursor::new(bytes), ImageFormat::Png)
+            .into_dimensions()
+            .is_ok_and(|(width, height)| {
+                width <= MAX_IMAGE_DIMENSION
+                    && height <= MAX_IMAGE_DIMENSION
+                    && u64::from(width) * u64::from(height) <= MAX_IMAGE_PIXELS
+            })
 }
 
 #[derive(Clone, Copy)]
@@ -1019,6 +1036,24 @@ mod tests {
             validated_pixel_count(&load_data_image(PIXEL).unwrap()),
             Some(1)
         );
+    }
+    #[test]
+    fn the_composer_leaves_out_a_png_over_the_general_limits() {
+        use base64::Engine as _;
+        let shown = |width, height, format| {
+            let mut bytes = Cursor::new(Vec::new());
+            image::GrayImage::new(width, height)
+                .write_to(&mut bytes, format)
+                .unwrap();
+            let data = base64::engine::general_purpose::STANDARD.encode(bytes.get_ref());
+            load_data_image(&format!("data:image/any;base64,{data}")).is_some()
+        };
+        use image::ImageFormat::{Jpeg, Png};
+        assert!(shown(1, MAX_IMAGE_DIMENSION, Png));
+        assert!(!shown(1, MAX_IMAGE_DIMENSION + 1, Png));
+        assert!(!shown(MAX_IMAGE_DIMENSION, 2049, Png));
+        // As before, photos are made smaller there too.
+        assert!(shown(8, MAX_IMAGE_DIMENSION + 1, Jpeg));
     }
     #[test]
     fn a_file_over_the_byte_limit_is_limited_and_not_failed() {
