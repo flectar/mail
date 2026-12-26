@@ -3732,11 +3732,6 @@ msgstr ""
 
 #: ui/app.slint
 #: ui/views/mail-reading-pane.slint
-msgid "This message couldn't be downloaded."
-msgstr ""
-
-#: ui/app.slint
-#: ui/views/mail-reading-pane.slint
 msgid "This message couldn't be downloaded. Check the connection and try again."
 msgstr ""
 
@@ -17922,13 +17917,6 @@ msgid "Reload message"
 msgstr ""
 
 #: ui/views/mail-reading-pane.slint
-<<<<<<< 0fdf6c3ae98456a0d1ba0d71b2153f5dd52a920d
-=======
-msgid "This message couldn't be downloaded. Check the connection and try again."
-msgstr ""
-
-#: ui/views/mail-reading-pane.slint
->>>>>>> 66e1c4217
 msgid "Remote images were blocked to protect your privacy."
 msgstr ""
 
