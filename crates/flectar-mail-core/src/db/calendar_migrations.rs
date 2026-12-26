@@ -1588,6 +1588,8 @@ mod tests {
                 "SELECT name || ' ' || sql FROM sqlite_master
                  WHERE type IN ('index', 'trigger') AND sql IS NOT NULL
                    AND name <> 'idx_calendar_connections_provider' ORDER BY name",
+                "SELECT json_array(name, type, \"notnull\", dflt_value)
+                 FROM pragma_table_info('calendar_connections') ORDER BY name",
                 "SELECT json_array(id, account_id, kind, base_url, username, principal_url,
                                    home_set_url, enabled, last_error, auto_schedule,
                                    schedule_addresses, schedule_checked_at,
@@ -1610,6 +1612,21 @@ mod tests {
             .collect()
         };
         let before = contents(&conn);
+
+        // The app stops while the table is gone.
+        let Migration::TableRebuild(sql) = &MIGRATIONS[before_it as usize] else {
+            panic!("another step");
+        };
+        let (until_then, _) = sql
+            .split_once("ALTER TABLE calendar_connections_new")
+            .unwrap();
+        let stopped =
+            crate::db::migrations::rebuild_tables(&mut conn, "calendar", before_it + 1, |tx| {
+                tx.execute_batch(until_then)?;
+                Err(CoreError::Other("stopped".into()))
+            });
+        assert!(stopped.is_err());
+        assert_eq!(contents(&conn), before);
 
         upgrade_to(&mut conn, before_it + 1).unwrap();
 
