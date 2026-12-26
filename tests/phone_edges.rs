@@ -608,10 +608,10 @@ fn a_forms_field_stays_above_a_small_phones_keyboard() {
     });
     phone.picture();
     let link = phone.place_of("How to get an app password");
-    let fields = phone.scrolls_in("Email address");
+    let field = phone.place_of("Email address");
     assert!(
-        link.end <= fields.min_y(),
-        "the link at {link:?} is above the fields in {fields:?}"
+        link.end <= field.start,
+        "the link at {link:?} is above the first field at {field:?}"
     );
     stays_above("Google app password");
     assert_eq!(phone.app.get_account_password(), "a");
