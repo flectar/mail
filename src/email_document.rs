@@ -65,6 +65,11 @@ impl Scan {
         let style = std::mem::take(&mut self.style);
         self.remote |= css_remote(&style);
         self.excessive |= excessive_css(&style);
+        if self.pictures.is_some()
+            && let Some(style) = without_page_rules(&style)
+        {
+            self.export.push_str(&style);
+        }
     }
     fn append_text(&mut self, text: &str) {
         if !self.collect_text {
@@ -258,7 +263,8 @@ impl TokenSink for Sink {
             Token::CharacterTokens(text) => {
                 if s.raw.as_deref() == Some("style") {
                     s.style.push_str(&text);
-                    if s.emit_export {
+                    // A printed message's sheet waits for its end (`end_style`).
+                    if s.emit_export && s.pictures.is_none() {
                         s.export.push_str(&text);
                     }
                 } else if s.raw.as_deref() != Some("script") {
@@ -295,6 +301,65 @@ fn scan_into(html: &str, scan: Scan) -> Scan {
     tokenizer.end();
     tokenizer.sink.0.into_inner()
 }
+/// `css` without its rules for the paper, which the person who prints chooses. Each `@page`,
+/// however deep, becomes a rule that browsers don't know. They leave it out up to the same place
+/// (CSS Syntax 3, section 5.5.2), also in a broken sheet, and the rest stays as it is. Nothing
+/// for a sheet nested too deep to look through.
+fn without_page_rules(css: &str) -> Option<String> {
+    fn collect(
+        parser: &mut cssparser::Parser<'_>,
+        depth: usize,
+        found: &mut Vec<std::ops::Range<usize>>,
+    ) -> bool {
+        use cssparser::Token as CssToken;
+        if depth > MAX_DEPTH {
+            return false;
+        }
+        loop {
+            let start = parser.position().byte_index();
+            let block = match parser.next_including_whitespace_and_comments() {
+                Err(_) => return true,
+                Ok(CssToken::AtKeyword(name)) if name.eq_ignore_ascii_case("page") => {
+                    found.push(start..parser.position().byte_index());
+                    false
+                }
+                Ok(token) => matches!(
+                    token,
+                    CssToken::Function(_)
+                        | CssToken::ParenthesisBlock
+                        | CssToken::CurlyBracketBlock
+                        | CssToken::SquareBracketBlock
+                ),
+            };
+            if !block {
+                continue;
+            }
+            let mut whole = true;
+            let _: Result<(), cssparser::ParseError<()>> = parser.parse_nested_block(|nested| {
+                whole = collect(nested, depth + 1, found);
+                Ok(())
+            });
+            if !whole {
+                return false;
+            }
+        }
+    }
+
+    let mut found = Vec::new();
+    if !collect(&mut cssparser::Parser::new(css), 0, &mut found) {
+        return None;
+    }
+    let mut output = String::with_capacity(css.len());
+    let mut from = 0;
+    for name in found {
+        output.push_str(&css[from..name.start]);
+        output.push_str("@not-printed");
+        from = name.end;
+    }
+    output.push_str(&css[from..]);
+    Some(output)
+}
+
 fn excessive_css(css: &str) -> bool {
     if css.len() > 512 * 1024 {
         return true;
@@ -558,9 +623,10 @@ pub(crate) struct PrintedPage<'a> {
 }
 
 /// What the printed page settles for itself, before any style of the message (CSS Cascading 5,
-/// section 6.4). Everything is on the paper that was chosen for it: a message with a page of its
-/// own, as word processors write them, would leave the lines above it on a sheet by themselves.
-const PRINTED_PAGE: &str = "<style>@layer{*{page:auto !important}@page{size:auto !important}\
+/// section 6.4). A message that names a page of its own, as word processors do, would leave the
+/// lines above it on a sheet by themselves. What isn't meant to be seen stays so.
+const PRINTED_PAGE: &str = "<style>@layer{*{page:auto !important}\
+     head,head *,body>style,body>script{display:none !important}\
      html::before,html::after,body::before,body::after{content:none !important}}\
      printed-message,printed-body{display:block}</style>";
 
@@ -570,7 +636,8 @@ const PRINTED_BODY: &str = "display:block;position:static;float:none;margin:0;wi
      min-width:0;max-width:none;height:auto;min-height:0;max-height:none;overflow:visible;\
      transform:none;translate:none;rotate:none;scale:none;opacity:1;filter:none;clip-path:none;\
      mask:none;mix-blend-mode:normal;columns:auto;writing-mode:horizontal-tb;zoom:1;\
-     content-visibility:visible;transition:none;animation:none";
+     content-visibility:visible;transition:none;animation:none;offset:none;\
+     offset-path:none;mask-border:none;-webkit-mask-box-image:none;outline:none";
 
 /// The message's place on the printed page, which holds whatever it positions (CSS Will Change 1,
 /// section 3). Layout containment would hold it too, but browsers don't make a page smaller for a
@@ -1487,6 +1554,86 @@ mod tests {
         assert!(place.contains("position:relative !important;z-index:0 !important;"));
         assert!(place.contains("will-change:transform !important;"));
         assert!(!export_html(html).contains("printed-"));
+    }
+
+    #[test]
+    fn a_printed_message_leaves_the_paper_to_the_person() {
+        let printed_sheet = |css: &str| without_page_rules(css).unwrap();
+        for (css, expected) in [
+            (
+                "@page{margin:0}p{color:red}",
+                "@not-printed{margin:0}p{color:red}",
+            ),
+            (
+                "@PAGE Part:first {size:a5}",
+                "@not-printed Part:first {size:a5}",
+            ),
+            ("@p\\61ge{margin:0}", "@not-printed{margin:0}"),
+            ("@page;p{}", "@not-printed;p{}"),
+            (
+                "@media print{@page{size:a5}}",
+                "@media print{@not-printed{size:a5}}",
+            ),
+            (
+                "@supports (color:red){@media print{@page{size:a5}}}",
+                "@supports (color:red){@media print{@not-printed{size:a5}}}",
+            ),
+            (
+                "@layer a{@page{size:a5}}",
+                "@layer a{@not-printed{size:a5}}",
+            ),
+            (
+                "@container (width>1px){@scope (p){@page{size:a5}}}",
+                "@container (width>1px){@scope (p){@not-printed{size:a5}}}",
+            ),
+            (
+                "div{@page{size:a5}color:red}",
+                "div{@not-printed{size:a5}color:red}",
+            ),
+            // Sheets that are broken or cut off.
+            (
+                "p{color:red}}@page{size:a5",
+                "p{color:red}}@not-printed{size:a5",
+            ),
+            ("p{(]@page{size:a5}", "p{(]@not-printed{size:a5}"),
+            (
+                "p::after{content:'a\n}@page{size:a5}",
+                "p::after{content:'a\n}@not-printed{size:a5}",
+            ),
+            ("a{b:url(x y)}@page{", "a{b:url(x y)}@not-printed{"),
+        ] {
+            assert_eq!(printed_sheet(css), expected);
+        }
+        for css in [
+            "p::after{content:'@page{size:a5}'}",
+            "p::after{content:\"@page",
+            "/* @page{size:a5} */p{color:red}",
+            "p{color:red}/* @page",
+            "a{background:url(@page{size:a5})}",
+            "@page-like{color:red}@media print{.page{page:Part}}",
+            "\u{feff}p { font-family : 'Ünï' }\r\n<!-- .a{} -->",
+            "",
+        ] {
+            assert_eq!(printed_sheet(css), css);
+        }
+        let deep = |levels: usize| "@media print{".repeat(levels) + "@page{size:a5}";
+        assert!(printed_sheet(&deep(MAX_DEPTH - 1)).ends_with("{@not-printed{size:a5}"));
+        assert_eq!(without_page_rules(&deep(MAX_DEPTH)), None);
+
+        // The tokenizer hands a sheet over in parts.
+        let html = "<style>@media print {\n@page\n{ size: a5 }\n}\np { color: red }</style>\
+             <p>Hello</p><style>@page { size: a5 }";
+        let page = print_html(html, printed(Pictures::new()));
+        assert!(page.contains(
+            "<style>@media print {\n@not-printed\n{ size: a5 }\n}\np { color: red }</style>"
+        ));
+        assert!(page.contains("<style>@not-printed { size: a5 }"));
+        assert!(!page.contains("@page"));
+        let long = format!("<style>{}</style><p>Hello</p>", deep(MAX_DEPTH));
+        assert!(
+            print_html(&long, printed(Pictures::new())).contains("<style></style><p>Hello</p>")
+        );
+        assert!(export_html(html).contains("@page\n{ size: a5 }"));
     }
 
     #[test]
