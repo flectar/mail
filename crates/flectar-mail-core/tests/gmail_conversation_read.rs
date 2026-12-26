@@ -290,6 +290,30 @@ async fn a_save_that_waits_for_a_draft_changed_elsewhere() {
     assert!(case.gmail().drafts["offer2"].mime.contains("Second"));
 }
 
+/// The first try of the save fails, and a pass reads the other app's version
+/// before the next one. Gmail keeps one draft, with what was written here.
+async fn a_save_that_waits_over_a_pass() {
+    let case = Case::start().await;
+    let draft = case.uploaded().await;
+    case.gmail().write("offer2", THEIRS);
+    case.gmail().failing = Some("/drafts/offer2");
+    case.save(Some(draft), "Second").await;
+    wait_for("tried the save", async || case.gmail().failing.is_none()).await;
+    sync(&case.core).await;
+    wait_for("saved the draft on Gmail", async || {
+        case.gmail().drafts["offer2"].mime.contains("Second")
+    })
+    .await;
+    sync(&case.core).await;
+
+    let rows = case.rows().await;
+    assert_eq!(rows.len(), 2, "{rows:?}");
+    assert_eq!((rows[1].0, rows[1].2), (draft, true));
+    assert_eq!(case.gmail().calls, ["create offer2", "update offer2"]);
+    let body = case.core.get_body(draft).await.unwrap();
+    assert_eq!(body.text_body.unwrap().trim(), "Second");
+}
+
 /// The same for a pass, which reads the draft while its scheduled send waits.
 async fn a_scheduled_send_of_a_draft_changed_elsewhere() {
     let case = Case::start().await;
@@ -353,6 +377,7 @@ fn what_changes_while_a_conversation_downloads_stays() {
         a_discarded_draft,
         an_upload_whose_answer_is_late,
         a_save_that_waits_for_a_draft_changed_elsewhere,
+        a_save_that_waits_over_a_pass,
         a_scheduled_send_of_a_draft_changed_elsewhere,
         a_message_that_is_gone,
     ];
