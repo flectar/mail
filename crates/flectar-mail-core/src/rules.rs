@@ -23,6 +23,7 @@ use crate::models::{
 use regex::{Regex, RegexBuilder};
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
 use serde::{Deserialize, Serialize};
+use std::time::Instant;
 
 /// The most a rule's pattern may compile to, so one can't stall sync.
 const PATTERN_SIZE_LIMIT: usize = 1 << 20;
@@ -367,19 +368,27 @@ impl Compiled {
     /// Whether `facts` meet the rule. None when that depends on what isn't
     /// known yet.
     fn matches(&self, facts: &Facts) -> Option<bool> {
+        // Without a deadline, it always comes to an end.
+        self.matches_within(facts, None).ok().flatten()
+    }
+
+    /// [`Self::matches`], which fails at `deadline`, if there is one. One
+    /// condition can take long on a large message, so each looks at the time.
+    fn matches_within(&self, facts: &Facts, deadline: Option<Instant>) -> Result<Option<bool>> {
         let mut unknown = false;
         for test in &self.tests {
+            if deadline.is_some_and(|deadline| Instant::now() >= deadline) {
+                return Err(CoreError::Other(
+                    "counting the mail took too long; try fewer or simpler conditions".into(),
+                ));
+            }
             match test.holds(facts) {
-                Some(held) if held != self.rule.match_all => return Some(held),
+                Some(held) if held != self.rule.match_all => return Ok(Some(held)),
                 Some(_) => {}
                 None => unknown = true,
             }
         }
-        if unknown {
-            None
-        } else {
-            Some(self.rule.match_all)
-        }
+        Ok((!unknown).then_some(self.rule.match_all))
     }
 }
 
@@ -903,6 +912,18 @@ pub struct InboxMatches {
 /// with what is kept here. Peers run rules on existing mail without counting
 /// first; the count lets the user see what a rule would do before it does it.
 pub(crate) fn inbox_matches(conn: &Connection, rule: &MailRule) -> Result<InboxMatches> {
+    inbox_matches_within(conn, rule, None, None)
+}
+
+/// [`inbox_matches`] among the messages an agent may read when it may read
+/// the folders `readable`, or among all of them without it. See
+/// `Core::agent_folder_ids`. Fails at `deadline`, if there is one.
+pub(crate) fn inbox_matches_within(
+    conn: &Connection,
+    rule: &MailRule,
+    readable: Option<&[i64]>,
+    deadline: Option<Instant>,
+) -> Result<InboxMatches> {
     let compiled = Compiled::new(rule.clone());
     let uses = |field| {
         rule.conditions
@@ -911,6 +932,13 @@ pub(crate) fn inbox_matches(conn: &Connection, rule: &MailRule) -> Result<InboxM
     };
     let (needs_body, needs_headers) = (uses(RuleField::Body), uses(RuleField::Header));
     let tested: Vec<String> = compiled.header_names().map(str::to_owned).collect();
+    let mut bind: Vec<Box<dyn rusqlite::types::ToSql>> =
+        vec![Box::new(rule.account_id), Box::new(RUN_LIMIT)];
+    // Before the limit, so mail an agent cannot read takes no place in it.
+    let may_read = readable.map_or_else(
+        || "1".to_owned(),
+        |readable| repo::search::agent_readable_clause(readable, &mut bind),
+    );
     let mut stmt = conn.prepare(&format!(
         "SELECT m.id, m.account_id, m.body_state, m.raw_path, a.mail_protocol
          FROM messages m JOIN accounts a ON a.id = m.account_id
@@ -921,11 +949,12 @@ pub(crate) fn inbox_matches(conn: &Connection, rule: &MailRule) -> Result<InboxM
                 OR EXISTS (SELECT 1 FROM message_folders mf
                            JOIN folders f ON f.id = mf.folder_id
                            WHERE mf.message_id = m.id AND f.role = 'inbox'))
+           AND {may_read}
          ORDER BY m.date DESC, m.id DESC
          LIMIT ?2"
     ))?;
     let candidates = stmt
-        .query_map(params![rule.account_id, RUN_LIMIT], |row| {
+        .query_map(rusqlite::params_from_iter(bind.iter()), |row| {
             Ok((
                 row.get::<_, i64>(0)?,
                 row.get::<_, i64>(1)?,
@@ -962,7 +991,7 @@ pub(crate) fn inbox_matches(conn: &Connection, rule: &MailRule) -> Result<InboxM
             facts.headers =
                 header_block(&path).map(|block| crate::mime::header_fields(&block, &tested));
         }
-        match compiled.matches(&facts) {
+        match compiled.matches_within(&facts, deadline)? {
             Some(true) => found.message_ids.push(message_id),
             Some(false) => {}
             None => found.unknown += 1,
