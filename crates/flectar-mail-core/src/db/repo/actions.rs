@@ -532,6 +532,45 @@ pub fn split_waiting_sends(conn: &Connection, drafts: &[i64]) -> Result<(Vec<i64
     Ok((scheduled, sending))
 }
 
+/// Whether a message that was a draft has been sent, from here or by another
+/// device, or is on its way out. None when it is gone, which doesn't say
+/// whether it was sent.
+pub fn went_out(conn: &Connection, message_id: i64) -> Result<Option<bool>> {
+    Ok(conn
+        .prepare_cached(&format!(
+            "SELECT m.is_draft = 0
+                    OR EXISTS (SELECT 1 FROM pending_actions pa
+                               WHERE pa.message_id = m.id AND {WAITING_SEND}
+                                 AND NOT {SCHEDULED_WAITING_SEND})
+                    OR EXISTS (SELECT 1 FROM pending_actions
+                               WHERE message_id = m.id AND kind = 'send' AND {SEND_TAKEN})
+                    OR EXISTS (SELECT 1 FROM synced_sends s
+                               WHERE s.account_id = m.account_id
+                                 AND s.message_id = m.message_id AND s.state = 'sent')
+             FROM messages m WHERE m.id = ?1"
+        ))?
+        .query_row(params![message_id], |row| row.get(0))
+        .optional()?)
+}
+
+/// Whether the last scheduled send of the conversation to end went out,
+/// rather than being cancelled.
+pub fn last_scheduled_went_out(conn: &Connection, thread_id: i64) -> Result<bool> {
+    let last = conn
+        .prepare_cached(
+            "SELECT m.id FROM messages m JOIN pending_actions pa ON pa.message_id = m.id
+             WHERE m.thread_id = ?1 AND pa.kind = 'send'
+               AND json_extract(pa.payload, '$.scheduled') = 1
+             ORDER BY COALESCE(pa.finished_at, 0) DESC, pa.id DESC LIMIT 1",
+        )?
+        .query_row(params![thread_id], |row| row.get(0))
+        .optional()?;
+    Ok(match last {
+        Some(message) => went_out(conn, message)? == Some(true),
+        None => false,
+    })
+}
+
 /// Stop the draft's waiting or failed send. Returns the action it stopped.
 /// One its mail server took went out, and stays (see [`SEND_TAKEN`]).
 pub fn cancel_draft_send(conn: &Connection, draft_id: i64, now_ms: i64) -> Result<Option<i64>> {
@@ -1951,6 +1990,51 @@ mod tests {
             "held again"
         );
         assert!(!withdraw_unsend(&conn, send).unwrap());
+    }
+
+    /// A draft whose send was cancelled is still a draft. One that is being
+    /// sent, was sent, or was sent by another device went out.
+    #[test]
+    fn a_draft_went_out_unless_its_send_waits_or_was_cancelled() {
+        let conn = testutil::conn();
+        testutil::seed_account(&conn);
+        let (thread, draft) = testutil::seed_message(&conn, "me@test.dev", "Plan", false);
+        conn.execute("UPDATE messages SET is_draft = 1", [])
+            .unwrap();
+        let payload = serde_json::json!({"scheduled": true});
+        let send = || {
+            let (draft, thread) = (Some(draft), Some(thread));
+            enqueue(&conn, 1, "send", draft, thread, &payload, Some(1)).unwrap()
+        };
+        let gone_out = || {
+            let one = went_out(&conn, draft).unwrap();
+            assert_eq!(one, Some(last_scheduled_went_out(&conn, thread).unwrap()));
+            one.unwrap()
+        };
+        assert!(!gone_out(), "never scheduled");
+        send();
+        assert!(!gone_out(), "it waits");
+        cancel_draft_send(&conn, draft, 5).unwrap();
+        assert!(!gone_out(), "cancelled");
+        // Another device sent it, and the draft is still here.
+        conn.execute(
+            "INSERT INTO synced_sends (sync_id, account_id, message_id, send_at, origin, state,
+                                       updated_at)
+             SELECT printf('%032x', 1), account_id, message_id, 1, 'other', 'sent', 1
+             FROM messages",
+            [],
+        )
+        .unwrap();
+        assert!(gone_out(), "sent by another device");
+        conn.execute("DELETE FROM synced_sends", []).unwrap();
+        let action = send();
+        assert!(try_claim(&conn, action).unwrap());
+        assert!(gone_out(), "being sent");
+        set_state(&conn, action, "done", None).unwrap();
+        conn.execute("UPDATE messages SET is_draft = 0", [])
+            .unwrap();
+        assert!(gone_out(), "sent");
+        assert_eq!(went_out(&conn, draft + 1).unwrap(), None);
     }
 
     #[test]

@@ -9387,6 +9387,21 @@ impl Core {
             .await
     }
 
+    /// Whether a message that was a draft has been sent or is on its way out
+    /// (see [`repo::actions::went_out`]).
+    pub async fn went_out(&self, message_id: i64) -> Result<Option<bool>> {
+        self.db
+            .read(move |conn| repo::actions::went_out(conn, message_id))
+            .await
+    }
+
+    /// Whether the last scheduled send of the conversation to end went out.
+    pub async fn last_scheduled_went_out(&self, thread_id: i64) -> Result<bool> {
+        self.db
+            .read(move |conn| repo::actions::last_scheduled_went_out(conn, thread_id))
+            .await
+    }
+
     /// How many messages of each conversation a row in Scheduled, or else in
     /// Drafts, stands for: those that Delete takes there.
     pub async fn unsent_counts(

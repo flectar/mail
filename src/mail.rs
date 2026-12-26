@@ -3823,6 +3823,19 @@ impl CoreMailSource {
             .map_err(|error| error.to_string())
     }
 
+    /// Whether a message that was a draft has been sent or is on its way out.
+    /// None when it is gone.
+    pub async fn went_out(&self, message_id: i64) -> Result<Option<bool>, String> {
+        let went_out = self.core.went_out(message_id).await;
+        went_out.map_err(|error| error.to_string())
+    }
+
+    /// Whether the last scheduled send of the conversation to end went out.
+    pub async fn last_scheduled_went_out(&self, thread_id: i64) -> Result<bool, String> {
+        let went_out = self.core.last_scheduled_went_out(thread_id).await;
+        went_out.map_err(|error| error.to_string())
+    }
+
     /// Stop the scheduled send of a draft, which stays.
     pub async fn cancel_scheduled_send(&self, draft_id: i64) -> Result<CancelledSend, String> {
         self.core
