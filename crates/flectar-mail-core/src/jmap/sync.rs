@@ -24,7 +24,7 @@ use crate::sync::engine::{
 use crate::sync::pacing;
 use crate::waiting::large_step;
 use futures::FutureExt;
-use jmap_client::core::error::MethodErrorType;
+use jmap_client::core::error::{MethodError, MethodErrorType};
 use jmap_client::core::query::QueryResponse;
 use jmap_client::core::response::{
     EmailGetResponse, EmailSetResponse, EmailSubmissionSetResponse, IdentityGetResponse,
@@ -5151,7 +5151,7 @@ async fn save_draft_action(
     // nobody here has seen. It stays, and a sync brings it as a draft of its
     // own, while this one goes up beside it. An agent's draft gives way.
     let agents = saving && agent_upload(ctx, draft_id).await?.is_some();
-    let mut unknown = if agents || !noted.is_empty() {
+    let found = if agents || !noted.is_empty() {
         drafts::unknown_versions(
             ctx,
             (config.id, draft_id),
@@ -5163,8 +5163,23 @@ async fn save_draft_action(
         )
         .await?
     } else {
-        Vec::new()
+        drafts::Found::default()
     };
+    // A version that an interrupted save made isn't in Drafts. Mostly it never
+    // got there, but another app may have sent it, which the server shows if it
+    // can search for it, or replaced it with one that can still go out.
+    let mut left_drafts = false;
+    if saving && !agents && found.missing {
+        left_drafts = match sent_with(c, &draft_mailbox, &message_id).await {
+            Ok(sent) => sent.is_some(),
+            Err(jmap_client::Error::Method(error)) if cannot_search(&error) => false,
+            Err(error) => return Err(client::map_error(error)),
+        };
+        if !left_drafts && found.anothers {
+            note_made_anew(ctx, draft_id).await?;
+        }
+    }
+    let mut unknown = found.unknown;
     if agents && unknown.len() > 1 {
         return Err(CoreError::Jmap(
             "multiple remote drafts share this Message-ID; refusing to create another copy".into(),
@@ -5276,6 +5291,11 @@ async fn save_draft_action(
         Standing::Sent if changed && end_waiting_send(ctx, draft_id).await? => {
             return Box::pin(save_draft_action(ctx, config, c, action)).await;
         }
+        // Nor one that an interrupted save made, whatever became of the Email
+        // from before it.
+        _ if left_drafts && changed && end_waiting_send(ctx, draft_id).await? => {
+            return Box::pin(save_draft_action(ctx, config, c, action)).await;
+        }
         // Another app scheduled the draft, whose message the server sends.
         // One left in Scheduled that nothing sends any more gives way.
         Standing::Scheduled if waits => return Err(CoreError::ScheduledElsewhere),
@@ -5335,7 +5355,10 @@ async fn save_draft_action(
     let users = saving && agents.is_none();
     let place = (draft_mailbox.as_str(), users);
     // Until the version before is removed, it may have gone out. Noted before
-    // the link to it goes, so that no stop loses that.
+    // the link to it goes, so that no stop loses that. What was noted above
+    // stays, as this removal says nothing about it. So does this note when the
+    // removal fails, though it is queued and mostly works later: the send may
+    // then ask about a message that has the text here, once too often.
     let in_doubt = users && replaces.is_some() && note_made_anew(ctx, draft_id).await?;
     let before = drafts::replace_version(ctx, config, c, draft_id, new, copies, place).await?;
     let settled = match &before {
@@ -5722,14 +5745,7 @@ async fn refuse_second_send(ctx: &SyncCtx, c: &ConnectedClient, draft_id: i64) -
         sent = match c.email_query(filter).await {
             Ok(found) => !found.ids().is_empty(),
             // A server that can't search for it shows nothing against it.
-            Err(jmap_client::Error::Method(error))
-                if matches!(
-                    error.error(),
-                    MethodErrorType::UnsupportedFilter | MethodErrorType::InvalidArguments
-                ) =>
-            {
-                false
-            }
+            Err(jmap_client::Error::Method(error)) if cannot_search(&error) => false,
             Err(error) => return Err(client::map_error(error)),
         };
     }
@@ -5737,6 +5753,28 @@ async fn refuse_second_send(ctx: &SyncCtx, c: &ConnectedClient, draft_id: i64) -
         return Err(second_send(ctx, draft_id, false).await?);
     }
     Ok(())
+}
+
+/// The Email with this Message-ID that is no draft, and not only in Drafts.
+async fn sent_with(
+    c: &ConnectedClient,
+    drafts: &str,
+    message_id: &str,
+) -> jmap_client::Result<Option<String>> {
+    let filter = jmap_client::core::query::Filter::and([
+        jmap_client::email::query::Filter::in_mailbox_other_than([drafts]),
+        jmap_client::email::query::Filter::not_keyword("$draft"),
+        jmap_client::email::query::Filter::header("Message-ID", Some(format!("<{message_id}>"))),
+    ]);
+    Ok(c.email_query(filter).await?.ids().first().cloned())
+}
+
+/// Whether the server can't search for a Message-ID.
+fn cannot_search(error: &MethodError) -> bool {
+    matches!(
+        error.error(),
+        MethodErrorType::UnsupportedFilter | MethodErrorType::InvalidArguments
+    )
 }
 
 /// What a send of the draft ends with when a copy of it went out already. The
@@ -5906,22 +5944,11 @@ async fn went_out(
         .filter(|id| !id.is_empty())
         .ok_or_else(|| unknown("the draft has no Message-ID".into()))?
         .to_owned();
-    let filter = jmap_client::core::query::Filter::and([
-        jmap_client::email::query::Filter::in_mailbox_other_than([drafts]),
-        jmap_client::email::query::Filter::not_keyword("$draft"),
-        jmap_client::email::query::Filter::header("Message-ID", Some(format!("<{message_id}>"))),
-    ]);
-    match c.email_query(filter).await {
-        Ok(found) => Ok(found.ids().first().cloned()),
-        Err(jmap_client::Error::Method(error))
-            if matches!(
-                error.error(),
-                MethodErrorType::UnsupportedFilter | MethodErrorType::InvalidArguments
-            ) =>
-        {
+    match sent_with(c, &drafts, &message_id).await {
+        Err(jmap_client::Error::Method(error)) if cannot_search(&error) => {
             Err(unknown(error.to_string()))
         }
-        Err(error) => Err(client::map_error(error)),
+        sent => sent.map_err(client::map_error),
     }
 }
 
