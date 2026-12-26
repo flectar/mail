@@ -868,6 +868,10 @@ impl Core {
                        AND m.message_id = ss.message_id AND m.is_draft = 1
                      WHERE ss.origin = ?1 AND ss.state = 'scheduled' AND ss.draft_ref IS NULL
                        AND a.mail_protocol IN ('imap', 'pop3')
+                       -- An account that no longer syncs shares nothing new.
+                       AND (a.sync_id IS NOT NULL OR EXISTS (
+                         SELECT 1 FROM device_sync_mirror r
+                         WHERE lower(hex(r.record_id)) = ss.sync_id AND r.body IS NOT NULL))
                      GROUP BY ss.sync_id",
                 )?;
                 let rows = statement
@@ -1378,6 +1382,12 @@ impl Core {
                 thread_ids: applied.threads_changed,
             });
         }
+        for account_id in applied.sends_due {
+            self.nudge(Some(account_id), || {
+                crate::sync::engine::SyncCmd::RunActions
+            })
+            .await;
+        }
         for action_id in applied.maybe_sent {
             self.bus.emit(CoreEvent::ActionState {
                 action_id,
@@ -1586,6 +1596,29 @@ impl Core {
             reach,
             others,
         }
+    }
+
+    /// Before accounts go from this device: what the user changed or cancelled
+    /// here of the scheduled mail in them still reaches the other devices, with
+    /// which it stays.
+    pub(crate) async fn queue_scheduled_changes(&self, accounts: Vec<i64>) -> Result<()> {
+        let service = self.sync_service();
+        let _run = service.run_lock.lock().await;
+        let Some(client) = service.client() else {
+            return Ok(());
+        };
+        let device = client.identity().device_id();
+        let clock: Arc<Clock> = Arc::clone(client.clock());
+        self.db
+            .write(move |conn| {
+                let tx = conn.transaction()?;
+                if store::adopting(&tx)? == Some(false) {
+                    scheduled::queue_changes(&tx, &accounts, device, &clock)?;
+                }
+                tx.commit()?;
+                Ok(())
+            })
+            .await
     }
 
     /// This device's id in hex, when a send it schedules now can be shared

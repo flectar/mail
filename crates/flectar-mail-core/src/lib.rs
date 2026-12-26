@@ -5979,6 +5979,7 @@ impl Core {
             .collect();
         going.push(account_id);
         self.note_removals(going.clone()).await?;
+        self.queue_scheduled_changes(going.clone()).await?;
         for &account_id in &going {
             self.remove_from_stores(account_id).await?;
         }

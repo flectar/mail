@@ -1131,6 +1131,193 @@ async fn a_scheduled_send_goes_out_from_one_device() {
     assert!(phone.scheduled_sends().await.unwrap().is_empty());
 }
 
+/// Schedule a draft, and return it. In a JMAP account it reached the mail
+/// server as Email "E1".
+async fn schedule(core: &Core, account: i64, send_at: i64) -> i64 {
+    let draft = core
+        .save_draft(SaveDraftArgs {
+            draft_id: None,
+            account_id: account,
+            from: None,
+            to: vec![Address {
+                name: None,
+                email: "alice@example.com".into(),
+            }],
+            cc: vec![],
+            bcc: vec![],
+            subject: "Monday plans".into(),
+            body_text: "See you on Monday.".into(),
+            body_html: None,
+            mode: "new".into(),
+            in_reply_to_message_id: None,
+            in_reply_to_header: None,
+            attachments: vec![],
+            request_read_receipt: false,
+            importance: Default::default(),
+        })
+        .await
+        .unwrap();
+    core.queue_send(QueueSendArgs {
+        draft_id: draft,
+        send_at: Some(send_at),
+        remind_at: None,
+    })
+    .await
+    .unwrap();
+    core.db
+        .write(move |conn| {
+            conn.execute(
+                "UPDATE messages SET jmap_id = 'E1' WHERE id = ?1 AND account_id IN
+                   (SELECT id FROM accounts WHERE mail_protocol = 'jmap')",
+                rusqlite::params![draft],
+            )?;
+            conn.execute(
+                "UPDATE pending_actions SET state = 'done' WHERE kind = 'save_draft'",
+                [],
+            )?;
+            Ok(())
+        })
+        .await
+        .unwrap();
+    draft
+}
+
+/// A laptop and a phone that share an account, on which only the laptop is
+/// signed in, with the laptop's id of the account.
+async fn laptop_and_phone(
+    server: &Server,
+    dirs: [&std::path::Path; 2],
+    account: PortableAccountConfig,
+) -> (Core, Core, i64) {
+    let laptop = start_core(dirs[0]).await;
+    let phone = start_core(dirs[1]).await;
+    laptop.import_account_configs(vec![account]).await.unwrap();
+    let words = laptop
+        .device_sync_turn_on(Some(server.url.clone()))
+        .await
+        .unwrap();
+    laptop.device_sync_run().await.unwrap();
+    phone
+        .device_sync_recover(Some(server.url.clone()), words)
+        .await
+        .unwrap();
+    phone.device_sync_run().await.unwrap();
+    let account = laptop.list_accounts().await.unwrap()[0].id;
+    laptop
+        .db
+        .write(move |conn| {
+            flectar_mail_core::db::repo::accounts::set_sync_state(conn, account, "idle")
+        })
+        .await
+        .unwrap();
+    (laptop, phone, account)
+}
+
+/// The phone removes the account, and the laptop, which keeps it, hears so.
+async fn remove_on_the_phone(laptop: &Core, phone: &Core) {
+    let account = phone.list_accounts().await.unwrap()[0].id;
+    phone.remove_account(account).await.unwrap();
+    phone.device_sync_run().await.unwrap();
+    laptop.device_sync_run().await.unwrap();
+    assert_eq!(laptop.list_accounts().await.unwrap().len(), 1);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_scheduled_send_goes_out_although_another_device_removed_its_account() {
+    let Some(server) = start_server().await else {
+        return;
+    };
+    let dirs = [tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap()];
+    let paths = [dirs[0].path(), dirs[1].path()];
+    let (laptop, phone, account) =
+        laptop_and_phone(&server, paths, jmap_account("me@example.com")).await;
+    let later = now_ms() + 3_600_000;
+    let draft = schedule(&laptop, account, later).await;
+    laptop.device_sync_run().await.unwrap();
+    phone.device_sync_run().await.unwrap();
+
+    remove_on_the_phone(&laptop, &phone).await;
+    let scheduled = laptop.scheduled_sends().await.unwrap();
+    assert_eq!(scheduled.len(), 1, "it waits for its time");
+
+    // Its time comes near: the laptop claims it, and lets it go out.
+    let send_at = now_ms() + 50_000;
+    laptop
+        .reschedule_send(scheduled[0].action_id, draft, send_at)
+        .await
+        .unwrap();
+    laptop.device_sync_run().await.unwrap();
+    assert_eq!(send_of(&laptop).await, Some(("pending".into(), send_at)));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_send_scheduled_after_another_device_removed_its_account_goes_out() {
+    let Some(server) = start_server().await else {
+        return;
+    };
+    let dirs = [tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap()];
+    let paths = [dirs[0].path(), dirs[1].path()];
+    let (laptop, phone, account) =
+        laptop_and_phone(&server, paths, jmap_account("me@example.com")).await;
+    remove_on_the_phone(&laptop, &phone).await;
+
+    let send_at = now_ms() + 50_000;
+    schedule(&laptop, account, send_at).await;
+    laptop.device_sync_run().await.unwrap();
+    assert_eq!(send_of(&laptop).await, Some(("pending".into(), send_at)));
+}
+
+/// The phone cancels the laptop's message, and removes the account before it
+/// told of that.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_send_cancelled_on_a_device_that_then_removes_its_account_stays_cancelled() {
+    let Some(server) = start_server().await else {
+        return;
+    };
+    let dirs = [tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap()];
+    let paths = [dirs[0].path(), dirs[1].path()];
+    let (laptop, phone, account) =
+        laptop_and_phone(&server, paths, imap_account("me@example.com")).await;
+    // The phone keeps the laptop's message in Drafts.
+    let phone_account = phone.list_accounts().await.unwrap()[0].id;
+    phone
+        .db
+        .write(move |conn| {
+            let drafts = Some(roles::DRAFTS);
+            flectar_mail_core::db::repo::folders::upsert(
+                conn,
+                phone_account,
+                "Drafts",
+                None,
+                drafts,
+            )?;
+            Ok(())
+        })
+        .await
+        .unwrap();
+    schedule(&laptop, account, now_ms() + 3_600_000).await;
+    // The laptop puts the message in the record, then uploads it.
+    laptop.device_sync_run().await.unwrap();
+    laptop.device_sync_run().await.unwrap();
+    phone.device_sync_run().await.unwrap();
+    assert_eq!(phone.scheduled_sends().await.unwrap().len(), 1);
+
+    let shown: i64 = phone
+        .db
+        .read(|conn| {
+            let sql = "SELECT message_id FROM pending_actions WHERE kind = 'send'";
+            Ok(conn.query_row(sql, [], |row| row.get(0))?)
+        })
+        .await
+        .unwrap();
+    phone.cancel_scheduled_send(shown).await.unwrap();
+    remove_on_the_phone(&laptop, &phone).await;
+    assert_eq!(
+        send_of(&laptop).await.map(|(state, _)| state),
+        Some("cancelled".into())
+    );
+}
+
 /// An IMAP account keeps its drafts on the device that wrote them, so a send
 /// scheduled there carries the message in its record, and another device
 /// keeps it as a draft, ready to send it. The account's servers are never
