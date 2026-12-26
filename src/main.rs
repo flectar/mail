@@ -2545,22 +2545,32 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
     let runtime = app_runtime.handle().clone();
     #[cfg(desktop)]
     let launch_links = mailto_links::launch_links(std::env::args_os().skip(1));
+    #[cfg(desktop)]
+    mailto_links::note(launch_links.iter().flatten());
     // A mail link launch always shows the window, whatever else it says.
     #[cfg(desktop)]
     let background_launch = launch_links.is_none() && autostart::launched_in_background();
     #[cfg(desktop)]
-    let mut instance = {
+    let launch_token = window_chrome::launch_activation_token();
+    #[cfg(desktop)]
+    let launches = std::sync::Arc::new(single_instance::Launches::default());
+    #[cfg(desktop)]
+    let instance = {
         use single_instance::{Acquired, Activation, Request};
         let request = if background_launch {
             Request::Nothing
         } else {
             Request::Show(Activation {
-                activation_token: window_chrome::launch_activation_token(),
+                activation_token: launch_token.clone(),
                 links: launch_links.clone().unwrap_or_default(),
             })
         };
         match single_instance::acquire(&runtime, &platform.paths.data_dir, request) {
-            Ok(Acquired::Primary(primary)) => Some(primary),
+            Ok(Acquired::Primary(mut primary)) => {
+                let launches = std::sync::Arc::clone(&launches);
+                primary.serve(&runtime, move |activation| launches.take(activation));
+                Some(primary)
+            }
             Ok(Acquired::Forwarded) => return Ok(()),
             Ok(Acquired::Unresponsive(error)) => {
                 return Err(
@@ -2777,24 +2787,19 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
     // the system picker on mobile. The document entry points (compose
     // attachments, account backups, database snapshots) stay available.
     app.set_document_apis_supported(true);
-    // Taken before a second launch can put its own in the place of it.
+    // From here the window takes the launches handed to this process, also
+    // those that came in before it existed. They run on the UI thread once
+    // the loop starts, and show a window that started hidden.
     #[cfg(desktop)]
-    let launch_token = window_chrome::launch_activation_token();
-    // Accept a second launch before deciding whether the window can stay
-    // hidden. A forwarded launch runs on the UI thread once the loop starts.
-    #[cfg(desktop)]
-    if let Some(instance) = instance.as_mut() {
+    launches.window_exists({
         let app = app.as_weak();
-        instance.serve(&runtime, move |activation| {
-            // Kept from here: the UI thread may be stuck in the graphics
-            // driver, and then never gets to it before the app is replaced.
-            window_chrome::launched_again(activation.activation_token.clone());
+        move |activation| {
             let _ = app.upgrade_in_event_loop(move |app| {
                 window_controller::activate(&app, activation.activation_token);
-                mailto_links::open(&app, "forwarded", activation.links);
+                mailto_links::open_noted(&app, "forwarded", activation.links);
             });
-        });
-    }
+        }
+    });
     #[cfg(desktop)]
     let instance = instance.map(Rc::new);
     // Seed the switches before the tray is created, even if the full settings
@@ -2924,7 +2929,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
     )?;
     // They open once the mail store is ready and the composer connected.
     #[cfg(desktop)]
-    mailto_links::open(&app, "launch", launch_links.unwrap_or_default());
+    mailto_links::open_noted(&app, "launch", launch_links.unwrap_or_default());
     // The launcher's token was meant for this window: it lets the desktop
     // focus it (Wayland) and ends the launch feedback (X11).
     #[cfg(desktop)]
@@ -2967,7 +2972,14 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
                 #[cfg(desktop)]
                 if gpu_start::frame() {
                     // Runs once this frame is presented.
-                    Timer::single_shot(Duration::ZERO, gpu_start::presented);
+                    let app = app_weak_for_notifier.clone();
+                    Timer::single_shot(Duration::ZERO, move || {
+                        gpu_start::presented();
+                        window_chrome::launch_shown();
+                        if let Some(app) = app.upgrade() {
+                            mailto_links::open_pending_soon(&app);
+                        }
+                    });
                 }
                 if !reported_device {
                     // A layer (a rounded clip, for example) must not ask the
