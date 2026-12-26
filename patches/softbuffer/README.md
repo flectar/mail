@@ -11,7 +11,7 @@ was once that large keeps them when it gets small again.
 ## Sources and adaptation
 
 `crates/softbuffer` is the published 0.4.8 archive, revision
-`d871852faa1137d4615b99b9ad31c3ba80f345b5`, plus two patches, which are ours.
+`d871852faa1137d4615b99b9ad31c3ba80f345b5`, plus three patches, which are ours.
 
 `0040-wayland-one-buffer-at-rest.patch` has one rule for all compositors, and
 nothing in it asks which one is running:
@@ -36,6 +36,10 @@ a small reply, to learn when it has read the picture, and collects it before the
 next one. It dropped x11rb's cookie for that reply all the same, and x11rb then
 keeps its number in a list that only reading events through the same connection
 empties, which nobody does.
+
+`0042-dependency-scanner.patch` lists eight dependencies that `cargo machete`
+can't see used: `wayland-backend` and `wayland-sys`, which only the features
+name, and six for tests and examples that the published archive leaves out.
 
 The copy asks for pages 256 KB at a time (`MADV_POPULATE_WRITE`, Linux 5.14) and
 fills them right away, and from 10 MB on a second thread takes half of it.
