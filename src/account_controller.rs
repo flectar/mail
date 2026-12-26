@@ -1064,6 +1064,10 @@ pub(super) fn print_shown_message(
 ) -> Result<(), String> {
     let message = crate::reader_host::shown_message(state, reader)
         .ok_or_else(|| "no message is selected".to_owned())?;
+    // Its first words alone would read as the whole message on paper.
+    if message.html.is_none() && message.body_pending {
+        return Err("message body is not ready".to_owned());
+    }
     let pictures = crate::reader_host::renderer(state, reader)
         .map(|renderer| renderer.borrow().pictures_from_the_web())
         .unwrap_or_default();
