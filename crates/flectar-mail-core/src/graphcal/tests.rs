@@ -109,6 +109,234 @@ async fn local_series(db: &Db) -> i64 {
     .unwrap()
 }
 
+/// An event of whole days in a calendar file.
+const TRIP: &[u8] = b"BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VEVENT\r\nUID:trip@example.com\r\n\
+        DTSTART;VALUE=DATE:20270601\r\nDTEND;VALUE=DATE:20270604\r\nSUMMARY:Trip\r\n\
+        END:VEVENT\r\nEND:VCALENDAR\r\n";
+
+/// It as Outlook has it, with a UID of its own.
+fn trip_there() -> serde_json::Value {
+    let mut theirs = event("trip", "2027-06-01T00:00:00");
+    theirs["subject"] = "Trip".into();
+    theirs["isAllDay"] = true.into();
+    theirs["end"]["dateTime"] = "2027-06-04T00:00:00".into();
+    theirs
+}
+
+/// The answer to the creation of an imported event got lost, and the pull that
+/// followed brought it under a UID of Outlook's own. Runs `change` on the two
+/// of them while the first is on its way again, and gives the rows it leaves,
+/// each as its id there, dirty and deleted, its title, the reminders chosen
+/// for it and whether these are to be sent. A deletion of the other one is
+/// then on the same list, after it. Nothing is deleted in Outlook.
+async fn left_after(change: &str) -> Vec<String> {
+    let (_temp, core) = core().await;
+    let db = &core.calendar_db;
+    let added = core.import_events(TRIP.to_vec(), Some(1)).await.unwrap();
+    let mut mock = MockGraph::start(vec![
+        Response {
+            status: 502,
+            body: json!({"error": {"code": "BadGateway"}}),
+        },
+        Response::json(json!({
+            "value": [trip_there()],
+            "@odata.deltaLink": "https://graph.microsoft.com/v1.0/delta/one",
+        })),
+        Response {
+            status: 201,
+            body: json!({"id": "trip"}),
+        },
+    ])
+    .await;
+    let up = async |pushes: Vec<PendingPush>| {
+        let owner = Owner::Account(1);
+        push_routed(db, owner, &mock.token, &pushes).await.unwrap()
+    };
+    assert!(up(pushes(db).await).await.1.is_some());
+    sync_connection(db, &mock.token, 1, 1, &[]).await.unwrap();
+    let mut waiting = pushes(db).await;
+    assert_eq!(waiting.len(), 1);
+    let change = change.to_owned();
+    db.write(move |conn| Ok(conn.execute_batch(&change)?))
+        .await
+        .unwrap();
+    waiting.extend(
+        pushes(db)
+            .await
+            .into_iter()
+            .filter(|push| push.row.deleted && push.row.event.id != added.added[0]),
+    );
+    assert_eq!(up(waiting).await, (true, None));
+    mock.finish().await;
+    db.read(|conn| {
+        Ok(conn
+            .prepare(
+                "SELECT COALESCE(caldav_href, '-') || ' ' || dirty || deleted || ' '
+                        || summary || ' ' || COALESCE(chosen_reminders, '')
+                        || IIF(EXISTS (SELECT 1 FROM pending_actions
+                                       WHERE kind = ?1
+                                         AND json_extract(payload, '$.eventId') = event.id),
+                               ' to send', '')
+                 FROM calendar_events AS event ORDER BY caldav_href IS NULL",
+            )?
+            .query_map([crate::caldav::task::REMINDERS_KIND], |row| row.get(0))?
+            .collect::<rusqlite::Result<_>>()?)
+    })
+    .await
+    .unwrap()
+}
+
+#[tokio::test]
+async fn an_event_whose_creation_was_not_answered_stays_one() {
+    assert_eq!(left_after("").await, ["trip 00 Trip "]);
+    let edit = "UPDATE calendar_events SET summary = 'Edited', dirty = 1, edited_fields = 1
+                WHERE caldav_href = 'trip'";
+    assert_eq!(left_after(edit).await, ["trip 10 Edited "]);
+}
+
+/// A person who sees the event twice may delete either one.
+#[tokio::test]
+async fn of_an_event_there_twice_the_one_nobody_deleted_stays() {
+    for one in ["caldav_href = 'trip'", "caldav_href IS NULL"] {
+        let delete = format!("UPDATE calendar_events SET deleted = 1 WHERE {one}");
+        assert_eq!(left_after(&delete).await, ["trip 00 Trip "], "{one}");
+    }
+}
+
+#[tokio::test]
+async fn an_event_there_twice_and_edited_twice_keeps_both_edits() {
+    let edits = "UPDATE calendar_events
+                 SET summary = IIF(caldav_href IS NULL, 'Mine', 'Edited'), dirty = 1,
+                     edited_fields = 1";
+    assert_eq!(
+        left_after(edits).await,
+        ["trip 10 Edited ", "- 00 Mine (conflict copy) "]
+    );
+}
+
+#[tokio::test]
+async fn an_event_there_twice_keeps_the_reminders_chosen_for_either() {
+    let choice = "UPDATE calendar_events SET chosen_reminders = '[45]'
+                  WHERE caldav_href = 'trip'";
+    assert_eq!(left_after(choice).await, ["trip 00 Trip [45] to send"]);
+}
+
+/// An event of whole days reads the same from Outlook as from the file.
+#[tokio::test]
+async fn what_outlook_took_from_a_file_is_not_added_again() {
+    let (_temp, core) = core().await;
+    let db = &core.calendar_db;
+    let import = async || {
+        let import = core.import_events(TRIP.to_vec(), Some(1)).await.unwrap();
+        import.added.len()
+    };
+    assert_eq!(import().await, 1);
+    let mut mock = MockGraph::start(vec![
+        Response {
+            status: 201,
+            body: json!({"id": "trip"}),
+        },
+        Response::json(json!({
+            "value": [trip_there()],
+            "@odata.deltaLink": "https://graph.microsoft.com/v1.0/delta/one",
+        })),
+    ])
+    .await;
+    let pushed = push_routed(db, Owner::Account(1), &mock.token, &pushes(db).await).await;
+    assert_eq!(pushed.unwrap(), (true, None));
+    sync_connection(db, &mock.token, 1, 1, &[]).await.unwrap();
+    mock.finish().await;
+    let uid: String = db
+        .read(|conn| {
+            let uid = "SELECT ical_uid FROM calendar_events";
+            Ok(conn.query_row(uid, [], |row| row.get(0))?)
+        })
+        .await
+        .unwrap();
+    assert_eq!(uid, "trip@outlook");
+    assert_eq!(import().await, 0);
+}
+
+async fn pushes(db: &Db) -> Vec<PendingPush> {
+    db.read(|conn| {
+        let routes = crate::caldav::route::pending(conn, 1, &[], &Default::default())?;
+        Ok(routes.pushes.into_values().flatten().collect())
+    })
+    .await
+    .unwrap()
+}
+
+/// Outlook makes an event once for one id, and refuses another under it. An
+/// event it deleted meanwhile is a new one.
+#[tokio::test]
+async fn an_event_sent_again_has_the_same_id_until_it_is_another() {
+    let (_temp, core) = core().await;
+    let db = &core.calendar_db;
+    let event = local_series(db).await;
+    let failed = || Response {
+        status: 500,
+        body: json!({"error": {"code": "InternalServerError"}}),
+    };
+    let made = |id: &str| Response {
+        status: 201,
+        body: json!({"id": id}),
+    };
+    let mut mock = MockGraph::start(vec![failed(), failed(), made("first"), made("second")]).await;
+    let owner = Owner::Account(1);
+    let up = async |pushes: Vec<PendingPush>| {
+        push_routed(db, owner, &mock.token, &pushes).await.unwrap()
+    };
+    up(pushes(db).await).await;
+    up(pushes(db).await).await;
+    db.write(move |conn| {
+        conn.execute(
+            "UPDATE calendar_events SET summary = 'Edited' WHERE id = ?1",
+            [event],
+        )?;
+        Ok(())
+    })
+    .await
+    .unwrap();
+    up(pushes(db).await).await;
+
+    // Brought back before its deletion goes out, it stays in Outlook.
+    db.write(move |conn| repo::calendar::mark_deleted(conn, event))
+        .await
+        .unwrap();
+    let deletion = pushes(db).await;
+    assert!(deletion[0].row.deleted);
+    db.write(move |conn| {
+        conn.execute(
+            "UPDATE calendar_events SET deleted = 0, dirty = 1 WHERE id = ?1",
+            [event],
+        )?;
+        Ok(())
+    })
+    .await
+    .unwrap();
+    assert_eq!(up(deletion).await, (true, None));
+    // Brought back while its deletion is on its way, it is a new event.
+    db.write(move |conn| repo::calendar::deleted_on_server(conn, event))
+        .await
+        .unwrap();
+    up(pushes(db).await).await;
+
+    let requests = mock.finish().await;
+    let methods: Vec<&str> = requests.iter().map(|r| r.method.as_str()).collect();
+    assert_eq!(methods, ["POST", "POST", "POST", "POST"]);
+    let id = |n: usize| requests[n].body["transactionId"].as_str().unwrap();
+    assert_eq!(id(0).len(), 36);
+    assert_eq!(id(0), id(1));
+    assert_ne!(id(1), id(2));
+    assert_ne!(id(2), id(3));
+    let row = db
+        .read(move |conn| repo::calendar::sync_row_for(conn, event))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(row.caldav_href.as_deref(), Some("second"));
+}
+
 #[tokio::test]
 async fn graph_series_keeps_default_reminder_and_patches_only_the_edited_category() {
     let (_temp, core) = core().await;

@@ -1432,6 +1432,15 @@ pub fn update_local_fields(
     Ok(())
 }
 
+/// Note `fields` of the event as edited here (see [`EditedFields`]).
+pub fn mark_edited(conn: &Connection, event_id: i64, fields: EditedFields) -> Result<()> {
+    conn.execute(
+        "UPDATE calendar_events SET edited_fields = edited_fields | ?2 WHERE id = ?1",
+        params![event_id, fields.bits()],
+    )?;
+    Ok(())
+}
+
 /// Flag our own RSVP change for the CalDAV push (PARTSTAT PUT).
 pub fn mark_dirty(conn: &Connection, event_id: i64) -> Result<()> {
     conn.execute(
@@ -1456,6 +1465,72 @@ pub fn hard_delete(conn: &Connection, event_id: i64) -> Result<()> {
         params![event_id],
     )?;
     Ok(())
+}
+
+/// After its server deleted an event: the row goes, unless the event was
+/// brought back here meanwhile. That one waits to go up as a new one.
+pub fn deleted_on_server(conn: &Connection, event_id: i64) -> Result<()> {
+    conn.execute(
+        "DELETE FROM calendar_events WHERE id = ?1 AND deleted = 1",
+        params![event_id],
+    )?;
+    conn.execute(
+        "UPDATE calendar_events
+         SET caldav_href = NULL, etag = NULL, server_raw = NULL, dirty = 1,
+             sequence = sequence + 1
+         WHERE id = ?1",
+        params![event_id],
+    )?;
+    Ok(())
+}
+
+/// Makes way for the row `event_id` to become the event `href` of its
+/// server, which a pull may have brought as another row, as when the answer
+/// to its creation got lost. Of the two, the one that isn't deleted stays,
+/// or of two such the one with a change waiting to go up, else this one. An
+/// edit of this one is then kept as a conflict copy, and reminders chosen for
+/// the one that goes are the other's. Whether it is this one that stays.
+pub fn take_place_of(
+    conn: &Connection,
+    event_id: i64,
+    calendar_id: i64,
+    href: &str,
+) -> Result<bool> {
+    let other: Option<(i64, bool, bool)> = conn
+        .query_row(
+            "SELECT id, dirty, deleted FROM calendar_events
+             WHERE calendar_id = ?1 AND caldav_href = ?2 AND id <> ?3",
+            params![calendar_id, href, event_id],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+        )
+        .optional()?;
+    let Some((other, waits, deleted)) = other else {
+        return Ok(true);
+    };
+    let this = sync_row_for(conn, event_id)?.filter(|row| !row.deleted);
+    let stays = this.is_some() && (deleted || !waits);
+    let (kept, gone) = if stays {
+        (event_id, other)
+    } else {
+        (other, event_id)
+    };
+    if let Some(this) = this.filter(|_| !deleted) {
+        if !stays && !this.edited.is_empty() {
+            crate::caldav::push::keep_conflict_copy(conn, &this)?;
+        }
+        let chosen = conn.execute(
+            "UPDATE calendar_events SET chosen_reminders = gone.chosen_reminders
+             FROM (SELECT chosen_reminders FROM calendar_events WHERE id = ?2) AS gone
+             WHERE id = ?1 AND calendar_events.chosen_reminders IS NULL
+               AND gone.chosen_reminders IS NOT NULL",
+            params![kept, gone],
+        )?;
+        if chosen > 0 {
+            super::event_reminders::send_choice(conn, this.event.account_id, kept)?;
+        }
+    }
+    hard_delete(conn, gone)?;
+    Ok(stays)
 }
 
 /// After a successful PUT: record the server's identity for the row. The

@@ -11,6 +11,7 @@ pub mod autolabel;
 mod body_requests;
 pub mod caldav;
 pub mod calendar;
+pub mod calendar_files;
 mod calendar_mail;
 pub mod carddav;
 mod cleanup;
@@ -14174,6 +14175,16 @@ impl Core {
                         // Graph creates only the master, so its occurrence
                         // changes must remain queued until an instance exists.
                         // A JMAP server tells of the change as of the event.
+                        // The server may have the event of a file already,
+                        // whose copy takes the place only of one that nobody
+                        // changed here.
+                        if caldav::push::only_imported(&row) {
+                            repo::calendar::mark_edited(
+                                conn,
+                                event_id,
+                                repo::calendar::EditedFields::RECURRENCE,
+                            )?;
+                        }
                         return Ok(Some((account_id, false, row.server_schedules)));
                     }
                     // Changes still waiting for the same occurrence go up with

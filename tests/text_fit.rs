@@ -17,8 +17,8 @@
 use flectar_mail::{
     AccountImport, AccountMailPreferences, AccountRow, AgentAccess, AppIcon, AppTheme, AppWindow,
     CalendarAgendaRow, CalendarBar, CalendarConnectionRow, CalendarDay, CalendarEditorForm,
-    CalendarEditorTimes, CalendarEventRow, CalendarSourceRow, CalendarTimedBlock, CalendarWeekDay,
-    ComposerUi, ContactAccountRow, ContactNameForm, ContactRow, ContactSidebarRow,
+    CalendarEditorTimes, CalendarEventRow, CalendarFiles, CalendarSourceRow, CalendarTimedBlock,
+    CalendarWeekDay, ComposerUi, ContactAccountRow, ContactNameForm, ContactRow, ContactSidebarRow,
     ContactSidebarRowKind, ContactSyncState, ContactValueRow, EmailRow, FilesUi, ImportAccountRow,
     ImportFailureRow, ImportFindingRow, ImportProfileRow, LocalizedMessage, MailAttachment,
     MailAttachments, MailLabelRow, MailListEntry, MailProfileRow, MailboxRole, MailboxRow,
@@ -848,6 +848,7 @@ fn reset(app: &AppWindow) {
     app.set_settings_general_tab(0);
     app.global::<ComposerUi>().set_open(false);
     app.set_calendar_editor_open(false);
+    app.global::<CalendarFiles>().set_stage("".into());
     show_agenda(app, &calendar_events());
     app.global::<CalendarEditorForm>()
         .set_confirm_discard(false);
@@ -1276,6 +1277,26 @@ fn states() -> Vec<State> {
         state("calendar agenda", |app| {
             app.set_active_view("calendar".into());
             app.set_calendar_view_mode("agenda".into());
+        }),
+        state("calendar import", |app| {
+            app.set_active_view("calendar".into());
+            let files = app.global::<CalendarFiles>();
+            files.set_calendars(model(vec![
+                "Work · alex.morgan@example.com".into(),
+                "Local calendar".into(),
+            ]));
+            files.set_in_outlook(model(vec![true, false]));
+            files.set_event_count(1_250);
+            files.set_unreadable_count(12);
+            files.set_not_in_outlook_count(34);
+            files.set_stage("import".into());
+        }),
+        state("Outlook calendar export", |app| {
+            app.set_active_view("calendar".into());
+            let files = app.global::<CalendarFiles>();
+            files.set_calendars(model(vec!["Work · alex.morgan@example.com".into()]));
+            files.set_in_outlook(model(vec![true]));
+            files.set_stage("export".into());
         }),
         state("calendar agenda without events", |app| {
             app.set_active_view("calendar".into());

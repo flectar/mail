@@ -3,6 +3,8 @@ import { SidebarAccountHeading, SidebarColorToggle, SidebarGroupLabel } from "si
 import { CalendarBar, CalendarDay, CalendarEventRow, CalendarSourceRow, CalendarTimedBlock, CalendarWeekDay } from "../models.slint";
 import { Button } from "button.slint";
 import { Tabs } from "tabs.slint";
+import { PopupMenu } from "popup-menu.slint";
+import { CalendarFiles } from "../calendar-files.slint";
 import { FloatingActionButton, IconButton, ToolbarIconButton } from "controls.slint";
 import { CalendarDetailsDialog } from "../dialogs/calendar-details-dialog.slint";
 import { EventReminderChoice } from "../event-reminders.slint";
@@ -915,6 +917,16 @@ export component FunctionalCalendarView inherits Rectangle {
                     chosen(index) => { root.set-view(index == 1 ? "month" : index == 2 ? "agenda" : "week"); }
                 }
                 today-button := Button { toolbar: true; width: max(72px, self.content-width); height: LayoutMetrics.sidebar-action-height; text: @tr("Today"); clicked => { root.today(); } }
+                ToolbarIconButton {
+                    grouped: true;
+                    icon: Icons.kebab-horizontal;
+                    icon-color: root.secondary-color;
+                    hover-background: root.control-hover-color;
+                    tooltip-text: @tr("More calendar actions");
+                    accessible-id: "calendar-more-button";
+                    opens-menu: true;
+                    clicked => { more-menu.open-below(self.absolute-position.x, self.absolute-position.y, self.width, self.height, self.focus-visible); }
+                }
             }
         }
         Rectangle { x: 0px; y: LayoutMetrics.desktop-mail-toolbar-height - ToolbarMetrics.line-width; height: ToolbarMetrics.line-width; width: parent.width; background: root.ui-border-color; z: 21; }
@@ -1235,6 +1247,17 @@ export component FunctionalCalendarView inherits Rectangle {
             }
             Rectangle { horizontal-stretch: 1; }
             Button { min-width: max(64px, self.content-width); text: @tr("Today"); height: LayoutMetrics.touch-target; clicked => { root.today(); } changed focus-visible => { if self.focus-visible { bars-scroll.show(); } } }
+            IconButton {
+                width: LayoutMetrics.touch-target;
+                height: LayoutMetrics.touch-target;
+                icon: Icons.kebab-horizontal;
+                icon-color: root.secondary-color;
+                hover-background: root.control-hover-color;
+                tooltip-text: @tr("More calendar actions");
+                accessible-id: "calendar-more-button-compact";
+                clicked => { more-menu.open-below(self.absolute-position.x, self.absolute-position.y, self.width, self.height, self.focus-visible); }
+                changed focus-visible => { if self.focus-visible { bars-scroll.show(); } }
+            }
         }
         if root.view-mode == "agenda": HorizontalBox {
             x: 16px;
@@ -1452,6 +1475,21 @@ export component FunctionalCalendarView inherits Rectangle {
         clear-filters => { root.clear-agenda-filters(); }
     }
     }
+    }
+
+    more-menu := PopupMenu {
+        label: @tr("More calendar actions");
+        entries: [
+            { id: "import", title: @tr("Import events…") },
+            { id: "export", title: @tr("Export a calendar…") },
+        ];
+        activated(id, index) => {
+            if id == "import" {
+                CalendarFiles.start-import();
+            } else {
+                CalendarFiles.start-export();
+            }
+        }
     }
 
     day-list := PopupWindow {
