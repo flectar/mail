@@ -296,6 +296,7 @@ fn open_row(
         if native.is_minimized() {
             native.set_minimized(false);
         }
+        crate::window_controller::window_opened();
         if open.window.show().is_err() {
             return false;
         }
@@ -365,6 +366,7 @@ fn open_row(
     // The row shows while the conversation loads, as in the main window.
     render(windows, &reader);
     crate::window_places::restore(crate::window_places::Kind::Reader, &reader.window);
+    crate::window_controller::window_opened();
     if let Err(error) = reader.window.show() {
         close(id);
         app.set_render_status(UiMessage::detail(

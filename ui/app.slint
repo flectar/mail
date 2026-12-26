@@ -1529,6 +1529,7 @@ export component AppWindow inherits Window {
     callback clear_contact_suggestions() -> bool;
     callback set_keep_running_on_close(bool);
     callback set_show_tray_icon(bool);
+    callback set_hide_dock_icon(bool);
     callback quit_app();
     callback set_start_in_background(bool);
     callback set_launch_at_login(bool);
@@ -2088,6 +2089,9 @@ export component AppWindow inherits Window {
     // Settings, a restored backup or a reset.
     callback show_tray_icon_changed(bool);
     changed show_tray_icon => { root.show_tray_icon_changed(root.show_tray_icon); }
+    in-out property <bool> hide_dock_icon: false;
+    callback hide_dock_icon_changed(bool);
+    changed hide_dock_icon => { root.hide_dock_icon_changed(root.hide_dock_icon); }
     in-out property <bool> start_in_background: false;
     // While the desktop is asked to let the app run in the background (the
     // Flatpak), the switches wait for its answer.
@@ -3453,6 +3457,7 @@ export component AppWindow inherits Window {
             suggest_learned_contacts <=> root.suggest_learned_contacts;
             keep_running_on_close <=> root.keep_running_on_close;
             show_tray_icon <=> root.show_tray_icon;
+            hide_dock_icon <=> root.hide_dock_icon;
             start_in_background <=> root.start_in_background;
             background_busy: root.background_busy;
             integrations_available: root.integrations_available;
@@ -3581,6 +3586,7 @@ export component AppWindow inherits Window {
             clear_contact_suggestions => { return root.clear_contact_suggestions(); }
             set_keep_running_on_close(enabled) => { root.set_keep_running_on_close(enabled); }
             set_show_tray_icon(enabled) => { root.set_show_tray_icon(enabled); }
+            set_hide_dock_icon(enabled) => { root.set_hide_dock_icon(enabled); }
             quit_app => { root.quit_app(); }
             set_start_in_background(enabled) => { root.set_start_in_background(enabled); }
             set_launch_at_login(enabled) => { root.set_launch_at_login(enabled); }

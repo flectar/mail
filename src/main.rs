@@ -2709,6 +2709,9 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
         gpu_start::abandoned();
     }
     if start_in_background {
+        // Before the event loop runs, so the Dock icon is gone soonest.
+        #[cfg(target_os = "macos")]
+        window_controller::sync_dock_icon(&app);
         startup_metrics.emit("started_in_tray", serde_json::Value::Null);
     } else if !start_for_reader {
         renderer_preferences::initialize_step(use_wgpu, || app.show())?;
