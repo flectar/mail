@@ -95,6 +95,17 @@ pub enum CoreError {
     /// as a web page.
     #[error("the address doesn't lead to a calendar")]
     NotACalendar,
+    /// The server of a calendar subscription takes no https, or its
+    /// certificate isn't one this device trusts.
+    #[error("the calendar can't be reached over a secure connection")]
+    NoSecureConnection,
+    /// This device subscribes to the calendar at that address already.
+    #[error("this device subscribes to the calendar already")]
+    AlreadySubscribed,
+    /// The credential store has no address for a calendar subscription, as
+    /// after the data of another device was put here.
+    #[error("the address of the calendar isn't on this device")]
+    NoStoredAddress,
     #[error("not found: {0}")]
     NotFound(String),
     /// The account with this address has no folder that archived mail goes to.
@@ -160,6 +171,9 @@ impl CoreError {
             CoreError::CalDav(_) => "caldav",
             CoreError::CardDav(_) => "carddav",
             CoreError::NotACalendar => "not_a_calendar",
+            CoreError::NoSecureConnection => "no_secure_connection",
+            CoreError::AlreadySubscribed => "already_subscribed",
+            CoreError::NoStoredAddress => "no_stored_address",
             CoreError::NotFound(_) | CoreError::NoArchive(_) => "not_found",
             CoreError::NotAllowed(_) => "not_allowed",
             CoreError::Offline => "offline",

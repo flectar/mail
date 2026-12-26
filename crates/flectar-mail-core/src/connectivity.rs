@@ -17,6 +17,7 @@
 //! Nothing runs here while the system reports nothing.
 
 use crate::Core;
+use crate::calendar_subscriptions::THIS_DEVICE;
 use crate::db::repo;
 use crate::error::CoreError;
 use crate::models::now_ms;
@@ -418,6 +419,9 @@ impl Core {
         let unmetered = unmetered && !self.metered.is_metered();
         if unmetered {
             self.prefetch.notify_one();
+        }
+        if self.calendars_to_wake(THIS_DEVICE, returned).await {
+            self.cal_tasks.network_back(THIS_DEVICE).await;
         }
         let accounts = match self.accounts_to_wake().await {
             Ok(accounts) => accounts,

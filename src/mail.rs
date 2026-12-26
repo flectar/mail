@@ -4854,7 +4854,7 @@ impl CoreMailSource {
     /// connection's `last_error` does.
     pub async fn subscribe_to_calendar(&self, address: String, name: String) -> Result<(), String> {
         self.core
-            .subscribe_to_calendar(&address, name)
+            .subscribe_to_calendar(&address, None, name, false)
             .await
             .map_err(|error| flectar_mail_core::caldav::task::error_text(&error))
     }

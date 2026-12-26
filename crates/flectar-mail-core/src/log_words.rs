@@ -37,6 +37,18 @@ const KINDS: &[(&str, &str)] = &[
     ("caldav error: ", "caldav"),
     ("carddav error: ", "carddav"),
     ("the address doesn't lead to a calendar", "not_a_calendar"),
+    (
+        "the calendar can't be reached over a secure connection",
+        "no_secure_connection",
+    ),
+    (
+        "this device subscribes to the calendar already",
+        "already_subscribed",
+    ),
+    (
+        "the address of the calendar isn't on this device",
+        "no_stored_address",
+    ),
     ("not found: ", "not_found"),
     ("the folder does not allow ", "not_allowed"),
     ("the folders do not allow ", "not_allowed"),
@@ -965,6 +977,9 @@ mod tests {
             CoreError::CalDav(text()),
             CoreError::CardDav(text()),
             CoreError::NotACalendar,
+            CoreError::NoSecureConnection,
+            CoreError::AlreadySubscribed,
+            CoreError::NoStoredAddress,
             CoreError::NotFound(text()),
             CoreError::NoArchive(text()),
             CoreError::NotAllowed(crate::models::ActionKind::MarkRead),
@@ -1026,6 +1041,9 @@ mod tests {
             | CoreError::CalDav(_)
             | CoreError::CardDav(_)
             | CoreError::NotACalendar
+            | CoreError::NoSecureConnection
+            | CoreError::AlreadySubscribed
+            | CoreError::NoStoredAddress
             | CoreError::NotFound(_)
             | CoreError::NoArchive(_)
             | CoreError::NotAllowed(_)

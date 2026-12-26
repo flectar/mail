@@ -2475,10 +2475,14 @@ impl Core {
     /// holds `worker_swap_lock`. A removal marks the account before it stops
     /// the worker under that lock, and the calendar and contacts tasks after
     /// it, so either the start sees the mark or the removal stops what it
-    /// started.
+    /// started. The calendar subscriptions of this device have a task under a
+    /// number that no account has.
     async fn may_run_worker(&self, account_id: i64) -> bool {
         if *lock_removing(&self.removing_account) == Some(account_id) {
             return false;
+        }
+        if account_id == calendar_subscriptions::THIS_DEVICE {
+            return true;
         }
         match self
             .db
@@ -6208,16 +6212,24 @@ impl Core {
             self.remove_from_stores(account_id).await?;
         }
         // Calendar subscriptions belong to no account.
-        self.cal_tasks.stop(0).await;
+        self.cal_tasks
+            .stop(calendar_subscriptions::THIS_DEVICE)
+            .await;
+        let subscriptions = self
+            .calendar_db
+            .read(|conn| removal_notes::calendar_subscriptions(conn))
+            .await?;
 
         // Account cascades remove mail/folders/actions. These tables also hold
         // profile-level data, so clear them explicitly for a genuine reset,
         // blocked senders, large-file servers not tied to an account (their
-        // passwords are noted, and go below) and what agents did among them.
+        // passwords are noted, and go below, as the addresses of calendar
+        // subscriptions do) and what agents did among them.
         self.db
-            .write(|conn| {
+            .write(move |conn| {
                 let tx = conn.transaction()?;
                 removal_notes::note_link_services(&tx, None)?;
+                removal_notes::note_calendar_subscriptions(&tx, subscriptions)?;
                 emptied_tables::empty(&tx, emptied_tables::MAIL)?;
                 // An account that a start over could not read, and that
                 // nothing named, may still have sign-ins under its number:

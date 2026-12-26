@@ -3,7 +3,11 @@
 //! device rather than to an account, and are only ever read.
 //!
 //! Whoever has the address of such a calendar can read it. The address is
-//! kept in the credential store alone, and no error here repeats any of it.
+//! kept in the credential store alone, with the name and password its server
+//! may ask for, and no error here repeats any of it.
+
+mod address;
+pub mod holidays;
 
 use std::{collections::HashMap, time::Duration};
 
@@ -16,13 +20,17 @@ use crate::accounts::credentials::{self, CredentialStoreHandle, Slot};
 use crate::calendar::file::{self, CalendarFile};
 use crate::db::repo::caldav::ConnectionConfig;
 use crate::db::{Db, repo};
-use crate::error::{CoreError, Result};
+use crate::error::{CoreError, LimitKind, Result};
 use crate::events::CoreEvent;
 use crate::models::{CalendarConnectionKind, now_ms};
-use crate::net::public_https;
+use crate::net::{proxy, public_https, retry_after, tls};
+use crate::sync::pacing::NAMED_MOST;
+
+use address::{Address, Way};
+pub use address::{Login, without_login};
 
 /// The account id of what belongs to this device.
-const THIS_DEVICE: i64 = 0;
+pub(crate) const THIS_DEVICE: i64 = 0;
 const MAX_FILE_BYTES: usize = 8 * 1024 * 1024;
 const DOWNLOAD_LIMIT: Duration = Duration::from_secs(60);
 const MAX_REDIRECTS: usize = 5;
@@ -32,6 +40,9 @@ const MAX_REDIRECTS: usize = 5;
 const SHORTEST_REFRESH_MS: i64 = 15 * 60 * 1_000;
 const USUAL_REFRESH_MS: i64 = 6 * 60 * 60 * 1_000;
 const LONGEST_REFRESH_MS: i64 = 7 * 24 * 60 * 60 * 1_000;
+/// How long a file that could not be read is left: the shortest refresh at
+/// first, twice as long each time after, and no longer than this.
+const LONGEST_RETRY_MS: i64 = 24 * 60 * 60 * 1_000;
 
 /// A calendar subscription, as Settings lists it.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -47,27 +58,67 @@ pub struct CalendarSubscription {
 
 impl Core {
     /// Subscribe to the calendar published at `address`, under `name` or,
-    /// when that is empty, the name its file has.
-    pub async fn subscribe_to_calendar(&self, address: &str, name: String) -> Result<()> {
-        let url = published_at(address)?;
+    /// when that is empty, the name its file has. `login` is what its server
+    /// asks for, as [`CoreError::NeedsReauth`] says. `from_link` is for an
+    /// address that nobody typed.
+    pub async fn subscribe_to_calendar(
+        &self,
+        address: &str,
+        login: Option<Login>,
+        name: String,
+        from_link: bool,
+    ) -> Result<()> {
+        let address = Address::of(address, login, from_link)?;
+        self.credentials.ask_again();
         credentials::check_available_async(self.credentials.clone()).await?;
-        let published = fetch(url.clone(), &Version::default())
+        if self.subscribes_to(&address).await? {
+            return Err(CoreError::AlreadySubscribed);
+        }
+        let published = fetch(&address, &Version::default())
             .await?
             .ok_or_else(|| CoreError::Network("the server sent no calendar".into()))?;
-        self.keep_subscription(url, name, published).await
+        self.keep_subscription(address, name, published).await
     }
 
-    async fn keep_subscription(&self, url: Url, name: String, published: Published) -> Result<()> {
+    /// Whether this device subscribes to the calendar at `address` already.
+    async fn subscribes_to(&self, address: &Address) -> Result<bool> {
+        for subscription in self.calendar_subscriptions().await? {
+            let kept = credentials::load_async(
+                self.credentials.clone(),
+                THIS_DEVICE,
+                Slot::CalendarSubscription(subscription.connection_id),
+            )
+            .await;
+            if kept
+                .and_then(|kept| Address::of(&kept, None, false))
+                .is_ok_and(|kept| kept.url == address.url)
+            {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
+    async fn keep_subscription(
+        &self,
+        address: Address,
+        name: String,
+        published: Published,
+    ) -> Result<()> {
         let file = parse(published.text).await?;
+        let public_only = address.public_only;
+        // It may get the number of one that is gone, whose address may be on
+        // its way out just now.
+        let _cleanup = self.removal_cleanup_lock.lock().await;
         let connection_id = self
             .calendar_db
-            .write(move |conn| add(conn, &name, &file, &published.version))
+            .write(move |conn| add(conn, &name, &file, &published.version, public_only))
             .await?;
         if let Err(error) = credentials::store_async(
             self.credentials.clone(),
             THIS_DEVICE,
             Slot::CalendarSubscription(connection_id),
-            url.into(),
+            address.secret(),
         )
         .await
         {
@@ -96,7 +147,8 @@ impl Core {
 
     /// Sync all calendars because the user asked to, as
     /// [`Self::sync_calendars_now`] does, but with the files of the
-    /// subscriptions, however recently they were read.
+    /// subscriptions, however recently they were read. One whose server said
+    /// how long to wait is left until then.
     pub async fn refresh_calendars(&self) -> Result<()> {
         self.calendar_db
             .write(|conn| {
@@ -115,19 +167,6 @@ impl Core {
             .await?;
         self.bus.emit(CoreEvent::RemindersChanged);
         Ok(())
-    }
-}
-
-/// The address `typed` names. Many sites link their calendars as webcal,
-/// which is another name for https.
-fn published_at(typed: &str) -> Result<Url> {
-    let typed = typed.trim();
-    match typed.split_once("://") {
-        Some((scheme, rest)) if scheme.eq_ignore_ascii_case("webcal") => {
-            public_https::url(&format!("https://{rest}"))
-        }
-        Some(_) => public_https::url(typed),
-        None => public_https::url(&format!("https://{typed}")),
     }
 }
 
@@ -151,14 +190,22 @@ enum Answer {
     Sent(Published),
 }
 
-/// The file at `url`, or None when it is still `version`.
-async fn fetch(mut url: Url, version: &Version) -> Result<Option<Published>> {
+/// The file at `address`, or None when it is still `version`.
+async fn fetch(address: &Address, version: &Version) -> Result<Option<Published>> {
+    let mut url = address.url.clone();
+    let mut local = None;
     for _ in 0..=MAX_REDIRECTS {
-        let client = public_https::client(&url).await?;
-        match ask(&client, url, version).await? {
+        let client = match address.way_to(&url, local.unwrap_or(false))? {
+            Way::Entered => client()?,
+            Way::Public => public_https::client(&url).await?,
+        };
+        match ask(&client, address, url, version).await? {
             Answer::Unchanged => return Ok(None),
             Answer::Sent(published) => return Ok(Some(published)),
             Answer::Moved(target) => url = target,
+        }
+        if local.is_none() {
+            local = Some(address.is_local().await);
         }
     }
     Err(CoreError::Network(
@@ -166,7 +213,32 @@ async fn fetch(mut url: Url, version: &Version) -> Result<Option<Published>> {
     ))
 }
 
-async fn ask(client: &reqwest::Client, url: Url, version: &Version) -> Result<Answer> {
+/// A client for the server of an address that someone entered. It keeps no
+/// cookies and follows no redirects.
+fn client() -> Result<reqwest::Client> {
+    proxy::http_builder(proxy::Owner::App)
+        .redirect(reqwest::redirect::Policy::none())
+        .connect_timeout(Duration::from_secs(8))
+        .user_agent(concat!("flectar-mail/", env!("CARGO_PKG_VERSION")))
+        .build()
+        .map_err(|error| CoreError::Network(error.to_string()))
+}
+
+/// Whether nothing listens where the request went.
+fn is_refused(error: &(dyn std::error::Error + 'static)) -> bool {
+    std::iter::successors(Some(error), |error| error.source()).any(|error| {
+        error
+            .downcast_ref::<std::io::Error>()
+            .is_some_and(|error| error.kind() == std::io::ErrorKind::ConnectionRefused)
+    })
+}
+
+async fn ask(
+    client: &reqwest::Client,
+    address: &Address,
+    url: Url,
+    version: &Version,
+) -> Result<Answer> {
     let mut request = client.get(url.clone()).timeout(DOWNLOAD_LIMIT);
     if let Some(etag) = &version.etag {
         request = request.header(header::IF_NONE_MATCH, etag);
@@ -174,8 +246,13 @@ async fn ask(client: &reqwest::Client, url: Url, version: &Version) -> Result<An
     if let Some(last_modified) = &version.last_modified {
         request = request.header(header::IF_MODIFIED_SINCE, last_modified);
     }
+    if let Some(login) = address.login_at(&url) {
+        request = request.basic_auth(&login.username, Some(&login.password));
+    }
     let response = request.send().await.map_err(|error| {
-        if error.is_timeout() || error.is_connect() {
+        if tls::is_handshake_failure(&error) || (address.made_secure && is_refused(&error)) {
+            CoreError::NoSecureConnection
+        } else if error.is_timeout() || error.is_connect() {
             CoreError::Offline
         } else {
             CoreError::Network(error.without_url().to_string())
@@ -193,7 +270,20 @@ async fn ask(client: &reqwest::Client, url: Url, version: &Version) -> Result<An
         let target = sent(header::LOCATION)
             .and_then(|target| url.join(&target).ok())
             .ok_or_else(|| CoreError::Network("the server redirects to nowhere".into()))?;
-        return public_https::url(target.as_str()).map(Answer::Moved);
+        return Ok(Answer::Moved(target));
+    }
+    if status == StatusCode::UNAUTHORIZED {
+        return Err(CoreError::NeedsReauth);
+    }
+    if !status.is_success()
+        && let Some(wait) = retry_after::of(response.headers())
+    {
+        return Err(CoreError::RateLimited {
+            service: "the calendar's server".into(),
+            kind: LimitKind::Requests,
+            retry_after: Some(wait),
+            detail: format!("HTTP {}", status.as_u16()),
+        });
     }
     if matches!(status, StatusCode::NOT_FOUND | StatusCode::GONE) {
         return Err(CoreError::NotACalendar);
@@ -205,13 +295,37 @@ async fn ask(client: &reqwest::Client, url: Url, version: &Version) -> Result<An
         etag: sent(header::ETAG),
         last_modified: sent(header::LAST_MODIFIED),
     };
-    let text = crate::http_body::text(response, MAX_FILE_BYTES, "calendar file")
+    let content_type = sent(header::CONTENT_TYPE).unwrap_or_default();
+    let bytes = crate::http_body::bytes(response, MAX_FILE_BYTES, "calendar file")
         .await
         .map_err(|error| match error {
             CoreError::ResponseTooLarge { .. } => file::too_large(),
             error => error,
         })?;
-    Ok(Answer::Sent(Published { text, version }))
+    Ok(Answer::Sent(Published {
+        text: text(bytes, &content_type),
+        version,
+    }))
+}
+
+/// The text of a file, in UTF-8 (RFC 5545 section 6) or what its server
+/// calls it. One that is neither is of an older program in Western Europe.
+fn text(bytes: Vec<u8>, content_type: &str) -> String {
+    let bytes = match String::from_utf8(bytes) {
+        Ok(text) => return text,
+        Err(error) => error.into_bytes(),
+    };
+    let named = content_type.split(';').find_map(|part| {
+        let (name, value) = part.split_once('=')?;
+        let label = value.trim().trim_matches('"').as_bytes();
+        name.trim()
+            .eq_ignore_ascii_case("charset")
+            .then(|| encoding_rs::Encoding::for_label(label))?
+    });
+    let encoding = named
+        .filter(|encoding| *encoding != encoding_rs::UTF_8)
+        .unwrap_or(encoding_rs::WINDOWS_1252);
+    encoding.decode(&bytes).0.into_owned()
 }
 
 async fn parse(text: String) -> Result<CalendarFile> {
@@ -220,27 +334,30 @@ async fn parse(text: String) -> Result<CalendarFile> {
         .map_err(|error| CoreError::Other(error.to_string()))?
 }
 
-/// Read the subscription's file again when it is due. Whether that changed
-/// an event, or None when it isn't due yet or its calendar is hidden.
+/// Read the subscription's file again when it is due, or when it could not be
+/// read and the network is back (`returned`). Whether that changed an event,
+/// or None when it isn't due yet or its calendar is hidden.
 pub(crate) async fn sync(
     db: &Db,
     credentials: &CredentialStoreHandle,
     connection_id: i64,
+    returned: bool,
 ) -> Result<Option<bool>> {
     let due = db
-        .read(move |conn| due(conn, connection_id, now_ms()))
+        .read(move |conn| due(conn, connection_id, now_ms(), returned))
         .await?;
-    let Some(version) = due else {
+    let Some((version, public_only)) = due else {
         return Ok(None);
     };
-    match refresh(db, credentials, connection_id, version).await {
+    match refresh(db, credentials, connection_id, version, public_only).await {
         Ok(changed) => Ok(Some(changed)),
         Err(error) => {
-            if !matches!(error, CoreError::Offline) {
-                let next = now_ms() + SHORTEST_REFRESH_MS;
-                db.write(move |conn| check_again_at(conn, connection_id, next))
-                    .await?;
-            }
+            let named = match &error {
+                CoreError::RateLimited { retry_after, .. } => *retry_after,
+                _ => None,
+            };
+            db.write(move |conn| failed(conn, connection_id, now_ms(), named))
+                .await?;
             Err(error)
         }
     }
@@ -251,14 +368,19 @@ async fn refresh(
     credentials: &CredentialStoreHandle,
     connection_id: i64,
     version: Version,
+    public_only: bool,
 ) -> Result<bool> {
     let address = credentials::load_async(
         credentials.clone(),
         THIS_DEVICE,
         Slot::CalendarSubscription(connection_id),
     )
-    .await?;
-    let published = fetch(public_https::url(&address)?, &version).await?;
+    .await
+    .map_err(|error| match credentials::is_missing(&error) {
+        true => CoreError::NoStoredAddress,
+        false => error,
+    })?;
+    let published = fetch(&Address::of(&address, None, public_only)?, &version).await?;
     let (file, version) = match published {
         Some(published) => (Some(parse(published.text).await?), published.version),
         None => (None, version),
@@ -294,7 +416,13 @@ fn list(conn: &Connection) -> Result<Vec<CalendarSubscription>> {
 }
 
 /// Keep a new subscription to `file`, whose connection id it returns.
-fn add(conn: &mut Connection, name: &str, file: &CalendarFile, version: &Version) -> Result<i64> {
+fn add(
+    conn: &mut Connection,
+    name: &str,
+    file: &CalendarFile,
+    version: &Version,
+    public_only: bool,
+) -> Result<i64> {
     let tx = conn.transaction()?;
     let mut connection = ConnectionConfig {
         id: 0,
@@ -316,29 +444,38 @@ fn add(conn: &mut Connection, name: &str, file: &CalendarFile, version: &Version
     let placeholder = format!("subscription:{}", connection.id);
     repo::caldav::upsert_calendar(&tx, &connection, &placeholder, name, None, true)?;
     tx.execute(
-        "INSERT INTO calendar_subscriptions (connection_id, refresh_ms, next_check_at)
-         VALUES (?1, ?2, 0)",
-        params![connection.id, USUAL_REFRESH_MS],
+        "INSERT INTO calendar_subscriptions (connection_id, public_only, refresh_ms, next_check_at)
+         VALUES (?1, ?2, ?3, 0)",
+        params![connection.id, public_only, USUAL_REFRESH_MS],
     )?;
     keep(&tx, connection.id, Some(file), version)?;
     tx.commit()?;
     Ok(connection.id)
 }
 
-/// The version of the subscription's file that is here, when its calendar
-/// shows and the file is to be asked for again by `now`.
-fn due(conn: &Connection, connection_id: i64, now: i64) -> Result<Option<Version>> {
+/// The version of the subscription's file that is here, and whether its
+/// address may only lead to the public internet, when its calendar shows and
+/// the file is to be asked for again by `now`. One that could not be read is
+/// once the network is back (`returned`).
+fn due(
+    conn: &Connection,
+    connection_id: i64,
+    now: i64,
+    returned: bool,
+) -> Result<Option<(Version, bool)>> {
     Ok(conn
         .query_row(
-            "SELECT c.ctag, c.sync_token FROM calendar_subscriptions s
+            "SELECT c.ctag, c.sync_token, s.public_only FROM calendar_subscriptions s
              JOIN calendars c ON c.connection_id = s.connection_id
-             WHERE s.connection_id = ?1 AND c.enabled = 1 AND s.next_check_at <= ?2",
-            [connection_id, now],
+             WHERE s.connection_id = ?1 AND c.enabled = 1 AND s.not_before <= ?2
+               AND (s.next_check_at <= ?2 OR (?3 AND s.failures > 0))",
+            params![connection_id, now, returned],
             |row| {
-                Ok(Version {
+                let version = Version {
                     etag: row.get(0)?,
                     last_modified: row.get(1)?,
-                })
+                };
+                Ok((version, row.get(2)?))
             },
         )
         .optional()?)
@@ -370,7 +507,8 @@ fn keep(
     }
     let now = now_ms();
     conn.execute(
-        "UPDATE calendar_subscriptions SET next_check_at = ?2 + refresh_ms
+        "UPDATE calendar_subscriptions
+         SET next_check_at = ?2 + refresh_ms, not_before = 0, failures = 0
          WHERE connection_id = ?1",
         [connection_id, now],
     )?;
@@ -420,10 +558,31 @@ fn store(conn: &Connection, calendar_id: i64, file: &CalendarFile) -> Result<boo
     Ok(changed)
 }
 
-fn check_again_at(conn: &Connection, connection_id: i64, at: i64) -> Result<()> {
+/// The file could not be read at `now`, and its server may have `named` how
+/// long to wait.
+fn failed(conn: &Connection, connection_id: i64, now: i64, named: Option<Duration>) -> Result<()> {
+    let failures: Option<u32> = conn
+        .query_row(
+            "SELECT failures FROM calendar_subscriptions WHERE connection_id = ?1",
+            [connection_id],
+            |row| row.get(0),
+        )
+        .optional()?;
+    // It may have been removed meanwhile.
+    let Some(failures) = failures else {
+        return Ok(());
+    };
+    let wait = (SHORTEST_REFRESH_MS << failures.min(10)).min(LONGEST_RETRY_MS);
+    let named = named.map_or(0, |named| named.min(NAMED_MOST).as_millis() as i64);
     conn.execute(
-        "UPDATE calendar_subscriptions SET next_check_at = ?2 WHERE connection_id = ?1",
-        [connection_id, at],
+        "UPDATE calendar_subscriptions
+         SET next_check_at = ?2, not_before = ?3, failures = ?4 WHERE connection_id = ?1",
+        params![
+            connection_id,
+            now + wait.max(named),
+            if named > 0 { now + named } else { 0 },
+            failures.saturating_add(1)
+        ],
     )?;
     Ok(())
 }

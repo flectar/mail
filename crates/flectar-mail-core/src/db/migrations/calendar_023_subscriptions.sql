@@ -80,9 +80,16 @@ END;
 CREATE TABLE calendar_subscriptions (
   connection_id INTEGER PRIMARY KEY
     REFERENCES calendar_connections(id) ON DELETE CASCADE,
+  -- The address comes from a link, so it may only lead to the public
+  -- internet.
+  public_only INTEGER NOT NULL DEFAULT 0 CHECK (public_only IN (0, 1)),
   -- How long the file is left before it is asked for again.
   refresh_ms INTEGER NOT NULL,
   next_check_at INTEGER NOT NULL,
+  -- Until when its server asked to be left alone, whoever asks.
+  not_before INTEGER NOT NULL DEFAULT 0,
+  -- How many times in a row the file could not be read.
+  failures INTEGER NOT NULL DEFAULT 0,
   -- Whether the reminders in the file show, which starts as no.
   reminders INTEGER NOT NULL DEFAULT 0 CHECK (reminders IN (0, 1))
 );

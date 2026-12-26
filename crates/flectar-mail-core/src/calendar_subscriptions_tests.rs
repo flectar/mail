@@ -2,6 +2,7 @@ use super::*;
 use crate::accounts::credentials::CredentialStore;
 use crate::config::Paths;
 use crate::db::testutil::calendar_conn;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
@@ -16,6 +17,8 @@ const HOUR: i64 = 60 * 60 * 1_000;
 struct Passwords {
     kept: Mutex<HashMap<(i64, Slot), String>>,
     broken: bool,
+    /// It deletes nothing now.
+    locked: AtomicBool,
 }
 
 impl CredentialStore for Passwords {
@@ -36,6 +39,9 @@ impl CredentialStore for Passwords {
     }
 
     fn delete(&self, account_id: i64, slot: Slot) -> Result<()> {
+        if self.locked.load(Ordering::SeqCst) {
+            return Err(CoreError::CredentialStoreUnavailable("locked".into()));
+        }
         self.kept.lock().unwrap().remove(&(account_id, slot));
         Ok(())
     }
@@ -91,33 +97,13 @@ fn hours_until_next_check(conn: &Connection, connection_id: i64) -> f64 {
     (at - now_ms()) as f64 / HOUR as f64
 }
 
-#[test]
-fn webcal_is_another_name_for_https() {
-    let https = "https://league.example/s3cret/basic.ics";
-    for typed in [
-        https,
-        "  webcal://league.example/s3cret/basic.ics\n",
-        "WebCal://league.example/s3cret/basic.ics",
-        "league.example/s3cret/basic.ics",
-    ] {
-        assert_eq!(published_at(typed).unwrap().as_str(), https, "{typed}");
-    }
-    for refused in [
-        "http://league.example/s3cret",
-        "webcal://192.168.1.1/s3cret",
-        "webcal://league.example:80/s3cret",
-        "file:///s3cret",
-        "https://s3cret@league.example/",
-        "https://league.example:s3cret/",
-        "",
-    ] {
-        let error = published_at(refused).unwrap_err();
-        assert!(!format!("{error} {error:?}").contains(SECRET), "{error:?}");
-    }
+fn address(url: &str) -> Address {
+    Address::of(url, None, false).unwrap_or_else(|error| panic!("{error}"))
 }
 
 /// Answers one request on this device with `response`, and gives the request.
-async fn server(response: String) -> (Url, JoinHandle<String>) {
+async fn server(response: impl Into<Vec<u8>>) -> (Url, JoinHandle<String>) {
+    let response = response.into();
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap();
     let url = Url::parse(&format!("http://{address}/{SECRET}/basic.ics?key={SECRET}")).unwrap();
@@ -128,7 +114,7 @@ async fn server(response: String) -> (Url, JoinHandle<String>) {
             request.push(stream.read_u8().await.unwrap());
         }
         // The app hangs up on a file that is too large.
-        let _ = stream.write_all(response.as_bytes()).await;
+        let _ = stream.write_all(&response).await;
         String::from_utf8(request).unwrap()
     });
     (url, request)
@@ -142,23 +128,27 @@ fn client() -> reqwest::Client {
         .unwrap()
 }
 
+/// The answer to a request for `url`, whose address is on this device.
+async fn answer(url: Url, version: &Version) -> Result<Answer> {
+    ask(&client(), &address(url.as_str()), url, version).await
+}
+
 #[tokio::test]
 async fn a_file_comes_only_when_it_changed() {
     let (url, request) = server(
         "HTTP/1.1 200 OK\r\nETag: \"two\"\r\nLast-Modified: Tue, 01 Dec 2026 08:00:00 GMT\r\n\
-         Content-Length: 15\r\n\r\nBEGIN:VCALENDAR"
-            .into(),
+         Content-Length: 15\r\n\r\nBEGIN:VCALENDAR",
     )
     .await;
-    let Answer::Sent(sent) = ask(&client(), url, &Version::default()).await.unwrap() else {
+    let Answer::Sent(sent) = answer(url, &Version::default()).await.unwrap() else {
         panic!("no file");
     };
     assert_eq!(sent.text, "BEGIN:VCALENDAR");
     let request = request.await.unwrap().to_lowercase();
     assert!(!request.contains("if-"), "{request}");
 
-    let (url, request) = server("HTTP/1.1 304 Not Modified\r\n\r\n".into()).await;
-    let answer = ask(&client(), url, &sent.version).await.unwrap();
+    let (url, request) = server("HTTP/1.1 304 Not Modified\r\n\r\n").await;
+    let answer = answer(url, &sent.version).await.unwrap();
     assert!(matches!(answer, Answer::Unchanged));
     let request = request.await.unwrap().to_lowercase();
     assert!(request.contains("\r\nif-none-match: \"two\"\r\n"));
@@ -166,17 +156,58 @@ async fn a_file_comes_only_when_it_changed() {
 }
 
 #[tokio::test]
-async fn a_redirect_leads_to_https_only() {
-    let to = |target: &str| format!("HTTP/1.1 302 Found\r\nLocation: {target}\r\n\r\n");
-    let (url, _) = server(to("https://cdn.example/basic.ics")).await;
-    let answer = ask(&client(), url, &Version::default()).await.unwrap();
-    assert!(matches!(answer, Answer::Moved(target) if target.host_str() == Some("cdn.example")));
-    for target in ["http://cdn.example/", "https://10.0.0.1/", "/elsewhere"] {
-        let (url, _) = server(to(target)).await;
-        assert!(
-            ask(&client(), url, &Version::default()).await.is_err(),
-            "{target}"
-        );
+async fn a_server_may_ask_for_a_password_or_to_wait() {
+    let (url, _) = server("HTTP/1.1 401 Unauthorized\r\n\r\n").await;
+    let refused = answer(url, &Version::default()).await.err();
+    assert!(matches!(refused, Some(CoreError::NeedsReauth)));
+
+    let (url, request) = server("HTTP/1.1 200 OK\r\n\r\nBEGIN:VCALENDAR").await;
+    let login = Login {
+        username: "ann".into(),
+        password: SECRET.into(),
+    };
+    let address = Address::of(url.as_str(), Some(login), false).unwrap_or_else(|_| panic!());
+    ask(&client(), &address, url, &Version::default())
+        .await
+        .unwrap();
+    let request = request.await.unwrap();
+    assert!(request.contains("Basic YW5uOnMzY3JldA=="), "{request}");
+
+    let (url, _) = server("HTTP/1.1 503 Busy\r\nRetry-After: 7200\r\n\r\n").await;
+    let busy = answer(url, &Version::default()).await.err();
+    let Some(CoreError::RateLimited { retry_after, .. }) = busy else {
+        panic!("{busy:?}");
+    };
+    assert_eq!(retry_after, Some(Duration::from_secs(7_200)));
+}
+
+#[tokio::test]
+async fn a_file_in_an_older_encoding_is_read() {
+    for (charset, bytes) in [
+        ("", b"SUMMARY:Caf\xe9"),
+        ("; charset=iso-8859-7", b"SUMMARY:Caf\xdd"),
+    ] {
+        let head = format!("HTTP/1.1 200 OK\r\nContent-Type: text/calendar{charset}\r\n\r\n");
+        let (url, _) = server([head.as_bytes(), bytes].concat()).await;
+        let Ok(Answer::Sent(sent)) = answer(url, &Version::default()).await else {
+            panic!("no file");
+        };
+        let last = sent.text.chars().last();
+        assert_eq!(last, Some(if charset.is_empty() { 'é' } else { 'έ' }));
+    }
+}
+
+#[tokio::test]
+async fn a_server_without_https_is_told_from_one_that_is_away() {
+    let nobody = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = nobody.local_addr().unwrap().port();
+    drop(nobody);
+    let url = Url::parse(&format!("https://127.0.0.1:{port}/a.ics")).unwrap();
+    for (made_secure, code) in [(false, "offline"), (true, "no_secure_connection")] {
+        let mut address = address(url.as_str());
+        address.made_secure = made_secure;
+        let answer = ask(&client(), &address, url.clone(), &Version::default()).await;
+        assert_eq!(answer.err().unwrap().code(), code);
     }
 }
 
@@ -191,20 +222,20 @@ async fn no_error_repeats_the_address() {
         "HTTP/1.1 404 Not Found\r\n\r\n".into(),
         "HTTP/1.1 500 Internal Server Error\r\n\r\n".into(),
         "HTTP/1.1 302 Found\r\n\r\n".into(),
-        format!("HTTP/1.1 302 Found\r\nLocation: http://league.example/{SECRET}\r\n\r\n"),
-        format!("HTTP/1.1 302 Found\r\nLocation: https://127.0.0.1/{SECRET}\r\n\r\n"),
+        "HTTP/1.1 401 Unauthorized\r\n\r\n".into(),
+        "HTTP/1.1 429 Slow down\r\nRetry-After: 9\r\n\r\n".into(),
         "HTTP/1.1 200 OK\r\nContent-Length: 99\r\n\r\nBEGIN:VCALENDAR".into(),
         "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\nnone\r\n".into(),
         format!("HTTP/1.1 200 OK\r\n\r\n{too_large}"),
     ] {
         let (url, _) = server(response).await;
-        let answer = ask(&client(), url, &Version::default()).await;
+        let answer = answer(url, &Version::default()).await;
         errors.push(answer.err().expect("an error"));
     }
     let nobody = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let url = format!("http://{}/{SECRET}", nobody.local_addr().unwrap());
     drop(nobody);
-    let answer = ask(&client(), Url::parse(&url).unwrap(), &Version::default()).await;
+    let answer = answer(Url::parse(&url).unwrap(), &Version::default()).await;
     errors.push(answer.err().expect("an error"));
     for error in &errors {
         let said = format!("{error} {error:?}");
@@ -244,8 +275,8 @@ fn a_calendar_follows_its_file() {
         game("final@league.example", "Final"),
         game("cup@league.example", "Cup"),
     ]);
-    let other = add(&mut conn, "Other", &first, &version("1")).unwrap();
-    let connection_id = add(&mut conn, " ", &first, &version("1")).unwrap();
+    let other = add(&mut conn, "Other", &first, &version("1"), false).unwrap();
+    let connection_id = add(&mut conn, " ", &first, &version("1"), false).unwrap();
     let calendars = repo::caldav::list_calendars(&conn, Some(THIS_DEVICE)).unwrap();
     let ids: HashMap<i64, i64> = calendars
         .iter()
@@ -287,8 +318,9 @@ fn a_calendar_follows_its_file() {
 fn a_file_is_asked_for_as_often_as_it_says() {
     let mut conn = calendar_conn();
     let says = |refresh: &str| file::read(&calendar(refresh, &[])).unwrap();
-    let connection_id = add(&mut conn, "", &says(""), &version("1")).unwrap();
-    assert_eq!(due(&conn, connection_id, now_ms()).unwrap(), None);
+    let connection_id = add(&mut conn, "", &says(""), &version("1"), false).unwrap();
+    let due = |conn: &Connection, now| due(conn, connection_id, now, false).unwrap();
+    assert_eq!(due(&conn, now_ms()), None);
     let mut hours = vec![hours_until_next_check(&conn, connection_id)];
     for refresh in [
         "REFRESH-INTERVAL;VALUE=DURATION:P1D\r\n",
@@ -307,21 +339,51 @@ fn a_file_is_asked_for_as_often_as_it_says() {
     }
 
     let later = now_ms() + HOUR;
-    assert_eq!(
-        due(&conn, connection_id, later).unwrap(),
-        Some(version("2"))
-    );
+    assert_eq!(due(&conn, later), Some((version("2"), false)));
     // Nobody sees a hidden calendar.
     let calendar = repo::caldav::connection_calendars(&conn, connection_id).unwrap()[0].id;
     repo::caldav::set_calendar_enabled(&conn, calendar, false).unwrap();
-    assert_eq!(due(&conn, connection_id, later).unwrap(), None);
+    assert_eq!(due(&conn, later), None);
+}
+
+#[test]
+fn a_file_that_cannot_be_read_is_asked_for_less_and_less() {
+    let mut conn = calendar_conn();
+    let file = file::read(&calendar("", &[])).unwrap();
+    let id = add(&mut conn, "", &file, &version("1"), true).unwrap();
+    let due = |conn: &Connection, returned| due(conn, id, now_ms(), returned).unwrap().is_some();
+    assert!(!due(&conn, true), "it was read just now");
+    let mut hours = Vec::new();
+    for _ in 0..9 {
+        failed(&conn, id, now_ms(), None).unwrap();
+        hours.push(hours_until_next_check(&conn, id));
+    }
+    let expected = [0.25, 0.5, 1.0, 2.0, 4.0, 8.0, 16.0, 24.0, 24.0];
+    for (left, expected) in hours.iter().zip(expected) {
+        assert!((left - expected).abs() < 0.01, "{hours:?}");
+    }
+    // The network is back.
+    assert!(!due(&conn, false));
+    assert!(due(&conn, true));
+
+    // Its server said how long to wait, which counts for everyone.
+    failed(&conn, id, now_ms(), Some(Duration::from_secs(48 * 60 * 60))).unwrap();
+    assert!((hours_until_next_check(&conn, id) - 24.0).abs() < 0.01);
+    conn.execute("UPDATE calendar_subscriptions SET next_check_at = 0", [])
+        .unwrap();
+    assert!(!due(&conn, false) && !due(&conn, true));
+
+    keep(&conn, id, None, &version("1")).unwrap();
+    assert!((hours_until_next_check(&conn, id) - 6.0).abs() < 0.01);
+    failed(&conn, id, now_ms(), None).unwrap();
+    assert!((hours_until_next_check(&conn, id) - 0.25).abs() < 0.01);
 }
 
 #[test]
 fn reminders_in_a_file_show_once_turned_on() {
     let mut conn = calendar_conn();
     let file = file::read(&calendar("", &[game("cup@league.example", "Cup")])).unwrap();
-    let connection_id = add(&mut conn, "", &file, &version("1")).unwrap();
+    let connection_id = add(&mut conn, "", &file, &version("1"), false).unwrap();
     let event: i64 = conn
         .query_row("SELECT id FROM calendar_events", [], |row| row.get(0))
         .unwrap();
@@ -347,9 +409,9 @@ async fn core(root: &std::path::Path, passwords: &Arc<Passwords>) -> Core {
         .unwrap()
 }
 
-/// An address on this device, which no request goes to.
-fn unreachable() -> Url {
-    Url::parse(&format!("https://127.0.0.1/{SECRET}/basic.ics")).unwrap()
+/// An address of a server that isn't there.
+fn unreachable(name: &str) -> Address {
+    address(&format!("https://127.0.0.1:1/{SECRET}/{name}.ics"))
 }
 
 fn cup() -> Published {
@@ -378,8 +440,8 @@ async fn the_address_stays_in_the_credential_store_and_goes_with_the_subscriptio
     let dir = tempfile::tempdir().unwrap();
     let passwords = Arc::new(Passwords::default());
     let core = core(dir.path(), &passwords).await;
-    for _ in 0..2 {
-        core.keep_subscription(unreachable(), String::new(), cup())
+    for name in ["first", "second"] {
+        core.keep_subscription(unreachable(name), String::new(), cup())
             .await
             .unwrap();
     }
@@ -390,13 +452,21 @@ async fn the_address_stays_in_the_credential_store_and_goes_with_the_subscriptio
     let slot =
         |of: &CalendarSubscription| (THIS_DEVICE, Slot::CalendarSubscription(of.connection_id));
     let kept = || passwords.kept.lock().unwrap().clone();
-    assert_eq!(kept()[&slot(first)], unreachable().as_str());
+    assert_eq!(kept()[&slot(first)], unreachable("first").secret());
+    assert!(
+        core.cal_tasks.is_running(THIS_DEVICE).await,
+        "the files are read again"
+    );
+    let again = unreachable("second").secret();
+    let twice = core
+        .subscribe_to_calendar(&again, None, String::new(), false)
+        .await;
+    assert!(matches!(twice, Err(CoreError::AlreadySubscribed)));
 
     // A refresh asks at once, and what goes wrong doesn't tell the address.
     core.refresh_calendars().await.unwrap();
     let failed = core.calendar_subscriptions().await.unwrap();
-    let error = failed[0].last_error.clone().expect("an error");
-    assert!(error.contains("isn't on the public internet"), "{error}");
+    assert_eq!(failed[0].last_error.as_deref(), Some("offline"));
     assert!(!format!("{failed:?}").contains(SECRET));
     assert!(!written(dir.path()));
 
@@ -405,9 +475,29 @@ async fn the_address_stays_in_the_credential_store_and_goes_with_the_subscriptio
         .unwrap();
     assert!(!kept().contains_key(&slot(first)));
     assert!(kept().contains_key(&slot(second)));
-    core.delete_all_local_data().await.unwrap();
-    assert!(!kept().contains_key(&slot(second)));
+    // A locked keyring stops nothing: what is left there goes next time.
+    passwords.locked.store(true, Ordering::SeqCst);
+    assert!(core.delete_all_local_data().await.unwrap().is_some());
     assert!(core.calendar_subscriptions().await.unwrap().is_empty());
+    assert!(kept().contains_key(&slot(second)));
+    passwords.locked.store(false, Ordering::SeqCst);
+    assert!(core.finish_removals().await.unwrap().is_none());
+    assert!(!kept().contains_key(&slot(second)));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_subscription_without_its_address_says_so() {
+    let dir = tempfile::tempdir().unwrap();
+    let passwords = Arc::new(Passwords::default());
+    let core = core(dir.path(), &passwords).await;
+    core.keep_subscription(unreachable("cup"), String::new(), cup())
+        .await
+        .unwrap();
+    passwords.kept.lock().unwrap().clear();
+    core.refresh_calendars().await.unwrap();
+    let subscriptions = core.calendar_subscriptions().await.unwrap();
+    let error = subscriptions[0].last_error.as_deref();
+    assert_eq!(error, Some("no_stored_address"));
 }
 
 #[tokio::test]
@@ -419,7 +509,7 @@ async fn a_subscription_whose_address_cannot_be_kept_goes_again() {
     });
     let core = core(dir.path(), &passwords).await;
     let kept = core
-        .keep_subscription(unreachable(), String::new(), cup())
+        .keep_subscription(unreachable("cup"), String::new(), cup())
         .await;
     assert!(kept.is_err());
     assert!(core.calendar_subscriptions().await.unwrap().is_empty());
