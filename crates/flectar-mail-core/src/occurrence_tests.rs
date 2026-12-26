@@ -507,3 +507,100 @@ async fn every_event_changed_from_one_takes_its_change_still_waiting_along() {
     );
     assert_eq!(queued_edits(&core).await, 1);
 }
+
+/// The server may have an event from a file already. What was changed here
+/// before the event went up is then kept beside the server's.
+#[tokio::test]
+async fn a_changed_date_of_an_import_is_kept_beside_the_event_the_server_has() {
+    use crate::caldav::http::{DavResponse, MockTransport};
+    for change in ["", "changed", "deleted"] {
+        let (_tmp, core) = core().await;
+        let file = planning("", "");
+        let import = core
+            .import_events(file.clone().into_bytes(), Some(1))
+            .await
+            .unwrap();
+        let id = import.added[0];
+        let second = at(9, 9, 0);
+        match change {
+            "changed" => {
+                core.update_event(UpdateEventArgs {
+                    event_id: id,
+                    summary: "Planning, moved".into(),
+                    description: None,
+                    location: Some("Room 1".into()),
+                    join_url: None,
+                    starts_at: second + HOUR,
+                    ends_at: Some(second + 2 * HOUR),
+                    all_day: false,
+                    attendees: Vec::new(),
+                    notify: false,
+                    occurrence: Some(second),
+                    series: false,
+                })
+                .await
+                .unwrap();
+            }
+            "deleted" => core.delete_occurrence(id, second).await.unwrap(),
+            _ => {}
+        }
+        let pushes: Vec<_> = core
+            .calendar_db
+            .read(|conn| caldav::route::pending(conn, 1, &[], &Default::default()))
+            .await
+            .unwrap()
+            .pushes
+            .into_values()
+            .flatten()
+            .collect();
+        let answer = |status, body| DavResponse {
+            status,
+            etag: Some("\"v1\"".into()),
+            body,
+            ..Default::default()
+        };
+        let server = MockTransport::new(vec![answer(412, String::new()), answer(200, file)]);
+        let synced = caldav::push::push_routed(
+            &core.calendar_db,
+            &core.bus,
+            &server,
+            1,
+            "me@test.dev",
+            &pushes,
+        )
+        .await
+        .unwrap();
+        assert_eq!(synced.calendar_error, None);
+        let all = vec![
+            at(2, 9, 0),
+            at(9, 9, 0),
+            at(16, 9, 0),
+            at(23, 9, 0),
+            at(30, 9, 0),
+        ];
+        let starts = |shown: Vec<(i64, i64, String, i64)>| -> Vec<i64> {
+            shown.iter().map(|shown| shown.0).collect()
+        };
+        assert_eq!(starts(shown(&core, id).await), all);
+        let copy: Option<i64> = core
+            .calendar_db
+            .read(move |conn| {
+                let other = "SELECT MAX(id) FROM calendar_events WHERE id <> ?1";
+                Ok(conn.query_row(other, [id], |row| row.get(0))?)
+            })
+            .await
+            .unwrap();
+        let mut kept = all;
+        match change {
+            "changed" => kept[1] += HOUR,
+            "deleted" => {
+                kept.remove(1);
+            }
+            _ => {
+                assert_eq!(copy, None);
+                continue;
+            }
+        }
+        assert_eq!(starts(shown(&core, copy.unwrap()).await), kept, "{change}");
+    }
+}

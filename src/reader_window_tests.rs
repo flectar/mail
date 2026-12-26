@@ -2164,6 +2164,127 @@ fn a_windows_try_again_asks_for_the_body_again() {
     reader_window::close_all();
 }
 
+/// A picker that always gives the same folder.
+struct InFolder(std::path::PathBuf);
+impl documents::DocumentProvider for InFolder {
+    fn import(&self) -> documents::DocumentFuture<Option<documents::ImportedDocument>> {
+        Box::pin(async { Ok(None) })
+    }
+    fn export(&self, path: std::path::PathBuf, name: String) -> documents::DocumentFuture<bool> {
+        let to = self.0.join(name);
+        Box::pin(async move {
+            std::fs::copy(path, to)
+                .map(|_| true)
+                .map_err(|error| error.to_string())
+        })
+    }
+    fn picks_folders(&self) -> bool {
+        true
+    }
+    fn pick_folder(
+        &self,
+        _dialog: documents::DocumentDialog,
+    ) -> documents::DocumentFuture<Option<std::path::PathBuf>> {
+        let folder = self.0.clone();
+        Box::pin(async move { Ok(Some(folder)) })
+    }
+}
+
+/// "Save as .eml…" (#1672) saves the message open in the conversation, also
+/// when that isn't the newest one, in both readers. From the list it saves
+/// every message of the chosen conversations, and names those it can't get.
+#[test]
+fn messages_save_as_files_from_the_readers_and_the_list() {
+    let (inbox, events) = inbox_with_events();
+    let original = |id: i64| format!("Subject: Quarterly plan\r\n\r\nMessage {id}\r\n");
+    let kept = [1, 3].map(|id| {
+        let path = inbox._dir.path().join(format!("{id}.eml"));
+        std::fs::write(&path, original(id)).unwrap();
+        path.to_string_lossy().into_owned()
+    });
+    inbox
+        .runtime
+        .block_on(inbox.core.file_core().db.write(move |conn| {
+            conn.execute("UPDATE messages SET raw_path=?1 WHERE id=1", [&kept[0]])?;
+            conn.execute(
+                "INSERT INTO messages (id,account_id,thread_id,folder_id,uid,subject,from_addr,raw_path,date,is_read,body_state)
+                 VALUES (3,1,1,1,3,'Re: Quarterly plan','sender@example.test',?1,3,1,'cached')",
+                [&kept[1]],
+            )?;
+            conn.execute(
+                "UPDATE threads SET message_count=2, last_message_at=3 WHERE id=1",
+                [],
+            )?;
+            Ok(())
+        }))
+        .unwrap();
+    let folder = tempfile::tempdir().unwrap();
+    let read = |name: &str| std::fs::read_to_string(folder.path().join(name)).unwrap_or_default();
+    undo::install(
+        &inbox.app,
+        &inbox.state,
+        inbox.runtime.handle(),
+        ExternalUrlOpener::new(|_| Ok(())),
+    );
+    message_files::install(
+        &inbox.app,
+        &inbox.state,
+        inbox.runtime.handle(),
+        Arc::new(InFolder(folder.path().to_owned())),
+    );
+    assert!(inbox.app.global::<MessageFiles>().get_to_folder());
+    let row = list(&inbox, Scope::UNIFIED_INBOX);
+    let messages = [(3, "Re Quarterly plan.eml"), (1, "Quarterly plan.eml")];
+    let saves = |reader: &ReaderRef, id: i64, name: &str| {
+        reader.global::<MessageFiles>().invoke_save();
+        until(&inbox, &events, || !read(name).is_empty());
+        assert_eq!(read(name), original(id));
+        std::fs::remove_file(folder.path().join(name)).unwrap();
+        assert_eq!(std::fs::read_dir(folder.path()).unwrap().count(), 0);
+    };
+
+    let main = ReaderRef::main(&inbox.app);
+    for (id, name) in messages {
+        show_in_main(&inbox, &row, id);
+        saves(&main, id, name);
+    }
+    inbox.app.global::<ReaderWindows>().invoke_open(row.id);
+    let window = reader_window::host(1).unwrap().upgrade().unwrap();
+    for (id, name) in messages {
+        show_in_window(&inbox, id);
+        saves(&window, id, name);
+    }
+    reader_window::close_all();
+
+    // Conversation 2 is only on its server, which the account can't sign in
+    // to.
+    {
+        let mut state = inbox.state.borrow_mut();
+        state.checked_ids = state.messages.iter().map(|row| row.id).collect();
+    }
+    let targets = message_files::targets(&inbox.state.borrow(), row.id);
+    message_files::save_chosen(targets);
+    let notice = inbox.app.global::<Notice>();
+    until(&inbox, &events, || {
+        notice.get_message().key == "{} messages saved."
+    });
+    assert_eq!(notice.get_message().argument, "2");
+    let missing = notice.get_note_message();
+    assert_eq!(missing.key, "{} messages could not be fetched: {}");
+    assert_eq!(missing.argument, "1");
+    assert_eq!(missing.second_argument, "Lunch on Friday");
+    for (id, name) in messages {
+        assert_eq!(read(name), original(id));
+    }
+
+    // Drafts lists a conversation for its draft, and the messages it answers
+    // aren't saved in place of that.
+    for message in &mut inbox.state.borrow_mut().messages {
+        message.label = "DRAFT".into();
+    }
+    assert!(message_files::targets(&inbox.state.borrow(), row.id).is_empty());
+}
+
 /// Opens message `id` of conversation `id` in the account's inbox: from
 /// `from`, to `to`, with the Reply-To `reply_to` stored, and, when given,
 /// the original kept at `raw_path`.
