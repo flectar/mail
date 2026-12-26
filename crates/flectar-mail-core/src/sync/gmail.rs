@@ -2579,7 +2579,7 @@ struct StoreOutcome {
 
 /// How much of their conversations the messages to store are, and so what of
 /// these goes here because Gmail no longer lists it.
-enum Listed {
+enum Extent {
     /// Some of the messages: nothing goes.
     Part,
     /// All of them, read while nothing else changed them here.
@@ -2589,7 +2589,7 @@ enum Listed {
     WholeSince(HashSet<String>),
 }
 
-impl Listed {
+impl Extent {
     /// Whether the message `id`, whose id on Gmail is `gm_msgid`, stays
     /// though the list doesn't have it: it came or got its id after the list
     /// was asked for, or a save or a send of it waits.
@@ -2649,7 +2649,7 @@ async fn store_resources(
     config: &AccountConfig,
     resources: &[Value],
     generation: Option<i64>,
-    listed: Listed,
+    listed: Extent,
     notify_new: bool,
     notification_cutoff: Option<i64>,
     arrivals: Arrivals,
@@ -2715,7 +2715,7 @@ async fn store_resources(
                 // a list that is behind can be a version of one that is here.
                 // The history tells the next pass of it if it is another.
                 if existing.is_none()
-                    && matches!(&listed, Listed::WholeSince(before)
+                    && matches!(&listed, Extent::WholeSince(before)
                         if before.contains(&resource.provider_id)
                             || (behind.contains(&resource.thread_id)
                                 && resource.labels.iter().any(|label| label == "DRAFT")))
@@ -3002,7 +3002,7 @@ async fn store_resources(
                 }
             }
 
-            if !matches!(listed, Listed::Part) {
+            if !matches!(listed, Extent::Part) {
                 for (provider_thread_id, ids) in &complete_by_thread {
                     for (id, gm_msgid) in messages_of(&tx, account_id, provider_thread_id)? {
                         if let Some(gm_msgid) = gm_msgid
@@ -3059,7 +3059,7 @@ async fn remove_provider_thread(
             };
             for (id, gm_msgid) in messages_of(&tx, account_id, &provider_thread_id)? {
                 if let Some(gm_msgid) = gm_msgid
-                    && !Listed::Whole.keeps(&tx, id, &gm_msgid)?
+                    && !Extent::Whole.keeps(&tx, id, &gm_msgid)?
                 {
                     repo::messages::delete(&tx, id)?;
                 }
@@ -3156,7 +3156,7 @@ async fn remove_unlisted(
                 config,
                 &kept,
                 Some(generation),
-                Listed::Part,
+                Extent::Part,
                 false,
                 None,
                 Arrivals::None,
@@ -4086,7 +4086,7 @@ async fn hydrate_thread(
         config,
         &resources,
         None,
-        Listed::WholeSince(before),
+        Extent::WholeSince(before),
         false,
         None,
         Arrivals::None,
@@ -4187,7 +4187,7 @@ async fn sync_once(
             config,
             &resources,
             Some(state.generation),
-            Listed::Part,
+            Extent::Part,
             true,
             Some(cutoff),
             Arrivals::SinceCaughtUp,
@@ -4475,7 +4475,7 @@ async fn read_history_threads_at(
                 config,
                 &resources,
                 None,
-                Listed::Whole,
+                Extent::Whole,
                 true,
                 Some(live_since),
                 Arrivals::Added(added.clone()),
@@ -4911,7 +4911,7 @@ async fn take_users_draft(
             config,
             &resources,
             None,
-            Listed::Whole,
+            Extent::Whole,
             false,
             None,
             Arrivals::None,
@@ -6706,7 +6706,7 @@ async fn search_server(
             config,
             &resources,
             None,
-            Listed::Part,
+            Extent::Part,
             false,
             None,
             Arrivals::None,
@@ -7011,7 +7011,7 @@ mod tests {
             config,
             std::slice::from_ref(resource),
             None,
-            Listed::Whole,
+            Extent::Whole,
             false,
             None,
             Arrivals::None,
@@ -7233,7 +7233,7 @@ mod tests {
                 &config,
                 std::slice::from_ref(&resource),
                 None,
-                Listed::Part,
+                Extent::Part,
                 false,
                 None,
                 Arrivals::None,
@@ -7295,7 +7295,7 @@ mod tests {
                 &config,
                 std::slice::from_ref(&uploaded),
                 Some(generation),
-                Listed::Part,
+                Extent::Part,
                 false,
                 None,
                 Arrivals::None,
@@ -7455,7 +7455,7 @@ mod tests {
             &config,
             &[uploaded],
             None,
-            Listed::Part,
+            Extent::Part,
             false,
             None,
             Arrivals::None,
@@ -7714,7 +7714,7 @@ mod tests {
             &config,
             &resources,
             None,
-            Listed::Part,
+            Extent::Part,
             true,
             None,
             Arrivals::None,
@@ -7797,7 +7797,7 @@ mod tests {
             &config,
             &resources,
             None,
-            Listed::Part,
+            Extent::Part,
             true,
             None,
             Arrivals::None,
@@ -7864,7 +7864,7 @@ mod tests {
             &config,
             &resources,
             None,
-            Listed::Whole,
+            Extent::Whole,
             true,
             None,
             Arrivals::Added(["new".to_owned()].into()),
@@ -7961,7 +7961,7 @@ mod tests {
                 &config,
                 &resources,
                 None,
-                Listed::Whole,
+                Extent::Whole,
                 true,
                 None,
                 Arrivals::Added([added.to_owned()].into()),
@@ -8027,7 +8027,7 @@ mod tests {
                 &config,
                 &resources,
                 None,
-                Listed::Part,
+                Extent::Part,
                 false,
                 None,
                 Arrivals::None,
@@ -8109,7 +8109,7 @@ mod tests {
             &config,
             &[resource("list"), resource("note")],
             None,
-            Listed::Whole,
+            Extent::Whole,
             true,
             None,
             Arrivals::Added(["list".to_owned(), "note".to_owned()].into()),
@@ -8518,7 +8518,7 @@ mod returned_receipt_tests {
             &config,
             &resources,
             None,
-            Listed::Part,
+            Extent::Part,
             true,
             None,
             Arrivals::None,
@@ -8532,7 +8532,7 @@ mod returned_receipt_tests {
             &config,
             &resources,
             None,
-            Listed::Part,
+            Extent::Part,
             true,
             None,
             Arrivals::None,
@@ -8566,7 +8566,7 @@ mod returned_receipt_tests {
             &config,
             std::slice::from_ref(&resource),
             None,
-            Listed::Part,
+            Extent::Part,
             false,
             None,
             Arrivals::None,
@@ -8836,7 +8836,7 @@ mod search_tests {
             &config,
             &[found("m2")],
             None,
-            Listed::Part,
+            Extent::Part,
             false,
             None,
             Arrivals::None,
@@ -10237,7 +10237,7 @@ mod forwarded_message_tests {
             &config,
             std::slice::from_ref(&resource),
             None,
-            Listed::Part,
+            Extent::Part,
             false,
             None,
             Arrivals::None,
