@@ -196,7 +196,6 @@ fn issue_883_a_raw_subject_and_sender_read_in_the_encoding_of_the_text() {
     }
 }
 
-/// Another encoding is for the names beside them.
 /// Two letters of each subject have the byte of an `@`.
 #[test]
 fn a_raw_subject_may_have_any_letters() {
@@ -224,6 +223,7 @@ fn a_raw_subject_may_have_any_letters() {
     }
 }
 
+/// Another encoding is for the names beside them.
 #[test]
 fn addresses_stay_as_they_came() {
     let japanese = encoded("iso-2022-jp", "請求書");
