@@ -14,6 +14,7 @@ use crate::sync::engine::SyncCtx;
 use rusqlite::OptionalExtension;
 use tokio::time::{Duration, Instant};
 
+pub(crate) mod arrived;
 pub(crate) mod batch;
 mod exchange_changes;
 mod imap_changes;
@@ -96,6 +97,7 @@ pub(crate) fn may_have_run(error: &CoreError) -> bool {
             | CoreError::Auth(_)
             | CoreError::NotFound(_)
             | CoreError::NotAllowed(_)
+            | CoreError::ScheduledElsewhere
             | CoreError::ImapRefused(_)
             | CoreError::JmapRefused(_)
             | CoreError::ExchangeRefused(_)
@@ -303,6 +305,13 @@ async fn execute_actions(
                 ctx.db
                     .write(move |conn| repo::actions::fail_uncertain(conn, action_id, &saved))
                     .await?;
+                // A copy of it may have arrived before this.
+                if arrived::end_sends(ctx, account_id)
+                    .await
+                    .contains(&action_id)
+                {
+                    continue;
+                }
                 ctx.bus.emit(CoreEvent::ActionState {
                     action_id,
                     state: "uncertain".into(),
@@ -1869,13 +1878,14 @@ async fn send_action(
     let raw_path_string = raw_path.to_string_lossy().into_owned();
     let stable_id = msg_id_bare.clone();
     let snapshot_path = raw_path_string.clone();
+    let action_id = action.id;
     ctx.db
         .write(move |conn| {
             conn.execute(
                 "UPDATE messages SET message_id = ?2, raw_path = ?3 WHERE id = ?1",
                 rusqlite::params![draft_id, stable_id, snapshot_path],
             )?;
-            Ok(())
+            repo::sent_drafts::note_handed(conn, action_id, &stable_id)
         })
         .await?;
     tracing::debug!(
@@ -2048,19 +2058,61 @@ async fn send_action(
     let transport = if through_graph { "graph" } else { transport };
     tracing::info!(account_id, transport, "send: accepted by server");
 
-    // Once Graph accepts a send, a local failure must never cause redelivery.
+    let taken = Taken {
+        action_id: action.id,
+        draft_id,
+        message_id: msg_id_bare,
+        raw,
+        raw_path: raw_path_string,
+        appends_copy: !already_sent && !through_graph,
+        server_draft,
+        uploaded,
+        transport,
+        sent_at: now_ms(),
+    };
+    file_taken(ctx, account_id, taken).await
+}
+
+/// A message its mail server took, with what the send knows of it.
+struct Taken {
+    action_id: i64,
+    draft_id: i64,
+    /// Without its angle brackets.
+    message_id: String,
+    raw: Vec<u8>,
+    raw_path: String,
+    /// Whether this device files the copy in Sent where the server doesn't.
+    appends_copy: bool,
+    /// The draft the Exchange server has, which goes.
+    server_draft: Option<String>,
+    /// The draft Graph sent, which is the copy in Sent Items.
+    uploaded: Option<String>,
+    transport: &'static str,
+    sent_at: i64,
+}
+
+/// Makes the draft of a message its mail server took a sent message, and ends
+/// the send.
+async fn file_taken(ctx: &SyncCtx, account_id: i64, taken: Taken) -> Result<()> {
+    let Taken {
+        action_id: send_action_id,
+        draft_id,
+        message_id: msg_id_bare,
+        raw,
+        raw_path: raw_path_string,
+        appends_copy,
+        server_draft,
+        uploaded,
+        transport,
+        sent_at,
+    } = taken;
+    // Once the server has the message, a failure here must never send it again.
     let filing_error = |error: CoreError| {
-        if through_graph {
-            tracing::warn!(account_id, %error, "could not file the accepted Graph submission");
-            CoreError::SendUncertain("Microsoft Graph accepted this message but the local copy could not be saved. Check Sent Items before sending again.".into())
-        } else {
-            error
-        }
+        tracing::warn!(account_id, transport, %error, "could not file the accepted message");
+        CoreError::SendUncertain("the mail server accepted this message but the local copy could not be saved; check Sent before sending again".into())
     };
     // mail-parser strips angle brackets from Message-IDs; store the same form
     // so the Sent-folder sync dedupes against this row instead of duplicating.
-    let sent_at = now_ms();
-    let send_action_id = action.id;
     // The files of what was sent, and its body as mail that comes in shows
     // it when it carries a message: that message below what was written
     // (#257).
@@ -2098,7 +2150,7 @@ async fn send_action(
             let current = repo::accounts::get_config(&tx, account_id)?
                 .ok_or_else(|| CoreError::NotFound(format!("account {account_id}")))?;
             let should_append_sent = match current.mail_protocol {
-                MailProtocol::Imap => !already_sent && !through_graph && current.appends_sent_copies(),
+                MailProtocol::Imap => appends_copy && current.appends_sent_copies(),
                 // The local Sent folder is the only one a POP3 account has.
                 MailProtocol::Pop3 => false,
                 // Mail kept on this device is never sent.
@@ -2225,7 +2277,7 @@ async fn send_action(
         });
     }
     tracing::info!(
-        account_id = config.id,
+        account_id,
         draft_id,
         thread_id = ?thread_id,
         transport,

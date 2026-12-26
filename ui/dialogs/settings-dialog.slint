@@ -757,6 +757,8 @@ export component SettingsDialog inherits Rectangle {
     private property <bool> delete_account_device_mail: false;
     // The shared mailboxes that go with the account.
     private property <int> delete_account_shared_mailboxes: 0;
+    // Drafts or waiting messages go with it that are nowhere else.
+    private property <bool> delete_account_unsent;
     private property <bool> delete_local_mail_confirmation: false;
     private property <bool> withdraw_privacy_confirmation: false;
     // Some account keeps its mail only on this device (POP3).
@@ -844,6 +846,9 @@ export component SettingsDialog inherits Rectangle {
     callback sync_mail();
     callback sync_account(int);
     callback delete_account(int);
+    // Whether removing the account deletes drafts that are only on this
+    // device, or messages that wait to be sent.
+    callback account_has_unsent(int) -> bool;
     callback add_password_account(string, string, string, string, string, string, string, string, string);
     // Adds the Exchange account at the form's address, which signs in
     // through its organization's sign-in page (#809).
@@ -1655,6 +1660,7 @@ export component SettingsDialog inherits Rectangle {
         root.delete_account_name = account.email;
         root.delete_account_device_mail = account.mail_protocol == "pop3";
         root.delete_account_shared_mailboxes = account.shared_mailbox_count;
+        root.delete_account_unsent = root.account_has_unsent(account.id);
         root.delete_account_confirmation = true;
     }
 
@@ -6842,9 +6848,10 @@ export component SettingsDialog inherits Rectangle {
             description: root.delete_account_shared_mailboxes > 0
                 ? @tr("Remove this account and its downloaded mail from this device, with the shared mailbox it opens." | "Remove this account and its downloaded mail from this device, with the {n} shared mailboxes it opens." % root.delete_account_shared_mailboxes)
                 : @tr("Remove this account and its downloaded mail from this device.");
-            detail: root.delete_account_device_mail
+            detail: (root.delete_account_device_mail
                 ? @tr("This account's mail is stored only on this device. Export it first to keep a copy.")
-                : @tr("Messages on the mail server will not be deleted.");
+                : @tr("Messages on the mail server will not be deleted."))
+                + (root.delete_account_unsent ? " " + @tr("Drafts that are only on this device and messages waiting to be sent will be deleted.") : "");
             action-label: root.delete_account_device_mail ? @tr("Export mail…") : "";
             action-status: root.mail_export_status;
             action-enabled: !root.mail_export_running;

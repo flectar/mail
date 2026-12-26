@@ -2309,6 +2309,17 @@ async fn persist_emails(
                     }
                     continue;
                 }
+                // Sent or scheduled elsewhere, the Email becomes a message of its
+                // own beside a draft that says something else here by now.
+                let goes_out = !is_draft
+                    || primary_folder.role.as_deref() == Some(roles::SCHEDULED);
+                let existing = match existing {
+                    Some(row) if same_email && goes_out && kept_as_draft(&tx, row.id)? => {
+                        changed_threads.extend(row.thread_id);
+                        None
+                    }
+                    existing => existing,
+                };
                 let inserted = existing.is_none();
                 let is_junk = folders.iter().any(|folder| {
                     matches!(folder.role.as_deref(), Some(roles::SPAM) | Some(roles::TRASH))
@@ -2348,7 +2359,33 @@ async fn persist_emails(
                 // its notification may play a sound.
                 let mut announce = None;
 
-                if let Some(existing) = existing {
+                if let Some(existing) = &existing
+                    && same_email
+                    && changed_here(&tx, existing.id)?
+                {
+                    // Its text, subject and recipients are only here (#1632).
+                    // An agent's draft whose save failed for good keeps its
+                    // text here too.
+                    (pending_keywords, _) =
+                        repo::actions::jmap_reconciliation_guards(&tx, existing.id)?;
+                    folder_ids = with_queued_moves(&tx, existing.id, &folders)?;
+                    local_id = existing.id;
+                    tx.prepare_cached(
+                        "UPDATE messages SET thread_id=?2, folder_id=?3,
+                           is_read=CASE WHEN ?6 THEN is_read ELSE ?4 END,
+                           is_starred=CASE WHEN ?6 THEN is_starred ELSE ?5 END
+                         WHERE id=?1",
+                    )?
+                    .execute(params![
+                        local_id,
+                        thread_id,
+                        folder_ids.first(),
+                        is_read,
+                        is_starred,
+                        pending_keywords,
+                    ])?;
+                    changed_threads.extend(existing.thread_id);
+                } else if let Some(existing) = existing {
                     (pending_keywords, _) =
                         repo::actions::jmap_reconciliation_guards(&tx, existing.id)?;
                     folder_ids = with_queued_moves(&tx, existing.id, &folders)?;
@@ -2722,16 +2759,21 @@ async fn finish_email_sync(
     Ok(())
 }
 
-/// Whether the message, whose Email is gone, stays as a draft that is only
-/// here: one changed since its last version, whose save failed or couldn't be
-/// queued.
-fn kept_as_draft(tx: &rusqlite::Transaction<'_>, id: i64) -> Result<bool> {
-    let changed = tx
+/// Whether the message is a draft that was changed here since its last version
+/// on the server, as its save failed or couldn't be queued.
+fn changed_here(conn: &rusqlite::Connection, id: i64) -> Result<bool> {
+    Ok(conn
         .prepare_cached(
             "SELECT is_draft = 1 AND body_state = 'cached' AND internal_date IS NOT date
              FROM messages WHERE id = ?1",
         )?
-        .query_row([id], |row| row.get(0))?;
+        .query_row([id], |row| row.get(0))?)
+}
+
+/// Whether the message, whose Email is gone or went out, stays as a draft that
+/// is only here (see [`changed_here`]).
+fn kept_as_draft(tx: &rusqlite::Transaction<'_>, id: i64) -> Result<bool> {
+    let changed = changed_here(tx, id)?;
     if changed {
         repo::messages::forget_jmap_remote(tx, id)?;
     }
@@ -3598,8 +3640,9 @@ async fn record_failure(
     mut error: CoreError,
 ) -> Result<()> {
     let refused = matches!(error, CoreError::JmapRefused(_));
+    let scheduled = matches!(error, CoreError::ScheduledElsewhere);
     let most = |action: &repo::actions::PendingAction| match action.kind.as_str() {
-        "send" if !c.supports_submission => 1,
+        "send" if scheduled || !c.supports_submission => 1,
         "send" => crate::queue::MAX_ATTEMPTS,
         // Emptying a mailbox gets further with each try, though some of its
         // mail is refused.
@@ -4680,11 +4723,13 @@ async fn save_draft_action(
         .or(action.message_id)
         .ok_or_else(|| CoreError::Jmap("draft save has no draftId".into()))?;
     // Read before the message is made, so that a change after it counts as one.
-    let made_from: i64 = ctx
+    // `changed` is whether the server lacks the text as it is by now.
+    let (made_from, changed): (i64, bool) = ctx
         .db
         .read(move |conn| {
             let sql = "SELECT date FROM messages WHERE id=?1";
-            Ok(conn.query_row(sql, params![draft_id], |row| row.get(0))?)
+            let date = conn.query_row(sql, params![draft_id], |row| row.get(0))?;
+            Ok((date, changed_here(conn, draft_id)?))
         })
         .await?;
     let (message_id, raw) = build_draft_message(ctx, config, c, draft_id).await?;
@@ -4756,6 +4801,9 @@ async fn save_draft_action(
             for left in &unknown {
                 destroy_email_if_present(c, left).await?;
             }
+            if changed {
+                return Err(second_send(ctx, draft_id, true).await?);
+            }
             ctx.db
                 .write(move |conn| repo::draft_versions::forget_import(conn, draft_id))
                 .await?;
@@ -4766,10 +4814,8 @@ async fn save_draft_action(
         // Another app saved the draft, or an earlier upload's answer was
         // lost. Either way, the server's version stays, not an agent's. A
         // save of the user here since goes up beside it.
-        if crate::sync::drop_agent_save(ctx, draft_id).await? {
-            let theirs = NewVersion::found(theirs);
-            persist_remote_draft(ctx, draft_id, theirs, !noted.is_empty(), Vec::new()).await?;
-        }
+        let found = Some((theirs, !noted.is_empty()));
+        drafts::take_users(ctx, config, c, draft_id, found).await?;
         return Ok(());
     }
     // What earlier saves left there may be older than the draft is here. Each
@@ -4790,7 +4836,7 @@ async fn save_draft_action(
     if let Some(known) = &agents
         && !in_drafts(c, known, &draft_mailbox).await?
     {
-        crate::sync::drop_agent_save(ctx, draft_id).await?;
+        drafts::take_users(ctx, config, c, draft_id, None).await?;
         return Ok(());
     }
 
@@ -4810,15 +4856,27 @@ async fn save_draft_action(
         }
         None => Standing::Gone,
     };
+    let waits = match &existing_remote {
+        Some(existing) if !saving && standing == Standing::Scheduled => {
+            super::held::live_submission(c, existing).await?.is_some()
+        }
+        _ => false,
+    };
     match standing {
         // An Email that left Drafts went out, from another of the user's
         // devices: it stays as the message that was sent, never replaced. A
-        // send of this draft then finds it sent, and a save keeps the draft
-        // as a new Email.
+        // send of this draft then finds it sent, but asks about a text that
+        // changed here since, and a save keeps the draft as a new Email.
+        Standing::Sent if !saving && changed => {
+            return Err(second_send(ctx, draft_id, true).await?);
+        }
         Standing::Sent if !saving => return Ok(()),
+        // Another app scheduled the draft, whose message the server sends.
+        // One left in Scheduled that nothing sends any more gives way.
+        Standing::Scheduled if waits => return Err(CoreError::ScheduledElsewhere),
         // The user sent or discarded the agent's draft in another app.
         Standing::Gone if agents.is_some() => {
-            crate::sync::drop_agent_save(ctx, draft_id).await?;
+            drafts::take_users(ctx, config, c, draft_id, None).await?;
             return Ok(());
         }
         // Each save would leave another version behind.
@@ -4875,7 +4933,9 @@ async fn save_draft_action(
     {
         drafts::take_back(ctx, c, draft_id, &remote, existing).await?;
         if saving {
-            crate::sync::drop_agent_save(ctx, draft_id).await?;
+            drafts::take_users(ctx, config, c, draft_id, None).await?;
+        } else if changed {
+            return Err(second_send(ctx, draft_id, true).await?);
         }
     }
     Ok(())
@@ -5074,8 +5134,9 @@ pub(super) async fn prepared_email(
 
 /// Refuse to send a draft whose message went out already as a copy of it, as
 /// after an upload whose answer was lost: a message here with its Message-ID
-/// is no draft, or the server has one. That is asked only for a draft with an
-/// upload that this device knows no end of.
+/// is no draft or waits in Scheduled, or the server has one that is no draft.
+/// The server is asked only for a draft with an upload that this device knows
+/// no end of.
 async fn refuse_second_send(ctx: &SyncCtx, c: &ConnectedClient, draft_id: i64) -> Result<()> {
     let (mut sent, unsure) = ctx
         .db
@@ -5112,21 +5173,25 @@ async fn refuse_second_send(ctx: &SyncCtx, c: &ConnectedClient, draft_id: i64) -
         };
     }
     if sent {
-        return Err(second_send(ctx, draft_id).await?);
+        return Err(second_send(ctx, draft_id, false).await?);
     }
     Ok(())
 }
 
 /// What a send of the draft ends with when a copy of it went out already. The
 /// draft becomes a message of its own, so that the user, who may have written
-/// something else in it, can send it all the same.
-async fn second_send(ctx: &SyncCtx, draft_id: i64) -> Result<CoreError> {
+/// something else in it, can send it all the same. It lets go of its Email if
+/// that is the copy that `went_out`.
+async fn second_send(ctx: &SyncCtx, draft_id: i64, went_out: bool) -> Result<CoreError> {
     ctx.db
         .write(move |conn| {
             conn.execute(
                 "UPDATE messages SET message_id = NULL WHERE id = ?1 AND is_draft = 1",
                 params![draft_id],
             )?;
+            if went_out {
+                repo::messages::forget_jmap_remote(conn, draft_id)?;
+            }
             repo::draft_versions::forget_import(conn, draft_id)
         })
         .await?;
@@ -5533,7 +5598,9 @@ pub(super) fn map_submission_error(error: jmap_client::Error) -> CoreError {
         error => error,
     };
     let uncertain = match &error {
-        jmap_client::Error::Transport(_) | jmap_client::Error::Parse(_) => true,
+        // Nothing went out without a connection.
+        jmap_client::Error::Transport(error) => !error.is_connect(),
+        jmap_client::Error::Parse(_) => true,
         jmap_client::Error::Internal(_) => true,
         jmap_client::Error::Problem(problem) => {
             problem.status().is_some_and(|status| status >= 500)
@@ -6032,6 +6099,26 @@ mod tests {
             map_submission_error(jmap_client::Error::Server("rejected".into())),
             CoreError::Jmap(_)
         ));
+    }
+
+    /// Nothing went out when no connection came about. One that ends without
+    /// an answer leaves it open.
+    #[tokio::test]
+    async fn a_submission_without_a_connection_is_not_uncertain() {
+        let http = crate::net::tls::client_builder().build().unwrap();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}/jmap/", listener.local_addr().unwrap());
+        let (error, _) = tokio::join!(http.post(&url).send(), async {
+            drop(listener.accept().await.unwrap());
+        });
+        assert!(matches!(
+            map_submission_error(jmap_client::Error::Transport(error.unwrap_err())),
+            CoreError::SendUncertain(_)
+        ));
+        drop(listener);
+        let error = http.post(&url).send().await.unwrap_err();
+        let error = map_submission_error(jmap_client::Error::Transport(error));
+        assert!(!matches!(error, CoreError::SendUncertain(_)), "{error}");
     }
 
     #[tokio::test]

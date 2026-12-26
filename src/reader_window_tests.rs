@@ -1709,6 +1709,41 @@ fn every_reader_tells_how_a_send_went() {
     reader_window::close_all();
 }
 
+/// A draft sent at once that may have gone out says so where it is read, and
+/// is read again when a send was tried (#1621).
+#[test]
+fn a_draft_that_may_be_out_says_so() {
+    let inbox = inbox();
+    add_two_drafts(&inbox);
+    write(
+        &inbox,
+        "INSERT INTO pending_actions (id,account_id,kind,message_id,payload,state,created_at)
+         VALUES (21,1,'send',3,'{\"uncertain\":true}','failed',1)",
+    );
+    let row = list(&inbox, Scope::UNIFIED_INBOX);
+    inbox.app.global::<ReaderWindows>().invoke_open(row.id);
+    let window = window(1);
+    let says = |id| {
+        show_in_window(&inbox, id);
+        let send = window.global::<SendLaterUi>();
+        assert_eq!(send.get_open_send_time(), "");
+        send.get_open_send_uncertain()
+    };
+    assert_eq!([3, 4, 1].map(says), [true, false, false]);
+    let nothing = HashSet::new();
+    let changed = ChangedMail {
+        threads: &nothing,
+        all: false,
+        send_tried: true,
+    };
+    show_in_main(&inbox, &row, 3);
+    assert_eq!(
+        reader_host::mail_changed(&inbox.state, &changed),
+        (Some(1), true)
+    );
+    reader_window::close_all();
+}
+
 /// Showing a message takes the window's own row, which its load may have
 /// read after the list. Only a change of the list brings the list's.
 #[test]

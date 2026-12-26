@@ -4805,11 +4805,41 @@ impl CoreMailSource {
             .await
     }
 
-    pub async fn wait_for_send(&self, action_id: i64) -> Result<(), String> {
+    pub async fn wait_for_send(&self, action_id: i64) -> Result<(), NotSent> {
         self.core
             .wait_for_send(action_id)
             .await
-            .map_err(|error| error.to_string())
+            .map_err(|error| match error {
+                CoreError::SendUncertain(_) => NotSent::MayBeOut,
+                error => NotSent::Failed(error.to_string()),
+            })
+    }
+}
+
+/// Why a send ended without the message known to be out.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum NotSent {
+    /// It may have gone out, as the mail server never confirmed it.
+    MayBeOut,
+    Failed(String),
+}
+
+impl NotSent {
+    /// What the user reads of it. The draft stays in both cases.
+    pub(crate) fn message(self) -> crate::UiMessage {
+        match self {
+            Self::MayBeOut => crate::UiMessage::plain(
+                "This message may already have been sent. If you send it again, it may arrive twice. Your draft is kept.",
+            ),
+            Self::Failed(mut error) => {
+                error.truncate(error.trim_end().len());
+                // Another sentence follows it.
+                if !error.ends_with(['.', '!', '?', '…', '。']) {
+                    error.push('.');
+                }
+                crate::UiMessage::detail("Message was not sent: {} Your draft is preserved.", error)
+            }
+        }
     }
 }
 
@@ -6169,7 +6199,10 @@ fn detail_to_message(
         attachment_total: row.attachment_total,
         detached: false,
     };
-    with_send(shown, send)
+    let mut shown = with_send(shown, send);
+    // Also of one sent at once, which isn't among the scheduled ones.
+    shown.send_uncertain |= message.is_draft && message.send_state.as_deref() == Some("uncertain");
+    shown
 }
 
 fn detail_to_conversation_message(

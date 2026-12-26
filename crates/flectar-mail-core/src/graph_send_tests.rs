@@ -1152,7 +1152,7 @@ async fn local_filing_failure_after_acceptance_is_uncertain() {
     }).await.unwrap();
     outlook.send_due().await.unwrap();
     assert_eq!(graph.finish().await.len(), 1);
-    assert!(outlook.failure(action).await.contains("Check Sent"));
+    assert!(outlook.failure(action).await.contains("check Sent"));
     assert_eq!(outlook.send_due().await.unwrap(), 0);
     assert_eq!(outlook.smtp.sign_ins(), 1);
     assert!(outlook.prefers_graph().await);

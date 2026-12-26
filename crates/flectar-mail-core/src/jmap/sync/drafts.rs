@@ -224,7 +224,7 @@ pub(super) async fn same_drafts(
         }
         if let Some(email) = &copy.email {
             match super::super::held::standing(ctx, config.id, c, email, drafts).await? {
-                Standing::Sent if !saving => return Err(second_send(ctx, draft_id).await?),
+                Standing::Sent if !saving => return Err(second_send(ctx, draft_id, false).await?),
                 Standing::Sent | Standing::Scheduled => continue,
                 Standing::Draft | Standing::Gone => {}
             }
@@ -253,12 +253,25 @@ async fn is_same(
         let shown = ctx.db.read(move |conn| {
             let row = repo::messages::get_row(conn, id)?;
             let blob = row.and_then(|row| row.jmap_blob_id);
-            Ok((blob, repo::messages::detail(conn, id)?))
+            // The files only once the server listed those of this version.
+            let (bcc, files): (String, Option<i64>) = conn.query_row(
+                "SELECT bcc_json, IIF(jmap_attachments_blob_id IS jmap_blob_id,
+                                      (SELECT COUNT(*) FROM attachments
+                                       WHERE message_id = ?1 AND parent_id IS NULL), NULL)
+                 FROM messages WHERE id = ?1",
+                params![id],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )?;
+            let bcc = serde_json::from_str::<Vec<Address>>(&bcc)?;
+            Ok((blob, repo::messages::detail(conn, id)?, bcc, files))
         });
-        let (Some(blob), shown) = shown.await? else {
+        let (Some(blob), shown, bcc, files) = shown.await? else {
             return Ok(false);
         };
-        if !ours.shows_as(&shown) {
+        if !ours.shows_as(&shown)
+            || ours.recipients[2] != bcc
+            || files.is_some_and(|files| usize::try_from(files) != Ok(ours.files.len()))
+        {
             return Ok(false);
         }
         download_message_bounded(c, &blob).await?
@@ -344,6 +357,96 @@ impl Content {
             && self.text == lines(shown.text_body.as_deref())
             && without_names(&self.html) == without_names(&lines(shown.html_body.as_deref()))
     }
+}
+
+/// Drop the save of an agent whose draft the user changed, sent or threw away
+/// in another app, and store the draft as the server has it: as the version
+/// `found` there, which may replace the one before it, or as its Email is now.
+/// A sync leaves a draft with a queued save as it is, so it may have used up
+/// that change already, and no later one would read it (#1127). The server is
+/// asked before anything changes here, so a failure to read leaves the save for
+/// its next try. False, with nothing changed, when the draft isn't an agent's,
+/// as after a save of the user here.
+pub(super) async fn take_users(
+    ctx: &SyncCtx,
+    config: &AccountConfig,
+    c: &ConnectedClient,
+    draft_id: i64,
+    found: Option<(String, bool)>,
+) -> Result<bool> {
+    let known = ctx.db.read(move |conn| {
+        Ok(conn
+            .query_row(
+                "SELECT m.jmap_id FROM agent_drafts d JOIN messages m ON m.id = d.draft_id
+                 WHERE d.draft_id = ?1",
+                params![draft_id],
+                |row| row.get::<_, Option<String>>(0),
+            )
+            .optional()?)
+    });
+    let Some(known) = known.await? else {
+        return Ok(false);
+    };
+    let version = found.as_ref().map(|(id, _)| id.clone()).or(known);
+    let (emails, _) = match &version {
+        Some(id) => fetch_headers(c, std::slice::from_ref(id), &[])
+            .await
+            .map_err(client::map_error)?,
+        None => Default::default(),
+    };
+    // The next try looks for what replaced it.
+    if found.is_some() && emails.is_empty() {
+        return Err(CoreError::Jmap(
+            "the draft changed on the server while it was read".into(),
+        ));
+    }
+    if !crate::sync::drop_agent_save(ctx, draft_id).await? {
+        return Ok(false);
+    }
+    // The save is dropped now: an error must not bring it back for another
+    // try, which would upload what is left of the agent's draft here.
+    let stored = async {
+        if let Some((id, replaces)) = found {
+            let theirs = NewVersion::found(id);
+            persist_remote_draft(ctx, draft_id, theirs, replaces, Vec::new()).await?;
+        }
+        if !emails.is_empty() {
+            persist_emails(ctx, config, emails, false, None, i64::MAX, None).await?;
+            return Ok::<(), CoreError>(());
+        }
+        let account_id = config.id;
+        let gone = ctx.db.write(move |conn| {
+            let tx = conn.transaction()?;
+            let (mut threads, mut originals) = (HashSet::new(), Vec::new());
+            match version {
+                Some(id) => {
+                    delete_destroyed(&tx, account_id, vec![id], &mut threads, &mut originals)?;
+                }
+                // Another message here has what the server has of it.
+                None if !repo::actions::has_pending_remote_creation(&tx, draft_id)? => {
+                    let row = repo::messages::get_row(&tx, draft_id)?;
+                    threads.extend(row.and_then(|row| row.thread_id));
+                    if !kept_as_draft(&tx, draft_id)? {
+                        repo::messages::delete(&tx, draft_id)?;
+                    }
+                }
+                // Saved here since: that save goes up.
+                None => {}
+            }
+            for &thread_id in &threads {
+                repo::threads::recompute(&tx, thread_id)?;
+            }
+            tx.commit()?;
+            Ok((threads.into_iter().collect::<Vec<_>>(), originals))
+        });
+        let (threads, originals) = gone.await?;
+        publish_changes(ctx, threads, originals).await;
+        Ok(())
+    };
+    if let Err(error) = stored.await {
+        tracing::warn!(account_id = config.id, draft_id, %error, "could not store a draft as the server has it");
+    }
+    Ok(true)
 }
 
 /// The versions of the draft on the server that this device doesn't know:
@@ -580,6 +683,12 @@ pub(super) async fn take_back(
 ) -> Result<()> {
     ctx.db
         .write(move |conn| {
+            // The text here isn't on the server any more. An agent's gives way.
+            conn.execute(
+                "UPDATE messages SET internal_date=NULL
+                 WHERE id=?1 AND NOT EXISTS (SELECT 1 FROM agent_drafts WHERE draft_id=?1)",
+                params![draft_id],
+            )?;
             let row = repo::messages::get_row(conn, draft_id)?;
             // A sync since may have added it as a message of its own, which
             // stays. A send finds that it went out on its next try.

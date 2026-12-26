@@ -165,6 +165,16 @@ pub(crate) async fn finish_permanent_delete(ctx: &SyncCtx, message_id: Option<i6
 
 /// [`finish_permanent_delete`] for each of `message_ids`.
 pub(crate) async fn finish_permanent_deletes(ctx: &SyncCtx, message_ids: Vec<i64>) -> Result<()> {
+    remove_but(ctx, message_ids, |_, _| Ok(false)).await
+}
+
+/// Remove `message_ids` from the cache, but for each that `stays`, which is
+/// asked as it would go.
+pub(crate) async fn remove_but(
+    ctx: &SyncCtx,
+    message_ids: Vec<i64>,
+    stays: fn(&rusqlite::Transaction<'_>, i64) -> Result<bool>,
+) -> Result<()> {
     for some in message_ids.chunks(crate::CHANGES_AT_ONCE) {
         let some = some.to_vec();
         let (changed, raw_paths, staged_paths) = ctx
@@ -177,6 +187,9 @@ pub(crate) async fn finish_permanent_deletes(ctx: &SyncCtx, message_ids: Vec<i64
                     let Some(row) = repo::messages::get_row(&tx, message_id)? else {
                         continue;
                     };
+                    if stays(&tx, message_id)? {
+                        continue;
+                    }
                     raw_paths.extend(row.raw_path);
                     staged_paths.extend(repo::messages::take_draft_attachment_paths(
                         &tx, message_id,

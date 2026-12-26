@@ -693,7 +693,9 @@ addressed to, or else from the account the mailbox opens with.
 Calendars and address books shared along with the mail open with the mailbox.
 Its events show in the calendar and its contacts among yours. They go from this
 device once they're no longer shared, but for new events and contacts, and
-changes, that never reached the server, which stay on this device.
+changes, that never reached the server, which stay on this device. Drafts that
+never reached the server, and messages still waiting to be sent, move to the
+Drafts of the account the mailbox opened with, and nothing sends them by itself.
 **Calendars** and **Address books** on the mailbox's card choose which ones
 sync. Some servers, such as Stalwart, keep another person's calendars and
 address books, and a team's address book, turned off until you turn them on
@@ -1677,8 +1679,10 @@ out once however many devices you have: a device sends only in its turn, and
 one that takes over a send another device may have started first makes sure
 it didn't go out already. When a mail server never confirms that it took a
 message, Flectar Mail doesn't send it again by itself, and the message shows
-**May have gone out. Check Sent first.** Look in Sent, then send it again or
-cancel it.
+**May already have been sent**. If you send it again, it may arrive twice. On
+accounts whose server keeps a copy of what goes out, such as Gmail and
+Outlook, the message is in Sent if it went out. On other accounts, a message
+that isn't in Sent may still have gone out.
 
 ## Reply reminders
 

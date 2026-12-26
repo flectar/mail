@@ -3090,12 +3090,6 @@ msgid "Message action failed: {}"
 msgstr ""
 
 #: ui/app.slint
-msgid ""
-"Your message may have gone out, but the mail server didn't confirm it. Check "
-"Sent before you send it again."
-msgstr ""
-
-#: ui/app.slint
 msgid "Message action failed: message is no longer available"
 msgstr ""
 
@@ -3815,7 +3809,31 @@ msgid "Message sent."
 msgstr ""
 
 #: ui/app.slint
+msgid ""
+"{} is no longer shared with you. Unsent messages that were only on this "
+"device are now in Drafts."
+msgstr ""
+
+#: ui/app.slint
+msgid ""
+"{} is no longer shared with you. Unsent messages that were only on this "
+"device are now in Drafts. One of them may have been sent already."
+msgstr ""
+
+#: ui/app.slint
 msgid "Message was not sent: {} Your draft is preserved."
+msgstr ""
+
+#: ui/app.slint
+msgid ""
+"This message may already have been sent. If you send it again, it may arrive "
+"twice. Your draft is kept."
+msgstr ""
+
+#: ui/app.slint
+msgid ""
+"“{}” may already have been sent. If you send it again, it may arrive "
+"twice. Your draft is kept."
 msgstr ""
 
 #: ui/app.slint
@@ -14265,6 +14283,12 @@ msgid "Messages on the mail server will not be deleted."
 msgstr ""
 
 #: ui/dialogs/settings-dialog.slint
+msgid ""
+"Drafts that are only on this device and messages waiting to be sent will be "
+"deleted."
+msgstr ""
+
+#: ui/dialogs/settings-dialog.slint
 msgid "Remove account"
 msgstr ""
 
@@ -17253,7 +17277,7 @@ msgid "Close message"
 msgstr ""
 
 #: ui/views/mail-reading-pane.slint
-msgid "May have gone out. Check Sent first."
+msgid "May already have been sent"
 msgstr ""
 
 #. The send is tried again later. {} says why it hasn't gone out yet.

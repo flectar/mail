@@ -60,6 +60,10 @@ pub enum CoreError {
     NeedsSendPermission(crate::SendPermission),
     #[error("send status uncertain: {0}")]
     SendUncertain(String),
+    /// The server holds the draft to send it, as another app asked. Nothing
+    /// went out, and trying again gets no further until that is called off.
+    #[error("Another app has scheduled this message. Cancel it there to send it from here.")]
+    ScheduledElsewhere,
     #[error("smtp error: {0}")]
     Smtp(String),
     #[error("tls error: {0}")]
@@ -139,6 +143,7 @@ impl CoreError {
             CoreError::Exchange(_) | CoreError::ExchangeRefused(_) => "exchange",
             CoreError::NeedsSendPermission(_) => "needs_send_permission",
             CoreError::SendUncertain(_) => "send_uncertain",
+            CoreError::ScheduledElsewhere => "scheduled_elsewhere",
             CoreError::Smtp(_) | CoreError::SmtpAuthPolicy { .. } => "smtp",
             CoreError::Tls(_)
             | CoreError::CertificateNameMismatch(_)

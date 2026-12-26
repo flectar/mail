@@ -565,7 +565,7 @@ struct SyncUpdate {
 
 struct ComposeSendUpdate {
     action_id: i64,
-    result: Result<(), String>,
+    result: Result<(), mail::NotSent>,
 }
 
 struct MailListUpdate {
@@ -5584,19 +5584,23 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
         {
             undo::changes_failed(&app, failed);
         }
+        if pending.send_tried || pending.all_mail_changed || !pending.changed_threads.is_empty() {
+            undo::sends_changed();
+        }
         if pending.send_uncertain
             && let Some(app) = mail_update_app.upgrade()
         {
-            let message = UiMessage::plain(
-                "Your message may have gone out, but the mail server didn't confirm it. Check Sent before you send it again.",
-            );
-            app.set_render_status(message.clone());
-            app.set_sync_status(message);
+            undo::sends_uncertain(&app);
         }
         if let Some(requests) = pending.send_permissions
             && let Some(app) = mail_update_app.upgrade()
         {
             undo::set_permissions(&app, requests);
+        }
+        if let Some(moved) = pending.moved_drafts
+            && let Some(app) = mail_update_app.upgrade()
+        {
+            undo::drafts_moved(&app, moved);
         }
         // Moves and copies to another account can't be undone, so the
         // notice tells how they went, and a failure stays until it's read.
@@ -6688,6 +6692,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
                 app.global::<TabsUi>()
                     .invoke_account_removed(account_id.to_string().into());
                 reconcile_removed_account(&mut ui_task_state.borrow_mut(), account_id);
+                undo::sends_changed();
                 removal_body_pending.set(None);
                 removal_pagination_generation
                     .set(removal_pagination_generation.get().wrapping_add(1));
@@ -6943,6 +6948,19 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
                 })
                 .await;
         });
+    });
+
+    let state_for_unsent = Rc::clone(&state);
+    let runtime_for_unsent = runtime.clone();
+    app.on_account_has_unsent(move |account_id| {
+        let core = state_for_unsent.borrow().core.clone();
+        core.is_some_and(|core| {
+            let core = core.file_core();
+            runtime_for_unsent
+                .block_on(core.has_unsent(i64::from(account_id)))
+                // When that can't be read, the question says so too.
+                .unwrap_or(true)
+        })
     });
 
     let app_weak = app.as_weak();
