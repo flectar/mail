@@ -107,7 +107,9 @@ fn find(conn: &Connection, file: &MissingFile) -> Result<Option<Found>> {
         .optional()?
         .is_some();
     let mut messages = Vec::new();
-    if same {
+    // A draft is no original: its own files that went with a mailbox no
+    // longer shared are kept under its id, and only their names are left.
+    if same && (file.attachment_id.is_some() || !is_draft(conn, file.message_id)?) {
         messages.push(file.message_id);
     }
     if let Some(header_id) = &file.header_id {
@@ -156,6 +158,17 @@ fn find(conn: &Connection, file: &MissingFile) -> Result<Option<Found>> {
         }
     }
     Ok(None)
+}
+
+fn is_draft(conn: &Connection, message_id: i64) -> Result<bool> {
+    Ok(conn
+        .query_row(
+            "SELECT is_draft FROM messages WHERE id = ?1",
+            [message_id],
+            |row| row.get(0),
+        )
+        .optional()?
+        .unwrap_or(false))
 }
 
 /// Whether the account of what was found waits for a sign-in.
@@ -494,6 +507,30 @@ mod tests {
             WhyMissing::of(&CoreError::NotFound("the message".into()), true),
             WhyMissing::Gone
         );
+    }
+
+    /// A draft moved out of a mailbox no longer shared keeps only the names of
+    /// files that were on its server. The draft itself isn't their original.
+    #[tokio::test]
+    async fn a_file_lost_with_a_shared_mailbox_is_gone() {
+        let temp = tempfile::tempdir().unwrap();
+        let core = start(temp.path()).await;
+        let mut lost = MissingFile {
+            message_id: 0,
+            header_id: None,
+            attachment_id: None,
+            filename: Some("report.pdf".into()),
+            size: None,
+        };
+        lost.message_id = core
+            .save_incomplete_draft(forward(None), UnfinishedRecipients::default(), Vec::new())
+            .await
+            .unwrap();
+        let looked_for = lost.clone();
+        let place = core.db.read(move |conn| find(conn, &looked_for)).await;
+        assert_eq!(place.unwrap(), None, "the draft is no original");
+        let fetched = core.fetch_missing_files(vec![lost]).await;
+        assert_eq!(fetched[0].1.as_ref().err(), Some(&WhyMissing::Gone));
     }
 
     /// Mail stored again has other ids. The file is still found, by its
