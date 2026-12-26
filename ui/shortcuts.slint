@@ -166,6 +166,9 @@ export global Shortcuts {
         return single-keys || !shortcut.character;
     }
 
+    // Whether a pressed key's text is a character to type, not a named key.
+    pure callback types(string) -> bool;
+
     // An action's first key that works now, as menus show it. Actions have
     // `most-keys` keys at most.
     public pure function menu-text(list: [Shortcut]) -> string {

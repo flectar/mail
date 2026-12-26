@@ -33,9 +33,9 @@ export component Select inherits Rectangle {
     private property <length> scroll-y: 0px;
     private property <length> list-visible-height: 0px;
     private property <bool> open: list-popup.is-open || system.system-menu-open;
-    // What a list over the field may take of the window.
+    // What the list may take of the window.
     private property <length> most-height: PopupMenuSpace.window-height <= 0px ? root.max-list-height
-        : min(root.max-list-height, PopupMenuSpace.window-height - 16px);
+        : min(root.max-list-height, PopupMenuSpace.bottom - PopupMenuSpace.covered-top - 16px);
     // How many values a list over the field shows, and the first of them: the
     // chosen one in the middle, or as near as the list's ends let it.
     private property <int> shown-rows: min(root.model.length,
@@ -44,7 +44,7 @@ export component Select inherits Rectangle {
     private property <int> first-row: max(0, min(root.model.length - root.shown-rows, root.chosen-row - floor((root.shown-rows - 1) / 2)));
     // The list's height, before its scroll view reports the height it shows.
     private property <length> list-height: MenuMetrics.list-over ? root.shown-rows * root.item-height + 2 * MenuMetrics.list-ends
-        : min(root.max-list-height, root.model.length * root.item-height + 2 * MenuMetrics.list-ends);
+        : min(root.most-height, root.model.length * root.item-height + 2 * MenuMetrics.list-ends);
 
     min-width: 120px;
     preferred-width: 210px;
@@ -202,8 +202,9 @@ export component Select inherits Rectangle {
 
     list-popup := PopupWindow {
         x: 0px;
-        y: MenuMetrics.list-over ? root.height / 2 - MenuMetrics.list-ends - (root.chosen-row - root.first-row + 0.5) * root.item-height
-            : root.height + 4px;
+        y: PopupMenuSpace.clear-y(MenuMetrics.list-over
+            ? root.height / 2 - MenuMetrics.list-ends - (root.chosen-row - root.first-row + 0.5) * root.item-height
+            : root.height + 4px, self.height, root.absolute-position.y, 0px);
         width: max(root.width, 160px);
         height: root.list-height;
         close-policy: close-on-click-outside;
