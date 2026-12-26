@@ -2601,7 +2601,8 @@ async fn store_resources(
                 // It was here before Gmail was asked and isn't any more: it
                 // was replaced, sent or deleted meanwhile. An unknown draft in
                 // a list that is behind can be a version of one that is here.
-                // The history tells the next pass of it if it is another.
+                // Only a draft discarded during its upload can come back this
+                // way, until the next pass.
                 if existing.is_none()
                     && matches!(&listed, Extent::WholeSince(before)
                         if before.contains(&resource.provider_id)
@@ -3464,7 +3465,7 @@ async fn store_hydrated_body(
     let calendar_parts = body.calendar_parts;
     let disposition_report = body.disposition_report;
     let raw_path = body.raw_path;
-    let (local_message_id, thread_ids, cached_inline, fresh) = ctx
+    let stored = ctx
         .db
         .write(move |conn| {
             let tx = conn.transaction()?;
@@ -3476,6 +3477,17 @@ async fn store_hydrated_body(
                 )
                 .optional()?
                 .ok_or_else(|| CoreError::NotFound("Gmail message".into()))?;
+            // A draft whose save or send waits has its newest text and files
+            // here, and these are of its previous upload. One that another
+            // device scheduled can wait without its text.
+            let has_text = tx.query_row(
+                "SELECT body_state = 'cached' FROM messages WHERE id = ?1",
+                params![local_message_id],
+                |row| row.get::<_, bool>(0),
+            )?;
+            if has_text && repo::actions::has_pending_remote_creation(&tx, local_message_id)? {
+                return Ok(None);
+            }
             // Files read from an original are numbered as the original's
             // parts, not as Gmail's: the first time a message is read whole,
             // the files it had are those of another numbering.
@@ -3634,9 +3646,12 @@ async fn store_hydrated_body(
                 }
             }
             tx.commit()?;
-            Ok((local_message_id, thread_ids, cached_inline, fresh))
+            Ok(Some((local_message_id, thread_ids, cached_inline, fresh)))
         })
         .await?;
+    let Some((local_message_id, thread_ids, cached_inline, fresh)) = stored else {
+        return Ok(Vec::new());
+    };
     if let Some(thread_id) = fresh {
         ctx.bus.emit(CoreEvent::MailNew {
             account_id,
@@ -6840,6 +6855,34 @@ mod tests {
         assert_eq!(subject, "Plans");
         assert!(to.contains("alice@test.dev"), "{to}");
         assert_eq!(generation, Some(5));
+    }
+
+    /// Gmail has no such conversation any more. A draft in it whose save waits
+    /// stays, as the save makes it anew.
+    #[tokio::test]
+    async fn a_waiting_draft_outlives_its_conversation() {
+        let (_dir, ctx, _config) = gmail_account().await;
+        ctx.db
+            .write(|conn| {
+                conn.execute_batch(
+                    "INSERT INTO threads (id, account_id, gm_thrid, subject_norm)
+                       VALUES (70, 1, 'thread-1', 'plans');
+                     INSERT INTO messages (id, thread_id, account_id, folder_id, gm_msgid,
+                         subject, date, is_draft)
+                       VALUES (699, 70, 1, 1, 'question', 'Plans', 1, 0),
+                              (700, 70, 1, 1, 'uploaded', 'Plans', 2, 1),
+                              (701, 70, 1, 1, 'saved', 'Plans', 3, 1);",
+                )?;
+                let payload = json!({ "draftId": 700 });
+                repo::actions::enqueue(conn, 1, "save_draft", Some(700), Some(70), &payload, None)
+            })
+            .await
+            .unwrap();
+        remove_provider_thread(&ctx, 1, "thread-1".into())
+            .await
+            .unwrap();
+        let left = ctx.db.read(|conn| messages_of(conn, 1, "thread-1")).await;
+        assert_eq!(left.unwrap(), [(700, Some("uploaded".to_owned()))]);
     }
 
     /// A sent draft is read again from Gmail's copy when its send signed or
