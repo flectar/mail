@@ -52,11 +52,12 @@ pub(super) enum Before {
     Removed,
     /// The server had it no more.
     Gone,
-    /// It went out, from another of the user's devices, and stays.
+    /// It went out, or waits to, from another of the user's devices, and stays.
     Sent,
 }
 
-/// Remove a version of a draft from the server, unless it was sent.
+/// Remove a version of a draft from the server, unless it was sent or another
+/// app scheduled it.
 pub(super) async fn remove_version(
     ctx: &SyncCtx,
     account_id: i64,
@@ -69,13 +70,23 @@ pub(super) async fn remove_version(
         // stays.
         Standing::Sent => return Ok(Before::Sent),
         Standing::Gone => false,
+        // Another app scheduled it, and the server sends it whether the Email
+        // is there or not (RFC 8621 section 7): it stays, to be seen and
+        // cancelled.
+        Standing::Scheduled
+            if super::super::held::live_submission(c, email_id)
+                .await?
+                .is_some() =>
+        {
+            return Ok(Before::Sent);
+        }
         Standing::Scheduled => destroy_in_scheduled(c, email_id).await?,
         Standing::Draft => destroy_email(c, email_id).await?,
     };
     Ok(if there { Before::Removed } else { Before::Gone })
 }
 
-/// Read a draft's version that another of the user's devices sent.
+/// Read a draft's version that another of the user's devices sent or scheduled.
 pub(super) async fn read_sent(c: &ConnectedClient, email_id: &str) -> Result<Vec<Email>> {
     let read = fetch_headers(c, &[email_id.to_owned()], &[]).await;
     Ok(read.map_err(client::map_error)?.0)
@@ -94,7 +105,8 @@ pub(super) async fn store_sent(
 }
 
 /// Delete a draft from the server, with the version that an interrupted save
-/// of it may have left there. One that went out shows here instead.
+/// of it may have left there. One that went out, or waits to, shows here
+/// instead.
 pub(super) async fn delete(
     ctx: &SyncCtx,
     config: &AccountConfig,
@@ -649,8 +661,9 @@ pub(super) struct Replaced {
 /// Link the draft to the version just added, and remove the one before it and
 /// those of the `copies` that it takes the place of too. Returns what became
 /// of the one before, or why it is still there: its removal stays queued then,
-/// as that of a copy does. A copy that went out is stored here as a message of
-/// its own, and so is the one before if the draft `stays` beside it.
+/// as that of a copy does. A copy that went out, or waits to, is stored here as
+/// a message of its own, and so is the one before if the draft `stays` beside
+/// it.
 pub(super) async fn replace_version(
     ctx: &SyncCtx,
     config: &AccountConfig,

@@ -1761,6 +1761,102 @@ async fn a_draft_that_went_out_from_scheduled_counts_as_sent() {
     }
 }
 
+/// Another app schedules the draft's version E1, and the server holds it.
+fn schedule_elsewhere(mock: &Mock) {
+    put(mock, "E1", waiting());
+    mock.submissions.lock().unwrap().push(json!({
+        "id": "S1", "emailId": "E1", "identityId": "I1", "undoStatus": "pending",
+        "sendAt": "2099-01-01T08:00:00Z"
+    }));
+}
+
+/// A draft that another app scheduled is saved here, also after a sync came by
+/// while the save waited. The scheduled message stays and shows here beside
+/// the draft, and a send of the draft asks first.
+#[tokio::test]
+async fn a_save_leaves_what_another_app_scheduled() {
+    for synced in [true, false] {
+        let change = json!({"created": [], "updated": ["E1"], "destroyed": []});
+        let (_dir, ctx, config, mock, draft) = with_draft(MockJmap {
+            emails: vec![plans_draft("E1")],
+            changes: Some(change),
+            places: draft_e1(),
+            imported: Some(Arc::default()),
+            no_header_search: true,
+            ..MockJmap::default()
+        })
+        .await;
+        written_since(&ctx, draft).await;
+        let saved = save(&ctx, draft).await;
+        schedule_elsewhere(&mock);
+        if synced {
+            sync_again(&ctx, &config, &mock).await;
+        }
+        run_due(&ctx, &config, &mock).await;
+        assert_eq!(action(&ctx, saved).await.0, "done", "synced: {synced}");
+        let both = ["E-uploaded-1", "E1"];
+        assert_eq!(there(&mock), both, "synced: {synced}");
+        assert_eq!(here(&ctx).await, emails(&both), "synced: {synced}");
+        let theirs = shown(&ctx).await.0[1].0;
+        let role = folder_role_of(&ctx, theirs).await;
+        assert_eq!(role.as_deref(), Some(roles::SCHEDULED), "synced: {synced}");
+
+        let send = send_of(&ctx, draft, json!({})).await;
+        run_due(&ctx, &config, &mock).await;
+        let (state, _, payload) = action(&ctx, send).await;
+        assert_eq!(
+            (state.as_str(), &payload["uncertain"]),
+            ("failed", &json!(true)),
+            "synced: {synced}"
+        );
+        assert_eq!(submitted(&mock), ["E1"], "synced: {synced}");
+        mock.task.abort();
+    }
+}
+
+/// A server that takes only one Email with a Message-ID refuses the save then.
+/// The scheduled message stays there, and the text stays here.
+#[tokio::test]
+async fn a_refused_save_leaves_what_another_app_scheduled() {
+    let (_dir, ctx, config, mock, draft) = with_draft(MockJmap {
+        emails: vec![plans_draft("E1")],
+        places: draft_e1(),
+        imported: Some(Arc::default()),
+        one_per_message: true,
+        ..MockJmap::default()
+    })
+    .await;
+    written_since(&ctx, draft).await;
+    let saved = save(&ctx, draft).await;
+    schedule_elsewhere(&mock);
+    run_due(&ctx, &config, &mock).await;
+    assert_eq!(there(&mock), ["E1"]);
+    assert_eq!(action(&ctx, saved).await.0, "pending");
+    assert_eq!(shown(&ctx).await.0[0].2, "Newer plans");
+    mock.task.abort();
+}
+
+/// Deleting the draft here leaves the message that another app scheduled, and
+/// it shows here.
+#[tokio::test]
+async fn a_deletion_leaves_what_another_app_scheduled() {
+    let (_dir, ctx, config, mock, draft) = with_draft(MockJmap {
+        emails: vec![plans_draft("E1")],
+        places: draft_e1(),
+        ..MockJmap::default()
+    })
+    .await;
+    schedule_elsewhere(&mock);
+    delete_here(&ctx, draft).await;
+    run_due(&ctx, &config, &mock).await;
+    assert_eq!(there(&mock), ["E1"]);
+    assert_eq!(here(&ctx).await, emails(&["E1"]));
+    let theirs = shown(&ctx).await.0[0].0;
+    let role = folder_role_of(&ctx, theirs).await;
+    assert_eq!(role.as_deref(), Some(roles::SCHEDULED));
+    mock.task.abort();
+}
+
 /// A copy that differs only in its Bcc, or in how many files it has, stays
 /// without being downloaded at each save.
 #[tokio::test]
