@@ -199,8 +199,13 @@ async fn push_row(db: &Db, owner: Owner, token: &str, push: &PendingPush) -> Res
     // sent on creation too, for occurrences not materialized yet.
     let carried = row.caldav_href.is_none().then(|| push.reminders.clone());
     db.write(move |conn| {
+        let tx = conn.transaction()?;
+        if carried.is_some() && !repo::calendar::take_place_of(&tx, event_id, calendar_id, &id)? {
+            tx.commit()?;
+            return Ok(());
+        }
         repo::calendar::clear_dirty_set_etag(
-            conn,
+            &tx,
             event_id,
             sequence,
             calendar_id,
@@ -209,8 +214,9 @@ async fn push_row(db: &Db, owner: Owner, token: &str, push: &PendingPush) -> Res
             &raw,
         )?;
         if let Some(chosen) = &carried {
-            repo::event_reminders::chosen_reached_server(conn, event_id, chosen, true)?;
+            repo::event_reminders::chosen_reached_server(&tx, event_id, chosen, true)?;
         }
+        tx.commit()?;
         Ok(())
     })
     .await?;

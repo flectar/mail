@@ -26,7 +26,8 @@ pub(crate) struct CalendarFile {
 
 /// The events of a calendar file, in their order. One that can't be read
 /// takes no other along. None when their calendars together are larger than
-/// `most`: each has the time zones it names, however many share one.
+/// `most`, those that can't be read too: each has the time zones it names,
+/// however many share one.
 pub(crate) fn read_within(file: &[u8], most: usize) -> Option<CalendarFile> {
     // Without control characters every line reads the same from here on.
     // Files that were joined have their byte order marks inside.
@@ -51,8 +52,13 @@ pub(crate) fn read_within(file: &[u8], most: usize) -> Option<CalendarFile> {
     };
     let mut events = Vec::new();
     let mut uids = HashSet::new();
-    let mut size = 0;
+    let (mut size, mut taken) = (0, 0);
     for (uid, copy) in taken_apart(parts) {
+        let lines = copy.components.iter().flat_map(|part| &part.lines);
+        taken += lines.map(String::len).sum::<usize>();
+        if taken > most {
+            return None;
+        }
         let (copy, lost) = readable(copy);
         unreadable += lost;
         for (uid, copy) in whole_or_alone(uid, copy) {
