@@ -195,15 +195,18 @@ pub struct AccountHandle {
     /// message never waits behind a long bulk-sync cycle on the main actor.
     body_tx: mpsc::Sender<PriorityFetchCmd>,
     /// Wake the SMTP or Exchange worker, or let Gmail check for sends
-    /// during a draft upload. One wake-up covers all due sends.
+    /// during a draft upload, and JMAP during a sync. One wake-up covers all
+    /// due sends.
     send_tx: Option<mpsc::Sender<()>>,
     /// Set for accounts whose mail exists only on this device (POP3), where a
     /// message's original file can only be downloaded again from the server.
     restore_tx: Option<mpsc::Sender<RestoreRequest>>,
     /// Unset for local mail, which has no settings.
     settings_tx: Option<watch::Sender<crate::models::AccountSettings>>,
-    /// The account's server timeout, which its tasks wait by (#252).
-    server_timeout: std::time::Duration,
+    /// The account's server timeout (#252), which limits how long an
+    /// attachment is waited for. Unset where the account's worker ends a
+    /// download by itself when the server is silent, see [`ends_by_itself`].
+    attachment_timeout: Option<std::time::Duration>,
     /// IMAP, JMAP and Exchange accounts: folders opened that the account's
     /// sync leaves out, which its next pass checks (#253).
     folder_checks: Option<FolderChecks>,
@@ -243,6 +246,19 @@ pub(crate) enum PriorityFetchCmd {
         limit: usize,
         complete: oneshot::Sender<std::result::Result<ServerHits, String>>,
     },
+}
+
+/// What a message downloads for, which says how long it may take.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum BodyFetch {
+    /// Somebody opened it, or a rule reads it. It comes for as long as its
+    /// data does (#1701).
+    Open,
+    /// As `Open`, and also when it's cached, as its file disappeared.
+    Refresh,
+    /// Ahead of time. The account's sync waits for it, so it ends after the
+    /// server timeout, however much of it came.
+    Background,
 }
 
 /// What a server search of one account found: its messages, kept here as
@@ -430,7 +446,15 @@ impl AccountHandle {
             .map_err(CoreError::Other)
     }
 
-    pub async fn fetch_attachment(&self, attachment_id: i64) -> Result<Vec<u8>> {
+    /// The file of attachment `attachment_id`, from a message of
+    /// `message_size` bytes, all of which may have to come for it. It's
+    /// waited for as long as its data comes, or on IMAP and Gmail, whose
+    /// workers don't tell, as long as a message of that size may take.
+    pub async fn fetch_attachment(
+        &self,
+        attachment_id: i64,
+        message_size: Option<i64>,
+    ) -> Result<Vec<u8>> {
         let (tx, rx) = oneshot::channel();
         tokio::time::timeout(
             std::time::Duration::from_secs(10),
@@ -442,15 +466,21 @@ impl AccountHandle {
         .await
         .map_err(|_| CoreError::Other("attachment reader queue is busy".into()))?
         .map_err(|_| CoreError::Other("attachment reader stopped".into()))?;
-        tokio::time::timeout(
-            crate::net::timeouts::stretch(imap::ATTACHMENT_TIMEOUT, self.server_timeout)
-                + std::time::Duration::from_secs(10),
-            rx,
-        )
-        .await
-        .map_err(|_| CoreError::Imap("attachment request timed out".into()))?
-        .map_err(|_| CoreError::Other("attachment reader stopped".into()))?
-        .map_err(CoreError::Other)
+        let answer = match self.attachment_timeout {
+            Some(timeout) => {
+                let least = imap::ATTACHMENT_TIMEOUT;
+                let size = message_size.map_or(0, |size| size.max(0) as u64);
+                let wait = crate::net::timeouts::for_size(least, size);
+                let wait = crate::net::timeouts::stretch(wait, timeout);
+                tokio::time::timeout(wait + std::time::Duration::from_secs(10), rx)
+                    .await
+                    .map_err(|_| CoreError::Imap("attachment request timed out".into()))?
+            }
+            None => rx.await,
+        };
+        answer
+            .map_err(|_| CoreError::Other("attachment reader stopped".into()))?
+            .map_err(CoreError::Other)
     }
 }
 
@@ -466,7 +496,7 @@ impl AccountHandle {
             send_tx: None,
             restore_tx: None,
             settings_tx: None,
-            server_timeout: crate::net::timeouts::STANDARD,
+            attachment_timeout: Some(crate::net::timeouts::STANDARD),
             folder_checks: Some(FolderChecks::default()),
             contacts_tx: None,
             tasks: Default::default(),
@@ -525,7 +555,7 @@ mod account_handle_tests {
             send_tx: Some(send_tx),
             restore_tx: None,
             settings_tx: Some(settings_tx),
-            server_timeout: crate::net::timeouts::STANDARD,
+            attachment_timeout: Some(crate::net::timeouts::STANDARD),
             folder_checks: None,
             contacts_tx: None,
             tasks: Default::default(),
@@ -534,6 +564,44 @@ mod account_handle_tests {
         assert!(handle.send(SyncCmd::RunActions));
         assert!(matches!(rx.recv().await, Some(SyncCmd::RunActions)));
         assert_eq!(send_rx.recv().await, Some(()));
+    }
+
+    /// An attachment that takes an hour still comes where the worker ends by
+    /// itself when the server is silent. Elsewhere it has the time its
+    /// message's size takes (#1701).
+    #[tokio::test(start_paused = true)]
+    async fn issue_1701_an_attachment_is_waited_for_while_its_data_comes() {
+        use std::time::Duration;
+        let hour = Duration::from_secs(60 * 60);
+        for (protocol, limited) in [
+            (MailProtocol::Jmap, false),
+            (MailProtocol::Exchange, false),
+            (MailProtocol::Graph, false),
+            (MailProtocol::Imap, true),
+            (MailProtocol::Gmail, true),
+        ] {
+            let (body_tx, mut body_rx) = mpsc::channel(1);
+            let worker = tokio::spawn(async move {
+                while let Some(PriorityFetchCmd::Attachment { complete, .. }) = body_rx.recv().await
+                {
+                    tokio::time::sleep(hour).await;
+                    let _ = complete.send(Ok(b"plan".to_vec()));
+                }
+            });
+            let mut handle = AccountHandle::for_test_bodies(7, body_tx, worker);
+            handle.attachment_timeout =
+                (!ends_by_itself(protocol)).then_some(crate::net::timeouts::STANDARD);
+            let started = tokio::time::Instant::now();
+            let fetched = handle.fetch_attachment(1, Some(16 * 1024 * 1024)).await;
+            if limited {
+                assert!(fetched.is_err(), "{protocol:?}");
+                // 256 seconds for 16 MiB, and 10 more.
+                assert_eq!(started.elapsed(), Duration::from_secs(266), "{protocol:?}");
+            } else {
+                assert_eq!(fetched.unwrap(), b"plan", "{protocol:?}");
+                assert_eq!(started.elapsed(), hour, "{protocol:?}");
+            }
+        }
     }
 }
 
@@ -562,6 +630,9 @@ pub struct SyncCtx {
     pub(crate) workers: Weak<RwLock<HashMap<i64, AccountHandle>>>,
     /// The drafts that a composer or an agent's call has open.
     pub(crate) open_drafts: Arc<crate::open_drafts::OpenDrafts>,
+    /// The sends that ended while a JMAP account's worker runs. Each worker
+    /// starts with its own.
+    pub(crate) jmap_sends: Arc<crate::jmap::sync::Sends>,
 }
 
 impl SyncCtx {
@@ -613,6 +684,18 @@ impl SyncCtx {
             push_hubs: Default::default(),
             workers: Default::default(),
             open_drafts: Default::default(),
+            jmap_sends: Default::default(),
+        }
+    }
+}
+
+/// Whether the worker that opens the mail of a `protocol` account ends a
+/// download when the server is silent, and only then (#1701).
+fn ends_by_itself(protocol: MailProtocol) -> bool {
+    match protocol {
+        MailProtocol::Jmap | MailProtocol::Exchange | MailProtocol::Graph => true,
+        MailProtocol::Gmail | MailProtocol::Imap | MailProtocol::Pop3 | MailProtocol::Local => {
+            false
         }
     }
 }
@@ -629,6 +712,7 @@ pub fn spawn_account(ctx: SyncCtx, config: AccountConfig) -> AccountHandle {
     // Every task of the account waits for its servers as long as its server
     // timeout says (#252).
     let server_timeout = config.settings.connection.server_timeout();
+    let attachment_timeout = (!ends_by_itself(config.mail_protocol)).then_some(server_timeout);
     let folder_checks = matches!(
         config.mail_protocol,
         MailProtocol::Imap | MailProtocol::Jmap | MailProtocol::Exchange | MailProtocol::Graph
@@ -637,9 +721,9 @@ pub fn spawn_account(ctx: SyncCtx, config: AccountConfig) -> AccountHandle {
     // A JMAP account's worker syncs its contacts too.
     let (contacts_tx, contacts_rx) = mpsc::channel(CONTACT_REQUEST_QUEUE_CAPACITY);
     let contacts_tx = (config.mail_protocol == MailProtocol::Jmap).then_some(contacts_tx);
-    // Gmail and JMAP own their submission queues. SMTP-based protocols and
-    // Exchange get a dedicated submission worker that never waits behind
-    // mailbox sync.
+    // Gmail and JMAP send from their own worker, Gmail also during an upload
+    // and JMAP during a sync. SMTP-based protocols and Exchange get a
+    // dedicated submission worker that never waits behind mailbox sync.
     let (joins, send_tx, restore_tx) =
         crate::net::timeouts::sync_scope(server_timeout, || match config.mail_protocol {
             MailProtocol::Gmail => {
@@ -654,19 +738,19 @@ pub fn spawn_account(ctx: SyncCtx, config: AccountConfig) -> AccountHandle {
                 joins.push(rules);
                 (joins, Some(send_tx), None)
             }
-            MailProtocol::Jmap => (
-                crate::jmap::sync::spawn(
+            MailProtocol::Jmap => {
+                let (send_tx, send_rx) = mpsc::channel(1);
+                let joins = crate::jmap::sync::spawn(
                     ctx,
                     config,
                     rx,
                     body_rx,
                     settings_rx,
                     folder_checks.clone().unwrap_or_default(),
-                    contacts_rx,
-                ),
-                None,
-                None,
-            ),
+                    (contacts_rx, send_rx),
+                );
+                (joins, Some(send_tx), None)
+            }
             MailProtocol::Imap => {
                 let (send_tx, send_rx) = mpsc::channel(1);
                 // These carry idempotent wakeups rather than work. A single
@@ -788,7 +872,7 @@ pub fn spawn_account(ctx: SyncCtx, config: AccountConfig) -> AccountHandle {
         send_tx,
         restore_tx,
         settings_tx: Some(settings_tx),
-        server_timeout,
+        attachment_timeout,
         folder_checks,
         contacts_tx,
         tasks: Arc::new(std::sync::Mutex::new(joins)),
@@ -807,7 +891,7 @@ pub fn spawn_local(ctx: SyncCtx, account_id: i64) -> AccountHandle {
         send_tx: None,
         restore_tx: None,
         settings_tx: None,
-        server_timeout: crate::net::timeouts::STANDARD,
+        attachment_timeout: Some(crate::net::timeouts::STANDARD),
         folder_checks: None,
         contacts_tx: None,
         tasks: Arc::new(std::sync::Mutex::new(vec![join])),
@@ -866,41 +950,55 @@ async fn run_send_dispatcher(
             }
         }
 
-        let next_due = ctx
-            .db
-            .read(move |conn| repo::actions::next_send_due_at(conn, account_id, now_ms()))
-            .await;
-        match next_due {
-            Ok(Some(due_at)) if due_at <= now_ms() => {
-                // A newly queued action may have arrived between the pass and
-                // this query. Yield once for fairness, then claim it.
-                tokio::task::yield_now().await;
-            }
-            Ok(Some(due_at)) => {
-                let delay =
-                    std::time::Duration::from_millis(due_at.saturating_sub(now_ms()).max(1) as u64);
-                tokio::select! {
-                    _ = tokio::time::sleep(delay) => {}
-                    wake = wake_rx.recv() => {
-                        if wake.is_none() {
-                            return;
-                        }
-                        while wake_rx.try_recv().is_ok() {}
-                    }
-                }
-            }
-            Ok(None) => match wake_rx.recv().await {
-                Some(()) => while wake_rx.try_recv().is_ok() {},
-                None => return,
-            },
-            Err(error) => {
-                tracing::warn!(account_id, error = %error, "could not schedule SMTP dispatcher");
-                tokio::select! {
-                    _ = tokio::time::sleep(std::time::Duration::from_secs(1)) => {}
-                    wake = wake_rx.recv() => if wake.is_none() { return },
-                }
-            }
+        // A newly queued action may have arrived between the pass and this
+        // query. It is claimed at once then.
+        if !until_next_send(&ctx, account_id, &mut wake_rx, std::time::Duration::ZERO).await {
+            return;
         }
+    }
+}
+
+/// Waits until the account's next send comes due, or `wake_rx` tells of a new
+/// one. One that is due by now, but couldn't be claimed, is looked at again
+/// after `again`. Returns false once nothing can tell of new ones any more.
+/// Dropped before it is done, it loses nothing.
+pub(crate) async fn until_next_send(
+    ctx: &SyncCtx,
+    account_id: i64,
+    wake_rx: &mut mpsc::Receiver<()>,
+    again: std::time::Duration,
+) -> bool {
+    let next_due = ctx
+        .db
+        .read(move |conn| repo::actions::next_send_due_at(conn, account_id, now_ms()))
+        .await;
+    let delay = match next_due {
+        Ok(Some(due_at)) if due_at <= now_ms() => {
+            if again.is_zero() {
+                // Yield once for fairness.
+                tokio::task::yield_now().await;
+                return true;
+            }
+            Some(again)
+        }
+        Ok(Some(due_at)) => Some(std::time::Duration::from_millis(
+            due_at.saturating_sub(now_ms()).max(1) as u64,
+        )),
+        Ok(None) => None,
+        Err(error) => {
+            tracing::warn!(account_id, error = %error, "could not schedule the next send");
+            Some(std::time::Duration::from_secs(1))
+        }
+    };
+    let due = async {
+        match delay {
+            Some(delay) => tokio::time::sleep(delay).await,
+            None => std::future::pending().await,
+        }
+    };
+    tokio::select! {
+        () = due => true,
+        woken = wake_rx.recv() => woken.is_some(),
     }
 }
 

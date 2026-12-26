@@ -162,10 +162,13 @@ async fn a_shared_mailbox_brings_its_calendars_and_contacts() {
         rx,
         settings,
         FolderChecks::default(),
-        ContactRequests {
-            rx: contacts_rx,
-            waiting: Vec::new(),
-        },
+        (
+            ContactRequests {
+                rx: contacts_rx,
+                waiting: Vec::new(),
+            },
+            mpsc::channel::<()>(1).1,
+        ),
     ));
     // The calendar task takes over from the nudge.
     tokio::time::timeout(Duration::from_secs(20), nudges.recv())

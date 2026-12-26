@@ -125,6 +125,13 @@ struct MockJmap {
     max_objects_in_get: usize,
     /// The most changes a /set call takes, 500 when not given.
     max_objects_in_set: Option<usize>,
+    /// The `maxConcurrentRequests` it says it takes.
+    takes_at_once: usize,
+    /// It refuses a request while it answers another one, whatever it says it
+    /// takes.
+    one_at_a_time: bool,
+    /// The requests it is answering.
+    answering: Arc<AtomicUsize>,
     /// How long to hold back the answer to a method call.
     delay: Option<fn(&str, &Value) -> Option<Duration>>,
     /// The longest the server holds a submission, in seconds.
@@ -137,6 +144,8 @@ struct MockJmap {
     forget_seen: bool,
     /// What a download of these blobs returns; any other is a short message.
     blobs: Vec<(&'static str, &'static str)>,
+    /// How long a download takes, in ten pieces.
+    slow_downloads: Option<Duration>,
     /// Email/query refuses to search headers, as a server may (RFC 8621
     /// section 4.4.1).
     no_header_search: bool,
@@ -293,12 +302,16 @@ impl Default for MockJmap {
             // One Email/get object per page.
             max_objects_in_get: 1,
             max_objects_in_set: None,
+            takes_at_once: 4,
+            one_at_a_time: false,
+            answering: Arc::default(),
             delay: None,
             max_delayed_send: 0,
             submissions: Arc::new(std::sync::Mutex::new(Vec::new())),
             seen: Arc::default(),
             forget_seen: false,
             blobs: Vec::new(),
+            slow_downloads: None,
             no_header_search: false,
             refuse_updates: false,
             updates_too_fast: false,
@@ -379,7 +392,7 @@ impl MockJmap {
         let origin = format!("http://{}", listener.local_addr().unwrap());
         let core = json!({
             "maxSizeUpload": 50_000_000, "maxConcurrentUpload": 4,
-            "maxSizeRequest": 10_000_000, "maxConcurrentRequests": 4,
+            "maxSizeRequest": 10_000_000, "maxConcurrentRequests": self.takes_at_once,
             "maxCallsInRequest": 16, "maxObjectsInGet": self.max_objects_in_get,
             "maxObjectsInSet": self.max_objects_in_set.unwrap_or(500),
             "collationAlgorithms": []
@@ -556,7 +569,16 @@ impl MockJmap {
             }
             let mut status = "200 OK";
             let mut hold = Duration::ZERO;
-            let response = if download {
+            let request = !get && !upload;
+            let beside = request && self.answering.fetch_add(1, Ordering::SeqCst) > 0;
+            let response = if beside && self.one_at_a_time {
+                status = "400 Bad Request";
+                json!({
+                    "type": "urn:ietf:params:jmap:error:limit", "status": 400,
+                    "limit": "maxConcurrentRequests"
+                })
+                .to_string()
+            } else if download {
                 downloads.lock().unwrap().push(blob.clone());
                 let original = self.originals.lock().unwrap().get(&blob).cloned();
                 let listed = self.blobs.iter().find(|(id, _)| *id == blob);
@@ -675,6 +697,18 @@ impl MockJmap {
                 response
             );
             tokio::time::sleep(hold).await;
+            if request {
+                self.answering.fetch_sub(1, Ordering::SeqCst);
+            }
+            if let Some(whole) = self.slow_downloads.filter(|_| download) {
+                for piece in http.as_bytes().chunks(http.len().div_ceil(10)) {
+                    tokio::time::sleep(whole / 10).await;
+                    if stream.get_mut().write_all(piece).await.is_err() {
+                        return;
+                    }
+                }
+                continue;
+            }
             // The client may have given up on a slow answer.
             if stream.get_mut().write_all(http.as_bytes()).await.is_err() {
                 return;
@@ -4950,6 +4984,94 @@ async fn a_send_the_server_filed_in_sent_is_sent() {
     assert_eq!(reader.delivery_status, SenderDeliveryStatus::Confirmed);
 }
 
+/// The upload of a large message can outlast this device's claim on a
+/// shared send. It doesn't go out then, as another device may send it
+/// (#1701).
+#[tokio::test]
+async fn issue_1701_a_send_whose_claim_ran_out_during_its_upload_stays() {
+    for held in [true, false] {
+        let (_dir, ctx, config, mock, draft) = with_draft(MockJmap::default()).await;
+        reader_identity(&ctx, &config).await;
+        let send = send_of(&ctx, draft, json!({"jmapPreparedEmailId": "E1"})).await;
+        ctx.db
+            .write(move |conn| {
+                let claimed = Some(now_ms() + 600_000);
+                let shared =
+                    repo::synced_sends::create(conn, 1, "plans@mail.example", 1, "aa", send, 1)?;
+                repo::synced_sends::set_may_send_until(conn, &shared, claimed)?;
+                if !held {
+                    // The claim ends once the send is under way.
+                    conn.execute_batch(
+                        "CREATE TEMP TRIGGER claim_ends AFTER UPDATE OF state ON pending_actions
+                         WHEN NEW.state = 'inflight'
+                         BEGIN UPDATE synced_sends SET may_send_until = 1; END",
+                    )?;
+                }
+                Ok(())
+            })
+            .await
+            .unwrap();
+        execute_actions(&ctx, &config, &mock.connected)
+            .await
+            .unwrap();
+        let sent = mock.calls("EmailSubmission/set").len();
+        assert_eq!(sent, usize::from(held));
+        let (state, ..) = action(&ctx, send).await;
+        assert_eq!(state, if held { "done" } else { "pending" });
+        mock.task.abort();
+    }
+}
+
+/// An attachment nobody waits for anymore doesn't hold up what is opened
+/// next (#1701).
+#[tokio::test]
+async fn issue_1701_an_attachment_nobody_waits_for_makes_way() {
+    use crate::sync::body_failures::testing;
+    let mut fixture = testing::refused("jmap", true).await;
+    // A server that takes the connection and never answers.
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    fixture.config.jmap_url = format!("http://{}/", listener.local_addr().unwrap());
+    let silent = tokio::spawn(async move {
+        let mut held = Vec::new();
+        while let Ok((stream, _)) = listener.accept().await {
+            held.push(stream);
+        }
+    });
+    fixture
+        .ctx
+        .db
+        .write(|conn| {
+            conn.execute(
+                "INSERT INTO attachments (id, message_id, jmap_blob_id) VALUES (7, ?1, 'B7')",
+                [testing::MESSAGE],
+            )?;
+            Ok(())
+        })
+        .await
+        .unwrap();
+    let (tx, requests) = tokio::sync::mpsc::channel(1);
+    let (complete, waiting) = tokio::sync::oneshot::channel();
+    tx.try_send(PriorityFetchCmd::Attachment {
+        attachment_id: 7,
+        complete,
+    })
+    .unwrap();
+    drop(tx);
+    let worker = tokio::spawn(body_actor(
+        fixture.ctx.clone(),
+        fixture.config.clone(),
+        requests,
+    ));
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert!(!worker.is_finished());
+    drop(waiting);
+    tokio::time::timeout(Duration::from_secs(10), worker)
+        .await
+        .expect("the worker waits for an attachment nobody wants")
+        .unwrap();
+    silent.abort();
+}
+
 /// A message sent leaves Drafts for Sent and is no longer a draft, on the
 /// server and here after the next sync, where the server takes a keyword
 /// off only with null (RFC 8620 section 5.3), as Cyrus does (#876).
@@ -6072,6 +6194,52 @@ async fn an_invitation_downloads_its_calendar() {
         .await
         .unwrap();
     assert_eq!(calendar.as_deref(), Some(INVITATION));
+    mock.task.abort();
+}
+
+/// What comes ahead of time ends after its limit, as the account's sync
+/// waits for it. Opened, the same message comes for as long as its data does
+/// (#1701).
+#[tokio::test]
+async fn issue_1701_a_slow_message_ahead_of_time_makes_way() {
+    let (_dir, ctx, config) = fixture().await;
+    let mut long = with_bodies(email("email-a", "thread-a"), "A long text", None);
+    long["bodyValues"]["10"]["isTruncated"] = json!(true);
+    let mut invitation = with_bodies(email("email-b", "thread-b"), "Join us", None);
+    invitation["attachments"] = json!([{
+        "partId": "3", "blobId": "calendar-b", "size": INVITATION.len(),
+        "type": "text/calendar", "name": "invite.ics"
+    }]);
+    let mut mock = MockJmap {
+        emails: vec![long, invitation],
+        blobs: vec![("calendar-b", INVITATION)],
+        max_objects_in_get: 500,
+        // The connection waits for one.
+        slow_downloads: Some(Duration::from_secs(2)),
+        ..MockJmap::default()
+    }
+    .start()
+    .await;
+    run_sync(&ctx, &config, &mock.connected).await.unwrap();
+    mock.connected.timeout = Duration::from_secs(1);
+    assert!(download_once(&ctx, &config, &mock.connected).await);
+    let mut asked = mock.downloads.lock().unwrap().clone();
+    asked.sort_unstable();
+    assert_eq!(asked, ["blob-email-a", "calendar-b"]);
+    for remote_id in ["email-a", "email-b"] {
+        let message = message_with(&ctx, remote_id).await;
+        assert_eq!(message.body_state, "none", "{remote_id}");
+    }
+    // They wait, and don't come ahead of time again.
+    assert!(!download_once(&ctx, &config, &mock.connected).await);
+
+    let message_id = message_with(&ctx, "email-a").await.id;
+    let mut session = Some(mock.connected);
+    fetch_body(&ctx, &config, &mut session, message_id)
+        .await
+        .unwrap();
+    let message = message_with(&ctx, "email-a").await;
+    assert_eq!(message.body_state, "cached");
     mock.task.abort();
 }
 
@@ -8801,10 +8969,13 @@ async fn a_long_queue_goes_out_without_waiting_for_another_check() {
         rx,
         settings,
         FolderChecks::default(),
-        ContactRequests {
-            rx: contacts_rx,
-            waiting: Vec::new(),
-        },
+        (
+            ContactRequests {
+                rx: contacts_rx,
+                waiting: Vec::new(),
+            },
+            mpsc::channel::<()>(1).1,
+        ),
     ));
     first_pass.await.unwrap().unwrap();
 
@@ -8868,10 +9039,13 @@ async fn a_jmap_account_is_back_soon_after_its_server() {
         rx,
         settings,
         FolderChecks::default(),
-        ContactRequests {
-            rx: contacts_rx,
-            waiting: Vec::new(),
-        },
+        (
+            ContactRequests {
+                rx: contacts_rx,
+                waiting: Vec::new(),
+            },
+            mpsc::channel::<()>(1).1,
+        ),
     ));
     server
         .passes(&ctx.db, || commands.try_send(SyncCmd::RunActions).unwrap())
@@ -8902,10 +9076,13 @@ async fn a_jmap_account_tries_once_the_network_is_back() {
         rx,
         settings,
         FolderChecks::default(),
-        ContactRequests {
-            rx: contacts_rx,
-            waiting: Vec::new(),
-        },
+        (
+            ContactRequests {
+                rx: contacts_rx,
+                waiting: Vec::new(),
+            },
+            mpsc::channel::<()>(1).1,
+        ),
     ));
     server
         .is_tried_once_the_network_is_back(&ctx.db, || {
@@ -12008,6 +12185,8 @@ mod mail_live_tests;
 mod mute_tests;
 #[path = "rights_tests.rs"]
 mod rights_tests;
+#[path = "sends_tests.rs"]
+mod sends_tests;
 #[path = "shared_mailbox_tests.rs"]
 mod shared_mailbox_tests;
 #[path = "shares_tests.rs"]
