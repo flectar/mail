@@ -12348,8 +12348,8 @@ msgstr ""
 
 #: ui/dialogs/settings-dialog.slint
 msgid ""
-"translation translate languages foreign deepl libretranslate ai model ollama "
-"lm studio always never"
+"translation translate languages foreign deepl google libretranslate ai model "
+"ollama lm studio always never"
 msgstr ""
 
 #: ui/dialogs/settings-dialog.slint
@@ -16137,6 +16137,12 @@ msgid ""
 "keep the text and don't allow personal data, which mail usually holds. With "
 "a paid key, DeepL keeps the text only as long as it needs to translate it "
 "and doesn't use it to improve its services."
+msgstr ""
+
+#: ui/translation.slint
+msgid ""
+"Google Cloud Translation translates with your API key and receives the text "
+"you translate."
 msgstr ""
 
 #: ui/translation.slint

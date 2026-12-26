@@ -343,7 +343,9 @@ The [provider icons](ui/icons/brand/README.md) identify services that
 Flectar Mail can connect to. Third-party names and marks belong to their
 respective owners. Their appearance does not imply affiliation or endorsement.
 Zoho and Zoho Mail are trademarks of Zoho Corporation Private Limited and/or
-its affiliates.
+its affiliates. The Google Translate attribution badges are provided by Google
+under the [Cloud Translation Attribution Requirements](https://cloud.google.com/translate/attribution)
+and remain subject to Google's trademark and brand guidelines.
 
 ## Screenshot examples
 

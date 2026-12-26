@@ -2,7 +2,7 @@ import { VerticalBox } from "std-widgets.slint";
 import { Button } from "components/button.slint";
 import { LineEdit, ToolbarIconButton } from "components/controls.slint";
 import { SettingsSelectRow, SettingsSwitchRow } from "components/settings-components.slint";
-import { LayoutMetrics, SettingsMetrics } from "design-system.slint";
+import { AppTheme, LayoutMetrics, SettingsMetrics } from "design-system.slint";
 import { TypeScale } from "typography.slint";
 import { Ai } from "ai.slint";
 import { PopupMenu } from "components/popup-menu.slint";
@@ -28,6 +28,9 @@ export global Translation {
     in property <string> language-name;
     // The language the translation is in, as a sentence names it.
     in property <string> target-name;
+    // The shown translation came from Google Translate and must carry its
+    // attribution badge.
+    in property <bool> google-attribution;
     // The message's language is on the Always list.
     in property <bool> always;
     // Why it failed: "not-set-up", "key", "quota", "busy", "offline",
@@ -43,7 +46,8 @@ export global Translation {
 
     // ---- Settings → Translation ----
 
-    // 0 for none, 1 DeepL, 2 LibreTranslate, 3 a model on a server.
+    // 0 for none, 1 DeepL, 2 Google Translate, 3 LibreTranslate,
+    // 4 a model on a server.
     in-out property <int> service-index;
     in-out property <string> libretranslate-url;
     // The chosen service's key is saved.
@@ -105,17 +109,21 @@ export component TranslationBar {
     private property <length> button-height: root.compact ? 36px : 26px;
     private property <bool> has-button: Translation.state != "translating";
     private property <bool> has-menu: Translation.state == "offer" || Translation.state == "shown";
+    private property <bool> show-google-badge: Translation.state == "shown" && Translation.google-attribution;
+    private property <length> badge-width: 176px;
+    private property <length> badge-height: 16px;
     private property <length> buttons-width: (root.has-button ? action.width : 0px) + (root.has-menu ? 8px + more-area.width : 0px);
     private property <length> text-left: LayoutMetrics.icon-size + 8px;
+    private property <length> content-width: label-probe.preferred-width + (root.show-google-badge ? 8px + root.badge-width : 0px);
     // One line with the buttons beside it where it fits; otherwise the text
     // wraps and the buttons go under it.
-    private property <bool> inline: label-probe.preferred-width <= root.width - root.text-left - root.buttons-width - 8px;
+    private property <bool> inline: root.content-width <= root.width - root.text-left - root.buttons-width - 8px;
 
     accessible-role: groupbox;
     accessible-label: root.message;
     height: root.inline
         ? (root.compact ? 44px : 32px)
-        : 4px + max(LayoutMetrics.icon-size, label.preferred-height) + 8px + root.button-height + 4px;
+        : 4px + max(LayoutMetrics.icon-size, label.preferred-height) + (root.show-google-badge ? 6px + root.badge-height : 0px) + 8px + root.button-height + 4px;
 
     label-probe := Text {
         visible: false;
@@ -137,7 +145,9 @@ export component TranslationBar {
     label := Text {
         x: root.text-left;
         y: root.inline ? 0px : 4px;
-        width: root.inline ? parent.width - self.x - root.buttons-width - 8px : parent.width - self.x;
+        width: root.inline
+            ? parent.width - self.x - root.buttons-width - 8px - (root.show-google-badge ? 8px + root.badge-width : 0px)
+            : parent.width - self.x;
         height: root.inline ? parent.height : self.preferred-height;
         text: root.message;
         color: root.text-color;
@@ -147,10 +157,25 @@ export component TranslationBar {
         overflow: elide;
     }
 
+    if root.show-google-badge : Image {
+        x: root.inline ? root.text-left + label-probe.preferred-width + 8px : root.text-left;
+        y: root.inline ? (parent.height - self.height) / 2 : label.y + max(LayoutMetrics.icon-size, label.height) + 6px;
+        width: root.badge-width;
+        height: root.badge-height;
+        source: AppTheme.dark
+            ? @image-url("icons/brand/google-translate-white.png")
+            : @image-url("icons/brand/google-translate-color.png");
+        image-fit: contain;
+        accessible-role: image;
+        accessible-label: "Powered by Google Translate";
+    }
+
     action := Button {
         visible: root.has-button;
         x: root.inline ? parent.width - root.buttons-width : root.text-left;
-        y: root.inline ? (parent.height - self.height) / 2 : label.y + max(LayoutMetrics.icon-size, label.height) + 8px;
+        y: root.inline
+            ? (parent.height - self.height) / 2
+            : label.y + max(LayoutMetrics.icon-size, label.height) + (root.show-google-badge ? 6px + root.badge-height : 0px) + 8px;
         width: max(96px, self.content-width);
         height: root.button-height;
         text: Translation.state == "shown" ? @tr("Show original")
@@ -284,7 +309,8 @@ export component TranslationPage inherits VerticalLayout {
     in property <color> error-color;
 
     private property <string> key: "";
-    private property <bool> needs-key: Translation.service-index == 1;
+    private property <bool> needs-key: Translation.service-index == 1 || Translation.service-index == 2;
+    private property <bool> has-own-settings: Translation.service-index >= 1 && Translation.service-index <= 3;
     // Opens Settings → AI, where a model's server is set up.
     callback open-ai();
     private property <bool> service-changed: false;
@@ -322,11 +348,13 @@ export component TranslationPage inherits VerticalLayout {
                 description: Translation.service-index == 1
                     ? @tr("DeepL translates with your API key. With a free key, DeepL's terms let it keep the text and don't allow personal data, which mail usually holds. With a paid key, DeepL keeps the text only as long as it needs to translate it and doesn't use it to improve its services.")
                     : Translation.service-index == 2
-                    ? @tr("Your LibreTranslate server, or libretranslate.com with a key, receives the text you translate.")
+                    ? @tr("Google Cloud Translation translates with your API key and receives the text you translate.")
                     : Translation.service-index == 3
+                    ? @tr("Your LibreTranslate server, or libretranslate.com with a key, receives the text you translate.")
+                    : Translation.service-index == 4
                     ? @tr("The AI server in Settings → AI translates, and receives the text you translate. Ollama or LM Studio on this computer keeps it here.")
                     : @tr("Messages aren't translated.");
-                choices: [@tr("None"), "DeepL", "LibreTranslate", @tr("AI model")];
+                choices: [@tr("None"), "DeepL", "Google Translate", "LibreTranslate", @tr("AI model")];
                 selected-index <=> Translation.service-index;
                 title-color: root.body-text;
                 description-color: root.faint-text;
@@ -336,7 +364,13 @@ export component TranslationPage inherits VerticalLayout {
                 }
             }
 
-            if Translation.service-index == 2 : Field {
+            if Translation.service-index == 2 : Text {
+                text: "THIS SERVICE MAY CONTAIN TRANSLATIONS POWERED BY GOOGLE. GOOGLE DISCLAIMS ALL WARRANTIES RELATED TO THE TRANSLATIONS, EXPRESS OR IMPLIED, INCLUDING ANY WARRANTIES OF ACCURACY, RELIABILITY, AND ANY IMPLIED WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT.";
+                color: root.faint-text;
+                font-size: TypeScale.caption;
+                wrap: word-wrap;
+            }
+            if Translation.service-index == 3 : Field {
                 label: @tr("Server address");
                 placeholder: "https://libretranslate.com";
                 label-color: root.secondary-text;
@@ -344,7 +378,7 @@ export component TranslationPage inherits VerticalLayout {
                 edited => { root.service-changed = true; }
             }
             // A model is the AI server's, set up in its own section.
-            if Translation.service-index == 3 : HorizontalLayout {
+            if Translation.service-index == 4 : HorizontalLayout {
                 spacing: 12px;
                 Text {
                     text: Ai.ready ? @tr("Translates with {} on {}.", Ai.model, Ai.url)
@@ -359,7 +393,7 @@ export component TranslationPage inherits VerticalLayout {
                     clicked => { root.open-ai(); }
                 }
             }
-            if Translation.service-index > 0 && Translation.service-index < 3 && Translation.key-saved : HorizontalLayout {
+            if root.has-own-settings && Translation.key-saved : HorizontalLayout {
                 spacing: 12px;
                 Text {
                     text: @tr("A key is saved.");
@@ -373,7 +407,7 @@ export component TranslationPage inherits VerticalLayout {
                     clicked => { Translation.remove-key(); }
                 }
             }
-            if Translation.service-index > 0 && Translation.service-index < 3 && !Translation.key-saved : Field {
+            if root.has-own-settings && !Translation.key-saved : Field {
                 label: root.needs-key ? @tr("API key") : @tr("API key, if the server asks for one");
                 placeholder: "";
                 secret: true;
@@ -381,7 +415,7 @@ export component TranslationPage inherits VerticalLayout {
                 text <=> root.key;
                 edited => { root.service-changed = true; }
             }
-            if Translation.service-index > 0 && Translation.service-index < 3 : HorizontalLayout {
+            if root.has-own-settings : HorizontalLayout {
                 spacing: 12px;
                 alignment: start;
                 Button {
@@ -389,8 +423,8 @@ export component TranslationPage inherits VerticalLayout {
                     primary: true;
                     text: @tr("Save");
                     enabled: Translation.settings-state != "saving"
-                        && (Translation.service-index != 1 || Translation.key-saved || root.key != "")
-                        && (Translation.service-index != 2 || Translation.libretranslate-url != "");
+                        && (!root.needs-key || Translation.key-saved || root.key != "")
+                        && (Translation.service-index != 3 || Translation.libretranslate-url != "");
                     clicked => {
                         Translation.save(root.key);
                         root.key = "";

@@ -9,7 +9,7 @@ import { AppTheme, ControlMetrics, LayoutMetrics, MenuMetrics } from "../design-
 import { FocusVisibleScope } from "focus-visible-scope.slint";
 import { InputShield } from "input-shield.slint";
 import { SettingsSelect } from "settings-components.slint";
-import { TranslationWords } from "../translation.slint";
+import { Translation, TranslationWords } from "../translation.slint";
 import { PopupMenu, PopupMenuEntry, PopupMenuSpace } from "popup-menu.slint";
 import { KeyboardKeys } from "kbd.slint";
 import { FormCard } from "form-card.slint";
@@ -2122,9 +2122,23 @@ export component TranslateEditor inherits Rectangle {
             accessible-label: @tr("Translate into");
         }
 
+        translate-attribution := Image {
+            x: 20px;
+            y: translate-into.y + translate-into.height + (Translation.service-index == 2 ? 10px : 0px);
+            width: 176px;
+            height: Translation.service-index == 2 ? 16px : 0px;
+            visible: Translation.service-index == 2;
+            source: AppTheme.dark
+                ? @image-url("../icons/brand/google-translate-white.png")
+                : @image-url("../icons/brand/google-translate-color.png");
+            image-fit: contain;
+            accessible-role: image;
+            accessible-label: "Powered by Google Translate";
+        }
+
         translate-error := Text {
             x: 20px;
-            y: translate-into.y + translate-into.height + 8px;
+            y: translate-attribution.y + translate-attribution.height + 8px;
             width: parent.width - 40px;
             height: root.error == "" ? 0px : max(18px, self.preferred-height);
             visible: root.error != "";

@@ -5063,8 +5063,8 @@ pub struct AiAnswer {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct TranslationSettings {
-    /// "deepl", "libretranslate" or "model", the AI server in `Settings::ai`,
-    /// or "" while none is set up.
+    /// "deepl", "google", "libretranslate" or "model", the AI server in
+    /// `Settings::ai`, or "" while none is set up.
     pub service: String,
     /// The language messages are translated into, as a language tag such as
     /// "de" or "pt-BR". "" follows the app's language.

@@ -1973,10 +1973,12 @@ link, shows its own title, place and link in its details and its reminder, and
 ## Translation
 
 Flectar Mail translates messages in other languages through a service you
-choose in Settings → Translation. DeepL works with your own API key,
-LibreTranslate with your own server or libretranslate.com, and a model with the
-AI server you set up in Settings → AI. Nothing is sent anywhere until you
-translate a message, or ask for a language to be translated always.
+choose in Settings → Translation. DeepL and [Google Translate](https://translate.google.com)
+(via the [Cloud Translation API](https://cloud.google.com/translate)) work with
+your own API key, LibreTranslate with your own server or libretranslate.com,
+and a model with the AI server you set up in Settings → AI. Nothing is sent
+anywhere until you translate a message, or ask for a language to be translated
+always.
 
 When a message is in a language you don't read, a bar above it offers to
 translate it. Flectar Mail finds the language on your device, and counts the
@@ -1997,9 +1999,14 @@ composer's writing tools menu instead.
 With a free DeepL key, DeepL's terms let it keep the text it translates, and
 don't allow personal data, which mail usually holds. With a paid key, DeepL
 keeps the text only as long as it needs to translate it, and doesn't use it to
-improve its services. A
-LibreTranslate server or the AI server receives the text of what you
-translate.
+improve its services. Google Cloud Translation, a LibreTranslate server, or the
+AI server receives the text of what you translate.
+
+When Google Translate is chosen, translations are powered by
+[Google Translate](https://translate.google.com) through
+[Google Cloud Translation](https://cloud.google.com/translate):
+
+> THIS SERVICE MAY CONTAIN TRANSLATIONS POWERED BY GOOGLE. GOOGLE DISCLAIMS ALL WARRANTIES RELATED TO THE TRANSLATIONS, EXPRESS OR IMPLIED, INCLUDING ANY WARRANTIES OF ACCURACY, RELIABILITY, AND ANY IMPLIED WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT.
 
 ## AI
 

@@ -417,3 +417,139 @@ async fn a_text_over_deepls_limit_goes_out_in_parts() {
     assert_eq!(requests.len(), 2);
     assert!(requests.iter().all(|it| it.body.len() <= 128 * 1024));
 }
+
+#[tokio::test]
+async fn google_gets_the_key_in_its_header_and_tags_as_html() {
+    let (origin, requests) = server(|_, request| {
+        let texts = request.json()["q"].as_array().unwrap().clone();
+        ok(json!({
+            "data": {
+                "translations": texts.iter().map(|text| json!({
+                    "detectedSourceLanguage": "de",
+                    "translatedText": text.as_str().unwrap().to_uppercase(),
+                })).collect::<Vec<_>>()
+            }
+        }))
+    })
+    .await;
+    let service = Service::Google {
+        key: "g-secret".into(),
+        base: origin,
+    };
+    assert!(service.keeps_tags());
+    let many: Vec<String> = (0..110).map(|n| format!("Satz <g1>{n}</g1>")).collect();
+    let many: Vec<&str> = many.iter().map(String::as_str).collect();
+    let out = service
+        .translate(&pieces(&many), "en", "English", "Rechnung")
+        .await
+        .unwrap();
+    assert_eq!(out.texts[109], "SATZ <G1>109</G1>");
+    assert_eq!(out.source.as_deref(), Some("de"));
+    let requests = requests.lock().unwrap();
+    assert_eq!(requests.len(), 2, "100 texts a request at most");
+    let first = &requests[0];
+    assert_eq!(first.method, "POST");
+    assert_eq!(first.target, "/language/translate/v2");
+    assert_eq!(first.headers["x-goog-api-key"], "g-secret");
+    let body = first.json();
+    assert_eq!(body["q"].as_array().unwrap().len(), 100);
+    assert_eq!(body["target"], "en");
+    assert_eq!(body["format"], "html");
+}
+
+#[tokio::test]
+async fn google_errors_say_what_happened() {
+    for (status, body, error) in [
+        (
+            400,
+            json!({
+                "error": {
+                    "code": 400,
+                    "message": "API key not valid. Please pass a valid API key.",
+                    "details": [{"reason": "API_KEY_INVALID"}]
+                }
+            }),
+            TranslationError::KeyRefused,
+        ),
+        (
+            403,
+            json!({
+                "error": {
+                    "code": 403,
+                    "message": "Daily Limit Exceeded",
+                    "errors": [{"reason": "dailyLimitExceeded"}]
+                }
+            }),
+            TranslationError::QuotaUsed,
+        ),
+        (
+            403,
+            json!({
+                "error": {
+                    "code": 403,
+                    "message": "User Rate Limit Exceeded",
+                    "errors": [{"reason": "userRateLimitExceeded"}]
+                }
+            }),
+            TranslationError::TooMany,
+        ),
+        (
+            403,
+            json!({
+                "error": {
+                    "code": 403,
+                    "message": "Cloud Translation API has not been used in project"
+                }
+            }),
+            TranslationError::KeyRefused,
+        ),
+        (
+            400,
+            json!({
+                "error": {
+                    "code": 400,
+                    "message": "Invalid Value"
+                }
+            }),
+            TranslationError::Service("Invalid Value".into()),
+        ),
+    ] {
+        let (origin, _) = server(move |_, _| (status, Vec::new(), body.to_string())).await;
+        let service = Service::Google {
+            key: "k".into(),
+            base: origin,
+        };
+        let got = service
+            .translate(&pieces(&["Hallo"]), "en", "English", "")
+            .await;
+        assert_eq!(got.unwrap_err(), error);
+    }
+}
+
+#[tokio::test]
+async fn google_languages_come_from_the_v2_list_without_legacy_duplicates() {
+    let (origin, requests) = server(|_, request| {
+        assert_eq!(request.target, "/language/translate/v2/languages?target=en");
+        ok(json!({
+            "data": {
+                "languages": [
+                    { "language": "de", "name": "German" },
+                    { "language": "he", "name": "Hebrew" },
+                    { "language": "iw", "name": "Hebrew" },
+                    { "language": "zh", "name": "Chinese (Simplified)" },
+                    { "language": "zh-CN", "name": "Chinese (Simplified)" },
+                    { "language": "zh-TW", "name": "Chinese (Traditional)" },
+                ]
+            }
+        }))
+    })
+    .await;
+    let service = Service::Google {
+        key: "k".into(),
+        base: origin,
+    };
+    let targets = service.targets().await.unwrap();
+    let codes: Vec<&str> = targets.iter().map(|target| target.code.as_str()).collect();
+    assert_eq!(codes, ["de", "he", "zh-CN", "zh-TW"]);
+    assert_eq!(requests.lock().unwrap()[0].headers["x-goog-api-key"], "k");
+}

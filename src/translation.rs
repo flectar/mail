@@ -10,7 +10,7 @@ use flectar_mail_core::Core;
 use flectar_mail_core::error::CoreError;
 use flectar_mail_core::models::TranslationSettings;
 use flectar_mail_core::translate::{
-    DEEPL, LIBRETRANSLATE, LanguageChoice, MODEL, MessageTranslation, ReaderLanguages,
+    DEEPL, GOOGLE, LIBRETRANSLATE, LanguageChoice, MODEL, MessageTranslation, ReaderLanguages,
     TranslationError,
 };
 use slint::SharedString;
@@ -18,7 +18,7 @@ use slint::SharedString;
 pub(crate) mod names;
 
 /// The services in Settings' order, after None.
-const SERVICES: [&str; 3] = [DEEPL, LIBRETRANSLATE, MODEL];
+const SERVICES: [&str; 4] = [DEEPL, GOOGLE, LIBRETRANSLATE, MODEL];
 
 /// What the bar knows of the open message.
 #[derive(Default)]
@@ -37,6 +37,7 @@ struct Shown {
     html: String,
     source: Option<String>,
     target: String,
+    google: bool,
 }
 
 struct Env {
@@ -192,12 +193,20 @@ pub(super) fn project(reader: &ReaderRef, message: &MailMessage) {
     let ui = reader.global::<Translation>();
     ui.set_language_name("".into());
     ui.set_always(false);
-    match SHOWN.with_borrow(|shown| shown.get(&id).map(|shown| shown.target.clone())) {
-        Some(target) => {
+    match SHOWN.with_borrow(|shown| {
+        shown
+            .get(&id)
+            .map(|shown| (shown.target.clone(), shown.google))
+    }) {
+        Some((target, google)) => {
             ui.set_target_name(names::name(&app_language(), &target, "").into());
+            ui.set_google_attribution(google);
             ui.set_state("shown".into());
         }
-        None => ui.set_state("".into()),
+        None => {
+            ui.set_google_attribution(false);
+            ui.set_state("".into());
+        }
     }
     if message.body_pending {
         return;
@@ -208,7 +217,9 @@ pub(super) fn project(reader: &ReaderRef, message: &MailMessage) {
 /// No message is open.
 pub(super) fn clear(reader: &ReaderRef) {
     OPEN.with(|open| open.remove(reader.key()));
-    reader.global::<Translation>().set_state("".into());
+    let ui = reader.global::<Translation>();
+    ui.set_google_attribution(false);
+    ui.set_state("".into());
 }
 
 /// A reader's window closed.
@@ -343,6 +354,7 @@ pub(super) fn shown(
                     });
                 });
             }
+            let google = translation.service == GOOGLE;
             SHOWN.with_borrow_mut(|shown| {
                 shown.insert(
                     message_id,
@@ -350,6 +362,7 @@ pub(super) fn shown(
                         html,
                         source: translation.source.clone(),
                         target: translation.target.clone(),
+                        google,
                     },
                 )
             });
@@ -362,6 +375,7 @@ pub(super) fn shown(
                 ui.set_language_name(names::name(&language, &source, "").into());
             }
             ui.set_target_name(names::name(&language, &translation.target, "").into());
+            ui.set_google_attribution(google);
             ui.set_state("shown".into());
             render_again(&reader);
         }
@@ -386,6 +400,7 @@ fn show_original(reader: &ReaderRef) {
     let source = SHOWN.with_borrow_mut(|shown| shown.remove(&message_id));
     let offer = OPEN.with(|open| open.with(key, |open| open.is_some_and(|open| open.offer)));
     let ui = reader.global::<Translation>();
+    ui.set_google_attribution(false);
     // The way to translate it again stays where the translation was.
     ui.set_state(
         if offer || source.is_some_and(|shown| shown.source.is_some()) {
