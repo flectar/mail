@@ -291,6 +291,124 @@ async fn undo_brings_back_all_of_a_conversation_that_was_partly_here() {
     assert_eq!(account.labels("old"), ["SENT"]);
 }
 
+/// The label Work, which Gmail knows as `Label_1`.
+async fn work(account: &Account) -> Option<ActionParams> {
+    let work = account
+        .read(|conn| {
+            let sql = "SELECT id FROM labels WHERE name = 'Work'";
+            Ok(conn.query_row(sql, [], |row| row.get(0))?)
+        })
+        .await;
+    Some(ActionParams {
+        label_id: Some(work),
+        ..Default::default()
+    })
+}
+
+/// Gmail labels all of a conversation that is partly here. Undo leaves the
+/// label on the message that had it.
+#[tokio::test]
+async fn undo_of_a_label_leaves_it_on_mail_that_had_it() {
+    let account = Account::with(&[
+        ("new", "old", INBOX),
+        ("newer", "old", &["INBOX", "Label_1"]),
+    ])
+    .await;
+    let work = work(&account).await;
+    let labeled = account.act(ActionKind::AddLabel, &["old"], work).await;
+    assert_eq!(labeled.len(), 1);
+    assert_eq!(account.go_out().await, ["modify conversation old +Label_1"]);
+    account.undo(labeled).await;
+    assert_eq!(account.go_out().await, ["modify new -Label_1"]);
+    assert_eq!(account.labels("newer"), ["INBOX", "Label_1"]);
+}
+
+/// Nobody knows here which labels the older mail of a conversation had that
+/// isn't here. Undo takes none away from it.
+#[tokio::test]
+async fn undo_of_a_label_leaves_it_on_mail_that_is_not_here() {
+    let account = Account::with(&[("new", "old", INBOX), ("newer", "old", INBOX)]).await;
+    let gmail = account.gmail.clone();
+    gmail.lock().unwrap().receive("old", "old", &["Label_1"]);
+    let work = work(&account).await;
+    let labeled = account.act(ActionKind::AddLabel, &["old"], work).await;
+    assert_eq!(labeled.len(), 2);
+    assert_eq!(account.go_out().await, ["modify conversation old +Label_1"]);
+    account.undo(labeled).await;
+    account.go_out().await;
+    assert_eq!(account.labels("new"), INBOX);
+    assert_eq!(account.labels("newer"), INBOX);
+    assert_eq!(account.labels("old"), ["Label_1"]);
+}
+
+/// A label taken off a conversation that is partly here goes from all of it
+/// on Gmail. Undo gives it back to the mail that isn't here too, but not to
+/// the message here that lacked it.
+#[tokio::test]
+async fn undo_gives_a_label_back_to_mail_that_is_not_here() {
+    let account = Account::with(&[
+        ("new", "old", INBOX),
+        ("newer", "old", &["INBOX", "Label_1"]),
+    ])
+    .await;
+    let gmail = account.gmail.clone();
+    gmail.lock().unwrap().receive("old", "old", &["Label_1"]);
+    let work = work(&account).await;
+    let taken_off = account.act(ActionKind::RemoveLabel, &["old"], work).await;
+    assert_eq!(taken_off.len(), 1);
+    assert_eq!(account.go_out().await, ["modify conversation old -Label_1"]);
+    account.undo(taken_off).await;
+    assert_eq!(
+        account.go_out().await,
+        ["modify conversation old +Label_1", "modify new -Label_1"]
+    );
+    assert_eq!(account.labels("old"), ["Label_1"]);
+    assert_eq!(account.labels("new"), INBOX);
+    assert_eq!(account.labels("newer"), ["INBOX", "Label_1"]);
+}
+
+/// Undo gives a label back to a conversation once, however many of its
+/// messages lost it, and then takes it off the one that lacked it once.
+#[tokio::test]
+async fn undo_gives_a_label_back_to_a_conversation_once() {
+    let labeled = &["INBOX", "Label_1"];
+    let account = Account::with(&[
+        ("new", "old", INBOX),
+        ("newer", "old", labeled),
+        ("newest", "old", labeled),
+    ])
+    .await;
+    let work = work(&account).await;
+    let taken_off = account.act(ActionKind::RemoveLabel, &["old"], work).await;
+    assert_eq!(taken_off.len(), 2);
+    assert_eq!(account.go_out().await, ["modify conversation old -Label_1"]);
+    account.undo(taken_off).await;
+    assert_eq!(
+        account.go_out().await,
+        ["modify conversation old +Label_1", "modify new -Label_1"]
+    );
+    assert_eq!(account.labels("new"), INBOX);
+    assert_eq!(account.labels("newer"), labeled);
+    assert_eq!(account.labels("newest"), labeled);
+}
+
+/// Gmail takes no change of labels on a draft, so Undo asks for none.
+#[tokio::test]
+async fn undo_of_a_label_leaves_a_draft_in_the_conversation_alone() {
+    let account = Account::with(&[
+        ("new", "old", &["INBOX", "Label_1"]),
+        ("reply", "old", &["DRAFT"]),
+    ])
+    .await;
+    let work = work(&account).await;
+    let taken_off = account.act(ActionKind::RemoveLabel, &["old"], work).await;
+    assert_eq!(account.go_out().await, ["modify conversation old -Label_1"]);
+    account.undo(taken_off).await;
+    assert_eq!(account.go_out().await, ["modify conversation old +Label_1"]);
+    assert_eq!(account.labels("new"), ["INBOX", "Label_1"]);
+    assert_eq!(account.labels("reply"), ["DRAFT"]);
+}
+
 /// Conversations deleted together come back with each message where it was.
 #[tokio::test]
 async fn undo_of_a_bulk_delete_puts_each_message_back_where_it_was() {

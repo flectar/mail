@@ -406,12 +406,29 @@ pub fn for_thread(conn: &Connection, thread_id: i64) -> Result<Vec<i64>> {
     Ok(rows)
 }
 
+/// Why Undo can't put a label back that was deleted since.
+pub const GONE: &str = "the label was deleted";
+
 pub fn is_on_message(conn: &Connection, message_id: i64, label_id: i64) -> Result<bool> {
-    Ok(conn.query_row(
-        "SELECT EXISTS (SELECT 1 FROM message_labels WHERE message_id = ?1 AND label_id = ?2)",
-        params![message_id, label_id],
-        |row| row.get(0),
-    )?)
+    Ok(conn
+        .prepare_cached(
+            "SELECT EXISTS (SELECT 1 FROM message_labels WHERE message_id = ?1 AND label_id = ?2)",
+        )?
+        .query_row(params![message_id, label_id], |row| row.get(0))?)
+}
+
+/// The messages of a conversation that don't have the label, without drafts, as
+/// Gmail takes no change of labels on these.
+pub fn lacking(conn: &Connection, thread_id: i64, label_id: i64) -> Result<Vec<i64>> {
+    let mut stmt = conn.prepare_cached(
+        "SELECT id FROM messages m WHERE thread_id = ?1 AND m.is_draft = 0 AND NOT EXISTS (
+             SELECT 1 FROM message_labels WHERE message_id = m.id AND label_id = ?2)
+         ORDER BY id",
+    )?;
+    let ids = stmt
+        .query_map(params![thread_id, label_id], |row| row.get(0))?
+        .collect::<rusqlite::Result<_>>()?;
+    Ok(ids)
 }
 
 pub fn add_to_message(conn: &Connection, message_id: i64, label_id: i64) -> Result<()> {
