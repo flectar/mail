@@ -5,7 +5,7 @@
 //! or something keeps the reply from going out.
 
 use super::*;
-use crate::mail::StoredSource;
+use crate::mail::{COMPOSE_IMAGES_WAIT as ORIGINAL_WAIT, StoredSource};
 use flectar_mail_core::models::Address;
 use tokio::sync::oneshot;
 
@@ -23,11 +23,19 @@ pub(super) struct UnderMessage {
     answers: i64,
     /// That message without its text, for who a reply to it goes to.
     original: Option<ComposeSource>,
+    /// Only how its text starts was here, and maybe not where replies go.
+    preview: bool,
     /// The reader it was last written in, which says where its composer opens.
     reader: ReaderKey,
     /// What the field holds, and how long that is in the composer's text.
     text: String,
     length: usize,
+}
+
+/// What this device has of the message a reply answers.
+pub(super) struct Here {
+    pub text: bool,
+    pub images: bool,
 }
 
 /// The reply to a message that a composer has open.
@@ -47,8 +55,6 @@ pub(crate) enum OpenReply {
 pub(crate) enum Written {
     /// It is in the reply.
     InReply,
-    /// It stays in the field until the reader has settled on its message.
-    NotYet,
     /// The reply isn't written there any more: it was sent, or a composer
     /// has it.
     Elsewhere,
@@ -106,9 +112,9 @@ pub(crate) fn addressed(message: i64) -> Option<Addressed> {
     with_composers(|composers| composers.under(message)?.addressed()).flatten()
 }
 
-/// `text` is written in `reader` under `message`, to all when `all`. A reply is
-/// opened for it when `new`, once the reader shows that message and no other
-/// was chosen. `original` is the message as it was loaded, if it was.
+/// `text` is written in `reader` under `message`, to all when `all`. A reply to
+/// that message is opened for it when `new`, whatever is chosen by then.
+/// `original` is the message as it was loaded, if it was.
 pub(crate) fn write(
     reader: ReaderKey,
     message: i64,
@@ -125,7 +131,6 @@ pub(crate) fn write(
             None if !new || composers.reply_to(message).is_some() => {
                 return Some(Written::Elsewhere);
             }
-            None if answered_by(reader) != Some(message) => return Some(Written::NotYet),
             None => {
                 let original = match original() {
                     Some(original) => original,
@@ -160,13 +165,7 @@ pub(crate) fn answer(message: i64, step: ReplyStep) {
     with_composers(|composers| {
         if let Some(session) = composers.under(message) {
             session.reply_step.set(Some(step));
-            // Loading them goes on with it otherwise.
-            if session
-                .host()
-                .is_some_and(|host| host.preferences().get_composer_preferences_ready())
-            {
-                session.take_reply_step();
-            }
+            session.take_reply_step();
         }
     });
 }
@@ -296,6 +295,7 @@ impl Composers {
         *session.under.borrow_mut() = Some(UnderMessage {
             answers: message,
             original: None,
+            preview: false,
             reader,
             text: String::new(),
             length: 0,
@@ -312,28 +312,35 @@ impl ComposeSession {
     }
 
     /// Keeps `original`, the message the reply answers, for its addresses, and
-    /// fetches the images that what the reply quotes still lacks.
+    /// fetches the whole of it when `here` lacks something the reply quotes.
     pub(super) fn keep_original(
         self: &Rc<Self>,
         core: &CoreMailSource,
-        mut original: ComposeSource,
-        lacks_images: bool,
+        original: ComposeSource,
+        here: Here,
     ) {
         let message = original.message_id;
-        original.text_body = String::new();
-        original.html_body = None;
-        original.attachments.clear();
         if let Some(under) = self.under.borrow_mut().as_mut() {
-            under.original = Some(original);
+            under.original = Some(without_text(original));
+            under.preview = !here.text;
         }
-        let Some(composers) = self.composers().filter(|_| lacks_images) else {
+        let Some(composers) = self.composers().filter(|_| !here.text || !here.images) else {
             return;
         };
-        let (fetched, images) = oneshot::channel();
-        *self.quoted_images.borrow_mut() = Some(images);
+        let (mut fetched, original) = oneshot::channel();
+        *self.original_coming.borrow_mut() = Some(original);
         let core = core.clone();
         let fetch = composers.runtime.spawn(async move {
-            let _ = fetched.send(core.html_with_images(message).await);
+            let whole = tokio::select! {
+                whole = core.whole_compose_source(message) => whole,
+                // The reply went without it, or is gone.
+                () = fetched.closed() => return,
+            };
+            let whole = whole.unwrap_or_else(|error| {
+                tracing::warn!(%error, "could not read all of what a reply quotes");
+                None
+            });
+            let _ = fetched.send(whole);
         });
         let weak = Rc::downgrade(self);
         let follow = slint::spawn_local(async move {
@@ -341,57 +348,123 @@ impl ComposeSession {
             if let Some(session) = weak.upgrade()
                 && !session.disposed.get()
             {
-                session.take_images();
+                session.take_original();
                 session.take_reply_step();
                 // One that was left meanwhile goes to Drafts now.
                 crate::quick_reply::replies_changed();
             }
         });
         if follow.is_err() {
-            self.take_images();
+            self.take_original();
         }
     }
 
-    /// Whether what the reply quotes still waits for its images.
-    fn lacks_images(&self) -> bool {
-        self.quoted_images.borrow().is_some()
+    /// Whether the whole of what the reply quotes is still on its way. A reply
+    /// that is to leave waits for it as long as a composer does that opens.
+    fn waits_for_original(&self) -> bool {
+        if self.original_coming.borrow().is_none() || self.original_waited.get() {
+            return false;
+        }
+        if !self.original_limit.running() {
+            let weak = self.this.clone();
+            self.original_limit
+                .start(slint::TimerMode::SingleShot, ORIGINAL_WAIT, move || {
+                    if let Some(session) = weak.upgrade()
+                        && !session.disposed.get()
+                    {
+                        session.original_waited.set(true);
+                        session.take_reply_step();
+                        crate::quick_reply::replies_changed();
+                    }
+                });
+        }
+        true
     }
 
-    /// The images the reply quotes go into it, once they are fetched or that
-    /// took too long, as a composer waits for them when it opens.
-    pub(super) fn take_images(&self) {
-        let (Some(images), Some(composers)) = (self.quoted_images.take(), self.composers()) else {
+    /// The whole of what the reply quotes goes into it once it's fetched. One
+    /// that must leave now waits here, unless it has waited before.
+    pub(super) fn take_original(&self) {
+        let (Some(coming), Some(composers)) = (self.original_coming.take(), self.composers())
+        else {
             return;
         };
-        let Ok(Some(html)) = composers.runtime.block_on(images) else {
+        let wait = if self.original_waited.get() {
+            std::time::Duration::ZERO
+        } else {
+            ORIGINAL_WAIT
+        };
+        let whole = composers
+            .runtime
+            .block_on(async { tokio::time::timeout(wait, coming).await });
+        let (Ok(Ok(Some(whole))), Some(app)) = (whole, composers.app.upgrade()) else {
             return;
         };
-        // A reply below the original has it as text.
-        let Some(quote) = self.quote.borrow().clone() else {
+        let preview = self
+            .under
+            .borrow()
+            .as_ref()
+            .is_some_and(|under| under.preview);
+        let quote = prepare_message_compose(&whole, "reply", "", |message| {
+            translated(&app, &message).into()
+        });
+        if let Ok(Some(quote)) = quote.map(|prepared| prepared.quote) {
+            self.quote_whole(quote, preview);
+        }
+        if preview {
+            self.address_whole(whole);
+        }
+    }
+
+    /// The reply quotes `whole`, and also its text when it had only the
+    /// `preview` of that.
+    fn quote_whole(&self, whole: ComposeQuote, preview: bool) {
+        let Some(host) = self.host() else {
             return;
         };
-        let (Some(app), Some(host)) = (composers.app.upgrade(), self.host()) else {
+        let quote = self.quote.borrow().clone();
+        if let Some(quote) = quote {
+            let plain = if preview { whole.plain } else { quote.plain };
+            self.set_quote(&host.ui(), Some(ComposeQuote { plain, ..whole }));
             return;
-        };
-        let whole = {
-            let under = self.under.borrow();
-            let Some(original) = under.as_ref().and_then(|under| under.original.as_ref()) else {
+        }
+        // A reply below the original has it as text, above its own.
+        let above = self.own_text_at.get();
+        if !preview || above == 0 {
+            return;
+        }
+        let quoted = self.quote_for_editor(&whole);
+        let inserted = format!("{quoted}\n\n");
+        {
+            let mut document = self.document.borrow_mut();
+            document.replace_unformatted(0..above, &inserted, inserted.len());
+            document.forget_history();
+            host.ui().set_body(document.text().into());
+        }
+        self.own_text_at.set(inserted.len());
+        if let Some(opened) = self.opened_draft.borrow_mut().as_mut() {
+            quoted.trim().clone_into(&mut opened.body);
+        }
+    }
+
+    /// The reply goes where `whole` says, unless others were chosen. Mail
+    /// stored without its Reply-To has that only with its text.
+    fn address_whole(&self, whole: ComposeSource) {
+        let (mode, before) = {
+            let mut under = self.under.borrow_mut();
+            let Some(under) = under.as_mut() else {
                 return;
             };
-            let original = ComposeSource {
-                html_body: Some(html),
-                ..original.clone()
-            };
-            prepare_message_compose(&original, "reply", "", |message| {
-                translated(&app, &message).into()
-            })
+            under.preview = false;
+            let mode = self.intent.borrow().mode.clone();
+            let before = under.original.replace(without_text(whole));
+            (mode, before)
         };
-        if let Ok(Some(whole)) = whole.map(|whole| whole.quote) {
-            let quote = ComposeQuote {
-                plain: quote.plain,
-                ..whole
-            };
-            self.set_quote(&host.ui(), Some(quote));
+        let to = before
+            .and_then(|before| reply_addresses(&before, mode == "reply_all").ok())
+            .map(|addresses| join_addresses(addresses.to));
+        let chosen = self.host().map(|host| host.ui().get_to());
+        if to.as_deref() == chosen.as_deref() {
+            self.address_as(&mode);
         }
     }
 
@@ -461,6 +534,11 @@ impl ComposeSession {
         if self.intent.borrow().mode == action || self.send_action.get().is_some() {
             return;
         }
+        self.address_as(action);
+    }
+
+    /// Addresses the reply as `action`, reply or reply_all, does.
+    fn address_as(&self, action: &str) {
         let (Some(composers), Some(host)) = (self.composers(), self.host()) else {
             return;
         };
@@ -472,7 +550,7 @@ impl ComposeSession {
             let Some(original) = under.as_ref().and_then(|under| under.original.as_ref()) else {
                 return;
             };
-            reply_addresses(original, all)
+            reply_addresses(original, action == "reply_all")
                 .map(|addresses| (join_addresses(addresses.to), join_addresses(addresses.cc)))
         };
         let (to, cc) = match addresses {
@@ -518,7 +596,7 @@ impl ComposeSession {
         let Some(app) = composers.app.upgrade() else {
             return;
         };
-        self.take_images();
+        self.take_original();
         let Some(under) = self.under.take() else {
             return;
         };
@@ -560,14 +638,15 @@ impl ComposeSession {
     /// The message it answers is left: the reply goes to Drafts, and with
     /// nothing written it leaves nothing behind.
     fn leave_under(self: &Rc<Self>) {
-        // One being sent closes once it's gone, and one that waits for the
-        // images it quotes is looked at again then.
+        // One being sent closes once it's gone, and one whose original is on
+        // its way is looked at again then.
         if self.send_action.get().is_some()
             || self.reply_step.get().is_some()
-            || self.lacks_images()
+            || self.waits_for_original()
         {
             return;
         }
+        self.take_original();
         let Some(host) = self.host() else {
             return;
         };
@@ -582,30 +661,23 @@ impl ComposeSession {
         }
     }
 
-    /// Goes on with a reply from the reader, after its account's settings
-    /// came or failed to, once the images it quotes are here too.
+    /// Goes on with a reply from the reader once its account's settings came, or
+    /// can't be read, and the whole of what it quotes is here too.
     pub(super) fn take_reply_step(self: &Rc<Self>) {
-        if self.lacks_images() {
-            return;
-        }
-        let Some(step) = self.reply_step.take() else {
+        let Some(step) = self.reply_step.get() else {
             return;
         };
         let Some(host) = self.host() else {
             return;
         };
         let ready = host.preferences().get_composer_preferences_ready();
+        if !ready && self.preferences_loading.get() || self.waits_for_original() {
+            return;
+        }
+        self.take_original();
+        self.reply_step.set(None);
         if ready && step == ReplyStep::Send {
-            let ui = host.ui();
-            self.save(
-                ui.get_account_id(),
-                &ui.get_to(),
-                &ui.get_cc(),
-                &ui.get_bcc(),
-                &ui.get_subject(),
-                &ui.get_body(),
-                true,
-            );
+            self.send_reply(&host);
             // Keys may be waiting, so the field shows it now.
             crate::quick_reply::show_replies();
         }
@@ -616,6 +688,35 @@ impl ComposeSession {
                 self.ask_time(TimeFor::Send);
             }
         }
+    }
+
+    /// The app ends while the reply waited in Send: it's sent now. False when
+    /// it didn't wait, or something keeps it from going out.
+    pub(super) fn sends_waiting_reply(self: &Rc<Self>) -> bool {
+        let Some(host) = self.host() else {
+            return false;
+        };
+        if self.reply_step.get() != Some(ReplyStep::Send)
+            || !host.preferences().get_composer_preferences_ready()
+        {
+            return false;
+        }
+        self.reply_step.set(None);
+        self.send_reply(&host);
+        self.disposed.get() || self.send_action.get().is_some()
+    }
+
+    fn send_reply(self: &Rc<Self>, host: &HostRef) {
+        let ui = host.ui();
+        self.save(
+            ui.get_account_id(),
+            &ui.get_to(),
+            &ui.get_cc(),
+            &ui.get_bcc(),
+            &ui.get_subject(),
+            &ui.get_body(),
+            true,
+        );
     }
 }
 
@@ -664,11 +765,22 @@ impl Addressed {
         }
     }
 
-    /// Who a reply to `original` goes to, before it's begun.
+    /// Who a reply to `original` goes to, before it's begun. The copies its
+    /// account adds by itself join them with the first letter.
     pub(crate) fn of_reply(original: &ComposeSource, all: bool) -> Option<Self> {
         let addresses = reply_addresses(original, all).ok()?;
         let people = addresses.to.into_iter().chain(addresses.cc);
         Some(Self::new(people, &addresses.from, original))
+    }
+}
+
+/// `source` for its addresses alone.
+fn without_text(source: ComposeSource) -> ComposeSource {
+    ComposeSource {
+        text_body: String::new(),
+        html_body: None,
+        attachments: Vec::new(),
+        ..source
     }
 }
 

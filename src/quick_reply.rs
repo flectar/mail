@@ -40,7 +40,7 @@ enum Text {
     None,
     /// A reply has it. Once that was sent, the field's text is no new reply.
     InReply,
-    /// Only the field has it so far.
+    /// Only the field has it, as no reply could be opened for it.
     Waits,
 }
 
@@ -454,7 +454,6 @@ fn edited(reader: &ReaderRef) {
             }
         }),
         Written::Elsewhere => show(reader),
-        Written::NotYet => set_text_of(key, Text::Waits),
         Written::Nowhere if written.trim().is_empty() => set_text_of(key, Text::None),
         Written::Nowhere => set_text_of(key, Text::Waits),
     }
