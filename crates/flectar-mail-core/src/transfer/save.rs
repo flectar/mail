@@ -1,0 +1,223 @@
+//! Saving messages as `.eml` files in a folder of the user (#1672), each as
+//! it arrived.
+
+use super::{Run, Source, retryable};
+use crate::error::{CoreError, Result};
+use crate::imap;
+use crate::sync::pacing::Backoff;
+use std::collections::{HashMap, HashSet};
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+/// Tries at a message that its server fails at, and such messages in a row
+/// before the rest of the account's mail counts as out of reach.
+const TRIES: u32 = 3;
+/// The longest wait between those tries. A server that asks for a longer one
+/// counts as out of reach.
+const LONGEST_WAIT: Duration = Duration::from_secs(5 * 60);
+
+/// What [`Core::save_messages`](crate::Core::save_messages) did.
+#[derive(Debug, Default)]
+pub struct SavedMessages {
+    /// The new file of each saved message.
+    pub files: Vec<(i64, PathBuf)>,
+    /// The messages whose originals could not be had.
+    pub missing: Vec<i64>,
+    /// Why the folder took no more files. The messages after that were not
+    /// tried.
+    pub stopped: Option<CoreError>,
+}
+
+impl crate::Core {
+    /// Saves `messages`, each with the name its file should have, as new
+    /// files in `folder`: the bytes that arrived, every header field and any
+    /// encryption included, from where this app keeps the whole message and
+    /// otherwise from its server. A name that another of them or a file in
+    /// the folder has gets a number, so nothing is replaced. A message that
+    /// can't be had doesn't keep the others from being saved.
+    pub async fn save_messages(
+        &self,
+        messages: Vec<(i64, String)>,
+        folder: &Path,
+    ) -> SavedMessages {
+        self.credentials.ask_again();
+        let mut run = Run::default();
+        let mut servers = Servers::default();
+        let mut names = FileNames::default();
+        let mut saved = SavedMessages::default();
+        for (message_id, name) in messages {
+            let raw = match self
+                .original_to_save(&mut run, &mut servers, message_id)
+                .await
+            {
+                Ok(raw) => raw,
+                Err(error) => {
+                    tracing::warn!(message_id, %error, "a message to save could not be had");
+                    saved.missing.push(message_id);
+                    continue;
+                }
+            };
+            match names.save(folder, &name, &raw).await {
+                Ok(path) => saved.files.push((message_id, path)),
+                Err(error) => {
+                    tracing::warn!(message_id, %error, "a message could not be saved");
+                    saved.stopped = Some(error);
+                    break;
+                }
+            }
+        }
+        for source in run.imap.into_values() {
+            imap::logout(source.session).await;
+        }
+        saved
+    }
+
+    /// The message's bytes as they arrived. A server that fails is asked
+    /// again a few times. One that can't be reached, or that fails at a few
+    /// messages in a row, isn't asked again in this run: with a lot of mail to
+    /// save, each message would wait for it, and a sign-in it refuses again
+    /// and again can lock the account.
+    async fn original_to_save(
+        &self,
+        run: &mut Run,
+        servers: &mut Servers,
+        message_id: i64,
+    ) -> Result<Vec<u8>> {
+        let source = self
+            .db
+            .read(move |conn| Source::get(conn, message_id))
+            .await?
+            .ok_or_else(|| CoreError::NotFound("the message".into()))?;
+        let account_id = source.account_id;
+        if source.full_original().is_some() {
+            return self.original_bytes(run, message_id, &source).await;
+        }
+        if servers.away.contains(&account_id) {
+            return Err(CoreError::Offline);
+        }
+        let mut backoff = Backoff::default();
+        let mut tries = 0;
+        loop {
+            let error = match self.original_bytes(run, message_id, &source).await {
+                Ok(raw) => {
+                    servers.failed.remove(&account_id);
+                    return Ok(raw);
+                }
+                Err(error) => error,
+            };
+            let connected = run.connected_to(account_id);
+            // A connection that failed is made again for the next try. One
+            // whose server answered that the message isn't there still works.
+            if !matches!(error, CoreError::NotFound(_) | CoreError::ImapRefused(_)) {
+                run.imap.remove(&account_id);
+                run.jmap.remove(&account_id);
+            }
+            if !out_of_reach(&error) {
+                servers.failed.remove(&account_id);
+                return Err(error);
+            }
+            tries += 1;
+            let wait = backoff.after(&error).duration;
+            let again = retryable(&error) && wait <= LONGEST_WAIT;
+            if again && tries < TRIES {
+                tokio::time::sleep(wait).await;
+                continue;
+            }
+            // With a connection it can be this message alone, as a large one
+            // that takes longer than the server timeout.
+            let limited = matches!(error, CoreError::RateLimited { .. });
+            let failed = servers.failed.entry(account_id).or_default();
+            *failed += 1;
+            if !again || !connected || limited || *failed == TRIES {
+                servers.away.insert(account_id);
+            }
+            return Err(error);
+        }
+    }
+}
+
+impl Run {
+    /// Whether this run has got as far as a connection to the account's
+    /// server, where it makes one ahead of asking for a message.
+    fn connected_to(&self, account_id: i64) -> bool {
+        self.imap.contains_key(&account_id)
+            || self.jmap.contains_key(&account_id)
+            || self.gmail.contains_key(&account_id)
+            || self.exchange.contains_key(&account_id)
+    }
+}
+
+/// How the accounts' servers did so far in one run.
+#[derive(Default)]
+struct Servers {
+    /// The accounts whose server is out of reach.
+    away: HashSet<i64>,
+    /// How many messages in a row an account's server failed at.
+    failed: HashMap<i64, u32>,
+}
+
+/// Whether `error` is about the account's server, and not about one message.
+fn out_of_reach(error: &CoreError) -> bool {
+    retryable(error)
+        || matches!(
+            error,
+            CoreError::NeedsReauth
+                | CoreError::Auth(_)
+                | CoreError::Tls(_)
+                | CoreError::CertificateNameMismatch(_)
+                | CoreError::KeyExchange(_)
+                | CoreError::CredentialStoreUnavailable(_)
+                | CoreError::Keyring(_)
+        )
+}
+
+/// The names of the files of one run.
+#[derive(Default)]
+struct FileNames {
+    /// In lower case, as Windows and macOS mostly don't tell them apart.
+    taken: HashSet<String>,
+    /// The number to try next for each name that was asked for.
+    next: HashMap<String, u32>,
+}
+
+impl FileNames {
+    /// Writes `raw` to a new file in `folder` called `name`, or `name (2)`
+    /// and so on where that's taken, and returns where it is.
+    async fn save(&mut self, folder: &Path, name: &str, raw: &[u8]) -> Result<PathBuf> {
+        let next = self.next.entry(name.to_lowercase()).or_insert(1);
+        loop {
+            let numbered = numbered(name, *next);
+            *next += 1;
+            let path = folder.join(&numbered);
+            if self.taken.contains(&numbered.to_lowercase()) || exists(&path) {
+                continue;
+            }
+            match crate::files::save_new_file(raw, &path).await {
+                Ok(()) => {
+                    // macOS quarantines what the app writes by itself.
+                    #[cfg(windows)]
+                    crate::new_file::mark_of_the_web(&path);
+                    self.taken.insert(numbered.to_lowercase());
+                    return Ok(path);
+                }
+                // Another program took the name meanwhile.
+                Err(_) if exists(&path) => {}
+                Err(error) => return Err(error),
+            }
+        }
+    }
+}
+
+/// Whether the folder has anything at `path`, a broken link too.
+fn exists(path: &Path) -> bool {
+    std::fs::symlink_metadata(path).is_ok()
+}
+
+/// `name` with `number` before its extension, but for the first.
+fn numbered(name: &str, number: u32) -> String {
+    match name.rsplit_once('.') {
+        _ if number < 2 => name.to_owned(),
+        Some((stem, extension)) => format!("{stem} ({number}).{extension}"),
+        None => format!("{name} ({number})"),
+    }
+}

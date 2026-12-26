@@ -1482,6 +1482,15 @@ from this device or from the server, and a copy of mail sent from here leaves
 out who it was blind copied to. A forward waits for its files, these and the
 original's attachments, before it can be sent.
 
+**Save as .eml…**, in a message's **More** menu, saves the message you're
+reading as a file, as it arrived: an encrypted message stays encrypted, and a
+copy of mail sent from here keeps who it was blind copied to. On the desktop
+the list's **More** menu and right-click menu have it too. For more than one
+message it asks for a folder and saves a file for each, all the messages of a
+conversation included, while you go on. The files are named by their subjects,
+and one that would have the name of another gets a number. At the end a notice
+says how many were saved and which ones it couldn't get from their server.
+
 A message that carries another message inside it, forwarded inline or as an
 attachment, or returned by a bounce, shows that message below its own text,
 under the sender, date, subject and recipients it had. It's listed with the

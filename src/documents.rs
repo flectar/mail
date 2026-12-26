@@ -118,6 +118,16 @@ pub trait DocumentProvider: Send + Sync {
         let import = self.import_with(dialog);
         Box::pin(async move { Ok(import.await?.into_iter().collect()) })
     }
+    /// Whether [`Self::pick_folder`] can ask for a folder. Hosts whose
+    /// pickers take one file at a time leave this out.
+    fn picks_folders(&self) -> bool {
+        false
+    }
+    /// Asks for a folder to save several files in. `None` when the user
+    /// picks none.
+    fn pick_folder(&self, _dialog: DocumentDialog) -> DocumentFuture<Option<PathBuf>> {
+        Box::pin(async { Ok(None) })
+    }
 }
 /// Runs one document request and hands its result to `on_ready` on the UI
 /// thread. Providers rely on Tokio timers and file I/O, so the request runs on
@@ -386,6 +396,18 @@ impl DocumentProvider for DesktopDocuments {
             #[cfg(windows)]
             mark_of_the_web(file.path());
             Ok(true)
+        })
+    }
+    fn picks_folders(&self) -> bool {
+        true
+    }
+    fn pick_folder(&self, dialog: DocumentDialog) -> DocumentFuture<Option<PathBuf>> {
+        Box::pin(async move {
+            Ok(dialog
+                .file_dialog()
+                .pick_folder()
+                .await
+                .map(|folder| folder.path().to_owned()))
         })
     }
 }

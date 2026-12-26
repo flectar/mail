@@ -22,6 +22,7 @@ import { Shortcut, Shortcuts } from "../shortcuts.slint";
 import { KeyboardKeys } from "../components/kbd.slint";
 import { ReaderUi, ReaderWindows } from "../reader-ui.slint";
 import { MessageSource } from "../message-source.slint";
+import { MessageFiles } from "../message-files.slint";
 import { LocalMailUi } from "../local-mail.slint";
 import { MailLimits, MailLimitsUi } from "../mail-limits.slint";
 import { SavedSearchUi } from "../saved-searches.slint";
@@ -748,6 +749,10 @@ export component MailListPane inherits FocusScope {
     // and a search, which looks through the whole account.
     private property <MailboxRole> mailbox: root.search_query == "" ? root.scope_role : MailboxRole.none;
     private property <bool> own-folder: root.search_query == "" && SwipeSettings.own-folder;
+    // Save as .eml… takes loaded mail and no drafts, where the system's picker
+    // gives a folder.
+    private property <bool> can-save-files: MessageFiles.to-folder && !WholeListUi.past-loaded
+        && root.mailbox != MailboxRole.drafts && root.mailbox != MailboxRole.scheduled;
 
     // Whether a message leaves this list for certain when it gets `action`.
     // Archived mail leaves a folder, but stays under Starred, in a label and
@@ -1446,12 +1451,13 @@ export component MailListPane inherits FocusScope {
                                 bulk-more-menu := PopupMenu {
                                     label: @tr("More message actions");
                                     entries: [
-                                        // Tabs, a forward, a snooze and ignoring take loaded mail
+                                        // Tabs, forward, files, snooze and ignore take loaded mail
                                         // only.
                                         { id: "open-tabs", title: root.selection-count > 1 ? @tr("Open in new tabs") : @tr("Open in new tab"), hidden: !TabsUi.enabled || WholeListUi.past-loaded },
                                         { id: "move", title: @tr("Move to…"), shortcut: Shortcuts.menu-text(Shortcuts.move-to), group: 1, hidden: MailLimitsUi.checked.no_moving },
                                         { id: "copy", title: @tr("Copy to…"), shortcut: Shortcuts.menu-text(Shortcuts.copy-to), group: 1 },
                                         { id: "forward_attachment", title: @tr("Forward as attachment"), group: 1, hidden: WholeListUi.past-loaded },
+                                        { id: "save_eml", title: @tr("Save as .eml…"), group: 1, hidden: !root.can-save-files },
                                         { id: SnoozeUi.view ? "unsnooze" : "snooze", title: SnoozeUi.view ? @tr("Unsnooze") : @tr("Snooze…"), group: 1, hidden: WholeListUi.past-loaded },
                                         { id: "ignore", title: IgnoreMail.checked-ignored ? @tr("Stop ignoring conversation") : @tr("Ignore conversation"), group: 1, hidden: !IgnoreMail.can-ignore-checked || WholeListUi.past-loaded },
                                         { id: "mark_read", title: @tr("Mark as read"), shortcut: Shortcuts.menu-text(Shortcuts.mark-read), group: 1, hidden: MailLimitsUi.checked.no_marking },
@@ -2743,6 +2749,7 @@ export component MailListPane inherits FocusScope {
             { id: "ignore", title: root.row-menu-ignored ? @tr("Stop ignoring conversation") : @tr("Ignore conversation"), group: 1, hidden: root.row-menu-local || WholeListUi.past-loaded },
             { id: "move", title: @tr("Move to…"), shortcut: Shortcuts.menu-text(Shortcuts.move-to), group: 1, hidden: root.row-menu-limits.no_moving },
             { id: "copy", title: @tr("Copy to…"), shortcut: Shortcuts.menu-text(Shortcuts.copy-to), group: 1 },
+            { id: "save_eml", title: @tr("Save as .eml…"), group: 1, hidden: !root.can-save-files },
             { id: "spam", title: @tr("Move to spam"), shortcut: Shortcuts.menu-text(Shortcuts.spam), group: 1, hidden: root.row-menu-local || root.row-menu-limits.no_spam },
             {
                 id: root.row-menu-deletes ? "delete_permanently" : "trash",

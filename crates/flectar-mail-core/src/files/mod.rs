@@ -566,6 +566,23 @@ pub async fn save_cached_file(source: &Path, destination: &Path) -> Result<()> {
     persist_new(temp, destination)
 }
 
+/// Writes `bytes` to a new file at `destination`, by way of a sibling temporary
+/// file as [`save_cached_file`] does.
+pub(crate) async fn save_new_file(bytes: &[u8], destination: &Path) -> Result<()> {
+    use tokio::io::AsyncWriteExt;
+    let temp = tempfile::NamedTempFile::new_in(
+        destination
+            .parent()
+            .ok_or_else(|| err("Invalid destination."))?,
+    )?;
+    let mut file = tokio::fs::File::from_std(temp.reopen()?);
+    file.write_all(bytes).await?;
+    file.flush().await?;
+    file.sync_all().await?;
+    drop(file);
+    persist_new(temp, destination)
+}
+
 /// Moves a finished temporary file into place without replacing an existing
 /// file; persist_noclobber closes the TOCTOU race where the filesystem can.
 fn persist_new(temp: tempfile::NamedTempFile, destination: &Path) -> Result<()> {

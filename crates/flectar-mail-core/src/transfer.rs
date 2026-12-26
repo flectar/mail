@@ -24,6 +24,9 @@ use rusqlite::{Connection, OptionalExtension, params};
 use std::collections::HashMap;
 use std::time::Duration;
 
+mod save;
+pub use save::SavedMessages;
+
 /// Tries at a stage that failed for want of a connection before the
 /// transfer gives up.
 const ATTEMPTS: i64 = 8;
@@ -521,6 +524,9 @@ impl crate::Core {
             let current = match *selected {
                 Some((selected_id, current)) if selected_id == folder_id => current,
                 _ => {
+                    // Whatever was open closes, also when this folder is
+                    // refused (RFC 9051 6.3.2).
+                    *selected = None;
                     let mailbox = imap::select(session, &folder.path).await?;
                     let current =
                         folder.uidvalidity.is_some() && folder.uidvalidity == mailbox.uid_validity;
@@ -851,12 +857,12 @@ impl Source {
 fn forwarded_messages(conn: &Connection, target: &ActionTarget) -> Result<Vec<ForwardedMessage>> {
     let (sql, ids) = match target {
         ActionTarget::Threads(ids) => (
-            "SELECT id, account_id, thread_id, COALESCE(subject, '') FROM messages
+            "SELECT id, account_id, thread_id, COALESCE(subject, ''), date FROM messages
              WHERE thread_id = ?1 AND is_draft = 0 ORDER BY date, id",
             ids,
         ),
         ActionTarget::Messages(ids) => (
-            "SELECT id, account_id, thread_id, COALESCE(subject, '') FROM messages
+            "SELECT id, account_id, thread_id, COALESCE(subject, ''), date FROM messages
              WHERE id = ?1 AND is_draft = 0",
             ids,
         ),
@@ -870,6 +876,7 @@ fn forwarded_messages(conn: &Connection, target: &ActionTarget) -> Result<Vec<Fo
                 account_id: row.get(1)?,
                 thread_id: row.get(2)?,
                 subject: row.get(3)?,
+                date: row.get(4)?,
             })
         })?;
         for message in rows {
