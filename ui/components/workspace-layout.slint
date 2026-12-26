@@ -144,6 +144,9 @@ export component WorkspacePaneResizeHandle inherits Rectangle {
     in property <length> maximum-leading-width: root.minimum-leading-width;
     // What a double click brings back.
     in property <length> usual-leading-width: root.minimum-leading-width;
+    // How far before the line the pointer can take it. The rest of
+    // pane-resize-hit-width lies after the line.
+    in property <length> hit-before: (LayoutMetrics.pane-resize-hit-width - root.width) / 2;
     in property <color> divider-color: AppTheme.border;
     in property <color> active-color: AppTheme.accent;
     // The handle sits over the frame's page color; the panes on both
@@ -188,7 +191,7 @@ export component WorkspacePaneResizeHandle inherits Rectangle {
     }
 
     resize-focus := FocusVisibleScope {
-        x: -(LayoutMetrics.pane-resize-hit-width - root.width) / 2;
+        x: -root.hit-before;
         y: 0px;
         width: LayoutMetrics.pane-resize-hit-width;
         height: parent.height;
@@ -275,6 +278,9 @@ export component SidebarResizeHandle inherits Rectangle {
         minimum-leading-width: SidebarPane.narrowest;
         maximum-leading-width: SidebarPane.widest;
         usual-leading-width: LayoutMetrics.sidebar-width;
+        // The scroll bar of the sidebar's list reaches almost to the line. The
+        // rows on the other side keep more than this away from it.
+        hit-before: 1px;
         divider-color: AppTheme.accent.with-alpha(0);
         backdrop: transparent;
         accessibility-label: @tr("Sidebar width");

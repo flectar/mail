@@ -1,7 +1,10 @@
 //! The edge of the sidebar beside Mail, Calendar, Contacts and Files: dragging
 //! it changes the width for all four (#1558).
 
-use flectar_mail::{AccountRow, AppIcon, AppWindow, LayoutMetrics, MotionSettings, SidebarPane};
+use flectar_mail::{
+    AccountRow, AppIcon, AppWindow, LayoutMetrics, MailboxRow, MotionSettings, SidebarPane,
+    SidebarRow, SidebarRowKind,
+};
 use i_slint_core::accessibility::{AccessibilityAction, AccessibleStringProperty};
 use i_slint_core::item_tree::ItemRc;
 use i_slint_core::window::WindowInner;
@@ -103,6 +106,11 @@ impl Harness {
             origin.x + geometry.width() / 2.0,
             origin.y + geometry.height() / 2.0,
         )
+    }
+
+    fn left(&self, label: &str) -> f32 {
+        let item = self.find(label).unwrap();
+        item.map_to_window(item.geometry().origin).x
     }
 
     fn value(&self, property: AccessibleStringProperty) -> f32 {
@@ -245,14 +253,15 @@ fn the_list_and_the_message_keep_their_room() {
             (harness.usual()..widest).contains(&width),
             "{window}: {width}"
         );
-        let sidebar = harness.at(EDGE).x;
-        let list = harness.at(LIST_EDGE).x;
+        // The edge starts 1 px before the line, and the list's 4 px before.
+        let sidebar = harness.left(EDGE) + 1.0;
+        let list = harness.left(LIST_EDGE) + 4.0;
         assert!(
-            list - sidebar >= metrics.get_list_pane_width(),
+            list - (sidebar + 1.0) >= metrics.get_list_pane_width(),
             "the list is squeezed at {window}"
         );
         assert!(
-            window as f32 - list >= metrics.get_detail_pane_min_width(),
+            window as f32 - (list + 1.0) >= metrics.get_detail_pane_min_width(),
             "the message is squeezed at {window}"
         );
         // A click in a small window doesn't give the wide one its width.
@@ -261,6 +270,41 @@ fn the_list_and_the_message_keep_their_room() {
     }
     harness.resize(1400);
     assert_eq!(harness.width(), widest);
+}
+
+#[test]
+fn the_folders_scroll_bar_is_not_the_edge() {
+    let harness = Harness::new(1400);
+    let folders: Vec<_> = (0..60)
+        .map(|index| SidebarRow {
+            key: format!("folder-{index}").into(),
+            kind: SidebarRowKind::Folder,
+            mailbox: MailboxRow {
+                label: format!("Folder {index}").into(),
+                is_selectable: true,
+                ..Default::default()
+            },
+            show_row: true,
+            ..Default::default()
+        })
+        .collect();
+    harness
+        .app
+        .set_sidebar_rows(ModelRc::new(VecModel::from(folders)));
+    harness.draw();
+    let first = harness.at("Folder 0");
+    // The last pixel of the bar's thumb, near the line.
+    let thumb = LogicalPosition::new(harness.left(EDGE) + 1.0 - 3.5, first.y + 40.0);
+    harness.press(thumb);
+    harness.moved(LogicalPosition::new(thumb.x, thumb.y + 150.0));
+    harness.draw();
+    harness.release(LogicalPosition::new(thumb.x, thumb.y + 150.0));
+    assert!(
+        harness.find("Folder 0").is_none() && harness.find("Folder 30").is_some(),
+        "the folders didn't scroll"
+    );
+    assert_eq!(harness.width(), harness.usual());
+    assert!(harness.saved().is_empty());
 }
 
 #[test]
