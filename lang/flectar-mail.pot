@@ -17844,6 +17844,18 @@ msgid "Create label…"
 msgstr ""
 
 #: ui/views/mail-reading-pane.slint
+msgid "Opened from a file. The sender isn't confirmed."
+msgstr ""
+
+#: ui/views/mail-reading-pane.slint
+msgid "This message is encrypted with S/MIME, which Flectar Mail can't open."
+msgstr ""
+
+#: ui/views/mail-reading-pane.slint
+msgid "This message is encrypted."
+msgstr ""
+
+#: ui/views/mail-reading-pane.slint
 msgid "Some images could not be loaded."
 msgstr ""
 
