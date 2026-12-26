@@ -1126,7 +1126,7 @@ pub(super) fn print_shown_message(
     let message = crate::reader_host::shown_message(state, reader)
         .ok_or_else(|| failed("no message is selected".to_owned()))?;
     // Its first words alone would read as the whole message on paper.
-    if message.html.is_none() && message.body_pending {
+    if !message.has_body() && message.body_pending {
         return Err(if message.body_failure.is_empty() {
             UiMessage::plain("This message is still loading. Print it again in a moment.")
         } else {

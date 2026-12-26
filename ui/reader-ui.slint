@@ -28,7 +28,15 @@ export global ReaderUi {
     in property <int> selected_avatar_tone: 0;
     in property <image> selected_favicon;
     in property <bool> selected_has_favicon: false;
-    in property <string> selected_plain_text: "";
+    // The message has text to copy and to read aloud. It can be as long as a
+    // book, so it's made when something asks for it, which nothing does
+    // without a screen reader. `plain-text-version` changes with the text.
+    in property <bool> has-plain-text: false;
+    in property <int> plain-text-version: 0;
+    pure callback plain-text(version: int) -> string;
+    // What the plain text view shows: the text the sender wrote, if there is
+    // one.
+    pure callback text-view(version: int) -> string;
     // The HTML source, while its view shows. It can be megabytes long.
     in-out property <string> selected_source: "";
     in property <string> selected_text: "";
@@ -102,7 +110,7 @@ export component BoundReadingPane inherits MailReadingPane {
     selected_avatar_tone: ReaderUi.selected_avatar_tone;
     selected_favicon: ReaderUi.selected_favicon;
     selected_has_favicon: ReaderUi.selected_has_favicon;
-    selected_plain_text: ReaderUi.selected_plain_text;
+    has-plain-text: ReaderUi.has-plain-text;
     selected_source <=> ReaderUi.selected_source;
     selected_text: ReaderUi.selected_text;
     has_selection: ReaderUi.has_selection;
@@ -130,4 +138,8 @@ export component BoundReadingPane inherits MailReadingPane {
     }
     select-email-text => { ReaderUi.select-email-text(); }
     html-source => { return ReaderUi.html-source(); }
+    plain-text => {
+        return ReaderUi.has-plain-text ? ReaderUi.plain-text(ReaderUi.plain-text-version) : "";
+    }
+    text-view => { return ReaderUi.text-view(ReaderUi.plain-text-version); }
 }

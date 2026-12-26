@@ -99,7 +99,8 @@ impl Harness {
         let reader = ui.global::<ReaderUi>();
         reader.set_selected_subject("Scroll test".into());
         reader.set_selected_sender("Sender".into());
-        reader.set_selected_plain_text("Message body".into());
+        reader.on_plain_text(|_| "Message body".into());
+        reader.set_has_plain_text(true);
         let painted = Rc::new(Cell::new(f32::NAN));
         let offset = painted.clone();
         reader.on_email_scroll(move |y, _| offset.set(y));

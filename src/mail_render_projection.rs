@@ -138,7 +138,7 @@ pub(super) fn text_shown(host: &ReaderRef, html: &str) -> Option<String> {
         .prepare_email_html(html, false)
         .inspect_err(|error| tracing::warn!(%error, "a message's own text could not be read"))
         .ok()
-        .map(|email| email.plain_text.clone())
+        .map(|email| email.plain_text())
 }
 
 /// Remove every actionable part of the previous body on empty/error transitions.
@@ -341,12 +341,20 @@ pub(super) fn shown_sender(sender: &str) -> String {
     }
 }
 
-/// The HTML of a message, or of its preview while its body isn't here.
+/// The HTML of a message: its own, a page of its text, or one of its preview
+/// while its body isn't here.
 pub(super) fn html_source(email: &MailMessage) -> Arc<str> {
+    let text = || email.text.as_deref().filter(|text| !text.trim().is_empty());
     email
         .html
         .clone()
+        .or_else(|| text().map(mail::text_page))
         .unwrap_or_else(|| preview_document(&email.preview).into())
+}
+
+/// Whatever holds the text of the message shown asks for it again.
+fn text_changed(ui: &ReaderUi) {
+    ui.set_plain_text_version(ui.get_plain_text_version().wrapping_add(1));
 }
 
 pub(super) fn apply_email(
@@ -395,7 +403,6 @@ pub(super) fn apply_email(
     let reader = host.email();
     reader.set_body_pending(email.body_pending);
     reader.set_body_failure(email.body_failure.as_str().into());
-    reader.set_authored_text(email.text.clone().unwrap_or_default().into());
     let same_message = reader.get_message_id() == email.id;
     crate::remote_images::project(host, &email, same_message && !allow_remote_images);
     let mut scroll = if same_message {
@@ -419,7 +426,6 @@ pub(super) fn apply_email(
     crate::attachment_controller::project(host, &email, same_message);
     ui.set_email_scroll_y(scroll);
 
-    let source = html_source(&email);
     // A message the user translated shows its translation (#240), and plain
     // text shows laid out for reading (#544).
     let translation = crate::translation::shown_html(i64::from(email.id));
@@ -462,11 +468,11 @@ pub(super) fn apply_email(
     reader.set_html_part(email.html_part);
     reader.set_opens_in_reader_mode(crate::plain_text_view::opens_in_reader_mode(&email));
     // Once its body is in, the message opens the way messages show.
-    if email.html.is_some() && !email.body_pending && !reader.get_default_view_applied() {
+    if email.has_body() && !email.body_pending && !reader.get_default_view_applied() {
         reader.set_default_view_applied(true);
         reader.set_reader_mode(reader.get_opens_in_reader_mode());
     }
-    let html = translation.or(plain).unwrap_or_else(|| Arc::clone(&source));
+    let html = translation.or(plain).unwrap_or_else(|| html_source(&email));
     use std::hash::{Hash, Hasher};
     let mut hash = std::collections::hash_map::DefaultHasher::new();
     html.hash(&mut hash);
@@ -490,7 +496,7 @@ pub(super) fn apply_email(
     }
     // The source is the message's own, translated or not.
     if ui.get_source_mode() {
-        ui.set_selected_source(source.as_ref().into());
+        ui.set_selected_source(html_source(&email).as_ref().into());
     }
     ui.set_remote_images_blocked(blocked);
     ui.set_remote_images_shown(allow_remote_images && scanned.has_remote_images());
@@ -502,7 +508,7 @@ pub(super) fn apply_email(
     email_renderer
         .borrow_mut()
         .prepare_for(viewport_width, viewport_height, scale);
-    let loaded = email.html.is_some() && !email.body_pending;
+    let loaded = email.has_body() && !email.body_pending;
     let repeated = renderer::Repeated {
         end: kept_messages::shown_end(&email, &repeated_end, look),
         open: renderer::quote_is_opened(email.id),
@@ -547,19 +553,15 @@ pub(super) fn apply_email(
         Err(error) => {
             email_renderer.borrow_mut().clear();
             clear_reader_projection(host);
-            ui.set_selected_plain_text(scanned.text().into());
+            ui.set_has_plain_text(!scanned.text().is_empty());
+            text_changed(&ui);
             show_as_text(host, email_renderer, error);
             return Ok(());
         }
     };
     reader.set_available(true);
-    if reader.get_unshown() {
-        reader.set_unshown(false);
-        reader.set_notice("".into());
-        ui.set_text_mode(false);
-    }
-    // Publish readable text before it is painted, for a message that can't be.
-    ui.set_selected_plain_text(prepared.plain_text.as_str().into());
+    ui.set_has_plain_text(prepared.has_text());
+    text_changed(&ui);
 
     if !use_wgpu {
         let mut renderer = email_renderer.borrow_mut();
@@ -592,7 +594,7 @@ pub(super) fn apply_email(
         // Fitting it to the reader can bring in the sender's styles for
         // another width, which may hide or show text.
         if renderer.layout_count != layouts {
-            ui.set_selected_plain_text(renderer.plain_text().into());
+            text_changed(&ui);
         }
         publish_reader_items(host, &renderer);
         publish_quote(host, &renderer);
@@ -828,10 +830,7 @@ pub(super) fn sync_reader_metadata(host: &ReaderRef, renderer: &Rc<RefCell<GpuEm
     if let Some(notice) = &renderer.notice {
         reader.set_notice(notice.clone().into());
     }
-    let plain = renderer.plain_text();
-    if !plain.is_empty() {
-        ui.set_selected_plain_text(plain.into());
-    }
+    text_changed(&ui);
 }
 
 #[cfg(test)]

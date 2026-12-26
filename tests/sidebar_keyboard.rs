@@ -50,7 +50,7 @@ slint::slint! {
         in-out property <bool> folders-open;
         out property <string> keys-place: view.keys-place;
         callback command(string);
-        init => { ReaderUi.selected_plain_text = "A made-up message."; }
+        init => { ReaderUi.has-plain-text = true; }
         public function focus-list() { view.focus-list(true); }
         view := MailView {
             width: parent.width;

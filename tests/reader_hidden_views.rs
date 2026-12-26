@@ -107,7 +107,8 @@ fn views_of_a_message_hold_its_text_only_while_shown() {
     let reader = ui.global::<ReaderUi>();
     reader.set_selected_sender("Sender".into());
     reader.set_selected_subject("Hello".into());
-    reader.set_selected_plain_text(PLAIN.into());
+    reader.set_has_plain_text(true);
+    reader.on_text_view(|_| PLAIN.into());
     reader.on_html_source(|| SOURCE.into());
     let email = ui.global::<EmailReader>();
     email.set_items(ModelRc::new(VecModel::from(vec![ReaderItem {
@@ -197,7 +198,8 @@ fn a_message_that_cannot_be_drawn_keeps_its_text() {
     let ui = ReaderHiddenViewsHarness::new().unwrap();
     ui.global::<MotionSettings>().set_enabled(false);
     let reader = ui.global::<ReaderUi>();
-    reader.set_selected_plain_text(PLAIN.into());
+    reader.set_has_plain_text(true);
+    reader.on_text_view(|_| PLAIN.into());
     reader.on_html_source(|| SOURCE.into());
     let email = ui.global::<EmailReader>();
     let asked = Rc::new(Cell::new(0));

@@ -655,10 +655,11 @@ fn apply_fixture(app: &AppWindow) {
     reader.set_selected_time("Oct 19, 2026, 9:41 AM".into());
     reader.set_selected_to("Alex Morgan".into());
     reader.set_selected_initials("JR".into());
-    reader.set_selected_plain_text(
+    reader.on_plain_text(|_| {
         "Hi Alex,\n\nHere are the notes from today, including the open questions about the launch.\n\nJamie"
-            .into(),
-    );
+            .into()
+    });
+    reader.set_has_plain_text(true);
     // Every row the message's details can have.
     let person = |name: &str, address: &str| MessagePerson {
         name: name.into(),
