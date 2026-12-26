@@ -115,7 +115,7 @@ impl Slot {
 /// `delete_all` deletes in a store that can't list its entries, as the desktops'
 /// keyrings and HarmonyOS's Asset Store. Those that are named by an id of their
 /// own are noted and deleted by [`crate::removal_notes`].
-pub const WITHOUT_ID: [Slot; 15] = [
+pub const WITHOUT_ID: [Slot; 16] = [
     Slot::Password,
     Slot::RefreshToken,
     Slot::AccessToken,
@@ -128,6 +128,7 @@ pub const WITHOUT_ID: [Slot; 15] = [
     Slot::DeviceSync,
     Slot::SyncTrial,
     Slot::DeeplKey,
+    Slot::MicrosoftTranslateKey,
     Slot::LibreTranslateKey,
     Slot::ProxyPassword,
     Slot::SmtpPassword,
