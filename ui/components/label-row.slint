@@ -4,7 +4,10 @@ import { MailboxWords } from "../mailbox-words.slint";
 import { AppTheme, ControlMetrics, LayoutMetrics } from "../design-system.slint";
 import { TypeScale } from "../typography.slint";
 import { Icons, PressSurface } from "../look.slint";
+import { Shortcut, Shortcuts } from "../shortcuts.slint";
+import { KbdShortcut, KeyboardKeys } from "kbd.slint";
 import { PickerRowArea } from "picker-card.slint";
+import { PullRefresh } from "pull-to-refresh.slint";
 
 // A label the open mail can have, in the reader's popover and on a phone's
 // page. A click puts it on the mail or takes it off, and the pencil edits the
@@ -25,7 +28,12 @@ export component LabelRow inherits PressSurface {
     callback edit();
 
     private property <length> text-x: root.compact ? 38px : 30px;
-    private property <length> text-width: root.width - self.text-x - (root.compact ? 24px + LayoutMetrics.touch-target : 58px);
+    private property <length> check-x: root.width - (root.compact ? 24px + LayoutMetrics.touch-target : 58px);
+    private property <length> text-width: root.check-x - self.text-x - (key-cap.width > 0px ? key-cap.width + 16px : 0px);
+    // The key that puts it on the message, on computers only: in a narrow
+    // window too, and never on a phone or a tablet.
+    private property <[Shortcut]> keys: Shortcuts.keys-of("label-" + root.label.place);
+    private property <int> key: root.label.place == 0 || PullRefresh.native ? -1 : Shortcuts.first-on(self.keys);
     // The fill is the highlight color in high contrast.
     private property <bool> inverse: ControlMetrics.contrast && root.lit;
 
@@ -43,6 +51,14 @@ export component LabelRow inherits PressSurface {
         colorize: root.label.color;
         image-fit: contain;
         accessible-role: none;
+    }
+    // As a cap, so that it doesn't read as a count.
+    key-cap := HorizontalLayout {
+        x: root.check-x - 8px - self.width;
+        width: self.preferred-width;
+        height: parent.height;
+        alignment: end;
+        if root.key >= 0 : KbdShortcut { keys: root.keys[root.key].keys; lit: root.lit; }
     }
     name := Text {
         x: root.text-x;
@@ -69,7 +85,7 @@ export component LabelRow inherits PressSurface {
         vertical-alignment: center;
     }
     Image {
-        x: root.text-x + root.text-width;
+        x: root.check-x;
         y: (parent.height - self.height) / 2;
         width: 22px;
         height: 22px;
@@ -82,6 +98,9 @@ export component LabelRow inherits PressSurface {
         accessible-role: checkbox;
         accessible-checkable: true;
         accessible-label: MailboxWords.label-name(root.label) + (root.label.account_name == "" ? "" : ", " + root.label.account_name);
+        accessible-description: root.key < 0
+            ? ""
+            : @tr("{}, {}", @tr("Keyboard shortcut"), KeyboardKeys.text(root.keys[root.key].keys));
         accessible-checked: root.label.applied;
         accessible-item-index: root.index;
         accessible-action-default => { root.toggled(); }
