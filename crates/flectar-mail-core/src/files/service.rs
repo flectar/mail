@@ -501,7 +501,7 @@ impl FilesService {
             let account = self.account_id().ok_or("Select an account.")?;
             if action != "transfers" {
                 let id = a.parse::<i64>().map_err(|_| "Invalid operation.")?;
-                let (kind,state,payload,space)=core.files_db.read(move |c|Ok(c.query_row("SELECT action,state,payload_json,space_id FROM operations WHERE id=?1 AND account_id=?2",rusqlite::params![id,account],|r|Ok((r.get::<_,String>(0)?,r.get::<_,String>(1)?,r.get::<_,String>(2)?,r.get::<_,Option<i64>>(3)?)))?)).await.map_err(|e|e.to_string())?;
+                let (kind,state,payload,space,error)=core.files_db.read(move |c|Ok(c.query_row("SELECT action,state,payload_json,space_id,error FROM operations WHERE id=?1 AND account_id=?2",rusqlite::params![id,account],|r|Ok((r.get::<_,String>(0)?,r.get::<_,String>(1)?,r.get::<_,String>(2)?,r.get::<_,Option<i64>>(3)?,r.get::<_,Option<String>>(4)?)))?)).await.map_err(|e|e.to_string())?;
                 if action == "retry-operation" {
                     if state != "queued" {
                         return Err("Only operations that have not contacted the server may be resumed. Inspect uncertain changes and mark them reviewed.".into());
@@ -551,18 +551,15 @@ impl FilesService {
                         return self.listed(core, account).await;
                     }
                 } else {
-                    super::store::finish(
-                        &core.files_db,
-                        id,
-                        if action == "resolve-operation" {
-                            "completed"
-                        } else {
-                            "cancelled"
-                        },
-                        None,
-                    )
-                    .await
-                    .map_err(|e| e.to_string())?;
+                    let (now, why) = match action {
+                        "resolve-operation" => ("completed", None),
+                        // It may have gone through, which the reason says.
+                        _ if state == "uncertain" => ("cancelled", error),
+                        _ => ("cancelled", None),
+                    };
+                    super::store::finish(&core.files_db, id, now, why)
+                        .await
+                        .map_err(|e| e.to_string())?;
                 }
                 let _ = tokio::fs::remove_dir_all(
                     core.paths.files_staging_dir(account).join(id.to_string()),
