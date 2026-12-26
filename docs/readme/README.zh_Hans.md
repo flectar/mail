@@ -428,6 +428,7 @@ Flectar Mail 目前仍在开发中，尚未稳定。预览构建发布在 [GitHu
 
 <p>
   <a href="https://play.google.com/store/apps/details?id=com.flectar.mail"><img src="../../resources/badges/google-play-zh-cn.svg" height="56" alt="去商店下载 Google Play"></a>
+  <a href="https://snapcraft.io/flectar-mail"><img src="../../resources/badges/snap-store.svg" height="56" alt="从 Snap Store 获取"></a>
 </p>
 
 > [!WARNING]
@@ -435,7 +436,7 @@ Flectar Mail 目前仍在开发中，尚未稳定。预览构建发布在 [GitHu
 
 | 平台 | 下载 | 说明 |
 | --- | --- | --- |
-| Linux x64 和 arm64 | AppImage、Debian/Ubuntu `.deb`、Fedora/openSUSE/RHEL 10 `.rpm` 或 Flatpak 包 | 需要支持 Secret Service 的密钥环。Flatpak 为侧载预览版，尚未上架 Flathub。 |
+| Linux x64 和 arm64 | AppImage、Debian/Ubuntu `.deb`、Fedora/openSUSE/RHEL 10 `.rpm`、Flatpak 包或 [snap](https://snapcraft.io/flectar-mail) | 需要支持 Secret Service 的密钥环。Flatpak 为侧载预览版，尚未上架 Flathub。 |
 | Windows x64 和 arm64 | 安装程序 `.exe` 或 ZIP | 预览版未签名 |
 | macOS 14+（Apple 芯片或 Intel） | DMG 或应用程序 ZIP | 使用 Developer ID 签名，并经 Apple 公证 |
 | Android 8.0+（arm64） | [Google Play](https://play.google.com/store/apps/details?id=com.flectar.mail) 或已签名的 APK | 预览版、稳定版与 Google Play 版本共用同一个应用身份。 |
