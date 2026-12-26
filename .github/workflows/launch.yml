@@ -1,0 +1,22 @@
+name: Loading cursor
+on:
+  push:
+    branches: [ci/launch-cursor]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  gnome:
+    name: A start in GNOME Shell
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+      - name: Try it
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir -p out new
+          gh release download v0.1.0-beta.2 -R flectar/mail -p '*linux-x64.rpm' -O out/beta2.rpm
+          gh run download 51915483937 -R flectar/mail -n app -D new && chmod 755 new/flectar-mail
+          bash probe/host.sh new mixed x11 x11beta nox beta
