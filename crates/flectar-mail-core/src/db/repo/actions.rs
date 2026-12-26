@@ -50,6 +50,10 @@ const JMAP_ACCOUNTS: &str = "(SELECT id FROM accounts WHERE mail_protocol = 'jma
 /// SQL for the accounts whose folders are labels.
 const GMAIL_ACCOUNTS: &str = "(SELECT id FROM accounts WHERE mail_protocol = 'gmail')";
 
+/// What an Undo doesn't find when its message isn't where the change had put
+/// it any more.
+pub const MOVED_ON: &str = "the message to move back";
+
 /// Why Empty Trash ends when mail goes to Trash while it waits.
 pub const TRASH_GREW: &str =
     "mail was moved to Trash before it was emptied. Empty Trash again to delete everything in it";
@@ -117,19 +121,21 @@ fn behind_older_sql(account: &str, waits: &str) -> String {
     )
 }
 
-/// SQL over `pending_actions` of the account `?1` at the time `?2`: the action
-/// has nothing to wait for (see [`leaving_trash_sql`] and
+/// SQL over `pending_actions` of `account` at the time `now` (SQL expressions):
+/// the action has nothing to wait for (see [`leaving_trash_sql`] and
 /// [`behind_older_sql`]) but what was queued before it and is due too. That
 /// runs in the same pass, so Empty Trash keeps its place between what was
 /// queued before and after it, and [`claim`] checks how it ended. A move out of
 /// Trash queued after it, as Undo does, has to go first, though.
-fn may_run_sql() -> String {
-    let moves = "(mv.state = 'inflight' OR (mv.state = 'pending' AND (mv.not_before > ?2
-                   OR (mv.created_at, mv.id) > (pending_actions.created_at, pending_actions.id))))";
+fn may_run_sql(account: &str, now: &str) -> String {
+    let moves = format!(
+        "(mv.state = 'inflight' OR (mv.state = 'pending' AND (mv.not_before > {now}
+           OR (mv.created_at, mv.id) > (pending_actions.created_at, pending_actions.id))))"
+    );
     format!(
         "(kind <> 'empty_trash' OR NOT {}) AND NOT {}",
-        leaving_trash_sql("?1", moves),
-        behind_older_sql("?1", "older.not_before > ?2")
+        leaving_trash_sql(account, &moves),
+        behind_older_sql(account, &format!("older.not_before > {now}"))
     )
 }
 
@@ -225,7 +231,7 @@ pub fn due(conn: &Connection, account_id: i64, now: i64, limit: i64) -> Result<V
          WHERE account_id = ?1 AND state = 'pending' AND (not_before IS NULL OR not_before <= ?2)
            AND kind NOT LIKE 'cal!_%' ESCAPE '!' AND {}
          ORDER BY created_at ASC, id ASC LIMIT ?3",
-        may_run_sql()
+        may_run_sql("?1", "?2")
     ))?;
     let rows = stmt
         .query_map(params![account_id, now, limit], from_row)?
@@ -248,7 +254,7 @@ pub fn due_except_send(
          WHERE account_id = ?1 AND state = 'pending' AND (not_before IS NULL OR not_before <= ?2)
            AND kind NOT LIKE 'cal!_%' ESCAPE '!' AND kind <> 'send' AND {}
          ORDER BY created_at ASC, id ASC LIMIT ?3",
-        may_run_sql()
+        may_run_sql("?1", "?2")
     ))?;
     let rows = stmt
         .query_map(params![account_id, now, limit], from_row)?
@@ -326,7 +332,7 @@ pub fn has_due(conn: &Connection, account_id: i64, now: i64) -> Result<bool> {
                    AND (not_before IS NULL OR not_before <= ?2)
                    AND kind NOT LIKE 'cal!_%' ESCAPE '!' AND {}
              )",
-            may_run_sql()
+            may_run_sql("?1", "?2")
         ),
         params![account_id, now],
         |row| row.get(0),
@@ -342,11 +348,35 @@ pub fn has_due_except_send(conn: &Connection, account_id: i64, now: i64) -> Resu
                    AND (not_before IS NULL OR not_before <= ?2)
                    AND kind NOT LIKE 'cal!_%' ESCAPE '!' AND kind <> 'send' AND {}
              )",
-            may_run_sql()
+            may_run_sql("?1", "?2")
         ),
         params![account_id, now],
         |row| row.get(0),
     )?)
+}
+
+/// Whether a mail action is under way, or due in an account that can run it
+/// now. One for later doesn't count, such as a scheduled send, one held for
+/// Flectar Mail Sync or one that waits for its next try, nor does one that
+/// waits for such a one. Nor does one of an account that is offline, needs a
+/// sign-in or was asked to wait by its server: all of these can last for days.
+/// It reads the index of waiting actions one account after another, in the
+/// order written, and costs the same however many are done.
+pub fn any_under_way(conn: &Connection, now: i64) -> Result<bool> {
+    Ok(conn
+        .prepare_cached(&format!(
+            "SELECT EXISTS(
+                 SELECT 1 FROM accounts a
+                 CROSS JOIN pending_actions ON pending_actions.account_id = a.id
+                 WHERE pending_actions.state IN ('pending', 'inflight')
+                   AND kind NOT LIKE 'cal!_%' ESCAPE '!'
+                   AND (pending_actions.state = 'inflight'
+                        OR (a.sync_state = 'idle'
+                            AND (not_before IS NULL OR not_before <= ?1) AND {}))
+             )",
+            may_run_sql("pending_actions.account_id", "?1")
+        ))?
+        .query_row(params![now], |row| row.get(0))?)
 }
 
 pub fn has_due_sends(conn: &Connection, account_id: i64, now: i64) -> Result<bool> {
@@ -380,6 +410,20 @@ pub fn due_calendar(
         .query_map(params![account_id, now, limit], from_row)?
         .collect::<rusqlite::Result<Vec<_>>>()?;
     Ok(rows)
+}
+
+/// The events that the calendar actions not done yet are about.
+pub fn queued_calendar_events(conn: &Connection, account_id: i64) -> Result<HashSet<i64>> {
+    let mut stmt = conn.prepare(
+        "SELECT payload ->> '$.eventId' FROM pending_actions
+         WHERE account_id = ?1 AND state IN ('pending', 'inflight')
+           AND kind LIKE 'cal!_%' ESCAPE '!'",
+    )?;
+    let events = stmt
+        .query_map([account_id], |row| row.get::<_, Option<i64>>(0))?
+        .filter_map(rusqlite::Result::transpose)
+        .collect::<rusqlite::Result<_>>()?;
+    Ok(events)
 }
 
 /// Due actions of the kind `kind` in every account, oldest first.
@@ -801,7 +845,7 @@ pub fn empty_trash_ready(conn: &Connection, account_id: i64, now: i64) -> Result
                  WHERE account_id = ?1 AND state = 'pending' AND kind = 'empty_trash'
                    AND (not_before IS NULL OR not_before <= ?2) AND {}
              )",
-            may_run_sql()
+            may_run_sql("?1", "?2")
         ),
         params![account_id, now],
         |row| row.get(0),
@@ -921,8 +965,9 @@ pub fn queue_send_again(
     conn.execute(
         "UPDATE pending_actions SET state = 'pending', not_before = ?2, attempts = 0,
                 last_error = NULL, finished_at = NULL,
-                payload = CASE WHEN json_extract(payload, '$.jmapImporting') = 1
-                               THEN json_set(?3, '$.jmapImporting', json('true'))
+                payload = CASE WHEN json_extract(payload, '$.jmapImporting') IS NOT NULL
+                               THEN json_set(?3, '$.jmapImporting',
+                                             json_extract(payload, '$.jmapImporting'))
                                ELSE ?3 END
          WHERE id = ?1",
         params![id, not_before, payload.to_string()],
@@ -1350,6 +1395,23 @@ pub fn defer_offline(conn: &Connection, id: i64, retry_at: i64, error: &str) -> 
         "UPDATE pending_actions SET state = 'pending', not_before = ?2, last_error = ?3
          WHERE id = ?1",
         params![id, retry_at, error],
+    )?;
+    Ok(())
+}
+
+/// Make the account's calendar changes that wait because of `error` due at
+/// `now`.
+pub fn expedite_offline_calendar(
+    conn: &Connection,
+    account_id: i64,
+    error: &str,
+    now: i64,
+) -> Result<()> {
+    conn.execute(
+        "UPDATE pending_actions SET not_before = ?3
+         WHERE account_id = ?1 AND state = 'pending' AND kind LIKE 'cal_%'
+           AND last_error = ?2 AND not_before > ?3",
+        params![account_id, error, now],
     )?;
     Ok(())
 }
@@ -2248,6 +2310,79 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn only_what_the_server_gets_now_is_under_way() {
+        let conn = testutil::conn();
+        testutil::seed_account(&conn);
+        let (_, message) = testutil::seed_message(&conn, "sender@test.dev", "Plans", false);
+        let now = now_ms();
+        let week = now + 7 * 24 * 60 * 60 * 1000;
+        let queue = |kind: &str, not_before: Option<i64>| {
+            let payload = serde_json::json!({});
+            enqueue(&conn, 1, kind, Some(message), None, &payload, not_before).unwrap()
+        };
+        let account_is = |state: &str| {
+            conn.execute("UPDATE accounts SET sync_state = ?1", [state])
+                .unwrap();
+        };
+        let busy = || any_under_way(&conn, now).unwrap();
+        assert!(!busy());
+
+        // Scheduled for next week, or held for Flectar Mail Sync, until its
+        // time comes.
+        for later in [week, HELD] {
+            let send = queue("send", Some(later));
+            assert!(!busy());
+            assert!(any_under_way(&conn, later).unwrap());
+            set_state(&conn, send, "inflight", None).unwrap();
+            assert!(busy());
+            set_state(&conn, send, "done", None).unwrap();
+            assert!(!busy());
+        }
+
+        // One that waits for its next try, and one that waits for that one.
+        let read = queue("mark_read", None);
+        assert!(busy());
+        bump_attempt(&conn, read, week, "busy").unwrap();
+        assert!(!busy());
+        let unread = queue("mark_unread", None);
+        assert!(!busy());
+        set_state(&conn, read, "done", None).unwrap();
+        assert!(busy());
+
+        // Due, but its account can't reach the server.
+        for state in ["offline", "needs_reauth", "throttled"] {
+            account_is(state);
+            assert!(!busy(), "{state}");
+        }
+        set_state(&conn, unread, "inflight", None).unwrap();
+        assert!(busy());
+        set_state(&conn, unread, "done", None).unwrap();
+        account_is("idle");
+
+        // An Empty Trash waits for a move out of Trash queued after it. The
+        // move counts while it is due. Once it is for later, neither counts.
+        conn.execute(
+            "INSERT INTO folders (id, account_id, path, role) VALUES (2, 1, 'Trash', 'trash')",
+            [],
+        )
+        .unwrap();
+        let empty = enqueue_empty_trash(&conn, 1, 2).unwrap();
+        assert!(busy());
+        let payload = serde_json::json!({ "srcFolderId": 2 });
+        let moved = enqueue(&conn, 1, "move", Some(message), None, &payload, None).unwrap();
+        assert!(busy());
+        bump_attempt(&conn, moved, week, "busy").unwrap();
+        assert!(!busy());
+        set_state(&conn, moved, "done", None).unwrap();
+        assert!(busy());
+        set_state(&conn, empty, "done", None).unwrap();
+
+        // The calendar's changes never counted.
+        queue("cal_put", None);
+        assert!(!busy());
     }
 
     /// Empty Trash waits for each kind of move out of Trash until it is

@@ -1591,6 +1591,14 @@ async fn moved_with_an_invitation(
 /// A server that turns every search down, as one whose search index broke
 /// does, and opens INBOX with three messages up to UID 44.
 async fn refusing_search_server() -> (u16, tokio::task::JoinHandle<()>) {
+    server_answering_search("NO [SERVERBUG] Internal error occurred", "").await
+}
+
+/// The same server with this answer to each search, after `found`.
+async fn server_answering_search(
+    answer: &'static str,
+    found: &'static str,
+) -> (u16, tokio::task::JoinHandle<()>) {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let port = listener.local_addr().unwrap().port();
     let server = tokio::spawn(async move {
@@ -1608,7 +1616,7 @@ async fn refusing_search_server() -> (u16, tokio::task::JoinHandle<()>) {
                     "* 3 EXISTS\r\n* OK [UIDVALIDITY 7] valid\r\n* OK [UIDNEXT 45] next\r\n{tag} OK selected\r\n"
                 ),
                 "UID" if fields[2] == "SEARCH" => {
-                    format!("{tag} NO [SERVERBUG] Internal error occurred\r\n")
+                    format!("{found}{tag} {answer}\r\n")
                 }
                 "LOGOUT" => {
                     stream
@@ -1674,6 +1682,77 @@ async fn a_refused_search_removes_no_mail() {
             "{result:?}"
         );
     }
+    imap::logout(session).await;
+    server.await.unwrap();
+}
+
+/// Another device deletes two drafts, or edits them, which gives them new UIDs.
+/// The one written on here stays, as a draft of this device alone, unless it is
+/// in Trash.
+#[tokio::test]
+async fn a_draft_written_on_here_outlives_its_copy_on_the_server() {
+    for thrown_away in [false, true] {
+        a_draft_loses_its_copy(thrown_away).await;
+    }
+}
+
+async fn a_draft_loses_its_copy(thrown_away: bool) {
+    let (port, server) = server_answering_search("OK searched", "* SEARCH 44\r\n").await;
+    let (_dir, ctx, config, mut folder) = deleted_mail_context(port).await;
+    folder.backfill_cursor = Some(1);
+    let headers = [42, 43, 44].map(|uid| deletion_header(uid, false));
+    let insert = NewHeaders::Insert;
+    store_headers(&ctx, &config, &folder, headers.into(), None, insert)
+        .await
+        .unwrap();
+    let folder_id = folder.id;
+    let written = ctx
+        .db
+        .write(move |conn| {
+            conn.execute("UPDATE messages SET is_draft = 1", [])?;
+            if thrown_away {
+                conn.execute("UPDATE folders SET role = 'trash'", [])?;
+            }
+            let written = repo::messages::by_folder_uid(conn, folder_id, 42)?
+                .unwrap()
+                .id;
+            conn.execute(
+                "INSERT INTO drafts_meta (message_id) VALUES (?1)",
+                [written],
+            )?;
+            // It was in another folder once.
+            let from = serde_json::json!({"srcUid": 7});
+            let id = repo::actions::enqueue(conn, 1, "move", Some(written), None, &from, None)?;
+            repo::actions::set_state(conn, id, "done", None)?;
+            Ok(written)
+        })
+        .await
+        .unwrap();
+    let mut session = connect(&ctx, &config).await.unwrap();
+    imap::select(&mut session, "INBOX").await.unwrap();
+    reconcile_mailbox(&ctx, &config, &mut session, &folder)
+        .await
+        .unwrap();
+    let kept = ctx.db.read(|conn| {
+        let mut stmt =
+            conn.prepare("SELECT id, uid, message_id IS NULL FROM messages ORDER BY id")?;
+        let rows = stmt.query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))?;
+        Ok(rows.collect::<rusqlite::Result<Vec<(i64, Option<i64>, bool)>>>()?)
+    });
+    let kept = kept.await.unwrap();
+    if thrown_away {
+        assert_eq!(kept.len(), 1, "{kept:?}");
+    } else {
+        assert_eq!(kept.len(), 2, "{kept:?}");
+        assert_eq!(kept[0], (written, None, true));
+    }
+    assert_eq!(kept.last().unwrap().1, Some(44));
+    assert_eq!(
+        crate::sync::is_local_only_draft(&ctx, written)
+            .await
+            .unwrap(),
+        !thrown_away
+    );
     imap::logout(session).await;
     server.await.unwrap();
 }

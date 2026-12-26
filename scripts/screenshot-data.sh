@@ -22,16 +22,6 @@ sed \
   -e 's/#EEF2F6/#2C343E/g' \
   "$pdf_preview_light" > "$pdf_preview_dark"
 
-# A path as this system's own programs take it. Git's shell on Windows names
-# files its own way.
-native_path() {
-  if command -v cygpath >/dev/null 2>&1; then
-    cygpath -m "$1"
-  else
-    printf '%s\n' "$1"
-  fi
-}
-
 # Fetch the icon of every sender in the fixture into the directory $1, as the
 # app shows them. Further arguments are cargo's, such as a look's feature, so
 # that this builds what the script builds next.
@@ -41,14 +31,13 @@ fetch_sender_favicons() {
   local addresses=()
   local address
   while IFS= read -r address; do
-    # jq ends its lines as the system does.
-    addresses+=("${address%$'\r'}")
+    addresses+=("$address")
   done < <(
     jq -r '[.selected_address, (.emails[].address), (.thread_messages[]? | select(.outgoing | not) | .address)] | unique[]' "$fixture"
   )
   # Written so that no further argument is none in an old bash too.
   cargo run --quiet ${1+"$@"} --example generate-screenshot-favicons -- \
-    "$(native_path "$directory")" "${addresses[@]}"
+    "$directory" "${addresses[@]}"
 }
 
 prepare_data() {

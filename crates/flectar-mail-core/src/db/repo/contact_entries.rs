@@ -2130,7 +2130,7 @@ mod tests {
         a.name = "Unsynced".into();
         edit(&conn, &a);
         let clean = import(&conn, book, "clean", "");
-        carddav::retain_addressbooks(&conn, 1, &Default::default()).unwrap();
+        carddav::retain_addressbooks(&conn, 1, &Default::default(), &[]).unwrap();
         assert!(carddav::pending_uploads(&conn, 1).unwrap().is_empty());
         let record = contacts::get_record(&conn, a.id).unwrap().unwrap();
         assert!(record.details.read_only);

@@ -13,7 +13,9 @@ pub(super) use permission::set_permissions;
 
 use super::*;
 use crate::mail_work::UndoableBatch;
-use flectar_mail_core::models::QueueSendResult;
+use flectar_mail_core::{
+    db::repo, error::CoreError, events::ChangeFailure, models::QueueSendResult,
+};
 use i_slint_core::window::WindowInner;
 
 /// How long "Message sent." stays.
@@ -77,6 +79,8 @@ enum Shown {
     Permission(Request),
     /// An action on a lot of mail still runs.
     Working,
+    /// A draft is on its way from the server.
+    Loading,
     /// The server didn't make a change.
     Failed,
     /// News with nothing to take back.
@@ -179,6 +183,7 @@ pub(super) fn tell_refusals(app: &AppWindow, acted: &crate::mail::Acted) {
         crate::mail::Acted::Done { partly: false, .. } => {}
         crate::mail::Acted::Done { partly: true, .. } => partly_allowed(app),
         crate::mail::Acted::NotAllowed => not_allowed(app),
+        crate::mail::Acted::NoArchive(address) => warn(app, no_archive(address)),
     }
 }
 
@@ -283,7 +288,8 @@ pub(super) fn ruled(app: &AppWindow, run: flectar_mail_core::rules::RuleRun) {
         } else if run.refused > 0 {
             app.global::<Notice>().set_note(partly_allowed_message());
         } else if let Some(error) = &run.failure {
-            let failed = failure_message(&error.to_string());
+            let words = shown_words(&error.to_string());
+            let failed = UiMessage::detail("Message action failed: {}", words);
             app.global::<Notice>().set_note(failed);
         }
     });
@@ -302,6 +308,17 @@ pub(super) fn not_allowed(app: &AppWindow) {
         app,
         UiMessage::plain("You don't have permission to change this mail."),
     );
+}
+
+/// Why mail wasn't archived in the account `address`, which has no folder for
+/// it. The name is the one the app looks for, whatever the language.
+pub(super) fn no_archive(address: &str) -> UiMessage {
+    let [name, ..] = flectar_mail_core::models::roles::ARCHIVE_NAMES;
+    UiMessage::arguments(
+        "{} has no archive folder. To archive mail, create a folder named “{}” there.",
+        address,
+        name,
+    )
 }
 
 /// [`not_allowed`] for a part of the mail, where the rest has nothing to take
@@ -329,7 +346,7 @@ pub(super) fn changes_failed(app: &AppWindow, changes: startup::FailedChanges) {
         {
             let mut failed = undo.failed.borrow_mut();
             failed.action_ids.extend(changes.action_ids);
-            failed.error = changes.error;
+            failed.why = changes.why;
         }
         let shown = undo.shown.borrow().clone();
         match shown {
@@ -347,12 +364,52 @@ pub(super) fn changes_failed(app: &AppWindow, changes: startup::FailedChanges) {
     });
 }
 
-/// Why changes failed, mostly in the server's own words, so without the
-/// characters that would change how the rest of the text reads.
-fn failure_message(error: &str) -> UiMessage {
-    let error = flectar_mail_core::mime::without_bidi_controls(error);
-    let error = error.replace(char::is_control, " ");
-    UiMessage::detail("Message action failed: {}", error)
+/// The most characters of a server's words that show, as many as of an AI
+/// server's answer.
+const MAX_WORDS: usize = 400;
+
+/// Words from elsewhere, without the characters that would change how the
+/// rest of the text reads.
+fn shown_words(words: &str) -> String {
+    let words = flectar_mail_core::mime::without_bidi_controls(words);
+    let mut words = words.replace(char::is_control, " ");
+    if let Some((end, _)) = words.char_indices().nth(MAX_WORDS) {
+        words.truncate(end);
+        words.push('…');
+    }
+    words
+}
+
+/// Why changes failed.
+fn failure_message(why: &ChangeFailure) -> UiMessage {
+    match why {
+        ChangeFailure::Said(words) => UiMessage::detail(
+            "The mail server didn't make the change. It said: {}",
+            shown_words(words),
+        ),
+        ChangeFailure::Unsaid => UiMessage::plain("The mail server didn't make the change."),
+        ChangeFailure::Unanswered => UiMessage::plain(
+            "The mail server didn't answer, so the change may not have been made. Try again later.",
+        ),
+        ChangeFailure::MovedOn => moved_on_message(),
+        ChangeFailure::TrashGrew => UiMessage::plain(
+            "Trash wasn't emptied, because mail was moved there in the meantime. Empty Trash again to delete everything in it.",
+        ),
+    }
+}
+
+fn moved_on_message() -> UiMessage {
+    UiMessage::plain("Could not undo. The mail was moved or deleted in the meantime.")
+}
+
+/// Why Undo took back nothing, or not all of it.
+fn not_undone(error: &CoreError) -> UiMessage {
+    match error {
+        CoreError::NotFound(what) if what == repo::actions::MOVED_ON => moved_on_message(),
+        // The folders let only a part of the mail go back.
+        CoreError::NotAllowed(_) => partly_allowed_message(),
+        error => UiMessage::detail("Could not undo: {}", error),
+    }
 }
 
 /// An action on a lot of mail starts: the notice says so if it takes a while.
@@ -376,6 +433,29 @@ pub(super) fn worked() {
         undo.working.stop();
         let shown = undo.shown.borrow().clone();
         if shown == Some(Shown::Working) {
+            undo.hide_notice();
+        }
+    });
+}
+
+/// A draft comes from the server, to open once it is here.
+pub(super) fn loading(app: &AppWindow) {
+    with_undo(|undo| {
+        undo.show(
+            app,
+            Shown::Loading,
+            UiMessage::plain("Loading message…"),
+            "",
+            None,
+        );
+    });
+}
+
+/// That draft is here, or it can't be had.
+pub(super) fn loaded() {
+    with_undo(|undo| {
+        let shown = undo.shown.borrow().clone();
+        if shown == Some(Shown::Loading) {
             undo.hide_notice();
         }
     });
@@ -552,7 +632,7 @@ impl Undo {
 
     /// Say why changes failed, in a notice of its own.
     fn show_failure(self: &Rc<Self>, app: &AppWindow) {
-        let message = failure_message(&self.failed.borrow().error);
+        let message = failure_message(&self.failed.borrow().why);
         self.show(app, Shown::Failed, message, "", None);
         self.untold.set(false);
     }
@@ -560,7 +640,7 @@ impl Undo {
     /// Say it in the second line of the notice that shows, which then stays
     /// until the user closes it.
     fn note_failure(&self, app: &AppWindow) {
-        let message = failure_message(&self.failed.borrow().error);
+        let message = failure_message(&self.failed.borrow().why);
         app.global::<Notice>().set_note(message);
         self.hide.stop();
         self.untold.set(false);
@@ -670,7 +750,10 @@ impl Undo {
             return;
         };
         // The mail list follows the core's update of the mail put back.
-        self.take_back(app, async move { core.undo_actions(action_ids).await });
+        self.take_back(app, async move {
+            let undone = core.undo_actions(action_ids).await;
+            undone.map_err(|error| not_undone(&error))
+        });
     }
 
     fn undo_block(self: &Rc<Self>, app: &AppWindow, address: String, action_ids: Vec<i64>) {
@@ -678,12 +761,17 @@ impl Undo {
             return;
         };
         if let Err(error) = self.runtime.block_on(core.unblock_sender(&address)) {
-            self.taken_back(self.serial.get(), Err(error));
+            let message = UiMessage::detail("Could not undo: {}", error);
+            self.taken_back(self.serial.get(), Err(message));
             return;
         }
         crate::block_sender::unblocked(&address);
         self.take_back(app, async move {
-            Ok(action_ids.is_empty() || core.undo_actions(action_ids).await?)
+            if action_ids.is_empty() {
+                return Ok(true);
+            }
+            let undone = core.undo_actions(action_ids).await;
+            undone.map_err(|error| not_undone(&error))
         });
     }
 
@@ -699,7 +787,7 @@ impl Undo {
         let core = core.file_core();
         self.take_back(app, async move {
             let undone = core.undo_ignore(done).await;
-            undone.map(|()| true).map_err(|error| error.to_string())
+            undone.map(|()| true).map_err(|error| not_undone(&error))
         });
     }
 
@@ -708,7 +796,7 @@ impl Undo {
     fn take_back(
         self: &Rc<Self>,
         app: &AppWindow,
-        undo: impl Future<Output = Result<bool, String>> + Send + 'static,
+        undo: impl Future<Output = Result<bool, UiMessage>> + Send + 'static,
     ) {
         self.hide.stop();
         app.global::<Notice>().set_action("".into());
@@ -722,7 +810,7 @@ impl Undo {
     }
 
     /// What the notice `serial` told of is taken back, or could not be.
-    fn taken_back(self: &Rc<Self>, serial: u64, result: Result<bool, String>) {
+    fn taken_back(self: &Rc<Self>, serial: u64, result: Result<bool, UiMessage>) {
         let Some(app) = self.app.upgrade() else {
             return;
         };
@@ -735,7 +823,7 @@ impl Undo {
                 return;
             }
             Ok(false) => UiMessage::plain("This can no longer be undone."),
-            Err(error) => UiMessage::detail("Could not undo: {}", error),
+            Err(message) => message,
         };
         self.show(&app, Shown::Note, message, "", Some(ANSWER_NOTICE_FOR));
     }

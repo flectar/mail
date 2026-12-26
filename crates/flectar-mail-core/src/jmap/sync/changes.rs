@@ -5,7 +5,8 @@
 //! each how it went (RFC 8620 section 5.3). So what waits goes out together:
 //! the keywords in one call and the mailboxes in the next, as a server can
 //! refuse the one and make the other. Mail to delete for good goes after that,
-//! as many messages at once.
+//! as many messages at once. What the server refuses, though perhaps only for
+//! another message of the call, goes again at once in a call of its own.
 
 use super::*;
 use crate::db::repo::actions::{PendingAction, files_mail, marks_mail};
@@ -126,7 +127,7 @@ pub(super) async fn send(
     for mail in parts(std::mem::take(&mut plan.changed)) {
         let mail = claim(ctx, mail).await?;
         went_on |= !mail.is_empty();
-        change(ctx, account_id, c, mail).await?;
+        change(ctx, account_id, c, mail, ends).await?;
         if Instant::now() >= ends {
             return Ok(went_on);
         }
@@ -139,7 +140,7 @@ pub(super) async fn send(
         went_on |= mail.len() < planned;
         let mail = claim(ctx, mail).await?;
         went_on |= !mail.is_empty();
-        delete(ctx, account_id, c, mail).await?;
+        delete(ctx, account_id, c, mail, ends).await?;
         if Instant::now() >= ends {
             return Ok(went_on);
         }
@@ -157,6 +158,9 @@ struct Outcome {
     gone: Vec<PendingAction>,
     /// What the server didn't do, by whether it refused it and its reason.
     failed: BTreeMap<(bool, String), (CoreError, Vec<PendingAction>)>,
+    /// What the server refused, though perhaps only for another Email of the
+    /// call (see [`Unchanged::Unclear`]).
+    unclear: Vec<(Changed, CoreError)>,
 }
 
 impl Outcome {
@@ -196,10 +200,25 @@ impl Outcome {
                 {
                     in_parts.push(Changed { id, actions });
                 }
-                Err(error) => self.fail(actions, not_changed(error, alone)),
+                Err(error) => match Unchanged::read(error, alone) {
+                    Unchanged::Itself(error) => self.fail(actions, error),
+                    Unchanged::Unclear(error) => {
+                        self.unclear.push((Changed { id, actions }, error));
+                    }
+                },
             }
         }
         changed
+    }
+
+    /// Notes where the server has the mail it `moved`, as its Email/get says.
+    fn filed(&mut self, answer: Answer, moved: &HashSet<String>) {
+        let there = methods::objects(answer, "Email/get").unwrap_or_default();
+        self.there.extend(there.iter().filter_map(|email| {
+            let id = email["id"].as_str().filter(|id| moved.contains(*id))?;
+            let mailboxes = email["mailboxIds"].as_object()?;
+            Some((id.to_owned(), mailboxes.keys().cloned().collect()))
+        }));
     }
 
     fn fail(&mut self, actions: Vec<PendingAction>, error: CoreError) {
@@ -211,9 +230,18 @@ impl Outcome {
         }
     }
 
+    /// Whether something failed that the server didn't refuse, as when it is
+    /// busy. It is asked for no more then until the next try.
+    fn has_trouble(&self) -> bool {
+        self.failed.keys().any(|(refused, _)| !refused)
+    }
+
     /// Ends the actions as they went, and shows the mail that way. Returns an
     /// error that ends the pass.
-    async fn settle(self, ctx: &SyncCtx, account_id: i64, c: &ConnectedClient) -> Result<()> {
+    async fn settle(mut self, ctx: &SyncCtx, account_id: i64, c: &ConnectedClient) -> Result<()> {
+        for (mail, error) in std::mem::take(&mut self.unclear) {
+            self.fail(mail.actions, Unchanged::Unclear(error).into_error());
+        }
         let ended = self.done.iter().chain(&self.gone).map(|action| action.id);
         note_each(ctx, &ended.collect::<Vec<_>>(), |conn, id| {
             repo::actions::set_state(conn, id, "done", None)
@@ -236,6 +264,7 @@ async fn change(
     account_id: i64,
     c: &ConnectedClient,
     mail: Vec<Changed>,
+    ends: Instant,
 ) -> Result<()> {
     let (mut marks, mut moves) = (Vec::new(), Vec::new());
     for Changed { id, actions } in mail {
@@ -270,23 +299,16 @@ async fn change(
         Err(error) => outcome.fail(actions_of(std::mem::take(&mut moves)), error),
     }
 
-    let set = |update: Value| {
-        (
-            "Email/set",
-            json!({"accountId": c.account_id, "update": update}),
-        )
-    };
     let mut calls = Vec::new();
     if !marks.is_empty() {
         let keywords = marks
             .iter()
             .map(|mail| (&*mail.id, keywords(&mail.actions)));
-        calls.push(set(keywords.collect()));
+        calls.push(set(c, keywords.collect()));
     }
     if !moves.is_empty() {
         let ids = moves.iter().map(|mail| &*mail.id).collect::<Vec<_>>();
-        let get = json!({"accountId": c.account_id, "ids": ids, "properties": ["mailboxIds"]});
-        calls.extend([set(updates.into()), ("Email/get", get)]);
+        calls.extend([set(c, json!(updates)), mailboxes_of(c, &ids)]);
     }
     if calls.is_empty() {
         return outcome.settle(ctx, account_id, c).await;
@@ -303,15 +325,7 @@ async fn change(
             if !moves.is_empty() {
                 let moved = outcome.note(answer(), moves, None);
                 // They went through, whether or not the server says more.
-                let there = methods::objects(answer(), "Email/get").unwrap_or_default();
-                outcome.there = there
-                    .iter()
-                    .filter_map(|email| {
-                        let id = email["id"].as_str().filter(|id| moved.contains(*id))?;
-                        let mailboxes = email["mailboxIds"].as_object()?;
-                        Some((id.to_owned(), mailboxes.keys().cloned().collect()))
-                    })
-                    .collect();
+                outcome.filed(answer(), &moved);
             }
         }
         Err(error) => {
@@ -320,7 +334,20 @@ async fn change(
         }
     }
     mark_in_parts(c, refused, &mut outcome).await;
+    change_one_by_one(c, &updates, ends, &mut outcome).await;
     outcome.settle(ctx, account_id, c).await
+}
+
+/// The call that makes the changes `update`, each under its Email's id.
+fn set(c: &ConnectedClient, update: Value) -> (&'static str, Value) {
+    let set = json!({"accountId": c.account_id, "update": update});
+    ("Email/set", set)
+}
+
+/// The call that asks where the Emails `ids` are.
+fn mailboxes_of(c: &ConnectedClient, ids: &[&str]) -> (&'static str, Value) {
+    let get = json!({"accountId": c.account_id, "ids": ids, "properties": ["mailboxIds"]});
+    ("Email/get", get)
 }
 
 /// Whether an Email that the server didn't change can be refused for one of
@@ -382,11 +409,7 @@ async fn mark_in_parts(c: &ConnectedClient, refused: Vec<Changed>, outcome: &mut
     }
     let calls = parts.iter().map(|part| {
         let update = part.iter().map(|mail| (&*mail.id, keywords(&mail.actions)));
-        let update = update.collect::<Value>();
-        (
-            "Email/set",
-            json!({"accountId": c.account_id, "update": update}),
-        )
+        set(c, update.collect())
     });
     let using = [client::CORE_CAPABILITY, client::MAIL_CAPABILITY];
     match c.calls(&using, calls.collect()).await {
@@ -396,6 +419,79 @@ async fn mark_in_parts(c: &ConnectedClient, refused: Vec<Changed>, outcome: &mut
             }
         }
         Err(error) => outcome.fail(actions_of(refused), client::map_error(error)),
+    }
+}
+
+/// Sends the changes of `outcome` that are unclear again at once, each in a
+/// call of its own, so that the server tells of each what is wrong with it
+/// (#1601). One request has as many of these calls as the server takes. There
+/// are more requests until `ends`, or until something other than a refusal
+/// comes back, as from a server that is busy. What is left goes again later.
+///
+/// The server made none of these changes, and each says how the mail is to be,
+/// not what to do to it, so making one twice comes to the same. `moves` has
+/// the new mailboxes of the mail that is filed elsewhere.
+async fn change_one_by_one(
+    c: &ConnectedClient,
+    moves: &serde_json::Map<String, Value>,
+    ends: Instant,
+    outcome: &mut Outcome,
+) {
+    // A request that moves mail also asks where it is then.
+    let most = c.calls_per_request().saturating_sub(1).max(1);
+    let using = [client::CORE_CAPABILITY, client::MAIL_CAPABILITY];
+    let mut unclear = std::mem::take(&mut outcome.unclear);
+    let mut went_out = false;
+    while !unclear.is_empty() && !outcome.has_trouble() && !(went_out && Instant::now() >= ends) {
+        let rest = unclear.split_off(most.min(unclear.len()));
+        let some = std::mem::replace(&mut unclear, rest);
+        let some = some.into_iter().map(|(mail, _)| mail).collect::<Vec<_>>();
+        let is_move = |mail: &Changed| files_mail(&mail.actions[0].kind);
+        let mut calls = some
+            .iter()
+            .map(|mail| {
+                let change = if is_move(mail) {
+                    moves[&mail.id].clone()
+                } else {
+                    keywords(&mail.actions)
+                };
+                set(c, json!({ &*mail.id: change }))
+            })
+            .collect::<Vec<_>>();
+        let moving = some.iter().filter(|mail| is_move(mail));
+        let moving = moving.map(|mail| &*mail.id).collect::<Vec<_>>();
+        if !moving.is_empty() {
+            calls.push(mailboxes_of(c, &moving));
+        }
+        match c.calls(&using, calls).await {
+            Ok(answers) => {
+                let mut answers = answers.into_iter();
+                let mut moved = HashSet::new();
+                for mut mail in some {
+                    let answer = answers.next().expect("calls answers every call");
+                    count_again(&mut mail.actions);
+                    let moves = is_move(&mail);
+                    let changed = outcome.note(answer, vec![mail], None);
+                    if moves {
+                        moved.extend(changed);
+                    }
+                }
+                if let Some(answer) = answers.next() {
+                    outcome.filed(answer, &moved);
+                }
+            }
+            Err(error) => outcome.fail(actions_of(some), client::map_error(error)),
+        }
+        went_out = true;
+    }
+    outcome.unclear = unclear;
+}
+
+/// Counts that `actions` went out a second time in this try, so that what the
+/// server keeps refusing ends sooner.
+fn count_again(actions: &mut [PendingAction]) {
+    for action in actions {
+        action.attempts += 1;
     }
 }
 
@@ -499,6 +595,7 @@ async fn delete(
     account_id: i64,
     c: &ConnectedClient,
     mail: Vec<Changed>,
+    ends: Instant,
 ) -> Result<()> {
     if mail.is_empty() {
         return Ok(());
@@ -507,17 +604,44 @@ async fn delete(
     let deletions = mail.iter().flat_map(|mail| mail.actions.iter().cloned());
     let deletions = deletions.collect::<Vec<_>>();
     let emptied = thrown_away_mailboxes(ctx, account_id).await?;
-    let (kept, mut refused) = match purge_emails(ctx, c, &deletions, &ids, &emptied).await {
+    let (mut kept, mut refused) = match purge_emails(ctx, c, &deletions, &ids, &emptied).await {
         Ok(purged) => purged,
         Err(error) => return failed(ctx, account_id, c, &deletions, error).await,
     };
+    // As in `change_one_by_one`.
+    let unclear = ids.into_iter();
+    let unclear = unclear.filter(|id| matches!(refused.get(id), Some(Unchanged::Unclear(_))));
+    let unclear = unclear.collect::<Vec<_>>();
+    let mut again = HashSet::new();
+    for some in unclear.chunks(c.calls_per_request()) {
+        let trouble = refused.values().any(Unchanged::is_trouble);
+        if trouble || (!again.is_empty() && Instant::now() >= ends) {
+            break;
+        }
+        match purge_one_by_one(ctx, c, &deletions, some, &emptied).await {
+            Ok((elsewhere, unchanged)) => {
+                refused.retain(|id, _| !some.contains(id));
+                refused.extend(unchanged);
+                kept.extend(elsewhere);
+                again.extend(some);
+            }
+            // The rest goes again later as well.
+            Err(error) => {
+                refused.insert(some[0].clone(), Unchanged::Itself(error));
+                break;
+            }
+        }
+    }
     let kept = refile(ctx, account_id, kept).await?;
     let filed = filed_since(ctx, &deletions).await?;
     let mut outcome = Outcome::default();
-    for Changed { id, actions } in mail {
+    for Changed { id, mut actions } in mail {
         let message = actions[0].message_id.unwrap_or_default();
-        if let Some(error) = refused.remove(&id) {
-            outcome.fail(actions, error);
+        if let Some(unchanged) = refused.remove(&id) {
+            if again.contains(&id) {
+                count_again(&mut actions);
+            }
+            outcome.fail(actions, unchanged.into_error());
         } else if kept.contains(&message) || filed.contains_key(&message) {
             outcome.done.extend(actions);
         } else {
