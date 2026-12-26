@@ -886,6 +886,7 @@ export global EmailReader {
     callback retry-body(int);
     callback retry-images();
     in-out property <int> failed-images;
+    in-out property <int> limited-images;
     pure callback link-at(float, float) -> string;
     // What the link at a point shows.
     pure callback link-text-at(float, float) -> string;
@@ -901,6 +902,9 @@ export global EmailReader {
     // The attachment the image at a point shows, as its id, or "" when no
     // image of the message's own is there.
     pure callback image-at(float, float) -> string;
+    // The web address of the image at a point that was loaded and can't be
+    // shown, or "" when none is there.
+    pure callback missing-image-url-at(float, float) -> string;
     // A name and address as one mailbox, quoted as a header would quote it.
     pure callback mailbox-text(string, string) -> string;
     callback command(string);
@@ -922,6 +926,8 @@ export global EmailReader {
     in-out property <string> context-link-text;
     // The attachment the image under the body's menu shows.
     in-out property <string> context-image;
+    // The address of the one it can't show.
+    in-out property <string> context-image-url;
     in-out property <string> query;
     in-out property <string> find-status;
     in-out property <string> notice;

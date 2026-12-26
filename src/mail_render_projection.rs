@@ -156,6 +156,7 @@ pub(super) fn clear_reader_projection(host: &ReaderRef) {
     reader.set_context_link("".into());
     reader.set_width_ratio(1.0);
     reader.set_failed_images(0);
+    reader.set_limited_images(0);
     reader.set_items(ModelRc::default());
     reader.set_images(ModelRc::default());
     reader.set_selection_start(Default::default());
@@ -500,7 +501,9 @@ pub(super) fn apply_email(
         }
         publish_reader_items(host, &renderer);
         reader.set_images(ModelRc::new(VecModel::from(renderer.image_placeholders())));
-        reader.set_failed_images(renderer.failed_images());
+        let missing_images = renderer.missing_image_counts();
+        reader.set_failed_images(missing_images.failed);
+        reader.set_limited_images(missing_images.limited);
         reader.set_notice(renderer.notice.clone().unwrap_or_default().into());
         reader.set_revision(renderer.metadata_revision as i32);
         drop(renderer);
@@ -672,7 +675,9 @@ pub(super) fn sync_reader_metadata(host: &ReaderRef, renderer: &Rc<RefCell<GpuEm
         return;
     }
     reader.set_revision(renderer.metadata_revision as i32);
-    reader.set_failed_images(renderer.failed_images());
+    let missing_images = renderer.missing_image_counts();
+    reader.set_failed_images(missing_images.failed);
+    reader.set_limited_images(missing_images.limited);
     publish_reader_items(host, &renderer);
     reader.set_images(ModelRc::new(VecModel::from(renderer.image_placeholders())));
     if let Some(notice) = &renderer.notice {
