@@ -215,7 +215,7 @@ send input, scrolled at the press and again at the release.
 
 `0017-wayland-when-a-scroll-event-happened.patch` passes on the time that Wayland
 gives with a scroll event. Slint's glide after a swipe on a touchpad starts at
-the speed of the fingers, and takes it from these times (slint-winit's patch 0031
+the speed of the fingers, and takes it from these times (slint-winit's patch 0033
 and slint-core's patch 0032). Upstream has no such field.
 
 `0018-wayland-start-a-swipe-after-the-wheel.patch` keeps a step of the wheel out
