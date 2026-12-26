@@ -51,6 +51,9 @@ thread_local! {
     static OPEN: PerReader<Open> = const { PerReader::new() };
     /// Messages shown translated in this session.
     static SHOWN: RefCell<HashMap<i64, Shown>> = RefCell::new(HashMap::new());
+    /// Bumped as [`forget_messages`] empties them, so that a translation
+    /// asked for before goes nowhere.
+    static FORGOTTEN: Cell<u64> = const { Cell::new(0) };
     /// The app's language, as `apply_language` chose it, and whether the user
     /// chose it rather than the system.
     static APP_LANGUAGE: RefCell<(String, bool)> = RefCell::new(("en".to_owned(), false));
@@ -146,6 +149,12 @@ pub(super) fn language_changed(app: &AppWindow, language: &str, chosen: bool) {
 /// The translated body of a message shown translated, for the reader.
 pub(super) fn shown_html(message_id: i64) -> Option<String> {
     SHOWN.with_borrow(|shown| shown.get(&message_id).map(|shown| shown.html.clone()))
+}
+
+/// Every message was deleted, and new ones get their numbers.
+pub(super) fn forget_messages() {
+    FORGOTTEN.set(FORGOTTEN.get() + 1);
+    SHOWN.take();
 }
 
 /// The message a reader's bar is about.
@@ -294,9 +303,14 @@ fn translate(reader: &ReaderRef, message_id: i64, asked: bool) {
         }
         let weak = env.app.clone();
         let languages = reader_languages();
+        let forgotten = FORGOTTEN.get();
         env.runtime.spawn(async move {
             let result = core.translate_message(message_id, languages).await;
-            let _ = weak.upgrade_in_event_loop(move |_| shown(key, message_id, result));
+            let _ = weak.upgrade_in_event_loop(move |_| {
+                if FORGOTTEN.get() == forgotten {
+                    shown(key, message_id, result);
+                }
+            });
         });
     });
 }
@@ -566,7 +580,7 @@ fn project_targets(app: &AppWindow, targets: Vec<(String, String)>) {
     ui.set_target_index(i32::try_from(index).unwrap_or(0));
 }
 
-fn refresh() {
+pub(super) fn refresh() {
     ENV.with_borrow(|env| {
         let Some(env) = env else { return };
         let Some(core) = core(&env.state) else { return };

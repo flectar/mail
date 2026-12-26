@@ -4,7 +4,8 @@ mod test_core;
 use flectar_mail_core::Core;
 use flectar_mail_core::config::Paths;
 use flectar_mail_core::models::{
-    ActionKind, ActionTarget, Address, DraftAttachmentIn, PerformActionArgs, SaveDraftArgs, View,
+    ActionKind, ActionParams, ActionTarget, Address, ArchiveFrom, DraftAttachmentIn,
+    PerformActionArgs, SaveDraftArgs, View,
 };
 
 async fn setup() -> (tempfile::TempDir, Core) {
@@ -240,7 +241,10 @@ async fn archive_and_trash_remove_local_drafts_from_the_drafts_view() {
     core.perform_action(PerformActionArgs {
         kind: ActionKind::Archive,
         target: ActionTarget::Threads(vec![thread_id]),
-        params: None,
+        params: Some(ActionParams {
+            archive_from: ArchiveFrom::Drafts,
+            ..Default::default()
+        }),
     })
     .await
     .unwrap();

@@ -25,8 +25,8 @@ use super::task::QueuedOccurrence;
 use super::{DavResponse, Transport};
 
 /// Push the changes routed to one connection. Keep the first failure for
-/// Settings and leave failed rows pending. Only a lost connection or the
-/// need to sign in again stops the rest of the cycle.
+/// Settings and leave failed rows pending. Only a lost connection, a server
+/// that asks to wait or the need to sign in again stops the rest of the cycle.
 pub async fn push_routed(
     db: &Db,
     bus: &EventBus,
@@ -39,7 +39,11 @@ pub async fn push_routed(
     for push in pushes {
         match push_row(db, bus, t, account_id, self_email, push).await {
             Ok(()) => synced.changed = true,
-            Err(error @ (CoreError::NeedsReauth | CoreError::Offline)) => return Err(error),
+            Err(
+                error @ (CoreError::NeedsReauth
+                | CoreError::Offline
+                | CoreError::RateLimited { .. }),
+            ) => return Err(error),
             Err(error) => {
                 tracing::warn!(
                     event_id = push.row.event.id,

@@ -167,7 +167,7 @@ impl Controller {
                 Err(error) => {
                     undo::tell(
                         &app,
-                        UiMessage::detail("Could not read the contacts file: {}", error),
+                        UiMessage::failed("Could not read the contacts file: {}", error),
                     );
                     return;
                 }
@@ -219,7 +219,7 @@ impl Controller {
                     UiMessage::detail("Imported {} contacts.", outcome.added + outcome.merged)
                 }
                 Ok(_) => UiMessage::plain("No new contacts to import."),
-                Err(error) => UiMessage::detail("Could not import contacts: {}", error),
+                Err(error) => UiMessage::failed("Could not import contacts: {}", error),
             };
             undo::tell(&app, message);
         });
@@ -278,7 +278,7 @@ impl Controller {
                 Ok(Some(0)) => undo::tell(&app, UiMessage::plain("No saved contacts to export.")),
                 Ok(Some(count)) => undo::tell(&app, UiMessage::detail("Exported {} contacts.", count)),
                 Ok(None) => {}
-                Err(error) => undo::tell(&app, UiMessage::detail("Could not export contacts: {}", error)),
+                Err(error) => undo::tell(&app, UiMessage::failed("Could not export contacts: {}", error)),
             }
         });
     }

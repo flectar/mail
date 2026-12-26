@@ -55,6 +55,8 @@ pub struct NewMessage {
     pub list_unsubscribe_post: Option<String>,
     /// The List-Id identifier, lowercase (see mime::list_id).
     pub list_id: Option<String>,
+    /// The address that takes mail for the list (see mime::list_post).
+    pub list_post: Option<String>,
     /// Transmitting party misaligned with From: (see mime::resolve_via):
     /// email or bare DKIM domain, shown as "via" in the UI. None when the
     /// transmitting domain aligns with From:.
@@ -691,8 +693,8 @@ pub fn insert(conn: &Connection, m: &NewMessage, thread_id: i64) -> Result<i64> 
             is_read, is_starred, is_draft, is_outgoing, is_automated, has_attachments, size, snippet,
             list_unsubscribe, list_unsubscribe_post, sender_addr, sender_verification,
             verification_code, list_id, receipt_to, receipt_confirm, receipt_handled, importance,
-            reply_to, id)
-         VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20,?21,?22,?23,?24,?25,?26,?27,?28,?29,?30,?31,?32,?33,?34,?35)",
+            reply_to, id, list_post)
+         VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20,?21,?22,?23,?24,?25,?26,?27,?28,?29,?30,?31,?32,?33,?34,?35,?36)",
     )?
     .execute(params![
         m.account_id,
@@ -732,6 +734,7 @@ pub fn insert(conn: &Connection, m: &NewMessage, thread_id: i64) -> Result<i64> 
         m.importance.as_i64(),
         addresses_or_null(&m.reply_to)?,
         next_id,
+        m.list_post,
     ])?;
     let id = conn.last_insert_rowid();
     insert_references(conn, id, &m.references)?;
@@ -811,19 +814,21 @@ pub fn from_known_senders(
 }
 
 /// Of `ids`, the messages whose invitations stay out of the calendar: mail
-/// in Spam or Trash, as a folder or a label, and mail from a blocked sender.
+/// in Spam or Trash or in a folder inside them, as a folder or a label, and
+/// mail from a blocked sender.
 pub fn kept_from_calendar(
     conn: &Connection,
     ids: &[i64],
 ) -> Result<std::collections::HashSet<i64>> {
-    let mut statement = conn.prepare(
-        "SELECT EXISTS (SELECT 1 FROM folders f
-                        WHERE f.id = m.folder_id AND f.role IN ('spam', 'trash'))
-             OR EXISTS (SELECT 1 FROM message_folders mf JOIN folders f ON f.id = mf.folder_id
-                        WHERE mf.message_id = m.id AND f.role IN ('spam', 'trash'))
+    let away = super::folders::ids_with_role(conn, &[roles::TRASH, roles::SPAM])?;
+    let away = super::folders::id_list(&away);
+    let mut statement = conn.prepare(&format!(
+        "SELECT COALESCE(m.folder_id IN ({away}), 0)
+             OR EXISTS (SELECT 1 FROM message_folders mf
+                        WHERE mf.message_id = m.id AND +mf.folder_id IN ({away}))
              OR EXISTS (SELECT 1 FROM blocked_senders b WHERE b.address = LOWER(m.from_addr))
-         FROM messages m WHERE m.id = ?1",
-    )?;
+         FROM messages m WHERE m.id = ?1"
+    ))?;
     let mut kept = std::collections::HashSet::new();
     for &id in ids {
         let out: Option<bool> = statement.query_row([id], |row| row.get(0)).optional()?;
@@ -1712,14 +1717,22 @@ pub fn fill_list_headers(
     list_unsubscribe: Option<&str>,
     list_unsubscribe_post: Option<&str>,
     list_id: Option<&str>,
+    list_post: Option<&str>,
 ) -> Result<()> {
     conn.execute(
         "UPDATE messages SET
              list_unsubscribe_post = CASE WHEN ?2 IS NULL THEN list_unsubscribe_post ELSE ?3 END,
              list_unsubscribe = COALESCE(?2, list_unsubscribe),
-             list_id = COALESCE(?4, list_id)
+             list_id = COALESCE(?4, list_id),
+             list_post = COALESCE(?5, list_post)
          WHERE id = ?1",
-        params![id, list_unsubscribe, list_unsubscribe_post, list_id],
+        params![
+            id,
+            list_unsubscribe,
+            list_unsubscribe_post,
+            list_id,
+            list_post
+        ],
     )?;
     Ok(())
 }
@@ -2202,6 +2215,7 @@ fn detail_from_row(row: &rusqlite::Row) -> rusqlite::Result<MessageDetail> {
         attachments: Vec::new(),
         list_unsubscribe: row.get("list_unsubscribe")?,
         list_unsubscribe_post: row.get("list_unsubscribe_post")?,
+        list_post: row.get("list_post")?,
         via: row.get("sender_addr")?,
         sender_verification: SenderVerification::from_storage(
             &row.get::<_, String>("sender_verification")?,
@@ -2340,7 +2354,8 @@ fn detail_message_cols() -> String {
     m.is_read AS is_read, m.is_starred AS is_starred, m.is_draft AS is_draft,
     m.is_outgoing AS is_outgoing, m.snippet AS snippet, m.body_state AS body_state,
     m.local_body_note AS local_body_note, m.list_unsubscribe AS list_unsubscribe,
-    m.list_unsubscribe_post AS list_unsubscribe_post, m.sender_addr AS sender_addr,
+    m.list_unsubscribe_post AS list_unsubscribe_post, m.list_post AS list_post,
+    m.sender_addr AS sender_addr,
     m.sender_verification AS sender_verification, m.is_automated AS is_automated,
     m.receipt_to AS receipt_to, m.receipt_confirm AS receipt_confirm,
     m.receipt_handled AS receipt_handled,
@@ -2844,6 +2859,52 @@ fn missing_bodies_at(
 mod tests {
     use super::*;
     use crate::db::{repo::sync_failures, testutil};
+
+    /// Invitations in a folder that was moved into Trash as a whole stay out
+    /// of the calendar like those in Trash (#1622), also when it is one of
+    /// several the message is in.
+    #[test]
+    fn invitations_in_folders_inside_trash_and_spam_stay_out_of_the_calendar() {
+        let conn = testutil::conn();
+        testutil::seed_account(&conn);
+        testutil::seed_folders_inside_trash(&conn);
+        let (_, message) = testutil::seed_message(&conn, "ana@example.org", "Lunch", false);
+        let kept = |home: Option<i64>, others: &[i64]| {
+            conn.execute(
+                "DELETE FROM message_folders WHERE message_id = ?1",
+                [message],
+            )
+            .unwrap();
+            for folder in others {
+                conn.execute(
+                    "INSERT INTO message_folders (message_id, folder_id) VALUES (?1, ?2)",
+                    [message, *folder],
+                )
+                .unwrap();
+            }
+            conn.execute(
+                "UPDATE messages SET folder_id = ?1 WHERE id = ?2",
+                params![home, message],
+            )
+            .unwrap();
+            kept_from_calendar(&conn, &[message])
+                .unwrap()
+                .contains(&message)
+        };
+        let inside = |folder: i64| !(7..=10).contains(&folder);
+        for folder in 2..=11 {
+            assert_eq!(kept(Some(folder), &[]), inside(folder), "{folder}");
+            assert_eq!(kept(Some(1), &[1, folder]), inside(folder), "{folder}");
+        }
+        // Mail in no folder is in none of them, and may be from a blocked sender.
+        assert!(!kept(None, &[]));
+        conn.execute(
+            "INSERT INTO blocked_senders (address, blocked_at) VALUES ('ana@example.org', 0)",
+            [],
+        )
+        .unwrap();
+        assert!(kept(None, &[]));
+    }
 
     /// The topmost Authentication-Results field of a message whose one field
     /// is `field`.
@@ -3511,6 +3572,7 @@ mod tests {
             list_unsubscribe: None,
             list_unsubscribe_post: None,
             list_id: None,
+            list_post: None,
             sender_addr: None,
             sender_verification: SenderVerification::Domain,
             receipt_to: Vec::new(),
@@ -3961,6 +4023,7 @@ mod tests {
             Some("<https://x.dev/u>"),
             Some("List-Unsubscribe=One-Click"),
             Some("news.x.dev"),
+            Some("news@x.dev"),
         )
         .unwrap();
         assert_eq!(
@@ -3980,9 +4043,10 @@ mod tests {
             Some("List-Unsubscribe=One-Click")
         );
         // A message without the fields keeps what is stored.
-        fill_list_headers(&c, msg_id, None, None, None).unwrap();
+        fill_list_headers(&c, msg_id, None, None, None, None).unwrap();
         let d = detail(&c, msg_id).unwrap();
         assert_eq!(d.list_unsubscribe.as_deref(), Some("<https://x.dev/u>"));
+        assert_eq!(d.list_post.as_deref(), Some("news@x.dev"));
         let list_id: Option<String> = c
             .query_row(
                 "SELECT list_id FROM messages WHERE id = ?1",

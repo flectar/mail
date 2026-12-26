@@ -1,7 +1,7 @@
 use super::stand_in::{Mailboxes, Server, stored};
 use super::*;
 use crate::accounts::credentials::DevelopmentFileCredentialStore;
-use crate::models::{ActionKind, ActionTarget, PerformActionArgs};
+use crate::models::{ActionKind, ActionParams, ActionTarget, ArchiveFrom, PerformActionArgs};
 use crate::{Core, config::Paths, db::testutil};
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -111,6 +111,104 @@ async fn undo_and_star_find_a_moved_message_before_its_mailbox_syncs() {
         .unwrap()
         .unwrap();
     assert_eq!(row.folder_id, Some(1));
+}
+
+/// A conversation with mail in two folders is archived in one of them. Undo
+/// brings that mail back to its folder, before the server has moved it and
+/// after, and the other message is never touched.
+#[tokio::test]
+async fn undoing_an_archive_in_a_folder_brings_the_mail_back_there() {
+    let temp = tempfile::tempdir().unwrap();
+    let credentials = Arc::new(DevelopmentFileCredentialStore::new(
+        temp.path().join("credentials.json"),
+    ));
+    let core = Core::start_mail_ui_with_credentials(Paths::for_tests(temp.path()), credentials)
+        .await
+        .unwrap();
+    let (config, thread_id, filed) = core
+        .db
+        .write(|conn| {
+            testutil::seed_account(conn);
+            conn.execute_batch(
+                "UPDATE folders SET uidvalidity = 7;
+                 INSERT INTO folders (id, account_id, path, role, uidvalidity)
+                   VALUES (2, 1, 'Archive', 'archive', 7), (3, 1, 'Projects', NULL, 7);",
+            )?;
+            let (thread_id, first) = testutil::seed_message(conn, "alice@test.dev", "Plans", false);
+            let (own_thread, filed) =
+                testutil::seed_message(conn, "alice@test.dev", "Re: Plans", false);
+            conn.execute(
+                "UPDATE messages SET uid = 5, message_id = 'plans@test.dev' WHERE id = ?1",
+                [first],
+            )?;
+            conn.execute(
+                "UPDATE messages SET uid = 8, message_id = 'reply@test.dev', folder_id = 3,
+                                     thread_id = ?1 WHERE id = ?2",
+                [thread_id, filed],
+            )?;
+            conn.execute("DELETE FROM threads WHERE id = ?1", [own_thread])?;
+            repo::threads::recompute(conn, thread_id)?;
+            Ok((
+                repo::accounts::get_config(conn, 1)?.unwrap(),
+                thread_id,
+                filed,
+            ))
+        })
+        .await
+        .unwrap();
+    let server = Server::start(BTreeMap::from([
+        ("INBOX".into(), (6, vec![stored(5, "plans@test.dev", &[])])),
+        (
+            "Projects".into(),
+            (9, vec![stored(8, "reply@test.dev", &[])]),
+        ),
+        ("Archive".into(), (10, Vec::new())),
+    ]))
+    .await;
+    let mut session = server.connect().await;
+    let ctx = core.sync_ctx();
+    let archive = || {
+        core.perform_action(PerformActionArgs {
+            kind: ActionKind::Archive,
+            target: ActionTarget::Threads(vec![thread_id]),
+            params: Some(ActionParams {
+                archive_from: ArchiveFrom::Folder(3),
+                ..Default::default()
+            }),
+        })
+    };
+    let folder = || {
+        core.db
+            .read(move |conn| repo::messages::get_row(conn, filed))
+    };
+    let inbox = [stored(5, "plans@test.dev", &[])];
+
+    let archived = archive().await.unwrap().action_ids;
+    assert_eq!(folder().await.unwrap().unwrap().folder_id, Some(2));
+    assert!(core.undo_actions(archived).await.unwrap());
+    execute_due(&ctx, &config, &mut session).await.unwrap();
+    assert_eq!(folder().await.unwrap().unwrap().folder_id, Some(3));
+    assert_eq!(
+        server.mailbox("Projects"),
+        [stored(8, "reply@test.dev", &[])]
+    );
+
+    let archived = archive().await.unwrap().action_ids;
+    execute_due(&ctx, &config, &mut session).await.unwrap();
+    assert!(server.mailbox("Projects").is_empty());
+    assert_eq!(
+        server.mailbox("Archive"),
+        [stored(10, "reply@test.dev", &[])]
+    );
+    assert_eq!(server.mailbox("INBOX"), inbox);
+    assert!(core.undo_actions(archived).await.unwrap());
+    execute_due(&ctx, &config, &mut session).await.unwrap();
+    assert_eq!(folder().await.unwrap().unwrap().folder_id, Some(3));
+    assert_eq!(
+        server.mailbox("Projects"),
+        [stored(9, "reply@test.dev", &[])]
+    );
+    assert_eq!(server.mailbox("INBOX"), inbox);
 }
 
 /// A notice's Undo takes back just its gesture: an archive still waiting
@@ -417,7 +515,11 @@ async fn a_draft_the_server_does_not_have_moves_to_trash_and_back() {
         core.perform_action(PerformActionArgs {
             kind,
             target: ActionTarget::Threads(vec![thread_id]),
-            params: None,
+            // Of these, Archive alone goes by the list: that of Drafts.
+            params: Some(ActionParams {
+                archive_from: ArchiveFrom::Drafts,
+                ..Default::default()
+            }),
         })
     };
     let folder = || {

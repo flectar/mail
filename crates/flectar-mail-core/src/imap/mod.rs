@@ -159,11 +159,14 @@ impl ServerReply {
     }
 }
 
+const NO: &str = "NO";
+const BAD: &str = "BAD";
+
 /// The reply as the server wrote it, such as
 /// `NO [NONEXISTENT] Unknown Mailbox: Old (Failure)`.
 impl std::fmt::Display for ServerReply {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(if self.bad { "BAD" } else { "NO" })?;
+        f.write_str(if self.bad { BAD } else { NO })?;
         let text = self.text.trim();
         // imap-proto takes the codes it knows out of the text.
         if let Some(code) = &self.code
@@ -247,6 +250,20 @@ fn leading_response_code(text: &str) -> Option<String> {
 /// The response code of a refusal, as [`CoreError::ImapRefused`] quotes it.
 fn refusal_code(reply: &str) -> Option<String> {
     leading_response_code(reply.split_once(' ')?.1)
+}
+
+/// The server's own words in a refusal, as [`CoreError::ImapRefused`] quotes
+/// it, without the response code. What the app itself says there starts with
+/// neither NO nor BAD.
+pub(crate) fn server_words(reply: &str) -> Option<&str> {
+    let (NO | BAD, text) = reply.split_once(' ')? else {
+        return None;
+    };
+    let words = match leading_response_code(text) {
+        Some(_) => text.split_once(']')?.1.trim(),
+        None => text.trim(),
+    };
+    (!words.is_empty()).then_some(words)
 }
 
 /// Whether a server refused a command only for now: with UNAVAILABLE, as part
@@ -1274,7 +1291,7 @@ fn fetched_flags(attributes: &[AttributeValue<'_>]) -> FetchedFlags {
 /// The keyword recording that a read receipt was sent or declined (RFC 3503).
 pub const MDN_SENT: &str = "$MDNSent";
 
-const HEADER_FIELDS: &str = "BODY.PEEK[HEADER.FIELDS (MESSAGE-ID X-FLECTAR-SUBMISSION-ID IN-REPLY-TO REFERENCES SUBJECT FROM REPLY-TO TO CC BCC DATE LIST-ID LIST-UNSUBSCRIBE LIST-UNSUBSCRIBE-POST PRECEDENCE AUTO-SUBMITTED AUTHENTICATION-RESULTS RETURN-PATH DISPOSITION-NOTIFICATION-TO DISPOSITION-NOTIFICATION-OPTIONS IMPORTANCE X-PRIORITY X-MSMAIL-PRIORITY PRIORITY)]";
+const HEADER_FIELDS: &str = "BODY.PEEK[HEADER.FIELDS (MESSAGE-ID X-FLECTAR-SUBMISSION-ID IN-REPLY-TO REFERENCES SUBJECT FROM REPLY-TO TO CC BCC DATE LIST-ID LIST-POST LIST-UNSUBSCRIBE LIST-UNSUBSCRIBE-POST PRECEDENCE AUTO-SUBMITTED AUTHENTICATION-RESULTS RETURN-PATH DISPOSITION-NOTIFICATION-TO DISPOSITION-NOTIFICATION-OPTIONS IMPORTANCE X-PRIORITY X-MSMAIL-PRIORITY PRIORITY)]";
 
 /// Fetch envelope headers + flags for a UID set (e.g. "100:200" or "5,7,9").
 pub async fn fetch_headers(session: &mut Session, uid_set: &str) -> Result<Vec<FetchedHeader>> {

@@ -116,8 +116,8 @@ fn preview_notice(preview: &EventImportPreview) -> Option<UiMessage> {
 
 fn failure(question: Question, error: String) -> UiMessage {
     match question {
-        Question::Import => UiMessage::detail("Could not import events: {}", error),
-        Question::Export => UiMessage::detail("Could not export the calendar: {}", error),
+        Question::Import => UiMessage::failed("Could not import events: {}", error),
+        Question::Export => UiMessage::failed("Could not export the calendar: {}", error),
     }
 }
 
@@ -173,7 +173,7 @@ impl Controller {
                 Ok(None) => {}
                 Err(error) => undo::tell(
                     &app,
-                    UiMessage::detail("Could not read the calendar file: {}", error),
+                    UiMessage::failed("Could not read the calendar file: {}", error),
                 ),
             }
         });

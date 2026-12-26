@@ -278,6 +278,49 @@ fn in_tree(path: &str, prefix: &str, delimiter: &str) -> bool {
                 .is_some_and(|rest| rest.starts_with(delimiter)))
 }
 
+/// SQL for the ids and roles of the folders that `first` picks, as `tree`, and
+/// of those below them for as long as `below` holds. Both are conditions on a
+/// folder `f`.
+fn tree_sql(first: &str, below: &str) -> String {
+    format!(
+        "WITH RECURSIVE tree(id, account_id, role) AS (
+           SELECT f.id, f.account_id, f.role FROM folders f WHERE {first}
+           UNION
+           SELECT f.id, f.account_id, f.role FROM tree
+           JOIN folders f ON f.account_id = tree.account_id AND f.parent_id = tree.id
+           WHERE {below})
+         SELECT id FROM tree"
+    )
+}
+
+/// SQL for the ids of the folders with one of `roles`, and of those inside
+/// them: some servers and programs move a deleted folder into Trash as a
+/// whole. A folder with a role of its own is what that says, wherever it is,
+/// as in the sidebar, and those below it go with it.
+pub(super) fn ids_with_role_sql(roles: &[&str]) -> String {
+    let roles = roles
+        .iter()
+        .map(|role| format!("'{role}'"))
+        .collect::<Vec<_>>()
+        .join(", ");
+    tree_sql(&format!("f.role IN ({roles})"), "f.role IS NULL")
+}
+
+/// The ids that [`ids_with_role_sql`] finds, for a statement that runs once
+/// for each conversation or message: it would look for them every time.
+pub(super) fn ids_with_role(conn: &Connection, roles: &[&str]) -> Result<Vec<i64>> {
+    let mut stmt = conn.prepare_cached(&format!("{} ORDER BY id", ids_with_role_sql(roles)))?;
+    Ok(stmt
+        .query_map([], |row| row.get(0))?
+        .collect::<rusqlite::Result<_>>()?)
+}
+
+/// `ids` as SQL writes a list of them.
+pub(super) fn id_list(ids: &[i64]) -> String {
+    let ids = ids.iter().map(i64::to_string).collect::<Vec<_>>();
+    ids.join(", ")
+}
+
 /// Change the paths of the account's hidden folders, and of those it
 /// doesn't sync, as `change` says (#253).
 fn update_folder_choices(
@@ -613,6 +656,41 @@ pub fn detected_roles(conn: &Connection, account_id: i64) -> Result<HashMap<i64,
 /// The account's folder for a purpose, among those `list` shows.
 pub fn by_role(conn: &Connection, account_id: i64, role: &str) -> Result<Option<Folder>> {
     with_role(conn, account_id, role, "f.selectable = 1")
+}
+
+/// The ids of the folders of the user's own, as a subquery: those without a
+/// role, and below none with one. The Inbox may be above them, as some servers
+/// keep every folder there. What is below Trash was thrown away, and what is
+/// below Archive is archived, also where another folder was chosen for it since.
+pub(super) fn own_sql() -> String {
+    let plain = "(f.role IS NULL AND f.detected_role IS NOT 'archive' OR f.role = 'inbox')";
+    let tree = tree_sql(&format!("f.parent_id IS NULL AND {plain}"), plain);
+    format!("({tree} WHERE role IS NULL)")
+}
+
+/// The account's folders of the user's own (see [`own_sql`]).
+pub fn own(conn: &Connection, account_id: i64) -> Result<HashSet<i64>> {
+    let mut stmt = conn.prepare_cached(&format!(
+        "SELECT id FROM folders WHERE account_id = ?1 AND id IN {}",
+        own_sql()
+    ))?;
+    Ok(stmt
+        .query_map(params![account_id], |row| row.get(0))?
+        .collect::<rusqlite::Result<_>>()?)
+}
+
+/// Makes the new folder `folder_id` the archive of an account that has none.
+/// In a mailbox someone shares, theirs may be one the user doesn't see.
+pub fn archive_if_none(conn: &Connection, account_id: i64, folder_id: i64) -> Result<()> {
+    if destination(conn, account_id, roles::ARCHIVE)?.is_none()
+        && !super::accounts::is_shared(conn, account_id)?
+    {
+        conn.execute(
+            "UPDATE folders SET role = ?2, detected_role = ?2 WHERE id = ?1 AND role IS NULL",
+            params![folder_id, roles::ARCHIVE],
+        )?;
+    }
+    Ok(())
 }
 
 /// The folder with `role` to move mail to. A JMAP mailbox may take the user's

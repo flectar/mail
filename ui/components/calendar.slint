@@ -77,6 +77,9 @@ export component CalendarEvent inherits Rectangle {
     // there, so its rounded end is hidden. These move its text back in.
     in property <length> inset-left: 0px;
     in property <length> inset-top: 0px;
+    // Where the line for the current time crosses, if it does. It goes below
+    // the text: a title struck through is a cancelled event's.
+    in property <length> now-y: -1px;
     callback clicked;
 
     border-radius: LayoutMetrics.corner-base * 0.7;
@@ -92,6 +95,11 @@ export component CalendarEvent inherits Rectangle {
         width: 3px;
         height: parent.height;
         background: root.event-border-color;
+    }
+    if root.now-y >= 0px && root.now-y <= root.height : Rectangle {
+        y: root.now-y - 1px;
+        height: 2px;
+        background: AppTheme.accent;
     }
     event-title := Text {
         x: 9px + root.inset-left;
@@ -482,6 +490,9 @@ export component FunctionalCalendarView inherits Rectangle {
     in property <[CalendarBar]> week-bars: [];
     in property <int> week-lanes: 0;
     in property <[CalendarTimedBlock]> timed-blocks: [];
+    // The current time in minutes from midnight, or -1 while the week on
+    // screen is another one than today's.
+    in property <int> now-minutes: -1;
     // Every event on the selected date, for the phone's list under its month.
     in property <[CalendarEventRow]> selected-day-events: [];
     in property <[CalendarAgendaRow]> agenda-rows: [];
@@ -768,6 +779,10 @@ export component FunctionalCalendarView inherits Rectangle {
     // Ten hours fill the window, as with one lane of all-day events; the
     // rest of the day scrolls.
     private property <length> hour-height: max(36px, (root.height - root.grid-top) / 10);
+    // The line for the current time. Its dot stays whole at midnight.
+    private property <bool> now-shown: root.now-minutes >= 0;
+    private property <length> now-dot: 8px;
+    private property <length> now-y: clamp(root.now-minutes / 60 * root.hour-height, root.now-dot / 2, 24 * root.hour-height - root.now-dot / 2);
     // The all-day strip stacks up to three lanes. A busier week shows two
     // and "+N more" on the days with others.
     private property <length> strip-bar-height: root.all-day-height - 6px;
@@ -1022,6 +1037,31 @@ export component FunctionalCalendarView inherits Rectangle {
                     Text { visible: index > 0; x: 10px - root.time-gutter; y: -self.height / 2; width: root.time-gutter - 20px; height: max(16px, self.preferred-height); text: hour; color: root.muted-color; font-size: TypeScale.caption; horizontal-alignment: right; vertical-alignment: center; }
                 }
                 for marker in [0, 1, 2, 3, 4, 5, 6, 7] : Rectangle { x: root.time-gutter + marker * root.column-width; width: 1px; height: 24 * root.hour-height; background: root.subtle-border-color; }
+                // The current time: thin over the week, and thicker over today.
+                // The events there draw it below their text.
+                if root.now-shown : Rectangle {
+                    x: root.time-gutter;
+                    y: root.now-y - 0.5px;
+                    width: 7 * root.column-width;
+                    height: 1px;
+                    background: ControlMetrics.contrast ? root.accent-color : root.accent-color.with-alpha(0.5);
+                }
+                for day[index] in root.week-days : Rectangle {
+                    visible: root.now-shown && day.is-today;
+                    x: root.time-gutter + index * root.column-width;
+                    y: root.now-y - 1px;
+                    width: root.column-width;
+                    height: 2px;
+                    background: root.accent-color;
+                    Rectangle {
+                        x: -self.width / 2;
+                        y: (parent.height - self.height) / 2;
+                        width: root.now-dot;
+                        height: root.now-dot;
+                        border-radius: self.height / 2;
+                        background: root.accent-color;
+                    }
+                }
                 for block in root.timed-blocks : CalendarEvent {
                     private property <length> lane-width: (root.column-width - 10px) / block.lanes;
                     // The box keeps a readable size, as the layout placed it.
@@ -1043,6 +1083,7 @@ export component FunctionalCalendarView inherits Rectangle {
                     event-border-color: root.event-color(block.event);
                     title-color: root.title-color;
                     detail-color: root.secondary-color;
+                    now-y: root.now-shown && root.week-days[block.column].is-today ? root.now-y - self.y : -1px;
                     clicked => { root.show-event(block.event); }
                 }
             }

@@ -128,7 +128,7 @@ impl<'a> Turn<'a> {
             );
         }
         for action in ended {
-            fail_action(self.ctx, action, message.clone()).await?;
+            fail_action(self.ctx, action, &error).await?;
         }
         if let Some(first) = again.first() {
             // At one time, to go out together again.

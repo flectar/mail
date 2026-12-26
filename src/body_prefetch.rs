@@ -164,7 +164,9 @@ pub(crate) fn load(core: &CoreMailSource, runtime: &tokio::runtime::Handle, rows
         };
         let core = core.clone();
         runtime.spawn(async move {
-            let result = core.load_stored_conversation(&row).await;
+            let result = core
+                .load_stored_conversation(&row, crate::mail::REPEATED_END_WAIT)
+                .await;
             let _ = slint::invoke_from_event_loop(move || finish_read(&row, token, result));
         });
     }
@@ -219,7 +221,7 @@ fn finish_read(row: &MailMessage, token: u64, result: Result<Option<MailConversa
             Ok(None) => return,
             Err(error) => {
                 if render_timings_enabled() {
-                    eprintln!("body prefetch failed: {error}");
+                    tracing::warn!(%error, "body prefetch failed");
                 }
                 return;
             }
