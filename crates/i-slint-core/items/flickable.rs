@@ -21,7 +21,7 @@ use crate::input::InputEventFilterResult::ForwardEvent;
 use crate::input::{
     FocusEvent, FocusEventResult, InputEventFilterResult, InputEventResult, MouseEvent, TouchPhase,
 };
-use crate::input::{InternalKeyEvent, TouchHistory};
+use crate::input::{InternalKeyEvent, SwipeGlide, TouchHistory};
 use crate::item_rendering::CachedRenderingData;
 use crate::item_tree::ItemWeak;
 use crate::items::ScrollBehavior;
@@ -759,6 +759,7 @@ impl FlickableDataInner {
         if self.capture_events.is_none() && matches!(phase, TouchPhase::Moved) {
             // A step of a mouse wheel. It goes no further than what is in view, or the content
             // between would never be seen.
+            self.swipe = Default::default();
             let geo = Flickable::geometry_without_virtual_keyboard(flick_rc);
             let (width, height) = (geo.width().max(0 as Coord), geo.height().max(0 as Coord));
             delta.x = delta.x.clamp(-width, width);
@@ -804,7 +805,7 @@ impl FlickableDataInner {
             }
             TouchPhase::Started => {
                 self.velocity_rb = VelocityTracker::default();
-                self.swipe = Default::default();
+                self.swipe.start(event_time);
                 self.swipe.push(event_time, delta);
                 self.capture_events = Some(CaptureEvents::WheelStart);
                 self.last_scroll_event = Some((crate::animations::current_tick(), position));
@@ -1192,8 +1193,13 @@ impl FlickableDataInner {
             }
             let touchpad = cfg!(all(target_os = "linux", not(target_env = "ohos")))
                 && self.capture_events == Some(CaptureEvents::WheelMove);
+            let swipe_glide = flick_rc.window_adapter().map_or_else(Default::default, |adapter| {
+                WindowInner::from_pub(adapter.window()).swipe_glide.get()
+            });
             let estimated_velocity = if touchpad {
-                Some(self.swipe.velocity(release_time))
+                let add_up =
+                    swipe_glide == SwipeGlide::Gtk && flick.carry_momentum() == AutoBool::Auto;
+                Some(self.swipe.lift(release_time, add_up))
             } else {
                 self.velocity_rb.estimate_velocity(release_time).map(|v| v.velocity)
             };
@@ -1238,11 +1244,7 @@ impl FlickableDataInner {
                     &content,
                     FlickAnimation::create_animation(
                         if touchpad {
-                            let window_adapter = flick_rc.window_adapter();
-                            let kind = window_adapter.map_or_else(Default::default, |adapter| {
-                                WindowInner::from_pub(adapter.window()).swipe_glide.get()
-                            });
-                            swipe::glide(kind, velocity)
+                            swipe::glide(swipe_glide, velocity)
                         } else {
                             FlickAnimationParameter::Velocity { velocity }
                         },
@@ -1425,6 +1427,7 @@ impl FlickableData {
                 inner.pressed_mouse_state = Some((landed, *position));
                 inner.track_press(landed);
                 inner.capture_momentum();
+                inner.swipe = Default::default();
                 inner.running_animation = None;
                 let content_x = (Flickable::FIELD_OFFSETS.content_x()).apply_pin(flick);
                 content_x.remove_binding(); // Stop animation by removing the binding

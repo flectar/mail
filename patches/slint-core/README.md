@@ -370,6 +370,19 @@ keep, grows faster than the speed, and with the distances of slint-winit's patch
 0030 a quick swipe would run through thousands of pixels. A Mac sends its own
 glide.
 
+Kirigami's distance and time follow Slint's curve, so that glide starts 1.18
+times as fast as there and ends more gently. Kirigami also measures the speed
+from the first of the last events to the last of them, which comes out up to a
+fifth higher, and glides when the fingers rested before they lifted. Both stay
+as they are here.
+
+Swipes one after the other add up as in GTK 4. The next swipe gets some of the
+speed that is left of the last one, unless it goes the other way or is slower
+than a third of that. What counts is the speed that GTK's glide would still
+have, as it slows by e^(-4t) and ours ends after 590 ms. Somebody who swipes
+every 0.6 s would otherwise glide a third shorter than in GTK. In Kirigami nothing
+adds up.
+
 The speed is measured as in
 [GTK 4](https://gitlab.gnome.org/GNOME/gtk/-/blob/main/gtk/gtkeventcontrollerscroll.c),
 by all motion of the last 150 ms and the time from there until the fingers lift.
@@ -384,7 +397,7 @@ Slint has parts of this, but none in 1.19.1.
 [slint#15678](https://github.com/slint-ui/slint/pull/15678), merged on 21 December
 2026, passes the time of an event to the Flickable.
 [slint#15680](https://github.com/slint-ui/slint/pull/15680), still open, has GTK's
-measure and glide.
+measure and glide, and swipes add up there too.
 
 `Cargo.toml.orig` is kept unchanged for provenance. The standalone lockfile is
 omitted, and the application lockfiles resolve the patched crate.

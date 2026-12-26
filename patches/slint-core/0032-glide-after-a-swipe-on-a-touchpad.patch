@@ -24,9 +24,18 @@ index 815f7e59e..9563e835f 100644
  #[allow(missing_docs)]
  #[repr(C, u8)]
 diff --git a/crates/i-slint-core/items/flickable.rs b/crates/i-slint-core/items/flickable.rs
-index 1342089a6..e46273f08 100644
+index 1342089a6..7af47c2c9 100644
 --- a/crates/i-slint-core/items/flickable.rs
 +++ b/crates/i-slint-core/items/flickable.rs
+@@ -21,7 +21,7 @@ use crate::input::InputEventFilterResult::ForwardEvent;
+ use crate::input::{
+     FocusEvent, FocusEventResult, InputEventFilterResult, InputEventResult, MouseEvent, TouchPhase,
+ };
+-use crate::input::{InternalKeyEvent, TouchHistory};
++use crate::input::{InternalKeyEvent, SwipeGlide, TouchHistory};
+ use crate::item_rendering::CachedRenderingData;
+ use crate::item_tree::ItemWeak;
+ use crate::items::ScrollBehavior;
 @@ -61,6 +61,7 @@ use i_slint_core_macros::*;
  use num_traits::Float;
  mod animation;
@@ -52,7 +61,15 @@ index 1342089a6..e46273f08 100644
          flick_rc: &ItemRc,
      ) -> InputEventResult {
          let content_x = (Flickable::FIELD_OFFSETS.content_x()).apply_pin(flick);
-@@ -794,12 +798,14 @@ impl FlickableDataInner {
+@@ -755,6 +759,7 @@ impl FlickableDataInner {
+         if self.capture_events.is_none() && matches!(phase, TouchPhase::Moved) {
+             // A step of a mouse wheel. It goes no further than what is in view, or the content
+             // between would never be seen.
++            self.swipe = Default::default();
+             let geo = Flickable::geometry_without_virtual_keyboard(flick_rc);
+             let (width, height) = (geo.width().max(0 as Coord), geo.height().max(0 as Coord));
+             delta.x = delta.x.clamp(-width, width);
+@@ -794,12 +799,14 @@ impl FlickableDataInner {
          let mut flicked = false;
          match phase {
              TouchPhase::Cancelled => {
@@ -63,12 +80,12 @@ index 1342089a6..e46273f08 100644
              }
              TouchPhase::Started => {
                  self.velocity_rb = VelocityTracker::default();
-+                self.swipe = Default::default();
++                self.swipe.start(event_time);
 +                self.swipe.push(event_time, delta);
                  self.capture_events = Some(CaptureEvents::WheelStart);
                  self.last_scroll_event = Some((crate::animations::current_tick(), position));
              }
-@@ -807,13 +813,14 @@ impl FlickableDataInner {
+@@ -807,13 +814,14 @@ impl FlickableDataInner {
                  if let Some(capture) = self.capture_events
                      && matches!(capture, CaptureEvents::WheelStart | CaptureEvents::WheelMove)
                  {
@@ -84,7 +101,7 @@ index 1342089a6..e46273f08 100644
                      // Touchpad case with different phases
                      flicked =
                          self.scroll_move(flick, flick_rc, position, delta, &content_x, &content_y);
-@@ -861,7 +868,7 @@ impl FlickableDataInner {
+@@ -861,7 +869,7 @@ impl FlickableDataInner {
                  let moved =
                      self.capture_events.is_some_and(|capture| capture == CaptureEvents::WheelMove);
                  if moved {
@@ -93,7 +110,7 @@ index 1342089a6..e46273f08 100644
                  }
                  self.capture_events = None;
                  if !moved {
-@@ -1183,8 +1190,13 @@ impl FlickableDataInner {
+@@ -1183,8 +1191,18 @@ impl FlickableDataInner {
                  }
                  self.pending_flicked = true;
              }
@@ -101,15 +118,20 @@ index 1342089a6..e46273f08 100644
 -                self.velocity_rb.estimate_velocity(release_time).map(|v| v.velocity);
 +            let touchpad = cfg!(all(target_os = "linux", not(target_env = "ohos")))
 +                && self.capture_events == Some(CaptureEvents::WheelMove);
++            let swipe_glide = flick_rc.window_adapter().map_or_else(Default::default, |adapter| {
++                WindowInner::from_pub(adapter.window()).swipe_glide.get()
++            });
 +            let estimated_velocity = if touchpad {
-+                Some(self.swipe.velocity(release_time))
++                let add_up =
++                    swipe_glide == SwipeGlide::Gtk && flick.carry_momentum() == AutoBool::Auto;
++                Some(self.swipe.lift(release_time, add_up))
 +            } else {
 +                self.velocity_rb.estimate_velocity(release_time).map(|v| v.velocity)
 +            };
  
              // The release simulation generic over the Dimension
              let release_simulation = |dimension: Dimension,
-@@ -1221,10 +1233,19 @@ impl FlickableDataInner {
+@@ -1221,10 +1239,15 @@ impl FlickableDataInner {
                      flick.carry_momentum(),
                  );
                  let limit = Self::flick_limits(flick_rc, velocity, dimension);
@@ -119,18 +141,22 @@ index 1342089a6..e46273f08 100644
                      FlickAnimation::create_animation(
 -                        FlickAnimationParameter::Velocity { velocity: velocity + carried_velocity },
 +                        if touchpad {
-+                            let window_adapter = flick_rc.window_adapter();
-+                            let kind = window_adapter.map_or_else(Default::default, |adapter| {
-+                                WindowInner::from_pub(adapter.window()).swipe_glide.get()
-+                            });
-+                            swipe::glide(kind, velocity)
++                            swipe::glide(swipe_glide, velocity)
 +                        } else {
 +                            FlickAnimationParameter::Velocity { velocity }
 +                        },
                          if reduced_motion {
                              AutoBool::Off
                          } else {
-@@ -1677,7 +1698,11 @@ impl FlickableData {
+@@ -1404,6 +1427,7 @@ impl FlickableData {
+                 inner.pressed_mouse_state = Some((landed, *position));
+                 inner.track_press(landed);
+                 inner.capture_momentum();
++                inner.swipe = Default::default();
+                 inner.running_animation = None;
+                 let content_x = (Flickable::FIELD_OFFSETS.content_x()).apply_pin(flick);
+                 content_x.remove_binding(); // Stop animation by removing the binding
+@@ -1677,7 +1701,11 @@ impl FlickableData {
              }
              MouseEvent::Wheel { delta_x, delta_y, position, phase } => {
                  let delta = Self::scroll_delta(window_adapter, *delta_x, *delta_y);
@@ -145,10 +171,10 @@ index 1342089a6..e46273f08 100644
                  InputEventResult::EventIgnored
 diff --git a/crates/i-slint-core/items/flickable/swipe.rs b/crates/i-slint-core/items/flickable/swipe.rs
 new file mode 100644
-index 000000000..ed15ab655
+index 000000000..d1055b17d
 --- /dev/null
 +++ b/crates/i-slint-core/items/flickable/swipe.rs
-@@ -0,0 +1,53 @@
+@@ -0,0 +1,88 @@
 +// Copyright © SixtyFPS GmbH <info@slint.dev>
 +// SPDX-License-Identifier: GPL-3.0-only OR LicenseRef-Slint-Royalty-free-2.0 OR LicenseRef-Slint-Software-3.0
 +
@@ -161,6 +187,8 @@ index 000000000..ed15ab655
 +use crate::lengths::LogicalVector;
 +use alloc::vec::Vec;
 +use core::time::Duration;
++#[allow(unused)]
++use num_traits::Float;
 +
 +/// GTK 4 takes the speed from as much of the swipe (`SCROLL_CAPTURE_THRESHOLD_MS`).
 +const MEASURED: Duration = Duration::from_millis(150);
@@ -168,20 +196,53 @@ index 000000000..ed15ab655
 +/// Measures the speed as GTK 4 does: all motion of the last moment before the fingers lift, over
 +/// the time it took. A short flick has only a few events.
 +#[derive(Default)]
-+pub(super) struct Swipe(Vec<(Instant, Velocity)>);
++pub(super) struct Swipe {
++    moves: Vec<(Instant, Velocity)>,
++    /// When the fingers lifted from the last swipe, and how fast it let the content glide on.
++    last: Option<(Instant, Velocity)>,
++    /// How fast GTK's glide would still have been when this swipe started.
++    left: Velocity,
++}
 +
 +impl Swipe {
-+    pub(super) fn push(&mut self, time: Instant, delta: LogicalVector) {
-+        self.0.retain(|(moved, _)| time - *moved <= MEASURED);
-+        self.0.push((time, delta.cast()));
++    /// Takes over what is left of the last swipe. GTK's glide slows by e^(-4t) and so moves longer
++    /// than the 590 ms of ours.
++    pub(super) fn start(&mut self, time: Instant) {
++        let left = self.last.map_or_else(Velocity::default, |(lifted, velocity)| {
++            velocity * (-4. * (time - lifted).as_secs_f32()).exp()
++        });
++        *self = Self { left, ..Default::default() };
 +    }
 +
-+    pub(super) fn velocity(&self, lifted: Instant) -> Velocity {
-+        let mut moves = self.0.iter().filter(|(moved, _)| lifted - *moved <= MEASURED).peekable();
++    pub(super) fn push(&mut self, time: Instant, delta: LogicalVector) {
++        self.moves.retain(|(moved, _)| time - *moved <= MEASURED);
++        self.moves.push((time, delta.cast()));
++    }
++
++    /// How fast the content glides on. With `add_up` that has what is left of the last swipe in it.
++    pub(super) fn lift(&mut self, lifted: Instant, add_up: bool) -> Velocity {
++        let recent = |(moved, _): &&(Instant, Velocity)| lifted - *moved <= MEASURED;
++        let mut moves = self.moves.iter().filter(recent).peekable();
 +        let time = moves.peek().map_or(0., |(first, _)| (lifted - *first).as_secs_f32());
 +        let distance = moves.fold(Velocity::default(), |sum, (_, delta)| sum + *delta);
-+        if time > 0. { distance / time } else { Velocity::default() }
++        let mut velocity = if time > 0. { distance / time } else { Velocity::default() };
++        if add_up {
++            velocity.x += carried(velocity.x, self.left.x);
++            velocity.y += carried(velocity.y, self.left.y);
++        }
++        self.last = Some((lifted, velocity));
++        velocity
 +    }
++}
++
++/// What the speed `left` of the last swipe adds to one with `velocity`, as in GTK 4
++/// (`gtk_scrolled_window_accumulate_velocity`).
++fn carried(velocity: f32, left: f32) -> f32 {
++    let (new, floor) = (velocity.abs(), 0.33 * left.abs());
++    if velocity * left <= 0. || new < floor {
++        return 0.;
++    }
++    left * ((new - floor) / (left.abs() - floor)).min(6.)
 +}
 +
 +/// How the content goes on that a swipe moved with `velocity`.

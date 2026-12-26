@@ -67,7 +67,7 @@ slint::slint! {
         flickable := Flickable {
             y: 100px;
             height: 150px;
-            content-height: 3000px;
+            content-height: 20000px;
         }
     }
 }
@@ -132,6 +132,8 @@ impl Screen {
         for _ in 0..40 {
             self.wait(16);
         }
+        // The next swipe adds nothing to this one any more
+        self.wait(5000);
     }
 
     fn place(&self) -> f32 {
@@ -170,6 +172,13 @@ impl Screen {
     /// content has come when the fingers lift and how far it glides on.
     fn swipe(&self, events: u32, delta_y: f32) -> (f32, f32) {
         let start = self.place();
+        let lifted = self.swipe_and_lift(events, delta_y);
+        self.rest();
+        (lifted - start, self.place() - lifted)
+    }
+
+    /// The same without waiting for the glide. Returns where the fingers lifted.
+    fn swipe_and_lift(&self, events: u32, delta_y: f32) -> f32 {
         self.scroll(delta_y, TouchPhase::Started);
         for _ in 1..events {
             self.wait(10);
@@ -178,8 +187,7 @@ impl Screen {
         self.wait(10);
         let lifted = self.place();
         self.scroll(0.0, TouchPhase::Ended);
-        self.rest();
-        (lifted - start, self.place() - lifted)
+        lifted
     }
 }
 
@@ -223,6 +231,52 @@ fn a_swipe_on_a_touchpad_glides_as_in_gtk() {
 }
 
 #[cfg(linux_desktop)]
+fn assert_near(glided: f32, expected: f32, by: f32) {
+    let off = (glided - expected).abs();
+    assert!(off <= by, "{glided} pixels, not {expected}");
+}
+
+/// How far the content glides after a second swipe with `delta_y`, `pause` after one with -20 pixels
+/// every 10 ms, which alone glides 500 pixels.
+#[cfg(linux_desktop)]
+fn second_glide(screen: &Screen, pause: u64, delta_y: f32) -> f32 {
+    screen.swipe_and_lift(4, -20.0);
+    screen.wait(pause);
+    screen.swipe(4, delta_y).1
+}
+
+#[cfg(linux_desktop)]
+#[test]
+fn swipes_one_after_the_other_add_up_as_in_gtk() {
+    let screen = Screen::new();
+    assert_near(second_glide(&screen, 100, -20.0), -1081.0, 1.5);
+    screen.swipe_and_lift(4, -20.0);
+    screen.wait(100);
+    assert_near(second_glide(&screen, 100, -20.0), -889.0, 1.5);
+    // Also when the content has come to rest, which takes longer in GTK
+    assert_near(second_glide(&screen, 600, -20.0), -772.0, 1.5);
+    // Not the other way, and not one slower than a third of what is left
+    assert_near(second_glide(&screen, 100, 20.0), 500.0, 1.5);
+    assert_near(second_glide(&screen, 100, -4.0), -100.0, 1.5);
+
+    // Fingers that only stop the content leave nothing for the next swipe
+    screen.swipe_and_lift(4, -20.0);
+    screen.wait(100);
+    screen.scroll(0.0, TouchPhase::Started);
+    screen.wait(50);
+    screen.scroll(0.0, TouchPhase::Ended);
+    screen.wait(50);
+    assert_near(screen.swipe(4, -20.0).1, -500.0, 1.5);
+
+    // Nor does a step of the wheel, and the step itself adds nothing
+    screen.swipe_and_lift(4, -20.0);
+    screen.wait(50);
+    screen.scroll(-100.0, TouchPhase::Moved);
+    screen.wait(20);
+    assert_near(screen.swipe(4, -20.0).1, -500.0, 1.5);
+}
+
+#[cfg(linux_desktop)]
 #[test]
 fn a_swipe_on_a_touchpad_glides_as_in_kirigami_on_kde() {
     let screen = Screen::new();
@@ -232,15 +286,20 @@ fn a_swipe_on_a_touchpad_glides_as_in_kirigami_on_kde() {
     // By the speed of the fingers in pixels a second
     for (speed, glide) in [(500.0, -78.0), (1000.0, -312.0), (2000.0, -1250.0)] {
         let glided = screen.swipe(4, -speed * scale / 100.0).1;
-        assert!((glided - glide).abs() <= 1.0, "{glided} pixels at {speed}");
+        assert_near(glided, glide, 1.0);
     }
+    // Swipes one after the other don't add up
+    let fast = -2000.0 * scale / 100.0;
+    screen.swipe_and_lift(4, fast);
+    screen.wait(100);
+    assert_near(screen.swipe(4, fast).1, -1250.0, 1.0);
     // Whatever the number of lines
     let step = WheelStep::Lines(1);
     screen.window().set_swipe_glide(step.touchpad_glide(true));
     let glided = screen
         .swipe(4, 1000.0 * step.touchpad_scale(true) / 100.0)
         .1;
-    assert!((glided - 312.0).abs() <= 1.0, "{glided} pixels");
+    assert_near(glided, 312.0, 1.0);
     assert_eq!(step.touchpad_glide(false), SwipeGlide::Gtk);
 }
 
