@@ -3009,7 +3009,8 @@ async fn remove_provider_thread(
 /// Each batch is settled before the next, within the minute's quota, so a pass
 /// that stops partway takes nothing away that Gmail didn't answer for, and the
 /// next one goes on with the rest. A lot of mail takes longer than a minute.
-/// What the user does here and new mail don't wait for that.
+/// What the user does here and new mail don't wait for that, nor for the end of
+/// a removal over a slow connection.
 ///
 /// Returns whether the full sync is through. It isn't when its history expired
 /// meanwhile, as it then starts again.
@@ -3036,38 +3037,41 @@ async fn remove_unlisted(
     let mut caught_up_at = tokio::time::Instant::now();
     let removed = async {
         for ids in unlisted.chunks(BATCH_SIZE) {
-            while let Some(room) = api.short_of_room(METADATA_BATCH_COST) {
+            loop {
+                execute_actions_at(api, base, send_rx).await?;
+                if caught_up_at.elapsed() >= NEW_MAIL_INTERVAL {
+                    show_changed(ctx, &mut touched);
+                    // Gmail's list is read to its end, so its history since
+                    // the full sync began has all that is missing.
+                    let state = ctx
+                        .db
+                        .read(move |conn| repo::gmail::state(conn, account_id))
+                        .await?;
+                    let reached = catch_up_at(
+                        ctx,
+                        config,
+                        api,
+                        base,
+                        send_rx,
+                        mail_history,
+                        live_since,
+                        &state,
+                        now_ms(),
+                    )
+                    .await?;
+                    match reached {
+                        Reached::End => caught_up_at = tokio::time::Instant::now(),
+                        // The next batch or wait reads on.
+                        Reached::MoreChanges => {}
+                        // The history expired.
+                        Reached::OlderMail => return Ok(false),
+                    }
+                }
+                let Some(room) = api.short_of_room(METADATA_BATCH_COST) else {
+                    break;
+                };
                 show_changed(ctx, &mut touched);
                 tokio::time::sleep_until(room).await;
-                execute_actions_at(api, base, send_rx).await?;
-                if caught_up_at.elapsed() < NEW_MAIL_INTERVAL {
-                    continue;
-                }
-                // Gmail's list is read to its end, so its history since the
-                // full sync began has all that is missing.
-                let state = ctx
-                    .db
-                    .read(move |conn| repo::gmail::state(conn, account_id))
-                    .await?;
-                let reached = catch_up_at(
-                    ctx,
-                    config,
-                    api,
-                    base,
-                    send_rx,
-                    mail_history,
-                    live_since,
-                    &state,
-                    now_ms(),
-                )
-                .await?;
-                match reached {
-                    Reached::End => caught_up_at = tokio::time::Instant::now(),
-                    // The next wait reads on.
-                    Reached::MoreChanges => {}
-                    // The history expired.
-                    Reached::OlderMail => return Ok(false),
-                }
             }
             let (kept, gone) = there_and_gone(api, base, batch, ids).await?;
             let outcome = store_resources(
@@ -4105,16 +4109,17 @@ async fn sync_once(
                 return Ok(Reached::OlderMail);
             }
         }
-        ctx.db
-            .write({
-                let next_cursor = next_cursor.clone();
-                move |conn| {
-                    repo::gmail::checkpoint_full_page(conn, account_id, next_cursor.as_deref())
-                }
+        let last_page = next_cursor.is_none();
+        let generation = state.generation;
+        let counts = ctx
+            .db
+            .write(move |conn| {
+                let next_cursor = next_cursor.as_deref();
+                repo::gmail::checkpoint_full_page(conn, account_id, generation, next_cursor)
             })
             .await?;
         hydrated?;
-        if next_cursor.is_none() {
+        if counts && last_page {
             sync_draft_map_at(ctx, config, api, base).await?;
             return Ok(Reached::End);
         }
@@ -8828,7 +8833,11 @@ mod catch_up_tests {
         /// Came in since the history was last asked for.
         arrived: Vec<String>,
         history_expired: bool,
-        /// What each batch and each conversation read asked for.
+        /// The user changes how much mail to keep, through this connection,
+        /// while the history is asked for.
+        resets: Option<rusqlite::Connection>,
+        /// What each batch and each conversation read asked for, and the
+        /// messages changed.
         asked: Vec<Vec<String>>,
     }
 
@@ -8871,6 +8880,9 @@ mod catch_up_tests {
                 return answer(json!({}));
             }
             if target.contains("/history?") {
+                if let Some(conn) = self.resets.take() {
+                    repo::gmail::expire_history(&conn, 1).unwrap();
+                }
                 if self.history_expired {
                     return coded(404, json!({"error": {"code": 404, "message": "Not Found"}}));
                 }
@@ -8880,6 +8892,11 @@ mod catch_up_tests {
                 });
                 let history = history.collect::<Vec<_>>();
                 return answer(json!({"historyId": "300", "history": history}));
+            }
+            if let Some(message) = target.strip_suffix("/modify") {
+                let message = message.rsplit('/').next().unwrap();
+                self.asked.push(vec![format!("modify {message}")]);
+                return answer(json!({}));
             }
             if let Some((_, thread)) = target.split_once("/threads/") {
                 let thread = thread.split('?').next().unwrap().to_owned();
@@ -9240,6 +9257,74 @@ mod catch_up_tests {
 
         assert_eq!(sync.pass().await.unwrap(), Reached::End);
         assert_eq!(sync.here().await, ["t10"]);
+    }
+
+    /// The user changes how much mail to keep while Gmail is asked for old
+    /// mail and the history is read. The full sync for it still comes (#1648).
+    #[tokio::test]
+    async fn a_change_of_how_much_mail_to_keep_starts_the_full_sync_again() {
+        let threads = (10..35).map(|n| format!("t{n}")).collect::<Vec<_>>();
+        let threads = threads.iter().map(String::as_str).collect::<Vec<_>>();
+        let sync = FullSync::after(&threads).await;
+        sync.expire().await;
+        *sync.remote() = Remote::with(&["t10"]);
+        let path = sync._dir.path().join("mail.db");
+        sync.remote().resets = Some(rusqlite::Connection::open(path).unwrap());
+        assert_eq!(sync.pass_with_a_wait().await.unwrap(), Reached::OlderMail);
+        assert!(sync.remote().resets.is_none(), "the user changed it");
+
+        *sync.remote() = Remote::with(&["older", "t10"]);
+        assert_eq!(sync.pass().await.unwrap(), Reached::End);
+        assert_eq!(sync.here().await, ["older", "t10"]);
+    }
+
+    /// Over a slow connection there is always room for the next ten. New mail
+    /// and what the user does here don't wait for the last of them (#1648).
+    #[tokio::test]
+    async fn new_mail_comes_in_over_a_slow_connection_too() {
+        let threads = (10..45).map(|n| format!("t{n}")).collect::<Vec<_>>();
+        let threads = threads.iter().map(String::as_str).collect::<Vec<_>>();
+        let sync = FullSync::after(&threads).await;
+        sync.expire().await;
+        *sync.remote() = Remote::with(&["t10"]);
+        sync.remote().arrived = vec!["new".into()];
+        let star = sync.ctx.db.write(|conn| {
+            let thread = repo::threads::by_gm_thrid(conn, 1, "t10")?.unwrap();
+            crate::apply_thread_action(conn, thread, None, crate::models::ActionKind::Star, None)
+        });
+        star.await.unwrap();
+        // Each answer takes 25 seconds.
+        let slow = async {
+            let mut answered = 0;
+            loop {
+                let asked = sync.remote().asked.len();
+                if asked > answered {
+                    answered = asked;
+                    tokio::time::pause();
+                    tokio::time::advance(Duration::from_secs(25)).await;
+                    tokio::time::resume();
+                }
+                tokio::task::yield_now().await;
+            }
+        };
+        let reached = tokio::select! {
+            reached = sync.pass() => reached,
+            () = slow => unreachable!("it goes on for as long as the pass"),
+        };
+        assert_eq!(reached.unwrap(), Reached::End);
+        assert_eq!(sync.here().await, ["new", "t10"]);
+        assert_eq!(
+            sync.remote().asked,
+            [
+                &["t10"][..],
+                &["modify m-t10"],
+                &threads[1..11],
+                &threads[11..21],
+                &["new"],
+                &threads[21..31],
+                &threads[31..]
+            ]
+        );
     }
 
     const QUOTA_EXCEEDED: &str = "Quota exceeded for quota metric 'Total Query Cost' and \
