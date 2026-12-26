@@ -21,8 +21,10 @@ export component FormSurface inherits DialogSurface {
     // Closing it gives the focus back to the control that had it before. The
     // others leave that to what opened them, which may go on somewhere else.
     // Settings does it for those over its pages (`FormFocus.page-returned`).
+    // One that `if` creates is gone by then, so a `FormReturn` around it gives
+    // the focus back, and needs `taken` for that.
     in property <bool> gives-back: false;
-    private property <int> taken: -1;
+    in-out property <int> taken: -1;
     // Give the control that starts with the focus the focus.
     callback enter();
     // Escape was pressed, with nothing open in the form that it closes first.
