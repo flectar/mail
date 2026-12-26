@@ -18,8 +18,8 @@ use crate::queue::{batch::in_parts, note_each};
 use crate::sync::body_failures::{self, BodyFailure};
 use crate::sync::engine::{
     BodyFetch, FolderChecks, PauseEnd, PriorityFetchCmd, SERVER_SEARCH_PAGES, ServerHits, SyncCmd,
-    SyncCtx, caught_up, check_interval, note_limit, set_state, set_state_error, wait_for_turn,
-    wait_out_pause,
+    SyncCtx, caught_up, check_interval, current_settings, note_limit, set_state, set_state_error,
+    wait_for_turn, wait_out_pause,
 };
 use crate::sync::pacing;
 use crate::waiting::large_step;
@@ -264,37 +264,7 @@ async fn actor(
                 _ => {}
             }
         }
-        // The account's settings as they are now. A change that woke the
-        // worker is marked seen already, so `has_changed` can't tell of it.
-        let before = std::mem::replace(&mut config.settings, settings.borrow_and_update().clone());
-        // A folder synced again catches up on the mail it missed (#253).
-        let resynced = before
-            .unsynced_folders
-            .difference(&config.settings.unsynced_folders)
-            .cloned()
-            .collect::<std::collections::BTreeSet<_>>();
-        if !resynced.is_empty() {
-            let account_id = config.id;
-            match ctx
-                .db
-                .read(move |conn| {
-                    Ok(repo::folders::list(conn, Some(account_id))?
-                        .into_iter()
-                        .filter(|folder| resynced.contains(&folder.path))
-                        .map(|folder| folder.id)
-                        .collect::<Vec<_>>())
-                })
-                .await
-            {
-                Ok(ids) => folder_checks
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner)
-                    .extend(ids),
-                Err(error) => {
-                    tracing::warn!(account_id, %error, "JMAP: a folder synced again couldn't be found")
-                }
-            }
-        }
+        config.settings = current_settings(&ctx, config.id, &mut settings).await;
         if !pacing::push(&config.settings) {
             listener = None;
         } else if listener.is_none() {
@@ -605,22 +575,7 @@ async fn sync_mail(
 ) -> Result<bool> {
     sends::read_left(ctx, config, c).await?;
     sync_emails(ctx, config, c, live_since).await?;
-    // Folders left out that were opened, or synced again, since the last pass
-    // (#253). A pass that fails checks them in the next.
-    let checks = std::mem::take(
-        &mut *folder_checks
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner),
-    );
-    if !checks.is_empty()
-        && let Err(error) = check_left_out(ctx, config, c, &checks).await
-    {
-        folder_checks
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .extend(checks);
-        return Err(error);
-    }
+    check_folders(ctx, config, c, folder_checks).await?;
     caught_up(ctx, config.id, started).await;
     crate::sync::engine::settle_waiting_rules(ctx, config.id).await;
     execute_changes(
@@ -1904,6 +1859,75 @@ async fn without_left_out_mail(
         .collect())
 }
 
+/// Checks the folders left out that were opened since the last pass, which
+/// `opened` holds, and catches up those synced again (#253). The store keeps
+/// which ones must catch up, so a restart doesn't lose them. A pass that fails
+/// leaves both to the next.
+async fn check_folders(
+    ctx: &SyncCtx,
+    config: &AccountConfig,
+    c: &ConnectedClient,
+    opened: &FolderChecks,
+) -> Result<()> {
+    let account_id = config.id;
+    let unsynced = config.settings.unsynced_folders.clone();
+    let resynced = ctx
+        .db
+        .read(move |conn| {
+            Ok(repo::folders::list(conn, Some(account_id))?
+                .into_iter()
+                .filter(|folder| {
+                    folder.jmap_id.is_some()
+                        && !folder.backfill_done
+                        && repo::folders::syncs(folder, &unsynced)
+                })
+                .map(|folder| folder.id)
+                .collect::<Vec<_>>())
+        })
+        .await?;
+    let asked = std::mem::take(
+        &mut *opened
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner),
+    );
+    let checks = asked
+        .iter()
+        .chain(&resynced)
+        .copied()
+        .collect::<HashSet<_>>();
+    if checks.is_empty() {
+        return Ok(());
+    }
+    if let Err(error) = check_left_out(ctx, config, c, &checks).await {
+        opened
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .extend(asked);
+        return Err(error);
+    }
+    if resynced.is_empty() {
+        return Ok(());
+    }
+    // The mail that came no longer counts as only on the server.
+    let changed = ctx
+        .db
+        .write(move |conn| {
+            let tx = conn.transaction()?;
+            let mut changed = false;
+            for folder_id in resynced {
+                changed |= repo::folders::set_backfill(&tx, folder_id, None, true)?;
+            }
+            tx.commit()?;
+            Ok(changed)
+        })
+        .await?;
+    if changed {
+        ctx.bus
+            .emit(CoreEvent::ServerOnlyUnreadChanged { account_id });
+    }
+    Ok(())
+}
+
 /// Checks the folders in `checks` that this device leaves out of its sync,
 /// as they're opened, or catches up those synced again (#253): the mail in
 /// each inside the account's mail history that isn't here yet downloads, and
@@ -2207,12 +2231,6 @@ async fn persist_emails(
                     .id()
                     .map(str::to_owned)
                     .ok_or_else(|| CoreError::Jmap("Email/get returned an object without id".into()))?;
-                if full_sync {
-                    tx.prepare_cached(
-                        "INSERT OR IGNORE INTO jmap_full_sync_stored(account_id,email_id) VALUES(?1,?2)",
-                    )?
-                    .execute(params![account_id, remote_id])?;
-                }
                 let mut folders = Vec::new();
                 for mailbox_id in email.mailbox_ids() {
                     match repo::folders::by_jmap_id(&tx, account_id, mailbox_id)? {
@@ -2330,6 +2348,16 @@ async fn persist_emails(
                 };
                 if existing.is_none() && insert_after.is_some_and(|after| date < after) {
                     continue;
+                }
+                // A full sync that stops midway and starts again skips only
+                // what it stored. An older Email that it skips stays wanted,
+                // because the mail history can become longer before the next
+                // pass.
+                if full_sync {
+                    tx.prepare_cached(
+                        "INSERT OR IGNORE INTO jmap_full_sync_stored(account_id,email_id) VALUES(?1,?2)",
+                    )?
+                    .execute(params![account_id, remote_id])?;
                 }
                 let remote_thread = email
                     .thread_id()
@@ -2770,6 +2798,10 @@ async fn fetch_waiting_bodies(
 /// Waiting for every header page keeps surviving threads and their snoozes alive.
 /// `listed` is the sends that had ended when the listing of `remote_ids` began:
 /// it can lack what was sent since, which stays for the next pass.
+///
+/// If the account's mail history changed while the pass ran, the pass stores no
+/// checkpoint. The next pass is then a full sync for the new history, and it
+/// doesn't fetch again what an unfinished full sync stored.
 async fn finish_email_sync(
     ctx: &SyncCtx,
     config: &AccountConfig,
@@ -2779,7 +2811,8 @@ async fn finish_email_sync(
     full: bool,
 ) -> Result<()> {
     let account_id = config.id;
-    let cutoff = config.settings.mail_history.cutoff_ms_at(now_ms());
+    let mail_history = config.settings.mail_history;
+    let cutoff = mail_history.cutoff_ms_at(now_ms());
     let unsynced = config.settings.unsynced_folders.clone();
     let sends = ctx.jmap_sends.clone();
     let (thread_ids, stale_paths, left, stands) = ctx
@@ -2868,18 +2901,22 @@ async fn finish_email_sync(
             for thread_id in &changed_threads {
                 repo::threads::recompute(&tx, *thread_id)?;
             }
-            tx.execute(
-                "INSERT INTO jmap_sync_state(account_id,email_state,last_full_sync)
-                 VALUES(?1,?2,CASE WHEN ?3 THEN ?4 ELSE NULL END)
-                 ON CONFLICT(account_id) DO UPDATE SET email_state=excluded.email_state,
-                   last_full_sync=CASE WHEN ?3 THEN ?4 ELSE jmap_sync_state.last_full_sync END,
-                   full_sync_state=NULL",
-                params![account_id, state, full as i64, now_ms()],
-            )?;
-            tx.execute(
-                "DELETE FROM jmap_full_sync_stored WHERE account_id=?1",
-                params![account_id],
-            )?;
+            if repo::accounts::get_config(&tx, account_id)?
+                .is_some_and(|stored| stored.settings.mail_history == mail_history)
+            {
+                tx.execute(
+                    "INSERT INTO jmap_sync_state(account_id,email_state,last_full_sync)
+                     VALUES(?1,?2,CASE WHEN ?3 THEN ?4 ELSE NULL END)
+                     ON CONFLICT(account_id) DO UPDATE SET email_state=excluded.email_state,
+                       last_full_sync=CASE WHEN ?3 THEN ?4 ELSE jmap_sync_state.last_full_sync END,
+                       full_sync_state=NULL",
+                    params![account_id, state, full as i64, now_ms()],
+                )?;
+                tx.execute(
+                    "DELETE FROM jmap_full_sync_stored WHERE account_id=?1",
+                    params![account_id],
+                )?;
+            }
             tx.commit()?;
             let changed_threads = changed_threads.into_iter().collect::<Vec<_>>();
             // Without a checkpoint the next pass has to do this one's work.
