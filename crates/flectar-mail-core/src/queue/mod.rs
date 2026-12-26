@@ -97,6 +97,7 @@ pub(crate) fn may_have_run(error: &CoreError) -> bool {
             | CoreError::Auth(_)
             | CoreError::NotFound(_)
             | CoreError::NotAllowed(_)
+            | CoreError::ScheduledElsewhere
             | CoreError::ImapRefused(_)
             | CoreError::JmapRefused(_)
             | CoreError::ExchangeRefused(_)
