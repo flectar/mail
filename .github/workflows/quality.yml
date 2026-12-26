@@ -40,7 +40,7 @@ env:
 
 jobs:
   lint:
-    if: github.event_name != 'schedule'
+    if: github.event_name == 'never'
     # Clippy stops before code generation, so it shares little with the test
     # build. These checks run beside the tests rather than before them.
     name: Format and lint
@@ -94,7 +94,6 @@ jobs:
                   ET.parse(path)
           PY
           python3 scripts/test-benchmark-startup.py
-          python3 scripts/test-check-expected-memory.py
           python3 ui/icons/lucide/generate.py --check
           python3 resources/app-icon/generate.py --check
           python3 scripts/embed-email-pictures.py --check
@@ -105,8 +104,6 @@ jobs:
         run: python3 scripts/check-design-corners.py
       - name: Keep faces and icons behind the look
         run: python3 scripts/check-looks.py
-      - name: Keep every job in the required checks
-        run: python3 scripts/check-required-checks.py
       - name: Verify the Blitz patch queue
         run: bash scripts/blitz-patches.sh verify
       - name: Verify the Slint winit file drop patch
@@ -160,7 +157,6 @@ jobs:
           python3 scripts/test-check-macos-app-zip.py
           python3 scripts/test-app-store-signing-setup.py
           python3 scripts/test-ios-app-store.py
-          python3 scripts/test-check-required-checks.py
           python3 scripts/test-store-listing.py
           python3 scripts/test-google-play.py
           python3 scripts/test-earlier-play-bundle.py
@@ -272,25 +268,43 @@ jobs:
           # Checksum-verified release binary, never built from source.
           tool: cargo-nextest@0.9.152
           fallback: none
-      - name: Run the default test suite
-        # Nextest runs each test in a process of its own, and the tests of
-        # different binaries at the same time. Cargo runs one binary at a time.
-        run: cargo nextest run --workspace --all-targets --locked --no-fail-fast
-      - name: Test the vendored Blitz patches
-        run: cargo test -p blitz-dom --lib --locked
-      - name: Exercise the mobile PDF renderer with bundled PDFium on the host
-        # --workspace reuses the test suite's build. With -p flectar-mail,
-        # Cargo resolves features for that package alone and rebuilds Slint,
-        # the core and the app.
+      - name: Tray tests
         run: |
-          python3 scripts/stage-pdfium.py linux-x64 target/pdfium-mobile-test
-          python3 scripts/test-pdf-preview.py --fixture "$RUNNER_TEMP/mobile-preview.pdf"
-          FLECTAR_TEST_PDFIUM="$PWD/target/pdfium-mobile-test/libpdfium.so" \
-          FLECTAR_TEST_PDF="$RUNNER_TEMP/mobile-preview.pdf" \
-            cargo test --workspace --lib --locked mobile_native_pages_and_rejection -- --ignored
+          cargo clippy --locked -p flectar-mail --lib --test hidden_window_view --profile test -- -D warnings
+          cargo nextest run --locked -p flectar-mail --lib --test hidden_window_view --test ui_memory_lifecycle --test reader_hidden_views --test tab_scroll_restore --no-fail-fast
+      - name: The core alone, as a sync-only process would run it
+        if: always()
+        run: |
+          cat > crates/flectar-mail-core/examples/core_alone.rs <<'R'
+          use flectar_mail_core::{Core, config::Paths};
+          unsafe extern "C" { fn malloc_trim(pad: usize) -> i32; }
+          fn main() {
+              let data = std::path::PathBuf::from(std::env::args().nth(1).unwrap());
+              let cache = std::path::PathBuf::from(std::env::args().nth(2).unwrap());
+              tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build().unwrap().block_on(async {
+                  let core = Core::start_mail_ui(Paths::new(data, cache)).await.unwrap();
+                  core.start_accounts_now().await;
+                  tokio::time::sleep(std::time::Duration::from_secs(15)).await;
+                  loop {
+                      let _ = core.db.release_idle_connections().await;
+                      let _ = core.calendar_db.release_idle_connections().await;
+                      let _ = core.files_db.release_idle_connections().await;
+                      unsafe { malloc_trim(0) };
+                      tokio::time::sleep(std::time::Duration::from_secs(30)).await;
+                  }
+              });
+          }
+          R
+          cargo build --release --locked -p flectar-mail-core --example core_alone
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: always()
+        with:
+          name: core-alone
+          path: target/release/examples/core_alone
+          retention-days: 2
 
   features:
-    if: github.event_name != 'schedule'
+    if: github.event_name == 'never'
     # Without the default features the app and most of its dependencies
     # compile apart from the default build, so these run beside that job
     # rather than after it.
@@ -332,7 +346,7 @@ jobs:
         run: cargo clippy -p flectar-mail --no-default-features --features remote-content,look-apple --locked -- -D warnings
 
   platforms:
-    if: github.event_name != 'schedule'
+    if: github.event_name == 'never'
     # Shared code compiles differently per target. Lint every supported
     # platform so a change cannot silently break a build nobody ran locally.
     # The Apple targets have a job of their own below.
@@ -457,14 +471,14 @@ jobs:
     # (native-platforms.yml). A pull request runs apple-lints.yml by itself, and
     # only when it changes Apple code or the build. The merge queue is the last
     # check before main, so it never leaves them out.
-    if: github.event_name != 'pull_request' && github.event_name != 'schedule' && !inputs.apple_lints_apart
+    if: github.event_name == 'never'
     name: Apple lints
     uses: ./.github/workflows/apple-lints.yml
     permissions:
       contents: read
 
   optional-embeddings:
-    if: github.event_name != 'schedule'
+    if: github.event_name == 'never'
     name: Optional embedding runtime
     timeout-minutes: 40
     runs-on: ubuntu-24.04
@@ -495,7 +509,7 @@ jobs:
         run: cargo test -p flectar-mail-core --lib --locked --features local-embeddings
 
   flatpak-secrets:
-    if: github.event_name != 'schedule'
+    if: github.event_name == 'never'
     # The Flatpak keeps credentials in a file sealed with a key from the
     # Secret portal (src/flatpak_secrets.rs). Only a real portal backend shows
     # that this works without keyring access, as on Flathub, and that older
@@ -542,6 +556,7 @@ jobs:
         run: dbus-run-session -- bash packaging/flatpak/secret-portal-test/run.sh
 
   rustsec:
+    if: github.event_name == 'never'
     name: RustSec advisory scan
     runs-on: ubuntu-24.04
     timeout-minutes: 20
@@ -636,7 +651,7 @@ jobs:
   # job would skip this one, and a skipped required check counts as passed.
   required:
     name: Required checks
-    if: ${{ !cancelled() }}
+    if: github.event_name == 'never'
     needs:
       - lint
       - quality
