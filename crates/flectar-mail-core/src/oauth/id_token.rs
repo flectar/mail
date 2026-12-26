@@ -20,7 +20,9 @@ const MAX_JWKS_BODY_BYTES: usize = 512 * 1024;
 const MAX_JWKS_KEYS: usize = 128;
 const DEFAULT_KEY_TTL: Duration = Duration::from_secs(60 * 60);
 const MAX_KEY_TTL: Duration = Duration::from_secs(24 * 60 * 60);
-const CLOCK_SKEW_SECONDS: i64 = 60;
+/// How far this device's clock may be off. RFC 7519 allows "some small leeway,
+/// usually no more than a few minutes" (sections 4.1.4 and 4.1.5).
+const CLOCK_SKEW_SECONDS: i64 = 300;
 /// The provider made the token a moment ago, so one that is over already, or
 /// not valid yet, means that this device's clock is off.
 const WRONG_CLOCK: &str = "this device's date or time is wrong; set it and sign in again";
@@ -563,6 +565,17 @@ mod tests {
     fn a_token_from_another_time_names_the_clock() {
         let now = 1_800_000_000;
         let claims = google_claims(now);
+        let few_minutes_off = |clock| {
+            validate_claims(
+                Provider::Gmail,
+                &claims,
+                "desktop-client",
+                "one-time",
+                clock,
+            )
+        };
+        assert!(few_minutes_off(now - 240).is_ok());
+        assert!(few_minutes_off(now + 3600 + 240).is_ok());
         for clock in [now + 4000, now - 3600] {
             let error = validate_claims(
                 Provider::Gmail,
