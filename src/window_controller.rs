@@ -349,6 +349,13 @@ fn should_hide_dock_icon(
     hide_dock_icon && show_tray_icon && !main_visible && secondary_windows == 0
 }
 
+/// Note whether the Dock icon is shown, and say whether it comes back after the
+/// app had hidden it.
+#[cfg(any(target_os = "macos", test))]
+fn dock_icon_returns(hidden: &Cell<bool>, visible: bool) -> bool {
+    hidden.replace(!visible) && visible
+}
+
 #[cfg(target_os = "macos")]
 pub(super) fn sync_dock_icon(app: &AppWindow) {
     let hide = should_hide_dock_icon(
@@ -1032,6 +1039,14 @@ mod tests {
         assert!(!should_hide_dock_icon(true, false, false, 0));
         assert!(!should_hide_dock_icon(true, true, true, 0));
         assert!(!should_hide_dock_icon(true, true, false, 1));
+    }
+
+    #[test]
+    fn dock_icon_returns_once_after_each_time_it_was_hidden() {
+        let hidden = Cell::new(false);
+        let shown = [true, false, false, true, true, false, true]
+            .map(|visible| dock_icon_returns(&hidden, visible));
+        assert_eq!(shown, [false, false, false, true, false, false, true]);
     }
 
     #[test]
