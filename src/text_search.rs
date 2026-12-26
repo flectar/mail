@@ -36,13 +36,14 @@ fn fold_onto(folded: &mut String, c: char) {
 
 /// The places in `text` that say `sought`, in order. `chars` are the characters of `text` to
 /// look at, each with its byte in it. A place has whole characters only: the e of an é made of
-/// two is none, and neither is one s of ß. With `before_marks` it can leave out the marks
-/// of its last letter: लड़क is in लड़का, and cafe in a café made that way.
+/// two is none, and neither is one s of ß. `loosely` lets it begin and end at any letter, and
+/// leave out the marks of its last one: लड़क is in लड़का then, या in क्या, and cafe in a café
+/// made that way.
 pub(crate) fn places<'a>(
     text: &'a str,
     chars: impl Iterator<Item = (usize, char)>,
     sought: &'a Sought,
-    before_marks: bool,
+    loosely: bool,
 ) -> impl Iterator<Item = Range<usize>> {
     let mut folded = String::new();
     // The byte in `text` that each byte of `folded` comes from.
@@ -53,6 +54,9 @@ pub(crate) fn places<'a>(
             origins.resize(folded.len(), at);
         }
     }
+    let is_edge = move |at: usize, inside: fn(char) -> bool| {
+        is_boundary(text, at) || loosely && text[at..].starts_with(inside)
+    };
     let mut from = 0;
     std::iter::from_fn(move || {
         if sought.is_empty() {
@@ -65,9 +69,8 @@ pub(crate) fn places<'a>(
             let place = origins[start]..after_vowel_marks(text, text.ceil_char_boundary(last + 1));
             let is_whole = (start == 0 || origins[start - 1] != origins[start])
                 && origins.get(end) != Some(&last)
-                && is_boundary(text, place.start)
-                && (is_boundary(text, place.end)
-                    || before_marks && text[place.end..].starts_with(is_letter_mark));
+                && is_edge(place.start, is_letter)
+                && is_edge(place.end, |c| is_letter(c) || is_letter_mark(c));
             if is_whole {
                 from = end;
                 return Some(place);
@@ -93,15 +96,15 @@ fn after_vowel_marks(text: &str, at: usize) -> usize {
     at + marks.map(char::len_utf8).sum::<usize>()
 }
 
+fn is_letter(c: char) -> bool {
+    c.general_category_group() == GeneralCategoryGroup::Letter
+}
+
 /// Whether `c` belongs to the letter before it, as an accent or the vowels of Hindi and Thai
 /// do. Not what makes an emoji of the character before it.
 fn is_letter_mark(c: char) -> bool {
-    match c {
-        '\u{fe0e}' | '\u{fe0f}' | '\u{20e3}' => false,
-        // The Thai and the Lao am are such vowels, and letters to Unicode.
-        '\u{e33}' | '\u{eb3}' => true,
-        _ => c.general_category_group() == GeneralCategoryGroup::Mark,
-    }
+    !matches!(c, '\u{fe0e}' | '\u{fe0f}' | '\u{20e3}')
+        && c.general_category_group() == GeneralCategoryGroup::Mark
 }
 
 #[cfg(test)]
@@ -112,9 +115,9 @@ mod tests {
         found_with(text, words, false)
     }
 
-    fn found_with<'a>(text: &'a str, words: &str, before_marks: bool) -> Vec<&'a str> {
+    fn found_with<'a>(text: &'a str, words: &str, loosely: bool) -> Vec<&'a str> {
         let sought = Sought::new(words);
-        places(text, text.char_indices(), &sought, before_marks)
+        places(text, text.char_indices(), &sought, loosely)
             .map(|place| &text[place])
             .collect()
     }
@@ -151,12 +154,16 @@ mod tests {
     }
 
     #[test]
-    fn a_place_can_end_before_the_marks_of_its_last_letter() {
+    fn a_loose_place_has_whole_letters_only() {
         for (text, words, count) in [
             // Hindi: vowels, a nasal sign, and the sign for no vowel.
             ("लड़का, लड़के, लड़की", "लड़क", 3),
             ("लड़कों", "लड़को", 1),
             ("क्या", "क", 1),
+            // Two letters that are written as one, also in the half form a joiner asks for.
+            ("क्या", "क्", 1),
+            ("क्या", "या", 1),
+            ("क्\u{200d}या", "या", 1),
             // Thai: a vowel above, below and beside the letter, and a tone mark.
             ("กิน กุ้ง กำ", "ก", 3),
             ("กุ้ง", "กุ", 1),
@@ -168,6 +175,9 @@ mod tests {
         // An emoji of several characters is one, and so is ß.
         for (text, words) in [
             ("👩\u{200d}💻", "👩"),
+            ("👨\u{200d}👩\u{200d}👧", "👨"),
+            ("👨\u{200d}👩\u{200d}👧", "👩"),
+            ("👨\u{200d}👩\u{200d}👧", "👧"),
             ("❤\u{fe0f}", "❤"),
             ("1\u{fe0f}\u{20e3}", "1"),
             ("👍🏽", "👍"),
