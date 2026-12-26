@@ -3226,9 +3226,9 @@ export component MailReadingPane inherits FocusScope {
                                                 plain-text-editor := TextEdit {
                                                     visible: root.text_mode;
                                                     x: 16px;
-                                                    y: 54px;
+                                                    y: rendered-button.y + rendered-button.height + 6px;
                                                     width: parent.width - 32px;
-                                                    height: parent.height - 70px;
+                                                    height: parent.height - self.y - 16px;
                                                     // A hidden editor still lays out all of its
                                                     // text, so it gets the message only when shown.
                                                     text: !root.text_mode ? ""
@@ -3239,11 +3239,15 @@ export component MailReadingPane inherits FocusScope {
                                                     font-size: TypeScale.body-large;
                                                 }
 
-                                                if root.text_mode : Button {
+                                                // Shown and hidden rather than built when needed, so
+                                                // the plain text can start below it.
+                                                rendered-button := Button {
+                                                    visible: root.text_mode;
                                                     x: 16px;
                                                     y: 16px;
                                                     width: parent.width - 32px;
-                                                    height: LayoutMetrics.medium-control-height;
+                                                    height: max(LayoutMetrics.medium-control-height, self.label-height + 8px);
+                                                    wrap-label: true;
                                                     text: @tr("Show rendered email");
                                                     clicked => { root.text_mode = false; }
                                                 }
@@ -4136,102 +4140,96 @@ export component MailReadingPane inherits FocusScope {
                         clicked => { root.label-editor-open = false; }
                     }
 
-                    FocusScope {
-                        init => { self.focus(); }
-                        key-pressed(event) => {
-                            if event.text == Key.Escape {
-                                root.label-editor-open = false;
-                                return accept;
+                    label-card := FormCard {
+                        name: root.label-editor-id < 0 ? @tr("Create label") : @tr("Edit label");
+                        enter => { self.enter-first(); }
+                        leave => { root.label-editor-open = false; }
+                        property <int> swatches-in-a-row: self.width < 322px ? 4 : 8;
+
+                        x: (parent.width - self.width) / 2;
+                        y: (parent.height - self.height) / 2;
+                        width: min(360px, parent.width - 32px);
+                        height: min(self.form-height, parent.height - 16px);
+                        form-height: label-form.preferred-height;
+                        form-foot: label-answers.foot;
+                        edge: root.border;
+                        corner: LayoutMetrics.container-radius;
+                        picker: true;
+                        flat: true;
+
+                        label-form := VerticalBox {
+                            // An input method is still at a word in the name.
+                            property <bool> composing: false;
+
+                            padding: 20px;
+                            spacing: 12px;
+                            FormTitle {
+                                text: root.label-editor-id < 0 ? @tr("Create label") : @tr("Edit label");
+                                color: root.title-color;
                             }
-                            reject
-                        }
-
-                        label-card := FormCard {
-                            property <int> swatches-in-a-row: self.width < 322px ? 4 : 8;
-
-                            x: (parent.width - self.width) / 2;
-                            y: (parent.height - self.height) / 2;
-                            width: min(360px, parent.width - 32px);
-                            height: min(self.form-height, parent.height - 16px);
-                            form-height: label-form.preferred-height;
-                            form-foot: label-answers.foot;
-                            edge: root.border;
-                            corner: LayoutMetrics.container-radius;
-                            picker: true;
-                            flat: true;
-
-                            label-form := VerticalBox {
-                                padding: 20px;
-                                spacing: 12px;
-                                FormTitle {
-                                    text: root.label-editor-id < 0 ? @tr("Create label") : @tr("Edit label");
-                                    color: root.title-color;
+                            // A category's name can't be changed here, so the name the
+                            // window shows for it stays out of what Save sends.
+                            if root.label-editor-role != MailboxRole.none : LineEdit {
+                                text: MailboxWords.name(root.label-editor-role);
+                                placeholder-text: @tr("Label name");
+                                enabled: false;
+                            }
+                            if root.label-editor-role == MailboxRole.none : LineEdit {
+                                text <=> root.new-label-name;
+                                placeholder-text: @tr("Label name");
+                                enabled: !root.label-editor-is-auto;
+                                changed composing => { label-form.composing = self.composing; }
+                                accepted => { root.save-label(); }
+                            }
+                            VerticalLayout {
+                                spacing: 6px;
+                                label-color-heading := Text {
+                                    height: max(16px, self.preferred-height);
+                                    text: @tr("Color");
+                                    color: root.muted-text;
+                                    font-size: TypeScale.caption;
+                                    font-weight: 600;
+                                    vertical-alignment: center;
                                 }
-                                // A category's name can't be changed here, so the name the
-                                // window shows for it stays out of what Save sends.
-                                if root.label-editor-role != MailboxRole.none : LineEdit {
-                                    text: MailboxWords.name(root.label-editor-role);
-                                    placeholder-text: @tr("Label name");
-                                    enabled: false;
-                                }
-                                if root.label-editor-role == MailboxRole.none : LineEdit {
-                                    text <=> root.new-label-name;
-                                    placeholder-text: @tr("Label name");
-                                    enabled: !root.label-editor-is-auto;
-                                    accepted => { root.save-label(); }
-                                    // A new label needs its name first.
-                                    init => { if root.label-editor-id < 0 { self.focus(); } }
-                                }
-                                VerticalLayout {
-                                    spacing: 6px;
-                                    label-color-heading := Text {
-                                        height: max(16px, self.preferred-height);
-                                        text: @tr("Color");
-                                        color: root.muted-text;
-                                        font-size: TypeScale.caption;
-                                        font-weight: 600;
-                                        vertical-alignment: center;
-                                    }
-                                    HorizontalLayout {
-                                        alignment: start;
-                                        // Two rows of four where eight don't fit beside each other.
-                                        GridLayout {
-                                            spacing: 6px;
-                                            for swatch[index] in [
-                                                { color: #4a86e8, name: @tr("Blue") },
-                                                { color: #a479e2, name: @tr("Purple") },
-                                                { color: #f691b3, name: @tr("Pink") },
-                                                { color: #fb4c2f, name: @tr("Red") },
-                                                { color: #ffad46, name: @tr("Amber") },
-                                                { color: #16a765, name: @tr("Green") },
-                                                { color: #43d692, name: @tr("Teal") },
-                                                { color: #666666, name: @tr("Slate") },
-                                            ] : LabelColorSwatch {
-                                                row: floor(index / label-card.swatches-in-a-row);
-                                                col: mod(index, label-card.swatches-in-a-row);
-                                                swatch-color: swatch.color;
-                                                selected: root.new-label-color == swatch.color;
-                                                accessible-name: swatch.name;
-                                                chosen => { root.new-label-color = swatch.color; }
-                                            }
+                                HorizontalLayout {
+                                    alignment: start;
+                                    // Two rows of four where eight don't fit beside each other.
+                                    GridLayout {
+                                        spacing: 6px;
+                                        for swatch[index] in [
+                                            { color: #4a86e8, name: @tr("Blue") },
+                                            { color: #a479e2, name: @tr("Purple") },
+                                            { color: #f691b3, name: @tr("Pink") },
+                                            { color: #fb4c2f, name: @tr("Red") },
+                                            { color: #ffad46, name: @tr("Amber") },
+                                            { color: #16a765, name: @tr("Green") },
+                                            { color: #43d692, name: @tr("Teal") },
+                                            { color: #666666, name: @tr("Slate") },
+                                        ] : LabelColorSwatch {
+                                            row: floor(index / label-card.swatches-in-a-row);
+                                            col: mod(index, label-card.swatches-in-a-row);
+                                            swatch-color: swatch.color;
+                                            selected: root.new-label-color == swatch.color;
+                                            accessible-name: swatch.name;
+                                            chosen => { root.new-label-color = swatch.color; }
                                         }
                                     }
                                 }
-                                if root.label-editor-id < 0 : CheckBox {
-                                    height: 32px;
-                                    text: @tr("Use across all accounts (local only)");
-                                    enabled: !MailLimitsUi.selected.no_starring;
-                                    checked <=> root.label-editor-is-global;
-                                }
-                                label-answers := FormAnswers {
-                                    above: 12px;
-                                    below: 20px;
-                                    cancel-label: @tr("Cancel");
-                                    confirm-label: root.label-editor-id < 0 ? @tr("Create") : @tr("Save");
-                                    can-confirm: root.new-label-name != "";
-                                    cancelled => { root.label-editor-open = false; }
-                                    confirmed => { root.save-label(); }
-                                }
+                            }
+                            if root.label-editor-id < 0 : CheckBox {
+                                height: 32px;
+                                text: @tr("Use across all accounts (local only)");
+                                enabled: !MailLimitsUi.selected.no_starring;
+                                checked <=> root.label-editor-is-global;
+                            }
+                            label-answers := FormAnswers {
+                                above: 12px;
+                                below: 20px;
+                                cancel-label: @tr("Cancel");
+                                confirm-label: root.label-editor-id < 0 ? @tr("Create") : @tr("Save");
+                                can-confirm: root.new-label-name != "" || label-form.composing;
+                                cancelled => { root.label-editor-open = false; }
+                                confirmed => { root.save-label(); }
                             }
                         }
                     }

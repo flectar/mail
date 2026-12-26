@@ -1,6 +1,7 @@
 // Flectar Mail Sync: this device's setup kept the same on the user's other
 // devices. Rust keeps `SyncUi` up to date and handles its callbacks.
 
+import { FormSurface } from "components/form-surface.slint";
 import { HorizontalBox, VerticalBox } from "std-widgets.slint";
 import { ScrollView } from "scroll-view.slint";
 import { Button } from "components/button.slint";
@@ -12,7 +13,7 @@ import { TypeScale } from "typography.slint";
 import { Badge } from "components/badge.slint";
 import { InputShield } from "components/input-shield.slint";
 import { DialogBack } from "dialog-back.slint";
-import { DialogSurface, FormTitle, Icons } from "look.slint";
+import { FormTitle, Icons } from "look.slint";
 import { FormAnswers } from "look-parts.slint";
 
 export struct SyncDeviceRow {
@@ -240,11 +241,16 @@ component ActionCard inherits Rectangle {
     in property <color> heading;
     in property <color> secondary-text;
     in property <color> faint-text;
-    // Width of the buttons area beside the note, when not compact. A button
-    // whose label needs more makes it wider.
+    // Width of the buttons area beside the note. A button whose label needs
+    // more makes it wider.
     in property <length> actions-width: 190px;
+    private property <length> beside-width: max(root.actions-width, actions.min-width);
+    // The buttons go under the note on a phone, and where they leave it too
+    // little room.
+    private property <bool> stacked: root.compact
+        || root.width - root.beside-width - 90px < max(140px, note-text.min-width);
 
-    height: note-text.y + note-text.height + (root.compact ? actions.height + 42px : 22px);
+    height: note-text.y + note-text.height + (root.stacked ? actions.height + 42px : 22px);
     vertical-stretch: 0;
 
     card := SettingsCard {
@@ -268,8 +274,8 @@ component ActionCard inherits Rectangle {
     note-text := Text {
         x: 48px;
         y: card.content-y + 14px;
-        width: root.compact ? parent.width - 68px : parent.width - actions.width - 90px;
-        height: max(42px, self.preferred-height, root.compact ? 0px : actions.height);
+        width: root.stacked ? parent.width - 68px : parent.width - actions.width - 90px;
+        height: max(42px, self.preferred-height, root.stacked ? 0px : actions.height);
         text: root.note;
         color: root.secondary-text;
         font-size: TypeScale.caption;
@@ -280,9 +286,9 @@ component ActionCard inherits Rectangle {
     // next, so each one's `min-width` is the room its label needs. The rows
     // are measured from the `height` set on the buttons here.
     actions := FlexboxLayout {
-        x: root.compact ? 20px : parent.width - self.width - 20px;
-        y: root.compact ? note-text.y + note-text.height + 25px : note-text.y + (note-text.height - self.height) / 2;
-        width: root.compact ? parent.width - 40px : max(root.actions-width, self.min-width);
+        x: root.stacked ? 20px : parent.width - self.width - 20px;
+        y: root.stacked ? note-text.y + note-text.height + 25px : note-text.y + (note-text.height - self.height) / 2;
+        width: root.stacked ? parent.width - 40px : root.beside-width;
         height: self.preferred-height;
         spacing: 8px;
         alignment: stretch;
@@ -952,25 +958,16 @@ component SyncModal inherits Rectangle {
     in property <length> answers-foot;
     callback dismissed();
 
-    // The dialog takes the focus as it opens, so keys don't go to whatever
-    // opened it behind the scrim. A dialog that `if` creates is open from the
-    // start, and `changed` is not called for a starting value.
-    init => { root.take-focus(); }
-    changed open => { root.take-focus(); }
+    // The first control is a field, which starts with the focus.
+    in property <bool> starts-in-field: false;
 
-    // A dialog calls it too when a step removes the control that had the
-    // focus, which then goes nowhere, and Escape and Tab would stop working.
-    public function take-focus() {
-        if root.open {
-            key-scope.focus();
-        }
-    }
+    // A step that removes the control that had the focus gives it back to the
+    // dialog.
+    public function take-focus() { card.start(); }
 
     visible: root.open;
     background: AppTheme.scrim;
     z: 1000;
-    accessible-role: groupbox;
-    accessible-label: root.title;
     // Android's back and a mouse's back button dismiss it as Escape does.
     private property <int> back-presses: DialogBack.presses;
     changed back-presses => {
@@ -979,20 +976,11 @@ component SyncModal inherits Rectangle {
 
     InputShield { enabled: root.open; }
 
-    // Tab never leaves the dialog for the controls behind it: focus moving
-    // back past the first control lands on the end marker, and focus moving
-    // on past the last one returns to the start.
-    FocusScope {
-        width: 0px;
-        height: 0px;
-        focus-gained(reason) => {
-            if reason == FocusReason.tab-navigation {
-                tab-end.focus();
-            }
-        }
-    }
-
-    DialogSurface {
+    card := FormSurface {
+        name: root.title;
+        open: root.open;
+        enter => { if root.starts-in-field { self.enter-first(); } }
+        leave => { root.dismissed(); }
         x: (parent.width - self.width) / 2;
         y: (parent.height - self.height) / 2;
         width: min(root.panel-width, parent.width - 32px);
@@ -1001,58 +989,25 @@ component SyncModal inherits Rectangle {
         foot: max(0px, root.answers-foot + self.height - content.preferred-height - scroll.content-y);
         edge: root.panel-border-color;
 
-        // The scope wraps the content so Escape reaches it from any control
-        // inside. It takes focus only when the dialog gives it, not as a Tab
-        // stop.
-        key-scope := FocusScope {
-            focus-on-tab-navigation: false;
-            key-pressed(event) => {
-                if event.text == Key.Escape {
-                    root.dismissed();
-                    return accept;
+        // Scrolls on a screen too short for it, such as a small phone.
+        scroll := ScrollView {
+            width: parent.width;
+            height: parent.height;
+            content-width: self.visible-width;
+            content-height: content.preferred-height;
+            mouse-drag-pan-enabled: root.compact;
+            content := VerticalBox {
+                width: scroll.visible-width;
+                padding: 22px;
+                spacing: 14px;
+                FormTitle {
+                    text: root.title;
+                    color: root.title-color;
+                    size: TypeScale.title;
+                    weight: 600;
+                    wrap: word-wrap;
                 }
-                reject
-            }
-            // Scrolls on a screen too short for it, such as a small phone.
-            scroll := ScrollView {
-                width: parent.width;
-                height: parent.height;
-                content-width: self.visible-width;
-                content-height: content.preferred-height;
-                mouse-drag-pan-enabled: root.compact;
-                content := VerticalBox {
-                    width: scroll.visible-width;
-                    padding: 22px;
-                    spacing: 14px;
-                    FormTitle {
-                        text: root.title;
-                        color: root.title-color;
-                        size: TypeScale.title;
-                        weight: 600;
-                        wrap: word-wrap;
-                    }
-                    @children
-                }
-            }
-
-            tab-end := FocusScope {
-                width: 0px;
-                height: 0px;
-                focus-gained(reason) => {
-                    if reason == FocusReason.tab-navigation {
-                        key-scope.focus();
-                    }
-                }
-            }
-        }
-    }
-
-    FocusScope {
-        width: 0px;
-        height: 0px;
-        focus-gained(reason) => {
-            if reason == FocusReason.tab-navigation {
-                key-scope.focus();
+                @children
             }
         }
     }
@@ -1161,11 +1116,14 @@ export component RedeemCodeDialog inherits SyncModal {
     callback closed();
 
     private property <string> code;
+    // An input method is still at a word of it.
+    private property <bool> composing: false;
     private property <bool> redeemed: SyncUi.redeem-stage == "redeemed";
     // A redeemed code removes the field and the Redeem button.
     changed redeemed => { root.take-focus(); }
 
     open: SyncUi.dialog == "redeem";
+    starts-in-field: true;
     answers-foot: redeem-answers.foot;
     title: root.redeemed ? @tr("Code redeemed") : @tr("Redeem a code");
     panel-width: 440px;
@@ -1191,6 +1149,7 @@ export component RedeemCodeDialog inherits SyncModal {
         input-label: @tr("Code");
         text <=> root.code;
         edited => { SyncUi.redeem-stage = ""; }
+        changed composing => { root.composing = self.composing; }
         accepted => {
             if !SyncUi.busy && root.code != "" {
                 SyncUi.redeem-code(root.code);
@@ -1214,7 +1173,7 @@ export component RedeemCodeDialog inherits SyncModal {
         cancel-room: 110px;
         confirm-label: root.redeemed ? @tr("Done") : @tr("Redeem");
         confirm-room: root.redeemed ? 110px : 120px;
-        can-confirm: root.redeemed || (!SyncUi.busy && root.code != "");
+        can-confirm: root.redeemed || (!SyncUi.busy && (root.code != "" || root.composing));
         cancelled => { root.closed(); }
         confirmed => {
             if root.redeemed {
@@ -1412,6 +1371,7 @@ export component InviteDeviceDialog inherits SyncModal {
         spacing: 8px;
         if SyncUi.can-scan : Button {
             horizontal-stretch: 1;
+            preferred-width: 160px;
             height: LayoutMetrics.small-control-height;
             text: @tr("Scan QR code");
             clicked => {
@@ -1421,6 +1381,7 @@ export component InviteDeviceDialog inherits SyncModal {
         }
         if SyncUi.qr-pairing : Button {
             horizontal-stretch: 1;
+            preferred-width: 160px;
             height: LayoutMetrics.small-control-height;
             text: root.with-code ? @tr("Show QR code") : @tr("Use a code");
             clicked => {
@@ -1494,6 +1455,8 @@ export component JoinDeviceDialog inherits SyncModal {
     changed method => { root.take-focus(); }
     private property <string> code;
     private property <string> words;
+    // An input method is still at a word of either.
+    private property <bool> composing: false;
     private property <bool> ended: SyncUi.pairing-stage == "declined" || SyncUi.pairing-stage == "expired" || SyncUi.pairing-stage == "not-found" || SyncUi.pairing-stage == "failed" || SyncUi.pairing-stage == "camera" || SyncUi.pairing-stage == "scanner";
     // Typing a code or the recovery words: before connecting, or again after
     // an attempt failed.
@@ -1563,6 +1526,8 @@ export component JoinDeviceDialog inherits SyncModal {
         placeholder-text: "1234 5678";
         input-label: @tr("Code");
         text <=> root.code;
+        init => { root.composing = false; }
+        changed composing => { root.composing = self.composing; }
         accepted => {
             if !SyncUi.busy && root.code != "" {
                 SyncUi.join-with-code(root.code);
@@ -1580,6 +1545,8 @@ export component JoinDeviceDialog inherits SyncModal {
         placeholder-text: @tr("24 words, separated by spaces");
         input-label: @tr("Recovery code");
         text <=> root.words;
+        init => { root.composing = false; }
+        changed composing => { root.composing = self.composing; }
         accepted => {
             if !SyncUi.busy && root.words != "" {
                 SyncUi.recover(root.words);
@@ -1645,7 +1612,7 @@ export component JoinDeviceDialog inherits SyncModal {
         cancel-room: 110px;
         confirm-label: self.joined ? @tr("Done") : self.asks-code || self.asks-words ? @tr("Connect") : "";
         confirm-room: self.joined ? 110px : 120px;
-        can-confirm: self.joined || (!SyncUi.busy && (self.asks-code ? root.code : root.words) != "");
+        can-confirm: self.joined || (!SyncUi.busy && (root.composing || (self.asks-code ? root.code : root.words) != ""));
         cancelled => { root.closed(); }
         confirmed => {
             if self.joined {

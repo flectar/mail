@@ -68,6 +68,7 @@ export component FoldersDialog inherits AccountListCard {
     init => { root.keep-height(); }
     changed loaded => { root.keep-height(); }
 
+    name: @tr("Folders of {}", root.account.email);
     title: @tr("Folders");
     email: root.account.email;
     about: root.has-sync

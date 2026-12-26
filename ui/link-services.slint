@@ -68,8 +68,18 @@ export component LargeFilesCard inherits Rectangle {
     private property <bool> with-password: false;
     private property <string> login-name: "";
     private property <string> app-password: "";
-    private property <bool> can-connect: LinkServices.state == "idle" && root.server != ""
-        && (!root.with-password || (root.login-name != "" && root.app-password != ""));
+    // The field an input method is still at a word in, or "".
+    private property <string> composing-field: "";
+    // Its fields go with the way to sign in.
+    changed with-password => { root.composing-field = ""; }
+    private property <bool> can-connect: LinkServices.state == "idle" && root.filled(root.server, "server")
+        && (!root.with-password || (root.filled(root.login-name, "name") && root.filled(root.app-password, "password")));
+
+    // Whether a field that has to be filled is, with a word an input method
+    // is still at.
+    pure function filled(value: string, field: string) -> bool {
+        return value != "" || root.composing-field == field;
+    }
 
     function connect() {
         if root.with-password {
@@ -185,6 +195,7 @@ export component LargeFilesCard inherits Rectangle {
             LineEdit {
                 height: LayoutMetrics.medium-control-height;
                 text <=> root.server;
+                changed composing => { root.composing-field = self.composing ? "server" : ""; }
                 input-label: @tr("Server address");
                 placeholder-text: @tr("Server address, such as cloud.example.com");
                 enabled: LinkServices.state == "idle";
@@ -192,6 +203,7 @@ export component LargeFilesCard inherits Rectangle {
             if root.with-password : LineEdit {
                 height: LayoutMetrics.medium-control-height;
                 text <=> root.login-name;
+                changed composing => { root.composing-field = self.composing ? "name" : ""; }
                 input-label: @tr("Name you sign in with");
                 placeholder-text: @tr("Name you sign in with");
                 enabled: LinkServices.state == "idle";
@@ -199,6 +211,7 @@ export component LargeFilesCard inherits Rectangle {
             if root.with-password : LineEdit {
                 height: LayoutMetrics.medium-control-height;
                 text <=> root.app-password;
+                changed composing => { root.composing-field = self.composing ? "password" : ""; }
                 input-type: password;
                 input-label: @tr("App password");
                 placeholder-text: @tr("App password");

@@ -51,6 +51,8 @@ import { ContactEditor, ContactExit, ContactNameForm } from "contact-editor.slin
 export { ContactEditor, ContactNameForm }
 import { UnsavedChanges, UnsavedForm } from "unsaved-changes.slint";
 export { UnsavedChanges }
+import { FormFocus } from "form-focus.slint";
+export { FormFocus }
 import { ProfileEditor } from "profile-editor.slint";
 export { ProfileEditor }
 export { TemplateForm } from "template-form.slint";
@@ -1830,6 +1832,19 @@ export component AppWindow inherits Window {
     // so a screen kept from the last run holds its place until the store is
     // open.
     private property <bool> settings-pages-shown: root.settings-open && root.startup_ready;
+    // These open from Settings and from elsewhere, and the focus goes back to
+    // the control that opened them. Settings takes it where that is gone.
+    private property <bool> shared-form-open: AccountImport.open || CompanyDirectory.account-id > 0;
+    private property <int> forms-closed-over-settings: 0;
+    changed shared-form-open => {
+        if !root.shared-form-open {
+            if root.settings-pages-shown {
+                root.forms-closed-over-settings += 1;
+            } else {
+                FormFocus.page-returned(true);
+            }
+        }
+    }
     // Set once a start has taken long enough for the held screen to say what
     // it is waiting for.
     private property <bool> startup-slow;
@@ -1900,6 +1915,8 @@ export component AppWindow inherits Window {
     // `scope`, or just the list on a phone. Unsaved changes ask first, with
     // the form they are in on screen.
     function leave-contact(exit: ContactExit, id: int, scope: string) {
+        // A click on another one or Back can come in the middle of a word.
+        FormFocus.finish-word();
         if !ContactEditor.unsaved() {
             root.go-from-contact(exit, id, scope);
             return;
@@ -2242,6 +2259,7 @@ export component AppWindow inherits Window {
         || ExchangeSetup.question-open
         || SavedSearchUi.stage == "delete"
         || UnsavedChanges.asking
+        || root.contact-delete-open
         || (root.folder-dialog-open && root.folder-dialog-mode == "delete");
     private property <bool> form-open: Unsubscribe.stage != ""
         || CompanyDirectory.account-id > 0
@@ -2253,6 +2271,8 @@ export component AppWindow inherits Window {
         || (root.folder-dialog-open && root.folder-dialog-mode != "delete")
         || root.welcome-join-shown;
     private property <bool> question-open: root.asking || root.form-open;
+    private property <bool> contact-delete-open;
+    private property <int> contact-to-delete;
     // The app opens the damaged database dialog by itself, so it waits for
     // the launch and for a dialog the user is in, a view's own included, and
     // shows as that one closes. A message or an event being written does not
@@ -2527,8 +2547,7 @@ export component AppWindow inherits Window {
         // The damaged database dialog lies over whatever it shows on. The
         // window's close button leaves it for the next time the window shows.
         if navigating && root.store-damage-shown { return "store-damage"; }
-        // The import dialog covers everything; accounts being written cannot
-        // be abandoned, so back waits for that step to finish.
+        // The import dialog covers everything.
         if AccountImport.open { return "import"; }
         if MailAttachments.open { return "attachments"; }
         if root.active_view == "files" {
@@ -2577,7 +2596,7 @@ export component AppWindow inherits Window {
         if step == "store-damage" {
             StoreDamage.back-presses += 1;
         } else if step == "import" {
-            if AccountImport.stage != "importing" { AccountImport.close(); }
+            AccountImport.leave();
         } else if step == "attachments" {
             MailAttachments.command("close", "");
         } else if step == "files-transfers" {
@@ -3214,7 +3233,10 @@ export component AppWindow inherits Window {
             }
             new-contact => { root.leave-contact(ContactExit.new, 0, ""); }
             save-contact => { root.save-contact(); }
-            delete-contact(id) => { root.delete-contact(id); }
+            delete-contact(id) => {
+                root.contact-to-delete = id;
+                root.contact-delete-open = true;
+            }
             usable-email(email) => { root.usable-contact-email(email) }
             compose-to-contact(email) => {
                 if root.usable-contact-email(email) {
@@ -3302,6 +3324,7 @@ export component AppWindow inherits Window {
             changed dialog-area => { root.settings-dialog = self.dialog-area; }
             changed overlay-shown => { root.settings-overlay-report = self.overlay-shown; }
             back-presses: root.settings-back-presses;
+            forms-closed: root.forms-closed-over-settings;
             compact: root.compact-layout;
             compact-nav-open <=> root.settings-nav-open;
             x: 0px;
@@ -4056,6 +4079,26 @@ export component AppWindow inherits Window {
         muted-color: root.muted-text;
         confirmed => { ExchangeSetup.answer(true); }
         cancelled => { ExchangeSetup.answer(false); }
+    }
+
+    if root.contact-delete-open : ConfirmationDialog {
+        x: root.content-x;
+        y: root.content-y;
+        width: root.content-width;
+        height: root.content-height;
+        z: 16000;
+        open <=> root.contact-delete-open;
+        title: root.contact_is_suggested ? @tr("Remove this suggestion?") : @tr("Delete this contact?");
+        subject: root.contact_name;
+        description: @tr("This action cannot be undone.");
+        detail: "";
+        confirm-label: root.contact_is_suggested ? @tr("Remove") : @tr("Delete");
+        icon: Icons.trash;
+        dialog-border-color: root.border;
+        title-color: root.title-color;
+        body-color: root.body-text;
+        muted-color: root.muted-text;
+        confirmed => { root.delete-contact(root.contact-to-delete); }
     }
 
     // Last, over the other questions, as the app may ask while one is open.

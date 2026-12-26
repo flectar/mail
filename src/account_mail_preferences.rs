@@ -140,6 +140,10 @@ fn choose_signature(ui: &AccountMailPreferences<'_>, index: i32) {
         .ok()
         .and_then(|index| ui.get_signatures().row_data(index))
         .unwrap_or_default();
+    // A question about another signature asks no longer.
+    if ui.get_editing_id() != signature.id {
+        ui.set_asking_delete_signature(false);
+    }
     ui.set_editing_index(index);
     ui.set_editing_id(signature.id);
     ui.set_signature_text(signature.text);
@@ -2128,7 +2132,7 @@ mod tests {
         assert_eq!(picked(&app), result("My long", Some("long")));
 
         // The user picks another in the list, and clicks Delete twice. The
-        // second click comes once the first has deleted it.
+        // second click finds the question that the first one opened.
         shown(&app, AccessibleRole::Combobox, "Signature")
             .accessible_action(&AccessibilityAction::Default);
         slint::platform::update_timers_and_animations();
@@ -2142,6 +2146,19 @@ mod tests {
         assert_eq!(picked(&app), result("My plain", Some("plain")));
         for _ in 0..2 {
             press(&app, "Delete");
+            settle();
+            assert!(ui.get_asking_delete_signature());
+            assert_eq!(kept(), ["other", "short", "long", "plain"]);
+        }
+        slint::platform::update_timers_and_animations();
+        let question = within(&window(&app), AccessibleRole::Groupbox, "Delete signature?");
+        within(&question, AccessibleRole::Button, "Delete")
+            .accessible_action(&AccessibilityAction::Default);
+        // Neither a click while that signature goes nor one after it asks
+        // about another or deletes it.
+        for _ in 0..2 {
+            press(&app, "Delete");
+            assert!(!ui.get_asking_delete_signature());
             settle();
             assert_eq!(kept(), ["other", "short", "long"]);
             assert_eq!(picked(&app), result("", None));
