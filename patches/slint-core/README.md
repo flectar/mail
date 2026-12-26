@@ -371,6 +371,12 @@ not for one followed by U+FE0E
 The fonts for text were asked first. Segoe UI and Arial have a heart of their
 own, DejaVu Sans has faces, and these stayed black.
 
+`0040-text-without-spare-room.patch` keeps the layout of a text on the screen
+in exactly the room it takes. Parley's lists grow by doubling while a text is
+shaped and its lines are broken, and its layouts stay in the cache with what
+they didn't use. A short text took 5018 bytes and takes 2923. Only a text whose
+number of lines changed is copied, not one that is drawn again.
+
 `Cargo.toml.orig` is kept unchanged for provenance. The standalone lockfile is
 omitted, and the application lockfiles resolve the patched crate.
 
@@ -386,8 +392,9 @@ checks that the root, Android and OpenHarmony workspaces patch the crate and
 that their lockfiles resolve it locally for Slint 1.19.1.
 
 Slint 1.20 has the changes of the eleventh, the twelfth, the sixteenth, the
-eighteenth and the twenty-second patch. The thirteenth and the fourteenth only
-save memory and time, and don't have to outlive the others. When a Slint release
+eighteenth and the twenty-second patch. The thirteenth, the fourteenth and the
+one for text without spare room only save memory and time, and don't have to
+outlive the others. When a Slint release
 keeps flings with reduced motion, scrolls a `Flickable` for a drag near its
 edge, reports a reliable layer texture limit, places the Android text menu of
 read-only text, shows an image the application draws at the size it takes, lets

@@ -82,6 +82,7 @@ run only in such a build.
 | 0056 pseudo-elements of nested inline elements | Make the `::before` and `::after` of an inline element inside another inline element, such as a `<span>` in the `<b>` of a paragraph. Look for them on the same way as for the boxes of the line, so each part of an element split by blocks (0026) looks only at its own content, and nothing is made behind a `content` image. Drop when the tests in `nested_pseudo_element_tests` pass without it. |
 | 0057 tall images in strips | Read the PNGs that aren't interlaced row by row and average them to the size that is kept on the way, so a tall one is never held whole, and stop when the document is closed. Keep an image taller than `strip_rows` in strips that hold one row of each neighbour, and paint those in view, which meet on whole device pixels. The GPU renderer keeps an image in one texture, whose size has a limit, and both renderers cache whole images. Local, tied to 0002's bounded decoder. Drop when Blitz itself reads and paints large images in parts. |
 | 0058 marks to the end of a cluster | A selection or a search match that ends inside a cluster is marked to the cluster's end. Parley's cursor goes back to its start, so a Thai or Hindi letter found without its vowel sign had no mark, or one that was too short. Drop when `a_match_that_ends_inside_a_cluster_is_marked_whole` passes without it. |
+| 0060 text without spare room | Keep the layout of a text, and of a list marker outside its item, in exactly the room it takes. Parley's lists grow by doubling while a text is shaped and its lines are broken. Only a text whose number of lines changed is copied. Drop when `text_and_markers_keep_no_spare_room` passes without it. |
 | 0090 SVG images load nothing | An `<image>` inside an SVG loads nothing. usvg's default resolver reads any `href` as a file path, which reached local files, devices and network shares outside the reader's resource loader. |
 
 0002–0006 are not upstream yet, except 0004's float slot clamp and shrink-to-fit
@@ -90,7 +91,7 @@ which backports #1276's `table_needs_rebuild`, and 0005's clamped `<img>` edges,
 backport open upstream #1201. Upstream main adds `cellspacing` and
 `cellpadding` hints (#1366), which overlap 0003. 0007 backports upstream #1374
 and the `<link>` part of #1318; its `@import` change is local. 0008 backports
-upstream #1342, keeping beta.4's element transform, and open upstream #1372. 0009 to 0033, 0035 to 0044, 0047 to 0050, 0052 to 0058 and 0090 are local, and upstream main collects selection ranges as beta.4 does. 0034 backports upstream #1375 and #1449, 0045 backports #850, 0046 backports open upstream #1668 and 0051 backports #1939. Upstream main paints text shadows too (#984), which overlaps 0019. Drop the backported parts
+upstream #1342, keeping beta.4's element transform, and open upstream #1372. 0009 to 0033, 0035 to 0044, 0047 to 0050, 0052 to 0058, 0060 and 0090 are local, and upstream main collects selection ranges as beta.4 does. 0034 backports upstream #1375 and #1449, 0045 backports #850, 0046 backports open upstream #1668 and 0051 backports #1939. Upstream main paints text shadows too (#984), which overlaps 0019. Drop the backported parts
 when a release contains them.
 
 Copied text, find in the reader and accessible names leave out generated
@@ -174,8 +175,8 @@ boxes in padded lines, 0046's and 0047's layout parents of freed boxes,
 0049's line breaks in copied text, 0050's automatic paragraph direction,
 0051's marker positions and numbers, 0052's punctuation, line breaks and
 copied text, 0053's link hit areas, split highlights and RTL paragraph
-breaks, 0057's tall images read by rows and painted in strips, and 0058's
-marks that end inside a cluster.
+breaks, 0057's tall images read by rows and painted in strips, 0058's
+marks that end inside a cluster, and 0060's layouts without spare room.
 Application renderer tests cover float
 wrapping, selection, image invalidation, caching, backgrounds, emoji, and
 0048's body overflow.

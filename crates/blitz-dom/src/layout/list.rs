@@ -134,7 +134,8 @@ fn list_item_layout(
             let width = layout.calculate_content_widths().max;
             layout.break_all_lines(Some(width));
 
-            ListItemLayoutPosition::Outside(Box::new(layout))
+            // The marker stays as it is, so it keeps no room to grow.
+            ListItemLayoutPosition::Outside(Box::new(layout.clone()))
         }
     };
 
