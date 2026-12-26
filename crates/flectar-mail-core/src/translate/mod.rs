@@ -260,7 +260,8 @@ fn parts(tag: &str) -> (String, Option<String>, Option<String>) {
 /// language and script or region, else the language. DeepL needs a variant
 /// of English and Portuguese, LibreTranslate and DeepL a script of Chinese.
 /// Microsoft's "ku" is Central Kurdish, in Arabic letters, and "kmr" the
-/// Northern one, in Latin letters.
+/// Northern one, in Latin letters. Google's "ku" is the Northern one, and its
+/// Central one "ckb".
 fn service_target(service: &Service, wanted: &str, targets: &[Target]) -> String {
     let (primary, script, region) = parts(wanted);
     let traditional =
@@ -298,11 +299,17 @@ fn service_target(service: &Service, wanted: &str, targets: &[Target]) -> String
             }
         }
         (Service::Microsoft { .. }, "ckb") => "ku".to_owned(),
-        (Service::Microsoft { .. }, "ku") => {
+        (Service::Microsoft { .. } | Service::Google { .. }, "ku") => {
             let central = script.as_deref() == Some("arab")
                 || (script.is_none() && matches!(region.as_deref(), Some("IQ" | "IR")));
-            if central { "ku" } else { "kmr" }.to_owned()
+            match (service, central) {
+                (Service::Google { .. }, true) => "ckb",
+                (Service::Google { .. }, false) | (_, true) => "ku",
+                _ => "kmr",
+            }
+            .to_owned()
         }
+        (Service::Google { .. }, "kmr") => "ku".to_owned(),
         (Service::Google { .. }, "nb") => "no".to_owned(),
         (Service::Google { .. }, "zh") if traditional => "zh-TW".to_owned(),
         (Service::Google { .. }, "zh") => "zh-CN".to_owned(),

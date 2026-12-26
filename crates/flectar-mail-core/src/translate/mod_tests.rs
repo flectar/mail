@@ -200,6 +200,40 @@ fn each_service_gets_its_own_code_for_a_language() {
     }
 }
 
+#[test]
+fn google_s_variants_follow_the_script_and_the_region() {
+    let google = Service::google("k".into());
+    let codes = [
+        "ckb", "fil", "he", "ku", "ms", "ms-Arab", "no", "pa", "pa-Arab", "pt", "pt-BR", "pt-PT",
+        "zh-CN", "zh-TW",
+    ];
+    let targets = codes.map(|code| Target {
+        code: code.into(),
+        name: String::new(),
+    });
+    for (wanted, code) in [
+        ("zh-Hans", "zh-CN"),
+        ("zh_CN", "zh-CN"),
+        ("zh-Hant-HK", "zh-TW"),
+        ("zh_Hant", "zh-TW"),
+        ("pt-BR", "pt-BR"),
+        ("pt-AO", "pt-PT"),
+        ("pt", "pt"),
+        ("nb-NO", "no"),
+        ("nn", "no"),
+        ("iw-IL", "he"),
+        ("ku-TR", "ku"),
+        ("ku-IQ", "ckb"),
+        ("ku-Arab", "ckb"),
+        ("ckb-IQ", "ckb"),
+        ("kmr", "ku"),
+        ("pa-Arab-PK", "pa-Arab"),
+        ("pa-IN", "pa"),
+    ] {
+        assert_eq!(service_target(&google, wanted, &targets), code, "{wanted}");
+    }
+}
+
 /// The languages at
 /// <https://api.cognitive.microsofttranslator.com/languages?api-version=3.0&scope=translation>
 /// on 2026-12-25.

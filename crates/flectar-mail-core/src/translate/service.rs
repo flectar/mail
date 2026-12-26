@@ -286,8 +286,10 @@ impl Service {
 
     /// Whether the service writes `target` right to left. Microsoft's "ku" is
     /// Central Kurdish, in Arabic script, and its Northern Kurdish "kmr".
+    /// Google has Malay and Punjabi in Arabic script too.
     pub(crate) fn right_to_left(&self, target: &str) -> bool {
         super::detect::right_to_left(target)
+            || target.ends_with("-Arab")
             || (matches!(self, Service::Microsoft { .. }) && target == "ku")
     }
 
@@ -901,6 +903,18 @@ fn google_error(status: u16, body: &str) -> TranslationError {
     }
 }
 
+/// The code Google prefers where it has two for a language, such as Hebrew's
+/// old one (docs.cloud.google.com/translate/docs/languages).
+fn google_language(code: &str) -> &str {
+    match code {
+        "iw" => "he",
+        "jw" => "jv",
+        "tl" => "fil",
+        "zh" => "zh-CN",
+        _ => code,
+    }
+}
+
 async fn google_translate(
     base: &str,
     key: &str,
@@ -935,7 +949,8 @@ async fn google_translate(
         TranslationError::Service("Google Translate sent no translations.".into())
     })?;
     let source = found(texts, |at| {
-        translations.get(at)?["detectedSourceLanguage"].as_str()
+        let code = translations.get(at)?["detectedSourceLanguage"].as_str();
+        code.map(google_language)
     });
     Ok((
         translations
@@ -968,20 +983,16 @@ async fn google_targets(base: &str, key: &str) -> Result<Vec<Target>, Translatio
         .as_array()
         .cloned()
         .unwrap_or_default();
-    let has_he = list
-        .iter()
-        .any(|item| item["language"].as_str() == Some("he"));
-    let has_zh_cn = list
-        .iter()
-        .any(|item| item["language"].as_str() == Some("zh-CN"));
+    let listed = |code: &str| {
+        list.iter()
+            .any(|item| item["language"].as_str() == Some(code))
+    };
     Ok(list
         .iter()
         .filter_map(|item| {
             let code = item["language"].as_str()?;
-            if (code == "iw" && has_he) || (code == "zh" && has_zh_cn) {
-                return None;
-            }
-            Some(Target {
+            let preferred = google_language(code);
+            (preferred == code || !listed(preferred)).then(|| Target {
                 code: code.to_owned(),
                 name: item["name"].as_str().unwrap_or_default().to_owned(),
             })

@@ -1203,7 +1203,7 @@ async fn microsoft_gets_key_and_optional_region_and_tags_as_html() {
 
 /// The languages Microsoft lists with `"dir": "rtl"`.
 #[test]
-fn microsoft_s_right_to_left_languages_are_known() {
+fn each_service_s_right_to_left_languages_are_known() {
     let microsoft = Service::microsoft("k".into(), String::new());
     for code in [
         "ar", "dv", "fa", "he", "ks", "ku", "prs", "ps", "sd", "ug", "ur",
@@ -1212,6 +1212,18 @@ fn microsoft_s_right_to_left_languages_are_known() {
     }
     assert!(!microsoft.right_to_left("kmr"));
     assert!(!Service::deepl("k".into()).right_to_left("ku"));
+    let google = Service::google("k".into());
+    for (code, right_to_left) in [
+        ("ckb", true),
+        ("he", true),
+        ("ms-Arab", true),
+        ("pa-Arab", true),
+        ("ku", false),
+        ("mni-Mtei", false),
+        ("pa", false),
+    ] {
+        assert_eq!(google.right_to_left(code), right_to_left, "{code}");
+    }
 }
 
 #[test]
@@ -1780,7 +1792,7 @@ fn google_errors_say_what_happened() {
 }
 
 #[tokio::test]
-async fn google_languages_come_from_the_v2_list_without_legacy_duplicates() {
+async fn google_lists_each_language_once() {
     let (origin, requests) = server(|_, request| {
         assert_eq!(request.target, "/language/translate/v2/languages?target=en");
         ok(json!({
@@ -1789,6 +1801,9 @@ async fn google_languages_come_from_the_v2_list_without_legacy_duplicates() {
                     { "language": "de", "name": "German" },
                     { "language": "he", "name": "Hebrew" },
                     { "language": "iw", "name": "Hebrew" },
+                    { "language": "jw", "name": "Javanese" },
+                    { "language": "tl", "name": "Filipino" },
+                    { "language": "fil", "name": "Filipino" },
                     { "language": "zh", "name": "Chinese (Simplified)" },
                     { "language": "zh-CN", "name": "Chinese (Simplified)" },
                     { "language": "zh-TW", "name": "Chinese (Traditional)" },
@@ -1804,6 +1819,6 @@ async fn google_languages_come_from_the_v2_list_without_legacy_duplicates() {
     };
     let targets = service.targets().await.unwrap();
     let codes: Vec<&str> = targets.iter().map(|target| target.code.as_str()).collect();
-    assert_eq!(codes, ["de", "he", "zh-CN", "zh-TW"]);
+    assert_eq!(codes, ["de", "he", "jw", "fil", "zh-CN", "zh-TW"]);
     assert_eq!(requests.lock().unwrap()[0].headers["x-goog-api-key"], "k");
 }
