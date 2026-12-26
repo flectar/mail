@@ -18930,6 +18930,16 @@ fn scopes(conn: &rusqlite::Connection, target: &ActionTarget) -> Result<Vec<Thre
             .into_iter()
             .map(|(thread_id, messages)| (thread_id, Some(messages)))
             .collect(),
+        ActionTarget::Drafts(thread_ids) => {
+            let mut scopes = Vec::with_capacity(thread_ids.len());
+            for thread_id in thread_ids {
+                let drafts = repo::threads::drafts_of(conn, *thread_id)?;
+                if !drafts.is_empty() {
+                    scopes.push((*thread_id, Some(drafts)));
+                }
+            }
+            scopes
+        }
     })
 }
 
@@ -19421,10 +19431,10 @@ pub(crate) fn apply_thread_action_in(
         |r| Ok((r.get(0)?, r.get(1)?)),
     )?;
 
-    // Most thread actions intentionally ignore drafts. Archive and Trash are
-    // exceptions: users can file or discard a draft from the Drafts view, and
-    // excluding it here made the optimistic removal snap back on reconciliation.
-    // A draft chosen on its own is acted on like any other message.
+    // Most actions on a conversation leave its drafts alone. Trash and Delete
+    // permanently throw them away with it, and Archive takes those in the
+    // Inbox. Drafts chosen themselves are acted on like any other message, but
+    // for where those in Drafts can go (`stays_in_drafts`).
     let include_drafts = only.is_some()
         || matches!(
             kind,
@@ -19433,13 +19443,23 @@ pub(crate) fn apply_thread_action_in(
     let mut stmt = tx.prepare(&format!(
         "SELECT m.id, m.folder_id, m.uid, m.is_read, m.is_starred, COALESCE(f.role,''),
                 m.is_draft = 1 AND EXISTS(SELECT 1 FROM pending_actions pa
-                                          WHERE pa.message_id = m.id AND {})
+                                          WHERE pa.message_id = m.id AND {}),
+                m.is_draft
          FROM messages m LEFT JOIN folders f ON f.id = m.folder_id
          WHERE m.thread_id = ?1 AND (m.is_draft = 0 OR ?2 = 1)",
         repo::actions::WAITING_SEND
     ))?;
     #[allow(clippy::type_complexity)]
-    let rows: Vec<(i64, Option<i64>, Option<i64>, bool, bool, String, bool)> = stmt
+    let rows: Vec<(
+        i64,
+        Option<i64>,
+        Option<i64>,
+        bool,
+        bool,
+        String,
+        bool,
+        bool,
+    )> = stmt
         .query_map(rusqlite::params![thread_id, include_drafts], |r| {
             Ok((
                 r.get(0)?,
@@ -19449,6 +19469,7 @@ pub(crate) fn apply_thread_action_in(
                 r.get::<_, i64>(4)? != 0,
                 r.get(5)?,
                 r.get(6)?,
+                r.get(7)?,
             ))
         })?
         .collect::<rusqlite::Result<Vec<_>>>()?;
@@ -19456,17 +19477,45 @@ pub(crate) fn apply_thread_action_in(
     // A draft that waits to be sent stays where it is when the rest moves:
     // its send files it.
     let mut waiting = std::collections::HashSet::new();
+    let mut drafts = std::collections::HashSet::new();
     let mut msgs = Vec::with_capacity(rows.len());
-    for (id, folder, uid, is_read, is_starred, role, is_waiting) in rows {
+    for (id, folder, uid, is_read, is_starred, role, is_waiting, is_draft) in rows {
         if only.is_some_and(|only| !only.contains(&id)) {
             continue;
         }
         if is_waiting && kind.keeps_waiting_mail_out() {
             waiting.insert(id);
         }
+        if is_draft {
+            drafts.insert(id);
+        }
         msgs.push((id, folder, uid, is_read, is_starred, role));
     }
     let message_only = only.is_some();
+    // Drafts that go on their own leave the mail of their conversation as it
+    // is, and with it what the conversation waits for. One of drafts alone
+    // has no such mail.
+    let ends_waits = |applied: &Applied| -> Result<bool> {
+        Ok(!message_only
+            || msgs
+                .iter()
+                .any(|(id, ..)| !drafts.contains(id) && !applied.refused.contains(id))
+            || !tx.query_row(
+                "SELECT EXISTS (SELECT 1 FROM messages WHERE thread_id = ?1 AND is_draft = 0)",
+                [thread_id],
+                |row| row.get::<_, bool>(0),
+            )?)
+    };
+    // Nobody sent a draft that is in Drafts, so it goes neither to Archive nor
+    // to Spam. A folder is a label in Gmail, and a draft there has no other
+    // than Drafts (Gmail API, "Create and send drafts").
+    let stays_in_drafts = |id: i64, home: &str, target: Option<&str>| {
+        kind != ActionKind::Trash
+            && drafts.contains(&id)
+            && home == roles::DRAFTS
+            && (mail_protocol == MailProtocol::Gmail
+                || matches!(target, Some(roles::ARCHIVE | roles::ALL | roles::SPAM)))
+    };
     let one_by_one = message_only
         || (mail_protocol == MailProtocol::Gmail
             && repo::gmail::conversation_is_here(tx, thread_id)?);
@@ -19659,7 +19708,17 @@ pub(crate) fn apply_thread_action_in(
             let Some(target) = target else {
                 return without_folder(applied, target_role);
             };
+            let only_drafts = msgs.iter().all(|(id, ..)| drafts.contains(id));
+            let mut stayed = Vec::new();
             for (id, f, u, _r, _s, role) in &msgs {
+                if stays_in_drafts(*id, role, Some(target_role)) {
+                    if waiting.contains(id) && (message_only || only_drafts) {
+                        applied.kept.push(*id);
+                    } else {
+                        stayed.push(*id);
+                    }
+                    continue;
+                }
                 let filed = filed_in(*id, *f, role)?;
                 let source = filed.iter().find(|(_, role)| match kind {
                     ActionKind::Archive => {
@@ -19690,13 +19749,18 @@ pub(crate) fn apply_thread_action_in(
                 )?;
                 applied.moved(*id, aid, account_id);
             }
+            // They stay without a word when other mail of their conversation is
+            // what was archived.
+            if message_only || only_drafts && applied.actions.is_empty() {
+                applied.refused.append(&mut stayed);
+            }
             if applied.nothing_allowed() {
                 return Ok(applied);
             }
             // Archiving also clears snooze, once the whole conversation has
             // left the inbox.
             let whole = !message_only && applied.refused.is_empty();
-            if whole || !thread_in_inbox(tx, thread_id)? {
+            if ends_waits(&applied)? && (whole || !thread_in_inbox(tx, thread_id)?) {
                 repo::snoozes::clear(tx, thread_id)?;
                 // A conversation back for want of a reply is done with once
                 // archived; deleted or junk mail waits for no reply at all.
@@ -19765,6 +19829,10 @@ pub(crate) fn apply_thread_action_in(
                     applied.kept.push(*id);
                     continue;
                 }
+                if stays_in_drafts(*id, role, target_folder.role.as_deref()) {
+                    applied.refused.push(*id);
+                    continue;
+                }
                 let aid = enqueue_move(
                     tx,
                     account_id,
@@ -19787,7 +19855,7 @@ pub(crate) fn apply_thread_action_in(
                 repo::folders::mark_moved_to(tx, target, now_ms())?;
             }
             let whole = !message_only && applied.refused.is_empty();
-            if whole || !thread_in_inbox(tx, thread_id)? {
+            if ends_waits(&applied)? && (whole || !thread_in_inbox(tx, thread_id)?) {
                 repo::reply_reminders::clear_thread(tx, thread_id, true)?;
             }
         }

@@ -44,6 +44,7 @@ pub(super) fn any_of(mut mail: impl Iterator<Item = RowRights>) -> RowRights {
             mark_read: any.mark_read || rights.mark_read,
             set_keywords: any.set_keywords || rights.set_keywords,
             edit_drafts: any.edit_drafts || rights.edit_drafts,
+            unsent: any.unsent && rights.unsent,
         };
     }
     any
@@ -129,6 +130,7 @@ mod tests {
         mark_read: false,
         set_keywords: false,
         edit_drafts: false,
+        unsent: false,
     };
 
     #[test]
@@ -138,12 +140,15 @@ mod tests {
             ..READ_ONLY
         };
         let all = RowRights::ALL;
+        let drafts = all.for_drafts(false);
         for (mail, any) in [
             (&[READ_ONLY] as &[_], READ_ONLY),
             (&[READ_ONLY, marks], marks),
             (&[marks, READ_ONLY], marks),
             (&[READ_ONLY, marks, all], all),
             (&[all, READ_ONLY], all),
+            (&[drafts, all], all),
+            (&[drafts, drafts], drafts),
             // With nothing selected there is nothing to leave out.
             (&[], all),
         ] {

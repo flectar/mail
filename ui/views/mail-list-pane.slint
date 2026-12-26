@@ -693,7 +693,7 @@ export component MailListPane inherits FocusScope {
         if !at-cursor && !email.selected { return; }
         // Mail that stays in its folder keeps the cursor.
         if !MailLimitsUi.leaves(email.limits, action) {
-            MailLimitsUi.refused();
+            MailLimitsUi.refused(target.id, action);
             return;
         }
         let last = MailListNavigation.target(root.list_entries, target.id, "next", 1).id == target.id;

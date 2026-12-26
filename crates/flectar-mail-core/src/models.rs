@@ -2252,6 +2252,11 @@ pub struct RowRights {
     /// Edit a draft, which a shared mailbox the user can't send from only
     /// shows.
     pub edit_drafts: bool,
+    /// All of it, but for drafts in Trash, is drafts in Drafts. Nobody sent
+    /// those, so they go neither to Archive nor to Spam, whatever the folders
+    /// allow.
+    #[serde(default)]
+    pub unsent: bool,
 }
 
 impl RowRights {
@@ -2263,7 +2268,20 @@ impl RowRights {
         mark_read: true,
         set_keywords: true,
         edit_drafts: true,
+        unsent: false,
     };
+
+    /// Those of drafts in Drafts. A folder is a label in Gmail, and a draft
+    /// there has no other than Drafts (Gmail API, "Create and send drafts").
+    pub fn for_drafts(self, uses_labels: bool) -> Self {
+        Self {
+            archive: false,
+            spam: false,
+            remove: self.remove && !uses_labels,
+            unsent: true,
+            ..self
+        }
+    }
 }
 
 impl Default for RowRights {
@@ -2476,6 +2494,8 @@ pub struct MessageDetail {
     pub send_error: Option<String>,
     /// It is in its account's spam folder, as a folder or a label.
     pub in_spam: bool,
+    /// It is in its account's drafts folder.
+    pub in_drafts: bool,
     /// Its account is a shared mailbox, whose mail blocking a sender leaves
     /// alone, as others use it too.
     pub in_shared_mailbox: bool,
@@ -3233,12 +3253,12 @@ impl ActionKind {
             }
             ActionKind::Copy => "the folder does not allow adding mail to it",
             ActionKind::DeletePermanently => "the folder does not allow deleting its mail",
-            ActionKind::Archive
-            | ActionKind::Unarchive
-            | ActionKind::Trash
-            | ActionKind::Spam
-            | ActionKind::NotSpam
-            | ActionKind::Move => "the folders do not allow this move",
+            ActionKind::Archive | ActionKind::Spam | ActionKind::Move => {
+                "the folders do not allow this move, or it is a draft that stays in Drafts"
+            }
+            ActionKind::Unarchive | ActionKind::Trash | ActionKind::NotSpam => {
+                "the folders do not allow this move"
+            }
             ActionKind::Snooze | ActionKind::Unsnooze | ActionKind::Send => {
                 "the folder does not allow this"
             }
@@ -3292,13 +3312,15 @@ pub struct ForwardedMessage {
     pub subject: String,
 }
 
-/// What an action applies to: whole conversations, or single messages, as a
-/// mail list without conversations shows them.
+/// What an action applies to: whole conversations, single messages, as a
+/// mail list without conversations shows them, or what Drafts has of
+/// conversations, given by their ids.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum ActionTarget {
     Threads(Vec<i64>),
     Messages(Vec<i64>),
+    Drafts(Vec<i64>),
 }
 
 #[derive(Debug, Clone, Deserialize)]

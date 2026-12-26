@@ -193,6 +193,20 @@ pub(crate) fn names_accounts(targets: &[MoveTarget], mail_accounts: &[i64]) -> b
     !matches!(mail_accounts, [own] if targets.iter().all(|target| target.account_id == *own))
 }
 
+/// Whether `rows` are drafts, in Drafts or elsewhere.
+fn are_drafts(rows: &[MailMessage]) -> bool {
+    !rows.is_empty() && rows.iter().all(|row| row.is_draft() || row.rights.unsent)
+}
+
+/// Leaves out where drafts of `mail_accounts` can't go: they stay in their
+/// account, and there is no archive or spam for those in Drafts (`unsent`).
+fn keep_for_drafts(targets: &mut Vec<MoveTarget>, mail_accounts: &[i64], unsent: bool) {
+    targets.retain(|target| {
+        (target.account_id < 0 || mail_accounts == [target.account_id])
+            && !(unsent && matches!(target.kind, "archive" | "spam"))
+    });
+}
+
 /// Whether "New folder…" can file the mail of `mail_accounts` on this
 /// device: on desktops, for a move, or for a copy of mail that isn't kept
 /// there already, as local mail copies nothing within itself.
@@ -492,6 +506,12 @@ pub(super) fn attach(
             mail.is_empty() || mail.iter().any(|message| message.rights.remove)
         };
         if mode == PickerMode::Move && !leaves {
+            let state = request_state.borrow();
+            let rows = if past_loaded { &state.messages } else { &mail };
+            if !rows.is_empty() && rows.iter().all(|row| row.drafts_lack("move")) {
+                return;
+            }
+            drop(state);
             crate::undo::not_allowed(reader.app());
             return;
         }
@@ -514,7 +534,13 @@ pub(super) fn attach(
                         && account.mail_protocol == flectar_mail_core::models::MailProtocol::Jmap
                 })
             };
-            let targets = move_targets(&state.mailboxes, &account_ids, from, mode, &jmap);
+            let mut targets = move_targets(&state.mailboxes, &account_ids, from, mode, &jmap);
+            let rows = if past_loaded { &state.messages } else { &mail };
+            let drafts = mode == PickerMode::Move && are_drafts(rows);
+            if drafts {
+                let unsent = rows.iter().all(|row| row.rights.unsent);
+                keep_for_drafts(&mut targets, &account_ids, unsent);
+            }
             let named = names_accounts(&targets, &account_ids);
             let local = state.local_mail.map(|local| local.account_id);
             (
@@ -522,7 +548,7 @@ pub(super) fn attach(
                 state.core.clone(),
                 local,
                 named,
-                offers_device_folder(mode, &account_ids, local),
+                !drafts && offers_device_folder(mode, &account_ids, local),
             )
         };
         let Some(core) = core else {
@@ -1047,6 +1073,49 @@ mod tests {
             &not_jmap,
         );
         assert!(!important.iter().any(|target| target.folder_id == 10));
+    }
+
+    #[test]
+    fn drafts_move_within_their_account() {
+        let targets = |accounts: &[i64], viewed| {
+            let mut targets =
+                move_targets(&sidebar(), accounts, viewed, PickerMode::Move, &not_jmap);
+            keep_for_drafts(&mut targets, accounts, true);
+            targets
+        };
+        let one = targets(&[1], account(1, StandardMailbox::Drafts));
+        assert!(one.iter().any(|target| target.folder_id == 14));
+        assert!(one.iter().all(|target| target.account_id == 1));
+        let elsewhere = |target: &MoveTarget| matches!(target.kind, "archive" | "spam");
+        assert!(!one.iter().any(elsewhere));
+        let both = targets(&[1, 2], Scope::Unified(StandardMailbox::Drafts));
+        assert!(!both.is_empty());
+        assert!(both.iter().all(|target| target.account_id < 0));
+        assert!(!both.iter().any(elsewhere));
+        // One that somebody moved to a folder is mail like any other there.
+        let mut filed = move_targets(
+            &sidebar(),
+            &[1],
+            account(1, StandardMailbox::Drafts),
+            PickerMode::Move,
+            &not_jmap,
+        );
+        keep_for_drafts(&mut filed, &[1], false);
+        assert!(filed.iter().any(elsewhere));
+
+        let row = |label: &str| MailMessage {
+            label: label.into(),
+            ..MailMessage::default()
+        };
+        assert!(are_drafts(&[row("DRAFT"), row("DRAFT")]));
+        // A conversation of nothing else, in another list than Drafts.
+        let alone = MailMessage {
+            rights: RowRights::ALL.for_drafts(false),
+            ..row("MAIL")
+        };
+        assert!(are_drafts(&[alone]));
+        assert!(!are_drafts(&[row("DRAFT"), row("MAIL")]));
+        assert!(!are_drafts(&[]));
     }
 
     #[test]

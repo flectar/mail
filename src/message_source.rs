@@ -152,7 +152,7 @@ fn show(reader: &ReaderRef, state: &Rc<RefCell<InboxState>>, runtime: &tokio::ru
     let task = runtime.spawn(async move {
         let message_id = match target {
             MailTarget::Message { id, .. } => id,
-            MailTarget::Thread(thread_id) => {
+            MailTarget::Thread(thread_id) | MailTarget::Drafts(thread_id) => {
                 core.get_latest_thread_body(thread_id)
                     .await
                     .map_err(|error| error.to_string())?

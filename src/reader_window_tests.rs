@@ -6,6 +6,7 @@ use crate::mail::{Acted, WindowReads};
 use crate::mail_window_tests::{Event, Events};
 use crate::reader_host::ChangedMail;
 use flectar_mail_core::accounts::credentials::DevelopmentFileCredentialStore;
+use flectar_mail_core::models::{ActionKind, ActionParams};
 use slint::platform::{
     Platform, WindowAdapter,
     software_renderer::{MinimalSoftwareWindow, RepaintBufferType},
@@ -894,6 +895,11 @@ fn add_answer(inbox: &Inbox) {
          VALUES (5,1,1,1,5,'Re: Quarterly plan','sender@example.test',5,1,'cached');
          UPDATE threads SET message_count=message_count+1, last_message_at=5 WHERE id=1;",
     );
+    index(inbox, 5);
+}
+
+/// Lets a search find message `id`.
+fn index(inbox: &Inbox, id: i64) {
     inbox
         .runtime
         .block_on(
@@ -901,7 +907,7 @@ fn add_answer(inbox: &Inbox) {
                 .core
                 .file_core()
                 .db
-                .write(|conn| flectar_mail_core::db::repo::search::index_message(conn, 5)),
+                .write(move |conn| flectar_mail_core::db::repo::search::index_message(conn, id)),
         )
         .unwrap();
 }
@@ -985,20 +991,32 @@ fn a_conversation_from_drafts_opens_on_its_draft() {
     );
     assert_eq!(
         opened_from(&inbox, drafts),
-        [draft.clone(), draft.clone(), draft]
+        [draft.clone(), draft.clone(), draft.clone()]
     );
     assert_eq!(
         opened_from(&inbox, Scope::UNIFIED_INBOX),
         [last.clone(), last.clone(), last.clone()]
     );
 
-    // A search made in Drafts finds mail of every folder.
-    inbox.state.borrow_mut().query = "quarterly".into();
+    // A search made in Drafts looks there, unless it says otherwise.
+    index(&inbox, 3);
+    let search = |query: &str| inbox.state.borrow_mut().query = query.into();
+    search("first");
+    assert_eq!(
+        opened_from(&inbox, drafts),
+        [draft.clone(), draft.clone(), draft]
+    );
+    let target = |scope| MailTarget::of(&list(&inbox, scope)).unwrap();
+    assert_eq!(target(drafts), MailTarget::Drafts(1));
+    search("in:drafts first");
+    assert_eq!(target(Scope::UNIFIED_INBOX), MailTarget::Drafts(1));
+    search("in:anywhere quarterly");
     assert_eq!(
         opened_from(&inbox, drafts),
         [last.clone(), last.clone(), last.clone()]
     );
-    inbox.state.borrow_mut().query.clear();
+    assert_eq!(target(drafts), MailTarget::Thread(1));
+    search("");
 
     // What was read ahead for one list isn't opened from another.
     let row = list(&inbox, Scope::UNIFIED_INBOX);
@@ -1068,6 +1086,198 @@ fn the_open_conversation_follows_the_mailbox_it_is_shown_from() {
         open_in_main(&inbox, &row);
         assert_eq!(opened(&inbox, &main).0, shown);
     }
+}
+
+/// Another folder, or a label, can be named "Drafts" too. Its rows are the
+/// conversations they are anywhere else.
+#[test]
+fn a_folder_or_a_label_named_drafts_lists_conversations() {
+    let inbox = inbox();
+    add_two_drafts(&inbox);
+    write(
+        &inbox,
+        "INSERT INTO folders (id,account_id,path,delimiter) VALUES (5,1,'Projects/Drafts','/');
+         UPDATE messages SET folder_id=5 WHERE id=1;
+         INSERT INTO labels (id,name,color,keyword,position,is_auto,scope,owner_account_id,origin)
+         VALUES (7,'Drafts','#000000','drafts',0,0,'account',1,'user');
+         INSERT INTO message_labels (message_id,label_id) VALUES (1,7);",
+    );
+    for scope in [
+        Scope::Folder(5),
+        Scope::Label {
+            kind: mail_scope::LabelKind::Account,
+            id: 7,
+        },
+    ] {
+        let row = list(&inbox, scope);
+        assert_eq!(row.folder, "Drafts");
+        assert_eq!(MailTarget::of(&row), Some(MailTarget::Thread(1)));
+        assert!(row.rights.archive && !row.in_drafts);
+    }
+}
+
+/// Drafts offers neither Archive nor Spam, and in Gmail no other folder. The
+/// keys for them do nothing there.
+#[test]
+fn drafts_offers_only_where_a_draft_can_go() {
+    let inbox = inbox();
+    add_two_drafts(&inbox);
+    write(
+        &inbox,
+        "INSERT INTO folders (id,account_id,path,role)
+         VALUES (4,1,'Archive','archive'), (5,1,'Trash','trash'), (6,1,'Spam','spam')",
+    );
+    let drafts = Scope::Unified(StandardMailbox::Drafts);
+    let row = list(&inbox, drafts);
+    let limits = crate::mail_limits::of(&row);
+    assert!(limits.no_archive && limits.no_spam);
+    assert!(!limits.no_moving && !limits.no_trash && !limits.no_starring);
+    let handle = inbox.runtime.handle();
+    inbox.app.global::<ReaderWindows>().invoke_open(row.id);
+    for action in ["archive", "spam"] {
+        perform_mail_list_action(&inbox.app, &inbox.state, handle, row.id, action, false).unwrap();
+        window(1).invoke_message_action(action.into());
+        assert!(reader_window::row(1).is_some());
+    }
+    assert!(!inbox.app.global::<Notice>().get_shown());
+    assert_eq!(list(&inbox, drafts).id, row.id);
+
+    write(&inbox, "UPDATE accounts SET mail_protocol='gmail'");
+    let row = list(&inbox, drafts);
+    let limits = crate::mail_limits::of(&row);
+    assert!(limits.no_moving && !limits.no_trash);
+    assert!(row.drafts_lack("move") && !row.drafts_lack("trash"));
+}
+
+/// A draft in Drafts has no archive or spam in any other list either, on a
+/// row of its own or of a conversation it is alone in. One in a folder of the
+/// user's own is mail like any other there.
+#[test]
+fn a_draft_offers_neither_archive_nor_spam_in_any_list() {
+    let inbox = inbox();
+    add_two_drafts(&inbox);
+    write(
+        &inbox,
+        "INSERT INTO folders (id,account_id,path,role)
+         VALUES (4,1,'Archive','archive'), (5,1,'Projects',NULL), (6,1,'Spam','spam');
+         DELETE FROM messages WHERE id IN (1,4);
+         UPDATE messages SET is_starred=1 WHERE id=3;
+         UPDATE threads SET message_count=1, starred_count=1 WHERE id=1;",
+    );
+    let starred = Scope::Unified(StandardMailbox::Starred);
+    for grouping in [MailGrouping::Conversations, MailGrouping::Messages] {
+        inbox.core.set_grouping(grouping);
+        inbox.state.borrow_mut().grouping = grouping;
+        write(&inbox, "UPDATE messages SET folder_id=3 WHERE id=3");
+        let row = list(&inbox, starred);
+        assert!(!row.in_drafts);
+        let limits = crate::mail_limits::of(&row);
+        assert!(limits.no_archive && limits.no_spam, "{grouping:?}");
+        assert!(!limits.no_moving && !limits.no_trash && !limits.no_starring);
+        for action in ["archive", "spam"] {
+            let handle = inbox.runtime.handle();
+            perform_mail_list_action(&inbox.app, &inbox.state, handle, row.id, action, false)
+                .unwrap();
+        }
+        assert!(!inbox.app.global::<Notice>().get_shown());
+
+        let moved = inbox.runtime.block_on(inbox.core.perform_on_each(
+            ActionKind::Move,
+            vec![MailTarget::of(&row).unwrap()],
+            Some(ActionParams {
+                target_folder_id: Some(5),
+                ..ActionParams::default()
+            }),
+        ));
+        let [Ok(Acted::Done { action_ids, .. })] = &moved[..] else {
+            panic!("the draft moves: {moved:?}");
+        };
+        assert_eq!(action_ids.len(), 1, "{grouping:?}");
+        assert_eq!(list(&inbox, starred).rights, RowRights::ALL);
+    }
+}
+
+/// A saved search opens from the Inbox, so one that began in Drafts names it.
+#[test]
+fn a_search_saved_in_drafts_looks_there_again() {
+    let inbox = inbox();
+    crate::saved_searches::install(&inbox.app, &inbox.state, inbox.runtime.handle());
+    let ui = inbox.app.global::<SavedSearchUi>();
+    let saved = |scope, query: &str| {
+        inbox.state.borrow_mut().scope = scope;
+        inbox.state.borrow_mut().query = query.into();
+        ui.invoke_start_save();
+        (ui.get_name().to_string(), ui.get_query().to_string())
+    };
+    let pair = |name: &str, query: &str| (name.to_owned(), query.to_owned());
+    let drafts = Scope::Unified(StandardMailbox::Drafts);
+    assert_eq!(saved(drafts, "plan"), pair("plan", "in:drafts (plan)"));
+    assert_eq!(
+        saved(drafts, "in:anywhere plan"),
+        pair("in:anywhere plan", "in:anywhere plan")
+    );
+    assert_eq!(saved(Scope::UNIFIED_INBOX, "plan"), pair("plan", "plan"));
+}
+
+/// Delete in Drafts takes the drafts of a conversation and leaves the mail
+/// they answer, from the list and from a window of its own. Undo brings back
+/// what went.
+#[test]
+fn delete_in_drafts_leaves_the_mail_a_draft_answers() {
+    let (inbox, events) = inbox_with_events();
+    add_two_drafts(&inbox);
+    write(
+        &inbox,
+        "INSERT INTO folders (id,account_id,path,role) VALUES (4,1,'Trash','trash')",
+    );
+    crate::undo::install(
+        &inbox.app,
+        &inbox.state,
+        inbox.runtime.handle(),
+        ExternalUrlOpener::new(|_| Ok(())),
+    );
+    let homes = || {
+        inbox
+            .runtime
+            .block_on(inbox.core.file_core().db.read(|conn| {
+                let mut homes =
+                    conn.prepare("SELECT folder_id FROM messages WHERE thread_id = 1 ORDER BY id")?;
+                Ok(homes
+                    .query_map([], |row| row.get::<_, i64>(0))?
+                    .collect::<Result<Vec<_>, _>>()?)
+            }))
+            .unwrap()
+    };
+    let drafts = Scope::Unified(StandardMailbox::Drafts);
+    let notice = inbox.app.global::<Notice>();
+    let undone = || {
+        until(&inbox, &events, || {
+            notice.get_shown() && notice.get_action() == "undo"
+        });
+        let message = notice.get_message();
+        assert_eq!(message.key, "{} messages moved to Trash.");
+        assert_eq!(message.argument, "2");
+        assert_eq!(homes(), [1, 4, 4]);
+        notice.invoke_act();
+        until(&inbox, &events, || homes() == [1, 3, 3]);
+        until(&inbox, &events, || !notice.get_shown());
+    };
+
+    let row = list(&inbox, drafts);
+    let handle = inbox.runtime.handle();
+    perform_mail_list_action(&inbox.app, &inbox.state, handle, row.id, "trash", false).unwrap();
+    undone();
+
+    // The window stays with Drafts while the main window shows the Inbox.
+    let row = list(&inbox, drafts);
+    inbox.app.global::<ReaderWindows>().invoke_open(row.id);
+    let inbox_row = list(&inbox, Scope::UNIFIED_INBOX);
+    assert_eq!(MailTarget::of(&inbox_row), Some(MailTarget::Thread(1)));
+    reader_window::list_changed();
+    let own = reader_window::row(1).unwrap();
+    assert_eq!(MailTarget::of(&own), Some(MailTarget::Drafts(1)));
+    window(1).invoke_message_action("trash".into());
+    undone();
 }
 
 /// A read that began for the Inbox isn't the one Drafts waits for, as it opens

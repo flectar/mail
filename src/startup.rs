@@ -90,6 +90,8 @@ pub(crate) struct WarmStartMessage {
     pub(crate) in_trash: InTrash,
     #[serde(default)]
     pub(crate) from_trash: bool,
+    #[serde(default)]
+    pub(crate) in_drafts: bool,
     // Verification codes come from message bodies, which stay out of this
     // file, and file chips act on attachment ids that a stored body can
     // replace; the list shows both once the mail store answers.
@@ -124,6 +126,7 @@ impl From<&mail::MailMessage> for WarmStartMessage {
             rights: message.rights,
             in_trash: message.in_trash,
             from_trash: message.from_trash,
+            in_drafts: message.in_drafts,
         }
     }
 }
@@ -176,6 +179,7 @@ impl From<WarmStartMessage> for mail::MailMessage {
             remote_image_sender: None,
             can_unsubscribe: false,
             can_block: false,
+            in_drafts: message.in_drafts,
             in_shared_mailbox: false,
             sender_blocked: false,
             invitation: None,
@@ -1914,6 +1918,7 @@ mod warm_start_tests {
             remote_image_sender: None,
             can_unsubscribe: false,
             can_block: false,
+            in_drafts: false,
             in_shared_mailbox: false,
             sender_blocked: false,
             invitation: None,

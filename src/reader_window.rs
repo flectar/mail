@@ -669,7 +669,7 @@ fn refresh_row(windows: &Windows, reader: &WindowReader) {
         let mut row = reader.row.borrow_mut();
         // The window stays with what it was opened from.
         let from_trash = row.from_trash;
-        row.clone_from(current);
+        row.update_from(current);
         row.from_trash = from_trash;
     }
 }
@@ -1108,6 +1108,9 @@ fn act(id: u64, action: &str) {
     };
     let row = reader.row.borrow().clone();
     // The buttons for it are hidden, but its keys work still.
+    if row.drafts_lack(action) {
+        return;
+    }
     if !crate::mail_limits::allows(row.rights, action) {
         crate::undo::not_allowed(&app);
         return;
