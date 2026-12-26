@@ -370,25 +370,32 @@ mod tests {
 
     #[test]
     fn replace_all_leaves_the_signature() {
-        for managed in [Some("\n\n-- \nAna, Ana & Co"), None] {
-            let text = "Ana writes\n\n-- \nAna, Ana & Co\n\nOn Friday Ana wrote:\n│ Ana";
-            let writing = Writing::new(text);
-            *writing.session.signature.borrow_mut() = managed.map(Into::into);
-            writing
-                .find()
-                .invoke_replace_all("ana".into(), "Eve".into());
-            assert_eq!(writing.found(), (0, 0, 1));
-            assert_eq!(writing.body(), text.replacen("Ana", "Eve", 1));
-            // Only those that stay are left, which the bar still shows one by one.
-            writing
-                .find()
-                .invoke_replace_all("ana".into(), "Eve".into());
-            let (place, places, replaced) = writing.found();
-            assert!(place > 0);
-            assert_eq!((places, replaced), (4, 0));
-            writing.find().invoke_replace("ana".into(), "Eve".into());
-            assert_eq!(writing.body().matches("Eve").count(), 2);
-        }
+        assert_replaces_above_the_signature(Some("\n\n-- \nAna, Ana & Co"));
+    }
+
+    #[test]
+    fn replace_all_leaves_a_signature_that_was_typed() {
+        assert_replaces_above_the_signature(None);
+    }
+
+    fn assert_replaces_above_the_signature(managed: Option<&str>) {
+        let text = "Ana writes\n\n-- \nAna, Ana & Co\n\nOn Friday Ana wrote:\n│ Ana";
+        let writing = Writing::new(text);
+        *writing.session.signature.borrow_mut() = managed.map(Into::into);
+        writing
+            .find()
+            .invoke_replace_all("ana".into(), "Eve".into());
+        assert_eq!(writing.found(), (0, 0, 1));
+        assert_eq!(writing.body(), text.replacen("Ana", "Eve", 1));
+        // Only those that stay are left, which the bar still shows one by one.
+        writing
+            .find()
+            .invoke_replace_all("ana".into(), "Eve".into());
+        let (place, places, replaced) = writing.found();
+        assert!(place > 0);
+        assert_eq!((places, replaced), (4, 0));
+        writing.find().invoke_replace("ana".into(), "Eve".into());
+        assert_eq!(writing.body().matches("Eve").count(), 2);
     }
 
     /// An input method's word isn't in the text yet, and the cursor has to stay at it.

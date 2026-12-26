@@ -46,6 +46,8 @@ export component ComposerFind inherits FocusScope {
     in property <bool> compact;
     // There is room for one row only, which is the one with the cursor.
     in property <bool> short;
+    // Words fit beside the field and its buttons.
+    in property <bool> wide: true;
     // The message is on its way and can't change.
     in property <bool> sending;
     // Changes with the text. What the bar says of it goes then.
@@ -59,6 +61,8 @@ export component ComposerFind inherits FocusScope {
         : FindInText.query == "" ? ""
         : FindInText.places == 0 ? @tr("No matches")
         : FindInText.place + "/" + FindInText.places;
+    private property <bool> status-below: !root.wide && root.status != ""
+        && (FindInText.replaced > 0 || FindInText.places == 0);
     private property <length> control-size: root.compact ? 44px : LayoutMetrics.medium-control-height;
 
     focus-on-tab-navigation: false;
@@ -129,10 +133,9 @@ export component ComposerFind inherits FocusScope {
                         if self.has-focus { root.replacing = false; }
                     }
                 }
-                Text {
+                if !root.status-below : Text {
                     min-width: 48px;
-                    // On a phone what was replaced goes on two lines beside the field.
-                    max-width: root.compact ? 96px : 1000px;
+                    max-width: root.compact ? 140px : 1000px;
                     text: root.status;
                     accessible-live-region: polite;
                     color: AppTheme.secondary;
@@ -170,6 +173,13 @@ export component ComposerFind inherits FocusScope {
                     clicked => { root.closed(); }
                 }
             }
+        }
+        if root.status-below : Text {
+            text: root.status;
+            accessible-live-region: polite;
+            color: AppTheme.secondary;
+            font-size: TypeScale.secondary;
+            wrap: word-wrap;
         }
         Rectangle {
             visible: !root.short || root.replacing;

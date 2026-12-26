@@ -54,4 +54,5 @@
 0055-content-image-layout-and-density.patch
 0056-nested-inline-pseudo-elements.patch
 0057-tall-images-in-strips.patch
+0058-marks-to-the-end-of-a-cluster.patch
 0090-svg-images-load-nothing.patch
