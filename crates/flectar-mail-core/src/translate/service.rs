@@ -145,6 +145,11 @@ impl Progress {
         self.so_far().since = Instant::now();
     }
 
+    /// Whether nothing is translated yet.
+    pub(crate) fn is_empty(&self) -> bool {
+        self.so_far().done.is_empty()
+    }
+
     /// The model was too slow for a request of this size.
     fn ask_for_less(&self) {
         let mut so_far = self.so_far();
@@ -222,7 +227,10 @@ impl Service {
                 (MODEL_TEXTS, limit, Measure::Bytes)
             }
         };
-        let parts = parts::split(pieces, limit, measure);
+        // What came whole before stays whole, though the limit is lower now.
+        let parts = parts::split(pieces, limit, measure, |text| {
+            progress.so_far().done.contains_key(text)
+        });
         let request = match self {
             Service::LibreTranslate { .. } => usize::MAX,
             _ => limit,
@@ -898,6 +906,7 @@ async fn model_translate(
         })?;
         if GAVE_UP.contains(&status) {
             progress.ask_for_less();
+            return Err(TranslationError::TooMany);
         }
         if status == 400 && json_mode && text.contains("response_format") {
             // A server without JSON mode: ask again without it.

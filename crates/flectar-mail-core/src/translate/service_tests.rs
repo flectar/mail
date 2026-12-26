@@ -669,7 +669,7 @@ async fn a_model_too_slow_for_its_gateway_gets_smaller_requests() {
     let got = service
         .translate_rest(&texts, "en", "English", "", &progress)
         .await;
-    assert!(got.is_err());
+    assert_eq!(got.unwrap_err(), TranslationError::TooMany);
     assert_eq!(requests.lock().unwrap().len(), 1);
     let out = service
         .translate_rest(&texts, "en", "English", "", &progress)
@@ -683,6 +683,33 @@ async fn a_model_too_slow_for_its_gateway_gets_smaller_requests() {
         .map(|request| model_answers(request).len())
         .collect();
     assert_eq!(sizes, [10, 5, 5]);
+}
+
+/// A paragraph that came whole isn't cut for the smaller requests after it,
+/// which would ask for all of it again.
+#[tokio::test]
+async fn a_paragraph_translated_before_a_slow_request_is_not_asked_for_again() {
+    let (origin, requests) = server(|n, request| {
+        if n == 1 {
+            return (524, Vec::new(), "{}".to_owned());
+        }
+        says(&shouted(&model_answers(request)).to_string())
+    })
+    .await;
+    let service = small_model(origin);
+    let first = "Ein Satz steht hier. ".repeat(95);
+    let second = "Noch ein Satz. ".repeat(80);
+    let (first, second) = (first.trim(), second.trim());
+    assert!(first.len() > MODEL_BYTES / 2 && first.len() + second.len() > MODEL_BYTES);
+    let texts = pieces(&[first, second]);
+    let progress = Progress::default();
+    let translate = || service.translate_rest(&texts, "en", "English", "", &progress);
+    assert_eq!(translate().await.unwrap_err(), TranslationError::TooMany);
+    let out = translate().await.unwrap();
+    assert_eq!(out.texts, [first.to_uppercase(), second.to_uppercase()]);
+    let requests = requests.lock().unwrap();
+    assert_eq!(requests.len(), 3);
+    assert_eq!(model_answers(&requests[2]), [(1, second.to_owned())]);
 }
 
 /// Two readers may translate the same message at once.
