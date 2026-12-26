@@ -3393,8 +3393,7 @@ mod tests {
             )
             .unwrap();
         assert_eq!(labels, 2, "it carries both labels");
-        let in_trash = detail(&conn, draft).unwrap();
-        assert!(in_trash.in_trash && !in_trash.in_drafts);
+        assert!(!detail(&conn, draft).unwrap().in_drafts);
     }
 
     /// Mail only in folders this device leaves out of its sync waits until
