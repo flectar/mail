@@ -55,6 +55,10 @@ pub(super) fn plain_text(document: &HtmlDocument) -> String {
 pub(super) fn subtree_text(document: &HtmlDocument, root: NodeId) -> String {
     text_under(document, root, false)
 }
+/// Text that a CSS image has taken the place of is still read aloud and
+/// quoted, as this follows the document. CSS Generated Content calls it
+/// suppressed, but behind a logo it is mostly the name the logo shows. Search,
+/// selection and links follow the layout, which doesn't have it.
 fn text_under(document: &HtmlDocument, root: NodeId, closed_sections: bool) -> String {
     let mut output = String::new();
     let mut stack = vec![(root, false, false)];

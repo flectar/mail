@@ -1873,6 +1873,16 @@ fn wraps_text_only(doc: &BaseDocument, node_id: NodeId) -> bool {
         return true;
     }
     if let Some(element) = node.element_data() {
+        // An image that CSS puts in place of the element, before it or after it.
+        if element.has_loaded_content_image()
+            || [node.before(), node.after()]
+                .into_iter()
+                .flatten()
+                .filter_map(|id| doc.get_node(id)?.element_data())
+                .any(|pseudo| pseudo.has_loaded_content_image())
+        {
+            return false;
+        }
         if matches!(
             element.name.local,
             local_name!("img")
