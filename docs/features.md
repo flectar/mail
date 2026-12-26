@@ -1618,10 +1618,13 @@ the iOS Simulator, until the app quits.
 ## Undo
 
 After you archive, delete, move or mark mail as spam, mark it as read or unread,
-or star it, a notice at the bottom of the window says what changed, with
-**Undo**. Undo, or Ctrl+Z (Command-Z on a Mac) while the notice shows, puts the
-mail back as it was, also when the change already reached the server. Permanent
-deletion, labels, and moving or copying mail to another account can't be undone.
+star it, or put a label on it or take one off, a notice at the bottom of the
+window says what changed, with **Undo**. Undo, or Ctrl+Z (Command-Z on a Mac)
+while the notice shows, puts the mail back as it was, also when the change
+already reached the server. Each message gets back just the labels it had. On
+Gmail, older mail of a conversation that isn't on this device can end up with a
+label too many, but never loses one. Permanent deletion, and moving or copying
+mail to another account can't be undone.
 
 ## Before sending
 

@@ -260,6 +260,72 @@ fn undo_tells_in_plain_words_why_it_could_not() {
     );
 }
 
+/// The notice of labels names them, and Undo tells when one is gone.
+#[test]
+fn labels_are_named_and_can_be_taken_back() {
+    let inbox = open_app();
+    let app = &inbox.app;
+    let notice = app.global::<Notice>();
+    let label = |(id, name): (i64, &str)| flectar_mail_core::models::Label {
+        id,
+        name: name.into(),
+        color: "#6b7280".into(),
+        keyword: name.into(),
+        position: 0,
+        owner_account_id: Some(id % 2 + 1),
+        is_auto: false,
+        list_visibility: Default::default(),
+    };
+    let long = "x".repeat(70);
+    inbox.state.borrow_mut().labels = [
+        (1, "Work"),
+        (2, "Work"),
+        (3, "Trip"),
+        (4, "Home"),
+        (5, "Taxes"),
+        (6, "Later"),
+        (7, long.as_str()),
+    ]
+    .map(label)
+    .to_vec();
+    let told = |kind, labels: &[i64]| {
+        let batch = UndoableBatch {
+            kind,
+            conversations: true,
+            count: 2,
+            partly: false,
+            labels: labels.to_vec(),
+        };
+        gesture(app, vec![1], batch);
+        assert!(offers(app));
+        let message = notice.get_message();
+        (message.key.to_string(), message.argument.to_string())
+    };
+    let says = |key: &str, names: &str| (key.to_owned(), names.to_owned());
+    assert_eq!(told("label", &[1]), says("Label added: {}", "Work"));
+    assert_eq!(told("unlabel", &[3]), says("Label removed: {}", "Trip"));
+    // Both accounts have a label of that name.
+    assert_eq!(told("label", &[1, 2]), says("Label added: {}", "Work"));
+    assert_eq!(
+        told("label", &[1, 3]),
+        says("Labels added: {}", "Work, Trip")
+    );
+    assert_eq!(
+        told("unlabel", &[1, 3, 4, 5, 6]),
+        says("Labels removed: {}", "Work, Trip, Home, Taxes…")
+    );
+    let cut = format!("{}…", "x".repeat(60));
+    assert_eq!(told("label", &[7]), says("Label added: {}", &cut));
+
+    let gone = CoreError::NotFound(repo::labels::GONE.into());
+    assert_eq!(
+        not_undone(&gone).key(),
+        "A label was deleted in the meantime and can't be put back."
+    );
+    let busy = CoreError::Other("database busy".into());
+    assert_eq!(not_undone(&busy).key(), "Could not undo: {}");
+}
+
 /// The app ended while a message waited for its confirmation. The next start
 /// tells of it, though nothing happens to it then (#1621).
 #[test]

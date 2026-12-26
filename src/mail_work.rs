@@ -254,15 +254,27 @@ impl Operation {
         })
     }
 
-    /// What the notice that offers Undo calls it. Permanent deletion,
-    /// labels, copies and moves to another account have none.
+    /// The label it puts on mail (`true`) or takes off it.
+    fn label(&self) -> Option<(i64, bool)> {
+        match self {
+            Self::Label(id, add) => Some((*id, *add)),
+            Self::Drop(MailDropDestination::Label(id)) => Some((*id, true)),
+            _ => None,
+        }
+    }
+
+    /// What the notice that offers Undo calls it. Permanent deletion, copies
+    /// and moves to another account have none.
     pub(super) fn undo_kind(&self) -> Option<&'static str> {
         let action = match self {
             Self::Action(action) => action.as_str(),
             Self::Archive(_) => "archive",
             Self::Drop(MailDropDestination::Action(action)) => *action,
             Self::Drop(MailDropDestination::Folder { .. }) => return Some("move"),
-            _ => return None,
+            _ => {
+                let (_, add) = self.label()?;
+                return Some(if add { "label" } else { "unlabel" });
+            }
         };
         match action {
             "archive" => Some("archive"),
@@ -362,16 +374,18 @@ enum Sends {
 }
 
 /// A batch Undo can take back, as its notice tells of it.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct UndoableBatch {
-    /// "archive", "trash", "spam", "move", "read", "unread", "star" or
-    /// "unstar".
+    /// "archive", "trash", "spam", "move", "read", "unread", "star",
+    /// "unstar", "label" or "unlabel".
     pub kind: &'static str,
     /// Whole conversations, rather than single messages.
     pub conversations: bool,
     pub count: usize,
     /// Some of the mail stays as it was, as its folders allow no such change.
     pub partly: bool,
+    /// The labels put on mail or taken off it.
+    pub labels: Vec<i64>,
 }
 
 struct ActionResult {
@@ -1375,6 +1389,7 @@ where
         stopped: None,
         may_still_go_out: false,
     };
+    let mut labels = Vec::new();
     for alike in operations.chunk_by(|(_, _, one), (_, _, next)| one == next) {
         let operation = &alike[0].2;
         result.reported &= operation.reports_itself();
@@ -1395,6 +1410,12 @@ where
                     result.refused |= partly;
                 }
                 Ok(Acted::Done { action_ids, partly }) => {
+                    if let Some((label, _)) = operation.label()
+                        && !action_ids.is_empty()
+                        && !labels.contains(&label)
+                    {
+                        labels.push(label);
+                    }
                     result.action_ids.extend(action_ids);
                     result.refused |= partly;
                     result.deletion_queued |= deletion;
@@ -1429,6 +1450,7 @@ where
                 result.completed.len()
             },
             partly: result.refused,
+            labels,
         });
     }
     result
@@ -1624,6 +1646,7 @@ mod tests {
                 conversations: true,
                 count: 2,
                 partly: false,
+                labels: vec![],
             })
         );
 
@@ -1649,6 +1672,7 @@ mod tests {
                 conversations: false,
                 count: 1,
                 partly: false,
+                labels: vec![],
             })
         );
 
@@ -1675,6 +1699,7 @@ mod tests {
                 conversations: true,
                 count: 3,
                 partly: false,
+                labels: vec![],
             })
         );
 
@@ -1738,6 +1763,7 @@ mod tests {
                 conversations: true,
                 count: 2,
                 partly: true,
+                labels: vec![],
             })
         );
 
@@ -1775,6 +1801,47 @@ mod tests {
             "ana@example.org has no archive folder. To archive mail, create a folder named \
              “Archive” there."
         );
+    }
+
+    /// Labels from the menu, a key or a drop can be taken back. The notice
+    /// names those that changed any mail.
+    #[tokio::test]
+    async fn labels_offer_undo_with_the_labels_that_changed() {
+        let on = |id, operation: &Operation| (0, MailTarget::Thread(id), operation.clone());
+        let changes = |targets: Vec<MailTarget>, _: Operation| async move {
+            let acted = targets.iter().map(|target| match target.thread_id() {
+                1 => Ok(Acted::done()),
+                id => Ok(queued_actions(vec![id])),
+            });
+            acted.collect::<Vec<Result<Acted, String>>>()
+        };
+        let batch = |kind, labels: &[i64], count| {
+            Some(UndoableBatch {
+                kind,
+                conversations: true,
+                count,
+                partly: false,
+                labels: labels.to_vec(),
+            })
+        };
+        let (add, remove) = (Operation::Label(7, true), Operation::Label(7, false));
+        let other = Operation::Label(8, true);
+        let dropped = Operation::Drop(MailDropDestination::Label(9));
+        for (operations, undoable) in [
+            (vec![on(2, &add), on(3, &add)], batch("label", &[7], 2)),
+            (
+                vec![on(2, &add), on(3, &other), on(4, &add)],
+                batch("label", &[7, 8], 3),
+            ),
+            (vec![on(2, &remove)], batch("unlabel", &[7], 1)),
+            (vec![on(2, &dropped)], batch("label", &[9], 1)),
+            // It had the label already.
+            (vec![on(1, &other), on(2, &add)], batch("label", &[7], 2)),
+            (vec![on(1, &add)], None),
+        ] {
+            let result = collect_results(1, operations, changes).await;
+            assert_eq!(result.undoable, undoable);
+        }
     }
 
     #[test]
