@@ -20225,35 +20225,50 @@ pub(crate) fn apply_thread_action_in(
                 )));
             }
             let add = kind == ActionKind::AddLabel;
-            let payload =
+            let mut payload =
                 scoped(serde_json::json!({ "labelId": label_id, "keyword": label.keyword }));
             // Auto labels are local-only: mutate membership but never push
             // their keyword to IMAP (server reconcile also skips them).
             let on_server = !label.is_auto && label.owner_account_id.is_some();
+            // Mail that is as asked already stays out of it, so that Undo
+            // leaves it alone too.
+            let mut changing = Vec::with_capacity(msgs.len());
             for (id, ..) in &msgs {
+                if repo::labels::is_on_message(tx, *id, label_id)? == add {
+                    continue;
+                }
                 if on_server && !repo::rights::can_set_keywords(tx, *id)? {
-                    if repo::labels::is_on_message(tx, *id, label_id)? != add {
-                        applied.refused.push(*id);
-                    }
-                    continue;
-                }
-                if add {
-                    repo::labels::add_to_message(tx, *id, label_id)?;
+                    applied.refused.push(*id);
                 } else {
-                    repo::labels::remove_from_message(tx, *id, label_id)?;
+                    changing.push(*id);
                 }
-                if !on_server {
-                    continue;
+            }
+            if !on_server {
+                payload["onDevice"] = serde_json::Value::Bool(true);
+            } else if !add && mail_protocol == MailProtocol::Gmail && !one_by_one {
+                // It goes from all of the conversation, and Undo gives it back
+                // to all of it but these.
+                payload["lacked"] = repo::labels::lacking(tx, thread_id, label_id)?.into();
+            }
+            for id in changing {
+                if add {
+                    repo::labels::add_to_message(tx, id, label_id)?;
+                } else {
+                    repo::labels::remove_from_message(tx, id, label_id)?;
                 }
                 let aid = repo::actions::enqueue(
                     tx,
                     account_id,
                     kind.as_str(),
-                    Some(*id),
+                    Some(id),
                     Some(thread_id),
                     &payload,
                     None,
                 )?;
+                // No server hears of it: it is kept for Undo alone.
+                if !on_server {
+                    repo::actions::set_state(tx, aid, "done", None)?;
+                }
                 applied.actions.push((aid, account_id));
             }
         }
@@ -22279,23 +22294,105 @@ mod move_action_validation_tests {
         .unwrap()
         .actions;
 
-        assert!(actions.is_empty());
-        assert_eq!(
+        // No server hears of it, and it can be taken back all the same.
+        let waiting = |conn: &rusqlite::Connection| {
             conn.query_row(
-                "SELECT COUNT(*) FROM message_labels
-                  WHERE message_id = ?1 AND label_id = ?2",
-                rusqlite::params![message_id, label.id],
+                "SELECT COUNT(*) FROM pending_actions WHERE state <> 'done'",
+                [],
                 |row| row.get::<_, i64>(0),
             )
-            .unwrap(),
-            1
+            .unwrap()
+        };
+        assert_eq!((actions.len(), waiting(&conn)), (1, 0));
+        let labeled = |conn: &rusqlite::Connection| {
+            repo::labels::is_on_message(conn, message_id, label.id).unwrap()
+        };
+        assert!(labeled(&conn));
+        let action = repo::actions::get(&conn, actions[0].0).unwrap().unwrap();
+        assert!(revert_action(&mut conn, &action).unwrap());
+        assert!(!labeled(&conn));
+        assert_eq!(waiting(&conn), 0);
+    }
+
+    /// One message of a conversation can have a label the other lacks, and
+    /// has it again after Undo.
+    #[test]
+    fn undo_puts_labels_back_message_by_message() {
+        let mut conn = db::testutil::conn();
+        db::testutil::seed_account(&conn);
+        let (thread_id, first, second) = two_message_conversation(&conn);
+        let label = repo::labels::save(&conn, None, "Trip", "#123456", 0, Some(1)).unwrap();
+        repo::labels::add_to_message(&conn, first, label.id).unwrap();
+        let params = ActionParams {
+            label_id: Some(label.id),
+            ..Default::default()
+        };
+        let labeled = |conn: &rusqlite::Connection| {
+            [first, second].map(|id| repo::labels::is_on_message(conn, id, label.id).unwrap())
+        };
+        for (kind, changes, after) in [
+            (ActionKind::AddLabel, second, [true, true]),
+            (ActionKind::RemoveLabel, first, [false, false]),
+        ] {
+            for sent in [false, true] {
+                let done =
+                    apply_thread_action(&mut conn, thread_id, None, kind, Some(&params)).unwrap();
+                assert_eq!(labeled(&conn), after);
+                assert_eq!(done.actions.len(), 1, "{kind:?}");
+                let action = repo::actions::get(&conn, done.actions[0].0)
+                    .unwrap()
+                    .unwrap();
+                assert_eq!(action.message_id, Some(changes));
+                if sent {
+                    repo::actions::set_state(&conn, action.id, "done", None).unwrap();
+                }
+                assert!(revert_action(&mut conn, &action).unwrap());
+                assert_eq!(labeled(&conn), [true, false], "{kind:?}");
+                let inverse = conn
+                    .query_row(
+                        "SELECT message_id, json_extract(payload, '$.messageOnly')
+                         FROM pending_actions WHERE state = 'pending'",
+                        [],
+                        |row| Ok((row.get::<_, i64>(0)?, row.get::<_, Option<bool>>(1)?)),
+                    )
+                    .optional()
+                    .unwrap();
+                let only = (kind == ActionKind::AddLabel).then_some(true);
+                assert_eq!(inverse, sent.then_some((changes, only)));
+                conn.execute("DELETE FROM pending_actions", []).unwrap();
+            }
+        }
+    }
+
+    /// SQLite gives a new label the number of one that was deleted. Undo
+    /// doesn't put the new one on mail that lost the old one.
+    #[test]
+    fn undo_does_not_take_a_new_label_for_a_deleted_one() {
+        let mut conn = db::testutil::conn();
+        db::testutil::seed_account(&conn);
+        let (thread_id, first, _) = two_message_conversation(&conn);
+        let save = |conn: &rusqlite::Connection, name| {
+            let label = repo::labels::save(conn, None, name, "#123456", 0, Some(1));
+            label.unwrap().id
+        };
+        let old = save(&conn, "Trip");
+        repo::labels::add_to_message(&conn, first, old).unwrap();
+        let params = ActionParams {
+            label_id: Some(old),
+            ..Default::default()
+        };
+        let kind = ActionKind::RemoveLabel;
+        let done = apply_thread_action(&mut conn, thread_id, None, kind, Some(&params)).unwrap();
+        repo::labels::delete(&conn, old).unwrap();
+        assert_eq!(save(&conn, "Taxes"), old, "it has the number");
+
+        let action = repo::actions::get(&conn, done.actions[0].0).unwrap();
+        let undone = revert_action(&mut conn, &action.unwrap());
+        assert!(
+            matches!(&undone, Err(CoreError::NotFound(why)) if why == repo::labels::GONE),
+            "{undone:?}"
         );
-        assert_eq!(
-            conn.query_row("SELECT COUNT(*) FROM pending_actions", [], |row| row
-                .get::<_, i64>(0))
-                .unwrap(),
-            0
-        );
+        assert!(!repo::labels::is_on_message(&conn, first, old).unwrap());
     }
 }
 
@@ -22524,18 +22621,32 @@ fn revert_action_in(
                 (action.message_id, action.payload["labelId"].as_i64())
             {
                 let was_add = action.kind == "add_label";
+                // Another label can have its number since, but not its keyword.
+                let label = repo::labels::get(tx, label_id)?;
+                if label.is_none_or(|label| action.payload["keyword"] != label.keyword) {
+                    // It went from the mail with the label.
+                    if was_add {
+                        return Ok(());
+                    }
+                    return Err(CoreError::NotFound(repo::labels::GONE.into()));
+                }
                 // Restore the local membership to its pre-action state.
                 if was_add {
                     repo::labels::remove_from_message(tx, mid, label_id)?;
                 } else {
                     repo::labels::add_to_message(tx, mid, label_id)?;
                 }
-                if !only_here {
+                if !only_here && !noted("onDevice") {
                     // Remote may have the keyword; enqueue the inverse push.
                     let inverse = if was_add { "remove_label" } else { "add_label" };
-                    let mut payload = action.payload.clone();
-                    if let Some(payload) = payload.as_object_mut() {
-                        payload.remove("serverMarked");
+                    let mut payload = scoped(serde_json::json!({
+                        "labelId": label_id,
+                        "keyword": action.payload["keyword"],
+                    }));
+                    // Older mail of a Gmail conversation can have had the
+                    // label without being here, so only this message loses it.
+                    if was_add {
+                        payload["messageOnly"] = true.into();
                     }
                     repo::actions::enqueue(
                         tx,
@@ -22546,6 +22657,24 @@ fn revert_action_in(
                         &payload,
                         None,
                     )?;
+                    payload["messageOnly"] = true.into();
+                    let lacked = action.payload["lacked"].as_array().into_iter().flatten();
+                    for id in lacked.filter_map(serde_json::Value::as_i64) {
+                        if repo::messages::get_row(tx, id)?.is_none()
+                            || repo::labels::is_on_message(tx, id, label_id)?
+                        {
+                            continue;
+                        }
+                        repo::actions::enqueue(
+                            tx,
+                            action.account_id,
+                            "remove_label",
+                            Some(id),
+                            thread_id,
+                            &payload,
+                            None,
+                        )?;
+                    }
                 }
             }
         }

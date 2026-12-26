@@ -85,6 +85,15 @@ leaves it out, as it does for drafts and mail in Spam. Mail that was here before
 Flectar Mail read these addresses has it only when the whole message is kept on
 this device.
 
+**1** to **9** put a label on the message, or take it off again: each stands for
+the label at that place in **Manage labels**, not counting the categories, and
+the list there shows its key. **0** takes all its labels off, but leaves the
+categories. With messages checked, they all get the label when any of them lacks
+it, and otherwise all lose it. After **Select all** that goes for the whole
+list, and the app asks first. The number pad works too, and on a computer so
+does the row above the letters where it types digits only with **Shift**, as on
+French keyboards.
+
 Settings → Keyboard shortcuts lists every key, and choosing an action there
 changes its keys. **Add a shortcut** takes the keys you press next, up to four
 for each action, and **Reset to default** brings back the ones it came with. A
@@ -1580,10 +1589,13 @@ the iOS Simulator, until the app quits.
 ## Undo
 
 After you archive, delete, move or mark mail as spam, mark it as read or unread,
-or star it, a notice at the bottom of the window says what changed, with
-**Undo**. Undo, or Ctrl+Z (Command-Z on a Mac) while the notice shows, puts the
-mail back as it was, also when the change already reached the server. Permanent
-deletion, labels, and moving or copying mail to another account can't be undone.
+star it, or put a label on it or take one off, a notice at the bottom of the
+window says what changed, with **Undo**. Undo, or Ctrl+Z (Command-Z on a Mac)
+while the notice shows, puts the mail back as it was, also when the change
+already reached the server. Each message gets back just the labels it had. On
+Gmail, older mail of a conversation that isn't on this device can end up with a
+label too many, but never loses one. Permanent deletion, and moving or copying
+mail to another account can't be undone.
 
 ## Before sending
 

@@ -1,7 +1,7 @@
 //! Taking back what was just done, from a notice at the foot of the main
 //! window: a message sent with an undo delay, which waits out the delay the
-//! user chose (#225), or mail just archived, moved, deleted, marked or
-//! starred (#226). Without a delay the composer waits for a message itself
+//! user chose (#225), or mail just archived, moved, deleted, marked,
+//! starred (#226) or labeled. Without a delay the composer waits for a message itself
 //! (src/composer.rs).
 
 mod permission;
@@ -12,7 +12,7 @@ use permission::Request;
 pub(super) use permission::set_permissions;
 
 use super::*;
-use crate::mail_work::UndoableBatch;
+use crate::{mail_scope::label_category, mail_work::UndoableBatch};
 use flectar_mail_core::{
     db::repo, error::CoreError, events::ChangeFailure, models::QueueSendResult,
 };
@@ -216,10 +216,18 @@ pub(super) fn sending(app: &AppWindow, queued: QueueSendResult) {
 pub(super) fn gesture(app: &AppWindow, action_ids: Vec<i64>, batch: UndoableBatch) {
     with_undo(|undo| {
         let failed = undo.some_failed(&action_ids);
+        let message = match batch.kind {
+            "label" | "unlabel" => {
+                let state = undo.state.borrow();
+                let names = label_names(app, &state, &batch.labels);
+                labels_message(batch.kind == "label", &names)
+            }
+            _ => gesture_message(&batch),
+        };
         undo.show(
             app,
             Shown::Gesture { action_ids },
-            gesture_message(batch),
+            message,
             "undo",
             Some(GESTURE_NOTICE_FOR),
         );
@@ -288,7 +296,7 @@ pub(super) fn ruled(app: &AppWindow, run: flectar_mail_core::rules::RuleRun) {
         } else if run.refused > 0 {
             app.global::<Notice>().set_note(partly_allowed_message());
         } else if let Some(error) = &run.failure {
-            let words = shown_words(&error.to_string());
+            let words = shown_words(&error.to_string(), MAX_WORDS);
             let failed = UiMessage::detail("Message action failed: {}", words);
             app.global::<Notice>().set_note(failed);
         }
@@ -368,12 +376,12 @@ pub(super) fn changes_failed(app: &AppWindow, changes: startup::FailedChanges) {
 /// server's answer.
 const MAX_WORDS: usize = 400;
 
-/// Words from elsewhere, without the characters that would change how the
-/// rest of the text reads.
-fn shown_words(words: &str) -> String {
+/// Words from elsewhere, `most` characters of them, without those that would
+/// change how the rest of the text reads.
+fn shown_words(words: &str, most: usize) -> String {
     let words = flectar_mail_core::mime::without_bidi_controls(words);
     let mut words = words.replace(char::is_control, " ");
-    if let Some((end, _)) = words.char_indices().nth(MAX_WORDS) {
+    if let Some((end, _)) = words.char_indices().nth(most) {
         words.truncate(end);
         words.push('…');
     }
@@ -385,7 +393,7 @@ fn failure_message(why: &ChangeFailure) -> UiMessage {
     match why {
         ChangeFailure::Said(words) => UiMessage::detail(
             "The mail server didn't make the change. It said: {}",
-            shown_words(words),
+            shown_words(words, MAX_WORDS),
         ),
         ChangeFailure::Unsaid => UiMessage::plain("The mail server didn't make the change."),
         ChangeFailure::Unanswered => UiMessage::plain(
@@ -408,6 +416,9 @@ fn not_undone(error: &CoreError) -> UiMessage {
         CoreError::NotFound(what) if what == repo::actions::MOVED_ON => moved_on_message(),
         // The folders let only a part of the mail go back.
         CoreError::NotAllowed(_) => partly_allowed_message(),
+        CoreError::NotFound(what) if what == repo::labels::GONE => {
+            UiMessage::plain("A label was deleted in the meantime and can't be put back.")
+        }
         error => UiMessage::detail("Could not undo: {}", error),
     }
 }
@@ -462,7 +473,7 @@ pub(super) fn loaded() {
 }
 
 /// What the notice says of a batch.
-fn gesture_message(batch: UndoableBatch) -> UiMessage {
+fn gesture_message(batch: &UndoableBatch) -> UiMessage {
     let count = batch.count;
     match (batch.kind, batch.conversations) {
         ("archive", true) => UiMessage::detail("{} conversations archived.", count),
@@ -481,6 +492,47 @@ fn gesture_message(batch: UndoableBatch) -> UiMessage {
         ("star", false) => UiMessage::detail("{} messages starred.", count),
         (_, true) => UiMessage::detail("{} conversations unstarred.", count),
         (_, false) => UiMessage::detail("{} messages unstarred.", count),
+    }
+}
+
+/// The most labels a notice names, and the most characters of each name.
+const MAX_LABELS: usize = 4;
+const MAX_LABEL_NAME: usize = 60;
+
+/// What the window calls `labels`, each name once: two accounts can both have
+/// a label of that name.
+fn label_names(app: &AppWindow, state: &InboxState, labels: &[i64]) -> Vec<String> {
+    let mut names = Vec::new();
+    for label in labels
+        .iter()
+        .filter_map(|id| state.labels.iter().find(|label| label.id == *id))
+    {
+        let (mailbox, text) = label_category(label)
+            .map_or_else(|| MailTitle::Text(label.name.clone()), MailTitle::Category)
+            .ui();
+        let name = app.global::<MailboxWords>().invoke_title(mailbox, text);
+        let name = shown_words(&name, MAX_LABEL_NAME);
+        if !names.contains(&name) {
+            names.push(name);
+        }
+    }
+    names
+}
+
+/// What the notice says of labels put on mail (`added`) or taken off it.
+fn labels_message(added: bool, names: &[String]) -> UiMessage {
+    let mut shown = names[..names.len().min(MAX_LABELS)].join(", ");
+    if names.len() > MAX_LABELS {
+        shown.push('…');
+    }
+    match (added, names.len()) {
+        // The label is gone already.
+        (true, 0) => UiMessage::plain("Label added."),
+        (false, 0) => UiMessage::plain("Label removed."),
+        (true, 1) => UiMessage::detail("Label added: {}", shown),
+        (false, 1) => UiMessage::detail("Label removed: {}", shown),
+        (true, _) => UiMessage::detail("Labels added: {}", shown),
+        (false, _) => UiMessage::detail("Labels removed: {}", shown),
     }
 }
 

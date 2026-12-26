@@ -163,6 +163,9 @@ export struct MailLabelRow {
     // A Gmail label, which shows or hides as Gmail's label list does.
     gmail: bool,
     listing: LabelListing,
+    // The number of the action whose keys put the label on the message a
+    // label menu is for (`label-1` to `label-9`), or 0 for none.
+    place: int,
 }
 
 // When the sidebar shows a built-in mailbox (#665): always, only while it
