@@ -1376,7 +1376,8 @@ struct Index {
     try {
       const board = pasteboard.getSystemPasteboard();
       if (!board.hasDataType(pasteboard.MIMETYPE_TEXT_PLAIN) &&
-        !board.hasDataType(pasteboard.MIMETYPE_TEXT_HTML)) {
+        !board.hasDataType(pasteboard.MIMETYPE_TEXT_HTML) &&
+        !board.hasDataType(pasteboard.MIMETYPE_PIXELMAP)) {
         return;
       }
       const context = this.getUIContext().getHostContext() as common.UIAbilityContext;

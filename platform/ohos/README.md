@@ -478,7 +478,6 @@ OpenHarmony 6.0.2.130 (API 22), foldable phone (HUAWEI Mate X7):
   `acls.allowed-acls` lists it.
 - Backup and snapshot import and multi-account setups are not yet exercised on
   device.
-- The clipboard carries text and HTML only, so pictures can't be pasted.
 - Drops take files from other apps. Text, links and pictures without a file
   can't be dropped, and folders are left out.
 - The soft keyboard is summoned explicitly (Alt+Shift on 2-in-1) because the
