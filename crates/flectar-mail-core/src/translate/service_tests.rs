@@ -1645,6 +1645,32 @@ async fn google_gets_every_tag_closed_and_may_give_them_a_style() {
     assert_eq!(sent, text.replace("<x2/>", "<x2></x2>"));
 }
 
+/// Too much in a minute is over soon, the day's limit isn't.
+#[tokio::test]
+async fn google_s_limit_for_a_minute_is_waited_for() {
+    for (reason, calls) in [("userRateLimitExceeded", 2), ("dailyLimitExceeded", 1)] {
+        let (origin, requests) = server(move |call, _| {
+            if call == 0 {
+                let error = json!({ "error": { "errors": [{ "reason": reason }] } });
+                let at_once = vec![("Retry-After", "0".to_owned())];
+                return (403, at_once, error.to_string());
+            }
+            ok(json!({ "data": { "translations": [{ "translatedText": "Yes" }] } }))
+        })
+        .await;
+        let service = Service::Google {
+            key: "k".into(),
+            seems: String::new(),
+            base: origin,
+        };
+        let out = service
+            .translate(&pieces(&["Ja"]), "en", "English", "")
+            .await;
+        assert_eq!(out.is_ok(), calls == 2, "{reason}");
+        assert_eq!(requests.lock().unwrap().len(), calls, "{reason}");
+    }
+}
+
 /// Google told the language only where it can't find it.
 #[tokio::test]
 async fn google_hears_the_language_when_it_can_t_find_it() {

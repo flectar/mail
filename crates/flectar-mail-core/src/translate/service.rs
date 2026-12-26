@@ -526,7 +526,8 @@ impl Auth<'_> {
 
 /// Sends a request, waiting and trying again on 429 and server errors as
 /// DeepL asks, honouring `Retry-After`. A service that names a wait longer
-/// than the app's longest is busy. A gateway that gave up on a slow model
+/// than the app's longest is busy. Google's limit for a minute comes as 403.
+/// A gateway that gave up on a slow model
 /// (504, or Cloudflare's 524) isn't asked again, as the model may have done
 /// the work and would only do it once more.
 async fn send(
@@ -583,7 +584,13 @@ async fn send(
                 CoreError::Offline => TranslationError::TooMany,
                 error => TranslationError::Service(error.to_string()),
             })?;
-        let busy = status == 429 || status == 529 || (500..600).contains(&status);
+        let google = matches!(auth, Auth::Google(_));
+        let busy = status == 429
+            || status == 529
+            || (500..600).contains(&status)
+            || (google
+                && status == 403
+                && google_error(status, &text) == TranslationError::TooMany);
         let model = matches!(auth, Auth::Bearer(_));
         if !busy || attempt >= RETRIES || (model && GAVE_UP.contains(&status)) {
             return Ok((status, text));
