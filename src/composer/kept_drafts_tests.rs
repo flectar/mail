@@ -1184,7 +1184,7 @@ fn a_message_edited_as_new_is_kept_only_once_it_changes() {
         show_the_sent_message(&setup);
         let session = setup
             .composers
-            .open_from_message(&setup.app, ReaderKey::Main, "edit_as_new")
+            .open_from_message(&setup.app, ReaderKey::Main, "edit_as_new", false)
             .unwrap();
         assert_eq!(session.host().unwrap().ui().get_to(), "ben@example.test");
         // The account adds its copies, and the file arrives.
@@ -1334,7 +1334,7 @@ fn continue_editing_takes_a_draft_out_of_trash() {
     let open = || {
         setup
             .composers
-            .open_from_message(&setup.app, ReaderKey::Main, "edit_draft");
+            .open_from_message(&setup.app, ReaderKey::Main, "edit_draft", false);
         setup.composers.in_app()
     };
 
