@@ -663,6 +663,9 @@ impl crate::Core {
         }
         let session = self.imap_session(config, session).await?;
         if *selected != Some(target.folder_id) {
+            // Whatever was open closes, also when this folder is refused
+            // (RFC 9051 6.3.2).
+            *selected = None;
             let folder = imap::select(session, &target.path).await?;
             *selected = Some(target.folder_id);
             if let std::collections::hash_map::Entry::Vacant(entry) =

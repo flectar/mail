@@ -107,6 +107,7 @@ mod menu_bar;
 #[cfg(any(target_os = "macos", uikit_look, test))]
 mod menu_titles;
 mod message_appearance;
+mod message_files;
 mod message_source;
 mod motion;
 mod move_picker;
@@ -1064,6 +1065,42 @@ fn mail_operation_ids(
     } else {
         vec![trigger_id]
     }
+}
+
+/// The messages, or conversations, that an action on row `trigger_id` takes,
+/// for one that isn't an operation on them, of those rows it `takes`.
+fn action_targets(
+    state: &InboxState,
+    trigger_id: i32,
+    takes: fn(&MailMessage) -> bool,
+) -> Vec<flectar_mail_core::models::ActionTarget> {
+    use flectar_mail_core::models::ActionTarget;
+    let mut threads = Vec::new();
+    let mut messages = Vec::new();
+    for id in mail_operation_ids(&state.messages, &state.checked_ids, trigger_id) {
+        match state
+            .messages
+            .iter()
+            .find(|message| message.id == id)
+            .filter(|message| takes(message))
+            .and_then(MailTarget::of)
+        {
+            Some(MailTarget::Thread(thread) | MailTarget::Drafts(thread)) => threads.push(thread),
+            Some(MailTarget::Message { id, .. }) => messages.push(id),
+            None => {}
+        }
+    }
+    [
+        ActionTarget::Threads(threads),
+        ActionTarget::Messages(messages),
+    ]
+    .into_iter()
+    .filter(|target| match target {
+        ActionTarget::Threads(ids) | ActionTarget::Messages(ids) | ActionTarget::Drafts(ids) => {
+            !ids.is_empty()
+        }
+    })
+    .collect()
 }
 
 /// What a key that toggles a state, `toggle_read` or `toggle_star`, does to
@@ -7975,6 +8012,11 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
             whole_list::ask(&app, &state_for_row_action, intent);
             return;
         }
+        if action == "save_eml" {
+            let targets = message_files::targets(&state_for_row_action.borrow(), id);
+            message_files::save_chosen(targets);
+            return;
+        }
         if let Err(error) = perform_mail_list_action(
             &app,
             &state_for_row_action,
@@ -8022,37 +8064,13 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
         };
         // The chosen messages, or conversations, go as attachments of a new message.
         if action == "forward_attachment" {
-            let targets = {
-                let state = state_for_bulk_action.borrow();
-                let mut threads = Vec::new();
-                let mut messages = Vec::new();
-                for id in mail_operation_ids(&state.messages, &state.checked_ids, trigger_id) {
-                    match state
-                        .messages
-                        .iter()
-                        .find(|message| message.id == id)
-                        .and_then(MailTarget::of)
-                    {
-                        Some(MailTarget::Thread(thread) | MailTarget::Drafts(thread)) => {
-                            threads.push(thread)
-                        }
-                        Some(MailTarget::Message { id, .. }) => messages.push(id),
-                        None => {}
-                    }
-                }
-                [
-                    flectar_mail_core::models::ActionTarget::Threads(threads),
-                    flectar_mail_core::models::ActionTarget::Messages(messages),
-                ]
-                .into_iter()
-                .filter(|target| match target {
-                    flectar_mail_core::models::ActionTarget::Threads(ids)
-                    | flectar_mail_core::models::ActionTarget::Messages(ids)
-                    | flectar_mail_core::models::ActionTarget::Drafts(ids) => !ids.is_empty(),
-                })
-                .collect::<Vec<_>>()
-            };
+            let targets = action_targets(&state_for_bulk_action.borrow(), trigger_id, |_| true);
             composer::with_composers(|composers| composers.forward_as_attachment(&app, targets));
+            return;
+        }
+        if action == "save_eml" {
+            let targets = message_files::targets(&state_for_bulk_action.borrow(), trigger_id);
+            message_files::save_chosen(targets);
             return;
         }
         if let Err(error) = perform_mail_list_action(
@@ -8365,6 +8383,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
         platform.external_urls.clone(),
     );
     message_source::install(&app, &state, &runtime, platform.documents.clone());
+    message_files::install(&app, &state, &runtime, platform.documents.clone());
     folder_visibility::install(&app, &state, &runtime);
     address_books::install(&app, &state, &runtime);
     calendars::install(&app, &state, &runtime);

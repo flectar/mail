@@ -24,6 +24,9 @@ use rusqlite::{Connection, OptionalExtension, params};
 use std::collections::HashMap;
 use std::time::Duration;
 
+mod save;
+pub use save::SavedMessages;
+
 /// Tries at a stage that failed for want of a connection before the
 /// transfer gives up.
 const ATTEMPTS: i64 = 8;
@@ -446,28 +449,50 @@ impl crate::Core {
         message_id: i64,
         source: &Source,
     ) -> Result<Vec<u8>> {
-        let raw = match source.full_original() {
-            Some(path) => {
-                self.read_original(
-                    source.account_id,
-                    message_id,
-                    path,
-                    crate::MAX_CACHED_MESSAGE_BYTES,
-                    "original message",
-                )
-                .await?
+        match self.kept_original(message_id, source).await? {
+            Some(raw) => Ok(raw),
+            None => self.original_from_server(run, source).await,
+        }
+    }
+
+    /// The source's raw message from the file this app keeps of it, or `None` for its server to
+    /// be asked: when there is no such file, and when it's gone or can't be read. The server's
+    /// copy of mail sent from here may lack its Bcc field.
+    async fn kept_original(&self, message_id: i64, source: &Source) -> Result<Option<Vec<u8>>> {
+        let Some(path) = source.full_original() else {
+            return Ok(None);
+        };
+        let read = self
+            .read_original(
+                source.account_id,
+                message_id,
+                path,
+                crate::MAX_CACHED_MESSAGE_BYTES,
+                "original message",
+            )
+            .await;
+        match (read, source.protocol) {
+            (Ok(raw), _) => Ok(Some(raw)),
+            // The first was asked for it again already, and the other has no server.
+            (Err(error), MailProtocol::Pop3 | MailProtocol::Local) => Err(error),
+            (Err(error), _) => {
+                tracing::warn!(message_id, %error, "a kept original could not be read");
+                Ok(None)
             }
-            None => match source.protocol {
-                MailProtocol::Imap => self.fetch_from_imap(run, source).await?,
-                MailProtocol::Jmap => self.fetch_from_jmap(run, source).await?,
-                MailProtocol::Gmail => self.fetch_from_gmail(run, source).await?,
-                MailProtocol::Pop3 | MailProtocol::Local => {
-                    return Err(CoreError::NotFound("the message's original".into()));
-                }
-                MailProtocol::Exchange | MailProtocol::Graph => {
-                    self.fetch_from_exchange(run, source).await?
-                }
-            },
+        }
+    }
+
+    async fn original_from_server(&self, run: &mut Run, source: &Source) -> Result<Vec<u8>> {
+        let raw = match source.protocol {
+            MailProtocol::Imap => self.fetch_from_imap(run, source).await?,
+            MailProtocol::Jmap => self.fetch_from_jmap(run, source).await?,
+            MailProtocol::Gmail => self.fetch_from_gmail(run, source).await?,
+            MailProtocol::Pop3 | MailProtocol::Local => {
+                return Err(CoreError::NotFound("the message's original".into()));
+            }
+            MailProtocol::Exchange | MailProtocol::Graph => {
+                self.fetch_from_exchange(run, source).await?
+            }
         };
         if raw.len() > crate::MAX_CACHED_MESSAGE_BYTES {
             return Err(CoreError::Other("the message is too large".into()));
@@ -528,6 +553,9 @@ impl crate::Core {
             let current = match *selected {
                 Some((selected_id, current)) if selected_id == folder_id => current,
                 _ => {
+                    // Whatever was open closes, also when this folder is
+                    // refused (RFC 9051 6.3.2).
+                    *selected = None;
                     let mailbox = imap::select(session, &folder.path).await?;
                     let current =
                         folder.uidvalidity.is_some() && folder.uidvalidity == mailbox.uid_validity;
@@ -858,12 +886,12 @@ impl Source {
 fn forwarded_messages(conn: &Connection, target: &ActionTarget) -> Result<Vec<ForwardedMessage>> {
     let (sql, ids) = match target {
         ActionTarget::Threads(ids) => (
-            "SELECT id, account_id, thread_id, COALESCE(subject, '') FROM messages
+            "SELECT id, account_id, thread_id, COALESCE(subject, ''), date FROM messages
              WHERE thread_id = ?1 AND is_draft = 0 ORDER BY date, id",
             ids,
         ),
         ActionTarget::Messages(ids) => (
-            "SELECT id, account_id, thread_id, COALESCE(subject, '') FROM messages
+            "SELECT id, account_id, thread_id, COALESCE(subject, ''), date FROM messages
              WHERE id = ?1 AND is_draft = 0",
             ids,
         ),
@@ -878,6 +906,7 @@ fn forwarded_messages(conn: &Connection, target: &ActionTarget) -> Result<Vec<Fo
                 account_id: row.get(1)?,
                 thread_id: row.get(2)?,
                 subject: row.get(3)?,
+                date: row.get(4)?,
             })
         })?;
         for message in rows {

@@ -566,6 +566,23 @@ pub async fn save_cached_file(source: &Path, destination: &Path) -> Result<()> {
     persist_new(temp, destination)
 }
 
+/// Writes `bytes` to a new file at `destination`, by way of a sibling temporary
+/// file as [`save_cached_file`] does.
+pub(crate) async fn save_new_file(bytes: &[u8], destination: &Path) -> Result<()> {
+    use tokio::io::AsyncWriteExt;
+    let temp = tempfile::NamedTempFile::new_in(
+        destination
+            .parent()
+            .ok_or_else(|| err("Invalid destination."))?,
+    )?;
+    let mut file = tokio::fs::File::from_std(temp.reopen()?);
+    file.write_all(bytes).await?;
+    file.flush().await?;
+    file.sync_all().await?;
+    drop(file);
+    persist_new(temp, destination)
+}
+
 /// Moves a finished temporary file into place without replacing an existing
 /// file; persist_noclobber closes the TOCTOU race where the filesystem can.
 fn persist_new(temp: tempfile::NamedTempFile, destination: &Path) -> Result<()> {
@@ -575,6 +592,7 @@ fn persist_new(temp: tempfile::NamedTempFile, destination: &Path) -> Result<()> 
 /// A no-clobber move needs RENAME_NOREPLACE or a hard link. Flatpak's document
 /// portal refuses hard links, and eCryptfs, NFS or ntfs-3g underneath reject
 /// the flag, so a plain rename finishes the save while the name is still free.
+/// Two of them at once could both find it free, so they take turns.
 fn persist_or_rename(
     attempt: std::result::Result<std::fs::File, tempfile::PersistError>,
     destination: &Path,
@@ -583,6 +601,8 @@ fn persist_or_rename(
         Ok(_) => return Ok(()),
         Err(failed) => failed,
     };
+    static TURN: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _turn = TURN.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
     let free = failed.error.kind() != std::io::ErrorKind::AlreadyExists
         && std::fs::symlink_metadata(destination)
             .is_err_and(|error| error.kind() == std::io::ErrorKind::NotFound);
@@ -633,6 +653,38 @@ mod tests {
         persist_or_rename(refused_move(dir.path()), &path).unwrap();
         assert_eq!(std::fs::read(&path).unwrap(), b"saved");
         assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
+    }
+    #[test]
+    fn two_renames_at_once_do_not_replace_each_other() {
+        let dir = tempfile::tempdir().unwrap();
+        for round in 0..200 {
+            let path = dir.path().join(format!("file {round}"));
+            let start = std::sync::Barrier::new(2);
+            let saved = std::thread::scope(|scope| {
+                let save = || {
+                    let temp = refused_move(dir.path());
+                    start.wait();
+                    persist_or_rename(temp, &path).is_ok()
+                };
+                let other = scope.spawn(save);
+                [save(), other.join().unwrap()]
+            });
+            assert_ne!(saved[0], saved[1], "one of them has the name");
+        }
+    }
+    // As when the app quits.
+    #[tokio::test]
+    async fn a_save_that_is_dropped_leaves_no_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("file");
+        let bytes = vec![0; 64 * 1024 * 1024];
+        let files = || std::fs::read_dir(dir.path()).unwrap().count();
+        tokio::select! {
+            biased;
+            _ = save_new_file(&bytes, &path) => panic!("it was to be dropped"),
+            begun = async { files() } => assert_eq!(begun, 1),
+        }
+        assert_eq!(files(), 0);
     }
     #[test]
     fn rename_fallback_does_not_clobber() {
