@@ -554,17 +554,19 @@ pub fn went_out(conn: &Connection, message_id: i64) -> Result<Option<bool>> {
 }
 
 /// Whether the last scheduled send of the conversation to end went out,
-/// rather than being cancelled.
+/// rather than being cancelled. False when its message is gone (see
+/// [`went_out`]).
 pub fn last_scheduled_went_out(conn: &Connection, thread_id: i64) -> Result<bool> {
     let last = conn
         .prepare_cached(
-            "SELECT m.id FROM messages m JOIN pending_actions pa ON pa.message_id = m.id
-             WHERE m.thread_id = ?1 AND pa.kind = 'send'
+            "SELECT m.id FROM pending_actions pa LEFT JOIN messages m ON m.id = pa.message_id
+             WHERE COALESCE(m.thread_id, pa.thread_id) = ?1 AND pa.kind = 'send'
                AND json_extract(pa.payload, '$.scheduled') = 1
              ORDER BY COALESCE(pa.finished_at, 0) DESC, pa.id DESC LIMIT 1",
         )?
-        .query_row(params![thread_id], |row| row.get(0))
-        .optional()?;
+        .query_row(params![thread_id], |row| row.get::<_, Option<i64>>(0))
+        .optional()?
+        .flatten();
     Ok(match last {
         Some(message) => went_out(conn, message)? == Some(true),
         None => false,
@@ -2035,6 +2037,30 @@ mod tests {
             .unwrap();
         assert!(gone_out(), "sent");
         assert_eq!(went_out(&conn, draft + 1).unwrap(), None);
+
+        // A later one of the conversation was cancelled, and its draft is gone.
+        let (_, later) = testutil::seed_message(&conn, "me@test.dev", "Plan", false);
+        conn.execute(
+            "UPDATE messages SET thread_id = ?1, is_draft = 1 WHERE id = ?2",
+            params![thread, later],
+        )
+        .unwrap();
+        let action = enqueue(
+            &conn,
+            1,
+            "send",
+            Some(later),
+            Some(thread),
+            &payload,
+            Some(1),
+        )
+        .unwrap();
+        assert!(try_cancel(&conn, action).unwrap());
+        crate::db::repo::messages::delete(&conn, later).unwrap();
+        assert!(
+            !last_scheduled_went_out(&conn, thread).unwrap(),
+            "the draft is gone"
+        );
     }
 
     #[test]
