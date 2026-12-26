@@ -1,8 +1,9 @@
 //! Translating messages through a service the user sets up (#240): DeepL,
-//! LibreTranslate or any server that speaks the OpenAI chat API, local
-//! models included. Nothing leaves the device until the user picks a service
-//! and asks for a translation, or asks for a language to be translated
-//! always. Translations stay on the device for some days and out of search.
+//! Microsoft Translator, LibreTranslate or any server that speaks the OpenAI
+//! chat API, local models included. Nothing leaves the device until the user
+//! picks a service and asks for a translation, or asks for a language to be
+//! translated always. Translations stay on the device for some days and out
+//! of search.
 //!
 //! The reader offers to translate a message whose language, found on the
 //! device, isn't one the user reads, as Gmail, Outlook and Firefox do, and
@@ -34,6 +35,7 @@ mod text;
 
 /// The services, as `TranslationSettings::service` names them.
 pub const DEEPL: &str = "deepl";
+pub const MICROSOFT: &str = "microsoft";
 pub const LIBRETRANSLATE: &str = "libretranslate";
 pub const MODEL: &str = "model";
 
@@ -179,6 +181,7 @@ pub enum LanguageChoice {
 fn key_slot(service: &str) -> Result<KeySlot> {
     match service {
         DEEPL => Ok(KeySlot::DeeplKey),
+        MICROSOFT => Ok(KeySlot::MicrosoftTranslateKey),
         LIBRETRANSLATE => Ok(KeySlot::LibreTranslateKey),
         // A model is the AI server's, with its key.
         MODEL => Ok(KeySlot::AiApiKey),
@@ -264,6 +267,16 @@ fn service_target(service: &Service, wanted: &str, targets: &[Target]) -> String
                 "pt-PT".to_owned()
             } else {
                 "pt-BR".to_owned()
+            }
+        }
+        (Service::Microsoft { .. }, "pt") => {
+            if matches!(
+                region.as_deref(),
+                Some("PT" | "AO" | "MZ" | "CV" | "GW" | "ST" | "TL" | "MO")
+            ) {
+                "pt-PT".to_owned()
+            } else {
+                "pt".to_owned()
             }
         }
         (Service::LibreTranslate { .. }, "pt") if region.as_deref() == Some("BR") => {
@@ -591,6 +604,13 @@ impl Core {
                 }
                 Ok(Service::deepl(key))
             }
+            MICROSOFT => {
+                let key = key(KeySlot::MicrosoftTranslateKey).await?;
+                if key.trim().is_empty() {
+                    return Err(not_set_up());
+                }
+                Ok(Service::microsoft(key, settings.microsoft_region.clone()))
+            }
             LIBRETRANSLATE if !settings.libretranslate_url.trim().is_empty() => {
                 Ok(Service::LibreTranslate {
                     url: settings.libretranslate_url.trim().to_owned(),
@@ -605,6 +625,13 @@ impl Core {
             }),
             _ => Err(not_set_up()),
         }
+    }
+
+    /// Checks that the set-up translation service accepts its address and key.
+    pub async fn check_translation_service(&self) -> Result<()> {
+        let (_, service) = self.translation_setup().await?;
+        service.check().await?;
+        Ok(())
     }
 
     /// The languages the set-up service translates into.

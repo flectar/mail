@@ -12348,8 +12348,8 @@ msgstr ""
 
 #: ui/dialogs/settings-dialog.slint
 msgid ""
-"translation translate languages foreign deepl libretranslate ai model ollama "
-"lm studio always never"
+"translation translate languages foreign deepl microsoft azure libretranslate "
+"ai model ollama lm studio always never"
 msgstr ""
 
 #: ui/dialogs/settings-dialog.slint
@@ -16141,6 +16141,12 @@ msgstr ""
 
 #: ui/translation.slint
 msgid ""
+"Microsoft Translator translates with your Azure Translator key and receives "
+"the text you translate."
+msgstr ""
+
+#: ui/translation.slint
+msgid ""
 "Your LibreTranslate server, or libretranslate.com with a key, receives the "
 "text you translate."
 msgstr ""
@@ -16161,6 +16167,10 @@ msgstr ""
 
 #: ui/translation.slint
 msgid "AI model"
+msgstr ""
+
+#: ui/translation.slint
+msgid "Region, if your resource is regional"
 msgstr ""
 
 #: ui/translation.slint
