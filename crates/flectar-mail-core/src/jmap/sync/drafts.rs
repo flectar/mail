@@ -52,11 +52,12 @@ pub(super) enum Before {
     Removed,
     /// The server had it no more.
     Gone,
-    /// It went out, from another of the user's devices, and stays.
+    /// It went out, or waits to, from another of the user's devices, and stays.
     Sent,
 }
 
-/// Remove a version of a draft from the server, unless it was sent.
+/// Remove a version of a draft from the server, unless it was sent or another
+/// app scheduled it.
 pub(super) async fn remove_version(
     ctx: &SyncCtx,
     account_id: i64,
@@ -69,20 +70,50 @@ pub(super) async fn remove_version(
         // stays.
         Standing::Sent => return Ok(Before::Sent),
         Standing::Gone => false,
+        // Another app scheduled it, and the server sends it whether the Email
+        // is there or not (RFC 8621 section 7): it stays, to be seen and
+        // cancelled.
+        Standing::Scheduled
+            if super::super::held::live_submission(c, email_id)
+                .await?
+                .is_some() =>
+        {
+            return Ok(Before::Sent);
+        }
         Standing::Scheduled => destroy_in_scheduled(c, email_id).await?,
         Standing::Draft => destroy_email(c, email_id).await?,
     };
     Ok(if there { Before::Removed } else { Before::Gone })
 }
 
+/// Read a draft's version that another of the user's devices sent or scheduled.
+pub(super) async fn read_sent(c: &ConnectedClient, email_id: &str) -> Result<Vec<Email>> {
+    let read = fetch_headers(c, &[email_id.to_owned()], &[]).await;
+    Ok(read.map_err(client::map_error)?.0)
+}
+
+/// Store that version as a message of its own, once no draft here stands for
+/// it. A sync that read it while one did left it out, and no later one would
+/// read it again.
+pub(super) async fn store_sent(
+    ctx: &SyncCtx,
+    config: &AccountConfig,
+    emails: Vec<Email>,
+) -> Result<()> {
+    persist_emails(ctx, config, emails, false, None, i64::MAX, None).await?;
+    Ok(())
+}
+
 /// Delete a draft from the server, with the version that an interrupted save
-/// of it may have left there.
+/// of it may have left there. One that went out, or waits to, shows here
+/// instead.
 pub(super) async fn delete(
     ctx: &SyncCtx,
-    account_id: i64,
+    config: &AccountConfig,
     c: &ConnectedClient,
     action: &repo::actions::PendingAction,
 ) -> Result<()> {
+    let account_id = config.id;
     let known = action.payload["jmapEmailId"].as_str();
     let message_id = action.payload["messageId"].as_str();
     if known.is_none() && message_id.is_none() {
@@ -92,8 +123,10 @@ pub(super) async fn delete(
     }
     let drafts =
         ensure_role_mailbox(ctx, account_id, c, roles::DRAFTS, "Drafts", Role::Drafts).await?;
-    if let Some(known) = known {
-        remove_version(ctx, account_id, c, known, &drafts).await?;
+    if let Some(known) = known
+        && remove_version(ctx, account_id, c, known, &drafts).await? == Before::Sent
+    {
+        store_sent(ctx, config, read_sent(c, known).await?).await?;
     }
     if let Some(message_id) = message_id {
         let imported = action.payload["imported"].as_array();
@@ -224,7 +257,7 @@ pub(super) async fn same_drafts(
         }
         if let Some(email) = &copy.email {
             match super::super::held::standing(ctx, config.id, c, email, drafts).await? {
-                Standing::Sent if !saving => return Err(second_send(ctx, draft_id).await?),
+                Standing::Sent if !saving => return Err(second_send(ctx, draft_id, false).await?),
                 Standing::Sent | Standing::Scheduled => continue,
                 Standing::Draft | Standing::Gone => {}
             }
@@ -253,12 +286,25 @@ async fn is_same(
         let shown = ctx.db.read(move |conn| {
             let row = repo::messages::get_row(conn, id)?;
             let blob = row.and_then(|row| row.jmap_blob_id);
-            Ok((blob, repo::messages::detail(conn, id)?))
+            // The files only once the server listed those of this version.
+            let (bcc, files): (String, Option<i64>) = conn.query_row(
+                "SELECT bcc_json, IIF(jmap_attachments_blob_id IS jmap_blob_id,
+                                      (SELECT COUNT(*) FROM attachments
+                                       WHERE message_id = ?1 AND parent_id IS NULL), NULL)
+                 FROM messages WHERE id = ?1",
+                params![id],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )?;
+            let bcc = serde_json::from_str::<Vec<Address>>(&bcc)?;
+            Ok((blob, repo::messages::detail(conn, id)?, bcc, files))
         });
-        let (Some(blob), shown) = shown.await? else {
+        let (Some(blob), shown, bcc, files) = shown.await? else {
             return Ok(false);
         };
-        if !ours.shows_as(&shown) {
+        if !ours.shows_as(&shown)
+            || ours.recipients[2] != bcc
+            || files.is_some_and(|files| usize::try_from(files) != Ok(ours.files.len()))
+        {
             return Ok(false);
         }
         download_message_bounded(c, &blob).await?
@@ -615,16 +661,19 @@ pub(super) struct Replaced {
 /// Link the draft to the version just added, and remove the one before it and
 /// those of the `copies` that it takes the place of too. Returns what became
 /// of the one before, or why it is still there: its removal stays queued then,
-/// as that of a copy does.
+/// as that of a copy does. A copy that went out, or waits to, is stored here as
+/// a message of its own, and so is the one before if the draft `stays` beside
+/// it.
 pub(super) async fn replace_version(
     ctx: &SyncCtx,
-    account_id: i64,
+    config: &AccountConfig,
     c: &ConnectedClient,
     draft_id: i64,
     new: NewVersion,
     copies: Vec<draft_versions::Copy>,
-    drafts: &str,
+    (drafts, stays): (&str, bool),
 ) -> Result<Result<Option<Before>>> {
+    let account_id = config.id;
     let id = new.id.clone();
     let replaced = match persist_remote_draft(ctx, draft_id, new, true, copies).await {
         Ok(replaced) => replaced,
@@ -643,7 +692,14 @@ pub(super) async fn replace_version(
     };
     let mut before = Ok(None);
     for one in replaced {
-        let removed = remove_version(ctx, account_id, c, &one.email, drafts).await;
+        let removed = async {
+            let removed = remove_version(ctx, account_id, c, &one.email, drafts).await?;
+            if removed == Before::Sent && (one.copy || stays) {
+                store_sent(ctx, config, read_sent(c, &one.email).await?).await?;
+            }
+            Ok::<_, CoreError>(removed)
+        };
+        let removed = removed.await;
         if removed.is_ok() {
             let action = one.removal;
             ctx.db
@@ -670,6 +726,12 @@ pub(super) async fn take_back(
 ) -> Result<()> {
     ctx.db
         .write(move |conn| {
+            // The text here isn't on the server any more. An agent's gives way.
+            conn.execute(
+                "UPDATE messages SET internal_date=NULL
+                 WHERE id=?1 AND NOT EXISTS (SELECT 1 FROM agent_drafts WHERE draft_id=?1)",
+                params![draft_id],
+            )?;
             let row = repo::messages::get_row(conn, draft_id)?;
             // A sync since may have added it as a message of its own, which
             // stays. A send finds that it went out on its next try.
