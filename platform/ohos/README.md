@@ -197,12 +197,39 @@ the bundle and version in that copy's `app.json5` and, for OpenHarmony, puts
 build of `shell/` itself needs the same pages copied into
 `shell/entry/src/main/ets/pages/` first.
 
+## AppGallery's package
+
+AppGallery takes an `.app`, one package for phones, tablets and PCs:
+
+```sh
+PACKAGE=app APP=mail SCAN_KIT=harmony SKIP_SIGN=1 \
+    sh platform/ohos/scripts/build-hap.sh
+```
+
+hvigor and Huawei's packing tool assemble it, so it needs the complete Command
+Line Tools on a computer. It differs from the hap above in three ways:
+
+- The Rust library is built like the releases for the other platforms, with the
+  `store` profile in `Cargo.toml`.
+- The version has no suffix, so `0.1.0-beta.2` is `0.1.0` there. AppGallery
+  takes no test versions. The version code stays.
+- AI features and AI agents are left out (`FLECTAR_AI=off`). AppGallery takes
+  generative AI only with an algorithm filing and a security assessment in
+  China.
+
+`scripts/check-app.py` then reads the package back, since hvigor packs whatever
+the project holds without a word about what is missing. The hap inside it is
+left in `build/` as `flectar_mail_ohos-app-unsigned.hap`, to sign for a test on
+a device. [Huawei AppGallery package](../../docs/appgallery.md) covers the
+workflow that builds and signs it on GitHub, and the release.
+
 ## CI
 
-The platform is tier 3: it is built by a manually dispatched workflow
-(`.github/workflows/ohos.yml`), not on every pull request. The HarmonyOS SDK
-and hvigor are not anonymously downloadable, so the build job targets a
-self-hosted runner with the prerequisites above. The workflow checks formatting
+The platform is tier 3: it is built by manually dispatched workflows, not on
+every pull request. `.github/workflows/appgallery.yml` builds and signs
+AppGallery's package on GitHub's runners. `.github/workflows/ohos.yml` builds a
+hap. The HarmonyOS SDK is not anonymously downloadable, so its build job
+targets a self-hosted runner with the prerequisites above. It checks formatting
 and clippy, runs the backend library tests, then runs the script with
 `SKIP_SIGN=1` for the flavour chosen at dispatch and uploads the unsigned hap
 under a name that carries the flavour. It never receives signing material, so
