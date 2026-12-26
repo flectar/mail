@@ -763,17 +763,27 @@ impl crate::Core {
         client.timeout = usual;
         let blob_id = match uploaded {
             Ok(mut uploaded) => uploaded.take_blob_id(),
-            // The server's own failures fail the import; it refused only
-            // what it answers for with a client error.
-            Err(jmap_client::Error::Problem(problem))
-                if problem.status().is_none_or(|status| status < 500) =>
-            {
-                return Ok(Outcome::Refused(problem.to_string()));
+            Err(error) => {
+                // The server's own failures fail the import; it refused only
+                // what it answers for with a client error.
+                let refused = match &error {
+                    jmap_client::Error::Problem(problem)
+                        if problem.status().is_none_or(|status| status < 500) =>
+                    {
+                        Some(jmap::client::shown(problem))
+                    }
+                    jmap_client::Error::Server(status) if status.starts_with("413") => {
+                        Some(status.clone())
+                    }
+                    _ => None,
+                };
+                return match (jmap::client::map_error(error), refused) {
+                    // That is about the account, and not about this message.
+                    (error @ (CoreError::Auth(_) | CoreError::RateLimited { .. }), _)
+                    | (error, None) => Err(error),
+                    (_, Some(reason)) => Ok(Outcome::Refused(reason)),
+                };
             }
-            Err(jmap_client::Error::Server(status)) if status.starts_with("413") => {
-                return Ok(Outcome::Refused(status));
-            }
-            Err(error) => return Err(jmap::client::map_error(error)),
         };
         let mut keywords = Vec::new();
         if seen {

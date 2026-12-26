@@ -71,6 +71,9 @@ export global MailRules {
 
     // The editor, open for the rule `editing-id`, or 0 for a new one.
     in-out property <bool> editing;
+    // Who wrote the rule in the editor, when an AI agent did (#1020), as the
+    // note over it says. It is stored only when the user saves it.
+    in property <string> review-note;
     in property <int> editing-id;
     in-out property <string> name;
     // "All accounts" first, then each account that receives mail.

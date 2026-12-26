@@ -130,6 +130,7 @@ async fn started(
 ) {
     let (dir, ctx, mut config, _) = deleted_mail_context(server.port).await;
     change(&mut config.settings);
+    crate::db::testutil::store_settings(&ctx.db, &config).await;
     let mut events = ctx.bus.subscribe();
     let (tx, actor) = spawn_actor(&ctx, &config);
     tokio::time::timeout(Duration::from_secs(30), async {

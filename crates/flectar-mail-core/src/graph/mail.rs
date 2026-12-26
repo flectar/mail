@@ -62,6 +62,9 @@ pub(crate) struct Mail {
     tokens: TokenProvider,
     submission: Option<crate::SendPermission>,
     deadline: Option<i64>,
+    /// How long a small request may take, and a download may stand still.
+    /// Tests shorten it.
+    wait: std::time::Duration,
 }
 
 fn invalid(what: &str) -> CoreError {
@@ -105,6 +108,7 @@ impl Mail {
             shared: None,
             submission: None,
             deadline: None,
+            wait: timeouts::STANDARD,
         }
     }
 
@@ -122,6 +126,7 @@ impl Mail {
             shared: Some(address),
             submission: None,
             deadline: None,
+            wait: timeouts::STANDARD,
             tokens,
         })
     }
@@ -196,6 +201,20 @@ impl Mail {
         body: Option<Payload<'_>>,
         before: Option<BeforeSend<'_>>,
     ) -> Result<Response> {
+        self.answer(method, url, body, before, false).await
+    }
+
+    /// [`Self::response`], or with `download`, one whose body may take as
+    /// long as it needs. Its answer has to start in time, and whoever reads
+    /// the body limits the pauses in it.
+    async fn answer(
+        &self,
+        method: Method,
+        url: Url,
+        body: Option<Payload<'_>>,
+        before: Option<BeforeSend<'_>>,
+        download: bool,
+    ) -> Result<Response> {
         let url = validated_graph_url(url.as_str())?;
         for attempt in 0..2 {
             let token = self.token().await?;
@@ -206,7 +225,6 @@ impl Mail {
             };
             let mut request = http
                 .request(method.clone(), target)
-                .timeout(timeouts::scaled(timeouts::STANDARD))
                 .bearer_auth(&token)
                 .header("Prefer", prefer);
             request = match &body {
@@ -217,6 +235,18 @@ impl Mail {
                 None => request,
             };
             let mut request = request.build().map_err(transport_error)?;
+            let size = request.body().and_then(|body| body.as_bytes());
+            let wait = timeouts::for_size(
+                timeouts::scaled(self.wait),
+                size.map_or(0, |bytes| bytes.len() as u64),
+            );
+            let (start, whole) = if download {
+                (wait, std::time::Duration::MAX)
+            } else {
+                (std::time::Duration::MAX, wait)
+            };
+            // The client has a timeout too, which this one replaces.
+            *request.timeout_mut() = Some(whole);
             if attempt == 0
                 && let Some(before) = before
             {
@@ -233,9 +263,12 @@ impl Mail {
                     return Err(CoreError::Network("scheduled send claim expired".into()));
                 }
                 let remaining = std::time::Duration::from_millis(left as u64);
-                *request.timeout_mut() = Some(remaining.min(timeouts::scaled(timeouts::STANDARD)));
+                *request.timeout_mut() = Some(remaining.min(whole));
             }
-            let response = match http.execute(request).await {
+            let Ok(answer) = tokio::time::timeout(start, http.execute(request)).await else {
+                return Err(CoreError::Offline);
+            };
+            let response = match answer {
                 Ok(response) => response,
                 Err(error) if before.is_some() && !error.is_connect() => return Err(uncertain()),
                 Err(error) if error.is_connect() => {
@@ -287,7 +320,32 @@ impl Mail {
         decode(response).await
     }
 
+    /// Tests don't wait as long as an account does.
+    #[cfg(test)]
+    pub(crate) fn set_wait(&mut self, wait: std::time::Duration) {
+        self.wait = wait;
+    }
+
+    /// The message `id` whole, which may take as long as it needs while it
+    /// keeps coming.
     pub(crate) async fn mime(&self, id: &str, limit: usize) -> Result<Vec<u8>> {
+        let url = self.endpoint(&["messages", id, "$value"])?;
+        let response = self.answer(Method::GET, url, None, None, true).await?;
+        if response.status() != StatusCode::OK {
+            return Err(refused(response.status()));
+        }
+        http_body::bytes_within(
+            response,
+            MAX_MESSAGE_BYTES.min(limit),
+            "Graph MIME message",
+            timeouts::scaled(self.wait),
+        )
+        .await
+    }
+
+    /// [`Self::mime`] for a download ahead of time. The mailbox's sync waits
+    /// for it, so it gets no longer than any other request.
+    pub(crate) async fn mime_ahead(&self, id: &str, limit: usize) -> Result<Vec<u8>> {
         let url = self.endpoint(&["messages", id, "$value"])?;
         let response = self.request(Method::GET, url, None).await?;
         if response.status() != StatusCode::OK {

@@ -1224,6 +1224,14 @@ pub(crate) mod testutil {
         ))
     }
 
+    /// Stores the settings of `config`, which its worker reads.
+    pub async fn store_settings(db: &super::Db, config: &crate::models::AccountConfig) {
+        let (id, settings) = (config.id, config.settings.clone());
+        db.write(move |conn| super::repo::accounts::set_settings(conn, id, &settings))
+            .await
+            .unwrap();
+    }
+
     /// Account 1 with an inbox folder 1, the minimum most repos need.
     pub fn seed_account(c: &Connection) {
         c.execute(

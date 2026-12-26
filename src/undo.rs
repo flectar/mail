@@ -646,7 +646,8 @@ fn labels_message(added: bool, names: &[String]) -> UiMessage {
 }
 
 /// The app is ending: messages still waiting out their delay leave now
-/// rather than at the next start, as far as `limit` allows.
+/// rather than at the next start, as far as `limit` allows. Without any time
+/// left none begins to, as it would be cut off.
 pub(super) fn send_before_exit(runtime: &tokio::runtime::Handle, limit: Duration) {
     with_undo(|undo| {
         let waiting = undo
@@ -659,7 +660,7 @@ pub(super) fn send_before_exit(runtime: &tokio::runtime::Handle, limit: Duration
         let Some(core) = undo.state.borrow().core.clone() else {
             return;
         };
-        if waiting.is_empty() {
+        if waiting.is_empty() || limit.is_zero() {
             return;
         }
         // The time limit is set inside the runtime, whose timer it needs.

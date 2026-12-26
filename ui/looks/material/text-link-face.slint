@@ -23,6 +23,8 @@ export component TextLinkFace inherits Rectangle {
     // The size that shows the whole link.
     public pure function content-width() -> length { content.preferred-width }
     public pure function content-height() -> length { content.preferred-height }
+    // How far in the link the words start.
+    out property <length> words-x: content.padding-left;
 
     border-radius: self.height / 2;
     background: M3.layer(M3.primary, root.hovered, root.focus-visible);

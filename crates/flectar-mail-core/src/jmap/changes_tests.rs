@@ -443,7 +443,7 @@ async fn a_turn_that_is_over_leaves_the_rest_to_the_next() {
         }
         let over = Instant::now();
         for (parts, more) in [(1, true), (2, true), (3, false)] {
-            let turn = execute_actions_until(&ctx, &config, &mock.connected, over);
+            let turn = execute_changes(&ctx, &config, &mock.connected, over);
             assert_eq!(turn.await.unwrap(), more, "{kind:?}");
             assert_eq!(sizes(&mock, change), [10, 10, 5][..parts], "{kind:?}");
         }
@@ -462,7 +462,7 @@ async fn what_undo_takes_back_holds_nothing_up() {
     // the plan is read.
     let (tell, planned) = std::sync::mpsc::channel();
     let ends = Instant::now() + Duration::from_secs(60);
-    let turn = execute_actions_until(&ctx, &config, &mock.connected, ends);
+    let turn = execute_changes(&ctx, &config, &mock.connected, ends);
     let undone = ctx.db.write(move |conn| {
         planned.recv_timeout(Duration::from_secs(30)).unwrap();
         crate::revert_actions(conn, &[archived])
@@ -488,7 +488,7 @@ async fn a_turn_ends_when_nothing_can_be_claimed() {
     let never = ctx.db.write(move |conn| Ok(conn.execute_batch(never)?));
     never.await.unwrap();
     let ends = Instant::now() + Duration::from_secs(60);
-    let turn = execute_actions_until(&ctx, &config, &mock.connected, ends);
+    let turn = execute_changes(&ctx, &config, &mock.connected, ends);
     assert!(!turn.await.unwrap());
     assert_eq!(states(&ctx).await, [("pending".to_owned(), 1)]);
     mock.task.abort();

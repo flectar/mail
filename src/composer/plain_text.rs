@@ -4,6 +4,11 @@
 use super::*;
 use flectar_mail_core::models::{AccountSettings, MessageFormat};
 
+/// What a message says once making it plain text took something out.
+fn formatting_removed() -> UiMessage {
+    UiMessage::plain("Formatting and pictures removed. Undo restores them.")
+}
+
 /// The edit that made a message plain text, which undo can take back.
 pub(super) struct PlainEdit {
     mark: EditMark,
@@ -25,13 +30,40 @@ impl ComposeSession {
         };
         if plain {
             self.set_plain_text(true);
+            self.plain_as_original
+                .set(settings.message_format == MessageFormat::Formatted);
         }
+    }
+
+    /// The original turned out to be formatted once all of it was here: the reply isn't plain
+    /// text for its sake any more, and has its signature formatted.
+    pub(super) fn original_is_formatted(&self) {
+        if self.format_pending.get().is_some() {
+            self.format_pending.set(Some(false));
+            return;
+        }
+        if !self.plain_as_original.take() {
+            return;
+        }
+        self.start_format(false);
+        let Some(host) = self.host() else {
+            return;
+        };
+        if host.ui().notice_is(&formatting_removed()) {
+            host.ui().set_notice(UiMessage::EMPTY, false);
+        }
+        let signed = self.signature.borrow().is_some();
+        if signed {
+            self.choose_signature(host.preferences().get_composer_signature_index());
+        }
+        self.document.borrow_mut().forget_history();
     }
 
     /// Start the message as plain text or formatted, as the draft or the message edited as new
     /// it opens from is.
     pub(super) fn start_format(&self, plain: bool) {
         self.format_pending.set(None);
+        self.plain_as_original.set(false);
         *self.plain_edit.borrow_mut() = None;
         self.plain_text.set(plain);
         self.show_format();
@@ -41,6 +73,7 @@ impl ComposeSession {
     /// undo takes back, or formatted again, from the toolbar.
     pub(super) fn set_plain_text(&self, plain: bool) {
         self.format_pending.set(None);
+        self.plain_as_original.set(false);
         if plain == self.plain_text.get() {
             self.show_format();
             return;
@@ -49,7 +82,7 @@ impl ComposeSession {
         if plain {
             let signature = self.signature.borrow().clone();
             let mut made = None;
-            self.edit(|document| {
+            self.edit_outside_field(|document| {
                 let plain_signature = signature.as_deref().and_then(|block| {
                     let start =
                         account_mail_preferences::managed_signature(document.text(), block)?;
@@ -70,10 +103,7 @@ impl ComposeSession {
                 }
                 *self.plain_edit.borrow_mut() = Some(made);
                 if let Some(host) = self.host() {
-                    host.ui().set_notice(
-                        UiMessage::plain("Formatting and pictures removed. Undo restores them."),
-                        false,
-                    );
+                    host.ui().set_notice(formatting_removed(), false);
                 }
             }
         }
@@ -251,5 +281,22 @@ mod tests {
         session.start_format(false);
         session.choose_starting_format(&settings);
         assert!(!session.plain_text.get());
+
+        // A reply whose whole original came before the settings starts as that is.
+        settings.message_format = MessageFormat::Formatted;
+        settings.plain_text_replies = true;
+        session.format_pending.set(Some(true));
+        session.original_is_formatted();
+        session.choose_starting_format(&settings);
+        assert!(!session.plain_text.get());
+        // One that came after them takes the choice back, and what was said of it.
+        session.format_pending.set(Some(true));
+        session.choose_starting_format(&settings);
+        assert!(session.plain_text.get());
+        let host = session.host().unwrap();
+        host.ui().set_notice(formatting_removed(), false);
+        session.original_is_formatted();
+        assert!(!session.plain_text.get());
+        assert!(host.ui().get_message().key.is_empty());
     }
 }
