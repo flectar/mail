@@ -5,7 +5,7 @@ use serde_json::Value;
 use slint::Rgb8Pixel;
 use slint::platform::{
     Platform, WindowAdapter, WindowEvent,
-    software_renderer::{MinimalSoftwareWindow, RepaintBufferType, TargetPixel},
+    software_renderer::{MinimalSoftwareWindow, RepaintBufferType},
 };
 use std::path::PathBuf;
 
@@ -45,18 +45,6 @@ impl ScreenshotWindow {
     /// Resize to `width`×`height` logical pixels and let layout, change
     /// handlers and transitions settle before painting the final frame.
     pub fn capture(&self, width: u32, height: u32) -> image::RgbImage {
-        let (physical_width, physical_height, pixels) = self.draw::<Rgb8Pixel>(width, height);
-        let bytes: Vec<u8> = pixels.iter().flat_map(|p| [p.r, p.g, p.b]).collect();
-        image::RgbImage::from_raw(physical_width, physical_height, bytes).unwrap()
-    }
-
-    /// The frame `capture` saves, in the renderer's pixels of the kind asked
-    /// for, with the frame's width and height in them.
-    pub fn draw<Pixel: TargetPixel + Default>(
-        &self,
-        width: u32,
-        height: u32,
-    ) -> (u32, u32, Vec<Pixel>) {
         let (physical_width, physical_height) = (
             (width as f32 * self.scale) as u32,
             (height as f32 * self.scale) as u32,
@@ -64,7 +52,7 @@ impl ScreenshotWindow {
         self.app
             .window()
             .set_size(slint::PhysicalSize::new(physical_width, physical_height));
-        let mut pixels = vec![Pixel::default(); (physical_width * physical_height) as usize];
+        let mut pixels = vec![Rgb8Pixel::default(); (physical_width * physical_height) as usize];
         for _ in 0..3 {
             slint::platform::update_timers_and_animations();
             std::thread::sleep(std::time::Duration::from_millis(300));
@@ -78,7 +66,8 @@ impl ScreenshotWindow {
         self.window.draw_if_needed(|r| {
             r.render(&mut pixels, physical_width as usize);
         });
-        (physical_width, physical_height, pixels)
+        let bytes: Vec<u8> = pixels.iter().flat_map(|p| [p.r, p.g, p.b]).collect();
+        image::RgbImage::from_raw(physical_width, physical_height, bytes).unwrap()
     }
 }
 

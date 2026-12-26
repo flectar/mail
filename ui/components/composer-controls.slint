@@ -137,6 +137,8 @@ export component RecipientRow inherits Rectangle {
     callback move-suggestion(int);
     callback accept-suggestion();
     callback dismiss-suggestions();
+    // Return with nothing typed, which goes on to the next field.
+    callback finished();
 
     // The text, split into the chips' entries and the one being typed.
     private property <string> committed-text: "";
@@ -449,7 +451,11 @@ export component RecipientRow inherits Rectangle {
                         // Return makes a chip of what's typed, and Tab moves on
                         // once losing the focus has made one.
                         if (event.text == Key.Return) {
-                            root.commit-draft();
+                            if (root.draft == "") {
+                                root.finished();
+                            } else {
+                                root.commit-draft();
+                            }
                             return accept;
                         }
                         reject

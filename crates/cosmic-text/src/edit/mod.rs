@@ -4,7 +4,7 @@ use alloc::{string::String, vec::Vec};
 use core::cmp;
 use unicode_segmentation::UnicodeSegmentation;
 
-use crate::{Affinity, AttrsList, BorrowedWithFontSystem, Buffer, Cursor, FontSystem, Motion};
+use crate::{AttrsList, BorrowedWithFontSystem, Buffer, Cursor, FontSystem, Motion};
 
 pub use self::editor::*;
 mod editor;
@@ -239,38 +239,44 @@ pub trait Edit<'buffer> {
                     Some((Cursor::new(start_line, 0), Cursor::new(end_line, end_index)))
                 }
                 Selection::Word(select) => {
-                    // Each end takes the whole word, space or punctuation of
-                    // the letter it is on: the one before a cursor with
-                    // `Before` affinity, as a hit on a letter's second half
-                    // gives, and otherwise the one after it.
-                    let word = |cursor: Cursor| {
-                        let text = buffer.lines[cursor.line].text();
-                        let index = cursor.index.min(text.len());
-                        let before = index == text.len()
-                            || (index > 0 && cursor.affinity == Affinity::Before);
-                        let (start, end) = text
-                            .split_word_bound_indices()
-                            .map(|(i, word)| (i, i + word.len()))
-                            .find(|&(start, end)| {
-                                if before {
-                                    start < index && index <= end
-                                } else {
-                                    start <= index && index < end
-                                }
-                            })
-                            .unwrap_or((index, index));
-                        (
-                            Cursor::new_with_affinity(cursor.line, start, Affinity::After),
-                            Cursor::new_with_affinity(cursor.line, end, Affinity::Before),
-                        )
+                    let (mut start, mut end) = match select.line.cmp(&cursor.line) {
+                        cmp::Ordering::Greater => (cursor, select),
+                        cmp::Ordering::Less => (select, cursor),
+                        cmp::Ordering::Equal => {
+                            /* select.line == cursor.line */
+                            if select.index < cursor.index {
+                                (select, cursor)
+                            } else {
+                                /* select.index >= cursor.index */
+                                (cursor, select)
+                            }
+                        }
                     };
-                    let place = |cursor: &Cursor| (cursor.line, cursor.index);
-                    let (select_start, select_end) = word(select);
-                    let (cursor_start, cursor_end) = word(cursor);
-                    Some((
-                        cmp::min_by_key(select_start, cursor_start, place),
-                        cmp::max_by_key(select_end, cursor_end, place),
-                    ))
+
+                    // Move start to beginning of word
+                    {
+                        let line = &buffer.lines[start.line];
+                        start.index = line
+                            .text()
+                            .unicode_word_indices()
+                            .rev()
+                            .map(|(i, _)| i)
+                            .find(|&i| i < start.index)
+                            .unwrap_or(0);
+                    }
+
+                    // Move end to end of word
+                    {
+                        let line = &buffer.lines[end.line];
+                        end.index = line
+                            .text()
+                            .unicode_word_indices()
+                            .map(|(i, word)| i + word.len())
+                            .find(|&i| i > end.index)
+                            .unwrap_or_else(|| line.text().len());
+                    }
+
+                    Some((start, end))
                 }
             }
         })

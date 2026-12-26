@@ -1329,7 +1329,7 @@ export component MailListPane inherits FocusScope {
 
                                 tips := SearchTips {
                                     width: parent.width;
-                                    room: max(160px, root.height - search-tips-popup.y - 16px);
+                                    room: max(160px, root.height - search-tips-popup.y - 16px - WindowChrome.end-inset);
                                 }
                             }
                         }
@@ -1686,6 +1686,12 @@ export component MailListPane inherits FocusScope {
                                     && mail-row.label-room >= 2 * root.label-least-width + (mail-data.labels.length > 2 ? root.count-room : 0px) ? 2
                                     : mail-row.label-room >= root.label-least-width + (mail-data.labels.length > 1 ? root.count-room : 0px) ? 1
                                     : 0;
+                                // Of two labels, the one with the longer name shortens first.
+                                private property <int> kept-label: mail-row.label-limit < 2 ? -1
+                                    : MailboxWords.label-name(mail-data.labels[1]).character-count
+                                        < MailboxWords.label-name(mail-data.labels[0]).character-count ? 1 : 0;
+                                private property <length> kept-label-room: mail-row.label-room + detail.open-width - detail.line-width
+                                    - root.label-least-width - 4px - (mail-data.labels.length > 2 ? root.count-room : 0px);
                                 // The pointer is on the row, which then shows its quick
                                 // actions. Touch layouts have no hover.
                                 private property <bool> hovered: !root.compact && row-hit.has-hover;
@@ -2085,7 +2091,7 @@ export component MailListPane inherits FocusScope {
                                                     y: root.dense ? 0px : root.sender-line + root.line-gap;
                                                     width: root.dense ? message-content.dense-subject-width
                                                         : root.inline-detail
-                                                            ? max(0px, parent.width - detail-row.preferred-width - (detail-row.preferred-width > 0px ? 8px : 0px))
+                                                            ? max(0px, parent.width - min(detail-row.preferred-width, detail.width) - (detail-row.preferred-width > 0px ? 8px : 0px))
                                                         : (MailListMetrics.time-under-sender && !root.dense && !root.inline-detail) ? max(0px, sender-time.x - 12px)
                                                         : parent.width;
                                                     height: root.dense ? 44px : root.subject-line;
@@ -2163,24 +2169,29 @@ export component MailListPane inherits FocusScope {
                                                     property <length> line-width: root.dense ? max(0px, message-content.dense-account-x - message-content.dense-detail-x - 12px)
                                                         : root.inline-detail ? message-content.inline-detail-width
                                                         : max(0px, parent.width - (root.spans-accounts ? 98px : 0px));
-                                                    width: root.dense || root.inline-detail || self.shows-preview || !root.spans-accounts ? self.line-width
+                                                    property <length> open-width: root.dense || root.inline-detail || !root.spans-accounts ? self.line-width
                                                         : max(0px, parent.width - min(88px, account-label.preferred-width) - 10px);
+                                                    width: self.shows-preview ? self.line-width : self.open-width;
                                                     height: root.dense ? 44px : root.inline-detail ? root.subject-line : root.preview-height;
                                                     clip: true;
 
                                                     // What the chips leave of the line. A preview cut to a
                                                     // few letters says nothing, so it stays out of a gap too
-                                                    // narrow for a word, and the labels take the gap.
+                                                    // narrow for a word. The labels leave that gap as well, or
+                                                    // they would shorten where a wider list has the preview,
+                                                    // and no preview shows while there is no room for a label.
+                                                    private property <bool> has-preview: root.preview-lines > 0 && mail-data.preview != "";
                                                     private property <length> preview-room: max(0px, self.line-width - detail-row.preferred-width);
-                                                    private property <bool> shows-preview: root.preview-lines > 0 && mail-data.preview != ""
-                                                        && self.preview-room >= 4 * preview.font-size;
+                                                    private property <bool> shows-preview: self.has-preview
+                                                        && self.preview-room >= 4 * preview.font-size
+                                                        && (mail-row.label-limit > 0 || mail-data.labels.length == 0);
 
                                                     // Each item carries its own gap, so labels past the
                                                     // limit take no room. Chips keep to the first line of
                                                     // a longer preview.
                                                     detail-row := HorizontalLayout {
                                                         x: 0px;
-                                                        width: detail.shows-preview ? self.preferred-width : parent.width;
+                                                        width: detail.has-preview ? min(self.preferred-width, parent.width) : parent.width;
                                                         alignment: root.inline-detail ? end : stretch;
                                                         spacing: 0px;
                                                         cross-axis-alignment: root.preview-lines > 1 && !root.dense ? start : center;
@@ -2282,7 +2293,9 @@ export component MailListPane inherits FocusScope {
                                                                 // every text size, and more without one.
                                                                 preferred-width: mail-row.shows-attachment ? min(self.natural-width, 27px + (root.dense ? 153rem : 123rem) / 12) : 0px;
                                                                 max-width: mail-row.shows-attachment ? self.natural-width : 0px;
-                                                                min-width: mail-row.shows-attachment ? min(self.preferred-width, self.least-width) : 0px;
+                                                                // A label shows only in what this leaves.
+                                                                min-width: !mail-row.shows-attachment ? 0px : mail-row.label-limit > 0 ? self.preferred-width
+                                                                    : min(self.preferred-width, self.least-width);
                                                                 horizontal-stretch: 0;
                                                                 file: mail-data.attachment;
                                                                 more: mail-data.attachment_total - 1;
@@ -2320,12 +2333,14 @@ export component MailListPane inherits FocusScope {
 
                                                             if index < mail-row.label-limit : LabelChip {
                                                                 compact: true;
-                                                                // Beside a preview a name has room for about nine
-                                                                // letters at every text size, and more without one.
-                                                                // The preview gives way first, then the names shorten.
-                                                                preferred-width: min(self.natural-width, 25px + 67rem / 12);
+                                                                // In a message with a preview a name has room for
+                                                                // about fifteen letters at every text size, and more
+                                                                // without one. The preview gives way first, then the
+                                                                // names shorten. Beside the subject, about nine.
+                                                                preferred-width: min(self.natural-width, 25px + (root.inline-detail ? 67rem : 108rem) / 12);
                                                                 max-width: self.natural-width;
-                                                                min-width: min(self.preferred-width, self.least-width);
+                                                                min-width: min(self.preferred-width, index == mail-row.kept-label
+                                                                    ? max(self.least-width, mail-row.kept-label-room) : self.least-width);
                                                                 horizontal-stretch: 0;
                                                                 name: MailboxWords.label-name(label);
                                                                 name-has-emoji: label.name_has_emoji;
@@ -2341,7 +2356,8 @@ export component MailListPane inherits FocusScope {
                                                             padding-right: 4px;
 
                                                             Text {
-                                                                width: root.count-width;
+                                                                // No wider than it is, which leaves the labels more.
+                                                                width: min(self.preferred-width, root.count-width);
                                                                 text: "+" + (mail-data.labels.length - mail-row.label-limit);
                                                                 color: MailListMetrics.accent-selection && !root.compact && mail-data.selected && !mail-data.checked
                                                                     ? MailListMetrics.selected-soft-ink : root.secondary-text;
