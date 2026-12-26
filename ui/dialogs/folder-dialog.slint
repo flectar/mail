@@ -134,6 +134,7 @@ export component FolderDialog inherits Rectangle {
                     + (root.offers-location ? LayoutMetrics.medium-control-height + 10px : 0px);
                 width: parent.width - 44px;
                 text <=> root.name;
+                text-kind: title;
                 // What the empty field is for, as the Files view's New folder
                 // says it, now that a location can come before it.
                 placeholder-text: @tr("Name");

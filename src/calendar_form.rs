@@ -945,7 +945,7 @@ pub(crate) fn install(app: &AppWindow) -> Rc<RefCell<CalendarForm>> {
                 state.apply(&app);
                 crate::input_method::shows_in_field(
                     app.window(),
-                    LazyComposeEditor::drawn_text(&state.surface),
+                    LazyComposeEditor::drawn_text(&state.surface, || false),
                 );
             }
         });
@@ -1015,6 +1015,8 @@ pub(crate) fn install(app: &AppWindow) -> Rc<RefCell<CalendarForm>> {
                 let CalendarForm {
                     document, surface, ..
                 } = &mut *state;
+                let waited =
+                    i_slint_core::window::WindowInner::from_pub(app.window()).time_since_press();
                 let selected = surface.borrow_mut().handle_pointer(
                     document,
                     selection,
@@ -1026,6 +1028,7 @@ pub(crate) fn install(app: &AppWindow) -> Rc<RefCell<CalendarForm>> {
                     y,
                     &kind,
                     shift,
+                    waited,
                 );
                 if let Some(selected) = selected {
                     document.update_selection(selected.start, selected.end);
@@ -1034,7 +1037,7 @@ pub(crate) fn install(app: &AppWindow) -> Rc<RefCell<CalendarForm>> {
                 drop(state);
                 #[cfg(mobile)]
                 match kind.as_str() {
-                    "down" => crate::input_method::text_pressed(app.window()),
+                    "land" | "down" | "touch" => crate::input_method::text_pressed(app.window()),
                     "up" => crate::input_method::show_keyboard_again(app.window()),
                     _ => {}
                 }

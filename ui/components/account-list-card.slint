@@ -2,7 +2,7 @@ import { ScrollView } from "../scroll-view.slint";
 import { AppTheme, LayoutMetrics } from "../design-system.slint";
 import { TypeScale } from "../typography.slint";
 import { Button } from "button.slint";
-import { IconButton, LineEdit } from "controls.slint";
+import { IconButton, LineEdit, TextKind } from "controls.slint";
 import { FormCard } from "form-card.slint";
 import { FormTitle, Icons } from "../look.slint";
 
@@ -128,6 +128,7 @@ export component AccountListCard inherits FormCard {
                 if root.loaded && root.search-label != "" : LineEdit {
                     height: root.compact ? LayoutMetrics.touch-target : 36px;
                     text <=> root.query;
+                    text-kind: TextKind.search;
                     placeholder-text: root.search-label;
                     input-label: root.search-label;
                     show-leading-icon: true;
