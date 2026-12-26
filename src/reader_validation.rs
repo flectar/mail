@@ -358,13 +358,13 @@ fn automatic_selection_hydrates_and_reader_controls_are_responsive_and_keyboard_
     app.set_theme_mode("dark".into());
     draw("desktop-dark", 1280, 900);
     assert!(app.global::<MessageColors>().get_dark());
-    let source = app.global::<ReaderUi>().get_selected_source();
+    let source = reader_host::html_source(&state, ReaderKey::Main);
     let selection = renderer.borrow().selected_text();
     let loaded_key = renderer.borrow().loaded_key;
     let tile_count = renderer.borrow().tile_count;
     app.global::<MessageColors>().set_original(true);
     draw("message-original-colors", 1280, 900);
-    assert_eq!(app.global::<ReaderUi>().get_selected_source(), source);
+    assert_eq!(reader_host::html_source(&state, ReaderKey::Main), source);
     assert_eq!(renderer.borrow().selected_text(), selection);
     assert_eq!(renderer.borrow().loaded_key, loaded_key);
     assert!(renderer.borrow().tile_count > tile_count);
@@ -1226,8 +1226,13 @@ fn showing_the_original_restores_its_direction_and_keeps_remote_images_blocked()
     let view = SoftwareReader::new(vec![message]);
     crate::translation::install(&view.app, &view.state, view.runtime.handle());
     view.render();
+    reader_host::offer_source(&ReaderRef::main(&view.app), &view.state);
     let ui = view.app.global::<ReaderUi>();
     let original_key = view.renderer.borrow().loaded_key.unwrap();
+    // The reader holds the source only while it shows it.
+    assert_eq!(ui.get_selected_source(), "");
+    ui.set_source_mode(true);
+    view.paint();
     assert_eq!(ui.get_selected_source(), original.as_str());
     assert!(ui.get_remote_images_blocked());
 
@@ -1253,6 +1258,9 @@ fn showing_the_original_restores_its_direction_and_keeps_remote_images_blocked()
     assert_eq!(view.renderer.borrow().loaded_key, Some(original_key));
     assert!(ui.get_selected_plain_text().contains("Hello"));
     assert_eq!(ui.get_selected_source(), original.as_str());
+    ui.set_source_mode(false);
+    view.paint();
+    assert_eq!(ui.get_selected_source(), "");
     assert!(ui.get_remote_images_blocked());
     view.app.hide().unwrap();
 }

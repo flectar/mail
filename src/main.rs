@@ -9771,7 +9771,9 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
         use_wgpu,
         platform.external_urls.clone(),
     );
+    reader_host::offer_source(&ReaderRef::main(&app), &state);
     let state_for_report = Rc::clone(&state);
+    let state_for_reported_source = Rc::clone(&state);
     rendering_report::register(
         &app,
         move || {
@@ -9781,6 +9783,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
                 .as_ref()
                 .map(|core| core.file_core())
         },
+        move |reader| reader_host::html_source(&state_for_reported_source, reader),
         &runtime,
         platform.documents.clone(),
         platform.paths.temp_dir(),
