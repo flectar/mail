@@ -1286,7 +1286,8 @@ fn a_message_prints_once_its_body_is_here() {
         &mail.state,
         crate::reader_host::ReaderKey::Main,
     );
-    assert_eq!(printed, Err("message body is not ready".to_owned()));
+    let loading = "This message is still loading. Print it again in a moment.";
+    assert_eq!(printed, Err(UiMessage::plain(loading)));
     mail.app.hide().unwrap();
 }
 

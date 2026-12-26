@@ -1061,18 +1061,21 @@ pub(super) fn print_shown_message(
     app: &AppWindow,
     state: &Rc<RefCell<InboxState>>,
     reader: ReaderKey,
-) -> Result<(), String> {
+) -> Result<(), UiMessage> {
+    let failed = |error: String| UiMessage::detail("Could not print message: {}", error);
     let message = crate::reader_host::shown_message(state, reader)
-        .ok_or_else(|| "no message is selected".to_owned())?;
+        .ok_or_else(|| failed("no message is selected".to_owned()))?;
     // Its first words alone would read as the whole message on paper.
     if message.html.is_none() && message.body_pending {
-        return Err("message body is not ready".to_owned());
+        return Err(UiMessage::plain(
+            "This message is still loading. Print it again in a moment.",
+        ));
     }
     let pictures = crate::reader_host::renderer(state, reader)
         .map(|renderer| renderer.borrow().pictures_from_the_web())
         .unwrap_or_default();
     let page = crate::print_page::of(app, &message, pictures);
-    open_temporary_html(PRINTED_FILE, &page)
+    open_temporary_html(PRINTED_FILE, &page).map_err(failed)
 }
 
 /// Open the message `reader` shows in the browser.
