@@ -387,7 +387,33 @@ pub(crate) fn forget_sends_of_others(conn: &Connection, account_id: i64) -> Resu
     Ok(())
 }
 
-/// The server's version of one record, if it has one.
+/// What the server says of a record that was deleted: its collection, and when
+/// which device deleted it.
+pub(crate) fn mirrored_deletion(
+    conn: &Connection,
+    id: &RecordId,
+) -> Result<Option<(String, Stamp)>> {
+    let row = conn
+        .query_row(
+            "SELECT collection, stamp_ms, stamp_counter, stamp_device FROM device_sync_mirror
+             WHERE record_id = ?1 AND body IS NULL",
+            params![&id[..]],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+        )
+        .optional()?;
+    row.map(|(collection, ms, counter, device)| Ok((collection, stamp(ms, counter, device)?)))
+        .transpose()
+}
+
+/// Whether `other` was deleted together with what was deleted at `stamp`: by
+/// the same device, in the same look for what is gone (see [`track`]).
+pub(crate) fn deleted_together(stamp: &Stamp, other: &Stamp) -> bool {
+    stamp.device == other.device && stamp.ms.abs_diff(other.ms) <= TOGETHER_MS
+}
+
+/// The longest that one look for what is gone takes to stamp all of it.
+const TOGETHER_MS: u64 = 2_000;
+
 /// When the server's version of a record was written, in ms since the epoch.
 pub(crate) fn mirrored_stamp_ms(conn: &Connection, id: &RecordId) -> Result<Option<i64>> {
     Ok(conn
@@ -400,6 +426,7 @@ pub(crate) fn mirrored_stamp_ms(conn: &Connection, id: &RecordId) -> Result<Opti
         .flatten())
 }
 
+/// The server's version of one record, if it has one.
 pub(crate) fn mirrored_entry(conn: &Connection, id: &RecordId) -> Result<Option<Entry>> {
     let row = conn
         .query_row(
@@ -476,15 +503,25 @@ pub(crate) fn track(
     let outbox = load_outbox(conn)?;
     let base_seq = |id: &RecordId| mirror.get(id).map_or(0, |mirrored| mirrored.seq);
     let mut queued = queue_changed(conn, local, clock, &hashes, &mirror, &outbox)?;
-    for id in hashes.keys().filter(|id| !local.contains_key(*id)) {
-        // The deletion names the collection of what it deletes: as the
-        // server has it, or as it waits to go up.
-        let collection = mirror
-            .get(id)
-            .map(|mirrored| mirrored.content.collection())
-            .or_else(|| outbox.get(id).map(|pending| pending.content.collection()))
-            .unwrap_or_default()
-            .to_owned();
+    // The deletion names the collection of what it deletes: as the server has
+    // it, or as it waits to go up.
+    let mut gone: Vec<(&RecordId, &str)> = hashes
+        .keys()
+        .filter(|id| !local.contains_key(*id))
+        .map(|id| {
+            let collection = mirror
+                .get(id)
+                .map(|mirrored| mirrored.content.collection())
+                .or_else(|| outbox.get(id).map(|pending| pending.content.collection()))
+                .unwrap_or_default();
+            (id, collection)
+        })
+        .collect();
+    // An account's before those of what went with it, so that the devices
+    // that keep the account can tell why the rest went.
+    gone.sort_by_key(|(_, collection)| *collection != super::collections::ACCOUNT);
+    for (id, collection) in gone {
+        let collection = collection.to_owned();
         save_outbox_entry(
             conn,
             &Pending {
@@ -583,6 +620,9 @@ pub(crate) struct RunStore {
     pub mirror: BTreeMap<RecordId, Mirrored>,
     pub outbox: BTreeMap<RecordId, Pending>,
     pub incoming: BTreeMap<RecordId, Incoming>,
+    /// Records that were deleted, came back and were deleted again before this
+    /// device heard of it.
+    pub deleted_again: Vec<RecordId>,
     pub chain: Option<Vec<ChainOp>>,
     pub secrets: Option<Secrets>,
     clock: Arc<Clock>,
@@ -610,6 +650,7 @@ impl RunStore {
             mirror,
             outbox,
             incoming: BTreeMap::new(),
+            deleted_again: Vec::new(),
             chain: None,
             secrets: None,
             clock,
@@ -630,6 +671,16 @@ impl RunStore {
         }
         self.read = self.read.max(seq);
         self.left_out <= known
+    }
+
+    /// The deletion of an account got a new stamp: so do those of what went
+    /// with it, for the other devices to see that they belong together.
+    fn restamp_what_went_with(&mut self, account: &Stamp) {
+        for pending in self.outbox.values_mut() {
+            if pending.content.is_deleted() && deleted_together(account, &pending.stamp) {
+                pending.stamp = self.clock.now();
+            }
+        }
     }
 
     fn take(&mut self, id: RecordId, previous: Option<Entry>, next: Option<Entry>) {
@@ -749,6 +800,17 @@ impl Store for RunStore {
                 .mirror
                 .get(&id)
                 .and_then(|mirrored| mirrored.content.entry().cloned());
+            if change.content.is_deleted()
+                && self.mirror.get(&id).is_some_and(|mirrored| {
+                    mirrored.content.is_deleted() && mirrored.stamp < change.stamp
+                })
+            {
+                self.deleted_again.push(id);
+            }
+            let known_deletion = change.content.is_deleted()
+                && self.mirror.get(&id).is_some_and(|mirrored| {
+                    mirrored.content.is_deleted() && mirrored.stamp == change.stamp
+                });
             self.mirror.insert(
                 id,
                 Mirrored {
@@ -758,6 +820,18 @@ impl Store for RunStore {
                     compacted: false,
                 },
             );
+            // A deletion that isn't news, as this device mirrors it or made it
+            // itself: an item it shares again since then stays.
+            let shares_again = self.outbox.get_mut(&id).filter(|pending| {
+                !pending.content.is_deleted()
+                    && (known_deletion || pending.stamp.device == change.stamp.device)
+            });
+            if change.content.is_deleted()
+                && let Some(pending) = shares_again
+            {
+                pending.base_seq = change.seq;
+                continue;
+            }
             let pending = self.outbox.get(&id).cloned();
             match (&change.content, pending) {
                 // Another device sealed its deletion, which wins over local
@@ -786,7 +860,10 @@ impl Store for RunStore {
                     if let Some(pending) = self.outbox.get_mut(&id) {
                         pending.base_seq = change.seq;
                         if pending.stamp < change.stamp {
-                            pending.stamp = self.clock.now();
+                            let before = std::mem::replace(&mut pending.stamp, self.clock.now());
+                            if pending.content.collection() == super::collections::ACCOUNT {
+                                self.restamp_what_went_with(&before);
+                            }
                         }
                     }
                 }
@@ -1284,6 +1361,97 @@ mod tests {
         track(&conn, &BTreeMap::from([(id, pref("carbon"))]), &clock).unwrap();
         track(&conn, &BTreeMap::new(), &clock).unwrap();
         assert_eq!(load_outbox(&conn).unwrap()[&id].content, deleted());
+    }
+
+    #[test]
+    fn an_account_is_deleted_before_what_went_with_it() {
+        let conn = testutil::conn();
+        create_row(&conn, "https://sync.test", &[], false, 1).unwrap();
+        let clock = Clock::new([7; 16], None);
+        let of = |collection: &str| Entry {
+            collection: collection.into(),
+            schema: 1,
+            body: json!({}),
+        };
+        let account = [9u8; 16];
+        let local = BTreeMap::from([
+            ([1u8; 16], of("signature")),
+            (account, of("account")),
+            ([12u8; 16], of("snooze")),
+        ]);
+        track(&conn, &local, &clock).unwrap();
+        track(&conn, &BTreeMap::new(), &clock).unwrap();
+        let outbox = load_outbox(&conn).unwrap();
+        let first = outbox.values().min_by_key(|pending| pending.stamp).unwrap();
+        assert_eq!(first.record_id, account);
+        for pending in outbox.values() {
+            assert!(deleted_together(&first.stamp, &pending.stamp));
+        }
+
+        // Another device changed the account meanwhile: its deletion is dated
+        // anew, and so are the others.
+        let row = load_row(&conn).unwrap().unwrap();
+        let mut run = RunStore::load(&conn, &row, Arc::new(clock)).unwrap();
+        let later = first.stamp.ms + 60_000;
+        let edit = Remote {
+            record_id: account,
+            seq: 4,
+            stamp: stamp(later, 8),
+            content: Content::Entry(of("account")),
+        };
+        run.clock.observe(&edit.stamp);
+        run.apply(&[edit], 4).unwrap();
+        for pending in run.outbox.values() {
+            assert!(pending.stamp.ms >= later, "{:?}", pending.stamp);
+        }
+    }
+
+    #[test]
+    fn an_item_shared_again_outlives_the_deletion_before_it() {
+        let conn = testutil::conn();
+        let id = [4u8; 16];
+        // The deletion that this device mirrors, dated 10, comes once more,
+        // or its own comes that it didn't hear the server took. A newer one
+        // is another device's.
+        for (ms, device, stays) in [(10, 8, true), (12, 7, true), (20, 8, false)] {
+            let (mut run, _) = run_with(&conn, id, deleted());
+            let again = Pending {
+                record_id: id,
+                base_seq: 3,
+                stamp: stamp(15, 7),
+                content: Content::Entry(pref("carbon")),
+            };
+            run.outbox.insert(id, again.clone());
+            let change = Remote {
+                record_id: id,
+                seq: 6,
+                stamp: stamp(ms, device),
+                content: deleted(),
+            };
+            run.apply(&[change], 6).unwrap();
+            let mut expected = again;
+            expected.base_seq = 6;
+            assert_eq!(run.outbox.get(&id), stays.then_some(&expected));
+            assert_eq!(run.incoming.is_empty(), stays);
+        }
+    }
+
+    #[test]
+    fn a_record_deleted_again_while_this_device_was_away_is_noted() {
+        let conn = testutil::conn();
+        let id = [4u8; 16];
+        // The mirrored deletion is dated 10: read again, it is the same one.
+        for (ms, again) in [(10, vec![]), (20, vec![id])] {
+            let (mut run, _) = run_with(&conn, id, deleted());
+            let change = Remote {
+                record_id: id,
+                seq: 6,
+                stamp: stamp(ms, 8),
+                content: deleted(),
+            };
+            run.apply(&[change], 6).unwrap();
+            assert_eq!(run.deleted_again, again);
+        }
     }
 
     #[test]

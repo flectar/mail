@@ -13,7 +13,7 @@ use flectar_mail_core::{
     models::{
         AccountSettings, Address, AuthKind, ConnectionSecurity, DraftAttachmentIn,
         MailConnectionSettings, MailProfile, MailProtocol, PortableAccountConfig, Provider,
-        QueueSendArgs, SaveDraftArgs, now_ms, roles,
+        QueueSendArgs, SaveDraftArgs, Signature, SignatureDefaults, now_ms, roles,
     },
 };
 use std::collections::HashMap;
@@ -1463,6 +1463,178 @@ async fn a_send_that_an_older_version_held_doesnt_go_out_days_late() {
     );
     // The user hears that it may have gone out.
     assert_eq!(laptop.untold_uncertain_sends().await.unwrap().len(), 1);
+}
+
+/// Give the laptop's account a signature that new messages and replies start
+/// with, a color, a snoozed conversation and a reminder for a message that
+/// nobody has answered, and share them.
+async fn furnish(laptop: &Core, account: i64) {
+    let mut settings = laptop.get_settings().await.unwrap();
+    settings.signature_list.push(Signature {
+        id: "sig-work".into(),
+        account_id: account,
+        name: "Work".into(),
+        html: "<p>Ada</p>".into(),
+    });
+    let defaults = SignatureDefaults {
+        new_id: Some("sig-work".into()),
+        reply_id: Some("sig-work".into()),
+    };
+    settings
+        .signature_defaults
+        .insert(account.to_string(), defaults);
+    settings
+        .account_colors
+        .insert(account.to_string(), "#123456".into());
+    laptop.set_settings(settings).await.unwrap();
+    laptop
+        .db
+        .write(move |conn| {
+            let inbox = flectar_mail_core::db::repo::folders::upsert(
+                conn,
+                account,
+                "INBOX",
+                None,
+                Some(roles::INBOX),
+            )?;
+            conn.execute(
+                "INSERT INTO threads (id, account_id, subject_norm, unread_count, last_message_at)
+                 VALUES (7, ?1, 'plans', 0, 1000)",
+                [account],
+            )?;
+            conn.execute(
+                "INSERT INTO messages (thread_id, account_id, folder_id, uid, message_id, subject,
+                 from_addr, date, is_read, is_automated, is_draft, is_outgoing)
+                 VALUES (7, ?1, ?2, 7, 'plans@example.com', 'Plans', 'ann@example.com', 1000, 1,
+                         0, 0, 0)",
+                [account, inbox],
+            )?;
+            let later = now_ms() + 86_400_000;
+            flectar_mail_core::db::repo::snoozes::set(conn, 7, account, later, Some(inbox))?;
+            let sent = "sent@example.com";
+            flectar_mail_core::db::repo::reply_reminders::set(conn, account, sent, later)?;
+            Ok(())
+        })
+        .await
+        .unwrap();
+}
+
+/// What a device has of an account's belongings: its signatures by id, the
+/// ones new messages and replies start with, how many conversations are
+/// snoozed for the group and in the lists here, and how many reminders wait.
+#[derive(Debug, PartialEq)]
+struct Belongings {
+    signatures: Vec<String>,
+    new: Option<String>,
+    reply: Option<String>,
+    snoozes: (i64, i64),
+    reminders: i64,
+}
+
+async fn belongings(core: &Core) -> Belongings {
+    let account = core.list_accounts().await.unwrap()[0].id;
+    let settings = core.get_settings().await.unwrap();
+    let defaults = settings.signature_defaults.get(&account.to_string());
+    let (snoozes, reminders) = core
+        .db
+        .read(|conn| {
+            let count = |table: &str| {
+                let sql = format!("SELECT count(*) FROM {table}");
+                conn.query_row(&sql, [], |row| row.get::<_, i64>(0))
+            };
+            let snoozes = (count("synced_snoozes")?, count("snoozes")?);
+            Ok((snoozes, count("reply_reminders")?))
+        })
+        .await
+        .unwrap();
+    Belongings {
+        new: defaults.and_then(|defaults| defaults.new_id.clone()),
+        reply: defaults.and_then(|defaults| defaults.reply_id.clone()),
+        signatures: settings
+            .signature_list
+            .into_iter()
+            .map(|signature| signature.id)
+            .collect(),
+        snoozes,
+        reminders,
+    }
+}
+
+/// All that [`furnish`] made, with the conversation in the lists or not.
+fn all_of_it(in_lists: i64) -> Belongings {
+    Belongings {
+        signatures: vec!["sig-work".into()],
+        new: Some("sig-work".into()),
+        reply: Some("sig-work".into()),
+        snoozes: (1, in_lists),
+        reminders: 1,
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn what_belongs_to_an_account_stays_although_another_device_removed_it() {
+    let Some(server) = start_server().await else {
+        return;
+    };
+    let dirs = [tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap()];
+    let paths = [dirs[0].path(), dirs[1].path()];
+    let (laptop, phone, account) =
+        laptop_and_phone(&server, paths, imap_account("me@example.com")).await;
+    furnish(&laptop, account).await;
+    laptop.device_sync_run().await.unwrap();
+    phone.device_sync_run().await.unwrap();
+    assert_eq!(belongings(&phone).await, all_of_it(0));
+
+    remove_on_the_phone(&laptop, &phone).await;
+    assert_eq!(belongings(&laptop).await, all_of_it(1));
+    // Nor do they go when the laptop next tells the group what changed.
+    laptop.device_sync_run().await.unwrap();
+    phone.device_sync_run().await.unwrap();
+    laptop.device_sync_run().await.unwrap();
+    assert_eq!(belongings(&laptop).await, all_of_it(1));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn what_stayed_with_an_account_is_shared_again_once_the_account_is() {
+    let Some(server) = start_server().await else {
+        return;
+    };
+    let dirs = [tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap()];
+    let paths = [dirs[0].path(), dirs[1].path()];
+    let (laptop, phone, account) =
+        laptop_and_phone(&server, paths, imap_account("me@example.com")).await;
+    furnish(&laptop, account).await;
+    laptop.device_sync_run().await.unwrap();
+    phone.device_sync_run().await.unwrap();
+    remove_on_the_phone(&laptop, &phone).await;
+
+    phone
+        .import_account_configs(vec![imap_account("me@example.com")])
+        .await
+        .unwrap();
+    phone.device_sync_run().await.unwrap();
+    // The laptop hears of the account, then shares what it kept.
+    laptop.device_sync_run().await.unwrap();
+    laptop.device_sync_run().await.unwrap();
+    phone.device_sync_run().await.unwrap();
+    assert_eq!(belongings(&laptop).await, all_of_it(1));
+    assert_eq!(belongings(&phone).await, all_of_it(0));
+    let settings = phone.get_settings().await.unwrap();
+    let colors: Vec<_> = settings.account_colors.into_values().collect();
+    assert_eq!(colors, ["#123456"]);
+
+    // A signature that somebody deletes goes everywhere, as before.
+    let mut settings = phone.get_settings().await.unwrap();
+    settings.signature_list.clear();
+    settings.signature_defaults.clear();
+    phone.set_settings(settings).await.unwrap();
+    phone.device_sync_run().await.unwrap();
+    laptop.device_sync_run().await.unwrap();
+    let left = belongings(&laptop).await;
+    assert_eq!(
+        (left.signatures, left.new, left.reply),
+        (vec![], None, None)
+    );
 }
 
 /// An IMAP account keeps its drafts on the device that wrote them, so a send
