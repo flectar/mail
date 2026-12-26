@@ -556,6 +556,14 @@ pub(super) fn with_google() -> bool {
     SETTINGS.with_borrow(|settings| settings.service == GOOGLE)
 }
 
+/// `service` is chosen in Settings, as the windows hear of it.
+#[cfg(test)]
+pub(super) fn chosen_for_test(app: &AppWindow, service: &str) {
+    SETTINGS.with_borrow_mut(|settings| settings.service = service.to_owned());
+    project_settings(app);
+    crate::composer::services_changed();
+}
+
 /// The composer's Translate dialog's choices: the service's languages by name,
 /// with the one a message was last translated into chosen, else the language
 /// of the message a reply answers.

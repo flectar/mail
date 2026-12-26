@@ -1257,6 +1257,41 @@ fn showing_the_original_restores_its_direction_and_keeps_remote_images_blocked()
     view.app.hide().unwrap();
 }
 
+/// Google's badge goes with the translations Google Translate made, whichever service is chosen
+/// by then.
+#[test]
+fn the_badge_belongs_to_the_service_that_made_the_translation() {
+    use flectar_mail_core::translate::{DEEPL, GOOGLE, MessageTranslation};
+
+    let message = blocks_message();
+    let id = i64::from(message.id);
+    let view = SoftwareReader::new(vec![message]);
+    crate::translation::install(&view.app, &view.state, view.runtime.handle());
+    view.render();
+    let ui = view.app.global::<Translation>();
+    for (made_by, chosen) in [(GOOGLE, DEEPL), (DEEPL, GOOGLE)] {
+        crate::translation::chosen_for_test(&view.app, chosen);
+        crate::translation::shown(
+            id,
+            Ok(MessageTranslation {
+                html: Some("<p>Hello</p>".into()),
+                text: None,
+                source: Some("de".to_owned()),
+                target: "en".to_owned(),
+                right_to_left: false,
+                partial: false,
+                service: made_by.to_owned(),
+            }),
+        );
+        assert_eq!(ui.get_google_attribution(), made_by == GOOGLE);
+        assert_eq!(crate::translation::by_google(id), made_by == GOOGLE);
+        ui.invoke_show_original();
+        assert!(!ui.get_google_attribution());
+        assert!(!crate::translation::by_google(id));
+    }
+    view.app.hide().unwrap();
+}
+
 /// A translation the service left out parts of stays, with both ways out of
 /// it, whatever becomes of the next try.
 #[test]

@@ -395,6 +395,40 @@ fn a_translation_under_way_is_shown_and_cancelled_in_every_reader() {
     assert_eq!(crate::translation::shown_html(id), None);
 }
 
+/// The buttons that translate name Google while it is the service, in windows that are open
+/// already and in those that open later.
+#[test]
+fn every_reader_hears_that_google_translates() {
+    use flectar_mail_core::translate::{DEEPL, GOOGLE};
+
+    let inbox = inbox();
+    let app = &inbox.app;
+    crate::translation::install(app, &inbox.state, inbox.runtime.handle());
+    let rows = inbox.state.borrow().messages.clone();
+    let main = ReaderRef::main(app);
+    crate::translation::project(&main, &rows[0]);
+    let named = |reader: &ReaderRef| reader.global::<Translation>().get_with_google();
+    crate::translation::chosen_for_test(app, DEEPL);
+    assert!(!named(&main));
+
+    app.global::<ReaderWindows>().invoke_open(rows[0].id);
+    let other = reader_window::host(1)
+        .and_then(|host| host.upgrade())
+        .unwrap();
+    crate::translation::project(&other, &rows[0]);
+    assert!(!named(&other));
+    crate::translation::chosen_for_test(app, GOOGLE);
+    assert!(named(&main) && named(&other));
+
+    app.global::<ReaderWindows>().invoke_open(rows[1].id);
+    let later = reader_window::host(2)
+        .and_then(|host| host.upgrade())
+        .unwrap();
+    assert!(named(&later));
+    crate::translation::chosen_for_test(app, DEEPL);
+    assert!(!named(&main) && !named(&other));
+}
+
 #[test]
 fn a_notification_selects_its_message_and_follows_the_lists_grouping() {
     let inbox = inbox();
