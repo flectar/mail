@@ -3091,15 +3091,29 @@ pub enum ListOwner {
     Label(i64),
 }
 
+/// Which messages of a conversation a mail list is of.
+#[derive(Debug, Clone, Default)]
+pub struct ListedMail {
+    /// Those in these folders.
+    pub folders: Vec<i64>,
+    /// Drafts too, wherever they are, as in Scheduled.
+    pub drafts: bool,
+    /// Its rows stand for nothing but them, as in Drafts.
+    pub alone: bool,
+}
+
 /// What only the columns of a mail list show of a row. A conversation has the
-/// recipients and the folder of its latest message, and the size of all its
-/// messages together.
+/// recipients and the folder of the latest message the list is of, or else of
+/// its latest, and the size of all the messages its row stands for.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct RowDetails {
     pub to: Vec<Address>,
     pub folder_id: Option<i64>,
     /// In bytes, of the messages whose size the server told.
     pub size: Option<i64>,
+    /// The recipients and the folder are of a message the list is of, which
+    /// Gmail and JMAP can have there through another folder.
+    pub listed: bool,
 }
 
 /// Stable keyset cursor for the thread timeline, in either order. Timestamps

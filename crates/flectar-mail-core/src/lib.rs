@@ -8044,15 +8044,16 @@ impl Core {
             .await
     }
 
-    /// What only the columns of a mail list show of the rows `ids`, read at
-    /// once for them all. A row that is gone is left out.
+    /// What only the columns of a mail list of `listed` show of the rows
+    /// `ids`, read at once for them all. A row that is gone is left out.
     pub async fn row_details(
         &self,
         grouping: MailGrouping,
         ids: Vec<i64>,
+        listed: ListedMail,
     ) -> Result<HashMap<i64, RowDetails>> {
         self.db
-            .read(move |conn| repo::threads::row_details(conn, grouping, &ids))
+            .read(move |conn| repo::threads::row_details(conn, grouping, &ids, &listed))
             .await
     }
 

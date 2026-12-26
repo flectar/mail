@@ -169,6 +169,10 @@ async fn hundred_k_messages_stay_instant() {
                 conn,
                 flectar_mail_core::models::MailGrouping::Conversations,
                 &ids,
+                &flectar_mail_core::models::ListedMail {
+                    folders: vec![1],
+                    ..Default::default()
+                },
             )
         })
         .await

@@ -17,7 +17,7 @@ use flectar_mail_core::{
         CancelledSend, CardDavConnection, ConnectCaldavArgs, ConnectCardDavArgs,
         ContactRecordCursor, ContactRecordPage, CreateEventArgs, CustomTheme, DraftAttachmentIn,
         FolderInfo, ForwardedMessage, Importance, InTrash, InvitationCard, JmapAddressBooks,
-        JmapCalendars, JmapContacts, KeptForSending, Label, ListOrder, ListOwner, MailGrouping,
+        JmapCalendars, JmapContacts, KeptForSending, Label, ListOrder, ListOwner, ListedMail, MailGrouping,
         MailHistory, MailProfile, MailProtocol, MailRights, MailRule, MailboxBadgeCounts,
         MessageCursor, MessageDetail, MessageSearchCursor, MessageSummary, MissingFile,
         PerformActionArgs, PortableAccountConfig, Provider, QueueSendArgs, QueueSendResult,
@@ -1867,14 +1867,15 @@ impl CoreMailSource {
         let ids = rows.iter().map(|row| i64::from(row.id)).collect();
         let details = self
             .core
-            .row_details(list.grouping, ids)
+            .row_details(list.grouping, ids, listed.clone())
             .await
             .map_err(|error| error.to_string())?;
         for row in rows {
             row.details = details
                 .get(&i64::from(row.id))
-                .map(|details| shown_details(details, folders));
+                .map(|details| shown_details(details, row.account_id, &listed, folders));
         }
+        let listed = listed_mail(list, folders);
         Ok(())
     }
 
@@ -6836,7 +6837,39 @@ fn folder_label(folder: &FolderInfo) -> String {
     }
 }
 
-/// The details of a row as its list shows them.
+/// The mail that `list` is of, whose folder and recipients its rows show.
+fn listed_mail(list: ListRead<'_>, folders: &[FolderInfo]) -> ListedMail {
+    let ScopeResolution {
+        view, folder_id, ..
+    } = *list.resolved;
+    let role = match view {
+        View::Inbox => Some(roles::INBOX),
+        View::Sent => Some(roles::SENT),
+        View::Drafts => Some(roles::DRAFTS),
+        View::Scheduled => Some(roles::SCHEDULED),
+        View::Done => Some(roles::ARCHIVE),
+        View::Trash => Some(roles::TRASH),
+        View::Spam => Some(roles::SPAM),
+        View::Starred | View::Snoozed | View::All => None,
+    };
+    // A search in Scheduled finds mail of every folder.
+    let scheduled = view == View::Scheduled && list.query.trim().is_empty();
+    ListedMail {
+        folders: match folder_id {
+            Some(folder) => vec![folder],
+            None => folders
+                .iter()
+                .filter(|folder| role.is_some() && folder.role.as_deref() == role)
+                .map(|folder| folder.id)
+                .collect(),
+        },
+        drafts: scheduled,
+        alone: scheduled || shows_only_drafts(list.query, view),
+    }
+}
+
+/// The details of a row of `account_id` as its list shows them. Gmail and JMAP
+/// keep a message in several folders, of which it names the one listed.
 fn shown_details(
     details: &flectar_mail_core::models::RowDetails,
     folders: &[FolderInfo],
@@ -6859,9 +6892,16 @@ fn view_for_folder(folder: &FolderInfo) -> View {
         Some("sent") => View::Sent,
         Some("drafts") => View::Drafts,
         Some("archive") => View::Done,
+    account_id: i64,
+    listed: &ListedMail,
         Some("trash") => View::Trash,
         Some("spam") => View::Spam,
         _ => View::All,
+    let main = details.folder_id;
+    let elsewhere = details.listed && !main.is_some_and(|main| listed.folders.contains(&main));
+    let of_list = |folder: &&FolderInfo| {
+        elsewhere && folder.account_id == account_id && listed.folders.contains(&folder.id)
+    };
     }
 }
 
