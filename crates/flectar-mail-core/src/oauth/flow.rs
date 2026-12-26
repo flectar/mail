@@ -254,7 +254,7 @@ pub(crate) async fn authorize_mail(
         .inspect_err(
             |e| tracing::warn!(?provider, error = %e, "oauth: token endpoint unreachable"),
         )?;
-    let tok = parse_exchange_response(&body)
+    let tok = parse_exchange_response(provider, &body)
         .inspect_err(|error| tracing::warn!(?provider, %error, "oauth: token exchange rejected"))?;
     super::tokens::validate_token_fields(
         &tok.access_token,
@@ -323,11 +323,18 @@ pub(crate) async fn authorize_mail(
     })
 }
 
-fn parse_exchange_response(body: &str) -> Result<ExchangeResponse> {
+fn parse_exchange_response(provider: Provider, body: &str) -> Result<ExchangeResponse> {
     serde_json::from_str(body).map_err(|_| {
         if let Some(code) = refused_keys(body) {
+            // Microsoft asks a web app for a secret, which Sign-in settings
+            // has no field for, and a desktop app for none.
+            let check = if provider == Provider::Microsoft {
+                "check the client ID, and that the app is registered as a desktop app"
+            } else {
+                "check the client ID and the client secret in Sign-in settings"
+            };
             return CoreError::Auth(format!(
-                "the provider turned down the app keys ({code}); check the client ID and the client secret in Sign-in settings"
+                "the provider turned down the app keys ({code}); {check}"
             ));
         }
         super::tokens::token_response_error(
@@ -671,10 +678,8 @@ mod tests {
                 "auth failed: OAuth provider rejected the token exchange",
             ),
         ] {
-            assert_eq!(
-                parse_exchange_response(body).err().unwrap().to_string(),
-                expected
-            );
+            let error = parse_exchange_response(Provider::Gmail, body).err();
+            assert_eq!(error.unwrap().to_string(), expected);
         }
     }
 
@@ -685,13 +690,26 @@ mod tests {
             r#"{"error":"unauthorized_client"}"#,
             r#"{"error":"invalid_request","error_description":"client_secret is missing."}"#,
         ] {
-            let error = parse_exchange_response(body).err().unwrap().to_string();
-            assert!(error.contains("client ID and the client secret"), "{error}");
-            assert!(!error.contains("reader@example.test"), "{error}");
+            let error = |provider| {
+                let error = parse_exchange_response(provider, body).err().unwrap();
+                error.to_string()
+            };
+            let google = error(Provider::Gmail);
+            assert!(
+                google.contains("client ID and the client secret"),
+                "{google}"
+            );
+            assert!(!google.contains("reader@example.test"), "{google}");
+            let microsoft = error(Provider::Microsoft);
+            assert!(microsoft.contains("as a desktop app"), "{microsoft}");
+            assert!(!microsoft.contains("client secret"), "{microsoft}");
         }
         let other = r#"{"error":"invalid_request","error_description":"code is missing."}"#;
         assert_eq!(
-            parse_exchange_response(other).err().unwrap().to_string(),
+            parse_exchange_response(Provider::Gmail, other)
+                .err()
+                .unwrap()
+                .to_string(),
             "auth failed: OAuth provider rejected the token exchange (invalid_request)"
         );
     }
