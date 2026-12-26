@@ -733,10 +733,15 @@ async fn deepl_is_asked_only_for_the_rest_after_an_error() {
             return (456, Vec::new(), "{}".to_owned());
         }
         let texts = request.json()["text"].as_array().unwrap().clone();
-        ok(json!({ "translations": texts.iter().map(|text| json!({
-            "detected_source_language": if n == 0 { "DE" } else { "NL" },
-            "text": text.as_str().unwrap().to_uppercase(),
-        })).collect::<Vec<_>>() }))
+        // Most of the rest alone would be Dutch.
+        let language = |at: usize| if n == 0 || at >= 30 { "DE" } else { "NL" };
+        let texts = texts.iter().enumerate().map(|(at, text)| {
+            json!({
+                "detected_source_language": language(at),
+                "text": text.as_str().unwrap().to_uppercase(),
+            })
+        });
+        ok(json!({ "translations": texts.collect::<Vec<_>>() }))
     })
     .await;
     let service = Service::DeepL {
