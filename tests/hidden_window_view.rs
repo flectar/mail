@@ -1,0 +1,107 @@
+//! A window hidden to the tray lets go of its mail view, and shows the same
+//! picture when it comes back.
+use flectar_mail::{AccountRow, AppWindow, ComposerUi, EmailReader, ReaderUi, SidebarRow};
+use i_slint_core::{item_tree::ItemRc, window::WindowInner};
+use slint::platform::{
+    Platform, WindowAdapter,
+    software_renderer::{MinimalSoftwareWindow, RepaintBufferType, clear_rendering_caches},
+};
+use slint::{ComponentHandle, ModelRc, Rgb8Pixel, VecModel};
+use std::rc::Rc;
+
+struct Headless(Rc<MinimalSoftwareWindow>);
+impl Platform for Headless {
+    fn create_window_adapter(&self) -> Result<Rc<dyn WindowAdapter>, slint::PlatformError> {
+        Ok(self.0.clone())
+    }
+}
+
+/// How many elements the window holds.
+fn elements(app: &AppWindow) -> usize {
+    fn count(item: &ItemRc) -> usize {
+        let mut total = 1;
+        let mut child = item.first_child();
+        while let Some(item) = child {
+            total += count(&item);
+            child = item.next_sibling();
+        }
+        total
+    }
+    let window = WindowInner::from_pub(app.window());
+    count(&ItemRc::new_root(window.component()))
+}
+
+#[test]
+fn a_hidden_window_drops_its_mail_view_and_brings_it_back() {
+    let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
+    slint::platform::set_platform(Box::new(Headless(window.clone()))).unwrap();
+    let app = AppWindow::new().unwrap();
+    app.window().set_size(slint::PhysicalSize::new(1320, 800));
+    app.set_connected_accounts(ModelRc::new(VecModel::from(vec![AccountRow {
+        id: 1,
+        email: "hidden@example.invalid".into(),
+        ..Default::default()
+    }])));
+    app.set_sidebar_rows(ModelRc::new(VecModel::from(vec![SidebarRow::default(); 4])));
+    app.set_startup_ready(true);
+    app.set_startup_hydrated(true);
+    app.set_active_view("mail".into());
+    app.show().unwrap();
+    let render = || {
+        slint::platform::update_timers_and_animations();
+        app.window().request_redraw();
+        let mut pixels = vec![Rgb8Pixel::default(); 1320 * 800];
+        window.draw_if_needed(|renderer| {
+            renderer.render(&mut pixels, 1320);
+        });
+        slint::platform::update_timers_and_animations();
+        pixels
+    };
+    let settled = || {
+        for _ in 0..40 {
+            render();
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        render()
+    };
+    let shown = settled();
+    let whole = elements(&app);
+    assert!(app.get_view_releasable());
+
+    // Hidden, the view goes without a frame being drawn.
+    app.hide().unwrap();
+    app.invoke_release_view();
+    WindowInner::from_pub(app.window()).ensure_tree_instantiated();
+    clear_rendering_caches();
+    let released = elements(&app);
+    assert!(
+        released * 2 < whole,
+        "{released} of {whole} elements are left"
+    );
+
+    app.invoke_restore_view();
+    WindowInner::from_pub(app.window()).ensure_tree_instantiated();
+    app.show().unwrap();
+    assert!(settled() == shown, "the window shows something else");
+
+    // What only this view knows keeps it: the find bar, a message being
+    // written, and another view, which has its own state.
+    let reader = app.global::<EmailReader>();
+    reader.set_find_open(true);
+    render();
+    assert!(!app.get_view_releasable());
+    reader.set_find_open(false);
+    render();
+    assert!(app.get_view_releasable());
+    let shown = app.global::<ReaderUi>();
+    shown.set_remote_images_shown(true);
+    assert!(!app.get_view_releasable());
+    shown.set_remote_images_shown(false);
+    app.global::<ComposerUi>().set_open(true);
+    render();
+    assert!(!app.get_view_releasable());
+    app.global::<ComposerUi>().set_open(false);
+    app.set_active_view("calendar".into());
+    render();
+    assert!(!app.get_view_releasable());
+}
