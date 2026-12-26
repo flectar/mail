@@ -21,8 +21,8 @@ compiler's benchmarks and the agent skills of `slint`. `crates/vtable` is the
 published 0.5.1 archive that Slint 1.19 uses, revision
 `e436f546f71481d786cbc2a74316b1be1ef678c1`. Except for the ones for the
 dependency scanner, for literals, for fingers on a scroll bar, for the last
-reference and for filling components in place, the patches are the upstream
-changes, moved to these releases.
+reference, for filling components in place and for the smaller code around
+components, the patches are the upstream changes, moved to these releases.
 
 `0001-shared-unwrap-location.patch` unwraps through one function, so that all
 these panics share one location
@@ -80,6 +80,14 @@ app's release builds it still built the large ones on the stack and copied them.
 Now the generated code fills each component through a pointer to its final
 place, one field at a time, and does the same for the components in it.
 
+`0052-smaller-code-around-components.patch` moves a reference to a component
+into the reference to one of its parts, which counted up for a copy and down for
+the original. It hands a component to the functions that install its bindings
+as two pointers, and uses the component's one function table when its items are
+taken away, where the code kept a second table. Its part in Slint's core is
+`patches/slint-core/0050-bindings-through-one-call.patch`, so the two go
+together.
+
 `Cargo.toml.orig` is kept unchanged for provenance. The application lockfiles
 resolve the patched crates, so the standalone lockfiles of `slint` and its
 compiler are omitted. The one of `vtable` stays for its tests, which CI runs.
@@ -96,14 +104,15 @@ checks that the root, Android and OpenHarmony workspaces patch the crates and
 that their lockfiles resolve them locally.
 
 Slint 1.20 has all of these changes but the ones for literals, for fingers, for
-the last reference and for filling components in place. The one for literals
-isn't worth the vendored crates by itself. The one for fingers keeps
-`i-slint-compiler` here until Slint's own bar leaves them to the content. The
-one for the last reference is in `vtable` alone and keeps that crate here until
-a release of it has the change. The one for filling components in place only
-saves memory, and doesn't have to outlive the others. Once both are there,
+the last reference, for filling components in place and for the smaller code
+around components. The one for literals isn't worth the vendored crates by
+itself. The one for fingers keeps `i-slint-compiler` here until Slint's own bar
+leaves them to the content. The one for the last reference is in `vtable` alone
+and keeps that crate here until a release of it has the change. The last two
+only save memory, and don't have to outlive the others. Once both are there,
 remove the vendored crates, this directory, `0011-translations-as-ranges.patch`
-of `patches/slint-core`, the three manifest patches, the root workspace
-exclusions, the `.gitignore` and `.gitattributes` entries, the verifier, its CI
-step, and its paragraph in `THIRD_PARTY_NOTICES.md`. Then update the three
-lockfiles and `packaging/flatpak/cargo-sources.json`.
+and `0050-bindings-through-one-call.patch` of `patches/slint-core`, the three
+manifest patches, the root workspace exclusions, the `.gitignore` and
+`.gitattributes` entries, the verifier, its CI step, and its paragraph in
+`THIRD_PARTY_NOTICES.md`. Then update the three lockfiles and
+`packaging/flatpak/cargo-sources.json`.
