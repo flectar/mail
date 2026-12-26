@@ -1,0 +1,45 @@
+name: Dock icon, tried
+on:
+  push:
+    branches: [ci/pr-1542-try]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  try:
+    strategy:
+      fail-fast: false
+      max-parallel: 1
+      matrix:
+        os: [macos-26-intel, macos-15-intel]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: mac-app
+          path: package
+          run-id: 51927160917
+          github-token: ${{ github.token }}
+      - run: |
+          mkdir -p results/app; export OUT="$PWD/results/app"
+          swiftc -O -swift-version 5 -suppress-warnings .probe/helper.swift -o results/helper
+          swiftc -O -swift-version 5 -suppress-warnings .probe/dock.swift -o results/dock
+          for one in Pad Lab; do
+            low=$(echo $one | tr A-Z a-z); mkdir -p results/$one.app/Contents/MacOS
+            swiftc -O -swift-version 5 -suppress-warnings .probe/$low.swift -o results/$one.app/Contents/MacOS/$low
+            printf '%s' '<?xml version="1.0" encoding="UTF-8"?><plist version="1.0"><dict><key>CFBundleIdentifier</key><string>test.'$low'</string><key>CFBundleName</key><string>'$one'</string><key>CFBundleExecutable</key><string>'$low'</string><key>CFBundlePackageType</key><string>APPL</string></dict></plist>' > results/$one.app/Contents/Info.plist
+            codesign --force --sign - results/$one.app
+          done
+          gzip -dc .probe/bench.db.gz > results/bench.db
+          python3 -u .probe/dock.py package/flectar-mail-macos-x64.zip dock_first lab first back 2>&1 | tee "$OUT/log.txt"
+          rm -rf results/helper results/dock results/bench.db results/app-new results/Pad.app results/Lab.app
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: always()
+        with:
+          name: dock-tried-${{ matrix.os }}
+          path: results
+          retention-days: 3
