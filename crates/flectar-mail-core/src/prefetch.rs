@@ -240,12 +240,11 @@ mod tests {
             None
         );
         // So do all on a metered connection, when the device chose so.
-        let metered = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true));
-        let probe = metered.clone();
-        core.set_metered_probe(std::sync::Arc::new(move || {
-            probe.load(std::sync::atomic::Ordering::SeqCst)
-        }))
-        .await;
+        let metered = |metered| crate::connectivity::Report {
+            metered: Some(metered),
+            ..Default::default()
+        };
+        core.network_report(metered(true));
         let mut settings = core
             .db
             .read(|conn| db::repo::settings::get(conn))
@@ -255,7 +254,7 @@ mod tests {
         core.set_settings(settings).await.unwrap();
         assert!(core.downloads_wait());
         assert_eq!(core.next_prefetch(&HashMap::new()).await.unwrap(), None);
-        metered.store(false, std::sync::atomic::Ordering::SeqCst);
+        core.network_report(metered(false));
         assert_eq!(
             core.next_prefetch(&HashMap::new()).await.unwrap(),
             Some((attachment, 1))

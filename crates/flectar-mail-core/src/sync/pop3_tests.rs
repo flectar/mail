@@ -1022,6 +1022,50 @@ async fn the_server_login_delay_postpones_the_next_sign_in() {
     assert_eq!(fixture.server.lock().unwrap().sessions.len(), sessions);
 }
 
+/// The network's return keeps to it as well.
+#[tokio::test]
+async fn the_networks_return_waits_for_the_server_login_delay() {
+    let fixture = fixture(vec![recent("a", "A")]).await;
+    fixture.server.lock().unwrap().capabilities = vec!["USER", "UIDL", "TOP", "LOGIN-DELAY 900"];
+    let mut events = fixture.ctx.bus.subscribe();
+    let (commands, commands_rx) = mpsc::channel(8);
+    let (_reads, reads) = mpsc::channel(1);
+    let (_restores, restores) = mpsc::channel(1);
+    let (_settings, settings) = watch::channel(fixture.config.settings.clone());
+    let inputs = Inputs {
+        commands: commands_rx,
+        reads,
+        restores,
+        settings,
+    };
+    let worker = tokio::spawn(run(fixture.ctx.clone(), fixture.config.clone(), inputs));
+    tokio::time::timeout(Duration::from_secs(20), async {
+        loop {
+            if let Ok(CoreEvent::AccountState { sync_state, .. }) = events.recv().await
+                && sync_state == "idle"
+            {
+                return;
+            }
+        }
+    })
+    .await
+    .expect("a first check");
+    let checks = || fixture.server.lock().unwrap().sessions.len();
+    let before = checks();
+    tokio::time::pause();
+    crate::sync::outage::settle().await;
+    while events.try_recv().is_ok() {}
+    commands.try_send(SyncCmd::NetworkBack).unwrap();
+    crate::sync::outage::settle().await;
+    tokio::time::advance(Duration::from_secs(10)).await;
+    crate::sync::outage::settle().await;
+    assert_eq!(checks(), before);
+    // The worker took the word, and didn't begin a check that ends at once.
+    assert_eq!(commands.capacity(), commands.max_capacity());
+    assert!(events.try_recv().is_err());
+    worker.abort();
+}
+
 #[tokio::test]
 async fn a_refused_message_is_retried_later_and_the_rest_still_arrive() {
     let fixture = fixture(vec![recent("a", "A"), recent("b", "B")]).await;
@@ -1745,6 +1789,31 @@ async fn a_pop3_account_is_back_soon_after_its_server() {
                 .try_send(SyncCmd::SyncNow { complete: None })
                 .unwrap()
         })
+        .await;
+    worker.abort();
+}
+
+#[tokio::test]
+async fn a_pop3_account_tries_once_the_network_is_back() {
+    let server = crate::sync::outage::Outage::start().await;
+    let fixture = fixture(Vec::new()).await;
+    let config = AccountConfig {
+        incoming_port: server.port,
+        ..fixture.config.clone()
+    };
+    let (commands, commands_rx) = mpsc::channel(8);
+    let (_reads, reads) = mpsc::channel(1);
+    let (_restores, restores) = mpsc::channel(1);
+    let (_settings, settings) = watch::channel(config.settings.clone());
+    let inputs = Inputs {
+        commands: commands_rx,
+        reads,
+        restores,
+        settings,
+    };
+    let worker = tokio::spawn(run(fixture.ctx.clone(), config, inputs));
+    server
+        .is_tried_once_the_network_is_back(|| commands.try_send(SyncCmd::NetworkBack).unwrap())
         .await;
     worker.abort();
 }

@@ -1680,6 +1680,32 @@ mod tests {
         assert!(messages.try_recv().is_err());
     }
 
+    /// Neither the wait a server named nor the hour after a Send As refusal
+    /// ends because the network came back, though the message couldn't reach
+    /// the server before.
+    #[tokio::test]
+    async fn the_networks_return_hurries_no_mail_that_is_held() {
+        for submission in [Submission::Throttled, Submission::SendAsDenied] {
+            let directory = tempfile::tempdir().unwrap();
+            let (core, owner) = outlook(&directory, 993).await;
+            let (port, mut messages) = exchange_smtp(submission).await;
+            let shared = shared_mailbox(&core, owner, port).await;
+            let first = queue_message(&core, shared.id, "Monday plans").await;
+            let second = queue_message(&core, shared.id, "Tuesday plans").await;
+            let pace = core.pace.account(shared.id);
+            pace.send_unreached(first);
+            pace.send_unreached(second);
+            let ctx = core.sync_ctx();
+            let _ = crate::queue::execute_due_sends(&ctx, &shared).await;
+            assert!(messages.try_recv().is_ok());
+            let (_, _, held, _) = action(&core, second).await;
+            assert!(held.unwrap() > now_ms() + 60_000);
+
+            assert!(!core.expedite_unreached_sends(shared.id).await);
+            assert_eq!(action(&core, second).await.2, held);
+        }
+    }
+
     /// A refused sender on an account's own mail is about that message, as
     /// when it goes from an address the server doesn't allow, so the
     /// account's other mail still goes.

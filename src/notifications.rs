@@ -786,7 +786,7 @@ pub(crate) fn check_in_background(done: impl FnOnce(bool) + Send + 'static) -> B
         let core = Arc::clone(core);
         runtime.spawn(async move {
             let checked = tokio::select! {
-                checked = check_accounts(core) => checked,
+                checked = check_accounts(core, crate::platform::metered::cost()) => checked,
                 _ = cancelled.wait_for(|&cancelled| cancelled) => false,
             };
             done(checked);
@@ -796,7 +796,15 @@ pub(crate) fn check_in_background(done: impl FnOnce(bool) + Send + 'static) -> B
 }
 
 #[cfg_attr(not(background_checks), allow(dead_code))]
-async fn check_accounts(core: Arc<Core>) -> bool {
+async fn check_accounts(
+    core: Arc<Core>,
+    network: Option<flectar_mail_core::connectivity::Report>,
+) -> bool {
+    // The system tells of the network only while the app is in front, and
+    // downloads may wait on mobile data.
+    if let Some(network) = network {
+        core.network_report(network);
+    }
     core.start_accounts_now().await;
     // On the phones, where reminders come while the app is closed, the
     // calendars sync alongside the mail: an event moved or cancelled on
@@ -1978,6 +1986,40 @@ mod tests {
             }
         );
         assert_eq!(shown[0].title, "Ana");
+    }
+
+    /// The device may have left its Wi-Fi since the app was in front.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_background_check_knows_what_the_connection_costs() {
+        use flectar_mail_core::connectivity::Report;
+        let profile = tempfile::tempdir().unwrap();
+        let core = Core::start_mail_ui_with_credentials(
+            flectar_mail_core::config::Paths::for_tests(profile.path()),
+            Arc::new(
+                flectar_mail_core::accounts::credentials::DevelopmentFileCredentialStore::new(
+                    profile.path().join("credentials.json"),
+                ),
+            ),
+        )
+        .await
+        .unwrap();
+        let core = Arc::new(core);
+        for metered in [true, false] {
+            let cost = Report {
+                metered: Some(metered),
+                ..Report::default()
+            };
+            // With no window to show anything, the check itself goes on.
+            let check = tokio::spawn(check_accounts(Arc::clone(&core), Some(cost)));
+            tokio::time::timeout(Duration::from_secs(30), async {
+                while core.connection_metered() != metered {
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+            })
+            .await
+            .expect("the check read the cost");
+            check.abort();
+        }
     }
 
     /// A button acts on the message its notification was shown for, and on

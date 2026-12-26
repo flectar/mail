@@ -20,10 +20,17 @@ pub struct Metered {
 }
 
 impl Metered {
-    /// The app tells how to find out, once it can. Without a probe no
-    /// connection is metered.
-    pub fn set_probe(&self, probe: Probe) {
+    /// How to find out. Without a probe no connection is metered.
+    pub(crate) fn set_probe(&self, probe: Probe) {
         *self.probe.write().unwrap_or_else(PoisonError::into_inner) = Some(probe);
+    }
+
+    /// The platform told whether the connection is metered. Whether that
+    /// changed.
+    pub(crate) fn set(&self, metered: bool) -> bool {
+        let moved = self.is_metered() != metered;
+        self.set_probe(Arc::new(move || metered));
+        moved
     }
 
     /// Whether the connection is metered, as far as the platform tells.
@@ -42,9 +49,15 @@ impl Metered {
         self.pause.swap(pause, Ordering::Relaxed) != pause
     }
 
+    /// Whether the device chose that downloading ahead of time waits on a
+    /// metered connection.
+    pub(crate) fn pauses(&self) -> bool {
+        self.pause.load(Ordering::Relaxed)
+    }
+
     /// Whether downloading ahead of time waits now.
     pub fn downloads_wait(&self) -> bool {
-        self.pause.load(Ordering::Relaxed) && self.is_metered()
+        self.pauses() && self.is_metered()
     }
 }
 

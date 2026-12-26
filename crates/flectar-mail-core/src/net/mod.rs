@@ -7,6 +7,7 @@ pub(crate) mod dns;
 pub mod metered;
 pub mod proxy;
 pub mod retry_after;
+mod sleep;
 pub mod timeouts;
 pub mod tls;
 
@@ -14,6 +15,9 @@ pub use address::public_ip;
 #[cfg(test)]
 pub(crate) use connect::closed_loopback_port;
 pub use connect::connect_tcp;
+#[cfg(test)]
+pub(crate) use sleep::sleep_for;
+pub use sleep::slept;
 
 use std::io;
 use std::net::SocketAddr;

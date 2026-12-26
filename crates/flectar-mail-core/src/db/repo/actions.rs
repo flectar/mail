@@ -1399,6 +1399,21 @@ pub fn defer_offline(conn: &Connection, id: i64, retry_at: i64, error: &str) -> 
     Ok(())
 }
 
+/// Make those of the sends `ids` that wait for another try due at `now`.
+/// Whether there were any.
+pub fn expedite_waiting(conn: &Connection, ids: &[i64], now: i64) -> Result<bool> {
+    let mut stmt = conn.prepare(
+        "UPDATE pending_actions SET not_before = ?2
+         WHERE id = ?1 AND state = 'pending' AND kind = 'send'
+           AND not_before > ?2 AND not_before < ?3",
+    )?;
+    let mut any = false;
+    for id in ids {
+        any |= stmt.execute(params![id, now, HELD])? > 0;
+    }
+    Ok(any)
+}
+
 /// Make the account's calendar changes that wait because of `error` due at
 /// `now`.
 pub fn expedite_offline_calendar(
