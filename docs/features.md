@@ -2215,6 +2215,24 @@ out when any folder or label it's in is hidden from agents, even if it's also
 in one they can read, such as Gmail's All Mail. Encrypted messages are
 withheld, and passwords, sign-in tokens and keys never reach an agent.
 
+Agents read only the mail that Flectar Mail stored, so each list of accounts,
+list of messages and search also tells them how far sync got for each account
+it covers: up to date, catching up, not synced on this device, needs sign-in,
+offline, or waiting because the server asked Flectar Mail to wait. An account
+is up to date only after a complete sync of its Inbox since Flectar Mail
+started and since you last changed its mail history setting, edited its server
+or turned on sync for one of its folders. After such a change, it can show as
+up to date while some of its mail is still missing. Each other folder in the
+list that this device syncs must also have the mail of the mail history
+setting, and the server must not refuse to sync it. New mail in these folders
+can come a little later than in the Inbox. Older mail, and mail in folders
+that this device does not sync, can be only on the server. Each answer gives
+the date from which the account downloads mail. A list of a folder also gives
+the number of its unread messages that are only on the server, when a sync
+could tell. When the state or the mail history setting means that mail can be
+missing, the answer says so in a sentence too. An agent's request never starts
+a sync, and the words of a server's error never reach an agent.
+
 With Save attachments on, an agent can save an attachment of a message it can
 read as a new file on your computer, for example to file invoices. It gives the
 path, and Flectar Mail never replaces a file there, also when another program

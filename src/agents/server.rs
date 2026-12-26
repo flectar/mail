@@ -6,6 +6,7 @@
 mod attachments;
 mod rules;
 mod save_attachment;
+mod sync;
 
 #[cfg(desktop)]
 use super::endpoint;
@@ -41,6 +42,7 @@ use std::{io, path::Path, sync::Arc};
 use tokio::{runtime::Handle, task::JoinHandle};
 
 pub(crate) use attachments::remove_left_copies;
+use sync::SyncReport;
 
 /// How long a connected bridge gets to send its request.
 #[cfg(desktop)]
@@ -356,7 +358,7 @@ async fn call(
     not_for_sandboxed_apps(tool, arguments)?;
     let scope = Scope::load(core, access).await?;
     match tool {
-        "list_accounts" => list_accounts(&scope),
+        "list_accounts" => list_accounts(core, &scope).await,
         "list_folders" => list_folders(&scope, arguments),
         "list_labels" => list_labels(core, &scope).await,
         "list_messages" => list_messages(core, &scope, arguments).await,
@@ -676,7 +678,8 @@ impl<'a> Arguments<'a> {
     }
 }
 
-fn list_accounts(scope: &Scope) -> Result<Answer, Failure> {
+async fn list_accounts(core: &Core, scope: &Scope) -> Result<Answer, Failure> {
+    let sync = SyncReport::read(core, scope, None, None, &scope.readable()).await?;
     let accounts = scope
         .accounts
         .iter()
@@ -690,7 +693,7 @@ fn list_accounts(scope: &Scope) -> Result<Answer, Failure> {
             })
         })
         .collect::<Vec<_>>();
-    let text = if scope.accounts.is_empty() {
+    let mut text = if scope.accounts.is_empty() {
         "No email accounts are available to agents.".to_owned()
     } else {
         scope
@@ -714,11 +717,12 @@ fn list_accounts(scope: &Scope) -> Result<Answer, Failure> {
             .collect::<Vec<_>>()
             .join("\n")
     };
+    sync.add_to(&mut text);
     Ok(Answer {
         text,
         items: accounts.len(),
         changes: Changes::NONE,
-        structured: json!({ "accounts": accounts }),
+        structured: json!({ "accounts": accounts, "sync": sync.structured() }),
         account_id: None,
         folder_id: None,
     })
@@ -821,12 +825,14 @@ async fn list_messages(
     let limit = arguments.limit(20)?;
     let unread_only = arguments.boolean("unread_only")?;
     let cursor = list_cursor(arguments.string("cursor")?)?;
+    let sync = SyncReport::read_folder(core, scope, folder_id).await?;
     let page = core
         .agent_folder_messages(folder_id, scope.readable(), unread_only, cursor, limit)
         .await?;
     Ok(message_list(
         &page.messages,
         page.next_cursor.map(encode_list_cursor),
+        &sync,
         Some(folder.account_id),
         Some(folder_id),
     ))
@@ -859,6 +865,7 @@ async fn search_messages(
         .map(|folder| folder.id)
         .collect::<Vec<_>>();
     let cursor = search_cursor(arguments.string("cursor")?)?;
+    let sync = SyncReport::read(core, scope, account_id, folder_id, &folder_ids).await?;
     let page = core
         .search_messages_in_folders(
             query.to_owned(),
@@ -871,6 +878,7 @@ async fn search_messages(
     Ok(message_list(
         &page.messages,
         page.next_cursor.map(encode_search_cursor),
+        &sync,
         account_id,
         folder_id,
     ))
@@ -890,6 +898,7 @@ fn summary_is_encrypted(message: &MessageSummary) -> bool {
 fn message_list(
     messages: &[MessageSummary],
     next_cursor: Option<String>,
+    sync: &SyncReport,
     account_id: Option<i64>,
     folder_id: Option<i64>,
 ) -> Answer {
@@ -962,11 +971,16 @@ fn message_list(
             "\n\nThere are more. Pass cursor {cursor} for the next ones."
         ));
     }
+    sync.add_to(&mut text);
     Answer {
         text,
         items: listed.len(),
         changes: Changes::NONE,
-        structured: json!({ "messages": listed, "next_cursor": next_cursor }),
+        structured: json!({
+            "messages": listed,
+            "next_cursor": next_cursor,
+            "sync": sync.structured(),
+        }),
         account_id,
         folder_id,
     }

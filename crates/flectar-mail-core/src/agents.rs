@@ -25,6 +25,8 @@ const RULE_COUNT_LIMIT: Duration = Duration::from_secs(10);
 /// computer's processors busy.
 static COUNTING: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
+pub mod sync;
+
 impl Core {
     /// Messages matching `query` in any of `folder_ids`, newest first, that
     /// an agent may read when it may read the folders `readable`. See

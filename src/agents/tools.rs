@@ -72,7 +72,9 @@ pub(crate) const TOOLS: &[Tool] = &[
     Tool {
         name: "list_accounts",
         title: "List email accounts",
-        description: "The email accounts the user lets agents read, with their ids.",
+        description: "The email accounts the user lets agents read, with their ids. sync gives \
+the sync state of each: up_to_date, catching_up, not_synced, needs_sign_in, offline or waiting, \
+and history_from, the date from which Flectar Mail downloads its mail (null for all of it).",
         input_schema: no_arguments,
         effect: READS,
     },
@@ -95,7 +97,13 @@ sent, drafts or archive.",
         name: "list_messages",
         title: "List messages in a folder",
         description: "Messages in a folder, newest first: sender, subject, date, a short \
-preview and their ids. Pass the cursor from the result to get older ones.",
+preview and their ids. Pass the cursor from the result to get older ones. Only mail that \
+Flectar Mail stored is listed. Unless sync gives up_to_date for the account, the server can have \
+more. Also with up_to_date, mail older than history_from can be only on the server, and new mail \
+of folders other than the Inbox can come a little later. After the user changes what the account \
+syncs, more can be missing. \
+unread_only_on_server counts unread mail that is only on the server. Read these before you report \
+a count or say that a list is complete.",
         input_schema: list_messages,
         effect: READS,
     },
@@ -107,7 +115,12 @@ takes words and phrases in quotes, OR in capitals, parentheses, a dash to leave 
 from:, to:, subject:, filename:, has:attachment, is:unread, is:starred, after: and before: \
 with YYYY/MM/DD dates, newer_than: and older_than: with 7d, 2m or 1y, and larger: and \
 smaller: with sizes such as 5M, as in Gmail. Pass the cursor from the result to get older \
-matches.",
+matches. Only mail that Flectar Mail stored is searched. Unless sync gives up_to_date for each \
+account, the server can have more matches. Also with up_to_date, mail older than history_from, \
+and mail in folders that this device does not sync, can be only on the server, and new mail of \
+folders other than the Inbox can come a little later. After the user changes what an account \
+syncs, more can be missing. Read it before you report a count or say \
+that the matches are complete.",
         input_schema: search_messages,
         effect: READS,
     },

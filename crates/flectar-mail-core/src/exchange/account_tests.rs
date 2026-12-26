@@ -147,6 +147,19 @@ async fn started(mailbox: &Mailbox) -> Started {
     }
 }
 
+/// A complete sync with the old server tells agents nothing of the new one.
+#[tokio::test]
+async fn an_edited_account_needs_a_new_complete_sync_for_agents() {
+    let started = started(&Mailbox::new()).await;
+    let before = started.core.sync_baseline.of(started.account_id);
+    started
+        .core
+        .add_account_password(args(&started._server.url(), "s3cret"))
+        .await
+        .unwrap();
+    assert!(started.core.sync_baseline.of(started.account_id) > before);
+}
+
 impl Started {
     /// Takes `kind` on `target`, as the user does.
     async fn act(&self, kind: ActionKind, target: ActionTarget) {
