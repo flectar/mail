@@ -614,6 +614,32 @@ export component SettingsDialog inherits Rectangle {
     // so it's kept here, and a card opens on General.
     private property <int> account-tab: 0;
     changed open-account => { root.account-tab = 0; }
+    // The Accounts and the Rules page are made only while they show, and keep
+    // these for when they show again.
+    private property <length> accounts-scroll-y: 0px;
+    private property <length> rules-scroll-y: 0px;
+    // The help for a sign-in in the browser, as long as that sign-in runs.
+    private property <bool> sign-in-help-open: false;
+    private property <string> sign-in-help-address;
+    private property <bool> sign-in-help-shown: root.oauth_in_progress && root.oauth_authorization_url != "";
+    changed sign-in-help-shown => {
+        if !self.sign-in-help-shown {
+            root.sign-in-help-open = false;
+            root.sign-in-help-address = "";
+        }
+    }
+    // A name typed for an account whose field still has the focus. The field
+    // saves it as it loses the focus, which one that goes away doesn't tell.
+    private property <int> typed-name-account: -1;
+    private property <string> typed-name;
+    function save-typed-name() {
+        if root.typed-name-account >= 0 {
+            let account = root.typed-name-account;
+            root.typed-name-account = -1;
+            root.save_account_name(account, root.typed-name);
+        }
+    }
+    changed settings_tab => { root.save-typed-name(); }
     // The tab of the General page that shows. The app keeps it while
     // Settings is closed, so Settings opens on the tab last seen.
     in-out property <int> general-tab: 0;
@@ -3556,8 +3582,8 @@ export component SettingsDialog inherits Rectangle {
                         }
                     }
 
-                    rules-settings-scroll := ScrollView {
-                        visible: root.settings_tab == "Rules";
+                    if root.settings_tab == "Rules" : rules-settings-scroll := ScrollView {
+                        content-y <=> root.rules-scroll-y;
                         width: parent.width;
                         height: parent.height;
                         mouse-drag-pan-enabled: root.compact;
@@ -3799,8 +3825,8 @@ export component SettingsDialog inherits Rectangle {
                         }
                     }
 
-                    accounts-scroll := ScrollView {
-                        visible: root.settings_tab == "Accounts";
+                    if root.settings_tab == "Accounts" : accounts-scroll := ScrollView {
+                        content-y <=> root.accounts-scroll-y;
                         width: parent.width;
                         height: parent.height;
                         mouse-drag-pan-enabled: root.compact;
@@ -4022,7 +4048,9 @@ export component SettingsDialog inherits Rectangle {
                                 text-color: AppTheme.destructive-text;
                                 font-size: TypeScale.secondary;
                             }
-                            if root.oauth_in_progress && root.oauth_authorization_url != "" : OAuthBrowserHelp {
+                            if root.sign-in-help-shown : OAuthBrowserHelp {
+                                expanded <=> root.sign-in-help-open;
+                                redirect-address <=> root.sign-in-help-address;
                                 launch-failed: root.oauth_browser_error;
                                 retry => { root.retry_oauth_browser(); }
                                 copy-link => { root.copy_oauth_link(); }
@@ -4375,6 +4403,11 @@ export component SettingsDialog inherits Rectangle {
                                                 placeholder: account.default_name;
                                                 title-color: root.body-text;
                                                 description-color: root.faint-text;
+                                                edited(name) => {
+                                                    root.typed-name = name;
+                                                    root.typed-name-account = name != account.custom_name ? account.id : -1;
+                                                }
+                                                left => { root.typed-name-account = -1; }
                                                 committed(name) => { root.save_account_name(account.id, name); }
                                             }
                                             history-row := SettingsSelectRow {

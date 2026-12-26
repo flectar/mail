@@ -14,7 +14,7 @@ export component OAuthBrowserHelp inherits VerticalBox {
     callback copy-link();
     callback submit-redirect(string);
     in-out property <bool> expanded: false;
-    private property <string> redirect-address;
+    in-out property <string> redirect-address;
     // The browser of Android and iOS goes back to the app by itself, and the
     // app takes no address there.
     private property <bool> takes-address: AppIcon.platform != "android" && AppIcon.platform != "ios";
