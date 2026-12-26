@@ -680,6 +680,7 @@ impl SoftwareRenderer {
         factor: ScaleFactor,
         size: PhysicalSize,
     ) -> PhysicalRegion {
+        let mut changed = None;
         match self.repaint_buffer_type.get() {
             RepaintBufferType::NewBuffer => {
                 // NewBuffer always redraws the full screen, so skip dirty region
@@ -688,12 +689,12 @@ impl SoftwareRenderer {
                 self.partial_rendering_state.clear_cache();
             }
             RepaintBufferType::ReusedBuffer => {
-                self.partial_rendering_state.apply_dirty_region(
+                changed = Some(self.partial_rendering_state.apply_dirty_region(
                     renderer,
                     components,
                     logical_size,
                     None,
-                );
+                ));
             }
             RepaintBufferType::SwappedBuffers => {
                 let dirty_region_for_this_frame = self.partial_rendering_state.apply_dirty_region(
@@ -715,6 +716,13 @@ impl SoftwareRenderer {
             size,
             alignment,
         );
+        // The next frame may go into the other of two buffers, which misses this one. A frame
+        // without a change isn't shown, and what the one before it changed still counts.
+        if let Some(changed) = changed
+            && physical_region.iter().next().is_some()
+        {
+            self.prev_frame_dirty.set(changed);
+        }
         // A region that ends within a pixel is rounded out as well, as at a fractional scale
         // factor. Whatever else is in that pixel has to be drawn again too.
         let rounded_out = renderer.dirty_region.iter().any(|dirty_box| {

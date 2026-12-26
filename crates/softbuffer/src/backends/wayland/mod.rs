@@ -16,6 +16,7 @@ use wayland_client::{
 };
 
 mod buffer;
+mod pages;
 use buffer::WaylandBuffer;
 
 struct State;
@@ -79,7 +80,10 @@ impl<D: ?Sized> Drop for WaylandDisplayImpl<D> {
 pub struct WaylandImpl<D: ?Sized, W: ?Sized> {
     display: Arc<WaylandDisplayImpl<D>>,
     surface: Option<wl_surface::WlSurface>,
+    /// The front buffer, which holds the last frame, and the back buffer.
     buffers: Option<(WaylandBuffer, WaylandBuffer)>,
+    /// Whether the next frame is drawn into the front buffer.
+    in_front: bool,
     size: Option<(NonZeroI32, NonZeroI32)>,
 
     /// The pointer to the window object.
@@ -94,6 +98,16 @@ impl<D: HasDisplayHandle + ?Sized, W: HasWindowHandle> WaylandImpl<D, W> {
         self.surface.as_ref().unwrap()
     }
 
+    /// The buffer that the next frame is drawn into.
+    fn next_buffer(&mut self) -> &mut WaylandBuffer {
+        let (front, back) = self.buffers.as_mut().unwrap();
+        if self.in_front {
+            front
+        } else {
+            back
+        }
+    }
+
     fn present_with_damage(&mut self, damage: &[Rect]) -> Result<(), SoftBufferError> {
         let _ = self
             .display
@@ -103,12 +117,14 @@ impl<D: HasDisplayHandle + ?Sized, W: HasWindowHandle> WaylandImpl<D, W> {
             .dispatch_pending(&mut State);
 
         if let Some((front, back)) = &mut self.buffers {
-            // Swap front and back buffer
-            std::mem::swap(front, back);
+            // Swap front and back buffer, unless the frame was drawn into the front one
+            if !self.in_front {
+                std::mem::swap(front, back);
+            }
 
             front.age = 1;
             if back.age != 0 {
-                back.age += 1;
+                back.age = back.age.saturating_add(1);
             }
 
             front.attach(self.surface.as_ref().unwrap());
@@ -177,6 +193,7 @@ impl<D: HasDisplayHandle + ?Sized, W: HasWindowHandle> SurfaceInterface<D, W>
             display: display.clone(),
             surface: Some(surface),
             buffers: Default::default(),
+            in_front: true,
             size: None,
             window_handle: window,
         })
@@ -204,15 +221,17 @@ impl<D: HasDisplayHandle + ?Sized, W: HasWindowHandle> SurfaceInterface<D, W>
             .size
             .expect("Must set size of surface before calling `buffer_mut()`");
 
-        if let Some((_front, back)) = &mut self.buffers {
-            // Block if back buffer not released yet
-            if !back.released() {
+        if let Some((front, back)) = &mut self.buffers {
+            {
                 let mut event_queue = self
                     .display
                     .event_queue
                     .lock()
                     .unwrap_or_else(|x| x.into_inner());
-                while !back.released() {
+                // A release may have arrived since the last frame
+                let _ = event_queue.dispatch_pending(&mut State);
+                // Block until one of the buffers is released
+                while !front.released() && !back.released() {
                     event_queue.blocking_dispatch(&mut State).map_err(|err| {
                         SoftBufferError::PlatformError(
                             Some("Wayland dispatch failure".to_string()),
@@ -222,8 +241,19 @@ impl<D: HasDisplayHandle + ?Sized, W: HasWindowHandle> SurfaceInterface<D, W>
                 }
             }
 
-            // Resize, if buffer isn't large enough
-            back.resize(width.get(), height.get());
+            // Many compositors are done with a buffer once they made a texture of it. The front
+            // one then takes the next frame, which draws over the last one, and the back one
+            // isn't needed. The others keep the front one for as long as it is shown.
+            self.in_front = front.released();
+            if self.in_front {
+                front.resize(width.get(), height.get());
+            } else {
+                back.resize(width.get(), height.get());
+                // Copying the last frame is faster than drawing all of it again
+                if !matches!(back.age, 1 | 2) && front.has_last_frame(width.get(), height.get()) {
+                    back.copy_from(front);
+                }
+            }
         } else {
             // Allocate front and back buffer
             self.buffers = Some((
@@ -242,17 +272,34 @@ impl<D: HasDisplayHandle + ?Sized, W: HasWindowHandle> SurfaceInterface<D, W>
             ));
         };
 
-        let width = self.buffers.as_mut().unwrap().1.width;
-        let height = self.buffers.as_mut().unwrap().1.height;
-        let age = self.buffers.as_mut().unwrap().1.age;
+        let buffer = self.next_buffer();
+        let (width, height, age) = (buffer.width, buffer.height, buffer.age);
         Ok(BufferImpl {
-            stack: util::BorrowStack::new(self, |buffer| {
-                Ok(unsafe { buffer.buffers.as_mut().unwrap().1.mapped_mut() })
+            stack: util::BorrowStack::new(self, |surface| {
+                Ok(unsafe { surface.next_buffer().mapped_mut() })
             })?,
             width,
             height,
             age,
         })
+    }
+
+    #[cfg(target_os = "linux")]
+    fn release_spare_memory(&mut self) -> bool {
+        let Some((front, back)) = &mut self.buffers else {
+            return false;
+        };
+        let _ = self
+            .display
+            .event_queue
+            .lock()
+            .unwrap_or_else(|x| x.into_inner())
+            .dispatch_pending(&mut State);
+        if back.released() {
+            back.release_pages();
+        }
+        front.release_pages_past_picture();
+        !front.released()
     }
 }
 
