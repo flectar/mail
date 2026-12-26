@@ -410,7 +410,8 @@ mod tests {
         use slint::platform::software_renderer::{MinimalSoftwareWindow, RepaintBufferType};
         use std::ops::ControlFlow;
 
-        /// Presses the last control with this label, which is the open form's.
+        /// Presses the last shown control with this label, which is the open
+        /// form's. Hidden ones only measure the labels.
         fn press(app: &AppWindow, label: &str) {
             slint::platform::update_timers_and_animations();
             let window = i_slint_core::window::WindowInner::from_pub(app.window());
@@ -418,6 +419,7 @@ mod tests {
             let _ = ItemRc::new_root(window.component()).visit_descendants(|item| {
                 let named = item.accessible_string_property(AccessibleStringProperty::Label);
                 if named.as_deref() == Some(label)
+                    && item.is_visible()
                     && item
                         .supported_accessibility_actions()
                         .contains(SupportedAccessibilityAction::Default)
