@@ -373,7 +373,7 @@ impl Account {
             &self.config,
             &resources,
             None,
-            false,
+            Listed::Part,
             false,
             None,
             Arrivals::None,

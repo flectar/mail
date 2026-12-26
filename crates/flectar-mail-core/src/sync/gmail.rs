@@ -191,9 +191,6 @@ struct GmailApi {
     /// Headers the account's rules test (#238), fetched with new mail's
     /// metadata besides [`METADATA_HEADERS`].
     rule_headers: std::sync::Arc<std::sync::Mutex<Vec<String>>>,
-    /// Keeps a read of a whole thread and an upload of a draft apart. See
-    /// [`GmailApi::sharing_threads`].
-    threads: std::sync::Arc<tokio::sync::Mutex<()>>,
 }
 
 #[derive(Debug, Clone)]
@@ -229,20 +226,7 @@ impl GmailApi {
             ctx,
             account,
             rule_headers: Default::default(),
-            threads: Default::default(),
         })
-    }
-
-    /// Uses the lock `threads` of the account's other tasks. The reader
-    /// stores a thread as Gmail listed it, and deletes the messages that the
-    /// list does not have. If a draft of the thread gets its Gmail message
-    /// after Gmail made the list, the list does not have it, and the reader
-    /// deletes the draft. Thus the reader holds the lock from its request
-    /// until it stored the thread, and an upload of a draft holds it until
-    /// the draft has its new Gmail message.
-    fn sharing_threads(mut self, threads: std::sync::Arc<tokio::sync::Mutex<()>>) -> Self {
-        self.threads = threads;
-        self
     }
 
     /// Fetch the headers `names` with metadata too, as rules test them.
@@ -2477,6 +2461,52 @@ struct StoreOutcome {
     /// New mail whose rules wait for its body (#238), by provider id, to
     /// fetch now.
     waiting: Vec<String>,
+    /// Messages that weren't stored, by provider id: what is here is newer.
+    left_out: HashSet<String>,
+}
+
+/// How much of their conversations the messages to store are, and so what of
+/// these goes here because Gmail no longer lists it.
+enum Listed {
+    /// Some of the messages: nothing goes.
+    Part,
+    /// All of them, read while nothing else changed them here.
+    Whole,
+    /// All of them, read beside uploads, sends and passes. The ids are those
+    /// the conversation had here before Gmail was asked for it.
+    WholeSince(HashSet<String>),
+}
+
+impl Listed {
+    /// Whether the message `id`, whose id on Gmail is `gm_msgid`, stays
+    /// though the list doesn't have it: it came or got its id after the list
+    /// was asked for, or a save or a send of it waits.
+    fn keeps(&self, conn: &rusqlite::Connection, id: i64, gm_msgid: &str) -> Result<bool> {
+        Ok(
+            matches!(self, Self::WholeSince(before) if !before.contains(gm_msgid))
+                || repo::actions::has_pending_remote_creation(conn, id)?,
+        )
+    }
+}
+
+/// The messages here of Gmail's conversation `provider_thread_id` that it has
+/// too, with their ids there.
+fn messages_of(
+    conn: &rusqlite::Connection,
+    account_id: i64,
+    provider_thread_id: &str,
+) -> Result<Vec<(i64, String)>> {
+    let Some(thread_id) = repo::threads::by_gm_thrid(conn, account_id, provider_thread_id)? else {
+        return Ok(Vec::new());
+    };
+    let mut stmt = conn.prepare(
+        "SELECT id, gm_msgid FROM messages
+         WHERE account_id = ?1 AND thread_id = ?2 AND gm_msgid IS NOT NULL",
+    )?;
+    let rows = stmt.query_map(params![account_id, thread_id], |row| {
+        Ok((row.get(0)?, row.get(1)?))
+    })?;
+    Ok(rows.collect::<rusqlite::Result<_>>()?)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -2485,7 +2515,7 @@ async fn store_resources(
     config: &AccountConfig,
     resources: &[Value],
     generation: Option<i64>,
-    complete_threads: bool,
+    listed: Listed,
     notify_new: bool,
     notification_cutoff: Option<i64>,
     arrivals: Arrivals,
@@ -2538,6 +2568,15 @@ async fn store_resources(
                     .or_default()
                     .insert(resource.provider_id.clone());
                 let existing = repo::messages::by_gm_msgid(&tx, account_id, &resource.provider_id)?;
+                // It was here before Gmail was asked and isn't any more: it
+                // was replaced, sent or deleted meanwhile.
+                if existing.is_none()
+                    && matches!(&listed, Listed::WholeSince(before)
+                        if before.contains(&resource.provider_id))
+                {
+                    outcome.left_out.insert(resource.provider_id);
+                    continue;
+                }
                 // A queued save or send owns the whole draft, as on JMAP. This
                 // message may be its previous upload, whose subject and
                 // recipients would otherwise go out with the newest text.
@@ -2805,29 +2844,12 @@ async fn store_resources(
                 }
             }
 
-            if complete_threads {
+            if !matches!(listed, Listed::Part) {
                 for (provider_thread_id, ids) in &complete_by_thread {
-                    let local_thread =
-                        repo::threads::by_gm_thrid(&tx, account_id, provider_thread_id)?;
-                    let Some(local_thread) = local_thread else {
-                        continue;
-                    };
-                    let stale = {
-                        let mut stmt = tx.prepare(
-                            "SELECT id, gm_msgid FROM messages
-                             WHERE account_id = ?1 AND thread_id = ?2
-                               AND gm_msgid IS NOT NULL",
-                        )?;
-                        stmt.query_map(params![account_id, local_thread], |row| {
-                            Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?))
-                        })?
-                        .collect::<rusqlite::Result<Vec<_>>>()?
-                        .into_iter()
-                        .filter_map(|(id, gm)| (!ids.contains(&gm)).then_some(id))
-                        .collect::<Vec<_>>()
-                    };
-                    for id in stale {
-                        repo::messages::delete(&tx, id)?;
+                    for (id, gm_msgid) in messages_of(&tx, account_id, provider_thread_id)? {
+                        if !ids.contains(&gm_msgid) && !listed.keeps(&tx, id, &gm_msgid)? {
+                            repo::messages::delete(&tx, id)?;
+                        }
                     }
                 }
             }
@@ -2874,16 +2896,10 @@ async fn remove_provider_thread(
                 tx.commit()?;
                 return Ok(Vec::new());
             };
-            let ids = {
-                let mut stmt = tx.prepare(
-                    "SELECT id FROM messages
-                     WHERE account_id = ?1 AND thread_id = ?2 AND gm_msgid IS NOT NULL",
-                )?;
-                stmt.query_map(params![account_id, thread_id], |row| row.get(0))?
-                    .collect::<rusqlite::Result<Vec<i64>>>()?
-            };
-            for id in ids {
-                repo::messages::delete(&tx, id)?;
+            for (id, gm_msgid) in messages_of(&tx, account_id, &provider_thread_id)? {
+                if !Listed::Whole.keeps(&tx, id, &gm_msgid)? {
+                    repo::messages::delete(&tx, id)?;
+                }
             }
             repo::threads::recompute(&tx, thread_id)?;
             tx.commit()?;
@@ -3651,10 +3667,17 @@ async fn hydrate_thread(
     api: &GmailApi,
     provider_thread_id: &str,
 ) -> Result<Vec<i64>> {
-    // No upload of a draft of the thread gives it a new Gmail message until
-    // the thread as Gmail lists it now is stored (see
-    // `GmailApi::sharing_threads`). A send of a draft does not take the lock.
-    let threads = api.threads.lock().await;
+    // Uploads, sends and passes go on beside this and never wait for it, so
+    // the list can be older than what is here once it comes.
+    let account_id = config.id;
+    let thread_id = provider_thread_id.to_owned();
+    let before = ctx
+        .db
+        .read(move |conn| messages_of(conn, account_id, &thread_id))
+        .await?
+        .into_iter()
+        .map(|(_, gm_msgid)| gm_msgid)
+        .collect();
     let mut thread = api.thread(provider_thread_id, true).await?;
     let resources = thread
         .get_mut("messages")
@@ -3666,23 +3689,34 @@ async fn hydrate_thread(
             "Gmail thread returned more than {MAX_MESSAGES_PER_THREAD} messages"
         )));
     }
-    let mut touched = store_resources(
+    let stored = store_resources(
         ctx,
         config,
         &resources,
         None,
-        true,
+        Listed::WholeSince(before),
         false,
         None,
         Arrivals::None,
     )
-    .await?
-    .touched_threads;
-    drop(threads);
+    .await?;
+    let mut touched = stored.touched_threads;
     for resource in resources {
         let provider_message_id = required_string(&resource, "id")?.to_owned();
-        let body = hydrate(ctx, config, api, &resource).await?;
-        for thread_id in store_hydrated_body(ctx, config, provider_message_id, body).await? {
+        if stored.left_out.contains(&provider_message_id) {
+            continue;
+        }
+        let body = async {
+            let body = hydrate(ctx, config, api, &resource).await?;
+            store_hydrated_body(ctx, config, provider_message_id, body).await
+        };
+        let thread_ids = match body.await {
+            Ok(thread_ids) => thread_ids,
+            // Gone meanwhile, here or on Gmail. The others still come.
+            Err(CoreError::NotFound(_)) => continue,
+            Err(error) => return Err(error),
+        };
+        for thread_id in thread_ids {
             if !touched.contains(&thread_id) {
                 touched.push(thread_id);
             }
@@ -3758,7 +3792,7 @@ async fn sync_once(
             config,
             &resources,
             Some(state.generation),
-            false,
+            Listed::Part,
             true,
             Some(cutoff),
             Arrivals::SinceCaughtUp,
@@ -4037,7 +4071,7 @@ async fn read_history_threads_at(
                 config,
                 &resources,
                 None,
-                true,
+                Listed::Whole,
                 true,
                 Some(live_since),
                 Arrivals::Added(added.clone()),
@@ -4473,7 +4507,7 @@ async fn take_users_draft(
             config,
             &resources,
             None,
-            true,
+            Listed::Whole,
             false,
             None,
             Arrivals::None,
@@ -4613,6 +4647,36 @@ async fn agent_draft_replaced(
     }
 }
 
+/// Take away the other messages with the id `gm_msgid` on Gmail, which
+/// `message_id` has now: the reader can store a draft or a sent message from
+/// Gmail before the answer to its own upload comes. Returns their
+/// conversations.
+fn take_doubles(
+    conn: &rusqlite::Connection,
+    message_id: i64,
+    gm_msgid: &str,
+) -> Result<BTreeSet<i64>> {
+    let doubles = conn
+        .prepare(
+            "SELECT id, thread_id FROM messages
+             WHERE account_id = (SELECT account_id FROM messages WHERE id = ?1)
+               AND gm_msgid = ?2 AND id <> ?1",
+        )?
+        .query_map(params![message_id, gm_msgid], |row| {
+            Ok((row.get(0)?, row.get(1)?))
+        })?
+        .collect::<rusqlite::Result<Vec<(i64, Option<i64>)>>>()?;
+    let mut threads = BTreeSet::new();
+    for (id, thread_id) in doubles {
+        repo::messages::delete(conn, id)?;
+        threads.extend(thread_id);
+    }
+    for thread_id in &threads {
+        repo::threads::recompute(conn, *thread_id)?;
+    }
+    Ok(threads)
+}
+
 async fn persist_remote_draft_identity(
     ctx: &SyncCtx,
     draft_id: i64,
@@ -4621,7 +4685,7 @@ async fn persist_remote_draft_identity(
     provider_draft_id: String,
     message_id: String,
 ) -> Result<bool> {
-    let (thread_id, persisted) = ctx
+    let (thread_ids, persisted) = ctx
         .db
         .write(move |conn| {
             let tx = conn.transaction()?;
@@ -4639,8 +4703,9 @@ async fn persist_remote_draft_identity(
             )?;
             if updated == 0 {
                 tx.commit()?;
-                return Ok((None, false));
+                return Ok((Vec::new(), false));
             }
+            let mut changed = take_doubles(&tx, draft_id, &provider_message_id)?;
             if let Some(provider_thread_id) = provider_thread_id.as_deref()
                 && let Some(local_thread_id) =
                     repo::messages::get_row(&tx, draft_id)?.and_then(|row| row.thread_id)
@@ -4651,15 +4716,13 @@ async fn persist_remote_draft_identity(
                     params![local_thread_id, provider_thread_id],
                 )?;
             }
-            let thread_id = repo::messages::get_row(&tx, draft_id)?.and_then(|row| row.thread_id);
+            changed.extend(repo::messages::get_row(&tx, draft_id)?.and_then(|row| row.thread_id));
             tx.commit()?;
-            Ok((thread_id, true))
+            Ok((Vec::from_iter(changed), true))
         })
         .await?;
-    if let Some(thread_id) = thread_id {
-        ctx.bus.emit(CoreEvent::MailUpdated {
-            thread_ids: vec![thread_id],
-        });
+    if !thread_ids.is_empty() {
+        ctx.bus.emit(CoreEvent::MailUpdated { thread_ids });
     }
     Ok(persisted)
 }
@@ -4852,7 +4915,7 @@ async fn finalize_sent_draft(
     let account_id = config.id;
     let message_id = message_id.trim_matches(['<', '>']).to_owned();
     let sent_at = now_ms();
-    let (thread_id, staged_paths, draft_copies) = ctx
+    let (thread_ids, staged_paths, draft_copies) = ctx
         .db
         .write(move |conn| {
             let tx = conn.transaction()?;
@@ -4888,6 +4951,7 @@ async fn finalize_sent_draft(
                     sent_at,
                 ],
             )?;
+            let mut changed = take_doubles(&tx, draft_id, &provider_message_id)?;
             repo::gmail::set_message_folders(&tx, draft_id, &[sent_folder, all_folder])?;
             tx.execute(
                 "DELETE FROM drafts_meta WHERE message_id = ?1",
@@ -4928,7 +4992,8 @@ async fn finalize_sent_draft(
             repo::search::index_message(&tx, draft_id)?;
             repo::contacts::record_sent_recipients(&tx, account_id, draft_id, sent_at)?;
             tx.commit()?;
-            Ok((thread_id, staged_paths, draft_copies))
+            changed.extend(thread_id);
+            Ok((Vec::from_iter(changed), staged_paths, draft_copies))
         })
         .await?;
     for path in staged_paths {
@@ -4951,10 +5016,8 @@ async fn finalize_sent_draft(
             }
         }
     }
-    if let Some(thread_id) = thread_id {
-        ctx.bus.emit(CoreEvent::MailUpdated {
-            thread_ids: vec![thread_id],
-        });
+    if !thread_ids.is_empty() {
+        ctx.bus.emit(CoreEvent::MailUpdated { thread_ids });
     }
     Ok(())
 }
@@ -5060,7 +5123,6 @@ async fn apply_action(
                 .as_i64()
                 .or(action.message_id)
                 .ok_or_else(|| CoreError::Other("draft save omitted draftId".into()))?;
-            let _threads = api.threads.lock().await;
             return save_remote_draft(ctx, config, api, draft_id).await;
         }
         "delete_draft" => {
@@ -5551,8 +5613,6 @@ pub(super) fn spawn(
     let (signed_in_tx, signed_in_rx) = watch::channel(false);
     // One waiting signal stands for every newer one.
     let (signal_tx, signal_rx) = mpsc::channel(1);
-    let threads = std::sync::Arc::<tokio::sync::Mutex<()>>::default();
-    let reader_threads = threads.clone();
     vec![
         // Bodies downloaded ahead of time, so opening mail doesn't wait.
         crate::net::timeouts::spawn(prefetch::run(
@@ -5576,11 +5636,9 @@ pub(super) fn spawn(
                 signal: signal_rx,
                 send: send_rx,
             };
-            run_actor(actor_ctx, actor_config, rx, settings_rx, wakes, threads).await
+            run_actor(actor_ctx, actor_config, rx, settings_rx, wakes).await
         }),
-        crate::net::timeouts::spawn(async move {
-            run_reader(ctx, config, body_rx, reader_threads).await
-        }),
+        crate::net::timeouts::spawn(async move { run_reader(ctx, config, body_rx).await }),
     ]
 }
 
@@ -5625,13 +5683,12 @@ async fn run_actor(
     mut rx: mpsc::Receiver<SyncCmd>,
     mut settings_rx: watch::Receiver<AccountSettings>,
     mut wakes: Wakes,
-    threads: std::sync::Arc<tokio::sync::Mutex<()>>,
 ) {
     let account_id = config.id;
     debug_assert_eq!(config.provider, Provider::Gmail);
     debug_assert_eq!(config.auth_kind, AuthKind::Oauth2);
     let api = match GmailApi::new(ctx.clone(), config.clone()) {
-        Ok(api) => api.sharing_threads(threads),
+        Ok(api) => api,
         Err(error) => {
             tracing::error!(account_id, %error, "could not create Gmail provider");
             set_state_error(&ctx, account_id, "offline", &error.to_string()).await;
@@ -5924,15 +5981,10 @@ async fn answer_reader_command(
     }
 }
 
-async fn run_reader(
-    ctx: SyncCtx,
-    config: AccountConfig,
-    mut rx: mpsc::Receiver<PriorityFetchCmd>,
-    threads: std::sync::Arc<tokio::sync::Mutex<()>>,
-) {
+async fn run_reader(ctx: SyncCtx, config: AccountConfig, mut rx: mpsc::Receiver<PriorityFetchCmd>) {
     let account_id = config.id;
     let api = match GmailApi::new(ctx.clone(), config.clone()) {
-        Ok(api) => api.sharing_threads(threads),
+        Ok(api) => api,
         Err(error) => {
             tracing::error!(account_id, %error, "could not create Gmail reader");
             return;
@@ -6145,7 +6197,7 @@ async fn search_server(
             config,
             &resources,
             None,
-            false,
+            Listed::Part,
             false,
             None,
             Arrivals::None,
@@ -6433,7 +6485,7 @@ mod tests {
             config,
             std::slice::from_ref(resource),
             None,
-            true,
+            Listed::Whole,
             false,
             None,
             Arrivals::None,
@@ -6672,7 +6724,7 @@ mod tests {
                 &config,
                 std::slice::from_ref(&uploaded),
                 Some(generation),
-                false,
+                Listed::Part,
                 false,
                 None,
                 Arrivals::None,
@@ -6832,7 +6884,7 @@ mod tests {
             &config,
             &[uploaded],
             None,
-            false,
+            Listed::Part,
             false,
             None,
             Arrivals::None,
@@ -7091,7 +7143,7 @@ mod tests {
             &config,
             &resources,
             None,
-            false,
+            Listed::Part,
             true,
             None,
             Arrivals::None,
@@ -7174,7 +7226,7 @@ mod tests {
             &config,
             &resources,
             None,
-            false,
+            Listed::Part,
             true,
             None,
             Arrivals::None,
@@ -7241,7 +7293,7 @@ mod tests {
             &config,
             &resources,
             None,
-            true,
+            Listed::Whole,
             true,
             None,
             Arrivals::Added(["new".to_owned()].into()),
@@ -7338,7 +7390,7 @@ mod tests {
                 &config,
                 &resources,
                 None,
-                true,
+                Listed::Whole,
                 true,
                 None,
                 Arrivals::Added([added.to_owned()].into()),
@@ -7404,7 +7456,7 @@ mod tests {
                 &config,
                 &resources,
                 None,
-                false,
+                Listed::Part,
                 false,
                 None,
                 Arrivals::None,
@@ -7486,7 +7538,7 @@ mod tests {
             &config,
             &[resource("list"), resource("note")],
             None,
-            true,
+            Listed::Whole,
             true,
             None,
             Arrivals::Added(["list".to_owned(), "note".to_owned()].into()),
@@ -7895,7 +7947,7 @@ mod returned_receipt_tests {
             &config,
             &resources,
             None,
-            false,
+            Listed::Part,
             true,
             None,
             Arrivals::None,
@@ -7909,7 +7961,7 @@ mod returned_receipt_tests {
             &config,
             &resources,
             None,
-            false,
+            Listed::Part,
             true,
             None,
             Arrivals::None,
@@ -7943,7 +7995,7 @@ mod returned_receipt_tests {
             &config,
             std::slice::from_ref(&resource),
             None,
-            false,
+            Listed::Part,
             false,
             None,
             Arrivals::None,
@@ -8213,7 +8265,7 @@ mod search_tests {
             &config,
             &[found("m2")],
             None,
-            false,
+            Listed::Part,
             false,
             None,
             Arrivals::None,
@@ -8878,7 +8930,7 @@ mod forwarded_message_tests {
             &config,
             std::slice::from_ref(&resource),
             None,
-            false,
+            Listed::Part,
             false,
             None,
             Arrivals::None,
@@ -9202,7 +9254,7 @@ mod body_retry_tests {
             tx.send(PriorityFetchCmd::Body(*id)).await.unwrap();
         }
         drop(tx);
-        run_reader(ctx.clone(), config.clone(), rx, Default::default()).await;
+        run_reader(ctx.clone(), config.clone(), rx).await;
     }
 
     /// A body Gmail couldn't send, here for want of a sign-in, is released,
