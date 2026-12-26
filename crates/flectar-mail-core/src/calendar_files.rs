@@ -10,7 +10,7 @@ use crate::Core;
 use crate::caldav::push::build_put_body;
 use crate::calendar::collection::{self, CalendarFile};
 use crate::calendar::{IcsEvent, lone_occurrence};
-use crate::db::repo;
+use crate::db::repo::{self, calendar::shows_beside_outlook};
 use crate::error::{CoreError, Result};
 use crate::events::CoreEvent;
 use crate::graphcal::{series_uid, takes_copy};
@@ -233,15 +233,20 @@ fn import(
         let account_id = takes.map_or(0, |calendar| calendar.account_id);
         let calendar_id = takes.map(|calendar| calendar.id);
         // An event known from mail counts, but not one the user removed,
-        // which only a mark is left of.
+        // which only a mark is left of, or one that shows from Outlook alone.
         let known = match there {
             Some(there) => Some(there),
             None => tx
                 .query_row(
-                    "SELECT id, deleted, is_local AND message_id IS NULL FROM calendar_events
-                     WHERE account_id = ?1 AND ical_uid = ?2
-                       AND (calendar_id = ?3 OR (calendar_id IS NULL AND deleted = 0))
-                     ORDER BY deleted LIMIT 1",
+                    concat!(
+                        "SELECT id, deleted, is_local AND message_id IS NULL
+                         FROM calendar_events
+                         WHERE account_id = ?1 AND ical_uid = ?2
+                           AND (calendar_id = ?3 OR (calendar_id IS NULL AND deleted = 0))
+                           AND ",
+                        shows_beside_outlook!(),
+                        " ORDER BY deleted LIMIT 1"
+                    ),
                     params![account_id, event.uid, calendar_id],
                     known,
                 )
@@ -254,10 +259,15 @@ fn import(
             let has_series = match in_outlook.as_ref().and_then(|there| there.of_uid(series)) {
                 Some((_, deleted, _)) => !deleted,
                 None => tx.query_row(
-                    "SELECT EXISTS (
-                       SELECT 1 FROM calendar_events
-                       WHERE account_id = ?1 AND ical_uid = ?2 AND deleted = 0
-                         AND (calendar_id = ?3 OR calendar_id IS NULL))",
+                    concat!(
+                        "SELECT EXISTS (
+                           SELECT 1 FROM calendar_events
+                           WHERE account_id = ?1 AND ical_uid = ?2 AND deleted = 0
+                             AND (calendar_id = ?3 OR calendar_id IS NULL)
+                             AND ",
+                        shows_beside_outlook!(),
+                        ")"
+                    ),
                     params![account_id, series, calendar_id],
                     |row| row.get(0),
                 )?,
@@ -358,19 +368,21 @@ fn exported(conn: &Connection, calendar_id: Option<i64>) -> Result<Option<String
     // Outlook lists the occurrences of a series beside it. An invitation
     // from mail that waits for an answer isn't in the calendar yet.
     let ids = conn
-        .prepare(
-            "SELECT id FROM calendar_events event
+        .prepare(concat!(
+            "SELECT id FROM calendar_events
              WHERE calendar_id IS ?1 AND deleted = 0
                AND COALESCE(status, '') <> 'CANCELLED'
                AND CASE WHEN calendar_id IS NULL AND is_local = 0
                         THEN COALESCE(rsvp_status, 'NEEDS-ACTION')
                         ELSE COALESCE(rsvp_status, '') END <> 'NEEDS-ACTION'
                AND NOT EXISTS(SELECT 1 FROM calendar_events series
-                              WHERE series.calendar_id = event.calendar_id
-                                AND series.caldav_href = event.series_master_id
+                              WHERE series.calendar_id = calendar_events.calendar_id
+                                AND series.caldav_href = calendar_events.series_master_id
                                 AND series.rrule IS NOT NULL AND series.deleted = 0)
-             ORDER BY starts_at, id",
-        )?
+               AND ",
+            shows_beside_outlook!(),
+            " ORDER BY starts_at, id"
+        ))?
         .query_map([calendar_id], |row| row.get(0))?
         .collect::<rusqlite::Result<Vec<i64>>>()?;
     let mut events = Vec::with_capacity(ids.len());
@@ -777,5 +789,60 @@ END:VEVENT\r\nEND:VCALENDAR\r\n";
         };
         assert_eq!(uids(None), ["made-here", "accepted"]);
         assert_eq!(uids(Some(work)), ["from-the-server"]);
+    }
+
+    /// The invitation to the series of [`EXPORT`] as mail left it, once
+    /// Outlook held the series.
+    fn invitation_outlook_held(conn: &Connection) {
+        conn.execute(
+            "INSERT INTO calendar_events
+                (account_id, message_id, ical_uid, starts_at, rrule, rsvp_status,
+                 series_master_id)
+             VALUES (1, 80, 'planning@example.com', 1000, 'FREQ=WEEKLY', 'ACCEPTED', 'master')",
+            [],
+        )
+        .unwrap();
+    }
+
+    /// Outlook no longer has the series, so it shows nowhere, and importing
+    /// it adds it.
+    #[test]
+    fn a_series_gone_from_outlook_can_be_imported() {
+        let mut conn = testutil::calendar_conn();
+        let outlook = calendar(&conn, CalendarConnectionKind::Microsoft);
+        invitation_outlook_held(&conn);
+        let (series, _) = EXPORT.split_once("END:VEVENT\r\n").unwrap();
+        let series = format!("{series}END:VEVENT\r\nEND:VCALENDAR\r\n");
+        let file = collection::read(series.as_bytes());
+        assert_eq!(import(&mut conn, Some(outlook), &file).unwrap().1.len(), 1);
+        assert!(
+            import(&mut conn, Some(outlook), &file)
+                .unwrap()
+                .1
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn an_occurrence_of_a_series_gone_from_outlook_can_be_imported() {
+        let mut conn = testutil::calendar_conn();
+        let outlook = calendar(&conn, CalendarConnectionKind::Microsoft);
+        invitation_outlook_held(&conn);
+        let (from, _) = EXPORT.split_once("BEGIN:VEVENT").unwrap();
+        let (_, changed) = EXPORT.split_once("END:VEVENT\r\n").unwrap();
+        let (changed, _) = changed.split_once("BEGIN:VEVENT\r\nUID:trip").unwrap();
+        let file = collection::read(format!("{from}{changed}END:VCALENDAR\r\n").as_bytes());
+        assert_eq!(import(&mut conn, Some(outlook), &file).unwrap().1.len(), 1);
+    }
+
+    /// What shows from Outlook alone isn't among the events on this device.
+    #[test]
+    fn an_export_leaves_out_an_invitation_that_shows_from_outlook() {
+        let conn = testutil::calendar_conn();
+        invitation_outlook_held(&conn);
+        let file = exported(&conn, None).unwrap().unwrap();
+        assert!(file.contains("UID:planning@example.com"), "{file}");
+        calendar(&conn, CalendarConnectionKind::Microsoft);
+        assert_eq!(exported(&conn, None).unwrap(), None);
     }
 }

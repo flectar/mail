@@ -53,6 +53,7 @@ macro_rules! shows_beside_outlook {
           ))"
     };
 }
+pub(crate) use shows_beside_outlook;
 
 fn from_row(row: &Row) -> rusqlite::Result<CalendarEvent> {
     let attendees_json: Option<String> = row.get("attendees_json")?;
