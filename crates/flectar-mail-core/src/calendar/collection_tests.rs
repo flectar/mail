@@ -244,6 +244,11 @@ fn copies_that_grow_far_beyond_the_file_are_too_large() {
     let size = file.events.iter().map(|(_, copy)| copy.len()).sum();
     assert!(read_within(LEAGUE.as_bytes(), size).is_some());
     assert!(read_within(LEAGUE.as_bytes(), size - 1).is_none());
+    // Nor may those be that say nothing a calendar can keep.
+    let broken = LEAGUE.replace("DTSTART;", "X-START;");
+    let file = read(broken.as_bytes());
+    assert_eq!((file.events.len(), file.unreadable), (0, 3));
+    assert!(read_within(broken.as_bytes(), 300).is_none());
 }
 
 /// It moves the dates after it too, which this app would leave.

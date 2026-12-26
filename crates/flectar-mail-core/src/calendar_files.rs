@@ -8,12 +8,12 @@ use rusqlite::{Connection, OptionalExtension, params};
 
 use crate::Core;
 use crate::caldav::push::build_put_body;
-use crate::calendar::IcsEvent;
 use crate::calendar::collection::{self, CalendarFile};
+use crate::calendar::{IcsEvent, lone_occurrence};
 use crate::db::repo;
 use crate::error::{CoreError, Result};
 use crate::events::CoreEvent;
-use crate::graphcal::takes_copy;
+use crate::graphcal::{series_uid, takes_copy};
 use crate::models::{Calendar, CalendarConnectionKind, EventImport, EventImportPreview};
 
 pub const MAX_FILE_BYTES: usize = 32 * 1024 * 1024;
@@ -122,36 +122,55 @@ fn known(row: &rusqlite::Row<'_>) -> rusqlite::Result<Known> {
 /// they last whole days.
 type Single = (String, i64, i64, bool);
 
-/// The events of the Outlook calendar `calendar_id` that a file may have
+/// The events of an Outlook calendar that a file may have, most of them
 /// under another UID: Outlook gives each new one a UID of its own.
+#[derive(Default)]
 struct InOutlook {
-    calendar_id: i64,
+    /// Those with the UID of one in the file, as their own or their series'.
+    by_uid: HashMap<String, Known>,
     singles: HashMap<Single, Vec<Known>>,
 }
 
 impl InOutlook {
     fn of(conn: &Connection, calendar_id: i64, file: &CalendarFile) -> Result<Self> {
-        let uids: HashSet<&str> = file.events.iter().map(|(ev, _)| ev.uid.as_str()).collect();
-        let mut singles: HashMap<Single, Vec<Known>> = HashMap::new();
+        let mut uids: HashSet<Cow<'_, str>> = HashSet::new();
+        for (event, copy) in &file.events {
+            let series = series_of(event, copy).unwrap_or(&event.uid);
+            uids.insert(series.into());
+            uids.insert(series_uid(series).into());
+            uids.insert(event.uid.as_str().into());
+        }
+        let mut events = Self::default();
+        // Those that aren't deleted last, as they count before the others.
         let mut statement = conn.prepare(
-            "SELECT id, deleted, is_local AND message_id IS NULL, ical_uid,
-                    COALESCE(summary, ''), starts_at, ends_at, all_day
-             FROM calendar_events
-             WHERE calendar_id = ?1 AND rrule IS NULL AND series_master_id IS NULL
-               AND (deleted = 0 OR (is_local = 1 AND message_id IS NULL))
-             ORDER BY deleted DESC",
+            "SELECT id, deleted, is_local AND message_id IS NULL, ical_uid, series_uid,
+                    COALESCE(summary, ''), starts_at, ends_at, all_day,
+                    rrule IS NULL AND series_master_id IS NULL
+                      AND (deleted = 0 OR (is_local = 1 AND message_id IS NULL))
+             FROM calendar_events WHERE calendar_id = ?1 ORDER BY deleted DESC",
         )?;
         let mut rows = statement.query([calendar_id])?;
         while let Some(row) = rows.next()? {
-            if !uids.contains(row.get::<_, String>(3)?.as_str()) {
-                let single = Self::single(row.get(4)?, row.get(5)?, row.get(6)?, row.get(7)?);
-                singles.entry(single).or_default().push(known(row)?);
+            let known = known(row)?;
+            let uid: String = row.get(3)?;
+            let named = uids.contains(uid.as_str());
+            for uid in [Some(uid), row.get(4)?].into_iter().flatten() {
+                if uids.contains(uid.as_str()) {
+                    events.by_uid.insert(uid, known);
+                }
+            }
+            if !named && row.get(9)? {
+                let single = Self::single(row.get(5)?, row.get(6)?, row.get(7)?, row.get(8)?);
+                events.singles.entry(single).or_default().push(known);
             }
         }
-        Ok(Self {
-            calendar_id,
-            singles,
-        })
+        Ok(events)
+    }
+
+    /// The event or series of that UID, or an occurrence of it.
+    fn of_uid(&self, uid: &str) -> Option<Known> {
+        let known = self.by_uid.get(uid);
+        known.or_else(|| self.by_uid.get(&series_uid(uid))).copied()
     }
 
     /// One without an end gets one in Outlook, as [`crate::graphcal`] says.
@@ -161,22 +180,10 @@ impl InOutlook {
     }
 
     /// The event here that `event` is, which counts for one of the file.
-    fn take(&mut self, conn: &Connection, event: &IcsEvent) -> Result<Option<Known>> {
-        let by_uid = conn
-            .query_row(
-                "SELECT id, deleted, is_local AND message_id IS NULL FROM calendar_events
-                 WHERE calendar_id = ?1 AND (ical_uid = ?2 OR series_uid = ?3)
-                 ORDER BY deleted LIMIT 1",
-                params![
-                    self.calendar_id,
-                    event.uid,
-                    crate::graphcal::series_uid(&event.uid)
-                ],
-                known,
-            )
-            .optional()?;
+    fn take(&mut self, event: &IcsEvent) -> Option<Known> {
+        let by_uid = self.of_uid(&event.uid);
         if by_uid.is_some() || event.rrule.is_some() {
-            return Ok(by_uid);
+            return by_uid;
         }
         let single = Self::single(
             event.summary.clone().unwrap_or_default(),
@@ -184,8 +191,15 @@ impl InOutlook {
             event.ends_at_ms,
             event.all_day,
         );
-        Ok(self.singles.get_mut(&single).and_then(Vec::pop))
+        self.singles.get_mut(&single).and_then(Vec::pop)
     }
+}
+
+/// The UID of the series that `event` is one occurrence of, when a file has
+/// it without that.
+fn series_of<'a>(event: &'a IcsEvent, copy: &str) -> Option<&'a str> {
+    let (series, _) = lone_occurrence::parts(&event.uid)?;
+    lone_occurrence::Kept::of(&event.uid, copy).map(|_| series)
 }
 
 /// The account the events went to, and those that are new there.
@@ -210,10 +224,7 @@ fn import(
     let mut added = Vec::new();
     let mut goes_up = None;
     for (event, copy) in &file.events {
-        let there = match &mut in_outlook {
-            Some(outlook) => outlook.take(&tx, event)?,
-            None => None,
-        };
+        let there = in_outlook.as_mut().and_then(|outlook| outlook.take(event));
         let takes = calendar.as_ref().filter(|_| {
             in_outlook.is_none()
                 || there.is_some()
@@ -236,6 +247,25 @@ fn import(
                 )
                 .optional()?,
         };
+        // The series there has the occurrence already.
+        if known.is_none()
+            && let Some(series) = series_of(event, copy)
+        {
+            let has_series = match in_outlook.as_ref().and_then(|there| there.of_uid(series)) {
+                Some((_, deleted, _)) => !deleted,
+                None => tx.query_row(
+                    "SELECT EXISTS (
+                       SELECT 1 FROM calendar_events
+                       WHERE account_id = ?1 AND ical_uid = ?2 AND deleted = 0
+                         AND (calendar_id = ?3 OR calendar_id IS NULL))",
+                    params![account_id, series, calendar_id],
+                    |row| row.get(0),
+                )?,
+            };
+            if has_series {
+                continue;
+            }
+        }
         let id = match known {
             // Its import was taken back, which its server hasn't heard yet.
             Some((id, true, true)) => {
@@ -649,6 +679,45 @@ END:VEVENT\r\nEND:VCALENDAR\r\n";
                 .1
                 .is_empty()
         );
+    }
+
+    /// A file may have one date of a series alone, which shows in the series
+    /// where the calendar has that.
+    #[test]
+    fn an_occurrence_of_a_series_that_is_there_is_not_added() {
+        let whole = collection::read(EXPORT.as_bytes());
+        let (from, _) = EXPORT.split_once("BEGIN:VEVENT").unwrap();
+        let (_, changed) = EXPORT.split_once("END:VEVENT\r\n").unwrap();
+        let (changed, _) = changed.split_once("BEGIN:VEVENT\r\nUID:trip").unwrap();
+        let alone = collection::read(format!("{from}{changed}END:VCALENDAR\r\n").as_bytes());
+        assert_eq!((alone.events.len(), alone.unreadable), (1, 0));
+        for kind in [
+            None,
+            Some(CalendarConnectionKind::Generic),
+            Some(CalendarConnectionKind::Microsoft),
+        ] {
+            let mut conn = testutil::calendar_conn();
+            let work = kind.map(|kind| calendar(&conn, kind));
+            assert_eq!(import(&mut conn, work, &alone).unwrap().1.len(), 1);
+            assert!(import(&mut conn, work, &alone).unwrap().1.is_empty());
+
+            let mut conn = testutil::calendar_conn();
+            let work = kind.map(|kind| calendar(&conn, kind));
+            if kind == Some(CalendarConnectionKind::Microsoft) {
+                // Outlook has the series as its occurrences.
+                let (trip, _) = &whole.events[1];
+                let mut occurrence = trip.clone();
+                occurrence.uid = "graph-1".into();
+                let id = work.unwrap();
+                repo::calendar::upsert_remote(&conn, 1, id, "graph-1", "e", "", &occurrence)
+                    .unwrap();
+                let series = "planning@example.com";
+                repo::calendar::set_series_master(&conn, id, "graph-1", "master", series).unwrap();
+            } else {
+                import(&mut conn, work, &whole).unwrap();
+            }
+            assert!(import(&mut conn, work, &alone).unwrap().1.is_empty());
+        }
     }
 
     /// The file's own reminders go up rather than the default ones, which an
