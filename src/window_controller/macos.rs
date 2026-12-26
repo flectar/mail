@@ -87,11 +87,18 @@ pub(super) fn set_dock_icon_visible(visible: bool) {
     if app.activationPolicy() == desired {
         return;
     }
+    if !visible && app.isActive() {
+        // Without a window the app would stay the active one, and what the
+        // user types next would go nowhere. Hiding it hands the keys to the
+        // app behind it.
+        app.hide(None);
+    }
     if !app.setActivationPolicy(desired) {
         tracing::warn!(visible, "macOS did not change the Dock icon");
         return;
     }
     if visible {
+        app.unhideWithoutActivation();
         // When macOS recreates the Dock tile on `Accessory -> Regular`,
         // the Dock drops the custom app icon and unread badge even though
         // AppKit still holds them in-process. Re-apply the chosen icon,
