@@ -11628,17 +11628,15 @@ impl Core {
                 "There is no email address to save.".into(),
             ));
         }
+        // Asked of the name as it was written, before it is tidied.
+        let named = link_safety::names_a_person(name);
         // The sender of the message wrote the name: it is kept on one line,
         // without controls, and no longer than a sender name may be.
         let name = mime::collapse_whitespace(
             &mime::without_bidi_controls(name).replace(char::is_control, " "),
             Some(sender_identities::MAX_DISPLAY_NAME_CHARS),
         );
-        // A name that reads as an address, or shows nothing, is no name.
-        let invisible = |c: char| c.is_whitespace() || mailto::is_invisible_format(c);
-        let name = Some(name)
-            .filter(|name| !link_safety::reads_as_address(name) && !name.chars().all(invisible))
-            .unwrap_or_default();
+        let name = if named { name } else { String::new() };
         let (saved, added, uploads) = self
             .db
             .write(move |conn| {
@@ -31724,6 +31722,7 @@ mod sender_contact_tests {
         for name in [
             "billing@trusted.example",
             "Support <billing＠trusted.example>",
+            "billing\u{200a}@\u{200a}trusted",
         ] {
             let address = format!("person{}@sender.example", name.len());
             let saved = core
