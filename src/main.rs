@@ -6629,12 +6629,16 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
                     calendar,
                     contacts,
                     jmap_contacts,
+                    answers_choice,
                 } => {
                     let mut state = startup_state.borrow_mut();
                     state.calendar_connections = calendar;
                     state.carddav_connections = contacts;
                     state.jmap_contacts = jmap_contacts;
                     drop(state);
+                    if answers_choice {
+                        account_controller::renew_account_rows(&app);
+                    }
                     refresh_connected_accounts(&app, &startup_state);
                 }
             }
@@ -6681,6 +6685,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
                         calendar,
                         contacts,
                         jmap_contacts,
+                        answers_choice: false,
                     })
                     .await;
             }
@@ -6776,6 +6781,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
                         calendar: calendar.unwrap_or_default(),
                         contacts: contacts.unwrap_or_default(),
                         jmap_contacts: jmap_contacts.unwrap_or_default(),
+                        answers_choice: false,
                     })
                     .await;
             });
@@ -7088,6 +7094,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
                     .is_some_and(|core| core.account_revision() == snapshot.revision)
             }) {
                 ui_task_state.borrow_mut().using_core = true;
+                account_controller::renew_account_rows(&app);
                 update_connected_accounts(
                     &app,
                     &ui_task_state,
@@ -7131,6 +7138,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
                 refresh_account_rows = true;
             }
             if refresh_account_rows {
+                account_controller::renew_account_rows(&app);
                 refresh_connected_accounts(&app, &ui_task_state);
             }
             if update.clear_account_form {
@@ -10516,7 +10524,8 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
 }
 
 /// Sends what Settings shows of the accounts' calendar and contacts
-/// servers, read again. A failed read keeps what it shows.
+/// servers, read again, as the answer to a choice about JMAP contacts that
+/// was saved or refused. A failed read keeps what it shows.
 async fn send_contact_connections(core: &CoreMailSource, updates: &UiSender<StartupUpdate>) {
     let (calendar, contacts, jmap_contacts) = tokio::join!(
         core.load_calendar_connections(),
@@ -10529,6 +10538,7 @@ async fn send_contact_connections(core: &CoreMailSource, updates: &UiSender<Star
                 calendar,
                 contacts,
                 jmap_contacts,
+                answers_choice: true,
             })
             .await;
     }
