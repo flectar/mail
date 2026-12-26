@@ -382,9 +382,10 @@ handled (and asserted) in the script, do not "simplify" them away:
   Kit decodes the picture off the UI thread, to at most 3200 pixels on the
   longer side, so every format the device reads works, HEIC included. The
   page hands the pixels to the NAPI `findQrCode` hook, and `rqrr` looks for
-  the code on a thread of its own, at half, full and double size in turn. The photo is written to the app's cache
-  and removed after decoding, or at the next start when the app stopped in
-  between. A picture from the gallery isn't copied.
+  the code on a thread of its own, at half, full and double size in turn. The
+  photo is written to the app's cache and removed after decoding, or at the
+  next start when the app stopped in between. A picture from the gallery isn't
+  copied.
 - **Spell checking**: OpenHarmony has no system spell-checking service for
   third-party apps, so the app bundles the `en_US` Hunspell dictionary from
   `resources/spelling/en_US` and checks with `flectar-spell`. The host names

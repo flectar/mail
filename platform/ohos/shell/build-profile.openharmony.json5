@@ -2,9 +2,9 @@
   app: {
     products: [
       {
-        // OpenHarmony has no HMS: Scan Kit is unavailable and Sync pairs
-        // through codes and displayed QR codes. build-hap.sh copies this
-        // profile over build-profile.json5 for SCAN_KIT=openharmony.
+        // OpenHarmony has no HMS, and so no Scan Kit: Sync looks for QR
+        // codes in a photo or a picture. build-hap.sh copies this profile
+        // over build-profile.json5 for SCAN_KIT=openharmony.
         name: 'default',
         compileSdkVersion: '26.0.0',
         compatibleSdkVersion: '18',
