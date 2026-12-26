@@ -1892,7 +1892,7 @@ async fn last_seen(ctx: &SyncCtx, folder_id: i64) -> i64 {
 }
 
 /// The UIDs of the folder's stored messages, in order.
-async fn stored_uids(ctx: &SyncCtx, folder_id: i64) -> Vec<i64> {
+pub(super) async fn stored_uids(ctx: &SyncCtx, folder_id: i64) -> Vec<i64> {
     let mut uids: Vec<i64> = ctx
         .db
         .read(move |conn| repo::messages::uids_in_folder(conn, folder_id))
@@ -2175,6 +2175,7 @@ async fn new_inbox_mail_the_ledger_fetches_again_is_sorted_and_notifies() {
         uid_validity: Some(7),
         first_live_uid: 43,
         removals_due: false,
+        messages: None,
     });
 
     let synced = sync_folder(
@@ -2294,6 +2295,7 @@ async fn new_inbox_mail_in_the_ledger_comes_with_the_next_check() {
         uid_validity: Some(7),
         first_live_uid: 43,
         removals_due: false,
+        messages: None,
     });
     let mode = |cycle| CycleMode {
         started: now_ms(),
@@ -5672,6 +5674,26 @@ impl ShelvedAccount {
         panic!("the check never ends");
     }
 
+    /// What calls for another sync before the wait for new mail.
+    async fn difference(&mut self) -> Option<Difference> {
+        let inbox = self
+            .ctx
+            .db
+            .read({
+                let account_id = self.config.id;
+                move |conn| repo::folders::by_role(conn, account_id, roles::INBOX)
+            })
+            .await
+            .unwrap()
+            .unwrap();
+        let messages = self.baseline.and_then(|baseline| baseline.messages);
+        let session = self.session.as_mut().unwrap();
+        before_waiting(session, &inbox, messages, None)
+            .await
+            .unwrap()
+            .0
+    }
+
     /// Closes the app and starts it again.
     fn restart(&mut self) {
         self.session = None;
@@ -5768,6 +5790,55 @@ impl ShelvedAccount {
             .await
             .unwrap()
     }
+}
+
+/// The app takes the message out of the Inbox itself, after the Inbox's sync.
+#[tokio::test]
+async fn mail_the_app_moved_away_makes_no_difference_before_the_wait() {
+    let mut account = ShelvedAccount::new(&[("Junk", Some(roles::SPAM))]).await;
+    account.server().put("INBOX", "first", "");
+    account.check().await.unwrap();
+    assert_eq!(account.difference().await, None);
+
+    account
+        .ctx
+        .db
+        .write(|conn| repo::blocked::block(conn, "sender@example.test", 0))
+        .await
+        .unwrap();
+    account.server().put("INBOX", "second", "");
+    account.check().await.unwrap();
+    assert_eq!(account.server().folder("INBOX").3.len(), 1);
+    assert_eq!(account.difference().await, None);
+}
+
+/// The Inbox has older mail on the server than the app keeps.
+#[tokio::test]
+async fn older_mail_the_app_leaves_out_makes_no_difference_before_the_wait() {
+    let mut account = ShelvedAccount::new(&[]).await;
+    for name in ["first", "second", "third"] {
+        account.server().put("INBOX", name, "");
+    }
+    let account_id = account.config.id;
+    account
+        .ctx
+        .db
+        .write(move |conn| {
+            let inbox = repo::folders::by_role(conn, account_id, roles::INBOX)?.unwrap();
+            repo::folders::set_last_seen_uid(conn, inbox.id, 2)?;
+            repo::folders::set_backfill(conn, inbox.id, Some(3), true)
+        })
+        .await
+        .unwrap();
+    account.check().await.unwrap();
+    let shown = account.shown().await;
+    assert_eq!(shown.len(), 1);
+    assert_eq!(shown[0].2, "third");
+    assert_eq!(account.difference().await, None);
+
+    account.server().remove("INBOX", "first");
+    let difference = account.difference().await.unwrap();
+    assert_eq!((difference.newest, difference.messages), (0, 2));
 }
 
 const TRASH: (&str, Option<&str>) = ("Trash", Some(roles::TRASH));
