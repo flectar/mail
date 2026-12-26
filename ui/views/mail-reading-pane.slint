@@ -1864,7 +1864,7 @@ export component MailReadingPane inherits FocusScope {
             root.touch-pending = false;
             // On an image or a link, a long press offers what to do with it,
             // as a right-click does; on text it selects a word.
-            if EmailReader.context-image != "" || EmailReader.context-link != "" {
+            if EmailReader.context-image != "" || EmailReader.context-image-url != "" || EmailReader.context-link != "" {
                 root.context-by-touch = true;
                 email-context.open-at(email-input.absolute-position.x + root.touch-x * 1px, email-input.absolute-position.y + root.touch-y * 1px, false);
             } else {
@@ -2807,6 +2807,15 @@ export component MailReadingPane inherits FocusScope {
                                                     Text { text: @tr("Some images could not be loaded."); overflow: elide; color: root.secondary-text; vertical-alignment: center; horizontal-stretch: 1; }
                                                     ReaderControl { compact: root.compact; icon: Icons.sync; tooltip-text: @tr("Retry images"); clicked => { EmailReader.retry-images(); } }
                                                 }
+                                                if EmailReader.limited-images > 0 && !root.alternate-body-active : HorizontalLayout {
+                                                    padding-left: root.card-notice-padding;
+                                                    padding-right: root.card-notice-padding;
+                                                    Text {
+                                                        height: self.preferred-height;
+                                                        text: @tr("Some images can't be shown here because of their size or number."); wrap: word-wrap; color: root.secondary-text; font-size: TypeScale.secondary;
+                                                        accessible-role: text;
+                                                    }
+                                                }
                                                 if EmailReader.body-pending && EmailReader.body-failure == "" : HorizontalBox {
                                                     height: root.compact ? 44px : 32px; padding: 0px; padding-left: root.card-notice-padding; spacing: 8px;
                                                     Text { text: @tr("Loading message…"); color: root.secondary-text; vertical-alignment: center; horizontal-stretch: 1; }
@@ -2968,13 +2977,15 @@ export component MailReadingPane inherits FocusScope {
                                                         visible: !root.alternate-body-active;
                                                         x: email-scroll.content-x + missing.x * 1px; y: missing.y * 1px + root.banner-offset;
                                                         width: missing.width * 1px; height: missing.height * 1px;
-                                                        clip: true; accessible-role: image; accessible-label: missing.alt;
+                                                        clip: true; accessible-role: image; accessible-label: missing-text.text;
                                                         Rectangle {
                                                             background: root.control-bg; border-width: 1px; border-color: root.border;
                                                         }
-                                                        Text {
+                                                        missing-text := Text {
                                                             x: 4px; y: 2px; width: max(0px,parent.width - 8px); height: max(0px,parent.height - 4px);
-                                                            text: missing.alt != "" ? missing.alt : missing.state == "loading" ? @tr("Loading image…") : missing.state == "blocked" ? @tr("Blocked image") : missing.state == "limited" ? @tr("Image exceeds limits") : @tr("Image unavailable");
+                                                            // The box has it as its name.
+                                                            accessible-role: none;
+                                                            text: missing.alt != "" ? missing.alt : missing.state == "loading" ? @tr("Loading image…") : missing.state == "blocked" ? @tr("Blocked image") : missing.state == "limited" ? @tr("Image can't be shown here") : @tr("Image unavailable");
                                                             wrap: word-wrap; color: root.secondary-text; font-size: TypeScale.caption;
                                                         }
                                                     }
@@ -3034,6 +3045,7 @@ export component MailReadingPane inherits FocusScope {
                                                                 EmailReader.context-link = EmailReader.link-at(email-input.mouse-x / 1px, email-input.mouse-y / 1px);
                                                                 EmailReader.context-link-text = EmailReader.link-text-at(email-input.mouse-x / 1px, email-input.mouse-y / 1px);
                                                                 EmailReader.context-image = EmailReader.image-at(email-input.mouse-x / 1px, email-input.mouse-y / 1px);
+                                                                EmailReader.context-image-url = EmailReader.missing-image-url-at(email-input.mouse-x / 1px, email-input.mouse-y / 1px);
                                                             }
                                                             if (event.button == PointerEventButton.right && event.kind == PointerEventKind.down) {
                                                                 if root.has_selected {
@@ -3236,8 +3248,8 @@ export component MailReadingPane inherits FocusScope {
                                                     entries: [
                                                         { id: "open-link", title: @tr("Open link"), hidden: EmailReader.context-link == "" },
                                                         { id: "copy-link", title: @tr("Copy link"), hidden: EmailReader.context-link == "" },
-                                                        // A picture in the message, opened or saved like an attachment.
-                                                        { id: "open-image", title: @tr("Open image"), group: 1, hidden: EmailReader.context-image == "" },
+                                                        // A picture opens and saves like an attachment, or opens in the browser.
+                                                        { id: "open-image", title: @tr("Open image"), group: 1, hidden: EmailReader.context-image == "" && EmailReader.context-image-url == "" },
                                                         { id: "save-image", title: @tr("Save image"), group: 1, hidden: EmailReader.context-image == "" },
                                                         { id: "copy-selection", title: @tr("Copy selected text"), group: 2, disabled: !root.has_selection, hidden: root.context-by-touch },
                                                         { id: "copy-rich", title: @tr("Copy formatted selection"), group: 2, disabled: !root.has_selection, hidden: root.context-by-touch },
@@ -3260,7 +3272,11 @@ export component MailReadingPane inherits FocusScope {
                                                         } else if id == "copy-link" {
                                                             root.copy-to-clipboard(EmailReader.context-link);
                                                         } else if id == "open-image" {
-                                                            MailAttachments.command("preview", EmailReader.context-image);
+                                                            if EmailReader.context-image != "" {
+                                                                MailAttachments.command("preview", EmailReader.context-image);
+                                                            } else {
+                                                                EmailReader.open-link(EmailReader.context-image-url, "");
+                                                            }
                                                         } else if id == "save-image" {
                                                             MailAttachments.command("download", EmailReader.context-image);
                                                         } else if id == "copy-selection" {

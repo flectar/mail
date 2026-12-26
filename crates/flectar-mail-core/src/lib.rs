@@ -7659,7 +7659,8 @@ impl Core {
     }
 
     /// As [`Self::inline_cid_images`], fetching the images not on this device only when
-    /// `fetch_missing`, and otherwise leaving them out.
+    /// `fetch_missing`, and otherwise leaving them out. An image over `limits` isn't drawn
+    /// either, and for the reader it names its attachment all the same.
     async fn draw_cid_images(
         &self,
         message_id: i64,
@@ -7703,20 +7704,23 @@ impl Core {
         let mut fetched = Vec::new();
         // The parts read, also those that turn out to be no image.
         let mut read = 0;
+        let mut over_limits = HashMap::new();
         let mut remaining = limits.message;
         for (attachment_id, content_id, mime, declared_size, file_path) in atts {
-            if read == limits.images || remaining == 0 {
-                break;
-            }
             let normalized = crate::mime::normalize_cid(&content_id);
             if !referenced.contains(&normalized) || !crate::mime::may_be_image(mime.as_deref()) {
                 continue;
             }
             let max_bytes = limits.image.min(remaining);
             let declared_size = declared_size.and_then(|size| usize::try_from(size).ok());
-            if declared_size.is_some_and(|size| size > max_bytes)
-                || (file_path.is_none() && declared_size.is_none())
+            if read == limits.images
+                || max_bytes == 0
+                || declared_size.is_some_and(|size| size > max_bytes)
             {
+                over_limits.insert(normalized, attachment_id);
+                continue;
+            }
+            if file_path.is_none() && declared_size.is_none() {
                 continue;
             }
             let path = if fetch_missing {
@@ -7727,6 +7731,12 @@ impl Core {
             let Some(path) = path else {
                 continue;
             };
+            // A message can declare less than its file holds.
+            let size = tokio::fs::metadata(&path).await.map(|file| file.len());
+            if size.is_ok_and(|size| size > max_bytes as u64) {
+                over_limits.insert(normalized, attachment_id);
+                continue;
+            }
             let Ok(bytes) = crate::file_io::read(path, max_bytes, "inline image").await else {
                 continue;
             };
@@ -7744,6 +7754,15 @@ impl Core {
                 },
             ));
         }
+        // Two files can share an ID, and the one that fits is drawn.
+        for (content_id, _) in &fetched {
+            over_limits.remove(content_id);
+        }
+        let html = if limits.mark && !over_limits.is_empty() {
+            crate::mime::name_cid_images_over_limits(&html, &over_limits)
+        } else {
+            html
+        };
         if fetched.is_empty() {
             return DrawnBody::unchanged(html);
         }
@@ -31240,6 +31259,72 @@ mod body_image_tests {
         core.get_thread(thread).await.unwrap();
         tokio::time::sleep(std::time::Duration::from_secs(1)).await;
         assert_eq!(parts_here(&core).await, MAX_INLINE_CID_IMAGES_PER_MESSAGE);
+    }
+
+    /// The reader says that images over the limits can't be shown, and opens
+    /// them from their menu, so each names its file. They count as files of the
+    /// message, since its body doesn't show them.
+    #[tokio::test]
+    async fn an_image_over_the_limits_names_its_file_and_is_not_shown() {
+        let temp = tempfile::tempdir().unwrap();
+        let core = Core::start_mail_ui(Paths::for_tests(temp.path()))
+            .await
+            .unwrap();
+        let (id, [logo, chart, _]) = seeded(&core, temp.path(), false).await;
+        core.db
+            .write(move |conn| {
+                conn.execute(
+                    "UPDATE message_bodies SET html_body = html_body || '<img src=\"cid:chart@x\">'
+                     WHERE message_id = ?1",
+                    [id],
+                )?;
+                Ok(())
+            })
+            .await
+            .unwrap();
+        let html = "<img src=\"cid:logo@x\"><img src=\"cid:chart@x\">";
+        let drawn = |file: i64, data: &str| {
+            format!("<img src=\"data:image/png;base64,{data}\" data-attachment=\"{file}\">")
+        };
+        let left_out = |file: i64| format!("<img src=\"cid:\" data-attachment=\"{file}\">");
+        let (logo_drawn, chart_drawn) = (drawn(logo, "AQID"), drawn(chart, "BA=="));
+
+        let limits = |image, message, images| InlineImageLimits {
+            image,
+            message,
+            images,
+            mark: true,
+        };
+        // The files declare four bytes each, and hold three and one.
+        for (limits, first, second) in [
+            (limits(4, 7, 2), logo_drawn.clone(), chart_drawn),
+            (limits(4, 7, 1), logo_drawn.clone(), left_out(chart)),
+            (limits(4, 4, 2), logo_drawn, left_out(chart)),
+            (limits(3, 7, 2), left_out(logo), left_out(chart)),
+        ] {
+            let body = core.draw_cid_images(id, html.into(), limits, false).await;
+            assert_eq!(body.html, format!("{first}{second}"));
+            let shown = [(logo, first), (chart, second)]
+                .into_iter()
+                .filter(|(_, image)| image.contains("data:image"))
+                .map(|(file, _)| file)
+                .collect::<HashSet<_>>();
+            assert_eq!(body.shown, shown);
+        }
+
+        // One whose file holds more than the message says.
+        let path = temp.path().join("chart.png");
+        std::fs::write(&path, vec![0; MAX_INLINE_CID_BYTES_PER_IMAGE + 1]).unwrap();
+        let detail = core.get_body(id).await.unwrap();
+        let html = detail.html_body.unwrap();
+        assert!(html.ends_with(&left_out(chart)), "{html}");
+        let in_body = detail.attachments.iter().filter(|file| file.in_body);
+        assert_eq!(in_body.map(|file| file.id).collect::<Vec<_>>(), [logo]);
+
+        // A reply or forward names nothing of this device's.
+        let quoted = core.get_body_for_compose(id).await.unwrap();
+        let html = quoted.html_body.unwrap();
+        assert!(html.ends_with("<img src=\"cid:chart@x\">"), "{html}");
     }
 
     /// The copy of a sent message this device keeps has its images in its HTML
