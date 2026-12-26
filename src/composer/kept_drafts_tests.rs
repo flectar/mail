@@ -254,7 +254,11 @@ fn a_forward_waits_for_files_that_could_not_be_fetched() {
     assert_eq!(app.global::<ComposerUi>().get_links().row_count(), 0);
 }
 
-fn html_of(setup: &Setup, core: &CoreMailSource, draft_id: i64) -> (String, Option<String>) {
+pub(super) fn html_of(
+    setup: &Setup,
+    core: &CoreMailSource,
+    draft_id: i64,
+) -> (String, Option<String>) {
     let (draft, _hold) = setup
         ._runtime
         .block_on(core.draft_to_edit(draft_id))
@@ -263,7 +267,7 @@ fn html_of(setup: &Setup, core: &CoreMailSource, draft_id: i64) -> (String, Opti
 }
 
 /// The messages the core keeps while they're written.
-fn kept(setup: &Setup, core: &CoreMailSource) -> i64 {
+pub(super) fn kept(setup: &Setup, core: &CoreMailSource) -> i64 {
     setup
         ._runtime
         .block_on(core.file_core().db.read(|conn| {
@@ -298,7 +302,7 @@ fn on_a_server(setup: &Setup, core: &CoreMailSource) {
 }
 
 /// The person paused.
-fn pause(session: &Rc<ComposeSession>) {
+pub(super) fn pause(session: &Rc<ComposeSession>) {
     session.rests();
     session.settle_kept();
 }
