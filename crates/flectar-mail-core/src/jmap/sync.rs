@@ -388,6 +388,9 @@ async fn actor(
             Ok((connected, actions_remaining)) => {
                 retry.reset();
                 ctx.pace.account(config.id).reached();
+                if let Ok(owner) = crate::sync::engine::token_owner(&ctx.db, &config).await {
+                    ctx.push_hubs.reached(owner);
+                }
                 if actions_remaining {
                     // The rest of a long queue goes on in passes of its own
                     // at once. Without push, nothing else would start them
