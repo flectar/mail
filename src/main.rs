@@ -2519,7 +2519,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
         app.set_workspace_list_pane_width(width as f32);
     }
     if let Some(width) = startup_presentation.workspace_sidebar_width {
-        app.set_workspace_sidebar_width(width as f32);
+        app.global::<SidebarPane>().set_chosen(width as f32);
     }
     window_chrome::register(&app, &runtime);
     // The window comes back at the size and place it had (#254).

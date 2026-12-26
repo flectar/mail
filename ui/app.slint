@@ -103,10 +103,12 @@ export { KeyboardKeys, KeyChord } from "components/kbd.slint";
 import { FunctionalCalendarView } from "components/calendar.slint";
 import { CompactProductNav, ProductRail, WindowTopBar } from "components/workspace-navigation.slint";
 export { TabsUi, TabRow } from "components/workspace-navigation.slint";
+export { SidebarPane } from "components/sidebar-pane.slint";
 export { ProfileMenu } from "components/profile-switcher.slint";
 import { TabsUi } from "components/workspace-navigation.slint";
 import { TabOverview } from "components/tab-overview.slint";
 import { DrawerBehindBars, DrawerMetrics, WorkspaceFrame } from "components/workspace-layout.slint";
+import { SidebarRoom } from "components/sidebar-pane.slint";
 import { SidebarStyle } from "components/sidebar-row.slint";
 import { CalendarEventDialog } from "dialogs/calendar-event-dialog.slint";
 import { ComposeDialog } from "dialogs/compose-dialog.slint";
@@ -1482,7 +1484,6 @@ export component AppWindow inherits Window {
     callback save_account_markers_visibility(bool);
     callback save_workspace_layout(string);
     callback save_workspace_list_pane_width(length);
-    callback save_workspace_sidebar_width(length);
     callback save_language(string);
     // The effective language selection, forwarded to a native host app language.
     callback app_language_changed(string, string);
@@ -2008,7 +2009,6 @@ export component AppWindow inherits Window {
     in-out property <bool> show_account_markers: false;
     in-out property <string> workspace_layout: "default";
     in-out property <length> workspace_list_pane_width: LayoutMetrics.list-pane-width;
-    in-out property <length> workspace_sidebar_width: LayoutMetrics.sidebar-width;
     in-out property <string> language_mode: "system";
     // Settings' Display language choices, "system" first, with their codes.
     in property <[string]> language_choices;
@@ -2839,6 +2839,10 @@ export component AppWindow inherits Window {
             select-view(view) => { root.active_view = view; }
         }
 
+        SidebarRoom {
+            room: parent.width - (RailMetrics.in-switcher ? 0px : LayoutMetrics.product-rail-width);
+        }
+
         // The look's place for the destinations, where a look shows them itself
         // (ui/look-parts.slint): around the workspaces, so that it can stand
         // them over a sidebar's head. It is told what the rail is told, the
@@ -2902,8 +2906,6 @@ export component AppWindow inherits Window {
             layout-mode: root.workspace_layout;
             list-pane-width <=> root.workspace_list_pane_width;
             list-pane-width-committed(width) => { root.save_workspace_list_pane_width(width); }
-            sidebar-pane-width <=> root.workspace_sidebar_width;
-            sidebar-pane-width-committed(width) => { root.save_workspace_sidebar_width(width); }
             show-avatars: root.show_avatars;
             emails: root.emails;
             list_entries: root.mail_list_entries;

@@ -1,4 +1,4 @@
-import { SidebarMetrics } from "../../design-system.slint";
+import { LayoutMetrics, SidebarMetrics } from "../../design-system.slint";
 import { Apple } from "apple.slint";
 import { SidebarMaterial } from "tokens.slint";
 
@@ -15,6 +15,8 @@ export component SidebarSurface inherits Rectangle {
     in property <bool> flat;
     // The pane is a workspace's own sidebar, which folds away.
     in property <bool> foldable;
+    // How wide the pane is while it isn't folded away.
+    in property <length> open-width: LayoutMetrics.sidebar-width;
 
     private property <length> margin: root.flat ? 0px : SidebarMetrics.panel-margin;
     // The panel's head, which the destinations stand in (switcher.slint).
@@ -23,7 +25,13 @@ export component SidebarSurface inherits Rectangle {
     // takes, also while the sidebar folds away.
     init => {
         if !root.flat {
+            SidebarMaterial.full-width = root.open-width;
             SidebarMaterial.pane-width = root.width;
+        }
+    }
+    changed open-width => {
+        if !root.flat {
+            SidebarMaterial.full-width = root.open-width;
         }
     }
     changed width => {

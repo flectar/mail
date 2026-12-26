@@ -1,3 +1,5 @@
+import { LayoutMetrics } from "../../design-system.slint";
+
 // What a sidebar's pane looks like in the Material look (docs/design-system.md,
 // Looks): a flat ground from the window's top to its bottom, in the
 // `background` the workspace gives it. Whoever uses it puts the sidebar in.
@@ -6,6 +8,8 @@ export component SidebarSurface inherits Rectangle {
     in property <bool> flat;
     // The pane is a workspace's own sidebar, which folds away.
     in property <bool> foldable;
+    // How wide the pane is while it isn't folded away.
+    in property <length> open-width: LayoutMetrics.sidebar-width;
 
     @children
 }

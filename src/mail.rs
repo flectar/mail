@@ -3288,9 +3288,10 @@ impl CoreMailSource {
         .await
     }
 
-    pub async fn set_workspace_sidebar_width(&self, width: i64) -> Result<(), String> {
+    /// `None` goes back to the look's own width.
+    pub async fn set_workspace_sidebar_width(&self, width: Option<i64>) -> Result<(), String> {
         self.update_settings(move |settings| {
-            settings.workspace_sidebar_width = normalized_workspace_sidebar_width(width)
+            settings.workspace_sidebar_width = width.map(normalized_workspace_sidebar_width)
         })
         .await
     }

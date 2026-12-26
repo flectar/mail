@@ -8,6 +8,7 @@ import { WindowChrome, WindowControlsClearance } from "../window-chrome.slint";
 import { TabSwitcherButton } from "tab-overview.slint";
 import { TabsUi } from "tabs-ui.slint";
 import { Icons, PageSurface, SidebarSurface } from "../look.slint";
+import { SidebarPane } from "sidebar-pane.slint";
 
 // All top-level workspaces are placed by this component. This prevents a view
 // from silently adding the product-rail offset a second time. It stands on the
@@ -119,19 +120,19 @@ export component WorkspaceSidebarSurface inherits SidebarSurface {
 
 // Every feature sidebar uses the same animated extent. Animating a custom
 // property keeps the layout reactive for the full transition; snapping
-// min/max constraints made the previous mail-only implementation jump.
+// min/max constraints made the previous mail-only implementation jump. Only
+// folding is animated: a dragged edge stays under the pointer.
 export component CollapsibleWorkspaceSidebar inherits WorkspaceSidebarSurface {
     in-out property <bool> collapsed: false;
-    // Mail remembers a custom width; other workspaces keep the look default.
-    in-out property <length> extent-width: LayoutMetrics.sidebar-width;
-    out property <length> current-width: animated-width;
-    private property <length> animated-width: root.collapsed ? 0px : root.extent-width;
+    out property <length> current-width: root.unfolded * SidebarPane.width;
+    private property <float> unfolded: root.collapsed ? 0 : 1;
 
-    width: root.animated-width;
+    width: root.current-width;
     clip: true;
     foldable: true;
+    open-width: SidebarPane.width;
 
-    animate animated-width { duration: 220ms; easing: spring(0); enabled: MotionSettings.movement; }
+    animate unfolded { duration: 220ms; easing: spring(0); enabled: MotionSettings.movement; }
 }
 
 // A one-pixel divider with a larger, invisible interaction target. The
@@ -141,8 +142,14 @@ export component WorkspacePaneResizeHandle inherits Rectangle {
     in property <length> leading-width: LayoutMetrics.list-pane-width;
     in property <length> minimum-leading-width: LayoutMetrics.list-pane-width;
     in property <length> maximum-leading-width: root.minimum-leading-width;
+    // What a double click brings back.
+    in property <length> usual-leading-width: root.minimum-leading-width;
     in property <color> divider-color: AppTheme.border;
     in property <color> active-color: AppTheme.accent;
+    // The handle sits over the frame's page color; the panes on both
+    // sides meet the tab strip on the plain surface, or on a look's
+    // own layer, which shows there.
+    in property <color> backdrop: TabStripMetrics.layered ? transparent : AppTheme.surface;
     in property <string> accessibility-label;
     callback resizing(length);
     callback resize-finished(length);
@@ -152,6 +159,8 @@ export component WorkspacePaneResizeHandle inherits Rectangle {
     private property <length> drag-start-pointer-x: 0px;
     private property <length> last-requested-width: root.leading-width;
     private property <bool> dragging: false;
+    // A press that doesn't move chooses no width.
+    private property <bool> moved: false;
 
     function request-width(value: length) {
         let bounded = value.clamp(root.minimum-leading-width, root.effective-maximum);
@@ -175,10 +184,7 @@ export component WorkspacePaneResizeHandle inherits Rectangle {
     PaneDivider {
         height: parent.height;
         divider-color: root.line-color;
-        // The handle sits over the frame's page color; the panes on both
-        // sides meet the tab strip on the plain surface, or on a look's
-        // own layer, which shows there.
-        backdrop: TabStripMetrics.layered ? transparent : AppTheme.surface;
+        backdrop: root.backdrop;
     }
 
     resize-focus := FocusVisibleScope {
@@ -236,20 +242,44 @@ export component WorkspacePaneResizeHandle inherits Rectangle {
                     resize-focus.focus();
                     resize-focus.pointer-activated();
                     root.dragging = true;
+                    root.moved = false;
                     root.drag-start-width = root.leading-width;
                     root.last-requested-width = root.leading-width;
                     root.drag-start-pointer-x = self.absolute-position.x + self.mouse-x;
                 } else if event.kind == PointerEventKind.move && root.dragging {
                     let pointer-x = self.absolute-position.x + self.mouse-x;
+                    root.moved = root.moved || pointer-x != root.drag-start-pointer-x;
                     root.request-width(root.drag-start-width + pointer-x - root.drag-start-pointer-x);
                 } else if (event.kind == PointerEventKind.up || event.kind == PointerEventKind.cancel)
                         && root.dragging {
                     root.dragging = false;
-                    root.resize-finished(root.last-requested-width);
+                    if root.moved { root.resize-finished(root.last-requested-width); }
                 }
             }
-            double-clicked => { root.commit-width(root.minimum-leading-width); }
+            double-clicked => { root.commit-width(root.usual-leading-width); }
         }
+    }
+}
+
+// The edge of the workspaces' sidebar, over the line the sidebar draws. A
+// workspace puts it over its panes, where its sidebar shows. The handle is in
+// an element of its own, so it stays under what the workspace has after it.
+export component SidebarResizeHandle inherits Rectangle {
+    x: SidebarPane.width - root.width;
+    y: 0px;
+    width: LayoutMetrics.divider-width;
+
+    if SidebarPane.adjustable : WorkspacePaneResizeHandle {
+        height: parent.height;
+        leading-width: SidebarPane.width;
+        minimum-leading-width: SidebarPane.narrowest;
+        maximum-leading-width: SidebarPane.widest;
+        usual-leading-width: LayoutMetrics.sidebar-width;
+        divider-color: AppTheme.accent.with-alpha(0);
+        backdrop: transparent;
+        accessibility-label: @tr("Sidebar width");
+        resizing(width) => { SidebarPane.chosen = width; }
+        resize-finished(width) => { SidebarPane.choose(width); }
     }
 }
 

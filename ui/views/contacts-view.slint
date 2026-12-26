@@ -15,7 +15,7 @@ import { ContactEditor, ContactNameForm } from "../contact-editor.slint";
 import { UnsavedChanges, UnsavedForm } from "../unsaved-changes.slint";
 import { CompanyDirectory } from "../company-directory.slint";
 import { ScrollFade } from "../components/scroll-fade.slint";
-import { CollapsibleWorkspaceSidebar, WorkspacePaneResizeHandle, WorkspaceSearchToolbar } from "../components/workspace-layout.slint";
+import { CollapsibleWorkspaceSidebar, SidebarResizeHandle, WorkspacePaneResizeHandle, WorkspaceSearchToolbar } from "../components/workspace-layout.slint";
 import { WorkspaceListLoadingRow } from "../components/workspace-list.slint";
 import { WindowChrome, WindowControlsClearance } from "../window-chrome.slint";
 import { PopupMenu } from "../components/popup-menu.slint";
@@ -1158,4 +1158,6 @@ export component ContactsView inherits Rectangle {
             }
         }
     }
+
+    if !root.compact && !root.sidebar-collapsed : SidebarResizeHandle { }
 }

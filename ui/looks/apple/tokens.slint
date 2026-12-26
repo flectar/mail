@@ -10,7 +10,8 @@ import { SystemMenus } from "system-menu.slint";
 export global LayoutMetrics {
     out property <length> product-rail-width: 52px;
     out property <length> sidebar-width: 240px;
-    out property <length> sidebar-pane-min-width: 180px;
+    // The destinations in the sidebar's head need all of the usual width.
+    out property <length> sidebar-pane-min-width: 240px;
     out property <length> list-pane-width: 390px;
     out property <length> divider-width: 1px;
     out property <length> detail-pane-min-width: 300px;
@@ -76,8 +77,9 @@ export global SidebarMaterial {
     // How far AppKit's sidebar keeps from the window's edges: macOS 26 draws
     // a panel that floats.
     in property <length> margin;
-    // The width of a sidebar that is open all the way.
-    out property <length> full-width: LayoutMetrics.sidebar-width;
+    // The width of a sidebar that is open all the way, as the open workspace's
+    // sidebar says. AppKit's sidebar keeps it.
+    in-out property <length> full-width: LayoutMetrics.sidebar-width;
     // Where the sidebar starts and how much of the window it takes, which is
     // nothing while none shows. The slot around the workspaces
     // (switcher.slint) and the open one's sidebar (sidebar-surface.slint) say
@@ -90,6 +92,8 @@ export global SidebarMaterial {
     // AppKit's sidebar comes and goes with the look's.
     callback shown-changed();
     changed shown => { root.shown-changed(); }
+    callback full-width-changed();
+    changed full-width => { root.full-width-changed(); }
 }
 
 // Apple's system colors for the light and the dark appearance (apple.slint).

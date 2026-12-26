@@ -9360,6 +9360,10 @@ msgid "Enter a time such as {}"
 msgstr ""
 
 #: ui/components/workspace-layout.slint
+msgid "Sidebar width"
+msgstr ""
+
+#: ui/components/workspace-layout.slint
 msgid "Newest first"
 msgstr ""
 
