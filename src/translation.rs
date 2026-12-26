@@ -42,7 +42,7 @@ struct Open {
 
 /// A message shown translated.
 struct Shown {
-    html: String,
+    html: Arc<str>,
     source: Option<String>,
     target: String,
     /// The service left out parts, which are in the original.
@@ -163,7 +163,7 @@ pub(super) fn language_changed(app: &AppWindow, language: &str, chosen: bool) {
 }
 
 /// The translated body of a message shown translated, for the reader.
-pub(super) fn shown_html(message_id: i64) -> Option<String> {
+pub(super) fn shown_html(message_id: i64) -> Option<Arc<str>> {
     SHOWN.with_borrow(|shown| shown.get(&message_id).map(|shown| shown.html.clone()))
 }
 
@@ -447,7 +447,7 @@ pub(super) fn shown(message_id: i64, result: Result<MessageTranslation, CoreErro
                 shown.insert(
                     message_id,
                     Shown {
-                        html,
+                        html: html.into(),
                         source: translation.source.clone(),
                         target: translation.target.clone(),
                         partial: translation.partial,

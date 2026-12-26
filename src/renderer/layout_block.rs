@@ -47,7 +47,7 @@ impl NetProvider for EmbeddedPictures {
         if request.url.scheme() != "data" {
             return;
         }
-        if let Some(bytes) = crate::remote::load_data_image(request.url.as_str()) {
+        if let Some(bytes) = crate::remote::load_data_image(crate::remote::data_address(&request)) {
             handler.bytes(request.url.to_string(), Bytes::from(bytes));
         }
     }
@@ -87,7 +87,7 @@ pub(crate) fn paint_layout_block(
         }))
         .unwrap_or_else(|_| Err("The layout could not be shown".into()))
     };
-    let html = ScannedHtml::new(&html);
+    let html = ScannedHtml::of(html.into());
     painted(&html, false).or_else(|error| {
         tracing::warn!(%error, "layout block shown as its text");
         painted(&ScannedHtml::new(&html.as_text()), true)

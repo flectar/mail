@@ -187,13 +187,14 @@ impl KeptMessages {
 /// The message as the reader would show it: its translation, its plain text
 /// laid out for reading, its body, or a stand-in made of its preview while the
 /// body loads.
-fn shown_html(message: &MailMessage) -> String {
+fn shown_html(message: &MailMessage) -> Arc<str> {
     crate::translation::shown_html(i64::from(message.id))
         .or_else(|| {
             crate::plain_text_view::shown_html(message, message.repeated_end.text.as_deref())
+                .map(Arc::from)
         })
         .or_else(|| message.html.clone())
-        .unwrap_or_else(|| preview_document(&message.preview))
+        .unwrap_or_else(|| preview_document(&message.preview).into())
 }
 
 /// Tells the body that a message holds from another one.
@@ -292,7 +293,7 @@ pub(super) fn reconcile(app: &AppWindow, state: &mut InboxState, active: i32) {
         }
         kept.renderer.prepare_for(width, height, scale);
         match kept.renderer.prepare_scanned_html(
-            &ScannedHtml::new(&html),
+            &ScannedHtml::of(html),
             allow_remote,
             &renderer::Repeated {
                 end: shown_end(message, &message.repeated_end, appearance),

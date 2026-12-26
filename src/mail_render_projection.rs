@@ -342,11 +342,11 @@ pub(super) fn shown_sender(sender: &str) -> String {
 }
 
 /// The HTML of a message, or of its preview while its body isn't here.
-pub(super) fn html_source(email: &MailMessage) -> std::borrow::Cow<'_, str> {
-    email.html.as_deref().map_or_else(
-        || preview_document(&email.preview).into(),
-        std::borrow::Cow::from,
-    )
+pub(super) fn html_source(email: &MailMessage) -> Arc<str> {
+    email
+        .html
+        .clone()
+        .unwrap_or_else(|| preview_document(&email.preview).into())
 }
 
 pub(super) fn apply_email(
@@ -456,7 +456,8 @@ pub(super) fn apply_email(
     let plain = translation
         .is_none()
         .then(|| crate::plain_text_view::shown_html(&email, repeated_end.text.as_deref()))
-        .flatten();
+        .flatten()
+        .map(Arc::from);
     reader.set_plain_text(translation.is_none() && crate::plain_text_view::shows_plain(&email));
     reader.set_html_part(email.html_part);
     reader.set_opens_in_reader_mode(crate::plain_text_view::opens_in_reader_mode(&email));
@@ -465,10 +466,7 @@ pub(super) fn apply_email(
         reader.set_default_view_applied(true);
         reader.set_reader_mode(reader.get_opens_in_reader_mode());
     }
-    let html = translation
-        .as_deref()
-        .or(plain.as_deref())
-        .unwrap_or(&source);
+    let html = translation.or(plain).unwrap_or_else(|| Arc::clone(&source));
     use std::hash::{Hash, Hasher};
     let mut hash = std::collections::hash_map::DefaultHasher::new();
     html.hash(&mut hash);
@@ -480,7 +478,7 @@ pub(super) fn apply_email(
         }
         return Ok(());
     }
-    let scanned = ScannedHtml::new(html);
+    let scanned = ScannedHtml::of(html);
     let blocked =
         cfg!(feature = "remote-content") && !allow_remote_images && scanned.has_remote_images();
     if same_message && scroll < 0.0 && ui.get_remote_images_blocked() != blocked {

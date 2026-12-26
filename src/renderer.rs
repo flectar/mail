@@ -577,7 +577,7 @@ impl GpuEmailRenderer {
 
     pub fn prepare_scanned_html(
         &self,
-        html: &ScannedHtml<'_>,
+        html: &ScannedHtml,
         allow_remote_override: bool,
         repeated: &Repeated,
     ) -> Result<PreparedEmail, String> {
@@ -1028,13 +1028,13 @@ impl GpuEmailRenderer {
             {
                 return;
             }
-            if let Some(src) = node.attr(local_name!("src")) {
-                let id = email.document.id();
-                if let Some(src) = crate::remote::plain_data_address(src) {
-                    priorities.insert(crate::remote::resource_key(id, src));
-                } else if let Ok(url) = email.document.base_url().join(src) {
-                    priorities.insert(crate::remote::resource_key(id, url.as_str()));
-                }
+            if let Some(src) = node.attr(local_name!("src"))
+                && let Ok(url) = email.document.base_url().join(src)
+            {
+                priorities.insert(crate::remote::resource_key(
+                    email.document.id(),
+                    url.as_str(),
+                ));
             }
             for image in element
                 .background_images
@@ -2883,7 +2883,7 @@ fn prepare_email_html_with_provider(
 /// Read a message and lay it out at `size`, as `layout_size` gives it.
 #[cfg(test)]
 fn prepare_email_html_at(
-    html: &ScannedHtml<'_>,
+    html: &ScannedHtml,
     net_provider: Option<Arc<dyn NetProvider>>,
     size: (u32, u32, u32, u32, u32),
     appearance: EmailAppearance,
@@ -2914,7 +2914,7 @@ fn prepare_email_html_with_font_ctx(
 }
 
 fn prepare_email_html_at_with_font_ctx(
-    html: &ScannedHtml<'_>,
+    html: &ScannedHtml,
     net_provider: Option<Arc<dyn NetProvider>>,
     size: (u32, u32, u32, u32, u32),
     font_ctx: parley::FontContext,
@@ -2922,6 +2922,8 @@ fn prepare_email_html_at_with_font_ctx(
     repeated: &Repeated,
 ) -> Result<PreparedEmail, String> {
     let started = render_timings_enabled().then(Instant::now);
+    let net_provider = net_provider
+        .map(|provider| crate::remote::with_embedded_pictures(provider, html.pictures()));
     let (html, notice) = html.bounded();
     let html = html_parser_input(&html);
     struct PreparationAbort(Option<blitz_traits::net::AbortController>);
