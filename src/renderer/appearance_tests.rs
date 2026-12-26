@@ -133,6 +133,138 @@ fn dark_html_covers_legacy_tables_inline_important_buttons_and_gradients() {
     );
 }
 
+fn hex(value: u32) -> Color {
+    let [r, g, b] = rgb(value);
+    Color::from_rgb8(r, g, b)
+}
+
+fn theme(dark: bool, background: u32, foreground: u32) -> EmailAppearance {
+    EmailAppearance {
+        original: false,
+        dark,
+        background: hex(background),
+        foreground: hex(foreground),
+        ..EmailAppearance::default()
+    }
+}
+
+fn text(email: &PreparedEmail, selector: &str) -> [u8; 3] {
+    let [r, g, b, _] = colors(email, selector).0.to_rgba8().to_u8_array();
+    [r, g, b]
+}
+
+fn rgb(value: u32) -> [u8; 3] {
+    let [_, r, g, b] = value.to_be_bytes();
+    [r, g, b]
+}
+
+/// `text` with a fifth of `surface` in it, as softer text shows.
+fn softer(text: u32, surface: Color) -> [u8; 3] {
+    let [r, g, b, _] = hex(text).lerp_rect(surface, 0.2).to_rgba8().to_u8_array();
+    [r, g, b]
+}
+
+const DEMO: &str = include_str!("../../resources/screenshots/demo-email.html");
+
+#[test]
+fn a_theme_with_a_blue_background_keeps_its_text_color_on_gradients() {
+    // Omarchy's Retro 82.
+    let (background, foreground) = (0x05182e, 0xf6dcac);
+    let cream = rgb(foreground);
+    let email = prepared(DEMO, theme(true, background, foreground));
+    assert_eq!(text(&email, "h1"), cream, "the heading on the gradient");
+    assert_eq!(text(&email, "h1 + p"), cream, "the line under it");
+
+    let email = prepared(
+        r##"<body style="background:#fff">
+          <div style="background:linear-gradient(#fff,#ffedcc)">
+            <p id="soft" style="color:#7c7c7c">Softer text</p>
+            <p id="readable" style="color:#aaa">Text that reads as it is</p>
+          </div>
+          <p id="panel" style="background:#f8fafc;color:#344054">A tinted panel</p>
+        </body>"##,
+        theme(true, background, foreground),
+    );
+    assert_eq!(text(&email, "#panel"), cream, "the panel");
+    let soft = softer(foreground, hex(background));
+    assert_eq!(text(&email, "#soft"), soft, "softer text");
+    assert_eq!(text(&email, "#readable"), soft, "text of a light gray");
+}
+
+#[test]
+fn other_themes_keep_their_text_color_on_gradients() {
+    let html = r##"<body style="background:#fff">
+      <div style="background:linear-gradient(#fff,#ffedcc)">
+        <p id="black" style="color:#000">Text</p>
+        <p id="soft" style="color:#aaa">Softer text</p>
+      </div>
+    </body>"##;
+    for (name, background, foreground) in [
+        ("default", 0x18191a, 0xf3f3f2),
+        ("teal", 0x122026, 0xe5f0f2),
+        ("green", 0x182019, 0xe9f0e6),
+        ("purple", 0x201722, 0xf1e8f3),
+        ("catppuccin", 0x1e1e2e, 0xcdd6f4),
+        ("ethereal", 0x060b1e, 0xffcead),
+        ("everforest", 0x2d353b, 0xd3c6aa),
+        ("gruvbox", 0x282828, 0xd4be98),
+        ("lumon", 0x16242d, 0xf2fcff),
+        ("nord", 0x2e3440, 0xd8dee9),
+        ("tokyo-night", 0x1a1b26, 0xc0caf5),
+        ("vantablack", 0x000000, 0xffffff),
+    ] {
+        let email = prepared(html, theme(true, background, foreground));
+        assert_eq!(text(&email, "#black"), rgb(foreground), "{name}");
+        assert_eq!(
+            text(&email, "#soft"),
+            softer(foreground, hex(background)),
+            "softer text in {name}"
+        );
+    }
+    // A light theme leaves the gradient and the sender's dark text alone.
+    for (background, foreground) in [(0xffffff, 0x202120), (0xfaf4ed, 0x575279)] {
+        let email = prepared(html, theme(false, background, foreground));
+        assert_eq!(text(&email, "#black"), [0; 3]);
+    }
+}
+
+#[test]
+fn text_takes_the_color_of_the_theme_only_where_its_own_cannot_stay() {
+    let html = r##"<body style="background:#fff">
+      <p id="label" style="background:#4b5fff;color:#fff">A white label</p>
+      <p id="orange" style="background:#f6821f;color:#000">Black on orange</p>
+      <p id="blue" style="background:#4b5fff;color:#000">Black on blue</p>
+      <h1 id="title" style="background:#4b5fff;color:#000;font-size:24px">Large</h1>
+      <p id="header" style="background:#111;color:#fff">White on black</p>
+      <p id="gray" style="color:#9a9a9a">A soft gray</p>
+      <p id="faint" style="background:#f5f5f5;color:#fff">Hardly seen</p>
+    </body>"##;
+    let (background, foreground) = (0x05182e, 0xf6dcac);
+    let cream = rgb(foreground);
+    let email = prepared(html, theme(true, background, foreground));
+    assert_eq!(text(&email, "#label"), [255; 3], "a label that reads stays");
+    assert_eq!(text(&email, "#orange"), cream, "black on orange");
+    // Large text may show in less contrast, so it needs no lighter cream.
+    assert_eq!(text(&email, "#title"), cream, "large text");
+    let (shown, surface) = colors(&email, "#blue");
+    assert!(contrast(shown, surface) >= 4.5);
+    let [r, g, b] = text(&email, "#blue");
+    assert!(r > g && g > b, "no lighter cream: {r}, {g}, {b}");
+
+    let email = prepared(html, theme(false, 0xffffff, 0x202120));
+    assert_eq!(
+        text(&email, "#header"),
+        rgb(0x202120),
+        "white text whose background is light now"
+    );
+    let (shown, _) = colors(&email, "#gray");
+    let [r, g, b] = text(&email, "#gray");
+    assert!(r == g && g == b, "a soft gray stays gray");
+    assert!((4.5..4.7).contains(&contrast(shown, Color::WHITE)));
+    let (shown, surface) = colors(&email, "#faint");
+    assert!((4.5..4.7).contains(&contrast(shown, surface)), "faint text");
+}
+
 #[test]
 fn every_element_shows_its_color_and_few_need_a_rule_for_it() {
     let light = EmailAppearance {
