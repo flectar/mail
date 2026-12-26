@@ -1046,10 +1046,6 @@ mod tests {
     #[cfg(feature = "remote-content")]
     fn http_body_checks_content_type_status_bytes_and_abort() {
         use std::io::{Read, Write};
-        let rt = tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .build()
-            .unwrap();
         // Only this transport fixture uses localhost; the provider and its
         // production resolver are tested separately with their policy intact.
         let failed = Err(ImageRejection::Failed);
@@ -1098,6 +1094,10 @@ mod tests {
                 // The client hangs up on one it finds too large.
                 let _ = stream.write_all(&body);
             });
+            let rt = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .unwrap();
             let actual = rt.block_on(async {
                 let response = flectar_mail_core::net::tls::client_builder()
                     .no_proxy()
@@ -1110,6 +1110,9 @@ mod tests {
                     .unwrap();
                 consume_http_image(response, None).await.map(|_| ())
             });
+            // The connection closes with its runtime. Until then the server
+            // waits for a client that reads no more.
+            drop(rt);
             server.join().unwrap();
             assert_eq!(actual, expected, "{header}");
         }

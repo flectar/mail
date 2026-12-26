@@ -1155,7 +1155,11 @@ fn a_css_image_keeps_its_table_cell_as_wide_as_an_ordinary_one() {
         r.render_cpu_if_needed(300, 400, 1.0).unwrap();
         size_of(&r, "cell").0
     };
-    let ordinary = cell("", "<img src='https://example.com/logo.png'>");
+    // The reader lets its images shrink to their cell, a CSS image doesn't.
+    let ordinary = cell(
+        "img{max-width:none}",
+        "<img src='https://example.com/logo.png'>",
+    );
     assert!(ordinary >= 180.0);
     let url = "content:url(https://example.com/logo.png)";
     assert_eq!(
