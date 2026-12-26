@@ -237,6 +237,8 @@ fn text_takes_the_color_of_the_theme_only_where_its_own_cannot_stay() {
       <h1 id="title" style="background:#4b5fff;color:#000;font-size:24px">Large</h1>
       <p id="header" style="background:#111;color:#fff">White on black</p>
       <p id="gray" style="color:#9a9a9a">A soft gray</p>
+      <h1 id="heading" style="background:#4b8bff;color:#fff;font-size:32px">Large</h1>
+      <p id="small" style="background:#4b8bff;color:#fff;font-size:16px">Small</p>
       <p id="faint" style="background:#f5f5f5;color:#fff">Hardly seen</p>
     </body>"##;
     let (background, foreground) = (0x05182e, 0xf6dcac);
@@ -244,8 +246,8 @@ fn text_takes_the_color_of_the_theme_only_where_its_own_cannot_stay() {
     let email = prepared(html, theme(true, background, foreground));
     assert_eq!(text(&email, "#label"), [255; 3], "a label that reads stays");
     assert_eq!(text(&email, "#orange"), cream, "black on orange");
-    // Large text may show in less contrast, so it needs no lighter cream.
-    assert_eq!(text(&email, "#title"), cream, "large text");
+    // Black on this blue has 4.4:1, enough for large text only.
+    assert_eq!(text(&email, "#title"), [0; 3], "large text");
     let (shown, surface) = colors(&email, "#blue");
     assert!(contrast(shown, surface) >= 4.5);
     let [r, g, b] = text(&email, "#blue");
@@ -257,6 +259,11 @@ fn text_takes_the_color_of_the_theme_only_where_its_own_cannot_stay() {
         rgb(0x202120),
         "white text whose background is light now"
     );
+    // White on this blue has 3.3:1, enough for large text only.
+    assert_eq!(text(&email, "#heading"), [255; 3], "a large white heading");
+    let (shown, surface) = colors(&email, "#small");
+    assert_ne!(text(&email, "#small"), [255; 3], "the same in small");
+    assert!(contrast(shown, surface) >= 4.5);
     let (shown, _) = colors(&email, "#gray");
     let [r, g, b] = text(&email, "#gray");
     assert!(r == g && g == b, "a soft gray stays gray");
