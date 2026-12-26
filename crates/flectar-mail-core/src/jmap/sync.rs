@@ -2507,9 +2507,16 @@ async fn persist_emails(
                             )),
                             text: None,
                             attachments_known: true,
+                            keywords,
                         },
                     )?
                 } else {
+                    if !pending_keywords {
+                        crate::ignored_mail::note_keywords(&tx, local_id, &keywords, !full_sync)?;
+                    }
+                    if inserted {
+                        crate::ignored_mail::found(&tx, local_id)?;
+                    }
                     Default::default()
                 };
                 if !sorted.unwanted
@@ -2522,6 +2529,7 @@ async fn persist_emails(
                 if sorted.waiting {
                     if let Some(audible) = announce
                         && !turned_away
+                        && !sorted.ignored
                     {
                         crate::rules::hold(&tx, local_id, audible)?;
                     }
@@ -3684,6 +3692,7 @@ async fn show_as_on_server(ctx: &SyncCtx, account_id: i64, emails: Vec<Email>) -
                     let has = |keyword: &str| keywords.iter().any(|set| set == keyword);
                     repo::messages::set_flags(&tx, row.id, has("$seen"), has("$flagged"))?;
                     repo::labels::reconcile_keywords(&tx, row.id, &keywords)?;
+                    crate::ignored_mail::note_keywords(&tx, row.id, &keywords, true)?;
                 }
                 let mailboxes = email
                     .mailbox_ids()

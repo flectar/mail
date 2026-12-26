@@ -2743,9 +2743,15 @@ async fn store_resources(
                             text: None,
                             // Metadata lists no parts; the body tells.
                             attachments_known: false,
+                            keywords: Vec::new(),
                         },
                     )?,
-                    _ => Default::default(),
+                    _ => {
+                        if inserted {
+                            crate::ignored_mail::found(&tx, local_message_id)?;
+                        }
+                        Default::default()
+                    }
                 };
 
                 // Only mail Gmail labels as sent says whom the user wrote to.
@@ -2810,7 +2816,7 @@ async fn store_resources(
                     crate::sync::ingest::chime_worthy(resource.headers.is_automated, &from_email)
                 };
                 if sorted.waiting {
-                    if eligible {
+                    if eligible && !sorted.ignored {
                         crate::rules::hold(&tx, local_message_id, audible())?;
                     }
                     outcome.waiting.push(resource.provider_id.clone());

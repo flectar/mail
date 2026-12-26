@@ -5031,6 +5031,8 @@ struct Shelved {
     uid: u32,
     /// Names the message: its Message-ID and its subject.
     name: String,
+    /// The name of the message it answers.
+    answers: Option<&'static str>,
     flags: &'static str,
     /// The day of December it was sent.
     sent: u32,
@@ -5064,10 +5066,16 @@ impl Shelves {
         folder.3.push(Shelved {
             uid: folder.2,
             name: name.to_owned(),
+            answers: None,
             flags,
             sent: 1,
         });
         folder.2 += 1;
+    }
+
+    fn put_answer(&mut self, path: &str, name: &str, answers: &'static str) {
+        self.put(path, name, "");
+        self.folder(path).3.last_mut().unwrap().answers = Some(answers);
     }
 
     /// Moves a message, which gets a new UID and keeps the rest.
@@ -5168,14 +5176,18 @@ impl Shelves {
                     let Shelved {
                         uid,
                         name,
+                        answers,
                         flags,
                         sent,
                     } = mail;
                     let number = index + 1;
                     if command.contains("HEADER.FIELDS") {
+                        let answers = answers
+                            .map(|name| format!("In-Reply-To: <{name}@example.test>\r\n"))
+                            .unwrap_or_default();
                         let header = format!(
                             "Message-ID: <{name}@example.test>\r\nFrom: sender@example.test\r\n\
-                             To: reader@example.test\r\nSubject: {name}\r\n\
+                             {answers}To: reader@example.test\r\nSubject: {name}\r\n\
                              Date: {sent} Dec 2026 10:00:00 +0000\r\n\r\n"
                         );
                         reply.push_str(&format!(
@@ -5190,6 +5202,13 @@ impl Shelves {
                     }
                 }
                 format!("{reply}{tag} OK fetched\r\n")
+            }
+            // What the app marks as read, one message at a time.
+            ("UID", Some("STORE")) if command.contains(" +FLAGS.SILENT (\\Seen)") => {
+                let uid: u32 = fields[3].parse().unwrap();
+                let mail = &mut self.folder(selected).3;
+                mail.iter_mut().find(|mail| mail.uid == uid).unwrap().flags = "\\Seen";
+                format!("{tag} OK stored\r\n")
             }
             // The app's own moves, one message at a time.
             ("UID", Some("MOVE")) => {
@@ -6079,4 +6098,260 @@ async fn a_blocked_senders_other_copy_stays_out_of_the_inbox() {
     assert!(account.server().folder("INBOX").3.is_empty());
     account.assert_in_step().await;
     assert!(notified_messages(&account.ctx).await.is_empty());
+}
+
+/// Ignore the conversation of `name`.
+async fn ignore(account: &ShelvedAccount, name: &str) {
+    let thread_id = account.row(name).await.thread_id.unwrap();
+    account
+        .ctx
+        .db
+        .write(move |conn| {
+            let tx = conn.transaction()?;
+            assert!(crate::ignored_mail::ignore_thread(
+                &tx,
+                thread_id,
+                &mut Default::default()
+            )?);
+            // The server hears of it in another test.
+            tx.execute("DELETE FROM pending_actions", [])?;
+            tx.commit()?;
+            Ok(())
+        })
+        .await
+        .unwrap();
+}
+
+/// Whether the next answer to `name`, in `path`, is quiet.
+async fn is_quiet(account: &mut ShelvedAccount, path: &str, name: &'static str) -> bool {
+    let answer = format!("answer-{}", now_ms());
+    account.server().put_answer(path, &answer, name);
+    account.check().await.unwrap();
+    let row = account.row(&answer).await;
+    let notified = notified_messages(&account.ctx).await.contains(&row.id);
+    assert!(!(row.is_read && notified));
+    row.is_read
+}
+
+/// A filter on the server can put a list's mail into a folder of its own.
+#[tokio::test]
+async fn ignored_mail_is_quiet_in_every_folder() {
+    let mut account = ShelvedAccount::new(&[LISTS]).await;
+    account.server().put("INBOX", "plans", "\\Seen");
+    account.server().put("Lists", "digest", "\\Seen");
+    account.check().await.unwrap();
+    for path in ["INBOX", "Lists"] {
+        assert!(!is_quiet(&mut account, path, "plans").await, "{path}");
+    }
+    ignore(&account, "plans").await;
+    for path in ["INBOX", "Lists"] {
+        assert!(is_quiet(&mut account, path, "plans").await, "{path}");
+        assert!(!is_quiet(&mut account, path, "digest").await, "{path}");
+    }
+}
+
+/// The check that reads the flags in every folder again, which each fifth is.
+async fn check_all(account: &mut ShelvedAccount) {
+    account.cycle = 5;
+    account.check().await.unwrap();
+}
+
+/// What another program does with `$muted` counts here, but not what merely
+/// loses it.
+#[tokio::test]
+async fn muted_on_the_server_is_ignored_here_until_it_is_taken_off() {
+    let mut account = ShelvedAccount::new(&[LISTS]).await;
+    account.server().put("INBOX", "plans", "\\Seen");
+    account.check().await.unwrap();
+    account.server().folder("INBOX").3[0].flags = "\\Seen $Muted";
+    check_all(&mut account).await;
+    assert!(is_quiet(&mut account, "Lists", "plans").await);
+    account.server().folder("INBOX").3[0].flags = "\\Seen";
+    check_all(&mut account).await;
+    assert!(!is_quiet(&mut account, "Lists", "plans").await);
+
+    // Moved by a program that drops keywords.
+    account.server().folder("INBOX").3[0].flags = "\\Seen $Muted";
+    check_all(&mut account).await;
+    account.server().folder("INBOX").3[0].flags = "\\Seen";
+    account.server().shift("plans", "INBOX", "Lists");
+    account.check().await.unwrap();
+    check_all(&mut account).await;
+    assert!(is_quiet(&mut account, "Lists", "plans").await);
+
+    // Mail that had it before it came here was there when somebody ignored it.
+    for path in ["INBOX", "Lists"] {
+        let name = format!("muted in {path}");
+        account.server().put(path, &name, "$Muted");
+        account.check().await.unwrap();
+        let row = account.row(&name).await;
+        assert!(!row.is_read, "{path}");
+        assert!(!notified_messages(&account.ctx).await.contains(&row.id));
+    }
+}
+
+/// A rule that waits for the body announces the mail later, unless it is
+/// ignored.
+#[tokio::test]
+async fn ignored_mail_that_stays_unread_is_not_announced_after_its_body_came() {
+    use crate::models::{MailRule, RuleAction, RuleCondition, RuleField, RuleOp};
+    let (_dir, ctx, config, folder) = deleted_mail_context(1).await;
+    let account_id = config.id;
+    ctx.db
+        .write(move |conn| {
+            crate::db::testutil::share_account(conn, account_id);
+            let condition = RuleCondition {
+                field: RuleField::Body,
+                header: String::new(),
+                op: RuleOp::Contains,
+                value: "invoice".into(),
+                negate: false,
+            };
+            let rule = MailRule {
+                id: 0,
+                account_id: Some(account_id),
+                name: "Invoices".into(),
+                enabled: true,
+                match_all: true,
+                conditions: vec![condition],
+                actions: vec![RuleAction::Star],
+                stop: false,
+            };
+            repo::rules::save(conn, &rule, 0)?;
+            Ok(())
+        })
+        .await
+        .unwrap();
+    let store = |header| {
+        store_headers(
+            &ctx,
+            &config,
+            &folder,
+            vec![header],
+            Some(1),
+            NewHeaders::Arrived,
+        )
+    };
+    let announced = |uid: i64| {
+        let folder_id = folder.id;
+        ctx.db.read(move |conn| {
+            Ok(conn.query_row(
+                "SELECT json_extract(rules_waiting, '$.announce') IS NOT NULL
+                 FROM messages WHERE folder_id = ?1 AND uid = ?2",
+                [folder_id, uid],
+                |row| row.get::<_, bool>(0),
+            )?)
+        })
+    };
+    let (threads, _) = store(deletion_header(60, false)).await.unwrap();
+    assert!(announced(60).await.unwrap());
+    ctx.db
+        .write(move |conn| {
+            let tx = conn.transaction()?;
+            crate::ignored_mail::ignore_thread(&tx, threads[0], &mut Default::default())?;
+            tx.commit()?;
+            Ok(())
+        })
+        .await
+        .unwrap();
+    let mut reply = deletion_header(61, false);
+    reply.header_bytes = b"Message-ID: <reply-61@example.test>\r\nFrom: sender@example.test\r\nIn-Reply-To: <deletion-60@example.test>\r\nSubject: Invoice\r\n\r\n".to_vec();
+    store(reply).await.unwrap();
+    assert!(!announced(61).await.unwrap());
+}
+
+/// `$muted` both ways over IMAP with a real server. Opt-in: it needs a
+/// disposable account on loopback that has a folder "Lists" and takes
+/// passwords without TLS, at FLECTAR_IMAP_TEST_PORT with
+/// FLECTAR_CONTACTS_TEST_USER and FLECTAR_CONTACTS_TEST_PASSWORD.
+#[tokio::test]
+#[ignore = "needs a disposable IMAP account on loopback"]
+async fn real_imap_server_keeps_ignored_conversations_muted() {
+    let var = |name: &str| std::env::var(name).unwrap();
+    let port = var("FLECTAR_IMAP_TEST_PORT").parse().unwrap();
+    let password = var("FLECTAR_CONTACTS_TEST_PASSWORD");
+    let (dir, ctx, mut config, _) = deleted_mail_context(port).await;
+    config.username = var("FLECTAR_CONTACTS_TEST_USER");
+    config.settings.connection.incoming_security = ConnectionSecurity::None;
+    let store = ctx.credentials.clone();
+    credentials::store_async(store, config.id, Slot::Password, password)
+        .await
+        .unwrap();
+    let account_id = config.id;
+    ctx.db
+        .write(move |conn| {
+            let id = repo::folders::upsert(conn, account_id, "Lists", Some("/"), None)?;
+            repo::folders::set_backfill(conn, id, Some(1), true)
+        })
+        .await
+        .unwrap();
+    let mut other = connect(&ctx, &config).await.unwrap();
+    let mut account = ShelvedAccount {
+        _dir: dir,
+        ctx,
+        config,
+        shelves: Default::default(),
+        baseline: None,
+        session: None,
+        cycle: 1,
+        unsynced: Default::default(),
+    };
+    // Files mail with another program.
+    async fn put(other: &mut Session, folder: &str, name: &str, answers: &str, seen: bool) {
+        let raw = format!(
+            "Message-ID: <{name}@example.test>\r\nReferences: {answers}\r\n\
+             From: sam@example.test\r\nSubject: {name}\r\n\r\nHello\r\n"
+        );
+        imap::append(other, folder, raw.as_bytes(), seen)
+            .await
+            .unwrap();
+    }
+    async fn marks(other: &mut Session, folder: &str, uid: i64) -> [bool; 2] {
+        imap::select(other, folder).await.unwrap();
+        let flags = imap::fetch_flags(other, &uid.to_string()).await.unwrap();
+        let (_, flags) = flags.first().expect("the message");
+        let muted = |keyword: &String| keyword.eq_ignore_ascii_case("$muted");
+        [flags.keywords.iter().any(muted), flags.seen]
+    }
+
+    put(&mut other, "INBOX", "plans", "", true).await;
+    account.check().await.unwrap();
+    let plans = account.row("plans").await;
+    let thread_id = plans.thread_id.unwrap();
+    account
+        .ctx
+        .db
+        .write(move |conn| {
+            let tx = conn.transaction()?;
+            crate::ignored_mail::ignore_thread(&tx, thread_id, &mut Default::default())?;
+            tx.commit()?;
+            Ok(())
+        })
+        .await
+        .unwrap();
+    account.check().await.unwrap();
+    let uid = plans.uid.unwrap();
+    assert_eq!(marks(&mut other, "INBOX", uid).await, [true, true]);
+
+    // An answer in another folder, under a new subject.
+    put(&mut other, "Lists", "one", "<plans@example.test>", false).await;
+    account.check().await.unwrap();
+    account.check().await.unwrap();
+    let one = account.row("one").await;
+    assert!(one.is_read && !notified_messages(&account.ctx).await.contains(&one.id));
+    let one = one.uid.unwrap();
+    assert_eq!(marks(&mut other, "Lists", one).await, [true, true]);
+
+    // Another program takes it off everywhere, and the next one is heard.
+    for (folder, uid) in [("INBOX", uid), ("Lists", one)] {
+        imap::select(&mut other, folder).await.unwrap();
+        let uid = uid.try_into().unwrap();
+        imap::store_flag(&mut other, uid, "$muted", false)
+            .await
+            .unwrap();
+    }
+    check_all(&mut account).await;
+    put(&mut other, "Lists", "two", "<one@example.test>", false).await;
+    account.check().await.unwrap();
+    assert!(!account.row("two").await.is_read);
 }

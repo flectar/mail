@@ -58,6 +58,7 @@ pub(super) fn any_of(mut mail: impl Iterator<Item = RowRights>) -> RowRights {
 pub(super) fn show_checked(app: &AppWindow, state: &InboxState) {
     app.global::<MailLimitsUi>()
         .set_checked(state.selected_limits());
+    crate::ignored_mail::show_checked(app, state);
 }
 
 /// Leave out of a reader's window what the conversation it shows doesn't
