@@ -4,7 +4,7 @@ use i_slint_core::accessibility::{AccessibilityAction, AccessibleStringProperty}
 use i_slint_core::item_tree::{ItemRc, ParentItemTraversalMode};
 use i_slint_core::window::WindowInner;
 use slint::platform::{
-    Platform, PointerEventButton, WindowAdapter, WindowEvent,
+    Key, Platform, PointerEventButton, WindowAdapter, WindowEvent,
     software_renderer::{MinimalSoftwareWindow, RepaintBufferType},
 };
 use slint::{ComponentHandle, LogicalPosition, Model, ModelRc, Rgb8Pixel, VecModel};
@@ -116,6 +116,45 @@ impl Stage {
             ControlFlow::<()>::Continue(())
         });
         found
+    }
+
+    fn protocols(&self) -> ItemRc {
+        let mut found = None;
+        let root = ItemRc::new_root(WindowInner::from_pub(self.app.window()).component());
+        root.visit_descendants(|item| {
+            if item.is_visible()
+                && item.accessible_role() == i_slint_core::items::AccessibleRole::Combobox
+                && item
+                    .accessible_string_property(AccessibleStringProperty::Label)
+                    .is_some_and(|label| label == "Server storage")
+            {
+                found = Some(item.clone());
+            }
+            ControlFlow::<()>::Continue(())
+        });
+        found.unwrap()
+    }
+
+    /// The protocol the list of them shows.
+    fn protocol(&self) -> String {
+        self.protocols()
+            .accessible_string_property(AccessibleStringProperty::Value)
+            .unwrap()
+            .to_string()
+    }
+
+    /// Opens the list of protocols and takes the one next to the chosen one.
+    fn choose_protocol(&self, towards: Key) {
+        self.protocols()
+            .accessible_action(&AccessibilityAction::Expand);
+        self.draw();
+        for key in [towards, Key::Return] {
+            let text: slint::SharedString = key.into();
+            let window = self.app.window();
+            window.dispatch_event(WindowEvent::KeyPressed { text: text.clone() });
+            window.dispatch_event(WindowEvent::KeyReleased { text });
+            self.draw();
+        }
     }
 
     /// The last visible button with this label, which is the one on top.
@@ -417,5 +456,25 @@ fn onedrive_is_connected_opened_and_changed() {
     stage.draw();
     assert!(height("Disconnect") >= 44.0);
     stage.picture("phone-dialog");
+
+    // Another account's storage has a protocol to choose. The list shows the
+    // one in use, also when that changes after a choice.
+    files.set_account_is_microsoft(false);
+    files.set_onedrive(false);
+    stage.draw();
+    assert_eq!(stage.protocol(), "JMAP");
+    stage.choose_protocol(Key::DownArrow);
+    assert!(files.get_webdav());
+    assert_eq!(stage.protocol(), "WebDAV");
+    files.set_webdav(false);
+    stage.draw();
+    assert_eq!(stage.protocol(), "JMAP");
+    stage.choose_protocol(Key::DownArrow);
+    assert!(files.get_webdav());
+    stage.choose_protocol(Key::UpArrow);
+    assert!(!files.get_webdav());
+    files.set_webdav(true);
+    stage.draw();
+    assert_eq!(stage.protocol(), "WebDAV");
     app.hide().unwrap();
 }

@@ -1162,7 +1162,18 @@ export component FilesView inherits Rectangle {
                 }
                 if !FilesUi.account-is-microsoft : VerticalBox {
                     alignment: start; padding: 0px; spacing: 8px;
-                    Select { height: LayoutMetrics.medium-control-height; vertical-stretch: 0; accessible-label: @tr("Server storage"); model: ["JMAP", "WebDAV"]; current-index: FilesUi.webdav ? 1 : 0; enabled: !FilesUi.busy; selected(value) => { FilesUi.webdav = self.current-index == 1; } }
+                    Select {
+                        height: LayoutMetrics.medium-control-height; vertical-stretch: 0;
+                        accessible-label: @tr("Server storage");
+                        model: ["JMAP", "WebDAV"];
+                        current-index: FilesUi.webdav ? 1 : 0;
+                        enabled: !FilesUi.busy;
+                        // A choice ends the binding above, and another account
+                        // can have another storage.
+                        property <bool> webdav: FilesUi.webdav;
+                        changed webdav => { self.current-index = self.webdav ? 1 : 0; }
+                        selected(value) => { FilesUi.webdav = self.current-index == 1; }
+                    }
                     LineEdit { text <=> FilesUi.endpoint; input-label: @tr("Storage URL"); placeholder-text: FilesUi.webdav ? "https://mail.example.com/dav/file/username/" : "https://mail.example.com"; enabled: !FilesUi.busy; horizontal-stretch: 1; }
                 }
             }
