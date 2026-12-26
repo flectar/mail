@@ -71,6 +71,17 @@ Apache-2.0 license, whose text it retains in
 their removal conditions are documented in
 [`patches/winit/README.md`](patches/winit/README.md).
 
+## softbuffer
+
+Slint's winit backend shows the pictures it draws with the CPU through the
+locally patched `softbuffer` 0.4.8 crate, copyright © the softbuffer
+contributors and used under its `MIT` option. It retains its license texts in
+[`crates/softbuffer/LICENSE-MIT`](crates/softbuffer/LICENSE-MIT) and
+[`crates/softbuffer/LICENSE-APACHE`](crates/softbuffer/LICENSE-APACHE). The
+upstream source is <https://github.com/rust-windowing/softbuffer>. The source
+checksum, the patch, and its removal condition are documented in
+[`patches/softbuffer/README.md`](patches/softbuffer/README.md).
+
 ## smithay-clipboard
 
 Slint's winit backend uses the locally patched `smithay-clipboard` 0.7.2 crate
