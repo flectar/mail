@@ -325,20 +325,18 @@ mod tests {
         assert_eq!(document.text(), "cafe\u{301} hara");
     }
 
-    /// The whole text is gone over once, however many places there are.
-    #[test]
-    fn thousands_of_places_change_with_their_formatting() {
-        const PLACES: usize = 5_000;
-        let line = "A cat and more words here\n";
-        let text = line.repeat(PLACES);
-        let mut document = written(&text);
+    const LINE: &str = "A cat and more words here\n";
+
+    /// Lines that each say "cat", which is bold in every other one.
+    fn lines_with_cats(count: usize) -> RichComposeDocument {
+        let mut document = written(&LINE.repeat(count));
         document.styles.clear();
-        for index in 0..PLACES {
-            let start = index * line.len();
+        for index in 0..count {
+            let start = index * LINE.len();
             for (range, marks) in [
                 (0..2, 0),
                 (2..5, BOLD * u8::from(index % 2 == 0)),
-                (5..line.len(), 0),
+                (5..LINE.len(), 0),
             ] {
                 let range = start + range.start..start + range.end;
                 let style = CharacterStyle {
@@ -348,22 +346,46 @@ mod tests {
                 push_style_run(&mut document.styles, range, style);
             }
         }
+        document
+    }
+
+    #[test]
+    fn thousands_of_places_change_with_their_formatting() {
+        const PLACES: usize = 5_000;
+        let text = LINE.repeat(PLACES);
+        let mut document = lines_with_cats(PLACES);
         let runs = document.style_runs().len();
-        let started = std::time::Instant::now();
         assert_eq!(document.replace_all("CAT", "lion", None), PLACES);
-        let took = started.elapsed();
-        println!("{PLACES} places among {runs} runs: {took:?}");
-        // A pass for each place takes far longer.
-        assert!(took < std::time::Duration::from_secs(10), "{took:?}");
         assert_eq!(document.text(), text.replace("cat", "lion"));
         assert_eq!(document.style_runs().len(), runs);
         for (index, bold) in [(0, true), (1, false), (PLACES - 2, true)] {
-            let start = to_i32(index * (line.len() + 1) + 2);
+            let start = to_i32(index * (LINE.len() + 1) + 2);
             document.update_selection(start, start + 4);
             assert_eq!(selected(&document), "lion");
             assert_eq!(document.active_marks().bold, bold);
         }
         document.history("undo").unwrap();
         assert_eq!(document.text(), text);
+    }
+
+    /// The whole text is gone over once, however many places there are, so 16 times as many
+    /// take about 16 times as long. A pass for each place would take over 100 times as long.
+    #[test]
+    fn the_time_to_replace_grows_with_the_text_alone() {
+        const FEW: usize = 500;
+        const MANY: usize = 16 * FEW;
+        let time = |places| {
+            let mut document = lines_with_cats(places);
+            let started = std::time::Instant::now();
+            assert_eq!(document.replace_all("cat", "lion", None), places);
+            started.elapsed()
+        };
+        // The best of a few, as other work on the machine can slow one down.
+        let (few, many) = (0..5)
+            .map(|_| (time(FEW), time(MANY)))
+            .reduce(|best, next| (best.0.min(next.0), best.1.min(next.1)))
+            .unwrap();
+        println!("{FEW} places: {few:?}, {MANY} places: {many:?}");
+        assert!(many < few * 48, "{few:?} for {FEW}, {many:?} for {MANY}");
     }
 }
