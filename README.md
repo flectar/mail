@@ -174,6 +174,41 @@ all the figures as tables to copy and explains how we measure.
 
 ### How it compares
 
+The charts above compare memory and speed. This table compares features with
+Thunderbird 162, Evolution 3.62, Geary 51 and Mailspring 2.0.3, as of December
+2026. All five are open source, run on Linux and work with IMAP.
+
+| Feature | Flectar&nbsp;Mail | Thunderbird | Evolution | Geary | Mailspring |
+| --- | :-: | :-: | :-: | :-: | :-: |
+| Windows and macOS | ✅ | ✅ | ❌ | ❌ | ✅ |
+| Android | ✅ | ✅ | ❌ | ❌ | ❌ |
+| iPhone and iPad | ✅¹ | ❌ | ❌ | ❌ | ❌ |
+| Encrypted sync of accounts and settings | ✅² | ❌ | ❌ | ❌ | ❌ |
+| Works without a browser engine | ✅ | ❌ | ❌ | ❌ | ❌ |
+| Calendar and address book | ✅ | ✅ | ✅ | ❌ | ✅ |
+| Tasks | ❌ | ✅ | ✅ | ❌ | ❌ |
+| Unified inbox | ✅ | ✅ | ✅³ | ❌ | ✅ |
+| Snooze | ✅ | 🧩 | ❌ | ❌ | ✅⁴ |
+| Send later | ✅ | 🧩 | ❌ | ❌ | ✅⁴ |
+| Microsoft 365 | ✅ | ✅ | ✅ | ❌ | ✅ |
+| Exchange Server | ❌ | ✅ | ✅ | ❌ | ❌ |
+| POP3 | ✅ | ✅ | ✅ | ❌ | ❌ |
+| JMAP | ✅ | ❌ | ❌ | ❌ | ❌ |
+| OpenPGP | ✅⁵ | ✅ | ✅ | ❌ | ❌ |
+| S/MIME | ❌ | ✅ | ✅ | ❌ | ❌ |
+| Remote images blocked by default | ✅ | ✅ | ✅ | ✅ | ❌ |
+| Native looks on Windows and macOS (WinUI, AppKit) | ✅⁶ | ❌ | ❌ | ❌ | ❌ |
+| Add-ons | ❌ | ✅ | ✅ | ❌ | ✅ |
+| Stable release | ❌ | ✅ | ✅ | ✅ | ✅ |
+
+🧩 With an add-on. ¹ Sideloaded. ² [Flectar Mail
+Sync](docs/features.md#flectar-mail-sync), a paid extra with a free trial, also
+syncs signatures, snoozes and scheduled emails. ³ As a search folder you set up.
+⁴ Up to 15 snoozes and 5 scheduled emails a week without Pro. ⁵ On desktop. ⁶
+Chosen in Settings, also on iOS and Android ([pictures](#-looks)).
+
+This table shows how some clients are built and how they render email.
+
 | Email client | Interface | Renders email with | Platforms |
 | --- | --- | --- | --- |
 | **Flectar Mail** | Native Rust app | Blitz, a Rust HTML/CSS renderer; no WebView | Windows, macOS, Linux, Android, iOS (sideloaded) |

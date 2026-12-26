@@ -161,6 +161,35 @@ Die Diagramme vergleichen neun E-Mail-Programme auf demselben Linux-Rechner mit 
 
 ### Im Vergleich
 
+Die Diagramme oben vergleichen Speicher und Geschwindigkeit. Diese Tabelle vergleicht die Funktionen mit denen von Thunderbird 162, Evolution 3.62, Geary 51 und Mailspring 2.0.3, Stand Dezember 2026. Alle fünf sind Open Source, laufen unter Linux und arbeiten mit IMAP.
+
+| Funktion | Flectar&nbsp;Mail | Thunderbird | Evolution | Geary | Mailspring |
+| --- | :-: | :-: | :-: | :-: | :-: |
+| Windows und macOS | ✅ | ✅ | ❌ | ❌ | ✅ |
+| Android | ✅ | ✅ | ❌ | ❌ | ❌ |
+| iPhone und iPad | ✅¹ | ❌ | ❌ | ❌ | ❌ |
+| Verschlüsselte Synchronisierung von Konten und Einstellungen | ✅² | ❌ | ❌ | ❌ | ❌ |
+| Kommt ohne Browser-Engine aus | ✅ | ❌ | ❌ | ❌ | ❌ |
+| Kalender und Adressbuch | ✅ | ✅ | ✅ | ❌ | ✅ |
+| Aufgaben | ❌ | ✅ | ✅ | ❌ | ❌ |
+| Gemeinsamer Posteingang | ✅ | ✅ | ✅³ | ❌ | ✅ |
+| Zurückstellen | ✅ | 🧩 | ❌ | ❌ | ✅⁴ |
+| Später senden | ✅ | 🧩 | ❌ | ❌ | ✅⁴ |
+| Microsoft 365 | ✅ | ✅ | ✅ | ❌ | ✅ |
+| Exchange Server | ❌ | ✅ | ✅ | ❌ | ❌ |
+| POP3 | ✅ | ✅ | ✅ | ❌ | ❌ |
+| JMAP | ✅ | ❌ | ❌ | ❌ | ❌ |
+| OpenPGP | ✅⁵ | ✅ | ✅ | ❌ | ❌ |
+| S/MIME | ❌ | ✅ | ✅ | ❌ | ❌ |
+| Externe Bilder standardmäßig gesperrt | ✅ | ✅ | ✅ | ✅ | ❌ |
+| Native Stile unter Windows und macOS (WinUI, AppKit) | ✅⁶ | ❌ | ❌ | ❌ | ❌ |
+| Add-ons | ❌ | ✅ | ✅ | ❌ | ✅ |
+| Stabile Version | ❌ | ✅ | ✅ | ✅ | ✅ |
+
+🧩 Mit einem Add-on. ¹ Per Sideloading. ² [Flectar Mail Sync](../features.md#flectar-mail-sync), ein kostenpflichtiger Zusatz mit kostenloser Testphase, synchronisiert auch Signaturen sowie zurückgestellte und geplante Nachrichten. ³ Als Suchordner, den du selbst anlegst. ⁴ Ohne Pro bis zu 15 zurückgestellte und 5 geplante Nachrichten pro Woche. ⁵ Auf dem Desktop. ⁶ In den Einstellungen wählbar, auch unter iOS und Android ([Bilder](#-stile)).
+
+Diese Tabelle zeigt, wie einige Clients gebaut sind und wie sie E-Mails darstellen.
+
 | E-Mail-Client | Oberfläche | E-Mail-Darstellung | Plattformen |
 | --- | --- | --- | --- |
 | **Flectar Mail** | Native Rust-App | Blitz, ein Rust-Renderer für HTML/CSS; keine WebView | Windows, macOS, Linux, Android, iOS (per Sideloading) |

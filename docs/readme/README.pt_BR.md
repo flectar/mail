@@ -161,6 +161,35 @@ Os gráficos comparam nove clientes de e-mail no mesmo computador Linux e com a 
 
 ### Comparação com outros clientes
 
+Os gráficos acima comparam a memória e a velocidade. Esta tabela compara os recursos com os do Thunderbird 162, do Evolution 3.62, do Geary 51 e do Mailspring 2.0.3, em dezembro de 2026. Os cinco têm código aberto, funcionam no Linux e aceitam IMAP.
+
+| Recurso | Flectar&nbsp;Mail | Thunderbird | Evolution | Geary | Mailspring |
+| --- | :-: | :-: | :-: | :-: | :-: |
+| Windows e macOS | ✅ | ✅ | ❌ | ❌ | ✅ |
+| Android | ✅ | ✅ | ❌ | ❌ | ❌ |
+| iPhone e iPad | ✅¹ | ❌ | ❌ | ❌ | ❌ |
+| Sincronização criptografada de contas e configurações | ✅² | ❌ | ❌ | ❌ | ❌ |
+| Funciona sem motor de navegador | ✅ | ❌ | ❌ | ❌ | ❌ |
+| Calendário e catálogo de endereços | ✅ | ✅ | ✅ | ❌ | ✅ |
+| Tarefas | ❌ | ✅ | ✅ | ❌ | ❌ |
+| Caixa de entrada unificada | ✅ | ✅ | ✅³ | ❌ | ✅ |
+| Adiar mensagens | ✅ | 🧩 | ❌ | ❌ | ✅⁴ |
+| Agendar envio | ✅ | 🧩 | ❌ | ❌ | ✅⁴ |
+| Microsoft 365 | ✅ | ✅ | ✅ | ❌ | ✅ |
+| Exchange Server | ❌ | ✅ | ✅ | ❌ | ❌ |
+| POP3 | ✅ | ✅ | ✅ | ❌ | ❌ |
+| JMAP | ✅ | ❌ | ❌ | ❌ | ❌ |
+| OpenPGP | ✅⁵ | ✅ | ✅ | ❌ | ❌ |
+| S/MIME | ❌ | ✅ | ✅ | ❌ | ❌ |
+| Imagens remotas bloqueadas por padrão | ✅ | ✅ | ✅ | ✅ | ❌ |
+| Estilos nativos no Windows e no macOS (WinUI, AppKit) | ✅⁶ | ❌ | ❌ | ❌ | ❌ |
+| Extensões | ❌ | ✅ | ✅ | ❌ | ✅ |
+| Versão estável | ❌ | ✅ | ✅ | ✅ | ✅ |
+
+🧩 Com uma extensão. ¹ Via sideloading. ² O [Flectar Mail Sync](../features.md#flectar-mail-sync), um extra pago com teste grátis, também sincroniza assinaturas, mensagens adiadas e envios agendados. ³ Como uma pasta de pesquisa que você cria. ⁴ Sem o Pro, até 15 mensagens adiadas e 5 envios agendados por semana. ⁵ No desktop. ⁶ Escolhidos nas configurações, também no iOS e no Android ([imagens](#-estilos)).
+
+Esta outra tabela mostra como alguns clientes são feitos e como renderizam os e-mails.
+
 | Cliente de e-mail | Interface | Renderiza e-mails com | Plataformas |
 | --- | --- | --- | --- |
 | **Flectar Mail** | Aplicativo nativo em Rust | Blitz, um renderizador HTML/CSS em Rust; sem WebView | Windows, macOS, Linux, Android, iOS (via sideloading) |

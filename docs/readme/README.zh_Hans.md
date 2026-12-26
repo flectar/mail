@@ -161,6 +161,35 @@ Flectar Mail 有自己的风格，也就是上图和本页其他图片中的样�
 
 ### 与其他客户端对比
 
+上方的图表比较内存和速度。下表比较 Flectar Mail 与 Thunderbird 162、Evolution 3.62、Geary 51 和 Mailspring 2.0.3 的功能，信息截至 2026 年 12 月。这五款均为开源软件，都能在 Linux 上运行，并支持 IMAP。
+
+| 功能 | Flectar&nbsp;Mail | Thunderbird | Evolution | Geary | Mailspring |
+| --- | :-: | :-: | :-: | :-: | :-: |
+| Windows 和 macOS | ✅ | ✅ | ❌ | ❌ | ✅ |
+| Android | ✅ | ✅ | ❌ | ❌ | ❌ |
+| iPhone 和 iPad | ✅¹ | ❌ | ❌ | ❌ | ❌ |
+| 加密同步账户和设置 | ✅² | ❌ | ❌ | ❌ | ❌ |
+| 无需浏览器引擎 | ✅ | ❌ | ❌ | ❌ | ❌ |
+| 日历和通讯录 | ✅ | ✅ | ✅ | ❌ | ✅ |
+| 任务 | ❌ | ✅ | ✅ | ❌ | ❌ |
+| 统一收件箱 | ✅ | ✅ | ✅³ | ❌ | ✅ |
+| 延后邮件 | ✅ | 🧩 | ❌ | ❌ | ✅⁴ |
+| 定时发送 | ✅ | 🧩 | ❌ | ❌ | ✅⁴ |
+| Microsoft 365 | ✅ | ✅ | ✅ | ❌ | ✅ |
+| Exchange Server | ❌ | ✅ | ✅ | ❌ | ❌ |
+| POP3 | ✅ | ✅ | ✅ | ❌ | ❌ |
+| JMAP | ✅ | ❌ | ❌ | ❌ | ❌ |
+| OpenPGP | ✅⁵ | ✅ | ✅ | ❌ | ❌ |
+| S/MIME | ❌ | ✅ | ✅ | ❌ | ❌ |
+| 默认拦截远程图片 | ✅ | ✅ | ✅ | ✅ | ❌ |
+| Windows 和 macOS 原生风格（WinUI、AppKit） | ✅⁶ | ❌ | ❌ | ❌ | ❌ |
+| 附加组件 | ❌ | ✅ | ✅ | ❌ | ✅ |
+| 稳定版 | ❌ | ✅ | ✅ | ✅ | ✅ |
+
+🧩 需要附加组件。¹ 侧载。² [Flectar Mail Sync](../features.md#flectar-mail-sync) 是可免费试用的付费服务，还会同步签名、延后的邮件和定时发送的邮件。³ 需自行创建搜索文件夹。⁴ 没有 Pro 时，每周最多延后 15 次、定时发送 5 次。⁵ 仅桌面端。⁶ 在设置中选择，iOS 和 Android 上也有（[图片](#-风格)）。
+
+下面这张表介绍一些客户端的构建方式，以及它们如何渲染邮件。
+
 | 邮件客户端 | 界面 | 邮件渲染方式 | 平台 |
 | --- | --- | --- | --- |
 | **Flectar Mail** | 原生 Rust 应用 | Blitz（Rust HTML/CSS 渲染器），不使用 WebView | Windows、macOS、Linux、Android、iOS（侧载） |

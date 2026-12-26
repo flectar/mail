@@ -161,6 +161,35 @@ Les graphiques comparent neuf clients de messagerie sur le même ordinateur Linu
 
 ### Comparatif
 
+Les graphiques ci-dessus comparent la mémoire et la vitesse. Ce tableau compare les fonctionnalités avec celles de Thunderbird 162, d’Evolution 3.62, de Geary 51 et de Mailspring 2.0.3, en décembre 2026. Les cinq sont open source, fonctionnent sous Linux et prennent en charge IMAP.
+
+| Fonctionnalité | Flectar&nbsp;Mail | Thunderbird | Evolution | Geary | Mailspring |
+| --- | :-: | :-: | :-: | :-: | :-: |
+| Windows et macOS | ✅ | ✅ | ❌ | ❌ | ✅ |
+| Android | ✅ | ✅ | ❌ | ❌ | ❌ |
+| iPhone et iPad | ✅¹ | ❌ | ❌ | ❌ | ❌ |
+| Synchronisation chiffrée des comptes et des paramètres | ✅² | ❌ | ❌ | ❌ | ❌ |
+| Fonctionne sans moteur de navigateur | ✅ | ❌ | ❌ | ❌ | ❌ |
+| Calendrier et carnet d’adresses | ✅ | ✅ | ✅ | ❌ | ✅ |
+| Tâches | ❌ | ✅ | ✅ | ❌ | ❌ |
+| Boîte de réception unifiée | ✅ | ✅ | ✅³ | ❌ | ✅ |
+| Reporter des messages | ✅ | 🧩 | ❌ | ❌ | ✅⁴ |
+| Programmer l’envoi | ✅ | 🧩 | ❌ | ❌ | ✅⁴ |
+| Microsoft 365 | ✅ | ✅ | ✅ | ❌ | ✅ |
+| Exchange Server | ❌ | ✅ | ✅ | ❌ | ❌ |
+| POP3 | ✅ | ✅ | ✅ | ❌ | ❌ |
+| JMAP | ✅ | ❌ | ❌ | ❌ | ❌ |
+| OpenPGP | ✅⁵ | ✅ | ✅ | ❌ | ❌ |
+| S/MIME | ❌ | ✅ | ✅ | ❌ | ❌ |
+| Images distantes bloquées par défaut | ✅ | ✅ | ✅ | ✅ | ❌ |
+| Styles natifs sous Windows et macOS (WinUI, AppKit) | ✅⁶ | ❌ | ❌ | ❌ | ❌ |
+| Modules complémentaires | ❌ | ✅ | ✅ | ❌ | ✅ |
+| Version stable | ❌ | ✅ | ✅ | ✅ | ✅ |
+
+🧩 Avec un module complémentaire. ¹ Par sideloading. ² [Flectar Mail Sync](../features.md#flectar-mail-sync), une option payante avec un essai gratuit, synchronise aussi les signatures, les messages reportés et les envois programmés. ³ Avec un dossier de recherche à créer vous-même. ⁴ Sans Pro, jusqu’à 15 messages reportés et 5 envois programmés par semaine. ⁵ Sur ordinateur. ⁶ À choisir dans les paramètres, aussi sous iOS et Android ([images](#-styles)).
+
+Cet autre tableau montre comment certains clients sont conçus et comment ils affichent les e-mails.
+
 | Client de messagerie | Interface | Rendu des e-mails | Plateformes |
 | --- | --- | --- | --- |
 | **Flectar Mail** | Application native en Rust | Blitz, un moteur HTML/CSS en Rust ; aucune WebView | Windows, macOS, Linux, Android, iOS (par sideloading) |
