@@ -3274,7 +3274,7 @@ async fn store_bodies(
                     let Some((id, blob)) = part.part_id().zip(part.blob_id()) else {
                         continue;
                     };
-                    match download_message_bounded(c, blob).await {
+                    match download_ahead(c, blob).await {
                         Ok(bytes) => {
                             own.extend(
                                 own_text(part, &bytes, country.as_deref())
