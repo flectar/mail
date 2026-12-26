@@ -41,6 +41,7 @@ export { AgentAccess, AgentAccount, AgentActivityEntry, AgentFolder } from "agen
 export { Notice } from "notice.slint";
 export { Unsubscribe } from "unsubscribe.slint";
 export { AccountDiscovery, DavLookup } from "account-discovery.slint";
+export { NewSenderName } from "new-sender-name.slint";
 export { BlockSender } from "block-sender.slint";
 export { RemoteImages, RemoteImageEntry } from "remote-images.slint";
 import { ContactEditor, ContactExit, ContactNameForm } from "contact-editor.slint";
@@ -741,6 +742,8 @@ export global I18n {
         if (key == "Copied the message source") { return @tr("Copied the message source"); }
         if (key == "Could not read the message source: {}") { return @tr("Could not read the message source: {}", argument); }
         if (key == "Could not save the message: {}") { return @tr("Could not save the message: {}", argument); }
+        // A sender name past what the app saves, under its field (#1520).
+        if (key == "This name is too long. Use up to {} characters.") { return @tr("This name is too long. Use up to {} characters.", argument); }
         // Automatic Cc and Bcc (#252).
         if (key == "Copies saved.") { return @tr("Copies saved."); }
         if (key == "Could not save the copies: {}") { return @tr("Could not save the copies: {}", argument); }
@@ -946,6 +949,7 @@ export global I18n {
         if (key == "Message action failed: message is no longer available") { return @tr("Message action failed: message is no longer available"); }
         if (key == "You don't have permission to change this mail.") { return @tr("You don't have permission to change this mail."); }
         if (key == "You don't have permission to change some of this mail.") { return @tr("You don't have permission to change some of this mail."); }
+        if (key == "{} has no archive folder. To archive mail, create a folder named “{}” there.") { return @tr("{} has no archive folder. To archive mail, create a folder named “{}” there.", argument, second-argument); }
         if (key == "Label added.") { return @tr("Label added."); }
         if (key == "Label removed.") { return @tr("Label removed."); }
         if (key == "Label created and added.") { return @tr("Label created and added."); }
@@ -2182,7 +2186,7 @@ export component AppWindow inherits Window {
     // above the on-screen keyboard while it's open.
     private property <length> content-height: root.height - root.content-y - root.keyboard-inset;
     private property <length> end-inset: root.safe-area-insets.bottom;
-    changed end-inset => { root.sync-window-chrome(); }
+    changed safe-area-insets => { root.sync-window-chrome(); }
     // A keyboard that floats over a tablet's page takes no room from it, as
     // UIKit's layout guide for the keyboard has it. iOS moves the keyboard's
     // place as it opens and closes, and Android changes its height.
@@ -2190,13 +2194,14 @@ export component AppWindow inherits Window {
         : Platform.os == OperatingSystemType.ios ? root.height - root.virtual-keyboard-position.y
         : root.virtual-keyboard-size.height;
     // What it takes from a page. A field without any room to show loses the
-    // cursor, so a row, a line of text and a bar stay on a small phone held
-    // sideways. With a hardware keyboard attached, Android's own on-screen
-    // keyboard can report the whole window as its place while it shows
-    // nothing. Then the page stays as it is.
+    // cursor, so a field and a bar stay on a small phone held sideways, and a
+    // message can do with less. With a hardware keyboard attached, Android's
+    // own on-screen keyboard can report the whole window as its place while it
+    // shows nothing. Then the page stays as it is.
     private property <length> keyboard-inset: max(root.end-inset,
         root.keyboard-height > root.height - root.content-y - 44px ? 0px
-        : min(root.keyboard-height, root.height - root.content-y - 144px));
+        : min(root.keyboard-height, root.height - root.content-y - (root.message-alone ? 88px : 144px)));
+    private property <bool> message-alone: root.compact-layout && ComposerUi.open && !root.dialog-open;
     changed keyboard-inset => { root.sync-window-chrome(); }
     // The questions placed over the content area, and the pickers and forms.
     private property <bool> asking: BlockSender.stage == "confirm"
@@ -2696,6 +2701,10 @@ export component AppWindow inherits Window {
         WindowChrome.top-bar = root.top-bar;
         WindowChrome.end-inset = root.end-inset;
         WindowChrome.keyboard-inset = root.keyboard-inset;
+        PopupMenuSpace.covered-top = root.safe-area-insets.top;
+        PopupMenuSpace.covered-bottom = root.end-inset;
+        PopupMenuSpace.covered-left = root.safe-area-insets.left;
+        PopupMenuSpace.covered-right = root.safe-area-insets.right;
         AppTheme.top-bar = root.top-bar;
         TabsUi.enabled = root.tabs-on;
         TabsUi.compact = root.compact-layout;

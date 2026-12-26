@@ -359,7 +359,7 @@ pub(super) fn perform_selected_action(
     _runtime: &tokio::runtime::Handle,
     action: &str,
 ) -> Result<(), String> {
-    let (selected_id, target, core, using_core) = {
+    let (selected_id, target, operation, core, using_core) = {
         let state = state.borrow();
         let selected = state
             .selected_id
@@ -370,6 +370,7 @@ pub(super) fn perform_selected_action(
         (
             state.selected_id,
             selected.and_then(MailTarget::of),
+            selected.and_then(|row| mail_work::Operation::on_row(action, row)),
             state.core.clone(),
             state.using_core,
         )
@@ -379,15 +380,11 @@ pub(super) fn perform_selected_action(
     }
     let core = core.ok_or_else(|| "mail core is unavailable".to_owned())?;
     let target = target.ok_or_else(|| "no message is selected".to_owned())?;
-    mail_work::enqueue(
-        state,
-        core,
-        vec![(
-            selected_id.unwrap(),
-            target,
-            mail_work::Operation::Action(action.to_owned()),
-        )],
-    )
+    // Nothing here to archive: the key does nothing.
+    let Some(operation) = operation else {
+        return Ok(());
+    };
+    mail_work::enqueue(state, core, vec![(selected_id.unwrap(), target, operation)])
 }
 
 /// A file's chip: its name, its format as its extension says it, such as "PDF", and its

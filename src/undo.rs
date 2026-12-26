@@ -179,6 +179,7 @@ pub(super) fn tell_refusals(app: &AppWindow, acted: &crate::mail::Acted) {
         crate::mail::Acted::Done { partly: false, .. } => {}
         crate::mail::Acted::Done { partly: true, .. } => partly_allowed(app),
         crate::mail::Acted::NotAllowed => not_allowed(app),
+        crate::mail::Acted::NoArchive(address) => warn(app, no_archive(address)),
     }
 }
 
@@ -290,6 +291,17 @@ pub(super) fn not_allowed(app: &AppWindow) {
         app,
         UiMessage::plain("You don't have permission to change this mail."),
     );
+}
+
+/// Why mail wasn't archived in the account `address`, which has no folder for
+/// it. The name is the one the app looks for, whatever the language.
+pub(super) fn no_archive(address: &str) -> UiMessage {
+    let [name, ..] = flectar_mail_core::models::roles::ARCHIVE_NAMES;
+    UiMessage::arguments(
+        "{} has no archive folder. To archive mail, create a folder named “{}” there.",
+        address,
+        name,
+    )
 }
 
 /// [`not_allowed`] for a part of the mail, where the rest has nothing to take

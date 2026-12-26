@@ -21,9 +21,9 @@ use flectar_mail_core::{
     db::StoreKind,
     events::{CoreEvent, TransferReport},
     models::{
-        Account, AccountConfig, CalendarConnection, CardDavConnection, InTrash, JmapContacts,
-        ListOrder, MailGrouping, MailRights, MessageCursor, RowRights, Settings, ThreadCursor,
-        normalized_workspace_list_pane_width,
+        Account, AccountConfig, Archivable, CalendarConnection, CardDavConnection, InTrash,
+        JmapContacts, ListOrder, MailGrouping, MailRights, MessageCursor, RowRights, Settings,
+        ThreadCursor, normalized_workspace_list_pane_width,
     },
 };
 use serde::{Deserialize, Serialize};
@@ -92,6 +92,10 @@ pub(crate) struct WarmStartMessage {
     pub(crate) from_trash: bool,
     #[serde(default)]
     pub(crate) in_drafts: bool,
+    #[serde(default)]
+    pub(crate) archivable: Archivable,
+    #[serde(default)]
+    pub(crate) archive_list: mail::ArchiveList,
     // Verification codes come from message bodies, which stay out of this
     // file, and file chips act on attachment ids that a stored body can
     // replace; the list shows both once the mail store answers.
@@ -127,6 +131,8 @@ impl From<&mail::MailMessage> for WarmStartMessage {
             in_trash: message.in_trash,
             from_trash: message.from_trash,
             in_drafts: message.in_drafts,
+            archivable: message.archivable,
+            archive_list: message.archive_list,
         }
     }
 }
@@ -190,6 +196,8 @@ impl From<WarmStartMessage> for mail::MailMessage {
             rights: message.rights,
             in_trash: message.in_trash,
             from_trash: message.from_trash,
+            archivable: message.archivable,
+            archive_list: message.archive_list,
             first_attachment: None,
             attachment_total: 0,
             detached: false,
@@ -1382,6 +1390,8 @@ fn apply_device_settings(app: &AppWindow, settings: &Settings) {
     );
     app.set_download_directory_available(cfg!(desktop));
     app.set_notifications_enabled(settings.notifications_enabled);
+    #[cfg(any(mobile, test))]
+    crate::notifications::ui::settings_applied(app);
     app.set_notification_sound_enabled(settings.sound_enabled);
     app.set_unread_badge_enabled(settings.unread_badge_enabled);
     crate::settings_controller::apply_single_keys(app, settings.single_key_shortcuts);
@@ -1743,6 +1753,131 @@ mod warm_start_tests {
         );
     }
 
+    /// The accounts of the last run show before the stored settings are read,
+    /// and the system's question about notifications waits for those (#1647).
+    #[test]
+    fn a_launch_asks_about_notifications_only_once_it_knows_they_are_on() {
+        use crate::notifications::{Alert, AlertId, Availability, Failure, HostFuture};
+        use flectar_mail_core::accounts::credentials::DevelopmentFileCredentialStore;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        #[derive(Default)]
+        struct Host(AtomicUsize);
+
+        impl crate::notifications::NotificationHost for Host {
+            fn show(&self, alerts: Vec<Alert>) -> HostFuture<Vec<Result<(), Failure>>> {
+                Box::pin(std::future::ready(vec![Ok(()); alerts.len()]))
+            }
+
+            fn withdraw(&self, _ids: Vec<AlertId>) -> HostFuture<()> {
+                Box::pin(std::future::ready(()))
+            }
+
+            fn availability(&self) -> HostFuture<Availability> {
+                // Once asked, the user has answered.
+                let asked = self.0.load(Ordering::Relaxed) > 0;
+                Box::pin(std::future::ready(if asked {
+                    Availability::Allowed
+                } else {
+                    Availability::NotAsked
+                }))
+            }
+
+            fn request_permission(&self) -> HostFuture<Availability> {
+                self.0.fetch_add(1, Ordering::Relaxed);
+                self.availability()
+            }
+        }
+
+        let harness = Harness::new();
+        let app = &harness.app;
+        let host = Arc::new(Host::default());
+        let today = chrono::Local::now().date_naive();
+        let calendar = crate::calendar::LocalCalendarState::new(today);
+        crate::notifications::ui::attach(
+            app,
+            &harness.state,
+            &Rc::new(RefCell::new(calendar)),
+            harness.runtime.handle(),
+            Some(host.clone()),
+        );
+        let asked = || {
+            harness.runtime.block_on(async {
+                for _ in 0..10 {
+                    tokio::task::yield_now().await;
+                }
+            });
+            host.0.swap(0, Ordering::Relaxed)
+        };
+        let off = Settings {
+            notifications_enabled: false,
+            ..Settings::default()
+        };
+
+        harness.apply_single_account_snapshot();
+        assert_eq!(asked(), 0, "the stored settings aren't read yet");
+        harness.apply(&off, SettingsChange::Startup);
+        harness.apply_single_account_snapshot();
+        assert_eq!(asked(), 0, "notifications are off");
+
+        // On, it asks for the accounts that show already.
+        harness.apply(&Settings::default(), SettingsChange::Startup);
+        assert_eq!(asked(), 1);
+
+        // Without an account there is nothing to tell of, until the first.
+        apply_connected_account_rows(app, Vec::new());
+        harness.apply(&Settings::default(), SettingsChange::Startup);
+        assert_eq!(asked(), 0);
+        harness.apply_single_account_snapshot();
+        assert_eq!(asked(), 1);
+
+        // On a new phone, a backup brings an account and the setting.
+        apply_connected_account_rows(app, Vec::new());
+        assert!(app.get_notifications_enabled());
+        let core_runtime = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(1)
+            .enable_all()
+            .build()
+            .unwrap();
+        let data = tempfile::tempdir().unwrap();
+        let core = core_runtime
+            .block_on(CoreMailSource::start(
+                Paths::for_tests(&data.path().join("data")),
+                Arc::new(DevelopmentFileCredentialStore::new(
+                    data.path().join("credentials.json"),
+                )),
+                Arc::new(flectar_mail_core::oauth::redirect::LoopbackRedirectBroker::default()),
+            ))
+            .unwrap();
+        let backup = serde_json::json!({
+            "format": flectar_mail_core::accounts::backup::FORMAT,
+            "version": 1,
+            "accounts": [{
+                "email": "person@example.test",
+                "provider": "imap",
+                "authKind": "password",
+                "username": "person",
+                "jmapUrl": "",
+                "imapHost": "mail.example.test",
+                "imapPort": 993,
+                "smtpHost": "mail.example.test",
+                "smtpPort": 587
+            }],
+            "preferences": {"notificationsEnabled": false}
+        });
+        crate::data_controller::restore_account_backup(
+            app,
+            backup.to_string().as_bytes(),
+            &core,
+            &harness.state,
+            core_runtime.handle(),
+        )
+        .unwrap();
+        assert_eq!(app.get_connected_accounts().row_count(), 1);
+        assert!(!app.get_notifications_enabled());
+        assert_eq!(asked(), 0, "the backup has notifications off");
+    }
+
     /// The mail kept from the last run looks ready while nothing takes a
     /// click yet, so a launch that takes long says so over it: after a
     /// second, and until the store is open.
@@ -1941,6 +2076,8 @@ mod warm_start_tests {
             rights: Default::default(),
             in_trash: Default::default(),
             from_trash: false,
+            archivable: Default::default(),
+            archive_list: Default::default(),
         }
     }
 

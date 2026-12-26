@@ -1,0 +1,273 @@
+diff --git a/crates/i-slint-core/api.rs b/crates/i-slint-core/api.rs
+index af896a375..74c19e3a0 100644
+--- a/crates/i-slint-core/api.rs
++++ b/crates/i-slint-core/api.rs
+@@ -752,9 +752,7 @@ impl Window {
+             crate::platform::WindowEvent::Resized { size } => {
+                 self.0.set_window_item_geometry(size.to_euclid());
+                 self.0.window_adapter().renderer().resize(size.to_physical(self.scale_factor()))?;
+-                if let Some(item_rc) = self.0.focus_item.borrow().upgrade() {
+-                    item_rc.try_scroll_into_visible(crate::items::ScrollBehavior::Instant);
+-                }
++                self.0.scroll_focus_item_into_visible(crate::items::ScrollBehavior::Instant);
+                 WindowEventDispatchResult::Accepted
+             }
+             crate::platform::WindowEvent::CloseRequested => {
+diff --git a/crates/i-slint-core/item_tree.rs b/crates/i-slint-core/item_tree.rs
+index 39cb0b666..25a597599 100644
+--- a/crates/i-slint-core/item_tree.rs
++++ b/crates/i-slint-core/item_tree.rs
+@@ -1164,30 +1164,54 @@ impl ItemRc {
+     /// Scrolls every `Flickable` ancestor up to the nearest popup by the smallest amount that brings `self` into view.
+     /// Does nothing if no such ancestor is a `Flickable`.
+     pub fn try_scroll_into_visible(&self, scroll_behavior: ScrollBehavior) {
+-        self.try_scroll_rect_into_visible(self.geometry(), scroll_behavior);
++        let geo = self.geometry();
++        self.try_scroll_rect_into_visible(geo, geo, scroll_behavior);
+     }
+ 
+-    /// Like [`Self::try_scroll_into_visible`], but brings only `geo` into view.
+-    /// `geo` is relative to the parent item, like [`Self::geometry`].
++    /// Like [`Self::try_scroll_into_visible`], but brings only `geo` into view, and `least`
++    /// where a `Flickable` is too small for all of `geo`.
++    /// Both are relative to the parent item, like [`Self::geometry`].
+     pub(crate) fn try_scroll_rect_into_visible(
+         &self,
+         geo: LogicalRect,
++        least: LogicalRect,
+         scroll_behavior: ScrollBehavior,
+     ) {
+         let supports_transformations = self
+             .window_adapter()
+             .is_none_or(|adapter| adapter.renderer().supports_transformations());
+-        let mut points = [geo.min(), geo.max()];
++        let mut points = [geo.min(), geo.max(), least.min(), least.max()];
++        let is_in_flickable = |item: &ItemRc| {
++            let mut item = item.parent_item(ParentItemTraversalMode::StopAtPopups);
++            while let Some(parent) = item {
++                if parent.downcast::<crate::items::Flickable>().is_some() {
++                    return true;
++                }
++                item = parent.parent_item(ParentItemTraversalMode::StopAtPopups);
++            }
++            false
++        };
+         let mut current = self.clone();
+         while let Some(parent) = current.parent_item(ParentItemTraversalMode::StopAtPopups) {
+             if let Some(flickable) =
+                 vtable::VRef::downcast_pin::<crate::items::Flickable>(parent.borrow())
+             {
++                // What a virtual keyboard covers of an inner Flickable, the outermost one scrolls
++                // above it, so only that one has less room.
++                let room = if is_in_flickable(&parent) {
++                    parent.geometry()
++                } else {
++                    crate::items::Flickable::geometry_without_virtual_keyboard(&parent)
++                };
+                 let offset =
+                     LogicalVector::from_lengths(flickable.content_x(), flickable.content_y());
+                 let content_points = points.map(|p| p - offset);
+-                let target = flickable.reveal_points(&parent, &content_points, scroll_behavior);
+-                points = content_points.map(|p| p + target);
++                let (geo, least) = content_points.split_at(2);
++                let target =
++                    flickable.reveal_points(&parent, room.size, geo, least, scroll_behavior);
++                // The Flickables around this one can only bring into view what this one shows.
++                let shown = parent.geometry().size.to_vector().to_point();
++                points = content_points.map(|p| (p + target).clamp(LogicalPoint::default(), shown));
+             }
+             let step = parent.step_transform(supports_transformations);
+             points = points.map(|p| step.transform_point(p.cast()).cast());
+diff --git a/crates/i-slint-core/items/flickable.rs b/crates/i-slint-core/items/flickable.rs
+index b2ef37a25..a1e4ff214 100644
+--- a/crates/i-slint-core/items/flickable.rs
++++ b/crates/i-slint-core/items/flickable.rs
+@@ -406,7 +406,7 @@ impl Flickable {
+         view_len: Coord,           // w or h
+         content_len: Coord,        // cw or ch
+         points: impl Iterator<Item = Coord>,
+-    ) -> Coord {
++    ) -> Option<Coord> {
+         // Feasible translations t such that for all p: cx+t <= p <= cx+t+w
+         // -> t in [max_i(p_i - (cx + w)), min_i(p_i - cx)]
+         let zero = 0 as Coord;
+@@ -419,9 +419,8 @@ impl Flickable {
+         }
+ 
+         if lower > upper {
+-            // No translation can include all points simultaneously; pick nearest bound direction.
+-            // This happens only with NaNs; guard anyway.
+-            return zero;
++            // No translation can include all points simultaneously.
++            return None;
+         }
+ 
+         // Allowed translation interval due to scroll limits
+@@ -432,7 +431,7 @@ impl Flickable {
+         let i_min = lower.max(tmin);
+         let i_max = upper.min(tmax);
+ 
+-        if i_min <= i_max {
++        Some(if i_min <= i_max {
+             if zero < i_min {
+                 i_min
+             } else if zero > i_max {
+@@ -446,25 +445,25 @@ impl Flickable {
+             tmax
+         } else {
+             tmin
+-        }
++        })
+     }
+ 
+-    /// Scroll the Flickable so that all of the points are visible at the same time (if possible).
++    /// Scroll the Flickable so that all of the points are visible at the same time in `room`.
++    /// Along an axis that they don't fit in, all of `least_pts` are, if possible.
+     /// The points have to be in the content's coordinate space.
+     /// Returns the `content-x` and `content-y` that the Flickable scrolls to.
+     pub(crate) fn reveal_points(
+         self: Pin<&Self>,
+         self_rc: &ItemRc,
++        room: LogicalSize,
+         pts: &[LogicalPoint],
++        least_pts: &[LogicalPoint],
+         scroll_behavior: ScrollBehavior,
+     ) -> LogicalVector {
+         if pts.is_empty() {
+             return LogicalVector::from_lengths(self.content_x(), self.content_y());
+         }
+ 
+-        // visible viewport size from base Item
+-        let geo = Self::geometry_without_virtual_keyboard(self_rc);
+-
+         // content extents and current content origin
+         let cw = Self::FIELD_OFFSETS.content_width().apply_pin(self).get().0;
+         let ch = Self::FIELD_OFFSETS.content_height().apply_pin(self).get().0;
+@@ -472,8 +471,16 @@ impl Flickable {
+         let cy = -Self::FIELD_OFFSETS.content_y().apply_pin(self).get().0;
+ 
+         // choose minimal translation along each axis
+-        let tx = Self::choose_min_move(cx, geo.width(), cw, pts.iter().map(|p| p.x));
+-        let ty = Self::choose_min_move(cy, geo.height(), ch, pts.iter().map(|p| p.y));
++        let min_move = |view_start, view_len, content_len, axis: fn(&LogicalPoint) -> Coord| {
++            [pts, least_pts]
++                .into_iter()
++                .find_map(|pts| {
++                    Self::choose_min_move(view_start, view_len, content_len, pts.iter().map(axis))
++                })
++                .unwrap_or_default()
++        };
++        let tx = min_move(cx, room.width, cw, |p| p.x);
++        let ty = min_move(cy, room.height, ch, |p| p.y);
+         if tx == 0 as Coord && ty == 0 as Coord {
+             return LogicalVector::from_lengths(self.content_x(), self.content_y());
+         }
+diff --git a/crates/i-slint-core/items/text.rs b/crates/i-slint-core/items/text.rs
+index 1e5451ab5..1be76547d 100644
+--- a/crates/i-slint-core/items/text.rs
++++ b/crates/i-slint-core/items/text.rs
+@@ -1611,6 +1611,24 @@ impl Item for TextInput {
+                         self.select_all(window_adapter, self_rc);
+                     }
+                 }
++                // A press puts the cursor where it is seen. Otherwise the application can still
++                // move it, as after a press that it handles itself, so this waits for that.
++                if matches!(_reason, FocusReason::Programmatic | FocusReason::TabNavigation) {
++                    let item = self_rc.downgrade();
++                    self_rc.slint_context().single_shot(Default::default(), move || {
++                        let Some(item) = item.upgrade() else { return };
++                        let Some(window_adapter) = item.window_adapter() else { return };
++                        if let Some(text_input) = item.downcast::<TextInput>()
++                            && text_input.as_pin_ref().has_focus()
++                        {
++                            text_input.as_pin_ref().scroll_into_visible(
++                                &window_adapter,
++                                &item,
++                                crate::items::ScrollBehavior::Smooth,
++                            );
++                        }
++                    });
++                }
+             }
+             FocusEvent::FocusOut(reason) => {
+                 self.has_focus.set(false);
+@@ -2121,8 +2139,10 @@ impl TextInput {
+                     .apply_pin(self)
+                     .call(&(crate::api::LogicalPosition::from_euclid(pos),));
+                 if self.has_focus() {
++                    let cursor_rect = cursor_rect.translate(self_rc.geometry().origin.to_vector());
+                     self_rc.try_scroll_rect_into_visible(
+-                        cursor_rect.translate(self_rc.geometry().origin.to_vector()),
++                        cursor_rect,
++                        cursor_rect,
+                         crate::items::ScrollBehavior::Instant,
+                     );
+                     WindowInner::from_pub(window_adapter.window()).restart_cursor_blink();
+@@ -2622,6 +2642,20 @@ impl TextInput {
+         )
+     }
+ 
++    /// Brings the input into view, and where it doesn't fit, the line with the cursor,
++    /// as Android's `ScrollView` and `TextView` do together.
++    pub(crate) fn scroll_into_visible(
++        self: Pin<&Self>,
++        window_adapter: &Rc<dyn WindowAdapter>,
++        self_rc: &ItemRc,
++        scroll_behavior: crate::items::ScrollBehavior,
++    ) {
++        let geometry = self_rc.geometry();
++        let cursor_rect =
++            self.cursor_rect(window_adapter, self_rc).translate(geometry.origin.to_vector());
++        self_rc.try_scroll_rect_into_visible(geometry, cursor_rect, scroll_behavior);
++    }
++
+     pub fn byte_offset_for_position(
+         self: Pin<&Self>,
+         pos: LogicalPoint,
+diff --git a/crates/i-slint-core/window.rs b/crates/i-slint-core/window.rs
+index 772948b27..8d92d9473 100644
+--- a/crates/i-slint-core/window.rs
++++ b/crates/i-slint-core/window.rs
+@@ -2918,10 +2918,40 @@ impl WindowInner {
+         let Some(window_item) = ItemRef::downcast_pin::<crate::items::WindowItem>(root_item) else {
+             return;
+         };
++        // A keyboard that goes hides nothing, so the content stays where it was scrolled to.
++        let covers_more = size.height > 0.
++            && self.window_item_virtual_keyboard().is_none_or(|(old_origin, old_size)| {
++                origin.y < old_origin.y || size.width != old_size.width
++            });
+         window_item.virtual_keyboard_position.set(origin);
+         window_item.virtual_keyboard_size.set(size);
+-        if let Some(focus_item) = self.focus_item.borrow().upgrade() {
+-            focus_item.try_scroll_into_visible(crate::items::ScrollBehavior::Smooth);
++        if covers_more {
++            self.scroll_focus_item_into_visible(crate::items::ScrollBehavior::Smooth);
++        }
++    }
++
++    /// Brings the focused item into view after the room for the content has changed.
++    pub(crate) fn scroll_focus_item_into_visible(
++        &self,
++        scroll_behavior: crate::items::ScrollBehavior,
++    ) {
++        let focus_item = || self.focus_item.borrow().upgrade();
++        let has_keyboard = self.window_item_virtual_keyboard().is_some();
++        if has_keyboard && focus_item().is_some() {
++            // The application can lay out its content for the keyboard in a `changed` callback.
++            self.ensure_tree_instantiated();
++        }
++        let Some(focus_item) = focus_item() else {
++            return;
++        };
++        match focus_item.downcast::<crate::items::TextInput>().filter(|_| has_keyboard) {
++            // It may be higher than the room that is left.
++            Some(text_input) => text_input.as_pin_ref().scroll_into_visible(
++                &self.window_adapter(),
++                &focus_item,
++                scroll_behavior,
++            ),
++            None => focus_item.try_scroll_into_visible(scroll_behavior),
+         }
+     }
+ 

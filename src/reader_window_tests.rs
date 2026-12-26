@@ -6,7 +6,7 @@ use crate::mail::{Acted, WindowReads};
 use crate::mail_window_tests::{Event, Events};
 use crate::reader_host::ChangedMail;
 use flectar_mail_core::accounts::credentials::DevelopmentFileCredentialStore;
-use flectar_mail_core::models::{ActionKind, ActionParams};
+use flectar_mail_core::models::{ActionKind, ActionParams, ArchiveFrom};
 use slint::platform::{
     Platform, WindowAdapter,
     software_renderer::{MinimalSoftwareWindow, RepaintBufferType},
@@ -1146,6 +1146,7 @@ fn a_window_from_drafts_goes_on_with_what_is_left() {
     let own = reader_window::row(1).unwrap();
     assert_eq!(MailTarget::of(&own), Some(MailTarget::Drafts(1)));
     assert!(!own.rights.archive);
+    assert_eq!(own.archives(), None);
 
     write(
         &inbox,
@@ -1156,6 +1157,7 @@ fn a_window_from_drafts_goes_on_with_what_is_left() {
     let own = reader_window::row(1).unwrap();
     assert_eq!(MailTarget::of(&own), Some(MailTarget::Thread(1)));
     assert!(own.rights.archive);
+    assert_eq!(own.archives(), Some(ArchiveFrom::Wherever));
 }
 
 /// A draft in Trash is newer than the one in Drafts, which opens there all
@@ -1288,7 +1290,9 @@ fn a_draft_offers_neither_archive_nor_spam_in_any_list() {
             panic!("the draft moves: {moved:?}");
         };
         assert_eq!(action_ids.len(), 1, "{grouping:?}");
-        assert_eq!(list(&inbox, starred).rights, RowRights::ALL);
+        let row = list(&inbox, starred);
+        assert_eq!(row.rights, RowRights::ALL);
+        assert_eq!(row.archives(), Some(ArchiveFrom::Wherever));
     }
 }
 
@@ -1777,4 +1781,55 @@ fn the_reply_to_line_stays_out_without_a_reply_to_to_read() {
     );
     assert_eq!(without.reply_to_line, None);
     assert!(without.reply_to_people.is_empty());
+}
+
+/// Archive takes a conversation's mail out of the folder whose list shows it,
+/// also from a window of its own, and has no use where that mail is archived.
+#[test]
+fn archive_takes_the_mail_of_the_folder_a_list_shows() {
+    use crate::mail_limits::of as limits;
+    let (inbox, events) = inbox_with_events();
+    write(
+        &inbox,
+        "INSERT INTO folders (id,account_id,path,role) VALUES (3,1,'Projects',NULL),(4,1,'Archive','archive');
+         INSERT INTO messages (id,account_id,thread_id,folder_id,uid,subject,from_addr,date,is_read,body_state)
+         VALUES (3,1,1,3,3,'Re: Quarterly plan','sender@example.test',3,1,'cached');
+         UPDATE threads SET message_count=2, last_message_at=3 WHERE id=1;",
+    );
+    let homes = || {
+        let core = inbox.core.file_core();
+        let homes = core.db.read(|conn| {
+            let mut statement =
+                conn.prepare("SELECT folder_id FROM messages WHERE thread_id = 1 ORDER BY id")?;
+            let homes = statement.query_map([], |row| row.get(0))?;
+            Ok(homes.collect::<Result<Vec<i64>, _>>()?)
+        });
+        inbox.runtime.block_on(homes).unwrap()
+    };
+    let row = list(&inbox, Scope::Folder(3));
+    assert!(!limits(&row).no_archive);
+    inbox.app.global::<ReaderWindows>().invoke_open(row.id);
+    reader_window::load_now(1, &inbox.runtime);
+    // The window stays with its list while the main one shows another.
+    list(&inbox, Scope::UNIFIED_INBOX);
+    reader_window::list_changed();
+    window(1).invoke_message_action("archive".into());
+    until(&inbox, &events, || homes() == [1, 4]);
+
+    // Sent also lists conversations with mail in the Inbox, which goes.
+    write(
+        &inbox,
+        "INSERT INTO folders (id,account_id,path,role) VALUES (5,1,'Sent','sent');
+         UPDATE messages SET folder_id = 5 WHERE id = 3;",
+    );
+    let row = list(&inbox, Scope::Unified(StandardMailbox::Sent));
+    assert!(!limits(&row).no_archive);
+    // Archive lists none of those.
+    write(
+        &inbox,
+        "UPDATE messages SET folder_id = 4 WHERE thread_id = 1",
+    );
+    let row = list(&inbox, Scope::Unified(StandardMailbox::Archive));
+    assert!(limits(&row).no_archive && limits(&row).archives_nothing);
+    reader_window::close_all();
 }
