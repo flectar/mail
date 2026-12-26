@@ -403,9 +403,10 @@ handled (and asserted) in the script, do not "simplify" them away:
   shell has no window to check a draft or a rule in, so save_attachment,
   send_draft, create_rule, update_rule and the draft tools' `attach` are left
   out of the tool list and refused when called anyway, and the page hides Save
-  attachments, Attach files, Ask to send and Write rules. And a stateless request names its app only from MCP 2026-07-28 on, so
-  the activity log lists older clients as "Unnamed agent". Linux desktop CI
-  tests the server (`src/agents/http.rs`), since it builds no OpenHarmony.
+  attachments, Attach files, Ask to send and Write rules. And a stateless
+  request names its app only from MCP 2026-07-28 on, so the activity log lists
+  older clients as "Unnamed agent". Linux desktop CI tests the server
+  (`src/agents/http.rs`), since it builds no OpenHarmony.
 
 ## Lint
 
