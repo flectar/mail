@@ -346,7 +346,7 @@ async fn an_agent_hears_when_its_rule_could_not_open() {
     for (answer, words) in [
         (
             Some(RuleReviewAnswer::Busy),
-            "another rule or a dialog open in Flectar Mail, which stays as it is",
+            "busy with something else in Flectar Mail, which stays as it is",
         ),
         (Some(RuleReviewAnswer::NoEditor), "couldn't show the rule"),
         (None, "couldn't show the rule"),

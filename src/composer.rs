@@ -542,6 +542,19 @@ pub(super) fn message_windows() -> Vec<ComposerWindow> {
     .unwrap_or_default()
 }
 
+/// Whether the keyboard is in a message that has a window of its own.
+#[cfg(desktop)]
+pub(super) fn own_window_has_focus() -> bool {
+    with_composers(|composers| {
+        composers.sessions.borrow().iter().any(|session| {
+            matches!(session.host(), Some(HostRef::Window(window))
+                if !session.disposed.get()
+                    && i_slint_core::window::WindowInner::from_pub(window.window()).active())
+        })
+    })
+    .unwrap_or_default()
+}
+
 /// Composer windows still open on the desktop.
 pub(super) fn open_windows() -> usize {
     with_composers(|composers| {

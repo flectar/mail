@@ -372,10 +372,11 @@ impl Controller {
     }
 
     /// Shows the rule an AI agent wrote, at any moment, so it takes nothing
-    /// from the user: it waits while another rule is open or anything lies over
-    /// the view, and an open Settings keeps its page, since these drop what was
-    /// typed there when they close. The rule the editor already shows comes
-    /// forward as it is.
+    /// from the user: it waits while another rule is open, anything lies over
+    /// the view, a contact has changes that aren't saved or the user is at a
+    /// message in a window of its own. An open Settings keeps its page, since
+    /// these drop what was typed there when they close. The rule the editor
+    /// already shows comes forward as it is.
     #[cfg(desktop)]
     fn show_review(&self, app: &AppWindow, choices: Choices, review: RuleReview) {
         let RuleReview {
@@ -394,7 +395,9 @@ impl Controller {
         let editor_in_front = shown && in_settings;
         let busy = app.get_view_covered()
             || (ui.get_editing() && !shown)
-            || (app.get_dialog_open() && !editor_in_front);
+            || (app.get_dialog_open() && !editor_in_front)
+            || app.global::<crate::ContactEditor>().invoke_unsaved()
+            || crate::composer::own_window_has_focus();
         if busy {
             let _ = answer.send(RuleReviewAnswer::Busy);
             return;

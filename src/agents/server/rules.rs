@@ -957,8 +957,8 @@ async fn ask_user(rule: MailRule, agent: &str, opened: String) -> Result<Answer,
             changes: Changes::NONE,
         }),
         RuleReviewAnswer::Busy => failed(
-            "The user has another rule or a dialog open in Flectar Mail, which stays as it is, so \
-             this rule didn't open. Ask again once they're done with it.",
+            "The user is busy with something else in Flectar Mail, which stays as it is, so this \
+             rule didn't open. Ask again once they're done with it.",
         ),
         RuleReviewAnswer::NoEditor => failed(
             "Flectar Mail couldn't show the rule, so nothing changed. Try again once its window \

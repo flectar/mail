@@ -9,11 +9,15 @@ use slint::platform::{
 };
 use tokio::sync::oneshot::{self, error::TryRecvError};
 
-struct Headless(Rc<MinimalSoftwareWindow>);
+/// The windows of the app, the main one first.
+#[derive(Clone, Default)]
+struct Headless(Rc<RefCell<Vec<Rc<MinimalSoftwareWindow>>>>);
 
 impl Platform for Headless {
     fn create_window_adapter(&self) -> Result<Rc<dyn WindowAdapter>, slint::PlatformError> {
-        Ok(self.0.clone())
+        let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
+        self.0.borrow_mut().push(window.clone());
+        Ok(window)
     }
 }
 
@@ -22,10 +26,30 @@ impl Platform for Headless {
 struct Opened {
     app: AppWindow,
     core: CoreMailSource,
+    windows: Headless,
     window: Rc<MinimalSoftwareWindow>,
     saved: MailRule,
     runtime: tokio::runtime::Runtime,
-    _dir: tempfile::TempDir,
+    dir: tempfile::TempDir,
+}
+
+/// What the main window holds before the core gives it anything.
+fn empty_inbox(
+    app: &AppWindow,
+    runtime: &tokio::runtime::Runtime,
+    dir: &tempfile::TempDir,
+) -> InboxState {
+    let (favicons, _) = bounded_ui_channel();
+    let (avatars, _) = bounded_ui_channel();
+    InboxState::empty(
+        None,
+        UiSender::new(favicons, UiWake::new(app.as_weak(), |_| {})),
+        None,
+        UiSender::new(avatars, UiWake::new(app.as_weak(), |_| {})),
+        false,
+        false,
+        WarmStartCacheWriter::spawn(runtime.handle(), dir.path().join("warm.json")),
+    )
 }
 
 fn rule(name: &str, action: RuleAction) -> MailRule {
@@ -58,8 +82,8 @@ fn rule(name: &str, action: RuleAction) -> MailRule {
 
 impl Opened {
     fn start() -> Self {
-        let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
-        slint::platform::set_platform(Box::new(Headless(window.clone()))).unwrap();
+        let windows = Headless::default();
+        slint::platform::set_platform(Box::new(windows.clone())).unwrap();
         let runtime = tokio::runtime::Builder::new_multi_thread()
             .worker_threads(2)
             .enable_all()
@@ -103,6 +127,7 @@ impl Opened {
             }))
             .unwrap();
         let app = AppWindow::new().unwrap();
+        let window = windows.0.borrow()[0].clone();
         app.window().set_size(slint::PhysicalSize::new(1320, 1000));
         app.global::<crate::MotionSettings>().set_enabled(false);
         app.set_startup_ready(true);
@@ -112,17 +137,7 @@ impl Opened {
             email: "alex@example.com".into(),
             ..Default::default()
         }])));
-        let (favicons, _) = bounded_ui_channel();
-        let (avatars, _) = bounded_ui_channel();
-        let mut state = InboxState::empty(
-            None,
-            UiSender::new(favicons, UiWake::new(app.as_weak(), |_| {})),
-            None,
-            UiSender::new(avatars, UiWake::new(app.as_weak(), |_| {})),
-            false,
-            false,
-            WarmStartCacheWriter::spawn(runtime.handle(), dir.path().join("warm.json")),
-        );
+        let mut state = empty_inbox(&app, &runtime, &dir);
         state.core = Some(core.clone());
         install(
             &app,
@@ -138,10 +153,11 @@ impl Opened {
         Self {
             app,
             core,
+            windows,
             window,
             saved,
             runtime,
-            _dir: dir,
+            dir,
         }
     }
 
@@ -298,7 +314,7 @@ fn an_agents_rule_opens_filled_in_with_a_note_and_waits_for_the_user() {
     assert_eq!(opened.written(), changed);
     opened.picture("rule-changed");
     assert_eq!(opened.stored(), [opened.saved.clone()]);
-    // Saved as the Save button does, it is the rule from then on.
+    // Once the core stores what the editor holds, it is the rule.
     opened
         .runtime
         .block_on(opened.core.save_mail_rule(opened.written()))
@@ -540,6 +556,59 @@ fn a_page_over_the_view_stays_in_front_at_any_width() {
         waits("the OpenPGP reader", width);
         mail.set_reader_open(false);
     }
+    assert_eq!(opened.arrives(first), Some(RuleReviewAnswer::Opened));
+}
+
+#[test]
+fn a_message_in_a_window_of_its_own_keeps_the_user() {
+    let opened = Opened::start();
+    let app = &opened.app;
+    let first = rule("Bills", RuleAction::Archive);
+    let mut state = empty_inbox(app, &opened.runtime, &opened.dir);
+    state.connected_accounts = opened.choices().accounts;
+    crate::composer::install(
+        app,
+        &Rc::new(RefCell::new(state)),
+        opened.runtime.handle(),
+        crate::documents::default_provider(),
+        opened.dir.path().into(),
+        true,
+    );
+    crate::composer::open_new_window(app);
+    let message = opened.windows.0.borrow()[1].clone();
+    let has_focus = |focus| {
+        message.dispatch_event(slint::platform::WindowEvent::WindowActiveChanged(focus));
+    };
+    has_focus(true);
+    assert_eq!(opened.arrives(first.clone()), Some(RuleReviewAnswer::Busy));
+    assert_eq!(app.get_active_view(), "mail");
+    assert!(!opened.ui().get_editing());
+
+    // The user went on to something else, and the message only stands there.
+    has_focus(false);
+    assert_eq!(
+        opened.arrives(first.clone()),
+        Some(RuleReviewAnswer::Opened)
+    );
+    // Back at the message, not even the rule the editor holds comes forward.
+    has_focus(true);
+    assert_eq!(opened.arrives(first), Some(RuleReviewAnswer::Busy));
+}
+
+#[test]
+fn a_contact_with_unsaved_changes_stays_in_front() {
+    let opened = Opened::start();
+    let app = &opened.app;
+    let first = rule("Bills", RuleAction::Archive);
+    let unsaved = Rc::new(std::cell::Cell::new(true));
+    let changed = Rc::clone(&unsaved);
+    app.global::<crate::ContactEditor>()
+        .on_unsaved(move || changed.get());
+    app.set_active_view("contacts".into());
+    assert_eq!(opened.arrives(first.clone()), Some(RuleReviewAnswer::Busy));
+    assert_eq!(app.get_active_view(), "contacts");
+    assert!(!opened.ui().get_editing());
+    unsaved.set(false);
     assert_eq!(opened.arrives(first), Some(RuleReviewAnswer::Opened));
 }
 
