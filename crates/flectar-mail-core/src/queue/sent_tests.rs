@@ -847,7 +847,7 @@ async fn action(core: &Core, id: i64) -> repo::actions::PendingAction {
 #[tokio::test]
 async fn a_send_waits_out_a_short_time_offline_and_goes_out_once() {
     let (_temp, core, config, send) = waiting_send().await;
-    let (closed, _port_in_use) = crate::net::closed_loopback_port().await;
+    let (closed, _port_in_use) = crate::net::closed_loopback_port();
     let (open, taken) = smtp_server("220 localhost ESMTP\r\n").await;
     let (port, ports) = tokio::sync::watch::channel(closed);
     let worker = send_worker(&core, config, ports);
@@ -877,7 +877,7 @@ async fn a_send_waits_out_a_short_time_offline_and_goes_out_once() {
 #[tokio::test]
 async fn a_send_that_reaches_no_server_is_taken_back_and_its_draft_kept() {
     let (_temp, core, config, send) = waiting_send().await;
-    let (closed, _port_in_use) = crate::net::closed_loopback_port().await;
+    let (closed, _port_in_use) = crate::net::closed_loopback_port();
     let (open, taken) = smtp_server("220 localhost ESMTP\r\n").await;
     let (port, ports) = tokio::sync::watch::channel(closed);
     let worker = send_worker(&core, config, ports);
@@ -914,7 +914,7 @@ async fn a_send_that_reaches_no_server_is_taken_back_and_its_draft_kept() {
 #[tokio::test]
 async fn a_send_that_reached_no_server_yet_can_be_taken_back() {
     let (_temp, core, config, send) = waiting_send().await;
-    let (closed, _port_in_use) = crate::net::closed_loopback_port().await;
+    let (closed, _port_in_use) = crate::net::closed_loopback_port();
     let (_port, ports) = tokio::sync::watch::channel(closed);
     let worker = send_worker(&core, config, ports);
     let waiter = tokio::spawn({

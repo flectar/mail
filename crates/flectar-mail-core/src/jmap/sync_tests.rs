@@ -8874,7 +8874,7 @@ async fn a_jmap_account_is_back_soon_after_its_server() {
         },
     ));
     server
-        .passes(|| commands.try_send(SyncCmd::RunActions).unwrap())
+        .passes(&ctx.db, || commands.try_send(SyncCmd::RunActions).unwrap())
         .await;
     worker.abort();
 }
@@ -8908,7 +8908,9 @@ async fn a_jmap_account_tries_once_the_network_is_back() {
         },
     ));
     server
-        .is_tried_once_the_network_is_back(|| commands.try_send(SyncCmd::NetworkBack).unwrap())
+        .is_tried_once_the_network_is_back(&ctx.db, || {
+            commands.try_send(SyncCmd::NetworkBack).unwrap()
+        })
         .await;
     worker.abort();
 }

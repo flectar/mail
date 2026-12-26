@@ -2271,7 +2271,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let mail_db = Db::open(&dir.path().join("mail.db")).unwrap();
         let db = Db::open_calendar(&dir.path().join("calendar.db")).unwrap();
-        let (port, in_use) = crate::net::closed_loopback_port().await;
+        let (port, in_use) = crate::net::closed_loopback_port();
         let address = ("127.0.0.1", port);
         let away = format!("http://127.0.0.1:{port}");
         connected(&db, &away).await;
@@ -2332,7 +2332,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let mail_db = Db::open(&dir.path().join("mail.db")).unwrap();
         let db = Db::open_calendar(&dir.path().join("calendar.db")).unwrap();
-        let (port, in_use) = crate::net::closed_loopback_port().await;
+        let (port, in_use) = crate::net::closed_loopback_port();
         let address = ("127.0.0.1", port);
         let away = format!("http://127.0.0.1:{port}");
         connected(&db, &away).await;

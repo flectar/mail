@@ -10575,7 +10575,7 @@ mod body_retry_tests {
         };
         let worker = tokio::spawn(run_actor(ctx.clone(), config, rx, settings, wakes));
         server
-            .passes(|| commands.try_send(SyncCmd::RunActions).unwrap())
+            .passes(&ctx.db, || commands.try_send(SyncCmd::RunActions).unwrap())
             .await;
         worker.abort();
     }
@@ -10629,7 +10629,9 @@ mod body_retry_tests {
         };
         let worker = tokio::spawn(run_actor(ctx.clone(), config, rx, settings, wakes));
         server
-            .is_tried_once_the_network_is_back(|| commands.try_send(SyncCmd::NetworkBack).unwrap())
+            .is_tried_once_the_network_is_back(&ctx.db, || {
+                commands.try_send(SyncCmd::NetworkBack).unwrap()
+            })
             .await;
         worker.abort();
     }

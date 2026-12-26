@@ -1784,7 +1784,7 @@ async fn a_pop3_account_is_back_soon_after_its_server() {
     };
     let worker = tokio::spawn(run(fixture.ctx.clone(), config, inputs));
     server
-        .passes(|| {
+        .passes(&fixture.ctx.db, || {
             commands
                 .try_send(SyncCmd::SyncNow { complete: None })
                 .unwrap()
@@ -1813,7 +1813,9 @@ async fn a_pop3_account_tries_once_the_network_is_back() {
     };
     let worker = tokio::spawn(run(fixture.ctx.clone(), config, inputs));
     server
-        .is_tried_once_the_network_is_back(|| commands.try_send(SyncCmd::NetworkBack).unwrap())
+        .is_tried_once_the_network_is_back(&fixture.ctx.db, || {
+            commands.try_send(SyncCmd::NetworkBack).unwrap()
+        })
         .await;
     worker.abort();
 }

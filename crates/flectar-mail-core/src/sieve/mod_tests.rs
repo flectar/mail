@@ -300,9 +300,7 @@ async fn servers_without_sieve_or_vacation_have_no_replies() {
     // The password stayed home.
     assert_eq!(keeper.kept.lock().unwrap().commands, ["LOGOUT"]);
 
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let port = listener.local_addr().unwrap().port();
-    drop(listener);
+    let (port, _port_in_use) = crate::net::closed_loopback_port();
     assert_eq!(
         read(&server_at(port), "me@example.test", "secret")
             .await
