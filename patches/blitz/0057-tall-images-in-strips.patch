@@ -861,7 +861,7 @@ index deba10c28..1060a09e0 100644
  pub use node::*;
  pub use scrollbar::{ScrollbarColor, ScrollbarRef, ScrollbarWidth};
 diff --git a/crates/blitz-paint/src/render.rs b/crates/blitz-paint/src/render.rs
-index 38e9b5e85..f98a0f087 100644
+index 38e9b5e85..8b8514a29 100644
 --- a/crates/blitz-paint/src/render.rs
 +++ b/crates/blitz-paint/src/render.rs
 @@ -21,8 +21,8 @@ use crate::text::DrawTextContext;
@@ -903,7 +903,7 @@ index 38e9b5e85..f98a0f087 100644
              y_extend: peniko::Extend::Pad,
              quality,
              alpha: 1.0,
-@@ -733,6 +738,82 @@ fn to_peniko_image(image: &RasterImageData, quality: peniko::ImageQuality) -> pe
+@@ -733,6 +738,88 @@ fn to_peniko_image(image: &RasterImageData, quality: peniko::ImageQuality) -> pe
      }
  }
  
@@ -913,6 +913,9 @@ index 38e9b5e85..f98a0f087 100644
 +    x_extend: peniko::Extend,
 +    /// The part of the scene that shows, `ElementCx::visible_scene`.
 +    visible: Option<Rect>,
++    /// Where the first and the last row end in the scene, if another image
++    /// begins there.
++    edges: [Option<f64>; 2],
 +}
 +
 +/// Paint `area`, in pixels of the image, from the strips that show.
@@ -944,7 +947,10 @@ index 38e9b5e85..f98a0f087 100644
 +        0.0
 +    };
 +    let visible = style.visible.map(|visible| visible.inflate(1.0, 1.0));
-+    let ends = [d * area.y0 + f, d * area.y1 + f];
++    let ends = [
++        style.edges[0].unwrap_or(d * area.y0 + f),
++        style.edges[1].unwrap_or(d * area.y1 + f),
++    ];
 +    // Where `row` begins in the scene.
 +    let edge = |row: f64| {
 +        if row <= area.y0 {
@@ -986,7 +992,7 @@ index 38e9b5e85..f98a0f087 100644
  /// A context of loaded and hot data to draw the element from
  struct ElementCx<'dom, 'a> {
      context: &'dom BlitzDomPainter<'dom, 'a>,
-@@ -757,6 +838,30 @@ fn convert_rect(rect: &parley::BoundingBox) -> kurbo::Rect {
+@@ -757,6 +844,30 @@ fn convert_rect(rect: &parley::BoundingBox) -> kurbo::Rect {
  }
  
  impl ElementCx<'_, '_> {
@@ -1017,7 +1023,7 @@ index 38e9b5e85..f98a0f087 100644
      /// Paint overlay scrollbar thumbs for scroll containers: `overflow:
      /// scroll`, or `auto` when the content overflows (never `hidden`/`clip`,
      /// which scroll only programmatically). Thumbs appear on scroll and fade
-@@ -899,30 +1004,7 @@ impl ElementCx<'_, '_> {
+@@ -899,30 +1010,7 @@ impl ElementCx<'_, '_> {
                  self.transform * Affine::translate((pos.x * self.scale, pos.y * self.scale));
  
              // Render text
@@ -1049,7 +1055,7 @@ index 38e9b5e85..f98a0f087 100644
              let mut cached = self
                  .context
                  .paint_cache
-@@ -1496,7 +1578,18 @@ impl ElementCx<'_, '_> {
+@@ -1496,7 +1584,19 @@ impl ElementCx<'_, '_> {
                  x_offset.px(),
                  y_offset.px(),
                  |scene| {
@@ -1064,13 +1070,14 @@ index 38e9b5e85..f98a0f087 100644
 +                        quality,
 +                        x_extend: peniko::Extend::Pad,
 +                        visible: self.visible_scene(),
++                        edges: [None; 2],
 +                    };
 +                    paint_image_strips(scene, image, style, transform, area);
                  },
              );
          }
 diff --git a/crates/blitz-paint/src/render/background.rs b/crates/blitz-paint/src/render/background.rs
-index 17fa3e1c2..719b11630 100644
+index 17fa3e1c2..531f4ab4a 100644
 --- a/crates/blitz-paint/src/render/background.rs
 +++ b/crates/blitz-paint/src/render/background.rs
 @@ -1,4 +1,4 @@
@@ -1149,7 +1156,7 @@ index 17fa3e1c2..719b11630 100644
              *repeat_y,
              origin_rect.y0,
              origin_rect.height(),
-@@ -568,42 +629,33 @@ impl ElementCx<'_, '_> {
+@@ -568,42 +629,51 @@ impl ElementCx<'_, '_> {
              clip_rect.height(),
              bg_pos.y,
              bg_size.height,
@@ -1157,7 +1164,15 @@ index 17fa3e1c2..719b11630 100644
 -            y_ratio,
          );
 +        let visible = self.visible_scene();
-+        if u64::from(x.count) * u64::from(y.count) > 500 {
++        let rows = match visible {
++            Some(visible) if y.count > 1 => {
++                let shown = base_transform.inverse().transform_rect_bbox(visible);
++                let repeat = |at: f64| ((at - y.translate) / y.stride).clamp(0.0, y.count.into());
++                repeat(shown.y0).floor() as u32..repeat(shown.y1).ceil() as u32
++            }
++            _ => 0..y.count,
++        };
++        if x.count as usize * rows.len() > 500 {
 +            return;
 +        }
  
@@ -1203,16 +1218,26 @@ index 17fa3e1c2..719b11630 100644
 +            x.rect_len * f64::from(image_data.pixel_width) / image_width,
 +            f64::from(image_data.pixel_height),
 +        );
-+        for row in 0..y.count {
-+            let top = y.translate + f64::from(row) * y.stride;
++        let touching = matches!(
++            *repeat_y,
++            BackgroundRepeatKeyword::Repeat | BackgroundRepeatKeyword::Round
++        );
++        for row in rows {
++            let top = |row: u32| y.translate + f64::from(row) * y.stride;
++            // Both repeats at an edge get the same number, however it rounds.
++            let edge = |row: u32| {
++                (touching && row > 0 && row < y.count)
++                    .then(|| (base_transform * Point::new(0.0, top(row))).y.round())
++            };
 +            let style = StripPaint {
 +                quality,
 +                x_extend: brush_extend(*repeat_x),
 +                visible,
++                edges: [edge(row), edge(row + 1)],
 +            };
 +            for column in 0..x.count {
 +                let left = x.translate + f64::from(column) * x.stride;
-+                let transform = base_transform * Affine::translate((left, top)) * scale;
++                let transform = base_transform * Affine::translate((left, top(row))) * scale;
 +                paint_image_strips(scene, image_data, style, transform, area);
              }
          }

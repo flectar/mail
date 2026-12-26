@@ -3712,6 +3712,51 @@ fn only_the_strips_in_view_are_painted() {
 }
 
 #[test]
+fn small_repeats_of_a_tall_image_are_painted_far_down() {
+    // More repeats than are painted at once.
+    let png = encoded(
+        image::ImageFormat::Png,
+        image::DynamicImage::new_rgb8(8, 2000),
+    );
+    let html = "<body style='margin:0;background:#fff'>\
+                <div style='width:100px;height:9000px;\
+                background:url(https://cdn.example/bg.png) 0 0/8px 10px'></div></body>";
+    let mut doc = document_with_image(html, &png, decode_limits(), (100, 40), 1.0);
+    assert!(painted_images(&mut doc, 8000.0) > 0);
+}
+
+#[test]
+fn repeats_of_a_tall_image_meet_on_one_pixel() {
+    // At 1.25, a repeat is 127.5 pixels high. Computed from the rows of the
+    // image, its end can come out a hair lower than the start of the next one,
+    // and round to the pixel before.
+    let png = encoded(
+        image::ImageFormat::Png,
+        image::DynamicImage::ImageRgba8(image::RgbaImage::from_pixel(
+            8,
+            7480,
+            image::Rgba([10, 20, 160, 128]),
+        )),
+    );
+    for top in [0, 3, 10] {
+        let html = format!(
+            "<body style='margin:0;background:#fff'>\
+             <div id='target' style='width:80px;height:1500px;margin-top:{top}px;\
+             background:url(https://cdn.example/bg.png) 0 0/80px 102px'></div></body>"
+        );
+        let view = (80, 1400);
+        let (pixels, strips) = render_with_limits(&html, &png, decode_limits(), view, 1.25);
+        assert_eq!(strips, 8);
+        let row = |y: usize| &pixels[(y * 100 + 50) * 4..][..4];
+        let inside = row(60);
+        assert!(inside[0] < 200, "{inside:?}");
+        for y in top as usize * 5 / 4 + 1..1750 {
+            assert_eq!(row(y), inside, "row {y}, {top} px down");
+        }
+    }
+}
+
+#[test]
 fn a_turned_tall_image_shows_nothing_between_its_strips() {
     let limits = blitz_dom::net::ImageDecodeLimits {
         strip_rows: 64,

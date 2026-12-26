@@ -744,6 +744,9 @@ struct StripPaint {
     x_extend: peniko::Extend,
     /// The part of the scene that shows, `ElementCx::visible_scene`.
     visible: Option<Rect>,
+    /// Where the first and the last row end in the scene, if another image
+    /// begins there.
+    edges: [Option<f64>; 2],
 }
 
 /// Paint `area`, in pixels of the image, from the strips that show.
@@ -775,7 +778,10 @@ fn paint_image_strips(
         0.0
     };
     let visible = style.visible.map(|visible| visible.inflate(1.0, 1.0));
-    let ends = [d * area.y0 + f, d * area.y1 + f];
+    let ends = [
+        style.edges[0].unwrap_or(d * area.y0 + f),
+        style.edges[1].unwrap_or(d * area.y1 + f),
+    ];
     // Where `row` begins in the scene.
     let edge = |row: f64| {
         if row <= area.y0 {
@@ -1588,6 +1594,7 @@ impl ElementCx<'_, '_> {
                         quality,
                         x_extend: peniko::Extend::Pad,
                         visible: self.visible_scene(),
+                        edges: [None; 2],
                     };
                     paint_image_strips(scene, image, style, transform, area);
                 },
