@@ -404,14 +404,13 @@ mod tests {
                     };
                     let read = crate::compose_paste::draft::read(&html, &Default::default());
                     let read = read.unwrap();
-                    let html = match &read.quote {
+                    match &read.quote {
                         Some(quote) => quote.html.clone(),
                         None => {
                             let mut blocks = read.runs.iter().filter_map(|run| run.style.layout());
                             blocks.next().unwrap().html.to_string()
                         }
-                    };
-                    html
+                    }
                 };
                 let (html, empty) = (shown("Shown text"), shown("&nbsp;"));
                 for width in [500.0, 320.0] {
