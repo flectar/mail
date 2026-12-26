@@ -38,6 +38,9 @@ mod calendar_form;
 mod calendar_layout;
 mod calendars;
 mod certificate_trust;
+#[cfg(test)]
+#[path = "../crates/flectar-mail-core/tests/support/closed_port.rs"]
+mod closed_port;
 mod closing;
 mod company_directory;
 mod compose_controller;
