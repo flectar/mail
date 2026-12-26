@@ -391,3 +391,59 @@ fn view_tabs_name_their_list_and_the_panel_they_show() {
     assert_eq!(shown_with_role(&ui, AccessibleRole::TabPanel), ["Agenda"]);
     ui.hide().unwrap();
 }
+
+fn details_shown(ui: &CalendarEditHarness) -> bool {
+    shown_with_role(ui, AccessibleRole::Groupbox)
+        .iter()
+        .any(|label| label == "Event details")
+}
+
+/// An opened event takes the keyboard, so Escape closes it and Tab stays
+/// on its controls rather than moving to the calendar behind.
+#[test]
+fn escape_closes_an_opened_event() {
+    let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
+    slint::platform::set_platform(Box::new(Headless(window.clone()))).unwrap();
+    let ui = CalendarEditHarness::new().unwrap();
+    ui.window().set_size(slint::PhysicalSize::new(800, 720));
+    ui.global::<MotionSettings>().set_enabled(false);
+    ui.show().unwrap();
+    ui.set_event(CalendarEventRow {
+        id: 42,
+        editable: true,
+        deletable: true,
+        title: "Appointment from another client".into(),
+        source: "local".into(),
+        provider: "local".into(),
+        calendar: "Personal".into(),
+        account: "owner@calendar.example".into(),
+        date_label: "10 December 2026".into(),
+        detail: "09:00 – 10:00".into(),
+        ..Default::default()
+    });
+    ui.set_reveal(ui.get_reveal() + 1);
+    render(&window, "escape-open");
+    assert!(details_shown(&ui));
+
+    // Tab stays in the details, including after the last control.
+    for _ in 0..12 {
+        press(&ui, Key::Tab);
+    }
+    render(&window, "escape-tab");
+    assert!(details_shown(&ui));
+
+    press(&ui, Key::Escape);
+    render(&window, "escape-closed");
+    assert!(!details_shown(&ui));
+
+    // Escape on the delete question keeps the event. The app then gives the
+    // focus back to the details, which form_keyboard.rs checks in its window.
+    ui.set_reveal(ui.get_reveal() + 1);
+    render(&window, "escape-reopen");
+    activate(&ui, AccessibleRole::Button, "Delete");
+    render(&window, "escape-delete");
+    press(&ui, Key::Escape);
+    render(&window, "escape-kept");
+    assert!(details_shown(&ui));
+    ui.hide().unwrap();
+}

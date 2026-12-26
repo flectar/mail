@@ -292,7 +292,7 @@ shared by several has a card of its own in `ui/components/`:
 
 | | Card |
 | --- | --- |
-| A form | `FormCard`. On a page too low for its fields it scrolls with its title and its buttons |
+| A form | `FormCard`, a `FormSurface` (below) that scrolls with its title and its buttons on a page too low for its fields |
 | Finding one of many, such as a folder, a label or a font | `PickerCard`, a search field over a list that arrows move through |
 | What one account has, such as its folders or its calendars | `AccountListCard`, rows with a column for each switch |
 
@@ -328,15 +328,45 @@ question, or pressed with Ctrl, Alt or Cmd, answers nothing. Give a reason that
 arrives after the answer to `error`, and the question asks again with it, and
 turn `can-confirm` off while the answer is carried out.
 `DeleteQuestion` (`ui/dialogs/delete-question.slint`) is the one that asks
-before a folder, a label, an address book, a calendar or a saved search is
-deleted. `DiscardQuestion` (`ui/dialogs/discard-question.slint`) is the one that
-asks before a form with unsaved changes closes. A form that has nothing to lose
-closes without it. A new form gets a value in `UnsavedForm`
+before a folder, a label, an address book, a calendar, a saved search or a
+signature is deleted. `DiscardQuestion` (`ui/dialogs/discard-question.slint`) is
+the one that asks before a form with unsaved changes closes. A form that has
+nothing to lose closes without it. A new form gets a value in `UnsavedForm`
 (`ui/unsaved-changes.slint`), tells `UnsavedChanges.answered` what was answered,
 and joins the forms the app asks about before it ends
 (`ask_about_unsaved_changes` in `src/window_controller.rs`).
 
-**A form** starts with a `FormTitle` and ends with `FormAnswers`, which puts
+**A form**, and any other dialog that is more than a question, is a
+`FormSurface` (`ui/components/form-surface.slint`), a `DialogSurface` that has
+the keyboard. So are the three cards above. Its `name` is what screen readers
+call it. It has the focus as it
+opens, keeps Tab and Shift+Tab inside, and calls `leave` for Escape. Escape
+first closes what is open inside, such as a select's list or a date picker, and
+ends a word that an input method hasn't finished. Say in `enter` which control
+starts with the focus, `self.enter-first()` for the first one. A phone would
+bring its keyboard up over the form for that, so there the form itself has the
+focus, unless `typing` says that typing is what it is for, as in a new folder's
+name. Call `start` when a step replaces the controls, and `hold-focus` when the
+control that had the focus goes away. A question over a form gives the focus
+back to the control that had it when it is called off. This follows the
+[WAI-ARIA dialog pattern](https://www.w3.org/WAI/ARIA/apg/patterns/dialog-modal/).
+Each window connects `FormFocus` (`src/form_focus.rs`) for it. A form of Settings
+gives the focus back to the control that opened it, and so do the import and the
+company directory, which the app's window has (`shared-form-open` in
+`ui/app.slint`).
+
+Add a new form to `FORMS` in `tests/form_keyboard.rs`, which opens each and goes
+round it with Tab. `scripts/check-looks.py` asks for a `FormSurface` where it sees
+a `DialogSurface`, and for the form's title in that test. It can't see a form
+drawn on a plain `Rectangle` or another card, or whether the test has one whose
+title comes from what uses it, such as a picker's, so look for those yourself.
+Nor does it notice a new step with a title of its own in a form whose other
+title is in the test.
+Before a form that asks about its changes compares them, it calls
+`FormFocus.finish-word`, since a word that an input method hasn't finished isn't
+in its field yet.
+
+It starts with a `FormTitle` and ends with `FormAnswers`, which puts
 Cancel and the button that confirms where the look has them. A title beside the
 form's close button is a `FittingTitle`, which on a phone wraps where every word
 has room and otherwise ends in "…". Give `FormAnswers` other buttons as
@@ -614,7 +644,7 @@ else that takes the same properties.
 | The buttons a form ends with | `FormAnswers`, or `ThreeAnswers` where there is a third way on | `Button`s in a row |
 
 A surface is a face that takes contents. Use `CardSurface` for a card,
-`DialogSurface` for a dialog and `PopoverSurface` for what floats over the
+`FormSurface` for a dialog and `PopoverSurface` for what floats over the
 window, in place of a `Rectangle` with an edge and corners of its own. A row of
 the message list stands on `ListRowSurface`, where a look that rules its lists
 draws the line between two rows. A row that draws its own fill, in a list of
@@ -769,11 +799,12 @@ table with `scripts/check-system-symbols.swift`.
 `scripts/check-looks.py` fails the build when a file names an icon's file or
 imports from a look instead of from the seven files that hand it on, when one
 takes a scroll view from Slint's own widgets, when a text takes the red of a
-fill, when a dialog lets the wheel through to what it dims, when a face handles
-input, when another look lacks a file, a face, a value, an input or an icon that
-the default one has, and when a `slint!` test draws the app's UI without naming
-the look. Its `--fix` writes each look's list of icons and turns each icon named
-by file into its role.
+fill, when a dialog lets the wheel through to what it dims, when a form on a
+`DialogSurface` isn't a `FormSurface`, when `tests/form_keyboard.rs` doesn't open
+a form by its title, when a face handles input, when another look lacks a file, a
+face, a value, an input or an icon that the default one has, and when a `slint!`
+test draws the app's UI without naming the look. Its `--fix` writes each look's
+list of icons and turns each icon named by file into its role.
 
 ### Menus and questions the system shows
 

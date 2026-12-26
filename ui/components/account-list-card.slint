@@ -58,162 +58,148 @@ export component AccountListCard inherits FormCard {
     edge: AppTheme.border-subtle;
     clip: true;
 
-    // Takes the keyboard, so Escape closes the card.
-    public function take-keyboard() {
-        keys.focus();
-    }
+    leave => { root.close(); }
 
-    keys := FocusScope {
-        init => { self.focus(); }
-        key-pressed(event) => {
-            if event.text == Key.Escape {
-                root.close();
-                return accept;
-            }
-            reject
-        }
+    VerticalLayout {
+        padding-top: 20px;
+        padding-right: 18px;
+        padding-bottom: 20px;
+        padding-left: 18px;
 
-        VerticalLayout {
-            padding-top: 20px;
-            padding-right: 18px;
-            padding-bottom: 20px;
-            padding-left: 18px;
+        head := VerticalLayout {
+            vertical-stretch: 0;
+            spacing: 14px;
 
-            head := VerticalLayout {
-                vertical-stretch: 0;
-                spacing: 14px;
-
-                HorizontalLayout {
-                    spacing: 12px;
-                    VerticalLayout {
-                        alignment: center;
-                        spacing: 1px;
-                        FormTitle {
-                            text: root.title;
-                            color: AppTheme.title;
-                            overflow: elide;
-                        }
-                        Text {
-                            text: root.email;
-                            color: AppTheme.secondary;
-                            font-size: TypeScale.secondary;
-                            overflow: elide;
-                        }
+            HorizontalLayout {
+                spacing: 12px;
+                VerticalLayout {
+                    alignment: center;
+                    spacing: 1px;
+                    FormTitle {
+                        text: root.title;
+                        color: AppTheme.title;
+                        overflow: elide;
                     }
-                    IconButton {
-                        width: LayoutMetrics.desktop-icon-button-size;
-                        height: LayoutMetrics.desktop-icon-button-size;
-                        icon: Icons.x;
-                        icon-color: AppTheme.secondary;
-                        ghost: true;
-                        hover-background: AppTheme.accent-soft;
-                        tooltip-text: @tr("Close");
-                        clicked => { root.close(); }
+                    Text {
+                        text: root.email;
+                        color: AppTheme.secondary;
+                        font-size: TypeScale.secondary;
+                        overflow: elide;
                     }
                 }
+                IconButton {
+                    width: LayoutMetrics.desktop-icon-button-size;
+                    height: LayoutMetrics.desktop-icon-button-size;
+                    icon: Icons.x;
+                    icon-color: AppTheme.secondary;
+                    ghost: true;
+                    hover-background: AppTheme.accent-soft;
+                    tooltip-text: @tr("Close");
+                    clicked => { root.close(); }
+                }
+            }
 
+            Text {
+                text: root.about;
+                color: AppTheme.muted;
+                font-size: TypeScale.caption;
+                wrap: word-wrap;
+            }
+
+            if !root.loaded : Text {
+                text: root.reading;
+                color: AppTheme.secondary;
+                font-size: TypeScale.caption;
+            }
+
+            if root.loaded && root.search-label != "" : LineEdit {
+                height: root.compact ? LayoutMetrics.touch-target : 36px;
+                text <=> root.query;
+                placeholder-text: root.search-label;
+                input-label: root.search-label;
+                show-leading-icon: true;
+                leading-icon: Icons.search;
+                leading-icon-color: AppTheme.muted;
+                edited(value) => { root.search(value); }
+            }
+
+            if root.loaded : HorizontalLayout {
+                alignment: end;
+                padding-right: root.menu-width + 6px;
+                padding-bottom: 4px;
+                for column in root.columns : Text {
+                    width: root.column-width;
+                    text: column;
+                    color: AppTheme.muted;
+                    font-size: TypeScale.caption;
+                    font-weight: 600;
+                    horizontal-alignment: center;
+                    accessible-role: none;
+                }
+            }
+        }
+
+        Rectangle {
+            min-height: 0px;
+            vertical-stretch: 1;
+            visible: root.loaded;
+
+            rows := ScrollView {
+                accessible-role: list;
+                accessible-label: root.title;
+                accessible-item-count: root.row-count;
+                content-height: root.scrolls ? self.visible-height : max(self.visible-height, root.row-count * root.row-height);
+                horizontal-scrollbar-policy: always-off;
+                mouse-drag-pan-enabled: root.compact;
+
+                @children
+            }
+
+            if root.row-count == 0 : Text {
+                width: parent.width;
+                height: parent.height;
+                text: root.empty-text;
+                color: AppTheme.muted;
+                font-size: TypeScale.body;
+                horizontal-alignment: center;
+                vertical-alignment: center;
+            }
+        }
+
+        foot-part := VerticalLayout {
+            vertical-stretch: 0;
+
+            if root.loaded && root.note != "" : VerticalLayout {
+                padding-top: 4px;
                 Text {
-                    text: root.about;
+                    text: root.note;
                     color: AppTheme.muted;
                     font-size: TypeScale.caption;
                     wrap: word-wrap;
                 }
+            }
 
-                if !root.loaded : Text {
-                    text: root.reading;
-                    color: AppTheme.secondary;
+            if root.error != "" : VerticalLayout {
+                padding-top: 14px;
+                Text {
+                    text: root.error;
+                    color: AppTheme.destructive-text;
                     font-size: TypeScale.caption;
-                }
-
-                if root.loaded && root.search-label != "" : LineEdit {
-                    height: root.compact ? LayoutMetrics.touch-target : 36px;
-                    text <=> root.query;
-                    placeholder-text: root.search-label;
-                    input-label: root.search-label;
-                    show-leading-icon: true;
-                    leading-icon: Icons.search;
-                    leading-icon-color: AppTheme.muted;
-                    edited(value) => { root.search(value); }
-                }
-
-                if root.loaded : HorizontalLayout {
-                    alignment: end;
-                    padding-right: root.menu-width + 6px;
-                    padding-bottom: 4px;
-                    for column in root.columns : Text {
-                        width: root.column-width;
-                        text: column;
-                        color: AppTheme.muted;
-                        font-size: TypeScale.caption;
-                        font-weight: 600;
-                        horizontal-alignment: center;
-                        accessible-role: none;
-                    }
+                    wrap: word-wrap;
                 }
             }
 
-            Rectangle {
-                min-height: 0px;
-                vertical-stretch: 1;
-                visible: root.loaded;
-
-                rows := ScrollView {
-                    accessible-role: list;
-                    accessible-label: root.title;
-                    accessible-item-count: root.row-count;
-                    content-height: root.scrolls ? self.visible-height : max(self.visible-height, root.row-count * root.row-height);
-                    horizontal-scrollbar-policy: always-off;
-                    mouse-drag-pan-enabled: root.compact;
-
-                    @children
-                }
-
-                if root.row-count == 0 : Text {
-                    width: parent.width;
-                    height: parent.height;
-                    text: root.empty-text;
-                    color: AppTheme.muted;
-                    font-size: TypeScale.body;
-                    horizontal-alignment: center;
-                    vertical-alignment: center;
-                }
-            }
-
-            foot-part := VerticalLayout {
-                vertical-stretch: 0;
-
-                if root.loaded && root.note != "" : VerticalLayout {
-                    padding-top: 4px;
-                    Text {
-                        text: root.note;
-                        color: AppTheme.muted;
-                        font-size: TypeScale.caption;
-                        wrap: word-wrap;
-                    }
-                }
-
-                if root.error != "" : VerticalLayout {
-                    padding-top: 14px;
-                    Text {
-                        text: root.error;
-                        color: AppTheme.destructive-text;
-                        font-size: TypeScale.caption;
-                        wrap: word-wrap;
-                    }
-                }
-
-                if root.loaded && root.create-label != "" : HorizontalLayout {
-                    padding-top: 14px;
-                    alignment: root.compact ? stretch : start;
-                    Button {
-                        min-width: max(64px, self.content-width);
-                        height: root.compact ? LayoutMetrics.touch-target : LayoutMetrics.medium-control-height;
-                        text: root.create-label;
-                        has-icon: true;
-                        icon: Icons.plus;
-                        enabled: root.may-create;
-                        clicked => { root.create(); }
-                    }
+            if root.loaded && root.create-label != "" : HorizontalLayout {
+                padding-top: 14px;
+                alignment: root.compact ? stretch : start;
+                Button {
+                    min-width: max(64px, self.content-width);
+                    height: root.compact ? LayoutMetrics.touch-target : LayoutMetrics.medium-control-height;
+                    text: root.create-label;
+                    has-icon: true;
+                    icon: Icons.plus;
+                    enabled: root.may-create;
+                    clicked => { root.create(); }
                 }
             }
         }
