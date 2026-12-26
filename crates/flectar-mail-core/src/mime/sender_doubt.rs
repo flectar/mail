@@ -8,26 +8,33 @@
 //! through another domain gets that domain's name.
 
 use super::authentication::{AuthenticationResult, AuthenticationResults};
-use super::{dkim_domain, domain_of, domains_aligned};
-use crate::models::{DoubtReason, FailedChecks, SenderDoubt, SenderVerification};
+use super::{dkim_domain, domain_of, domains_aligned, sender_verification};
+use crate::models::{Address, DoubtReason, FailedChecks, SenderDoubt};
 
-/// What `field`, which reads as `read`, says against `from_domain`, the domain
-/// of the From address. None when nothing does, or the sender is `confirmed`.
+/// What `field`, which reads as `read`, says against the domain of `from`. None
+/// when nothing does, or the field confirms the sender.
 pub(super) fn sender_doubt(
     field: &str,
     read: Option<&AuthenticationResults>,
-    from_domain: &str,
-    confirmed: SenderVerification,
+    from: Option<&Address>,
 ) -> Option<SenderDoubt> {
-    if field.trim().is_empty() || from_domain.is_empty() || confirmed.is_verified() {
+    let from_domain = from.map_or("", |from| domain_of(&from.email));
+    if field.trim().is_empty() || from_domain.is_empty() {
         return None;
     }
-    let Some(read) = read else {
+    let past_receiver = match read {
+        Some(_) => None,
+        None => AuthenticationResults::read_past_receiver(field),
+    };
+    let Some(read) = read.or(past_receiver.as_ref()) else {
         return Some(SenderDoubt {
             reason: DoubtReason::Unclear,
             failed: FailedChecks::default(),
         });
     };
+    if sender_verification(&read.results, from).is_verified() {
+        return None;
+    }
     let reason = reason(&read.results, from_domain)?;
     let failed = |method| {
         read.results
