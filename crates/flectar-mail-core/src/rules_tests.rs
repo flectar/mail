@@ -130,6 +130,9 @@ fn a_rule_matches_on_all_or_any_of_its_conditions() {
         compiled(false, vec![no.clone()]).matches(&facts),
         Some(false)
     );
+    // The time is looked at before each condition.
+    let late = compiled(true, vec![yes.clone()]).matches_within(&facts, Some(Instant::now()));
+    assert!(late.unwrap_err().to_string().contains("took too long"));
     // What isn't known yet decides only when the rest doesn't.
     assert_eq!(
         compiled(true, vec![unknown.clone(), no.clone()]).matches(&facts),

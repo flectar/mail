@@ -360,19 +360,27 @@ impl Compiled {
     /// Whether `facts` meet the rule. None when that depends on what isn't
     /// known yet.
     fn matches(&self, facts: &Facts) -> Option<bool> {
+        // Without a deadline, it always comes to an end.
+        self.matches_within(facts, None).ok().flatten()
+    }
+
+    /// [`Self::matches`], which fails at `deadline`, if there is one. One
+    /// condition can take long on a large message, so each looks at the time.
+    fn matches_within(&self, facts: &Facts, deadline: Option<Instant>) -> Result<Option<bool>> {
         let mut unknown = false;
         for test in &self.tests {
+            if deadline.is_some_and(|deadline| Instant::now() >= deadline) {
+                return Err(CoreError::Other(
+                    "counting the mail took too long; try fewer or simpler conditions".into(),
+                ));
+            }
             match test.holds(facts) {
-                Some(held) if held != self.rule.match_all => return Some(held),
+                Some(held) if held != self.rule.match_all => return Ok(Some(held)),
                 Some(_) => {}
                 None => unknown = true,
             }
         }
-        if unknown {
-            None
-        } else {
-            Some(self.rule.match_all)
-        }
+        Ok((!unknown).then_some(self.rule.match_all))
     }
 }
 
@@ -939,11 +947,6 @@ pub(crate) fn inbox_matches_within(
         .collect::<rusqlite::Result<Vec<_>>>()?;
     let mut found = InboxMatches::default();
     for (message_id, account_id, body_state, raw_path, protocol) in candidates {
-        if deadline.is_some_and(|deadline| Instant::now() >= deadline) {
-            return Err(CoreError::Other(
-                "counting the mail took too long; try fewer or simpler conditions".into(),
-            ));
-        }
         let Some((_, mut facts, attachments)) = inbox_facts(conn, account_id, message_id)? else {
             continue;
         };
@@ -968,7 +971,7 @@ pub(crate) fn inbox_matches_within(
         if needs_headers && let Some(path) = raw_path {
             facts.headers = header_block(&path).map(|block| crate::mime::header_fields(&block));
         }
-        match compiled.matches(&facts) {
+        match compiled.matches_within(&facts, deadline)? {
             Some(true) => found.message_ids.push(message_id),
             Some(false) => {}
             None => found.unknown += 1,

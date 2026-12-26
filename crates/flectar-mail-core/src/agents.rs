@@ -18,8 +18,12 @@ use std::collections::{BTreeMap, HashSet};
 use std::path::Path;
 use std::time::{Duration, Instant};
 
-/// How long a count for an agent may take. The app's own reads wait for it.
+/// How long a count for an agent may take.
 const RULE_COUNT_LIMIT: Duration = Duration::from_secs(10);
+
+/// Counts for agents take turns, so they never keep more than one of the
+/// computer's processors busy.
+static COUNTING: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
 impl Core {
     /// Messages matching `query` in any of `folder_ids`, newest first, that
@@ -88,12 +92,18 @@ impl Core {
     ) -> Result<InboxMatches> {
         // From now, so counts that queue up end together.
         let deadline = Instant::now() + RULE_COUNT_LIMIT;
-        self.db
-            .read(move |conn| {
-                rules::check(conn, &rule)?;
-                rules::inbox_matches_within(conn, &rule, Some(&readable), Some(deadline))
-            })
-            .await
+        let turn = COUNTING.lock().await;
+        let store = self.paths.db_file();
+        // On a connection of its own, as the app's reads would wait for it.
+        tokio::task::spawn_blocking(move || {
+            // The count goes on when nobody waits for it any more.
+            let _turn = turn;
+            let conn = crate::db::pinned_reader(&store)?;
+            rules::check(&conn, &rule)?;
+            rules::inbox_matches_within(&conn, &rule, Some(&readable), Some(deadline))
+        })
+        .await
+        .map_err(|error| CoreError::Other(error.to_string()))?
     }
 
     /// A message as sync stored it, without the pictures `get_body` puts in
@@ -685,6 +695,67 @@ mod tests {
             .filter(|folder| folder.selectable && access.shows_folder(folder))
             .map(|folder| folder.id)
             .collect()
+    }
+
+    #[tokio::test]
+    async fn a_count_for_an_agent_holds_up_no_read_and_waits_its_turn() {
+        use crate::models::{RuleAction, RuleCondition, RuleField, RuleOp};
+        use tokio::time::timeout;
+
+        let temp = tempfile::tempdir().unwrap();
+        let core = Core::start_mail_ui(crate::config::Paths::for_tests(temp.path()))
+            .await
+            .unwrap();
+        let message_id = core
+            .db
+            .write(|conn| {
+                testutil::seed_account(conn);
+                Ok(testutil::seed_message(conn, "news@example.com", "Digest", false).1)
+            })
+            .await
+            .unwrap();
+        let rule = MailRule {
+            id: 0,
+            account_id: Some(1),
+            name: "News".into(),
+            enabled: true,
+            match_all: true,
+            conditions: vec![RuleCondition {
+                field: RuleField::From,
+                header: String::new(),
+                op: RuleOp::Contains,
+                value: "news".into(),
+                negate: false,
+            }],
+            actions: vec![RuleAction::MarkRead],
+            stop: false,
+        };
+        let count = || core.agent_rule_matches(rule.clone(), vec![1]);
+        let soon = Duration::from_secs(5);
+
+        // It counts while the app reads, so neither waits for the other.
+        let (started, starts) = tokio::sync::oneshot::channel();
+        let (end, ends) = std::sync::mpsc::channel::<()>();
+        let db = core.db.clone();
+        let reading = tokio::spawn(async move {
+            db.read(move |_| {
+                let _ = started.send(());
+                let _ = ends.recv();
+                Ok(())
+            })
+            .await
+        });
+        starts.await.unwrap();
+        let found = timeout(soon, count()).await.expect("a read held it up");
+        assert_eq!(found.unwrap().message_ids, [message_id]);
+        drop(end);
+        reading.await.unwrap().unwrap();
+
+        // Another agent's count goes first.
+        let turn = COUNTING.lock().await;
+        assert!(timeout(Duration::from_millis(200), count()).await.is_err());
+        drop(turn);
+        assert!(timeout(soon, count()).await.unwrap().is_ok());
     }
 
     #[tokio::test]
