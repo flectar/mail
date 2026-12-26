@@ -388,6 +388,8 @@ impl<T> Fixture<T> {
         // From here on nothing is held. The worker only goes on while it is
         // polled, so what the test does next comes first.
         drop(go_on);
+        // The claim is committed when this returns.
+        self.ctx.db.write(|_| Ok(())).await.unwrap();
     }
 
     /// The user sends the draft `id`.
