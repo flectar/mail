@@ -1478,18 +1478,21 @@ async fn a_draft_beside_its_scheduled_version_asks_before_it_goes_out() {
 }
 
 /// Another device sent the draft before the send here, while that uploads its
-/// own version, or after an upload whose answer was lost. As the server had it,
-/// the draft counts as sent. A text that was changed here since isn't out: the
-/// send asks, the draft stays with its text, and goes out when it's sent again.
+/// own version, or after an upload whose answer was lost. A sync may read that
+/// while the send waits. As the server had it, the draft counts as sent. A text
+/// that was changed here since isn't out: the send asks, the draft stays with
+/// its text beside the sent message, and goes out when it's sent again.
 #[tokio::test]
 async fn a_changed_draft_that_another_device_sent_asks_first() {
     let sent = json!({"mailboxIds": {"sent-remote": true}, "keywords": {"$seen": true}});
-    for when in ["before", "meanwhile", "after a lost answer"] {
+    for when in ["before", "synced", "meanwhile", "after a lost answer"] {
         for changed in [false, true] {
             let case = format!("{when}, changed: {changed}");
             let lost = when == "after a lost answer";
+            let change = json!({"created": [], "updated": ["E1"], "destroyed": []});
             let (_dir, ctx, config, mock, draft) = with_draft(MockJmap {
                 emails: vec![plans_draft("E1")],
+                changes: Some(change),
                 places: draft_e1(),
                 imported: Some(Arc::default()),
                 no_header_search: true,
@@ -1501,10 +1504,13 @@ async fn a_changed_draft_that_another_device_sent_asks_first() {
             if changed {
                 written_since(&ctx, draft).await;
             }
-            if when == "before" {
+            let first = send_of(&ctx, draft, json!({})).await;
+            if when == "before" || when == "synced" {
                 put(&mock, "E1", sent.clone());
             }
-            let first = send_of(&ctx, draft, json!({})).await;
+            if when == "synced" {
+                sync_again(&ctx, &config, &mock).await;
+            }
             run_due(&ctx, &config, &mock).await;
             if lost {
                 assert_eq!(action(&ctx, first).await.0, "pending", "{case}");
@@ -1525,7 +1531,10 @@ async fn a_changed_draft_that_another_device_sent_asks_first() {
                 ("failed", &json!(true)),
                 "{case}"
             );
-            assert_eq!(here(&ctx).await, [None], "{case}");
+            assert_eq!(here(&ctx).await, [None, Some("E1".to_owned())], "{case}");
+            let theirs = shown(&ctx).await.0[1].0;
+            let role = folder_role_of(&ctx, theirs).await;
+            assert_eq!(role.as_deref(), Some(roles::SENT), "{case}");
             assert!(is_draft(&ctx, draft).await, "{case}");
             assert_eq!(shown(&ctx).await.0[0].2, "Newer plans", "{case}");
             let again = send_of(&ctx, draft, json!({})).await;
