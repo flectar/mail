@@ -3822,17 +3822,35 @@ async fn server_schedules_of(core: &Core, id: i64) -> bool {
         .unwrap()
 }
 
-/// The mail sent, once there are `count`, which the app sends in the
-/// background.
-async fn mailed_meanwhile(core: &Core, count: usize) -> Vec<(String, String, String)> {
-    for _ in 0..200 {
-        let mailed = mailed(core).await;
-        if mailed.len() >= count {
-            return mailed;
+/// How each mail owed by the calendar ended, once none is waiting or under
+/// way: the server has a mail a moment before that is noted here.
+async fn owed_mail_ended(core: &Core) -> Vec<String> {
+    let started = std::time::Instant::now();
+    loop {
+        let states = core
+            .calendar_db
+            .read(|conn| {
+                let states = conn
+                    .prepare(
+                        "SELECT state FROM pending_actions WHERE kind = 'calendar_mail'
+                         ORDER BY id",
+                    )?
+                    .query_map([], |row| row.get::<_, String>(0))?
+                    .collect::<rusqlite::Result<Vec<_>>>()?;
+                Ok(states)
+            })
+            .await
+            .unwrap();
+        if !states
+            .iter()
+            .any(|state| ["pending", "inflight"].contains(&state.as_str()))
+        {
+            return states;
         }
-        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        // More than a busy machine takes.
+        assert!(started.elapsed().as_secs() < 60, "still open: {states:?}");
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
     }
-    panic!("{count} mails weren't sent: {:?}", mailed(core).await);
 }
 
 #[tokio::test]
@@ -4361,7 +4379,9 @@ async fn mail_a_jmap_server_refused_to_send_goes_from_here() {
         .await
         .unwrap();
     core.bus.emit(crate::events::CoreEvent::CalendarMailOwed);
-    let sent = mailed_meanwhile(&core, 3).await;
+    // Each once.
+    assert_eq!(owed_mail_ended(&core).await, ["done", "done", "done"]);
+    let sent = mailed(&core).await;
     let subjects = sent
         .iter()
         .map(|(_, subject, _)| subject.as_str())
@@ -4388,19 +4408,6 @@ async fn mail_a_jmap_server_refused_to_send_goes_from_here() {
         "{cancellation}"
     );
     assert!(cancellation.contains("SEQUENCE:4"), "{cancellation}");
-    // Each once.
-    let states = core
-        .calendar_db
-        .read(|conn| {
-            let states = conn
-                .prepare("SELECT state FROM pending_actions WHERE kind = 'calendar_mail'")?
-                .query_map([], |row| row.get::<_, String>(0))?
-                .collect::<rusqlite::Result<Vec<_>>>()?;
-            Ok(states)
-        })
-        .await
-        .unwrap();
-    assert_eq!(states, ["done", "done", "done"]);
     // Nothing is owed of a meeting deleted since.
     core.delete_event(id, false).await.unwrap();
     core.calendar_db
@@ -4408,24 +4415,7 @@ async fn mail_a_jmap_server_refused_to_send_goes_from_here() {
         .await
         .unwrap();
     core.bus.emit(crate::events::CoreEvent::CalendarMailOwed);
-    for _ in 0..200 {
-        let done = core
-            .calendar_db
-            .read(|conn| crate::calendar_mail::due(conn, 1))
-            .await
-            .unwrap();
-        if !done {
-            break;
-        }
-        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
-    }
-    assert!(
-        !core
-            .calendar_db
-            .read(|conn| crate::calendar_mail::due(conn, 1))
-            .await
-            .unwrap()
-    );
+    owed_mail_ended(&core).await;
     assert_eq!(mailed(&core).await.len(), 3);
 }
 
