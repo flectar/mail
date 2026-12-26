@@ -8445,9 +8445,11 @@ msgstr ""
 msgid "Smart category"
 msgstr ""
 
+#. A screen reader hears which file it is for.
 #: ui/components/label-row.slint
 #: ui/components/settings-components.slint
 #: ui/views/mail-list-pane.slint
+#: ui/views/transfers-page.slint
 msgid "{}, {}"
 msgstr ""
 
@@ -9191,7 +9193,6 @@ msgstr ""
 msgid "{0}, no shortcut"
 msgstr ""
 
-#. A screen reader hears which file it is for.
 #: ui/components/settings-components.slint
 msgid "Change shortcut"
 msgstr ""
