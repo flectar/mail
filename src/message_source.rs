@@ -104,7 +104,7 @@ pub(super) fn attach(reader: &ReaderRef) {
             if let (Err(error), Some(reader)) = (saved, window.upgrade()) {
                 reader
                     .app()
-                    .set_render_status(UiMessage::detail("Could not save the message: {}", error));
+                    .set_render_status(UiMessage::failed("Could not save the message: {}", error));
             }
         });
     });

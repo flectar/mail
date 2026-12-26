@@ -10,14 +10,14 @@ trap 'rm -f -- "$raw_keys" "$source_keys" "$catalog_keys" "$missing_keys"' EXIT
 
 find "$repo_root/src" -type f -name '*.rs' -print0 \
   | xargs -0 perl -0777 -ne '
-      while (/UiMessage::(?:plain|detail|arguments|three_arguments)\(\s*"((?:\\.|[^"\\])*)"/g) {
+      while (/UiMessage::(?:plain|detail|failed|arguments|three_arguments)\(\s*"((?:\\.|[^"\\])*)"/g) {
           print "$1\n";
       }
     ' >"$raw_keys"
 
 constructor_count=$(
   rg --no-filename -o \
-    'UiMessage::(?:plain|detail|arguments|three_arguments)\(' \
+    'UiMessage::(?:plain|detail|failed|arguments|three_arguments)\(' \
     "$repo_root/src" --glob '*.rs' \
     | wc -l
 )

@@ -95,7 +95,8 @@ const PHRASES: &[&str] = &[
     "builder error",
     "proxy",
     "response limit",
-    // TLS, in rustls' words.
+    // TLS, in the words of rustls and tokio-rustls.
+    "tls handshake eof",
     "invalid peer certificate",
     "certificate expired",
     "certificate not valid yet",
@@ -122,6 +123,10 @@ const PHRASES: &[&str] = &[
     "offers only older encryption (DHE key exchange)",
     "with parameters Flectar Mail can't check",
     "now uses parameters Flectar Mail can't check",
+    // Sign-in, in the core's own words.
+    "JMAP rejected the password",
+    "only over an encrypted connection",
+    "sign-in without encryption",
     // Sign-in, in the words of mail servers.
     "invalid credentials",
     "invalid login",
@@ -312,6 +317,24 @@ const PHRASES: &[&str] = &[
     "org.freedesktop.DBus.Error.NoReply",
     "org.freedesktop.Secret.Error.IsLocked",
     "org.freedesktop.Secret.Error.NoSuchObject",
+    // Restoring a backup.
+    "larger than the 1 MB safety limit",
+    "invalid JSON",
+    "not a Flectar Mail account backup",
+    "backup version is not supported",
+    "backups containing credentials",
+    "backup has no accounts list",
+    "backup contains more than 100 accounts",
+    "invalid account data",
+    "invalid account email address",
+    "an account field is too long",
+    // Keys of OpenPGP.
+    "Install GnuPG",
+    "GnuPG could not complete the operation",
+    "GnuPG timed out",
+    "Key files must be smaller",
+    "File exceeds the size limit",
+    "Public key not found",
     // Showing a message.
     "exceeds rendering limits",
     "could not be laid out",
@@ -323,6 +346,13 @@ const PHRASES: &[&str] = &[
     "invalid type",
     "EOF while parsing",
     "trailing characters",
+];
+
+/// Advice at the end of the core's own errors. It names what to check, which
+/// isn't what went wrong.
+const ADVICE: &[&str] = &[
+    "Check SSL/TLS versus STARTTLS for this port",
+    "Choose STARTTLS or SSL/TLS",
 ];
 
 /// The response codes of IMAP (RFC 9051 section 7.1, RFC 5530) and POP3
@@ -408,6 +438,9 @@ pub fn known(text: &str) -> String {
             continue;
         }
         reached = end;
+        if ADVICE.contains(&word.as_str()) {
+            continue;
+        }
         said_more = true;
         if words.len() < MOST_WORDS {
             push(&mut words, word);
@@ -449,6 +482,7 @@ fn phrases(text: &str) -> Vec<Found> {
     };
     let mut found: Vec<Found> = PHRASES
         .iter()
+        .chain(ADVICE)
         .filter_map(|phrase| {
             lower
                 .match_indices(&phrase.to_ascii_lowercase())
@@ -691,6 +725,59 @@ mod tests {
         ];
         for (error, said) in cases {
             assert_eq!(known(&error.to_string()), said, "{error}");
+        }
+    }
+
+    /// Advice names what to check, such as STARTTLS, and not what went wrong.
+    #[test]
+    fn advice_is_no_reason() {
+        let handshake = |error| {
+            let host = "mail.lopez.example";
+            crate::net::tls::handshake_error("IMAP", host, 993, &error).to_string()
+        };
+        let closed = io::Error::new(io::ErrorKind::UnexpectedEof, "tls handshake eof");
+        for (error, said) in [
+            (handshake(closed), "tls, tls handshake eof"),
+            (handshake(io::Error::other("ana")), "tls, other"),
+            (
+                "auth failed: mail.lopez.example accepts passwords only over an encrypted \
+                 connection. Choose STARTTLS or SSL/TLS."
+                    .to_owned(),
+                "auth, only over an encrypted connection",
+            ),
+            (
+                "imap error: IMAP STARTTLS was rejected: NO".to_owned(),
+                "imap, STARTTLS",
+            ),
+        ] {
+            assert_eq!(known(&error), said, "{error}");
+        }
+    }
+
+    #[test]
+    fn a_password_that_jmap_refuses_is_known() {
+        let refused = jmap_client::Error::Server("401 Unauthorized".into());
+        let refused = crate::jmap::client::map_error(refused).to_string();
+        assert_eq!(known(&refused), "auth, JMAP rejected the password");
+    }
+
+    #[test]
+    fn a_refused_backup_says_why() {
+        for (error, said) in [
+            (
+                "invalid account email address: ana.lopez",
+                "invalid account email address",
+            ),
+            (
+                "invalid account data: missing field `ana`",
+                "invalid account data, missing field",
+            ),
+            (
+                "invalid JSON: expected value at line 1 column 1",
+                "invalid JSON, expected value",
+            ),
+        ] {
+            assert_eq!(known(error), said);
         }
     }
 
@@ -1029,6 +1116,8 @@ mod tests {
             (r#"eprintln!("failed: {error}")"#, true),
             (r#"eprintln!("failed: {error:?}")"#, true),
             (r#"eprintln!("{}: {}", "failed", error)"#, true),
+            (r#"eprintln!("failed: {}", error.to_string())"#, true),
+            (r#"eprintln!("failed: {}", e.kind())"#, true),
             (r#"eprintln!("drawn in {:.2} ms", error_free_time)"#, false),
         ] {
             let found = calls(source, &["eprintln"]);
@@ -1114,7 +1203,8 @@ mod tests {
         arguments.iter().any(|argument| {
             NAMES.contains(&argument.as_str())
                 || NAMES.iter().any(|name| {
-                    argument.contains(&format!("{{{name}}}"))
+                    argument.starts_with(&format!("{name}."))
+                        || argument.contains(&format!("{{{name}}}"))
                         || argument.contains(&format!("{{{name}:"))
                 })
         })

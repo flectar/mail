@@ -1185,7 +1185,7 @@ fn register_mail_export(
                         Ok(exported) => {
                             mail_export_message(&exported, &destination.display().to_string())
                         }
-                        Err(error) => UiMessage::detail("Could not export mail: {}", error),
+                        Err(error) => UiMessage::failed("Could not export mail: {}", error),
                     });
                     #[cfg(mobile)]
                     match result {
@@ -1200,18 +1200,18 @@ fn register_mail_export(
                                     Ok(true) => mail_export_message(&exported, &name),
                                     Ok(false) => UiMessage::EMPTY,
                                     Err(error) => {
-                                        UiMessage::detail("Could not export mail: {}", error)
+                                        UiMessage::failed("Could not export mail: {}", error)
                                     }
                                 });
                             });
                         }
-                        Err(error) => finish(UiMessage::detail("Could not export mail: {}", error)),
+                        Err(error) => finish(UiMessage::failed("Could not export mail: {}", error)),
                     }
                 });
                 if let Err(error) = spawned {
                     running.set(false);
                     app.set_mail_export_running(false);
-                    app.set_mail_export_status(UiMessage::detail(
+                    app.set_mail_export_status(UiMessage::failed(
                         "Could not export mail: {}",
                         error,
                     ));
@@ -1242,7 +1242,7 @@ fn register_mail_export(
                     Ok(None) => {}
                     Err(error) => {
                         if let Some(app) = app_weak.upgrade() {
-                            app.set_mail_export_status(UiMessage::detail(
+                            app.set_mail_export_status(UiMessage::failed(
                                 "Could not export mail: {}",
                                 error,
                             ));
@@ -1463,7 +1463,7 @@ pub(super) fn register_data_management_callbacks(
         let bytes = match serde_json::to_vec_pretty(&backup) {
             Ok(bytes) => bytes,
             Err(error) => {
-                app.set_sync_status(UiMessage::detail("Could not export backup: {}", error));
+                app.set_sync_status(UiMessage::failed("Could not export backup: {}", error));
                 return;
             }
         };
@@ -1493,7 +1493,7 @@ pub(super) fn register_data_management_callbacks(
                 )),
                 Ok(false) => {}
                 Err(error) => {
-                    app.set_sync_status(UiMessage::detail("Could not export backup: {}", error))
+                    app.set_sync_status(UiMessage::failed("Could not export backup: {}", error))
                 }
             }
         });
@@ -1569,7 +1569,7 @@ pub(super) fn register_data_management_callbacks(
                     Ok(Some(path)) => path,
                     Ok(None) => return,
                     Err(error) => {
-                        app.set_sync_status(UiMessage::detail(
+                        app.set_sync_status(UiMessage::failed(
                             "Could not export database snapshot: {}",
                             error,
                         ));
@@ -1586,7 +1586,7 @@ pub(super) fn register_data_management_callbacks(
                             UiMessage::detail("Database snapshot exported to {}.", display_path)
                         }
                         Err(error) => {
-                            UiMessage::detail("Could not export database snapshot: {}", error)
+                            UiMessage::failed("Could not export database snapshot: {}", error)
                         }
                     };
                     drop(running);
@@ -1628,7 +1628,7 @@ pub(super) fn register_data_management_callbacks(
                     Err(error) => {
                         drop(running);
                         if let Some(app) = app_weak.upgrade() {
-                            app.set_sync_status(UiMessage::detail(
+                            app.set_sync_status(UiMessage::failed(
                                 "Could not export database snapshot: {}",
                                 error,
                             ));
@@ -1650,14 +1650,14 @@ pub(super) fn register_data_management_callbacks(
                         // Cancelled at the picker: return the status line to idle.
                         Ok(false) => UiMessage::plain("Local data ready."),
                         Err(error) => {
-                            UiMessage::detail("Could not export database snapshot: {}", error)
+                            UiMessage::failed("Could not export database snapshot: {}", error)
                         }
                     });
                 });
             });
             if let Err(error) = spawned {
                 abort_staging.abort();
-                app.set_sync_status(UiMessage::detail(
+                app.set_sync_status(UiMessage::failed(
                     "Could not export database snapshot: {}",
                     error,
                 ));
@@ -1751,7 +1751,7 @@ pub(super) fn register_data_management_callbacks(
                         "All local Flectar Mail data was deleted.",
                     ));
                 }
-                Err(error) => app.set_sync_status(UiMessage::detail(
+                Err(error) => app.set_sync_status(UiMessage::failed(
                     "Could not delete all local data: {}",
                     error,
                 )),

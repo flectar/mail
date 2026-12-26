@@ -1243,6 +1243,11 @@ fn register_keys_and_reader(app: &AppWindow, state: &Rc<RefCell<InboxState>>, ta
         let opened = opened.clone();
         let generation = generation.clone();
         let expected = generation.get();
+        let failure = match action.as_str() {
+            "import" => Some("Could not import an OpenPGP key"),
+            "export" => Some("Could not export an OpenPGP key"),
+            _ => None,
+        };
         work.spawn(&app, true, async move { key_action(action.as_str(), &key, &email).await }, move |app, result| {
             let ui = app.global::<AccountMailPreferences>();
             match result {
@@ -1254,7 +1259,12 @@ fn register_keys_and_reader(app: &AppWindow, state: &Rc<RefCell<InboxState>>, ta
                 Ok(KeyResult::Message(message)) if generation.get() == expected => show_message(&ui, message, &opened),
                 Ok(KeyResult::Message(_)) => {},
                 Ok(KeyResult::Done(text)) => ui.set_status(text.into()),
-                Err(e) => ui.set_status(e.into()),
+                Err(e) => {
+                    if let Some(failure) = failure {
+                        crate::ui_message::log_failure(failure, &e);
+                    }
+                    ui.set_status(e.into());
+                }
             }
         });
     });
