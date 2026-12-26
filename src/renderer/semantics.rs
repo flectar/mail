@@ -642,10 +642,21 @@ impl GpuEmailRenderer {
             let raster = node
                 .element_data()
                 .and_then(|element| element.raster_image_data());
-            if let Some(raster) = raster
-                && let Some(data) =
-                    encoded(raster.data.data(), raster.pixel_width, raster.pixel_height)
-            {
+            let Some(raster) = raster else {
+                return;
+            };
+            // Each strip also holds a row of its neighbours.
+            let row_bytes = raster.pixel_width as usize * 4;
+            let strips: Vec<&[u8]> = raster
+                .strips
+                .iter()
+                .map(|strip| {
+                    let above = (strip.y - strip.first_row()) as usize * row_bytes;
+                    let painted = strip.paint_height as usize * row_bytes;
+                    &strip.data.data()[above..above + painted]
+                })
+                .collect();
+            if let Some(data) = encoded(&strips.concat(), raster.pixel_width, raster.pixel_height) {
                 let width = raster.width;
                 let picture = crate::email_document::Picture { data, width };
                 pictures.insert(source.to_owned(), picture);

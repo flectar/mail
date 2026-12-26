@@ -268,7 +268,7 @@ const ROWS_BETWEEN_STOPS: u32 = 64;
 pub fn png_reads_in_rows(bytes: &[u8]) -> bool {
     // The interlace method is the last byte of the header chunk, always first.
     bytes.starts_with(b"\x89PNG\r\n\x1a\n")
-        && bytes.get(12..16) == Some(b"IHDR")
+        && bytes.get(12..16).is_some_and(|name| name == b"IHDR")
         && bytes.get(28) == Some(&0)
 }
 
@@ -483,7 +483,7 @@ mod tests {
 
     /// `png` with one more chunk behind its header.
     fn with_chunk(png: &[u8], name: &[u8; 4], data: &[u8]) -> Vec<u8> {
-        let chunk = [name, data].concat();
+        let chunk = [name.as_slice(), data].concat();
         let length = (data.len() as u32).to_be_bytes();
         [&png[..33], &length, &chunk, &crc(&chunk), &png[33..]].concat()
     }
@@ -702,7 +702,7 @@ mod tests {
     fn an_interlaced_png_with_16_bits_still_shows() {
         // Larger than what is kept, and 8 bytes a pixel whole.
         let (width, height) = (2100_u32, 2100_u32);
-        let passes = [
+        let passes: [(u32, u32, u32, u32); 7] = [
             (0, 0, 8, 8),
             (4, 0, 8, 8),
             (0, 4, 4, 8),

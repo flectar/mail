@@ -39,6 +39,17 @@ index 462f0137d..a7c835f9e 100644
                              ),
                          );
  
+@@ -710,7 +711,9 @@ impl BaseDocument {
+                         doc_id,
+                         None,
+                         self.shell_provider.clone(),
+-                        ImageHandler::new(ImageType::Content).with_limits(self.image_decode_limits),
++                        ImageHandler::new(ImageType::Content)
++                            .with_limits(self.image_decode_limits)
++                            .with_signal(self.abort_signal.as_ref()),
+                     ),
+                 );
+                 ImageResourceData::new(new_url)
 diff --git a/crates/blitz-dom/src/mutator.rs b/crates/blitz-dom/src/mutator.rs
 index ab4b13594..7ffe079cb 100644
 --- a/crates/blitz-dom/src/mutator.rs
@@ -106,7 +117,7 @@ index b5bb523b7..bb5b56e36 100644
                  }
                  Err(e) => e.to_string(),
 diff --git a/crates/blitz-dom/src/net/image_decode.rs b/crates/blitz-dom/src/net/image_decode.rs
-index 0f90e35d4..81de71e9b 100644
+index 0f90e35d4..a10be3ff8 100644
 --- a/crates/blitz-dom/src/net/image_decode.rs
 +++ b/crates/blitz-dom/src/net/image_decode.rs
 @@ -1,44 +1,65 @@
@@ -355,7 +366,7 @@ index 0f90e35d4..81de71e9b 100644
 +pub fn png_reads_in_rows(bytes: &[u8]) -> bool {
 +    // The interlace method is the last byte of the header chunk, always first.
 +    bytes.starts_with(b"\x89PNG\r\n\x1a\n")
-+        && bytes.get(12..16) == Some(b"IHDR")
++        && bytes.get(12..16).is_some_and(|name| name == b"IHDR")
 +        && bytes.get(28) == Some(&0)
 +}
 +
@@ -532,7 +543,7 @@ index 0f90e35d4..81de71e9b 100644
 +
 +    /// `png` with one more chunk behind its header.
 +    fn with_chunk(png: &[u8], name: &[u8; 4], data: &[u8]) -> Vec<u8> {
-+        let chunk = [name, data].concat();
++        let chunk = [name.as_slice(), data].concat();
 +        let length = (data.len() as u32).to_be_bytes();
 +        [&png[..33], &length, &chunk, &crc(&chunk), &png[33..]].concat()
 +    }
@@ -751,7 +762,7 @@ index 0f90e35d4..81de71e9b 100644
 +    fn an_interlaced_png_with_16_bits_still_shows() {
 +        // Larger than what is kept, and 8 bytes a pixel whole.
 +        let (width, height) = (2100_u32, 2100_u32);
-+        let passes = [
++        let passes: [(u32, u32, u32, u32); 7] = [
 +            (0, 0, 8, 8),
 +            (4, 0, 8, 8),
 +            (0, 4, 4, 8),
