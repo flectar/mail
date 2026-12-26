@@ -127,8 +127,8 @@ fn trip_there() -> serde_json::Value {
 /// followed brought it under a UID of Outlook's own. Runs `change` on the two
 /// of them while the first is on its way again, and gives the rows it leaves,
 /// each as its id there, dirty and deleted, its title, the reminders chosen
-/// for it and whether these are to be sent. A deletion of the other one is then on the same list, after it.
-/// Nothing is deleted in Outlook.
+/// for it and whether these are to be sent. A deletion of the other one is
+/// then on the same list, after it. Nothing is deleted in Outlook.
 async fn left_after(change: &str) -> Vec<String> {
     let (_temp, core) = core().await;
     let db = &core.calendar_db;
