@@ -133,18 +133,6 @@ pub(crate) fn shown_message(state: &RefCell<InboxState>, key: ReaderKey) -> Opti
     }
 }
 
-/// What lays out the message a reader shows.
-pub(crate) fn renderer(
-    state: &RefCell<InboxState>,
-    key: ReaderKey,
-) -> Option<Rc<RefCell<crate::renderer::GpuEmailRenderer>>> {
-    match key {
-        ReaderKey::Main => Some(Rc::clone(&state.borrow().email_renderer)),
-        #[cfg(desktop)]
-        ReaderKey::Window(id) => crate::reader_window::renderer(id),
-    }
-}
-
 /// The message of the conversation a reader shows, once the conversation is
 /// here: not the list's row, which stands in for it while it loads.
 pub(crate) fn shown_conversation_message(

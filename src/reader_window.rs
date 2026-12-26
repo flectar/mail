@@ -175,11 +175,6 @@ pub(crate) fn shown_message(id: u64) -> Option<MailMessage> {
     Some(find(id)?.shown())
 }
 
-/// What lays out the window's message.
-pub(crate) fn renderer(id: u64) -> Option<Rc<RefCell<GpuEmailRenderer>>> {
-    Some(Rc::clone(&find(id)?.renderer))
-}
-
 /// The message of the conversation the window shows, once the
 /// conversation is here.
 pub(crate) fn shown_conversation_message(id: u64) -> Option<i64> {
@@ -1299,11 +1294,7 @@ fn print(id: u64) {
     let Some(app) = windows.app.upgrade() else {
         return;
     };
-    match crate::account_controller::print_shown_message(
-        &app,
-        &windows.state,
-        ReaderKey::Window(id),
-    ) {
+    match crate::account_controller::print_shown_message(&windows.state, ReaderKey::Window(id)) {
         Ok(()) => app.set_render_status(UiMessage::plain("Opened the system print view.")),
         Err(error) => {
             app.set_render_status(UiMessage::detail("Could not print message: {}", error))
