@@ -130,7 +130,8 @@ fn sent_mail_drafts_and_mail_on_this_device_have_no_line() {
         ("a draft", "UPDATE messages SET is_draft = 1", false),
         (
             "on this device",
-            "UPDATE accounts SET mail_protocol = 'local'",
+            "INSERT INTO accounts (id, mail_protocol, created_at) VALUES (2, 'local', 0);
+             UPDATE messages SET account_id = 2",
             false,
         ),
     ];
