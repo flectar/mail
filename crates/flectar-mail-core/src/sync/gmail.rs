@@ -5504,9 +5504,7 @@ fn shared_version(draft: &Value, shared: Option<&str>) -> Result<()> {
         .and_then(Value::as_str);
     match shared {
         Some(shared) if current == Some(shared) => Ok(()),
-        Some(_) => Err(CoreError::Other(
-            "the draft changed after it was scheduled; it waits for its new version".into(),
-        )),
+        Some(_) => Err(CoreError::Other(crate::error::NEWER_VERSION.into())),
         None => Err(CoreError::Other(
             "the scheduled draft is no longer shared with this device".into(),
         )),

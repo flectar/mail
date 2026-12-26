@@ -244,19 +244,25 @@ fn waiting(conn: &Connection, draft_id: i64) -> Result<Option<i64>> {
 /// An older text of a draft went out from elsewhere, as the server had it,
 /// while a send of the text here waits. That send would take the other message
 /// for its own, so it ends as one that may have gone out. The draft becomes one
-/// of its own and is saved again. Returns the send that ended.
+/// of its own and is saved again, over the version that a save made anew. Returns
+/// the send that ended.
 pub fn end_waiting(conn: &Connection, draft_id: i64) -> Result<Option<i64>> {
     let send = waiting(conn, draft_id)?;
-    if send.is_some() {
+    if let Some(send) = send {
+        let made_anew = actions::made_anew(conn, send)?;
         actions::end_sends(
             conn,
             draft_id,
             &CoreError::SendUncertain(SENT_ALREADY.into()),
         )?;
         super::gmail::read_again(conn, draft_id)?;
-        super::messages::set_apart(conn, draft_id)?;
+        if made_anew {
+            actions::save_with_new_id(conn, draft_id)?;
+        } else {
+            super::messages::set_apart(conn, draft_id)?;
+            actions::save_again(conn, draft_id)?;
+        }
         super::draft_versions::forget_import(conn, draft_id)?;
-        actions::save_again(conn, draft_id)?;
     }
     Ok(send)
 }

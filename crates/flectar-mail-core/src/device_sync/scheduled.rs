@@ -507,6 +507,8 @@ pub(super) fn put(
             synced_sends::set_may_send_until(conn, sync_id, None)?;
             synced_sends::drop_shadow(conn, sync_id)?;
         }
+        // The device that may have sent it had an older text than the one here.
+        FAILED if shared.error == Some(MAYBE_SENT) && end_newer(conn, action)? => {}
         // A send that may have gone out shows so here too.
         FAILED => fail(conn, action, shared.error, now)?,
         _ => {
@@ -2317,13 +2319,19 @@ mod tests {
 
     /// The draft and its newest save, which came to `state`, as this device
     /// scheduled it.
+    /// With `anew` that one made the draft anew, which was gone.
     fn scheduled_with_a_save(state: &str) -> (Connection, String, i64) {
         let conn = setup("E1");
         conn.execute("UPDATE messages SET body_state = 'cached'", [])
             .unwrap();
         let save = repo::actions::queue_save(&conn, 1, 9, Some(5), None).unwrap();
+        let made_anew = state == "anew";
+        let state = if made_anew { "done" } else { state };
         repo::actions::set_state(&conn, save, state, None).unwrap();
         let (sync_id, action) = scheduled_here(&conn);
+        if made_anew {
+            assert!(repo::actions::note_made_anew(&conn, 9).unwrap());
+        }
         (conn, sync_id, action)
     }
 
@@ -2348,7 +2356,7 @@ mod tests {
     /// The server never got the text here, so that one is an older text.
     #[test]
     fn a_newer_text_does_not_count_as_the_message_that_went_out() {
-        for state in ["pending", "cancelled", "failed"] {
+        for state in ["pending", "cancelled", "failed", "anew"] {
             let (conn, sync_id, action) = scheduled_with_a_save(state);
             conn.execute(
                 "INSERT INTO messages (thread_id, account_id, folder_id, message_id, subject,
@@ -2368,15 +2376,19 @@ mod tests {
                 "{state}"
             );
 
-            let (conn, sync_id, action) = scheduled_with_a_save(state);
-            let sent = Shared {
-                state: SENT,
-                ..shared(Some("E1"), None)
-            };
-            put(&conn, &sync_id, &sent, 1).unwrap();
-            asks_and_keeps_the_draft(&conn, action, state);
-            let send = synced_sends::get(&conn, &sync_id).unwrap().unwrap();
-            assert_eq!((send.state.as_str(), send.action_id), (SENT, None));
+            // Another device sent it, or may have.
+            for (ended, error) in [(SENT, None), (FAILED, Some(MAYBE_SENT))] {
+                let (conn, sync_id, action) = scheduled_with_a_save(state);
+                let theirs = Shared {
+                    state: ended,
+                    error,
+                    ..shared(Some("E1"), None)
+                };
+                put(&conn, &sync_id, &theirs, 1).unwrap();
+                asks_and_keeps_the_draft(&conn, action, state);
+                let send = synced_sends::get(&conn, &sync_id).unwrap().unwrap();
+                assert_eq!((send.state.as_str(), send.action_id), (ended, None));
+            }
         }
     }
 

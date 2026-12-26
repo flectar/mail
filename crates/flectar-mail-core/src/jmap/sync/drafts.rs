@@ -213,7 +213,7 @@ async fn listed_in_drafts(
 
 /// The Emails in Drafts with this Message-ID, as the server's search knows
 /// them.
-async fn in_drafts_with(
+pub(super) async fn in_drafts_with(
     c: &ConnectedClient,
     drafts: &str,
     message_id: &str,
@@ -638,11 +638,20 @@ pub(super) async fn add_version(
     // 4.8). For this draft the version before has to go first, then. The
     // draft is only here until the server takes the new one, and stays: a
     // sync that finds the old Email gone has nothing to delete.
-    if remove_version(ctx, account_id, c, before, upload.drafts).await? == Before::Sent {
+    let removed = remove_version(ctx, account_id, c, before, upload.drafts).await?;
+    if removed == Before::Sent {
         return Err(client::map_error(jmap_client::Error::Set(refused)));
     }
     ctx.db
-        .write(move |conn| repo::messages::forget_jmap_remote(conn, draft_id))
+        .write(move |conn| {
+            let tx = conn.transaction()?;
+            if removed == Before::Gone {
+                repo::actions::note_made_anew(&tx, draft_id)?;
+            }
+            repo::messages::forget_jmap_remote(&tx, draft_id)?;
+            tx.commit()?;
+            Ok(())
+        })
         .await?;
     // Refused again, the note stays with the draft for the next try.
     let new = import(c, upload, date, None).await;

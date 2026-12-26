@@ -141,6 +141,10 @@ pub(crate) const VERSION_NOT_KEPT: &str = "Gmail has another version of this dra
      keep it as a draft of its own, so nothing was sent. Copy what you need from the version in \
      Gmail, delete it there, and send this one again.";
 
+/// Why a send of another device's draft waits.
+pub(crate) const NEWER_VERSION: &str =
+    "the draft changed after it was scheduled; it waits for its new version";
+
 /// What a send ends with when an older text of the draft went out already.
 pub(crate) const SENT_ALREADY: &str =
     "a copy of this message went out already; check Sent before you send it again";
