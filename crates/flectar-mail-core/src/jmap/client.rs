@@ -1432,15 +1432,21 @@ fn limit(error: &jmap_client::Error) -> Option<CoreError> {
                 )
             ) && problem.limit() == Some("maxConcurrentRequests");
             if too_many_at_once {
-                Some(limited(LimitKind::Connections, None, &problem.to_string()))
+                Some(limited(LimitKind::Connections, None, &shown(problem)))
             } else if problem.status() == Some(429) {
-                Some(limited(LimitKind::Requests, None, &problem.to_string()))
+                Some(limited(LimitKind::Requests, None, &shown(problem)))
             } else {
                 None
             }
         }
         _ => None,
     }
+}
+
+/// An error with the server's own words, on one line and no longer than a
+/// notice can take.
+pub(crate) fn shown(error: &impl std::fmt::Display) -> String {
+    crate::http_body::single_line_excerpt(&error.to_string(), 512)
 }
 
 pub fn map_error(error: jmap_client::Error) -> CoreError {
@@ -1458,6 +1464,7 @@ pub fn map_error(error: jmap_client::Error) -> CoreError {
             ))
         }
         jmap_client::Error::Transport(source) => CoreError::Jmap(transport_failure(source)),
+        jmap_client::Error::Problem(_) => CoreError::Jmap(shown(&error)),
         _ if is_refusal(&error) => CoreError::JmapRefused(error.to_string()),
         _ => CoreError::Jmap(error.to_string()),
     }
@@ -2185,22 +2192,23 @@ pub(crate) mod tests {
         );
     }
 
-    async fn answer_once(status: &'static str, headers: &'static str) -> String {
+    async fn answer_once(status: &'static str, headers: &'static str, body: &str) -> String {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let url = format!("http://{}/jmap/", listener.local_addr().unwrap());
+        let response = format!(
+            "HTTP/1.1 {status}\r\n{headers}Content-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            body.len()
+        );
         tokio::spawn(async move {
             let (mut stream, _) = listener.accept().await.unwrap();
             read_request_head(&mut stream).await;
-            let response = format!(
-                "HTTP/1.1 {status}\r\n{headers}Content-Length: 0\r\nConnection: close\r\n\r\n"
-            );
             stream.write_all(response.as_bytes()).await.unwrap();
         });
         url
     }
 
-    async fn status_error(status: &'static str, headers: &'static str) -> CoreError {
-        let url = answer_once(status, headers).await;
+    async fn status_error(status: &'static str, headers: &'static str, body: &str) -> CoreError {
+        let url = answer_once(status, headers, body).await;
         let response = crate::net::tls::client_builder()
             .build()
             .unwrap()
@@ -2217,7 +2225,7 @@ pub(crate) mod tests {
 
     #[tokio::test]
     async fn a_server_that_asks_to_wait_is_waited_for() {
-        match status_error("429 Too Many Requests", "Retry-After: 30\r\n").await {
+        match status_error("429 Too Many Requests", "Retry-After: 30\r\n", "").await {
             CoreError::RateLimited {
                 kind: LimitKind::Requests,
                 retry_after,
@@ -2230,14 +2238,14 @@ pub(crate) mod tests {
             other => panic!("{other:?}"),
         }
         assert!(matches!(
-            status_error("429 Too Many Requests", "").await,
+            status_error("429 Too Many Requests", "", "").await,
             CoreError::RateLimited {
                 retry_after: None,
                 ..
             }
         ));
         assert!(matches!(
-            status_error("503 Service Unavailable", "Retry-After: 120\r\n").await,
+            status_error("503 Service Unavailable", "Retry-After: 120\r\n", "").await,
             CoreError::RateLimited {
                 kind: LimitKind::Busy,
                 retry_after: Some(wait),
@@ -2246,9 +2254,63 @@ pub(crate) mod tests {
         ));
         // Without a time, a 503 is any other server error.
         assert!(matches!(
-            status_error("503 Service Unavailable", "").await,
+            status_error("503 Service Unavailable", "", "").await,
             CoreError::Jmap(_)
         ));
+    }
+
+    /// Stalwart names the type of a refusal alone, and Cyrus adds a charset.
+    #[tokio::test]
+    async fn a_refusal_tells_its_reason_whatever_follows_its_type() {
+        for headers in [
+            "Content-Type: application/problem+json\r\n",
+            "Content-Type: application/problem+json; charset=utf-8\r\n",
+            "Content-Type: Application/Problem+JSON ;charset=UTF-8\r\n",
+        ] {
+            let too_large = r#"{"type":"urn:ietf:params:jmap:error:limit","status":413,
+                "title":"The request is too large","limit":"maxSizeRequest"}"#;
+            let error = status_error("413 Content Too Large", headers, too_large).await;
+            assert!(matches!(error, CoreError::Jmap(_)), "{headers}{error:?}");
+            let shown = error.to_string();
+            assert!(
+                shown.contains("The request is too large"),
+                "{headers}{shown}"
+            );
+            let at_once = r#"{"type":"urn:ietf:params:jmap:error:limit","status":400,
+                "limit":"maxConcurrentRequests"}"#;
+            let error = status_error("400 Bad Request", headers, at_once).await;
+            assert!(
+                matches!(
+                    error,
+                    CoreError::RateLimited {
+                        kind: LimitKind::Connections,
+                        ..
+                    }
+                ),
+                "{headers}{error:?}"
+            );
+        }
+        // The object may leave its status out, or not be one after all.
+        let headers = "Content-Type: application/problem+json; charset=utf-8\r\n";
+        let error = status_error("401 Unauthorized", headers, r#"{"type":"about:blank"}"#).await;
+        assert!(matches!(error, CoreError::Auth(_)), "{error:?}");
+        for body in [r#"{"title":"Not now"}"#, "Not now", ""] {
+            let error = status_error("400 Bad Request", headers, body).await;
+            assert!(error.to_string().contains("400 Bad Request"), "{error:?}");
+        }
+        // Its words stay on one line, and end.
+        let long = format!(
+            r#"{{"type":"about:blank","detail":"one\ntwo {}"}}"#,
+            "word ".repeat(500)
+        );
+        let error = status_error("400 Bad Request", headers, &long).await;
+        let shown = error.to_string();
+        assert!(shown.contains("one two word"), "{shown}");
+        assert!(shown.chars().count() < 600, "{shown}");
+        // Any other type is no problem details object, whatever it holds.
+        let headers = "Content-Type: text/html; note=application/problem+json\r\n";
+        let error = status_error("502 Bad Gateway", headers, "<p>Bad gateway</p>").await;
+        assert!(error.to_string().contains("502 Bad Gateway"), "{error:?}");
     }
 
     #[test]

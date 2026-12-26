@@ -765,7 +765,7 @@ impl crate::Core {
             Err(jmap_client::Error::Problem(problem))
                 if problem.status().is_none_or(|status| status < 500) =>
             {
-                return Ok(Outcome::Refused(problem.to_string()));
+                return Ok(Outcome::Refused(jmap::client::shown(&problem)));
             }
             Err(jmap_client::Error::Server(status)) if status.starts_with("413") => {
                 return Ok(Outcome::Refused(status));
