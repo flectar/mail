@@ -107,6 +107,7 @@ fn paint(
     let mut email = prepare_email_html_at_with_font_ctx(
         html,
         Some(Arc::new(EmbeddedPictures)),
+        None,
         (
             physical_width,
             physical_width,
