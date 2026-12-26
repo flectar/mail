@@ -611,8 +611,11 @@ fn validated_image_work(bytes: &[u8]) -> Result<ImageWorkEstimate, ImageRejectio
     // and RGBA output at once. Charge two RGBA buffers at both source
     // and target sizes, plus the compressed input. For large JPEGs, IDCT
     // scaling bounds the working allocation; the general cap also covers
-    // fallbacks.
-    let source_pixels = if is_jpeg || in_rows {
+    // fallbacks. A PNG reduced row by row never has a source buffer, only
+    // the reduced image and its copy in strips.
+    let source_pixels = if in_rows && target != (width, height) {
+        0
+    } else if is_jpeg {
         pixels.min(MAX_IMAGE_PIXELS)
     } else {
         pixels
@@ -946,7 +949,15 @@ mod tests {
             let work = validated_image_work(bytes.get_ref())
                 .expect("a tall PNG and a tall JPEG fit the limits");
             assert!(work.pixels <= MAX_DECODED_PIXELS);
-            assert!(work.estimated_bytes <= 128 * 1024 * 1024);
+            // The PNG is never held whole, the JPEG may be.
+            let source = match format {
+                image::ImageFormat::Png => 0,
+                _ => MAX_IMAGE_PIXELS,
+            };
+            assert_eq!(
+                work.estimated_bytes,
+                (source + work.pixels) * 8 + bytes.get_ref().len() as u64
+            );
 
             let decoded = image_decode_limits().decode(bytes.get_ref()).unwrap();
             assert_eq!((decoded.width, decoded.height), (1047, 13_968));
