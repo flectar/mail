@@ -520,11 +520,11 @@ async fn issue_1704_a_held_message_is_sent_now_during_a_long_pass() {
     assert_eq!(mock.calls("refused request").len(), 1);
     assert_eq!(action(&ctx, send).await.0, "cancelled");
     let queued = ctx.db.read(move |conn| {
-        let sql = "SELECT payload FROM pending_actions
+        let sql = "SELECT id FROM pending_actions
                    WHERE message_id = ?1 AND kind = 'send' AND state = 'pending'";
-        Ok(conn.query_row(sql, [draft], |row| row.get::<_, Value>(0))?)
+        Ok(conn.query_row(sql, [draft], |row| row.get::<_, i64>(0))?)
     });
-    let queued = queued.await.unwrap();
+    let (_, _, queued) = action(&ctx, queued.await.unwrap()).await;
     assert_eq!(queued["scheduled"], false);
     assert!(queued["jmapHeld"].is_null());
     mock.task.abort();
