@@ -91,6 +91,11 @@ impl BaseDocument {
             timer.record_time("mark_all");
         }
 
+        // Flush pending style images before propagating damage and constructing
+        // layout children so cached `content: url(...)` images participate in
+        // this frame's layout.
+        self.flush_pending_style_images();
+
         // Propagate damage flags (from mutation and restyles) up and down the tree
         self.propagate_damage_flags(root_node_id);
         timer.record_time("damage");
