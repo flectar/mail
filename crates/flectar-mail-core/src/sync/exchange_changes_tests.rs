@@ -454,7 +454,11 @@ impl Fixture {
         let places = HashMap::from([(folder.ews_id.clone(), place)]);
         let client = &self.session.client;
         let (ctx, config) = (&self.ctx, &self.config);
-        let read = sync_items(ctx, config, client, &places, folder, None, self.live_since);
+        let mut round = Round::default();
+        let since = self.live_since;
+        let read = sync_items(
+            ctx, config, client, &places, folder, &mut round, None, since,
+        );
         read.await.unwrap()
     }
 }

@@ -12,6 +12,7 @@ use crate::exchange::mail::MAX_MESSAGE_BYTES;
 use crate::http_body;
 use crate::net::{proxy::Owner, timeouts};
 use crate::oauth::tokens::TokenProvider;
+use crate::sync::progress;
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use reqwest::{Method, Response, StatusCode};
 use serde::de::DeserializeOwned;
@@ -32,6 +33,9 @@ const MAX_MIME: usize = 3 * 1024 * 1024;
 /// What each request asks for. Immutable IDs stay the same when messages move,
 /// and a request without this gets the other kind.
 const PREFER: &str = r#"IdType="ImmutableId", odata.maxpagesize=50"#;
+
+/// The same while a folder is listed, which can hold many years of mail.
+const PREFER_LARGE: &str = r#"IdType="ImmutableId", odata.maxpagesize=200"#;
 
 /// The same for a change to a message, which would answer with all of it.
 const PREFER_MINIMAL: &str = r#"IdType="ImmutableId", return=minimal"#;
@@ -73,6 +77,7 @@ fn invalid(what: &str) -> CoreError {
 
 async fn decode<T: DeserializeOwned>(response: Response) -> Result<T> {
     let bytes = http_body::bytes(response, MAX_GRAPH_RESPONSE_BODY_BYTES, "Graph mail").await?;
+    progress::moved();
     serde_json::from_slice(&bytes).map_err(|_| invalid("mail response"))
 }
 
@@ -97,6 +102,20 @@ const ANSWERED: &str = "Microsoft Graph request failed (";
 /// and not a request that got none.
 pub(crate) fn is_answer(reason: &str) -> bool {
     reason.starts_with(ANSWERED)
+}
+
+/// What to log of a failure that is only about what was asked for, so the check
+/// can go on. None for one that ends it: no answer, a refused sign-in, or a
+/// server that asks to wait.
+pub(crate) fn only_this_failed(error: &CoreError) -> Option<&'static str> {
+    match error {
+        CoreError::Exchange(_) => Some("an answer the app can't use"),
+        CoreError::ExchangeRefused(_) => Some("a refusal"),
+        CoreError::ResponseTooLarge { .. } => Some("an answer that is too large"),
+        CoreError::NotFound(_) => Some("not found"),
+        CoreError::Network(reason) if is_answer(reason) => Some("a fault of the server"),
+        _ => None,
+    }
 }
 
 impl Mail {
@@ -179,6 +198,12 @@ impl Mail {
         }
     }
 
+    /// Makes sure of a sign-in for the next request. That can mean waiting for
+    /// the device's store of sign-ins, which has no time limit.
+    pub(crate) async fn signed_in(&self) -> Result<()> {
+        self.token().await.map(drop)
+    }
+
     fn endpoint(&self, segments: &[&str]) -> Result<Url> {
         if segments.iter().any(|id| matches!(*id, "" | "." | "..")) {
             return Err(invalid("resource ID"));
@@ -201,14 +226,30 @@ impl Mail {
         body: Option<Payload<'_>>,
         before: Option<BeforeSend<'_>>,
     ) -> Result<Response> {
-        self.answer(method, url, body, before, false).await
+        let prefer = match body {
+            Some(Payload::Change(_)) => PREFER_MINIMAL,
+            _ => PREFER,
+        };
+        self.response_as(prefer, method, url, body, before).await
     }
 
-    /// [`Self::response`], or with `download`, one whose body may take as
+    async fn response_as(
+        &self,
+        prefer: &str,
+        method: Method,
+        url: Url,
+        body: Option<Payload<'_>>,
+        before: Option<BeforeSend<'_>>,
+    ) -> Result<Response> {
+        self.answer(prefer, method, url, body, before, false).await
+    }
+
+    /// [`Self::response_as`], or with `download`, one whose body may take as
     /// long as it needs. Its answer has to start in time, and whoever reads
     /// the body limits the pauses in it.
     async fn answer(
         &self,
+        prefer: &str,
         method: Method,
         url: Url,
         body: Option<Payload<'_>>,
@@ -219,10 +260,6 @@ impl Mail {
         for attempt in 0..2 {
             let token = self.token().await?;
             let (target, http) = transport(self.route, url.clone(), &token)?;
-            let prefer = match body {
-                Some(Payload::Change(_)) => PREFER_MINIMAL,
-                _ => PREFER,
-            };
             let mut request = http
                 .request(method.clone(), target)
                 .bearer_auth(&token)
@@ -276,6 +313,7 @@ impl Mail {
                 }
                 Err(error) => return Err(transport_error(error)),
             };
+            progress::moved();
             let status = response.status();
             if status == StatusCode::UNAUTHORIZED {
                 self.tokens.invalidate_rejected(self.owner, &token).await;
@@ -330,7 +368,9 @@ impl Mail {
     /// keeps coming.
     pub(crate) async fn mime(&self, id: &str, limit: usize) -> Result<Vec<u8>> {
         let url = self.endpoint(&["messages", id, "$value"])?;
-        let response = self.answer(Method::GET, url, None, None, true).await?;
+        let response = self
+            .answer(PREFER, Method::GET, url, None, None, true)
+            .await?;
         if response.status() != StatusCode::OK {
             return Err(refused(response.status()));
         }

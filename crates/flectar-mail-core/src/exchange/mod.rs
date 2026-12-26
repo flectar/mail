@@ -498,6 +498,7 @@ impl Client {
     pub async fn call(&self, operation: &str, max_bytes: usize) -> Result<String> {
         let envelope = Bytes::from(soap::envelope(operation));
         let answer = self.post(&envelope, Read::Whole(max_bytes), None).await?;
+        crate::sync::progress::moved();
         self.checked(answer)
     }
 
