@@ -100,6 +100,9 @@ pub(crate) enum Service {
     },
     Google {
         key: String,
+        /// The language the text seems to be in, by the code Google has for
+        /// it, or "". It counts where Google can't tell.
+        seems: String,
         /// The API's address, or a test server's.
         base: String,
     },
@@ -244,10 +247,10 @@ impl Service {
     }
 
     /// The service told which of its `targets` the text's `language`, found
-    /// on the device, is. Microsoft refuses one it doesn't have.
+    /// on the device, is. Microsoft and Google refuse one they don't have.
     pub(crate) fn seeming(mut self, language: Option<&str>, targets: &[Target]) -> Self {
         let code = language.map(|language| super::service_target(&self, language, targets));
-        if let Service::Microsoft { seems, .. } = &mut self {
+        if let Service::Microsoft { seems, .. } | Service::Google { seems, .. } = &mut self {
             *seems = code
                 .filter(|code| targets.iter().any(|target| target.code == *code))
                 .unwrap_or_default();
@@ -258,6 +261,7 @@ impl Service {
     pub(crate) fn google(key: String) -> Self {
         Service::Google {
             key,
+            seems: String::new(),
             base: "https://translation.googleapis.com".to_owned(),
         }
     }
@@ -348,8 +352,8 @@ impl Service {
                     seems,
                     base,
                 } => microsoft_translate(base, key, region, seems, &batch, target).await?,
-                Service::Google { key, base } => {
-                    google_translate(base, key, &batch, target).await?
+                Service::Google { key, seems, base } => {
+                    google_translate(base, key, seems, &batch, target).await?
                 }
                 Service::LibreTranslate { url, key } => {
                     libre_translate(url, key, &batch, target).await?
@@ -393,7 +397,7 @@ impl Service {
         match self {
             Service::DeepL { key, base } => deepl_targets(base, key).await,
             Service::Microsoft { base, .. } => microsoft_targets(base).await,
-            Service::Google { key, base } => google_targets(base, key).await,
+            Service::Google { key, base, .. } => google_targets(base, key).await,
             Service::LibreTranslate { url, .. } => libre_targets(url).await,
             Service::Model { .. } => Ok(Vec::new()),
         }
@@ -900,6 +904,7 @@ fn google_error(status: u16, body: &str) -> TranslationError {
 async fn google_translate(
     base: &str,
     key: &str,
+    seems: &str,
     texts: &[&str],
     target: &str,
 ) -> Result<(Vec<String>, Found), TranslationError> {
@@ -907,18 +912,21 @@ async fn google_translate(
         .iter()
         .map(|text| super::document::with_closing_tags(text))
         .collect();
-    let body = json!({
+    let mut body = json!({
         "q": closed,
         "target": target,
         "format": "html",
     });
-    let (status, text) = send(
-        join(base, "language/translate/v2")?,
-        Auth::Google(key),
-        Some(&body),
-        Duration::from_secs(120),
-    )
-    .await?;
+    let url = join(base, "language/translate/v2")?;
+    let timeout = Duration::from_secs(120);
+    let (mut status, mut text) = send(url.clone(), Auth::Google(key), Some(&body), timeout).await?;
+    // It answers 500 when it can't find the language, which short texts leave
+    // open, and asks to be told then
+    // (docs.cloud.google.com/translate/troubleshooting).
+    if status == 500 && !seems.is_empty() && seems != target {
+        body["source"] = json!(seems);
+        (status, text) = send(url, Auth::Google(key), Some(&body), timeout).await?;
+    }
     if status != 200 {
         return Err(google_error(status, &text));
     }

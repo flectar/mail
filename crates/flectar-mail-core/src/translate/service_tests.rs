@@ -1403,7 +1403,7 @@ async fn the_language_of_most_of_the_text_counts() {
 
 /// Microsoft refuses a language it doesn't have.
 #[test]
-fn microsoft_is_told_only_of_languages_it_has() {
+fn a_service_is_told_only_of_languages_it_has() {
     let targets = ["de", "sr-Cyrl", "sr-Latn", "zh-Hans", "zh-Hant"].map(|code| Target {
         code: code.into(),
         name: String::new(),
@@ -1417,6 +1417,22 @@ fn microsoft_is_told_only_of_languages_it_has() {
     ] {
         let service = Service::microsoft("k".into(), String::new());
         let Service::Microsoft { seems, .. } = service.seeming(language, &targets) else {
+            unreachable!()
+        };
+        assert_eq!(seems, told, "{language:?}");
+    }
+    let targets = ["de", "no", "zh-CN", "zh-TW"].map(|code| Target {
+        code: code.into(),
+        name: String::new(),
+    });
+    for (language, told) in [
+        (Some("nb"), "no"),
+        (Some("zh"), "zh-CN"),
+        (Some("la"), ""),
+        (None, ""),
+    ] {
+        let service = Service::google("k".into());
+        let Service::Google { seems, .. } = service.seeming(language, &targets) else {
             unreachable!()
         };
         assert_eq!(seems, told, "{language:?}");
@@ -1530,6 +1546,7 @@ async fn google_gets_the_key_in_its_header_and_tags_as_html() {
     .await;
     let service = Service::Google {
         key: "g-secret".into(),
+        seems: String::new(),
         base: origin,
     };
     assert!(service.keeps_tags());
@@ -1564,6 +1581,7 @@ async fn google_gets_at_most_5_000_characters_at_once() {
     .await;
     let service = Service::Google {
         key: "k".into(),
+        seems: String::new(),
         base: origin,
     };
     // A Chinese character takes three bytes.
@@ -1602,6 +1620,7 @@ async fn google_gets_every_tag_closed_and_may_give_them_a_style() {
     .await;
     let service = Service::Google {
         key: "k".into(),
+        seems: String::new(),
         base: origin,
     };
     let text = "It's <g1>a &lt;b c&gt; link</g1><x2/> and more";
@@ -1612,6 +1631,36 @@ async fn google_gets_every_tag_closed_and_may_give_them_a_style() {
     assert_eq!(out.texts, [text.replace('\'', "&#39;")]);
     let sent = requests.lock().unwrap()[0].json()["q"][0].clone();
     assert_eq!(sent, text.replace("<x2/>", "<x2></x2>"));
+}
+
+/// Google told the language only where it can't find it.
+#[tokio::test]
+async fn google_hears_the_language_when_it_can_t_find_it() {
+    let (origin, requests) = server(|_, request| {
+        if request.json()["source"].is_null() {
+            let error = json!({ "error": { "message": "Internal Error" } });
+            let at_once = vec![("Retry-After", "0".to_owned())];
+            return (500, at_once, error.to_string());
+        }
+        ok(json!({ "data": { "translations": [{ "translatedText": "Yes" }] } }))
+    })
+    .await;
+    for (seems, target, translated) in [("de", "en", true), ("", "en", false), ("en", "en", false)]
+    {
+        requests.lock().unwrap().clear();
+        let service = Service::Google {
+            key: "k".into(),
+            seems: seems.into(),
+            base: origin.clone(),
+        };
+        let out = service
+            .translate(&pieces(&["Ja"]), target, "English", "")
+            .await;
+        assert_eq!(out.is_ok(), translated, "{seems}");
+        let requests = requests.lock().unwrap();
+        let told = requests.iter().filter(|it| it.json()["source"] == "de");
+        assert_eq!(told.count(), usize::from(translated), "{seems}");
+    }
 }
 
 #[test]
@@ -1750,6 +1799,7 @@ async fn google_languages_come_from_the_v2_list_without_legacy_duplicates() {
     .await;
     let service = Service::Google {
         key: "k".into(),
+        seems: String::new(),
         base: origin,
     };
     let targets = service.targets().await.unwrap();
