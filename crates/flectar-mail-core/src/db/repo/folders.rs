@@ -278,26 +278,32 @@ fn in_tree(path: &str, prefix: &str, delimiter: &str) -> bool {
                 .is_some_and(|rest| rest.starts_with(delimiter)))
 }
 
+/// SQL for the ids and roles of the folders that `first` picks, as `tree`, and
+/// of those below them for as long as `below` holds. Both are conditions on a
+/// folder `f`.
+fn tree_sql(first: &str, below: &str) -> String {
+    format!(
+        "WITH RECURSIVE tree(id, account_id, role) AS (
+           SELECT f.id, f.account_id, f.role FROM folders f WHERE {first}
+           UNION
+           SELECT f.id, f.account_id, f.role FROM tree
+           JOIN folders f ON f.account_id = tree.account_id AND f.parent_id = tree.id
+           WHERE {below})
+         SELECT id FROM tree"
+    )
+}
+
 /// SQL for the ids of the folders with one of `roles`, and of those inside
 /// them: some servers and programs move a deleted folder into Trash as a
 /// whole. A folder with a role of its own is what that says, wherever it is,
-/// as in the sidebar. The path of a JMAP folder has its own delimiter.
+/// as in the sidebar, and those below it go with it.
 pub(super) fn ids_with_role_sql(roles: &[&str]) -> String {
     let roles = roles
         .iter()
         .map(|role| format!("'{role}'"))
         .collect::<Vec<_>>()
         .join(", ");
-    format!(
-        "SELECT f.id FROM folders f
-         WHERE f.role IN ({roles})
-            OR (f.role IS NULL AND EXISTS (
-                SELECT 1 FROM folders held INDEXED BY idx_folders_parent
-                WHERE held.account_id = f.account_id AND held.role IN ({roles})
-                  AND instr(f.path, held.path || CASE WHEN f.jmap_id IS NULL
-                                                     THEN NULLIF(f.delimiter, '')
-                                                     ELSE ' / ' END) = 1))"
-    )
+    tree_sql(&format!("f.role IN ({roles})"), "f.role IS NULL")
 }
 
 /// Change the paths of the account's hidden folders, and of those it
@@ -641,20 +647,17 @@ pub fn by_role(conn: &Connection, account_id: i64, role: &str) -> Result<Option<
 /// role, and below none with one. The Inbox may be above them, as some servers
 /// keep every folder there. What is below Trash was thrown away, and what is
 /// below Archive is archived, also where another folder was chosen for it since.
-pub(super) const OWN: &str = "(WITH RECURSIVE plain(id, account_id, role) AS (
-       SELECT id, account_id, role FROM folders
-       WHERE parent_id IS NULL
-         AND (role IS NULL AND detected_role IS NOT 'archive' OR role = 'inbox')
-       UNION
-       SELECT f.id, f.account_id, f.role FROM plain
-       JOIN folders f ON f.account_id = plain.account_id AND f.parent_id = plain.id
-       WHERE f.role IS NULL AND f.detected_role IS NOT 'archive' OR f.role = 'inbox')
-     SELECT id FROM plain WHERE role IS NULL)";
+pub(super) fn own_sql() -> String {
+    let plain = "(f.role IS NULL AND f.detected_role IS NOT 'archive' OR f.role = 'inbox')";
+    let tree = tree_sql(&format!("f.parent_id IS NULL AND {plain}"), plain);
+    format!("({tree} WHERE role IS NULL)")
+}
 
-/// The account's folders of the user's own (see [`OWN`]).
+/// The account's folders of the user's own (see [`own_sql`]).
 pub fn own(conn: &Connection, account_id: i64) -> Result<HashSet<i64>> {
     let mut stmt = conn.prepare_cached(&format!(
-        "SELECT id FROM folders WHERE account_id = ?1 AND id IN {OWN}"
+        "SELECT id FROM folders WHERE account_id = ?1 AND id IN {}",
+        own_sql()
     ))?;
     Ok(stmt
         .query_map(params![account_id], |row| row.get(0))?

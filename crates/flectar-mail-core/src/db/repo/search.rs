@@ -1330,7 +1330,7 @@ mod tests {
         let c = testutil::conn();
         testutil::seed_account(&c);
         testutil::seed_folders_inside_trash(&c);
-        let mail = (2..=9)
+        let mail = (2..=11)
             .map(|folder: i64| {
                 let (thread, message) = testutil::seed_message(&c, "a@test.dev", "Hello", false);
                 c.execute(
@@ -1347,19 +1347,22 @@ mod tests {
             folders.sort_unstable();
             folders
         };
-        assert_eq!(folders("from:a@test.dev"), [7, 8, 9]);
+        assert_eq!(folders("from:a@test.dev"), [7, 8, 9, 10]);
         assert_eq!(folders("in:trash from:a@test.dev"), [2, 3, 4]);
-        assert_eq!(folders("in:spam from:a@test.dev"), [5, 6]);
+        assert_eq!(folders("in:spam from:a@test.dev"), [5, 6, 11]);
         assert_eq!(folders("in:archive from:a@test.dev"), [8]);
-        assert_eq!(folders("in:anywhere from:a@test.dev").len(), 8);
+        assert_eq!(folders("in:anywhere from:a@test.dev").len(), 10);
         // Mail in no folder is in neither.
         c.execute(
             "UPDATE messages SET folder_id = NULL WHERE folder_id = 7",
             [],
         )
         .unwrap();
-        assert_eq!(folders("from:a@test.dev"), [7, 8, 9]);
-        assert_eq!(folders("-in:trash from:a@test.dev"), [5, 6, 7, 8, 9]);
+        assert_eq!(folders("from:a@test.dev"), [7, 8, 9, 10]);
+        assert_eq!(
+            folders("-in:trash from:a@test.dev"),
+            [5, 6, 7, 8, 9, 10, 11]
+        );
     }
 
     #[test]

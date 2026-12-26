@@ -452,7 +452,7 @@ fn find_places<T>(
             in_trash = filed("= 'trash'"),
             not_in_trash = filed("IS NOT 'trash'"),
             in_inbox = filed("= 'inbox'"),
-            own = super::folders::OWN,
+            own = super::folders::own_sql(),
             put_away = filed("IN ('trash', 'spam', 'archive')"),
         ))?
         .query_map(params![serde_json::to_string(&ids)?], |row| {
@@ -2251,8 +2251,8 @@ mod tests {
             recompute(&conn, thread_id).unwrap();
             (folder, thread_id, message_id)
         };
-        let all = (2..=9).map(starred).collect::<Vec<_>>();
-        let kept = all.iter().filter(|(folder, ..)| *folder >= 7);
+        let all = (2..=11).map(starred).collect::<Vec<_>>();
+        let kept = all.iter().filter(|(folder, ..)| (7..=10).contains(folder));
         let (threads, messages): (Vec<_>, Vec<_>) = kept.map(|(_, t, m)| (*t, *m)).unzip();
 
         let mut listed = list(&conn, &scope(View::Starred))
@@ -2263,7 +2263,7 @@ mod tests {
             .collect::<Vec<_>>();
         listed.sort_unstable();
         assert_eq!(listed, threads);
-        assert_eq!(count(&conn, &scope(View::Starred)).unwrap(), 3);
+        assert_eq!(count(&conn, &scope(View::Starred)).unwrap(), 4);
         let mut listed = message_ids(&conn, &scope(View::Starred));
         listed.sort_unstable();
         assert_eq!(listed, messages);
