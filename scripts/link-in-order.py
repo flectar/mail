@@ -130,7 +130,8 @@ def link(arguments):
             return status
         used = USED_FUNCTIONS.read_text().split()
         front, found = in_order(functions(named), used)
-        named.unlink()
+        Path("target/plain").mkdir(parents=True, exist_ok=True)
+        shutil.move(named, "target/plain/flectar-mail")
         listing.write_text("\n".join(front))
         count = f"this build has {found} of the {len(used)} listed functions"
         print(f"link-in-order: {count}", file=sys.stderr)
