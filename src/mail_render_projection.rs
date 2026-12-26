@@ -415,9 +415,39 @@ pub(super) fn apply_email(
     // A message the user translated shows its translation (#240), and plain
     // text shows laid out for reading (#544).
     let translation = crate::translation::shown_html(i64::from(email.id));
+    email_renderer
+        .borrow_mut()
+        .set_appearance(crate::message_appearance::EmailAppearance::of(
+            &host.colors(),
+        ));
+    // An earlier message can arrive while this one is read. What shows by then
+    // stays where it is.
+    let repeated_end = email_renderer
+        .borrow()
+        .repeated_end
+        .clone()
+        .filter(|_| same_message);
+    let look = email_renderer.borrow().appearance();
+    let left_end = email_renderer
+        .borrow()
+        .left_end
+        .clone()
+        .filter(|(id, _)| *id == email.id)
+        .map(|(_, end)| end)
+        .filter(|end| {
+            let compared = end.messages.is_empty() || end.look == look.number();
+            if !compared {
+                // Other colors open what is folded, as in a message that shows.
+                renderer::set_quote_opened(email.id, true);
+            }
+            compared
+        });
+    let repeated_end = left_end
+        .or(repeated_end)
+        .unwrap_or_else(|| email.repeated_end.clone());
     let plain = translation
         .is_none()
-        .then(|| crate::plain_text_view::shown_html(&email))
+        .then(|| crate::plain_text_view::shown_html(&email, repeated_end.text.as_deref()))
         .flatten();
     reader.set_plain_text(translation.is_none() && crate::plain_text_view::shows_plain(&email));
     reader.set_html_part(email.html_part);
@@ -432,11 +462,6 @@ pub(super) fn apply_email(
         .or(plain.as_deref())
         .or(email.html.as_deref())
         .unwrap_or(&fallback_html);
-    email_renderer
-        .borrow_mut()
-        .set_appearance(crate::message_appearance::EmailAppearance::of(
-            &host.colors(),
-        ));
     use std::hash::{Hash, Hasher};
     let mut hash = std::collections::hash_map::DefaultHasher::new();
     html.hash(&mut hash);
@@ -470,32 +495,7 @@ pub(super) fn apply_email(
     email_renderer
         .borrow_mut()
         .prepare_for(viewport_width, viewport_height, scale);
-    // An earlier message can arrive while this one is read. What shows by then
-    // stays where it is.
     let loaded = email.html.is_some() && !email.body_pending;
-    let repeated_end = email_renderer
-        .borrow()
-        .repeated_end
-        .clone()
-        .filter(|_| same_message);
-    let look = email_renderer.borrow().appearance();
-    let left_end = email_renderer
-        .borrow()
-        .left_end
-        .clone()
-        .filter(|(id, _)| *id == email.id)
-        .map(|(_, end)| end)
-        .filter(|end| {
-            let compared = end.messages.is_empty() || end.look == look.number();
-            if !compared {
-                // Other colors open what is folded, as in a message that shows.
-                renderer::set_quote_opened(email.id, true);
-            }
-            compared
-        });
-    let repeated_end = left_end
-        .or(repeated_end)
-        .unwrap_or_else(|| email.repeated_end.clone());
     let repeated = renderer::Repeated {
         end: kept_messages::shown_end(&email, &repeated_end, look),
         open: renderer::quote_is_opened(email.id),

@@ -18,6 +18,9 @@ mod email_document;
 
 // Exercise the reader's actual keyboard and pointer mapping against the
 // pinned Parley and Blitz layout without starting a Slint window.
+#[path = "../../../src/renderer/lines.rs"]
+#[allow(dead_code)]
+mod lines;
 #[path = "../../../src/renderer/text.rs"]
 mod text;
 #[path = "../../../src/text_search.rs"]
@@ -1641,7 +1644,7 @@ fn mixed_search_and_touch_use_the_same_visible_clusters_as_links() {
         (id, cursor.index(), cursor.affinity()),
         (r.id, word.end, Affinity::Upstream)
     );
-    assert_eq!(text::unit_at(inline, cursor, false), word);
+    assert_eq!(text::unit_at(&doc, r.id, inline, cursor, false), word);
     let hits_link = |x, y| {
         doc.hit(x, y)
             .is_some_and(|hit| doc.node_chain(hit.node_id).contains(&a.id))

@@ -98,6 +98,8 @@ fn text_under(
     closed_sections: bool,
 ) -> String {
     let mut output = String::new();
+    // Whether nothing stood in the line so far, of lines that share a `div`.
+    let mut empty_line = true;
     let mut stack = vec![(root, false, false)];
     while let Some((id, end, pre)) = stack.pop() {
         let Some(node) = document.get_node(id) else {
@@ -144,6 +146,7 @@ fn text_under(
         }
         if block {
             boundary(&mut output, 2);
+            empty_line = true;
         }
         if tag == "br" {
             output.push('\n');
@@ -161,7 +164,18 @@ fn text_under(
             if pre {
                 output.push_str(&text.content);
             } else {
+                let lines = lines::hold(document, node);
                 for c in text.content.chars() {
+                    if lines && c == '\n' {
+                        // Each line is as in a `div` of its own, and an empty
+                        // one as if it held a `br`.
+                        if std::mem::replace(&mut empty_line, true) {
+                            output.push('\n');
+                        }
+                        boundary(&mut output, 2);
+                        continue;
+                    }
+                    empty_line = false;
                     if c.is_whitespace() {
                         if !output.is_empty() && !output.ends_with(char::is_whitespace) {
                             output.push(' ');
@@ -250,7 +264,24 @@ impl GpuEmailRenderer {
             let Some(e) = node.element_data() else {
                 return;
             };
+            if lines::are_paragraphs(node) {
+                let rows = self.rows_of_lines(&email.document, id);
+                if quote.is_some_and(|quote| chain.contains(&quote)) {
+                    quoted += rows.len();
+                }
+                items.extend(rows);
+                return;
+            }
             let tag = e.name.local.as_str();
+            // Listed after its line.
+            if tag == "a"
+                && node
+                    .parent
+                    .and_then(|id| email.document.get_node(id))
+                    .is_some_and(lines::are_paragraphs)
+            {
+                return;
+            }
             let semantic = matches!(
                 tag,
                 "p" | "h1"
@@ -346,6 +377,61 @@ impl GpuEmailRenderer {
         items.append(&mut after);
         items
     }
+    /// One row for each line that shares the `div` `id`, and after it one for
+    /// each link in it.
+    fn rows_of_lines(&self, document: &HtmlDocument, id: NodeId) -> Vec<crate::ReaderItem> {
+        let Some((node, inline)) = document.get_node(id).zip(text::inline(document, id)) else {
+            return Vec::new();
+        };
+        let kind = node
+            .element_data()
+            .map_or("", |element| element.name.local.as_str());
+        let top = node.absolute_position(0.0, 0.0).y;
+        let spans = text::spans(inline, 0..inline.text.len());
+        let mut spans = spans.iter().peekable();
+        let mut shown = inline.layout.lines().peekable();
+        let mut rows = Vec::new();
+        for line in lines::paragraphs(document, id, inline) {
+            // The first of the lines that it wraps into.
+            while shown
+                .peek()
+                .is_some_and(|shown| shown.text_range().end <= line.start)
+            {
+                shown.next();
+            }
+            let y = shown.peek().map_or(0.0, |shown| {
+                inline.block_offset + shown.metrics().block_min_coord / inline.layout.scale()
+            });
+            let row = |name: &str, kind: &str, url: String| crate::ReaderItem {
+                name: name.into(),
+                rtl: reads_rtl(node),
+                url: url.into(),
+                kind: kind.into(),
+                y: (top + y) * self.zoom,
+                ..Default::default()
+            };
+            let text = inline.document_text(line.clone()).unwrap_or_default();
+            if !text.trim().is_empty() {
+                rows.push(row(&text, kind, String::new()));
+            }
+            let mut last = None;
+            while let Some((_, source)) = spans.next_if(|(range, _)| range.start < line.end) {
+                let Some(link) = anchor_for_node(document, *source) else {
+                    continue;
+                };
+                if last.replace(link) == Some(link) {
+                    continue;
+                }
+                let url = document
+                    .get_node(link)
+                    .and_then(|node| node.data.attr(local_name!("href")))
+                    .and_then(browser_url)
+                    .unwrap_or_default();
+                rows.push(row(&subtree_text(document, link), "a", url));
+            }
+        }
+        rows
+    }
     /// Puts one row for each paragraph that `within` takes before the rows of
     /// links and sections, which are all that is left of the others. Mixed
     /// inline/block containers can leave visible text in an anonymous layout
@@ -362,9 +448,13 @@ impl GpuEmailRenderer {
             .unit_order
             .iter()
             .filter(|&&id| within(id))
-            .filter_map(|&id| {
-                let inline = text::inline(document, id)?;
-                let name = inline.document_text(0..inline.text.len())?;
+            .filter_map(|&id| Some((id, text::inline(document, id)?)))
+            .flat_map(|(id, inline)| {
+                let paragraphs = lines::paragraphs(document, id, inline);
+                paragraphs.into_iter().map(move |range| (inline, range))
+            })
+            .filter_map(|(inline, range)| {
+                let name = inline.document_text(range)?;
                 (!name.trim().is_empty()).then(|| crate::ReaderItem {
                     name: name.as_ref().into(),
                     rtl: inline.layout.is_rtl(),
@@ -797,40 +887,43 @@ impl GpuEmailRenderer {
             let Some(inline) = text::inline(doc, root) else {
                 continue;
             };
-            let mut open: Vec<(NodeId, CopyTag)> = Vec::new();
-            let before = html.len();
-            for (range, source) in text::spans(inline, start..end) {
-                if !doc.get_node(source).is_some_and(visible) {
-                    continue;
+            for paragraph in lines::selected(doc, root, inline, start..end) {
+                let mut open: Vec<(NodeId, CopyTag)> = Vec::new();
+                let before = html.len();
+                for (range, source) in text::spans(inline, paragraph) {
+                    if !doc.get_node(source).is_some_and(visible) {
+                        continue;
+                    }
+                    let Some(content) = inline.document_text(range).filter(|s| !s.is_empty())
+                    else {
+                        continue;
+                    };
+                    if html.len() == before {
+                        html.push_str(if inline.layout.is_rtl() {
+                            r#"<p dir="rtl" style="white-space:pre-wrap">"#
+                        } else {
+                            r#"<p dir="ltr" style="white-space:pre-wrap">"#
+                        });
+                    }
+                    // A direction boundary or a link can enclose several styles.
+                    // Keep its scope intact across those changes.
+                    let tags = copy_tags(doc, root, source);
+                    let common = open.iter().zip(&tags).take_while(|(a, b)| a == b).count();
+                    for (_, tag) in open[common..].iter().rev() {
+                        tag.close(&mut html);
+                    }
+                    for (_, tag) in &tags[common..] {
+                        tag.open(&mut html);
+                    }
+                    open = tags;
+                    append_escaped(&mut html, &content);
                 }
-                let Some(content) = inline.document_text(range).filter(|s| !s.is_empty()) else {
-                    continue;
-                };
-                if html.len() == before {
-                    html.push_str(if inline.layout.is_rtl() {
-                        r#"<p dir="rtl" style="white-space:pre-wrap">"#
-                    } else {
-                        r#"<p dir="ltr" style="white-space:pre-wrap">"#
-                    });
+                if html.len() != before {
+                    for (_, tag) in open.iter().rev() {
+                        tag.close(&mut html);
+                    }
+                    html.push_str("</p>");
                 }
-                // A direction boundary or a link can enclose several styles.
-                // Keep its scope intact across those changes.
-                let tags = copy_tags(doc, root, source);
-                let common = open.iter().zip(&tags).take_while(|(a, b)| a == b).count();
-                for (_, tag) in open[common..].iter().rev() {
-                    tag.close(&mut html);
-                }
-                for (_, tag) in &tags[common..] {
-                    tag.open(&mut html);
-                }
-                open = tags;
-                append_escaped(&mut html, &content);
-            }
-            if html.len() != before {
-                for (_, tag) in open.iter().rev() {
-                    tag.close(&mut html);
-                }
-                html.push_str("</p>");
             }
         }
         html
