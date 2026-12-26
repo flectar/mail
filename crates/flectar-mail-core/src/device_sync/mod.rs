@@ -1323,13 +1323,14 @@ impl Core {
         };
         tracing::debug!(?report, "Flectar Mail Sync run");
 
-        // What arrived is this device's own from now on, so that it goes from
-        // the group when it is deleted here before the next run.
+        // What arrived, now or earlier, is this device's own once it is taken
+        // on, so that it goes from the group when it is deleted here before
+        // the next run.
         let mut names_after = names.clone();
         for entry in run
-            .incoming
+            .mirror
             .values()
-            .filter_map(|change| change.next.as_ref())
+            .filter_map(|mirrored| mirrored.content.entry())
         {
             if let Some(name) = collections::record_name(entry)
                 && !names_after.contains(&name)
