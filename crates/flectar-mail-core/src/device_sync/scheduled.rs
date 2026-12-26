@@ -632,11 +632,13 @@ pub(super) struct Removed {
 /// device that doesn't leave it alone removes the account or no longer syncs
 /// it. Nobody cancelled the send then, and the device that scheduled it sends
 /// it on its own. Where this device may have missed how the send ended, it
-/// doesn't go out by itself, and the user hears that it may have.
+/// doesn't go out by itself, and the user hears that it may have, also when
+/// the account was added again meanwhile and so is among the `rejoined`.
 pub(super) fn remove(
     conn: &Connection,
     sync_id: &str,
     last: Option<&Record>,
+    rejoined: &[i64],
     now: i64,
 ) -> Result<Removed> {
     let mut removed = Removed::default();
@@ -660,7 +662,10 @@ pub(super) fn remove(
             send.sending = last.sending.map(str::to_owned);
             send_alone(conn, &send, action)?;
             removed.nudge = Some(send.account_id);
-        } else if waits_here && last.is_none() && !syncs(conn, send.account_id)? {
+        } else if waits_here
+            && last.is_none()
+            && (rejoined.contains(&send.account_id) || !syncs(conn, send.account_id)?)
+        {
             fail(conn, action, Some(MAYBE_SENT), now)?;
             removed.maybe_sent = Some(action);
         } else {
@@ -2934,7 +2939,7 @@ mod tests {
                 send.sending = sending.map(str::to_owned);
             }
             let record = body(&send, "cc", Carried::default());
-            let removed = remove(&conn, &sync_id, parse(&record).as_ref(), now).unwrap();
+            let removed = remove(&conn, &sync_id, parse(&record).as_ref(), &[], now).unwrap();
             let case = format!("{state} {turn:?} {now}");
             assert_eq!(action_state(&conn, action), expected.0, "{case}");
             let goes_out = expected.1.is_some();
@@ -2960,7 +2965,7 @@ mod tests {
             if !syncs {
                 stop_syncing(&conn);
             }
-            let removed = remove(&conn, &sync_id, None, 1).unwrap();
+            let removed = remove(&conn, &sync_id, None, &[], 1).unwrap();
             assert_eq!(action_state(&conn, action), expected);
             assert_eq!(removed.maybe_sent, (!syncs).then_some(action));
             let told = repo::actions::untold_uncertain_sends(&conn).unwrap();
@@ -2975,7 +2980,7 @@ mod tests {
         let send = synced_sends::get(&conn, &sync_id).unwrap().unwrap();
         let record = body(&send, "cc", Carried::default());
         stop_syncing(&conn);
-        remove(&conn, &sync_id, parse(&record).as_ref(), 1).unwrap();
+        remove(&conn, &sync_id, parse(&record).as_ref(), &[], 1).unwrap();
         assert_eq!(action_state(&conn, send.action_id.unwrap()), "cancelled");
     }
 
