@@ -9387,6 +9387,25 @@ impl Core {
             .await
     }
 
+    /// How many messages of each conversation a row in Scheduled, or else in
+    /// Drafts, stands for: those that Delete takes there.
+    pub async fn unsent_counts(
+        &self,
+        thread_ids: Vec<i64>,
+        scheduled: bool,
+    ) -> Result<HashMap<i64, usize>> {
+        self.db
+            .read(move |conn| {
+                let unsent = |thread_id| match scheduled {
+                    true => repo::threads::scheduled_of(conn, thread_id),
+                    false => repo::threads::drafts_of(conn, thread_id),
+                };
+                let counts = thread_ids.into_iter();
+                counts.map(|id| Ok((id, unsent(id)?.len()))).collect()
+            })
+            .await
+    }
+
     /// Stop a draft's scheduled send. The message stays a draft, to edit or
     /// schedule again. Says whether a send was waiting, and whether another
     /// of the user's devices may still send it.

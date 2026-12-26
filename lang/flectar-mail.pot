@@ -17023,10 +17023,6 @@ msgid "No reply yet"
 msgstr ""
 
 #: ui/views/mail-list-pane.slint
-msgid "{} messages in this conversation"
-msgstr ""
-
-#: ui/views/mail-list-pane.slint
 msgid "Account: {}"
 msgstr ""
 
