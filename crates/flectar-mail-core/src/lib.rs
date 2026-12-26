@@ -4998,6 +4998,8 @@ impl Core {
         outcome: oauth::flow::OAuthOutcome,
     ) -> Result<()> {
         let account_id = account.id;
+        // A sign-in in the browser can take minutes.
+        self.still_there(account_id).await?;
         let respelled = sign_in_respells(account.provider, &account.email, &outcome.email)?;
         // Add Outlook can also return the address of an existing shared
         // mailbox. Only its owner has credentials, even when Microsoft lets
@@ -26141,6 +26143,33 @@ mod calendar_connection_tests {
             .await
             .unwrap();
         assert!(connections.is_empty());
+    }
+
+    /// The account's removal begins while the browser has the sign-in.
+    #[tokio::test]
+    async fn no_sign_in_is_kept_for_an_account_that_goes_meanwhile() {
+        let temp = tempfile::tempdir().unwrap();
+        let core = start_test_core(&Paths::for_tests(temp.path())).await;
+        let account = core.list_accounts().await.unwrap().remove(0);
+        let outcome = oauth::flow::OAuthOutcome {
+            email: account.email.clone(),
+            display_name: None,
+            avatar_url: None,
+            microsoft_tenant: None,
+            access_token: "unused-token".into(),
+            expires_in: Some(3600),
+            refresh_token: Some("unused-refresh".into()),
+            client_id: "oauth-client".into(),
+            client_secret: None,
+        };
+        let _removing = RemovingAccount::mark(&core.removing_account, account.id);
+        let refused = core.store_sign_in(&account, outcome).await;
+        assert!(matches!(refused, Err(CoreError::NotFound(_))));
+        assert!(
+            credentials::load_async(core.credentials.clone(), account.id, Slot::OAuthBundle)
+                .await
+                .is_err()
+        );
     }
 
     #[tokio::test]
