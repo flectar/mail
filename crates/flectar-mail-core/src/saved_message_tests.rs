@@ -272,6 +272,25 @@ fn openpgp_gets_the_part_that_is_encrypted() {
 }
 
 #[test]
+fn a_signed_message_with_encrypted_files_is_not_called_encrypted() {
+    let message = read(
+        b"From: anna@example.com\r\nMIME-Version: 1.0\r\n\
+        Content-Type: multipart/signed; protocol=\"application/pgp-signature\"; boundary=outer\r\n\r\n\
+        --outer\r\nContent-Type: multipart/mixed; boundary=inner\r\n\r\n\
+        --inner\r\nContent-Type: application/pgp-encrypted\r\n\r\nVersion: 1\r\n\
+        --inner\r\nContent-Type: application/octet-stream; name=encrypted.asc\r\n\
+        Content-Disposition: attachment; filename=encrypted.asc\r\n\r\n\
+        -----BEGIN PGP MESSAGE-----\r\n\r\nAAAA\r\n-----END PGP MESSAGE-----\r\n--inner--\r\n\
+        --outer\r\nContent-Type: application/pgp-signature; name=signature.asc\r\n\r\n\
+        -----BEGIN PGP SIGNATURE-----\r\n\r\nAAAA\r\n-----END PGP SIGNATURE-----\r\n--outer--\r\n",
+    );
+    assert!(message.encrypted_file().is_some());
+    assert_eq!(message.sealed, None);
+    // Its signature is checked over all of it.
+    assert_eq!(message.openpgp_data().unwrap(), message.raw);
+}
+
+#[test]
 fn a_file_is_read_from_the_disk() {
     let folder = tempfile::tempdir().unwrap();
     let path = folder.path().join("offer.eml");
