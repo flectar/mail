@@ -267,7 +267,8 @@ impl SavedTab {
         };
         let settings = self
             .settings
-            .filter(|page| SETTINGS_PAGES.contains(&page.as_str()));
+            .filter(|page| SETTINGS_PAGES.contains(&page.as_str()))
+            .filter(|page| page != "AI" || flectar_mail_core::ai::offered());
         (
             Place {
                 location: self.location,
@@ -1787,14 +1788,14 @@ impl Tabs {
             match tabs {
                 Some(tabs) => {
                     if let Err(error) = write_file(&path, &tabs) {
-                        eprintln!("could not save tabs: {error}");
+                        tracing::warn!(%error, "could not save tabs");
                     }
                 }
                 None => {
                     if let Err(error) = std::fs::remove_file(&path)
                         && error.kind() != std::io::ErrorKind::NotFound
                     {
-                        eprintln!("could not delete saved tabs: {error}");
+                        tracing::warn!(%error, "could not delete saved tabs");
                     }
                 }
             }

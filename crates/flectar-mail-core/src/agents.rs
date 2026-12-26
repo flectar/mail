@@ -16,6 +16,8 @@ use crate::search::{Filter, ParsedQuery};
 use std::collections::{BTreeMap, HashSet};
 use std::path::Path;
 
+pub mod sync;
+
 impl Core {
     /// Messages matching `query` in any of `folder_ids`, newest first, that
     /// an agent may read when it may read the folders `readable`. See

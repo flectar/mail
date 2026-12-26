@@ -1,7 +1,7 @@
 //! RFC 8620 method envelopes with Stalwart's FileNode extension. The extension
 //! is a draft: preserve unknown metadata and negotiate both permission shapes.
 use super::{
-    FileNode, MAX_TRANSFER, PAGE_SIZE, err,
+    CollisionPolicy, FileNode, MAX_TRANSFER, PAGE_SIZE, err,
     transport::{Transport, expand, ordered_records},
     validate_name,
 };
@@ -9,6 +9,7 @@ use crate::error::Result;
 use crate::net::proxy::Owner;
 use serde_json::{Value, json};
 use std::path::Path;
+use unicode_normalization::UnicodeNormalization;
 
 pub const CAPABILITY: &str = "urn:ietf:params:jmap:filenode";
 const CORE: &str = "urn:ietf:params:jmap:core";
@@ -61,18 +62,114 @@ impl BrowseOptions {
         });
     }
 }
+/// Finds `text` in a name. Some servers take brackets literally and others
+/// don't, and there is no way to write a star, so `?` stands for all of these.
 fn filename_pattern(text: &str) -> String {
-    let mut pattern = String::from("*");
-    for c in text.chars() {
-        match c {
-            '*' => pattern.push_str("[*]"),
-            '?' => pattern.push_str("[?]"),
-            '[' => pattern.push_str("[[]"),
-            _ => pattern.push(c),
+    let text = text.nfc().collect::<String>();
+    format!("*{}*", text.replace(['*', '?', '[', ']'], "?"))
+}
+
+/// Which names a server has for the properties of a node. Version 15 of the
+/// draft changed them, and the capability tells since then which types of nodes
+/// a server takes. The rest of the app knows only the names from before.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Form {
+    /// `nodeType`, which may be left out, and `type`.
+    Early,
+    /// `@type`, which may not, and `mediaType`.
+    Typed,
+}
+const NODE_TYPES: [(&str, &str); 3] = [
+    ("file", "File"),
+    ("directory", "Directory"),
+    ("symlink", "SymLink"),
+];
+impl Form {
+    fn of(capability: &Value) -> Self {
+        match capability["supportedNodeTypes"] {
+            Value::Array(_) => Self::Typed,
+            _ => Self::Early,
         }
     }
-    pattern.push('*');
-    pattern
+    fn node_type(self, ours: &str) -> &str {
+        match NODE_TYPES.iter().find(|(early, _)| *early == ours) {
+            Some((_, typed)) if self == Self::Typed => typed,
+            _ => ours,
+        }
+    }
+    /// Whether the node can be shared by itself. Since the types only a folder
+    /// can, and what is in it goes along.
+    fn shares(self, node: &FileNode) -> bool {
+        self == Self::Early || node.is_directory()
+    }
+    /// A new node as the server wants it.
+    fn created(self, node: &mut Value) {
+        let kind = match node["nodeType"].take() {
+            Value::String(kind) => kind,
+            _ if node["blobId"].is_null() => "directory".into(),
+            _ => "file".into(),
+        };
+        let Some(fields) = node.as_object_mut() else {
+            return;
+        };
+        fields.remove("nodeType");
+        match self {
+            // The first servers knew no types: only a link has to name its own.
+            Self::Early if kind != "symlink" => {}
+            Self::Early => {
+                fields.insert("nodeType".into(), json!(kind));
+            }
+            Self::Typed => {
+                fields.insert("@type".into(), json!(self.node_type(&kind)));
+                if kind != "file" {
+                    fields.remove("blobId");
+                }
+            }
+        }
+        self.changed(node);
+    }
+    /// The changed properties of a node as the server wants them.
+    fn changed(self, patch: &mut Value) {
+        let Some(fields) = patch.as_object_mut() else {
+            return;
+        };
+        if let Some(Value::String(name)) = fields.get_mut("name") {
+            *name = name.nfc().collect();
+        }
+        if self == Self::Typed
+            && let Some(media_type) = fields.remove("type")
+        {
+            fields.insert("mediaType".into(), media_type);
+        }
+    }
+    /// A node of the server with the names the app knows.
+    fn read(self, node: &mut Value) {
+        let Some(fields) = node.as_object_mut() else {
+            return;
+        };
+        if let Some(target) = fields.remove("target") {
+            fields.insert("linkTarget".into(), target);
+        }
+        if self == Self::Early {
+            return;
+        }
+        if let Some(Value::String(kind)) = fields.remove("@type") {
+            let known = NODE_TYPES.iter().find(|(_, typed)| *typed == kind);
+            let kind = known.map_or(kind.as_str(), |(early, _)| early);
+            fields.insert("nodeType".into(), json!(kind));
+        }
+        if let Some(media_type) = fields.remove("mediaType") {
+            fields.insert("type".into(), media_type);
+        }
+        // A file has the rights of its folder. Only the owner of the storage
+        // sees one that is in no folder, and may do everything with it.
+        if !fields.contains_key("myRights") && fields.get("parentId").is_none_or(Value::is_null) {
+            fields.insert(
+                "myRights".into(),
+                json!({"mayRead":true,"mayRename":true,"mayDelete":true,"mayModifyContent":true}),
+            );
+        }
+    }
 }
 pub struct FilePage {
     pub nodes: Vec<FileNode>,
@@ -96,7 +193,7 @@ pub struct FileClient {
     pub accounts: Vec<StorageAccount>,
     pub account_id: String,
     pub state: Option<String>,
-    pub collision: super::CollisionPolicy,
+    pub collision: CollisionPolicy,
     pub compare_case_insensitively: bool,
     /// What the changes made so far did to the state, oldest first.
     pub moves: Vec<StateMove>,
@@ -171,7 +268,7 @@ impl FileClient {
             accounts,
             account_id: selected,
             state: None,
-            collision: super::CollisionPolicy::Reject,
+            collision: CollisionPolicy::Reject,
             compare_case_insensitively: false,
             moves: Vec::new(),
         })
@@ -195,6 +292,9 @@ impl FileClient {
                 .as_array()
                 .is_some_and(|a| a.iter().any(|v| v == "nodeType"))
     }
+    fn form(&self) -> Form {
+        Form::of(self.capabilities())
+    }
     pub fn select_account(&mut self, id: &str) -> Result<()> {
         if !self.accounts.iter().any(|a| a.id == id) {
             return Err(err("File account is no longer available."));
@@ -204,6 +304,9 @@ impl FileClient {
         Ok(())
     }
     fn name(&self, name: &str) -> Result<()> {
+        // In the form it is sent in, which can be shorter.
+        let name = name.nfc().collect::<String>();
+        let name = name.as_str();
         validate_name(name)?;
         let cap = self.capabilities();
         if name.len() as u64 > cap["maxSizeFileNodeName"].as_u64().unwrap_or(255)
@@ -263,8 +366,13 @@ impl FileClient {
         method_result(&response, method, account)
     }
     pub async fn get(&self, ids: &[String]) -> Result<Value> {
-        self.call("FileNode/get", CAPABILITY, json!({"ids":ids}))
-            .await
+        let mut result = self
+            .call("FileNode/get", CAPABILITY, json!({"ids":ids}))
+            .await?;
+        for node in result["list"].as_array_mut().into_iter().flatten() {
+            self.form().read(node);
+        }
+        Ok(result)
     }
     pub async fn query(&self, filter: Value, position: usize, sort: Value) -> Result<Value> {
         self.call("FileNode/query",CAPABILITY,json!({"filter":filter,"position":position,"limit":PAGE_SIZE,"sort":sort,"calculateTotal":true})).await
@@ -326,13 +434,15 @@ impl FileClient {
             filter["ancestorId"] = json!(id);
         }
         if let Some(kind) = &options.node_type {
-            filter["nodeType"] = json!(kind);
+            filter["nodeType"] = json!(self.form().node_type(kind));
         }
         if let Some(min) = options.min_size {
             filter["minSize"] = json!(min);
         }
         if let Some(max) = options.max_size {
-            filter["maxSize"] = json!(max);
+            // A file of just this size is wanted too, which the draft leaves
+            // out and some servers count in.
+            filter["maxSize"] = json!(u64::from(max) + 1);
         }
         if let Some(value) = override_filter {
             filter = value;
@@ -381,6 +491,14 @@ impl FileClient {
                 |node| &node.id,
             )?);
         }
+        // What was asked for was wider than this.
+        if let Some(max) = options.max_size {
+            nodes.retain(|node| node.size.is_none_or(|size| size <= u64::from(max)));
+        }
+        if text.contains(['*', '?', '[', ']']) {
+            let text = text.nfc().collect::<String>().to_lowercase();
+            nodes.retain(|node| node.name.to_lowercase().contains(&text));
+        }
         let mut ancestors = std::collections::HashMap::<String, FileNode>::new();
         for node in &nodes {
             ancestors.insert(node.id.clone(), node.clone());
@@ -406,6 +524,7 @@ impl FileClient {
                 node.my_rights.inherit(&ancestor.my_rights);
                 parent = ancestor.parent_id.clone();
             }
+            node.my_rights.may_share &= self.form().shares(node);
         }
         self.state = state;
         let total = query["total"].as_u64().map(|n| n as usize);
@@ -493,6 +612,7 @@ impl FileClient {
     }
     pub(crate) async fn rights(&self, id: &str) -> Result<super::Rights> {
         let mut rights = super::Rights::default();
+        let mut shares = true;
         let mut next = Some(id.to_owned());
         let mut seen = std::collections::HashSet::new();
         while let Some(id) = next {
@@ -511,8 +631,12 @@ impl FileClient {
             };
             let node: FileNode = serde_json::from_value(value.clone())?;
             rights.inherit(&node.my_rights);
+            if seen.len() == 1 {
+                shares = self.form().shares(&node);
+            }
             next = node.parent_id;
         }
+        rights.may_share &= shares;
         Ok(rights)
     }
     async fn require_destination(&self, parent: Option<&str>) -> Result<()> {
@@ -588,13 +712,95 @@ impl FileClient {
             .as_ref()
             .ok_or_else(|| err("Refresh storage before changing files."))?;
         args["ifInState"] = json!(state);
-        if !matches!(self.collision, super::CollisionPolicy::Reject) {
-            args["onExists"] = json!(self.collision);
+        let policy = self.on_exists(&args).await?;
+        if !policy.is_null() {
+            args["onExists"] = policy;
+        }
+        let form = self.form();
+        for node in args["create"].as_object_mut().into_iter().flatten() {
+            form.created(node.1);
+        }
+        for patch in args["update"].as_object_mut().into_iter().flatten() {
+            form.changed(patch.1);
         }
         args["compareCaseInsensitively"] = json!(self.compare_case_insensitively);
         let result = self.call("FileNode/set", CAPABILITY, args).await?;
         self.moved(&result);
         Ok(result)
+    }
+    /// What the server shall do when a name is taken. Version 19 of the draft
+    /// took "newest" out, along with the list of forbidden names, so a server
+    /// without that list is told to replace a file only if an older one was
+    /// found. It can take two names for the same that the app doesn't, and then
+    /// it refuses the change.
+    async fn on_exists(&self, args: &Value) -> Result<Value> {
+        if matches!(self.collision, CollisionPolicy::Reject) {
+            return Ok(Value::Null);
+        }
+        if !matches!(self.collision, CollisionPolicy::Newest)
+            || self.form() == Form::Early
+            || self.capabilities().get("forbiddenNodeNames").is_some()
+        {
+            return Ok(json!(self.collision));
+        }
+        let mut policy = Value::Null;
+        let created = args["create"].as_object().into_iter().flatten();
+        let updated = args["update"].as_object().into_iter().flatten();
+        for (id, new, exists) in created
+            .map(|(id, new)| (id, new, false))
+            .chain(updated.map(|(id, new)| (id, new, true)))
+        {
+            let mut new = new.clone();
+            if exists {
+                if new.get("name").is_none() && new.get("parentId").is_none() {
+                    continue;
+                }
+                let result = self.get(std::slice::from_ref(id)).await?;
+                for key in ["name", "parentId", "modified"] {
+                    if new.get(key).is_none() {
+                        new[key] = result["list"][0][key].clone();
+                    }
+                }
+            }
+            // Nothing can be in a folder that is only being made.
+            let parent = new["parentId"].as_str();
+            if parent.is_some_and(|parent| parent.starts_with('#')) {
+                continue;
+            }
+            let name = new["name"].as_str().unwrap_or_default();
+            let name = name.nfc().collect::<String>();
+            let pattern = name.replace(['*', '?', '[', ']'], "?");
+            let filter = match parent {
+                Some(parent) => json!({"parentId":parent,"nameMatch":pattern}),
+                None => json!({"isTopLevel":true,"nameMatch":pattern}),
+            };
+            let found = self.query(filter, 0, json!([])).await?;
+            let ids: Vec<String> = serde_json::from_value(found["ids"].clone())?;
+            let any_case = self.compare_case_insensitively
+                || self.capabilities()["caseInsensitiveNames"] == true;
+            let date = |node: &Value| {
+                let date = node["modified"].as_str()?;
+                chrono::DateTime::parse_from_rfc3339(date).ok()
+            };
+            // Without a date the server gives it the time of this change.
+            let ours = date(&new).unwrap_or_else(|| chrono::Utc::now().into());
+            for node in self.get(&ids).await?["list"]
+                .as_array()
+                .into_iter()
+                .flatten()
+            {
+                let taken = node["name"].as_str().unwrap_or_default();
+                let same = taken == name || any_case && taken.to_lowercase() == name.to_lowercase();
+                if !same || exists && node["id"] == **id {
+                    continue;
+                }
+                if date(node).is_none_or(|theirs| theirs >= ours) {
+                    return Ok(Value::Null);
+                }
+                policy = json!(CollisionPolicy::Replace);
+            }
+        }
+        Ok(policy)
     }
     /// Goes on from the state a change left the storage in.
     fn moved(&mut self, result: &Value) {
@@ -690,7 +896,10 @@ impl FileClient {
                     .map(|id| format!("#{id}"))
             };
             let mut value = json!({"name":if index==0 {name} else {&node.name},"parentId":parent_id,"blobId":node.blob_id});
-            if !node.is_directory() {
+            value["nodeType"] = json!(node.node_type);
+            if let Some(target) = &node.link_target {
+                value["target"] = json!(target);
+            } else if !node.is_directory() {
                 value["type"] = json!(node.media_type);
                 value["executable"] = json!(node.executable);
             }
@@ -706,7 +915,7 @@ impl FileClient {
                     value[property] = json!(date);
                 }
             }
-            if matches!(self.collision, super::CollisionPolicy::Newest) && node.modified.is_none() {
+            if matches!(self.collision, CollisionPolicy::Newest) && node.modified.is_none() {
                 return Err(err(
                     "Source modification time is unavailable for Keep newest.",
                 ));
@@ -752,6 +961,12 @@ impl FileClient {
         // Gather and validate the source before changing the destination.
         while index < nodes.len() {
             self.name(&nodes[index].name)?;
+            if matches!(self.collision, CollisionPolicy::Newest) && nodes[index].modified.is_none()
+            {
+                return Err(err(
+                    "Source modification time is unavailable for Keep newest.",
+                ));
+            }
             if nodes[index].is_directory() {
                 let mut position = 0;
                 loop {
@@ -795,22 +1010,67 @@ impl FileClient {
                         .to_owned(),
                 )
             };
-            // Stalwart indexes the create map by source ID. Each folder must
-            // exist before copying its children into the returned destination ID.
-            let result = self.call("FileNode/copy", CAPABILITY, json!({"fromAccountId":from_account,"ifFromInState":from_state,"ifInState":self.state,"create":{&node.id:{"parentId":destination_parent,"name":if index == 0 {name} else {&node.name}}},"onSuccessDestroyOriginal":false,"onExists":if matches!(self.collision,super::CollisionPolicy::Reject){Value::Null}else{json!(self.collision)},"compareCaseInsensitively":self.compare_case_insensitively})).await
-                .map_err(|e| err(format!("Copy stopped after {} items: {e}. Refresh the destination before retrying.", created.len())))?;
-            let value = result["created"][&node.id].clone();
+            let name = if index == 0 { name } else { &node.name };
+            let mut new = json!({"name":name,"parentId":destination_parent});
+            // Some servers copy all that is in a folder along with it, and
+            // others the folder alone. So the folders are made here, and only
+            // what is in them is copied.
+            let (key, result) = if node.is_directory() {
+                for (property, date) in [("created", &node.created), ("modified", &node.modified)] {
+                    if let Some(date) = date {
+                        new[property] = json!(date);
+                    }
+                }
+                ("new", self.set(json!({"create":{"new":new}})).await)
+            } else {
+                // The early servers know the file by the entry's key alone.
+                if self.form() == Form::Typed {
+                    new["id"] = json!(node.id);
+                }
+                (
+                    node.id.as_str(),
+                    self.copy_file(from_account, from_state, node, new).await,
+                )
+            };
+            let result = result.map_err(|e| {
+                err(format!(
+                    "Copy stopped after {} items: {e}. Refresh the destination before retrying.",
+                    created.len()
+                ))
+            })?;
+            let value = result["created"][key].clone();
             if value["id"].as_str().is_none() {
                 return Err(err(
                     "Copy response omitted the new file ID. Refresh before retrying.",
                 ));
             }
             created.insert(node.id.clone(), value);
-            self.moved(&result);
         }
         Ok(
             json!({"accountId":self.account_id,"fromAccountId":from_account,"oldState":initial_state,"newState":self.state,"created":created}),
         )
+    }
+    /// Copies one file from another storage, as `new` says.
+    async fn copy_file(
+        &mut self,
+        from_account: &str,
+        from_state: &str,
+        node: &FileNode,
+        mut new: Value,
+    ) -> Result<Value> {
+        let mut dated = new.clone();
+        dated["modified"] = json!(node.modified);
+        let policy = self.on_exists(&json!({"create":{"new":dated}})).await?;
+        self.form().changed(&mut new);
+        // Stalwart indexes the create map by source ID.
+        let args = json!({
+            "fromAccountId": from_account, "ifFromInState": from_state, "ifInState": self.state,
+            "create": {&node.id: new}, "onSuccessDestroyOriginal": false, "onExists": policy,
+            "compareCaseInsensitively": self.compare_case_insensitively,
+        });
+        let result = self.call("FileNode/copy", CAPABILITY, args).await?;
+        self.moved(&result);
+        Ok(result)
     }
 
     pub async fn upload(

@@ -59,6 +59,19 @@ pub(super) fn prepare_message_compose(
     rendered_plain_text: &str,
     translate: impl Fn(UiMessage) -> String,
 ) -> Result<PreparedMessageCompose, String> {
+    // Reply all, narrowed to the list.
+    if action == "reply_list" {
+        let list = source
+            .reply_list
+            .clone()
+            .ok_or("the message names no list to write to")?;
+        let mut reply =
+            prepare_message_compose(source, "reply_all", rendered_plain_text, translate)?;
+        reply.to = list;
+        reply.cc.clear();
+        reply.intent.mode = "reply".to_owned();
+        return Ok(reply);
+    }
     if !matches!(action, "reply" | "reply_all" | "forward" | "edit_as_new") {
         return Err(format!("unsupported compose action: {action}"));
     }
@@ -143,8 +156,54 @@ pub(super) fn prepare_message_compose(
         });
     }
 
+    let ReplyAddresses {
+        from: sender_email,
+        to,
+        cc,
+    } = reply_addresses(source, action == "reply_all")?;
+    let attribution = translate(match &sent_at {
+        Some(sent_at) => UiMessage::arguments("On {}, {} wrote:", sent_at, &sender),
+        None => UiMessage::detail("{} wrote:", &sender),
+    });
+    // A reply leaves the original's signature out of what it quotes (#544).
+    let quote = ComposeQuote::reply(
+        &attribution,
+        crate::compose_quote::without_signature(original_body),
+        source.html_body.as_deref(),
+    );
+
+    Ok(PreparedMessageCompose {
+        account_id: source.account_id,
+        sender_email,
+        to: join_addresses(to),
+        cc: join_addresses(cc),
+        subject: prefixed_subject(&source.subject, "Re"),
+        body: String::new(),
+        saved: None,
+        quote: Some(quote),
+        intent: ComposeIntent {
+            mode: action.to_owned(),
+            in_reply_to_message_id: Some(source.message_id),
+            in_reply_to_header: None,
+            draft_id: None,
+        },
+        plain_original: source.html_body.is_none(),
+    })
+}
+
+/// Who a reply to a message goes to, and the address it's from.
+pub(super) struct ReplyAddresses<'a> {
+    pub from: String,
+    pub to: Vec<&'a flectar_mail_core::models::Address>,
+    pub cc: Vec<&'a flectar_mail_core::models::Address>,
+}
+
+pub(super) fn reply_addresses(
+    source: &ComposeSource,
+    all: bool,
+) -> Result<ReplyAddresses<'_>, String> {
     let is_own = |email: &str| is_own_address(&source.sender_identities, email);
-    let sender_email = reply_sender(
+    let from = reply_sender(
         &source.sender_identities,
         source
             .to
@@ -185,45 +244,16 @@ pub(super) fn prepare_message_compose(
     let candidates = answered
         .into_iter()
         .chain(source.to.iter())
-        .chain(source.cc.iter().filter(|_| action == "reply_all"));
-    let recipients = deduplicated_addresses(candidates, is_own);
-    if recipients.is_empty() {
+        .chain(source.cc.iter().filter(|_| all));
+    let mut to = deduplicated_addresses(candidates, is_own);
+    if to.is_empty() {
         return Err("the selected message has no reply recipient".to_owned());
     }
-    let (to, copied) = recipients.split_at(in_to.min(recipients.len()));
-    let cc = if action == "reply_all" {
-        join_addresses(copied.iter().copied())
-    } else {
-        String::new()
-    };
-    let attribution = translate(match &sent_at {
-        Some(sent_at) => UiMessage::arguments("On {}, {} wrote:", sent_at, &sender),
-        None => UiMessage::detail("{} wrote:", &sender),
-    });
-    // A reply leaves the original's signature out of what it quotes (#544).
-    let quote = ComposeQuote::reply(
-        &attribution,
-        crate::compose_quote::without_signature(original_body),
-        source.html_body.as_deref(),
-    );
-
-    Ok(PreparedMessageCompose {
-        account_id: source.account_id,
-        sender_email,
-        to: join_addresses(to.iter().copied()),
-        cc,
-        subject: prefixed_subject(&source.subject, "Re"),
-        body: String::new(),
-        saved: None,
-        quote: Some(quote),
-        intent: ComposeIntent {
-            mode: action.to_owned(),
-            in_reply_to_message_id: Some(source.message_id),
-            in_reply_to_header: None,
-            draft_id: None,
-        },
-        plain_original: source.html_body.is_none(),
-    })
+    let mut cc = to.split_off(in_to.min(to.len()));
+    if !all {
+        cc.clear();
+    }
+    Ok(ReplyAddresses { from, to, cc })
 }
 
 pub(super) fn compose_addresses(addresses: &[flectar_mail_core::models::Address]) -> String {
@@ -265,7 +295,7 @@ fn deduplicated_addresses<'a>(
         .collect()
 }
 
-fn join_addresses<'a>(
+pub(super) fn join_addresses<'a>(
     addresses: impl IntoIterator<Item = &'a flectar_mail_core::models::Address>,
 ) -> String {
     let mut output = String::new();
@@ -359,7 +389,7 @@ pub(super) fn perform_selected_action(
     _runtime: &tokio::runtime::Handle,
     action: &str,
 ) -> Result<(), String> {
-    let (selected_id, target, core, using_core) = {
+    let (selected_id, target, operation, core, using_core) = {
         let state = state.borrow();
         let selected = state
             .selected_id
@@ -370,6 +400,7 @@ pub(super) fn perform_selected_action(
         (
             state.selected_id,
             selected.and_then(MailTarget::of),
+            selected.and_then(|row| mail_work::Operation::on_row(action, row)),
             state.core.clone(),
             state.using_core,
         )
@@ -379,15 +410,11 @@ pub(super) fn perform_selected_action(
     }
     let core = core.ok_or_else(|| "mail core is unavailable".to_owned())?;
     let target = target.ok_or_else(|| "no message is selected".to_owned())?;
-    mail_work::enqueue(
-        state,
-        core,
-        vec![(
-            selected_id.unwrap(),
-            target,
-            mail_work::Operation::Action(action.to_owned()),
-        )],
-    )
+    // Nothing here to archive: the key does nothing.
+    let Some(operation) = operation else {
+        return Ok(());
+    };
+    mail_work::enqueue(state, core, vec![(selected_id.unwrap(), target, operation)])
 }
 
 /// A file's chip: its name, its format as its extension says it, such as "PDF", and its
@@ -669,14 +696,13 @@ pub(super) fn complete_compose_recipient(
         return recipients.to_owned();
     }
     let prefix = prefix.trim_end();
-    let recipient = if contact
-        .name
-        .as_deref()
-        .is_some_and(|name| name.trim().eq_ignore_ascii_case(&contact.email))
-    {
-        contact.email.clone()
-    } else {
-        format_address(contact)
+    // The same quoting and control handling as replies. A name that
+    // doesn't stand for the person is left out.
+    let recipient = match contact.name.as_deref() {
+        Some(name) if !flectar_mail_core::link_safety::names_a_person(name) => {
+            contact.email.clone()
+        }
+        _ => format_address(contact),
     };
     if prefix.is_empty() {
         format!("{recipient}, ")
@@ -746,6 +772,7 @@ mod tests {
                 address("Lena", "lena@example.com"),
             ],
             reply_to: Vec::new(),
+            reply_list: None,
             subject: "Launch plan".to_owned(),
             date: 1_777_000_000_000,
             text_body: "First line\nSecond line".to_owned(),
@@ -798,7 +825,9 @@ mod tests {
     #[test]
     fn replies_use_wildcard_and_subaddress_matches_and_exclude_them_from_reply_all() {
         let mut source = source();
-        source.sender_identities.push(identity("*@team.example", false, false));
+        source
+            .sender_identities
+            .push(identity("*@team.example", false, false));
         source.to = vec![
             address("Support", "support@team.example"),
             address("Alex", "alex+launch@example.com"),
@@ -914,6 +943,26 @@ mod tests {
             reply_all.cc,
             "Jon <jon@example.com>, Lena <lena@example.com>"
         );
+    }
+
+    #[test]
+    fn a_reply_to_the_list_goes_to_the_list_alone() {
+        let mut source = source();
+        source.reply_to = vec![address("Maya", "maya@example.com")];
+        assert!(prepare_message_compose(&source, "reply_list", "", english).is_err());
+
+        source.reply_list = Some("users@lists.example".to_owned());
+        let prepared = prepare_message_compose(&source, "reply_list", "", english).unwrap();
+        assert_eq!(prepared.to, "users@lists.example");
+        assert_eq!(prepared.cc, "");
+        assert_eq!(prepared.intent.mode, "reply");
+        assert_eq!(prepared.intent.in_reply_to_message_id, Some(91));
+
+        // One's own message with the list in Cc, where Reply has nobody.
+        source.from = source.to.remove(0);
+        source.to = vec![source.from.clone()];
+        let prepared = prepare_message_compose(&source, "reply_list", "", english);
+        assert_eq!(prepared.unwrap().to, "users@lists.example");
     }
 
     #[test]
@@ -1120,6 +1169,37 @@ mod tests {
     }
 
     #[test]
+    fn completing_a_contact_keeps_the_selected_mailbox_and_the_next_recipient() {
+        for name in [
+            "Doe, Jane",
+            "Jane\\\" Doe",
+            "Jane\r\nDoe",
+            "other@sender.example",
+        ] {
+            let selected = address(name, "jane@sender.example");
+            let completed = complete_compose_recipient("ja", &selected);
+            assert!(!completed.contains(['\r', '\n']));
+            assert!(!completed.contains("other@sender.example"));
+            let field = format!("{completed}next@sender.example");
+            let emails = crate::recipient_field::recipient_entries(&field)
+                .map(|entry| crate::recipient_field::parse_address(entry).unwrap().email)
+                .collect::<Vec<_>>();
+            assert_eq!(emails, ["jane@sender.example", "next@sender.example"]);
+        }
+        for name in ["other\u{200a}@\u{200a}sender", "\u{200b}"] {
+            assert_eq!(
+                complete_compose_recipient("ja", &address(name, "jane@sender.example")),
+                "jane@sender.example, "
+            );
+        }
+        let jane = address("Doe, Jane @ Berlin", "jane@sender.example");
+        assert_eq!(
+            complete_compose_recipient("ja", &jane),
+            "\"Doe, Jane @ Berlin\" <jane@sender.example>, "
+        );
+    }
+
+    #[test]
     fn completing_a_quoted_directory_name_preserves_every_other_recipient() {
         let field = r#""Rex, Jamie" <jamie@example.com>, "Doe, Ja"#;
         assert_eq!(compose_recipient_query(field), r#""Doe, Ja"#);
@@ -1140,10 +1220,7 @@ mod tests {
             "ada@example.com\ngr",
             &address("Grace", "grace@example.com"),
         );
-        assert_eq!(
-            completed,
-            "ada@example.com, Grace <grace@example.com>, "
-        );
+        assert_eq!(completed, "ada@example.com, Grace <grace@example.com>, ");
     }
 
     #[test]

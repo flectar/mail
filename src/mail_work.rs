@@ -1,7 +1,9 @@
 //! Bounded database work for interactive mail navigation and mutations.
 use super::*;
 use crate::mail::{Acted, MailConversation, MailPage};
-use flectar_mail_core::models::{ActionKind, ActionParams, CancelledSend, KeptForSending};
+use flectar_mail_core::models::{
+    ActionKind, ActionParams, ArchiveFrom, CancelledSend, KeptForSending,
+};
 
 #[derive(Clone)]
 struct PageRequest {
@@ -149,8 +151,19 @@ pub(super) enum Operation {
     /// Snoozes the conversation until a time (ms since the epoch), or ends
     /// its snooze.
     Snooze(Option<i64>),
+    /// What Archive takes from the list it was chosen in.
+    Archive(ArchiveFrom),
 }
 impl Operation {
+    /// `action`, as the windows name it, on the mail of `row`. None for an
+    /// archive where the row has nothing to archive.
+    pub(crate) fn on_row(action: &str, row: &MailMessage) -> Option<Self> {
+        match action {
+            "archive" => row.archives().map(Self::Archive),
+            action => Some(Self::Action(action.to_owned())),
+        }
+    }
+
     /// Whether it starts moving (`true`) or copying mail to another
     /// account, which goes on after it returns.
     fn starts_transfer(&self) -> Option<bool> {
@@ -188,6 +201,7 @@ impl Operation {
                 a.as_str(),
                 "archive" | "spam" | "trash" | "not_spam" | "unarchive"
             ),
+            Self::Archive(_) => true,
             Self::EmptyTrash(_) => false,
             // Snoozed mail leaves the inbox; unsnoozed mail leaves Snoozed.
             Self::Snooze(_) => true,
@@ -214,6 +228,13 @@ impl Operation {
         };
         Some(match self {
             Self::Action(action) => (ActionKind::parse(action)?, None),
+            Self::Archive(from) => {
+                let params = ActionParams {
+                    archive_from: *from,
+                    ..ActionParams::default()
+                };
+                (ActionKind::Archive, Some(params))
+            }
             Self::Drop(MailDropDestination::Action(action)) => (ActionKind::parse(action)?, None),
             Self::Drop(MailDropDestination::Folder { id, from }) => {
                 let params = ActionParams {
@@ -241,14 +262,27 @@ impl Operation {
             .is_some_and(|(kind, _)| kind.keeps_waiting_mail_out())
     }
 
-    /// What the notice that offers Undo calls it. Permanent deletion,
-    /// labels, copies and moves to another account have none.
+    /// The label it puts on mail (`true`) or takes off it.
+    fn label(&self) -> Option<(i64, bool)> {
+        match self {
+            Self::Label(id, add) => Some((*id, *add)),
+            Self::Drop(MailDropDestination::Label(id)) => Some((*id, true)),
+            _ => None,
+        }
+    }
+
+    /// What the notice that offers Undo calls it. Permanent deletion, copies
+    /// and moves to another account have none.
     pub(super) fn undo_kind(&self) -> Option<&'static str> {
         let action = match self {
             Self::Action(action) => action.as_str(),
+            Self::Archive(_) => "archive",
             Self::Drop(MailDropDestination::Action(action)) => *action,
             Self::Drop(MailDropDestination::Folder { .. }) => return Some("move"),
-            _ => return None,
+            _ => {
+                let (_, add) = self.label()?;
+                return Some(if add { "label" } else { "unlabel" });
+            }
         };
         match action {
             "archive" => Some("archive"),
@@ -348,16 +382,18 @@ enum Sends {
 }
 
 /// A batch Undo can take back, as its notice tells of it.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct UndoableBatch {
-    /// "archive", "trash", "spam", "move", "read", "unread", "star" or
-    /// "unstar".
+    /// "archive", "trash", "spam", "move", "read", "unread", "star",
+    /// "unstar", "label" or "unlabel".
     pub kind: &'static str,
     /// Whole conversations, rather than single messages.
     pub conversations: bool,
     pub count: usize,
     /// Some of the mail stays as it was, as its folders allow no such change.
     pub partly: bool,
+    /// The labels put on mail or taken off it.
+    pub labels: Vec<i64>,
 }
 
 struct ActionResult {
@@ -372,7 +408,8 @@ struct ActionResult {
     refused: bool,
     /// Set when every operation was the same undoable one, and none failed.
     undoable: Option<UndoableBatch>,
-    error: Option<String>,
+    /// The first reason something in the batch failed.
+    error: Option<UiMessage>,
     deletion_queued: bool,
     /// Mail started on its way to another account, moving (`true`) or
     /// being copied.
@@ -855,9 +892,7 @@ fn report(app: &AppWindow, result: ActionResult) {
     match result.error {
         // A batch with an error offers no Undo, so the notice is free for
         // the reason the rows stayed in the list.
-        Some(error) => {
-            crate::undo::warn(app, UiMessage::detail("Message action failed: {}", error))
-        }
+        Some(error) => crate::undo::warn(app, error),
         // Trash or a deletion cancelled the send here, and the user must
         // know another device may still make it.
         None if result.may_still_go_out => crate::undo::warn(
@@ -1070,7 +1105,12 @@ async fn read_along(
         Opens::Row(id) => page.messages.iter().find(|row| row.id == *id),
     }?;
     // One that can't be read tells why as it loads the usual way.
-    let conversation = request.core.load_stored_conversation(row).await.ok()??;
+    // The list doesn't wait to know what the message repeats.
+    let conversation = request
+        .core
+        .load_stored_conversation(row, Duration::ZERO)
+        .await
+        .ok()??;
     Some(Box::new((row.clone(), conversation)))
 }
 
@@ -1435,6 +1475,7 @@ where
         stopped: None,
         may_still_go_out: false,
     };
+    let mut labels = Vec::new();
     for alike in operations.chunk_by(|(_, _, one), (_, _, next)| one == next) {
         let operation = &alike[0].2;
         result.reported &= operation.reports_itself();
@@ -1446,7 +1487,21 @@ where
         for ((id, _, _), done) in alike.iter().zip(done) {
             result.ids.push(*id);
             match done {
+                // A JMAP message in the folder can be in Trash as well, which
+                // Archive leaves as it is. The row stays, and checked.
+                Ok(Acted::Done { action_ids, partly })
+                    if action_ids.is_empty()
+                        && matches!(operation, Operation::Archive(ArchiveFrom::Folder(_))) =>
+                {
+                    result.refused |= partly;
+                }
                 Ok(Acted::Done { action_ids, partly }) => {
+                    if let Some((label, _)) = operation.label()
+                        && !action_ids.is_empty()
+                        && !labels.contains(&label)
+                    {
+                        labels.push(label);
+                    }
                     result.action_ids.extend(action_ids);
                     result.refused |= partly;
                     result.deletion_queued |= deletion;
@@ -1458,8 +1513,15 @@ where
                 }
                 // The row stays where it is, and checked.
                 Ok(Acted::NotAllowed) => result.refused = true,
+                Ok(Acted::NoArchive(address)) => {
+                    result
+                        .error
+                        .get_or_insert(crate::undo::no_archive(&address));
+                }
                 Err(error) => {
-                    result.error.get_or_insert(error);
+                    result
+                        .error
+                        .get_or_insert(UiMessage::detail("Message action failed: {}", error));
                 }
             }
         }
@@ -1474,6 +1536,7 @@ where
                 result.completed.len()
             },
             partly: result.refused,
+            labels,
         });
     }
     result
@@ -1622,7 +1685,13 @@ mod tests {
         assert_eq!(result.action_ids, vec![1010, 1030]);
         // A batch that partly failed offers no Undo.
         assert_eq!(result.undoable, None);
-        assert_eq!(result.error.as_deref(), Some("database busy"));
+        assert_eq!(
+            result.error,
+            Some(UiMessage::detail(
+                "Message action failed: {}",
+                "database busy"
+            ))
+        );
         // Those that do the same go in one call.
         assert_eq!(*calls.borrow(), [vec![101, 102], vec![103]]);
     }
@@ -1663,6 +1732,7 @@ mod tests {
                 conversations: true,
                 count: 2,
                 partly: false,
+                labels: vec![],
             })
         );
 
@@ -1688,6 +1758,7 @@ mod tests {
                 conversations: false,
                 count: 1,
                 partly: false,
+                labels: vec![],
             })
         );
 
@@ -1714,6 +1785,7 @@ mod tests {
                 conversations: true,
                 count: 3,
                 partly: false,
+                labels: vec![],
             })
         );
 
@@ -1777,14 +1849,85 @@ mod tests {
                 conversations: true,
                 count: 2,
                 partly: true,
+                labels: vec![],
             })
         );
 
         let [_, kept, _] = archive;
         let refused = |_, _| async { vec![Ok(Acted::NotAllowed)] };
-        let result = collect_results(1, vec![kept], refused).await;
+        let result = collect_results(1, vec![kept.clone()], refused).await;
         assert!(result.refused && result.completed.is_empty() && result.moved.is_empty());
         assert_eq!(result.undoable, None);
+
+        // So does one that had nothing to archive in the folder.
+        let from_folder = [1, 2].map(|id| {
+            let operation = Operation::Archive(ArchiveFrom::Folder(7));
+            (id, MailTarget::Thread(id.into()), operation)
+        });
+        let result = collect_results(1, from_folder.to_vec(), |_, _| async {
+            vec![Ok(queued_actions(vec![1])), Ok(queued_actions(vec![]))]
+        })
+        .await;
+        assert_eq!((result.completed, result.moved), (vec![1], vec![1]));
+        assert_eq!(result.undoable.map(|batch| batch.count), Some(1));
+
+        // Without an archive folder it stays too, and the notice names the
+        // account. The mail of another account goes.
+        let missing = |_, _| async {
+            let address = "ana@example.org".to_owned();
+            vec![Ok(Acted::NoArchive(address)), Ok(queued_actions(vec![1]))]
+        };
+        let mut other = kept.clone();
+        other.0 = 4;
+        let result = collect_results(1, vec![kept, other], missing).await;
+        assert_eq!((result.completed, result.moved), (vec![4], vec![4]));
+        assert_eq!(result.undoable, None);
+        assert_eq!(
+            result.error.unwrap().english(),
+            "ana@example.org has no archive folder. To archive mail, create a folder named \
+             “Archive” there."
+        );
+    }
+
+    /// Labels from the menu, a key or a drop can be taken back. The notice
+    /// names those that changed any mail.
+    #[tokio::test]
+    async fn labels_offer_undo_with_the_labels_that_changed() {
+        let on = |id, operation: &Operation| (0, MailTarget::Thread(id), operation.clone());
+        let changes = |targets: Vec<MailTarget>, _: Operation| async move {
+            let acted = targets.iter().map(|target| match target.thread_id() {
+                1 => Ok(Acted::done()),
+                id => Ok(queued_actions(vec![id])),
+            });
+            acted.collect::<Vec<Result<Acted, String>>>()
+        };
+        let batch = |kind, labels: &[i64], count| {
+            Some(UndoableBatch {
+                kind,
+                conversations: true,
+                count,
+                partly: false,
+                labels: labels.to_vec(),
+            })
+        };
+        let (add, remove) = (Operation::Label(7, true), Operation::Label(7, false));
+        let other = Operation::Label(8, true);
+        let dropped = Operation::Drop(MailDropDestination::Label(9));
+        for (operations, undoable) in [
+            (vec![on(2, &add), on(3, &add)], batch("label", &[7], 2)),
+            (
+                vec![on(2, &add), on(3, &other), on(4, &add)],
+                batch("label", &[7, 8], 3),
+            ),
+            (vec![on(2, &remove)], batch("unlabel", &[7], 1)),
+            (vec![on(2, &dropped)], batch("label", &[9], 1)),
+            // It had the label already.
+            (vec![on(1, &other), on(2, &add)], batch("label", &[7], 2)),
+            (vec![on(1, &add)], None),
+        ] {
+            let result = collect_results(1, operations, changes).await;
+            assert_eq!(result.undoable, undoable);
+        }
     }
 
     #[test]
@@ -1975,6 +2118,7 @@ mod tests {
 
     #[test]
     fn a_refused_move_tells_why_until_the_user_closes_the_notice() {
+        use flectar_mail_core::events::ChangeFailure;
         use slint::platform::software_renderer::{MinimalSoftwareWindow, RepaintBufferType};
         struct Headless(Rc<MinimalSoftwareWindow>);
         impl slint::platform::Platform for Headless {
@@ -2093,15 +2237,18 @@ mod tests {
         // that said in its place, once for all of it (#1407).
         let mut pending = crate::startup::PendingCoreUpdates::default();
         for id in 5..8 {
-            pending.record_failed_change(id, format!("imap error: no {id}"));
+            pending.record_failed_change(id, ChangeFailure::Said(format!("no {id}")));
         }
         let failed = pending.failed_changes.take().unwrap();
         assert_eq!(failed.action_ids.len(), 3);
         let refused = || {
             let message = notice.get_message();
             assert!(notice.get_shown());
-            assert_eq!(message.key, "Message action failed: {}");
-            assert_eq!(message.argument, "imap error: no 7");
+            assert_eq!(
+                message.key,
+                "The mail server didn't make the change. It said: {}"
+            );
+            assert_eq!(message.argument, "no 7");
             assert_eq!(notice.get_action(), "");
         };
         assert_eq!(archive(102).2, "undo");
@@ -2116,10 +2263,10 @@ mod tests {
         // Undo still takes back the part that the server did.
         let fail = |id: i64, error: &str| {
             let mut pending = crate::startup::PendingCoreUpdates::default();
-            pending.record_failed_change(id, error.to_owned());
+            pending.record_failed_change(id, ChangeFailure::Said(error.to_owned()));
             crate::undo::changes_failed(&app, pending.failed_changes.take().unwrap());
         };
-        let failure = "Message action failed: {}";
+        let failure = "The mail server didn't make the change. It said: {}";
         let state = || {
             let message = notice.get_message().key;
             let note = notice.get_note_message();
@@ -2209,10 +2356,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
 
         // An IMAP account whose server does not answer: nothing is sent.
-        let dead_port = {
-            let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-            listener.local_addr().unwrap().port()
-        };
+        let (closed_port, _port_in_use) = crate::closed_port::closed_loopback_port();
         let source = runtime
             .block_on(CoreMailSource::start(
                 flectar_mail_core::config::Paths::for_tests(dir.path()),
@@ -2239,9 +2383,9 @@ mod tests {
                         jmap_account_id: None,
                         ews_url: "",
                         incoming_host: "127.0.0.1",
-                        incoming_port: dead_port,
+                        incoming_port: closed_port,
                         smtp_host: "127.0.0.1",
-                        smtp_port: dead_port,
+                        smtp_port: closed_port,
                     },
                     &AccountSettings::new(MailConnectionSettings::new(
                         ConnectionSecurity::Tls,

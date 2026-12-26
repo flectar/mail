@@ -94,6 +94,7 @@ jobs:
                   ET.parse(path)
           PY
           python3 scripts/test-benchmark-startup.py
+          python3 scripts/test-check-expected-memory.py
           python3 ui/icons/lucide/generate.py --check
           python3 resources/app-icon/generate.py --check
           python3 scripts/embed-email-pictures.py --check

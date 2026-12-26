@@ -199,12 +199,18 @@ impl WinitSoftwareRenderer {
     #[cfg(target_os = "macos")]
     fn render_to_layer(
         &self,
+        window: &i_slint_core::api::Window,
         width: NonZeroU32,
         height: NonZeroU32,
     ) -> Result<Option<DrawOutcome>, PlatformError> {
         let mut layer = self.layer.borrow_mut();
         let Some(presenter) = layer.as_mut() else { return Ok(None) };
-        let error = match presenter.render(&self.renderer, width, height) {
+        let keeps_alpha = || {
+            i_slint_core::window::WindowInner::from_pub(window).window_item().is_some_and(|item| {
+                crate::winitwindowadapter::WinitWindowAdapter::wants_transparent(item.as_pin_ref())
+            })
+        };
+        let error = match presenter.render(&self.renderer, width, height, keeps_alpha) {
             Ok(true) => return Ok(Some(DrawOutcome::Success)),
             // The window server holds every surface, so the frame waits for the next redraw.
             Ok(false) => return Ok(Some(DrawOutcome::Skipped)),
@@ -238,7 +244,7 @@ impl super::WinitCompatibleRenderer for WinitSoftwareRenderer {
         }
 
         #[cfg(target_os = "macos")]
-        if let Some(outcome) = self.render_to_layer(width, height)? {
+        if let Some(outcome) = self.render_to_layer(window, width, height)? {
             return Ok(outcome);
         }
 
@@ -548,7 +554,6 @@ mod iosurface {
 
         /// Whether frames keep their alpha, so that the window shows through the pixels that
         /// aren't opaque.
-        #[cfg(feature = "renderer-software-transparency")]
         pub fn set_alpha(&mut self, alpha: bool) {
             let opaque = if alpha { 0 } else { 0xff00_0000 };
             if core::mem::replace(&mut self.opaque, opaque) != opaque {
@@ -572,11 +577,15 @@ mod iosurface {
 
         /// Returns false when the frame waits for the next redraw, because the window server
         /// holds every surface.
+        ///
+        /// Asks `keeps_alpha` once the frame is drawn, because the parts of the window that a
+        /// frame creates can change the window's background.
         pub fn render(
             &mut self,
             renderer: &SoftwareRenderer,
             width: NonZeroU32,
             height: NonZeroU32,
+            keeps_alpha: impl FnOnce() -> bool,
         ) -> Result<bool, String> {
             let size = (width.get() as usize, height.get() as usize);
             if size != self.size {
@@ -589,6 +598,9 @@ mod iosurface {
                 renderer.set_repaint_buffer_type(RepaintBufferType::ReusedBuffer);
             }
             let region = renderer.render(&mut self.frame, size.0);
+            if cfg!(feature = "renderer-software-transparency") {
+                self.set_alpha(keeps_alpha());
+            }
             let damage = damage(region.iter(), size);
             if damage.is_empty() && !self.pending {
                 return Ok(true);

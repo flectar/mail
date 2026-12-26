@@ -1,0 +1,20 @@
+# The XcodeGen project of iphone-helper.swift. iphone-app.sh builds it in a folder
+# of its own, where XcodeGen writes Info.plist.
+name: Helper
+targets:
+  Helper:
+    type: application
+    platform: iOS
+    deploymentTarget: "17.4"
+    sources: [iphone-helper.swift]
+    info: { path: Info.plist, properties: { UILaunchScreen: {} } }
+    settings:
+      base:
+        SWIFT_VERSION: "5.0"
+        PRODUCT_BUNDLE_IDENTIFIER: com.flectar.mail
+        CODE_SIGN_IDENTITY: "-"
+        CODE_SIGNING_REQUIRED: NO
+        DEVELOPMENT_TEAM: ""
+schemes:
+  Helper:
+    build: { targets: { Helper: all } }

@@ -429,6 +429,29 @@ impl FilesService {
                             return Err(CHANGED_SINCE.into());
                         }
                     }
+                    // The deletion of a WebDAV folder takes all that is in it.
+                    if let Some(FileClient::Dav(client)) = &pending.client
+                        && kind == "delete"
+                    {
+                        let node: FileNode = serde_json::from_value(payload["node"].clone())
+                            .map_err(|e| e.to_string())?;
+                        if node.is_directory() {
+                            // Earlier versions kept nothing of what was in it.
+                            let known = serde_json::from_value::<super::dav::Contents>(
+                                payload["contents"].clone(),
+                            )
+                            .map_err(|_| CANNOT_TELL)?;
+                            let look = client.still_holds(&node.id, &known);
+                            let unchanged = tokio::time::timeout(LISTING_LIMIT, look)
+                                .await
+                                .map_err(|_| CANNOT_TELL)?
+                                .map_err(|e| e.to_string())?
+                                .ok_or(CANNOT_TELL)?;
+                            if !unchanged {
+                                return Err(CHANGED_SINCE.into());
+                            }
+                        }
+                    }
                     pending.history = serde_json::from_value(payload["history"].clone())
                         .map_err(|e| e.to_string())?;
                     pending.cached_space = space;
@@ -452,7 +475,7 @@ impl FilesService {
                         })
                         .transpose()?;
                     if matches!(kind.as_str(), "upload" | "replace") && path.is_none() {
-                        return Err("The queued upload has no complete staging data. Cancel it and select the source again.".into());
+                        return Err("The queued upload has no complete staging data. Dismiss it and select the source again.".into());
                     }
                     if let Some(FileClient::Jmap(c)) = &mut pending.client {
                         c.collision = collision;
@@ -589,6 +612,17 @@ impl FilesService {
             let mut payload = json!({"a":a,"b":b,"node":node,"history":self.history,"state":state,"collision":self.collision,"caseInsensitive":self.case_insensitive});
             if action == "copy-space" {
                 payload["storageById"] = json!(true);
+            }
+            if self.offline
+                && self.settings.webdav
+                && action == "delete"
+                && let Some(space) = self.cached_space
+                && let Some(folder) = payload["node"]["id"].as_str()
+            {
+                let contents = super::store::contents(&core.files_db, space, folder.into())
+                    .await
+                    .map_err(|e| e.to_string())?;
+                payload["contents"] = json!(contents);
             }
             let id = super::store::begin(
                 &core.files_db,
@@ -1089,7 +1123,14 @@ impl FilesService {
 }
 
 /// Why a waiting change isn't sent any more.
-const CHANGED_SINCE: &str = "Storage changed since this operation was queued. Cancel it and repeat the action from a refreshed view.";
+const CHANGED_SINCE: &str = "Storage changed since this operation was queued. Dismiss it and repeat the action from a refreshed view.";
+
+/// Why the deletion of a folder isn't sent when nobody can say whether
+/// something in it changed.
+const CANNOT_TELL: &str = "Files couldn't check what is in this folder now. Dismiss this and delete the folder while connected.";
+
+/// How long Resume may look at what is in a folder before it deletes it.
+const LISTING_LIMIT: std::time::Duration = std::time::Duration::from_secs(30);
 
 /// What the storage calls the space that is kept as `space`.
 async fn remote_id(core: &Core, space: i64) -> Result<String> {

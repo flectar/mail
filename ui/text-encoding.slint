@@ -1,0 +1,9 @@
+// Repairing the text encoding of the open message (src/text_encoding.rs).
+export global TextEncoding {
+    // Its text may read another way, or was repaired already.
+    in property <bool> offered;
+    in property <bool> repaired;
+    in-out property <bool> working;
+    // Repair it, or take the repair back.
+    callback change();
+}

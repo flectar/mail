@@ -136,6 +136,8 @@ struct Command {
     checked: bool,
     /// It has its other title, as it takes back what it did.
     opposite: bool,
+    /// The title it has for this mail, in place of its own.
+    title: Option<slint::SharedString>,
 }
 
 /// `run` for an item that `can` run now.
@@ -144,6 +146,7 @@ fn when(can: bool, run: impl FnOnce() + 'static) -> Option<Command> {
         run: Box::new(run),
         checked: false,
         opposite: false,
+        title: None,
     })
 }
 
@@ -167,6 +170,8 @@ struct Target {
     unread: bool,
     starred: bool,
     draft: bool,
+    /// A draft in another folder than Drafts, which can move.
+    draft_moves: bool,
     /// Mail kept on this device, which has no archive or spam.
     local: bool,
     /// What its folders don't allow, as in a mailbox shared to be read, and
@@ -181,6 +186,9 @@ impl Target {
             unread: rows.iter().any(|row| row.unread),
             starred: rows.iter().all(|row| row.starred),
             draft: rows.iter().all(|row| is_draft(row)),
+            draft_moves: rows
+                .iter()
+                .all(|row| row.is_draft_elsewhere() && !row.rights.unsent),
             local: rows.iter().all(|row| row.account_id == i64::from(local)),
             limits,
             reader: None,
@@ -194,6 +202,7 @@ impl Target {
             unread: ui.get_selected_unread(),
             starred: ui.get_selected_starred(),
             draft: ui.get_selected_is_draft(),
+            draft_moves: ui.get_selected_draft_moves(),
             local: reader.global::<LocalMailUi>().get_selected(),
             limits: reader.global::<MailLimitsUi>().get_selected(),
             app: reader.app().clone_strong(),
@@ -207,6 +216,7 @@ impl Target {
         let can = match id {
             "trash" if limits.deletes_for_good => !limits.no_moving,
             "trash" => !limits.no_trash,
+            "move-to" if self.draft => self.draft_moves && !limits.no_moving,
             _ if self.draft => false,
             "archive" => !self.local && !limits.no_archive,
             "spam" => !self.local && !limits.no_spam,
@@ -349,6 +359,24 @@ impl Menus {
                 let message = front?.message()?;
                 when(true, move || message.ui().invoke_pick_attachments())
             }
+            "save-eml" if app.get_mail_selection_count() > 0 && front?.main().is_some() => {
+                let all = app.global::<WholeListUi>().get_past_loaded();
+                let mail = self.mail.borrow().upgrade()?;
+                let mail = mail.try_borrow().ok()?;
+                let any = mail
+                    .messages
+                    .iter()
+                    .any(|row| mail.checked_ids.contains(&row.id) && !is_draft(row));
+                when(!all && any, move || {
+                    app.invoke_bulk_message_action("save_eml".into());
+                })
+            }
+            "save-eml" => {
+                let reader = front?.reader()?;
+                when(!reader.ui().get_selected_is_draft(), move || {
+                    reader.global::<MessageFiles>().invoke_save();
+                })
+            }
             "print" => {
                 let reader = front?.reader()?;
                 let can = app.get_print_supported() && !reader.ui().get_selected_is_draft();
@@ -363,7 +391,11 @@ impl Menus {
                 self.edit(app, front?, name)
             }
             "find" => {
-                let reader = front?.reader()?;
+                let front = front?;
+                if let Some(composer) = front.composer() {
+                    return when(true, move || ask(&composer.global(), "find-in-text", ""));
+                }
+                let reader = front.reader()?;
                 when(true, move || ask(&reader.global(), "find", ""))
             }
             "search" => {
@@ -495,6 +527,20 @@ impl Menus {
                     && reader.global::<LocalMailUi>().get_can_send();
                 let action = name.replace('-', "_");
                 when(can, move || reader.compose_message_action(action.into()))
+            }
+            "reply-list" => {
+                let reader = front?.reader()?;
+                let can = !reader.ui().get_selected_is_draft()
+                    && !reader.email().get_reply_list().is_empty()
+                    && reader.global::<LocalMailUi>().get_can_send();
+                let title = reader.email().invoke_reply_list_title(LIST_ROOM);
+                when(can, move || {
+                    reader.compose_message_action("reply_list".into())
+                })
+                .map(|command| Command {
+                    title: Some(title),
+                    ..command
+                })
             }
             "toggle-read" | "toggle-star" | "move-to" | "copy-to" | "archive" | "spam"
             | "trash" => self.target(front?)?.command(name),
@@ -635,6 +681,10 @@ fn format(composer: HostRef, tool: &str) -> Option<Command> {
     when(can, move || ask(&composer.global(), "format", &tool)).map(|command| command.checked(on))
 }
 
+/// The room for a mailing list's address in Reply to list, as wide as the More
+/// menu of a message has it (ui/views/mail-reading-pane.slint).
+const LIST_ROOM: i32 = 95;
+
 /// The items the app's icon in the Dock has too. Apple's guidelines give a
 /// mail app these two
 /// (<https://developer.apple.com/design/human-interface-guidelines/dock-menus>).
@@ -712,6 +762,7 @@ const CHOSEN_KEYS: &[&str] = &[
     "check-all-mail",
     "reply",
     "reply-all",
+    "reply-list",
     "forward",
     "edit-as-new",
     "toggle-read",

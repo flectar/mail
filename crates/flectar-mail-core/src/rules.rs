@@ -351,6 +351,14 @@ struct Compiled {
 }
 
 impl Compiled {
+    /// The headers it tests.
+    fn header_names(&self) -> impl Iterator<Item = &str> {
+        let conditions = self.rule.conditions.iter();
+        conditions
+            .filter(|condition| condition.field == RuleField::Header)
+            .map(|condition| condition.header.as_str())
+    }
+
     fn new(rule: MailRule) -> Self {
         let tests = rule.conditions.iter().map(Test::new).collect();
         Self { rule, tests }
@@ -383,6 +391,8 @@ pub(crate) struct Sorted {
     pub read: bool,
     /// It went to Trash or Junk.
     pub unwanted: bool,
+    /// The user ignores its conversation, or what it answers.
+    pub ignored: bool,
     /// A rule waits for its body: [`hold`] its notification, and fetch the
     /// body for [`resume`].
     pub waiting: bool,
@@ -390,9 +400,9 @@ pub(crate) struct Sorted {
 
 impl Sorted {
     /// Whether the message should not notify: it isn't new, unread mail in
-    /// the Inbox any more.
+    /// the Inbox any more, or the user ignores it.
     pub fn silent(&self) -> bool {
-        self.filed || self.read
+        self.filed || self.read || self.ignored
     }
 }
 
@@ -406,6 +416,8 @@ pub(crate) struct Arrival {
     /// Whether the row's attachment flag is known yet. IMAP and Gmail learn
     /// it with the body.
     pub attachments_known: bool,
+    /// The keywords the server has on it (IMAP and JMAP).
+    pub keywords: Vec<String>,
 }
 
 /// Where rules stopped for a message's body, kept on the message.
@@ -568,15 +580,34 @@ impl Sorter {
         })
     }
 
+    /// The fields of the header `raw`, for [`Arrival::headers`].
+    pub(crate) fn header_fields(&self, raw: &[u8]) -> Vec<(String, String)> {
+        let names: Vec<String> = self
+            .rules
+            .iter()
+            .flat_map(Compiled::header_names)
+            .map(str::to_owned)
+            .collect();
+        crate::mime::header_fields(raw, &names)
+    }
+
     /// Sort `message_id`, which sync just stored as new mail, when it is
     /// incoming mail in the Inbox. A rule that needs the body leaves it
-    /// waiting (see [`Sorted::waiting`]).
+    /// waiting (see [`Sorted::waiting`]). What the user ignores is marked
+    /// read first (see [`crate::ignored_mail`]).
     pub(crate) fn arrived(
         &self,
         tx: &Transaction,
         message_id: i64,
         arrival: Arrival,
     ) -> Result<Sorted> {
+        let ignored = crate::ignored_mail::arrived(tx, message_id, &arrival.keywords)?;
+        let mut sorted = self.sort(tx, message_id, arrival)?;
+        sorted.ignored = ignored;
+        Ok(sorted)
+    }
+
+    fn sort(&self, tx: &Transaction, message_id: i64, arrival: Arrival) -> Result<Sorted> {
         if self.rules.is_empty() {
             return Ok(Sorted::default());
         }
@@ -719,8 +750,7 @@ fn inbox_facts(
 
 /// What came of a rule's action on a message.
 enum Taken {
-    /// It queued these actions, none where there was nothing to change or
-    /// where the server doesn't hear of it.
+    /// It left these actions, none where there was nothing to change.
     Done(Vec<i64>),
     /// A folder the message is in, or was to go to, doesn't allow it.
     NotAllowed,
@@ -770,6 +800,20 @@ fn apply(tx: &Transaction, thread_id: i64, message_id: i64, action: &RuleAction)
             Ok(Taken::Failed(error))
         }
     }
+}
+
+/// Takes `action` on a message as the app does by itself: the user isn't
+/// told if it fails.
+pub(crate) fn apply_quietly(
+    tx: &Transaction,
+    thread_id: i64,
+    message_id: i64,
+    action: &RuleAction,
+) -> Result<()> {
+    if let Taken::Done(queued) = apply(tx, thread_id, message_id, action)? {
+        repo::actions::note_automatic(tx, &queued)?;
+    }
+    Ok(())
 }
 
 /// Puts the conversation of `message_id` in Inbox tab `tab` for good, and
@@ -866,6 +910,7 @@ pub(crate) fn inbox_matches(conn: &Connection, rule: &MailRule) -> Result<InboxM
             .any(|condition| condition.field == field)
     };
     let (needs_body, needs_headers) = (uses(RuleField::Body), uses(RuleField::Header));
+    let tested: Vec<String> = compiled.header_names().map(str::to_owned).collect();
     let mut stmt = conn.prepare(&format!(
         "SELECT m.id, m.account_id, m.body_state, m.raw_path, a.mail_protocol
          FROM messages m JOIN accounts a ON a.id = m.account_id
@@ -914,7 +959,8 @@ pub(crate) fn inbox_matches(conn: &Connection, rule: &MailRule) -> Result<InboxM
             });
         }
         if needs_headers && let Some(path) = raw_path {
-            facts.headers = header_block(&path).map(|block| crate::mime::header_fields(&block));
+            facts.headers =
+                header_block(&path).map(|block| crate::mime::header_fields(&block, &tested));
         }
         match compiled.matches(&facts) {
             Some(true) => found.message_ids.push(message_id),
@@ -1012,9 +1058,7 @@ pub(crate) fn run_on(tx: &Transaction, rule: &MailRule, message_ids: &[i64]) -> 
             }
             match apply(tx, thread_id, message_id, action)? {
                 Taken::Done(ids) => {
-                    // Only this device has some labels, so no action is
-                    // queued for them.
-                    changed |= !ids.is_empty() || matches!(action, RuleAction::Label { .. });
+                    changed |= !ids.is_empty();
                     run.action_ids.extend(ids);
                 }
                 Taken::NotAllowed => refused = true,

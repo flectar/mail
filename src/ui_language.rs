@@ -67,7 +67,7 @@ fn first_bundled(locales: impl IntoIterator<Item = String>) -> &'static str {
 /// The catalog the UI shows for a normalized preference.
 pub(crate) fn selected_language(mode: &'static str) -> &'static str {
     match mode {
-        "system" => first_bundled(sys_locale::get_locales()),
+        "system" => first_bundled(crate::platform::system_languages()),
         language => language,
     }
 }

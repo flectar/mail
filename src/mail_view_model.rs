@@ -160,6 +160,8 @@ pub(super) fn carry_selected_detail(
     summary.cc_people = std::mem::take(&mut selected_detail.cc_people);
     summary.reply_to_people = std::mem::take(&mut selected_detail.reply_to_people);
     summary.reply_to_line = selected_detail.reply_to_line.take();
+    summary.repeated_end = std::mem::take(&mut selected_detail.repeated_end);
+    summary.reply_list = selected_detail.reply_list.take();
     summary.attachments = std::mem::take(&mut selected_detail.attachments);
     summary.body_pending = false;
 }
@@ -278,7 +280,7 @@ pub(super) fn apply_background_mail_page(
             }
         }
         state.messages = merged;
-        state.mailboxes = mailboxes;
+        state.set_mailboxes(mailboxes);
         state.next_cursor = next;
         // Mail that arrives pushes the reader's conversation down the list,
         // further than a refresh reads when there is much of it. Its row is
@@ -779,6 +781,21 @@ pub(super) fn render_current(
         state.conversation_messages.clear();
         state.conversation_selected_index = 0;
         state.kept.clear();
+        if let Some(core) = &state.core
+            && let Some(row) = state
+                .messages
+                .iter()
+                .find(|row| Some(row.id) == selected_id)
+            && let Some(thread_id) = row.thread_id
+        {
+            #[cfg(desktop)]
+            let windows = crate::reader_window::open_threads();
+            #[cfg(not(desktop))]
+            let windows = Vec::new();
+            let colors = crate::message_appearance::EmailAppearance::from_app(app);
+            core.repeated_ends
+                .show(thread_id, row.message_id, &windows, colors);
+        }
         // A conversation read ahead opens with its body now
         // instead of a frame after the snippet. It is loaded again when it
         // shows, as an uncached row would be, in case it changed. A new list
@@ -786,10 +803,25 @@ pub(super) fn render_current(
         if let Some(id) = selected_id
             && state.restore_thread_message.is_none()
             && let Some(row) = state.messages.iter().find(|row| row.id == id).cloned()
-            && let Some(conversation) = crate::body_prefetch::take(&row)
+            && let Some(mut conversation) = crate::body_prefetch::take(&row)
             && !conversation.messages.is_empty()
             && !(new_list && mail_work::opens_long(&conversation))
         {
+            // What it repeats can have been found after it was read.
+            let opening_index = conversation.opening_index();
+            if let Some(core) = &state.core
+                && let (earlier, [message, ..]) = conversation.messages.split_at_mut(opening_index)
+                && let Some(end) = core.repeated_ends.found(i64::from(message.id))
+                && end.messages.iter().all(|quoted| {
+                    !core.repeated_ends.was_unread(quoted.id)
+                        && earlier.iter().any(|message| {
+                            i64::from(message.id) == quoted.id
+                                && (!message.unread || message.is_outgoing)
+                        })
+                })
+            {
+                message.repeated_end = end;
+            }
             let any_body_pending =
                 conversation.messages.iter().any(|message| message.body_pending);
             state.conversation_selected_index = conversation.opening_index();
@@ -973,7 +1005,7 @@ pub(super) fn render_current(
             OPENING.set(Some(opening));
             let show = move || {
                 if let Err(error) = show() {
-                    eprintln!("message: {error}");
+                    tracing::warn!(%error, "a message could not be shown");
                 }
             };
             let app = app.as_weak();
@@ -1026,6 +1058,7 @@ pub(super) fn render_current(
             .set_selected_details(MessageDetails::default());
         app.global::<ReaderUi>().set_selected_label("".into());
         app.global::<ReaderUi>().set_selected_is_draft(false);
+        app.global::<ReaderUi>().set_selected_draft_moves(false);
         app.global::<ReaderUi>().set_selected_initials("?".into());
         app.global::<ReaderUi>().set_selected_starred(false);
         app.global::<ReaderUi>().set_selected_unread(false);
@@ -1043,6 +1076,7 @@ pub(super) fn render_current(
         crate::attachment_controller::clear(&ReaderRef::main(app));
         crate::translation::clear(&ReaderRef::main(app));
         crate::ai_features::clear(&ReaderRef::main(app));
+        crate::quick_reply::clear(&ReaderRef::main(app));
         app.global::<EmailReader>().set_message_id(-1);
         app.global::<EmailReader>().set_authored_text("".into());
         app.global::<EmailReader>().set_notice("".into());
@@ -1268,6 +1302,7 @@ fn show_selected(
     );
     reminder.set_open_due(display_email.reply_reminder_due);
     reminder.set_can_remind(sent_here);
+    crate::ignored_mail::show_selected(&ReaderRef::main(app), state);
     let allow_remote_images = {
         let state = state.borrow();
         state.allow_remote_images(
@@ -1275,6 +1310,7 @@ fn show_selected(
             state.kept.open.images_loaded(display_email.id),
         )
     };
+    let shown_id = i64::from(display_email.id);
     let applied = apply_email(
         &ReaderRef::main(app),
         display_email,
@@ -1282,8 +1318,15 @@ fn show_selected(
         use_wgpu,
         allow_remote_images,
     );
+    crate::reader_host::shown_again(state, &ReaderRef::main(app));
     // Messages kept open show their messages as they are now.
     let mut state = state.borrow_mut();
+    if applied.is_ok()
+        && let Some(core) = &state.core
+    {
+        let end = &email_renderer.borrow().repeated_end;
+        core.repeated_ends.shown(shown_id, end.as_ref());
+    }
     if kept_messages::paint(app, &mut state) {
         refresh_thread_rows(app, &state);
     }
@@ -1627,14 +1670,20 @@ fn project_label_rows(
     query: &str,
 ) -> Vec<MailLabelRow> {
     let query = query.trim().to_lowercase();
+    // The keys go by the place among all of these, whatever is searched for.
+    let places: HashMap<i64, i32> = selected
+        .map(|message| {
+            crate::label_keys::by_place(labels, message.account_id, message.rights)
+                .map(|label| label.id)
+                .zip(1..=9)
+                .collect()
+        })
+        .unwrap_or_default();
     labels
         .iter()
         .filter(|label| {
             selected.is_none_or(|message| {
-                label.is_auto
-                    || label.owner_account_id.is_none()
-                    || (label.owner_account_id == Some(message.account_id)
-                        && message.rights.set_keywords)
+                crate::label_keys::can_have(label, message.account_id, message.rights)
             })
         })
         .filter(|label| {
@@ -1668,6 +1717,7 @@ fn project_label_rows(
                 // The sidebar tells Gmail's labels (#253).
                 gmail: false,
                 listing: label_listing(label.list_visibility),
+                place: places.get(&label.id).copied().unwrap_or_default(),
             })
         })
         .collect()
@@ -1709,6 +1759,7 @@ fn applied_label_rows(
                 // The sidebar tells Gmail's labels (#253).
                 gmail: false,
                 listing: label_listing(label.list_visibility),
+                place: 0,
             })
         })
         .collect()
@@ -1952,6 +2003,7 @@ pub(super) fn make_rows<M: std::borrow::Borrow<MailMessage>>(
                 has_attachments: email.has_attachments,
                 has_replied: email.has_replied,
                 reply_due: email.reply_reminder_due,
+                ignored: crate::ignored_mail::is_ignored(email),
                 high_importance: email.high_importance,
                 message_count: i32::try_from(email.message_count)
                     .unwrap_or(i32::MAX)
@@ -3124,6 +3176,7 @@ mod tests {
             cc_people: Vec::new(),
             reply_to_people: Vec::new(),
             reply_to_line: None,
+            repeated_end: Default::default(),
             label: String::new(),
             unread: false,
             starred: false,
@@ -3143,10 +3196,12 @@ mod tests {
             remote_image_sender: None,
             can_unsubscribe: false,
             can_block: false,
+            reply_list: None,
             in_drafts: false,
             in_scheduled: false,
             in_shared_mailbox: false,
             sender_blocked: false,
+            text_repair: Default::default(),
             invitation: None,
             receipt: None,
             returned_receipts: Vec::new(),
@@ -3158,6 +3213,8 @@ mod tests {
             rights: Default::default(),
             in_trash: Default::default(),
             from_trash: false,
+            archivable: Default::default(),
+            archive_list: Default::default(),
         }
     }
 
@@ -3183,14 +3240,14 @@ mod tests {
             email: "edsger@example.com".into(),
         }];
         email.date_ms = 1_763_745_720_000;
-        let details = super::super::mail_render_projection::message_details(&email);
-        let rows = |model: ModelRc<slint::SharedString>| {
+        let details = super::super::mail_render_projection::message_details(&email, false, &[]);
+        let rows = |model: ModelRc<MessagePerson>| {
             (0..model.row_count())
                 .filter_map(|index| model.row_data(index))
-                .map(|row| row.to_string())
+                .map(|row| row.text.to_string())
                 .collect::<Vec<_>>()
         };
-        assert_eq!(details.from, "Ada Lovelace <ada@example.com>");
+        assert_eq!(details.from.text, "Ada Lovelace <ada@example.com>");
         assert_eq!(
             rows(details.to),
             ["Grace <grace@example.com>", "alan@example.com"]
@@ -3200,11 +3257,90 @@ mod tests {
     }
 
     #[test]
+    fn the_details_offer_to_save_everyone_but_oneself_and_a_drafts_people() {
+        use flectar_mail_core::models::Address;
+        let mut email = message(1);
+        email.sender = "Ada Lovelace".into();
+        email.address = "ada@lovelace.example".into();
+        email.to_people = vec![Address {
+            name: Some("Me".into()),
+            email: "me@home.example".into(),
+        }];
+        email.cc_people = vec![
+            Address {
+                name: Some(" Grace Hopper ".into()),
+                email: "grace@hopper.example".into(),
+            },
+            Address {
+                name: None,
+                email: "alan@turing.example".into(),
+            },
+            Address {
+                name: Some("No one".into()),
+                email: "undisclosed-recipients:".into(),
+            },
+        ];
+        let own = ["Me@Home.example".to_owned()];
+        let people = |model: ModelRc<MessagePerson>| {
+            (0..model.row_count())
+                .filter_map(|index| model.row_data(index))
+                .map(|person| {
+                    (
+                        person.name.to_string(),
+                        person.address.to_string(),
+                        person.offered,
+                    )
+                })
+                .collect::<Vec<_>>()
+        };
+        let details = super::super::mail_render_projection::message_details(&email, false, &own);
+        assert_eq!(
+            (
+                details.from.name.as_str(),
+                details.from.address.as_str(),
+                details.from.offered
+            ),
+            ("Ada Lovelace", "ada@lovelace.example", true)
+        );
+        // The user's own address isn't someone to save.
+        assert_eq!(
+            people(details.to),
+            [("Me".into(), "me@home.example".into(), false)]
+        );
+        // Nor is an address a contact can't keep. Someone with no name is
+        // known by their address alone.
+        assert_eq!(
+            people(details.cc),
+            [
+                ("Grace Hopper".into(), "grace@hopper.example".into(), true),
+                (String::new(), "alan@turing.example".into(), true),
+                ("No one".into(), "undisclosed-recipients:".into(), false),
+            ]
+        );
+        assert!(!details.from.saved);
+
+        // Mail the user sent is from them.
+        email.is_outgoing = true;
+        let details = super::super::mail_render_projection::message_details(&email, false, &own);
+        assert!(!details.from.offered);
+        assert!(
+            people(details.cc)
+                .iter()
+                .all(|(name, _, offered)| *offered || name == "No one")
+        );
+
+        // A draft offers no one.
+        let details = super::super::mail_render_projection::message_details(&email, true, &own);
+        assert!(!details.from.offered);
+        assert!(people(details.cc).iter().all(|(_, _, offered)| !offered));
+    }
+
+    #[test]
     fn the_details_say_where_replies_go_and_whether_to_warn() {
         use flectar_mail_core::models::Address;
         use flectar_mail_core::reply_to_line::ReplyToLine;
         let mut email = message(1);
-        let details = super::super::mail_render_projection::message_details(&email);
+        let details = super::super::mail_render_projection::message_details(&email, false, &[]);
         assert_eq!(details.reply_to.row_count(), 0);
         assert_eq!(details.reply_to_addresses, "");
         assert!(!details.reply_to_warning);
@@ -3222,7 +3358,7 @@ mod tests {
         // A list that asks replies to go to itself hides the line, and its
         // details still say so.
         email.reply_to_people = people.clone();
-        let details = super::super::mail_render_projection::message_details(&email);
+        let details = super::super::mail_render_projection::message_details(&email, false, &[]);
         assert_eq!(details.reply_to_addresses, "");
         assert_eq!(details.reply_to.row_count(), 2);
 
@@ -3230,7 +3366,7 @@ mod tests {
             addresses: people,
             warning: true,
         });
-        let details = super::super::mail_render_projection::message_details(&email);
+        let details = super::super::mail_render_projection::message_details(&email, false, &[]);
         assert_eq!(
             details.reply_to.row_data(0).unwrap(),
             "Billing <collect@elsewhere.test>"
@@ -3259,8 +3395,8 @@ mod tests {
             addresses: vec![reply],
             warning: false,
         });
-        let details = super::super::mail_render_projection::message_details(&email);
-        assert_eq!(details.from, "Support <help@xn--80ak6aa92e.com>");
+        let details = super::super::mail_render_projection::message_details(&email, false, &[]);
+        assert_eq!(details.from.text, "Support <help@xn--80ak6aa92e.com>");
         assert_eq!(details.reply_to.row_data(0).unwrap(), "Billing <pay@xn--pypal-4ve.com>");
         assert_eq!(details.reply_to_addresses, "pay@xn--pypal-4ve.com");
     }
@@ -3290,11 +3426,16 @@ mod tests {
         open.body_pending = false;
         open.reply_to_line = Some(line.clone());
         open.reply_to_people = line.addresses.clone();
+        open.reply_list = Some("users@lists.example".into());
         let mut old = vec![open];
         let mut refreshed = vec![message(1)];
         carry_selected_detail(&mut old, &mut refreshed, Some(1));
         assert_eq!(refreshed[0].reply_to_people, line.addresses);
         assert_eq!(refreshed[0].reply_to_line, Some(line));
+        assert_eq!(
+            refreshed[0].reply_list.as_deref(),
+            Some("users@lists.example")
+        );
     }
 
     #[test]
@@ -3739,6 +3880,38 @@ mod tests {
         selected.rights.set_keywords = false;
         let results = make_label_rows(&labels, Some(&selected), "");
         assert_eq!(results.iter().map(|row| row.id).collect::<Vec<_>>(), [3]);
+    }
+
+    /// The number beside a label is that of the key that puts it on the
+    /// message, also while the menu is searched.
+    #[test]
+    fn labels_in_the_menu_have_the_number_of_their_key() {
+        let label = |id: i64, is_auto| flectar_mail_core::models::Label {
+            id,
+            name: format!("Label {id}"),
+            color: "#2563eb".into(),
+            keyword: format!("Label{id}"),
+            position: id,
+            owner_account_id: None,
+            is_auto,
+            list_visibility: Default::default(),
+        };
+        let mut labels = vec![label(20, true)];
+        labels.extend((1..=11).map(|id| label(id, false)));
+        let selected = message(12);
+        let places = |selected, search| {
+            make_label_rows(&labels, selected, search)
+                .iter()
+                .map(|row| (row.id, row.place))
+                .collect::<Vec<_>>()
+        };
+        let mut expected = vec![(20, 0)];
+        expected.extend((1..=9).map(|id| (id, id)));
+        expected.extend([(10, 0), (11, 0)]);
+        assert_eq!(places(Some(&selected), ""), expected);
+        assert_eq!(places(Some(&selected), "label 3"), [(3, 3)]);
+        // The sidebar's labels are of every account.
+        assert_eq!(places(None, "label 3"), [(3, 0)]);
     }
 
     #[test]
