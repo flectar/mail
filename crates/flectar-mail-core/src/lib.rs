@@ -1572,10 +1572,12 @@ pub struct Core {
     /// re-sort never classify the same 'pending' threads twice.
     ai_router_lock: Arc<tokio::sync::Mutex<()>>,
     /// Held while an account's mail worker is stopped or started, so its
-    /// body claims are released only while no worker of it runs.
+    /// body claims are released only while no worker of it runs. Its calendar
+    /// and contacts tasks start under it too (see [`Core::may_run_worker`]).
     worker_swap_lock: Arc<tokio::sync::Mutex<()>>,
-    /// The account whose removal runs now, which gets no mail worker. The
-    /// removal holds `file_work_lock`, so there is one at most.
+    /// The account whose removal runs now, which gets no mail worker and no
+    /// calendar or contacts task. The removal holds `file_work_lock`, so
+    /// there is one at most.
     removing_account: Arc<std::sync::Mutex<Option<i64>>>,
     /// Wakes the loop that copies and moves mail to other accounts.
     transfers: Arc<tokio::sync::Notify>,
@@ -2313,8 +2315,9 @@ impl Core {
 
     /// Whether the account exists and isn't being removed, for a start that
     /// holds `worker_swap_lock`. A removal marks the account before it stops
-    /// the worker under that lock, so either the start sees the mark or the
-    /// removal stops the worker it started.
+    /// the worker under that lock, and the calendar and contacts tasks after
+    /// it, so either the start sees the mark or the removal stops what it
+    /// started.
     async fn may_run_worker(&self, account_id: i64) -> bool {
         if *lock_removing(&self.removing_account) == Some(account_id) {
             return false;
@@ -2527,8 +2530,13 @@ impl Core {
         self.nudge_cal(None).await;
     }
 
+    /// Starts the account's calendar task, unless the account is gone or
+    /// being removed.
     async fn spawn_cal_task(&self, account_id: i64) {
-        self.cal_tasks.start(account_id).await;
+        let _swap = self.worker_swap_lock.lock().await;
+        if self.may_run_worker(account_id).await {
+            self.cal_tasks.start(account_id).await;
+        }
     }
 
     /// Keep the account's calendar task running exactly while one of its
@@ -2612,7 +2620,13 @@ impl Core {
         Ok(())
     }
 
+    /// Starts the account's contacts task, unless the account is gone or
+    /// being removed.
     async fn spawn_card_task(&self, account_id: i64) {
+        let _swap = self.worker_swap_lock.lock().await;
+        if !self.may_run_worker(account_id).await {
+            return;
+        }
         let handle = carddav::task::spawn(
             self.db.clone(),
             self.bus.clone(),
@@ -20542,6 +20556,23 @@ mod replaced_worker_tests {
         assert!(core.handles.read().await.is_empty());
     }
 
+    /// The start lists the accounts whose calendars and contacts sync the
+    /// same way.
+    #[tokio::test]
+    async fn no_calendar_or_contacts_task_starts_for_a_removed_account() {
+        let (_tmp, core, _, _) = core_with_message().await;
+        core.spawn_cal_task(1).await;
+        core.spawn_card_task(1).await;
+        assert!(core.cal_tasks.is_running(1).await);
+        assert!(core.card_handles.read().await.contains_key(&1));
+
+        core.remove_account(1).await.unwrap();
+        core.spawn_cal_task(1).await;
+        core.spawn_card_task(1).await;
+        assert!(core.cal_tasks.is_empty().await);
+        assert!(core.card_handles.read().await.is_empty());
+    }
+
     #[tokio::test]
     async fn removing_an_account_stops_a_worker_that_was_starting() {
         let (_tmp, core, _, _) = core_with_message().await;
@@ -20573,10 +20604,12 @@ mod replaced_worker_tests {
         let (_tmp, core, _, _) = core_with_message().await;
         let config = config(&core).await;
         let swap = core.worker_swap_lock.lock().await;
-        let mut starts: [futures::future::BoxFuture<'_, ()>; 3] = [
+        let mut starts: [futures::future::BoxFuture<'_, ()>; 5] = [
             Box::pin(core.spawn_actor(config.clone())),
             Box::pin(core.spawn_actor_unless_running(config)),
             Box::pin(core.spawn_local_actor(1)),
+            Box::pin(core.spawn_cal_task(1)),
+            Box::pin(core.spawn_card_task(1)),
         ];
         // Each runs until it has to wait, which is for the lock.
         for start in &mut starts {
@@ -20588,6 +20621,8 @@ mod replaced_worker_tests {
             start.await;
         }
         assert!(core.handles.read().await.is_empty());
+        assert!(core.cal_tasks.is_empty().await);
+        assert!(core.card_handles.read().await.is_empty());
     }
 
     /// A keyring that, asked to delete an account's secrets, waits and then
