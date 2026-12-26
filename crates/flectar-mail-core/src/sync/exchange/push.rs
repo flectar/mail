@@ -26,6 +26,7 @@
 //! rest of the account.
 
 use super::connect;
+use crate::connectivity::Returned;
 use crate::error::{CoreError, Result};
 use crate::exchange::Client;
 use crate::exchange::notifications::{Changes, Events, MOST_MINUTES, Trouble};
@@ -70,10 +71,14 @@ const TIMING: Timing = Timing {
     steady: Duration::from_secs(60),
     reconnect: Duration::from_secs(2),
     failed_first: Duration::from_secs(30),
-    failed_most: Duration::from_secs(30 * 60),
+    failed_most: pacing::FAILURE_MOST,
     refused_first: pacing::REFUSED_FIRST,
     refused_most: pacing::REFUSED_MOST,
 };
+
+/// How long after the network came back the server's next word may take: its
+/// status event, and some to spare.
+const NEXT_WORD: Duration = Duration::from_secs(50);
 
 /// How long ending a subscription may take, once push went off.
 const UNSUBSCRIBE_WAIT: Duration = Duration::from_secs(30);
@@ -184,6 +189,10 @@ struct Actor {
     /// connection broke. The next connection starts with a pass of
     /// everything.
     catch_up: bool,
+    /// Tells that the network came back, and whether it did since that was
+    /// last looked at.
+    returned: Returned,
+    back: bool,
 }
 
 impl Actor {
@@ -242,12 +251,17 @@ fn on(settings: &mut watch::Receiver<AccountSettings>, actor: &mut Actor) -> boo
 }
 
 /// Once the settings, whether the account is signed in, or whether the app
-/// is in front changed. False when the sync stopped.
+/// is in front changed, or the network came back. False when the sync
+/// stopped.
 async fn changed(settings: &mut watch::Receiver<AccountSettings>, actor: &mut Actor) -> bool {
     tokio::select! {
         changed = settings.changed() => changed.is_ok(),
         changed = actor.signed_in.changed() => changed.is_ok(),
         changed = actor.in_front.changed() => changed.is_ok(),
+        () = actor.returned.wait() => {
+            actor.back = true;
+            true
+        }
     }
 }
 
@@ -271,6 +285,8 @@ pub(super) async fn run(
         signed_in,
         in_front: crate::foreground::watch(),
         catch_up: false,
+        returned: ctx.pace.returned(config.id),
+        back: false,
     };
     run_with(ctx, config, settings, actor, TIMING).await
 }
@@ -284,6 +300,7 @@ async fn run_with(
 ) {
     let account_id = config.id;
     let mut subscription: Option<Subscription> = None;
+    let mut asks = ctx.pace.asked(account_id);
     let mut failures = 0u32;
     let mut refusals = 0u32;
     loop {
@@ -294,12 +311,17 @@ async fn run_with(
         // account.
         if let Some(asked) = ctx.pace.account(account_id).paused() {
             let left = asked.until.saturating_duration_since(Instant::now());
-            if !pause(left, &mut settings, &mut actor).await {
+            if !pause(left, false, &mut settings, &mut actor, &mut asks).await {
                 return;
             }
             continue;
         }
         let started = Instant::now();
+        // A return or a check someone asks for during the attempt brings the
+        // next one.
+        actor.returned.take();
+        asks.take();
+        actor.back = false;
         let (end, heard) = connect_and_listen(
             &ctx,
             &config,
@@ -309,8 +331,16 @@ async fn run_with(
             timing,
         )
         .await;
+        // What was asked for while the connection lived needed no new one.
+        if heard {
+            asks.take();
+        }
         // A proxy that holds the answer back lets nothing through.
         let steady = heard && started.elapsed() >= timing.steady;
+        let turned_down = matches!(
+            end,
+            End::Failed(CoreError::Auth(_) | CoreError::NeedsReauth)
+        );
         let wait = match end {
             End::Stopped => return,
             End::Off => {
@@ -363,7 +393,7 @@ async fn run_with(
         };
         // Accounts that failed together don't try again together.
         let wait = pacing::spread(wait, rand::random());
-        if !pause(wait, &mut settings, &mut actor).await {
+        if !pause(wait, turned_down, &mut settings, &mut actor, &mut asks).await {
             return;
         }
     }
@@ -416,21 +446,29 @@ async fn wait_until_on(
 }
 
 /// Wait `wait`, or less when the push setting goes off or the account needs
-/// a new sign-in. False when the sync stopped.
+/// a new sign-in. So do the network's return and a check someone asked for,
+/// unless the server `turned_down` the sign-in. False when the sync stopped.
 async fn pause(
     wait: Duration,
+    turned_down: bool,
     settings: &mut watch::Receiver<AccountSettings>,
     actor: &mut Actor,
+    asks: &mut Returned,
 ) -> bool {
-    let until = Instant::now() + wait;
+    let failed = Instant::now();
+    let mut until = failed + wait;
     loop {
         tokio::select! {
             () = tokio::time::sleep_until(until) => return true,
+            () = asks.wait(), if !turned_down => {
+                until = until.min(failed + pacing::SOONEST);
+            }
             more = changed(settings, actor) => {
                 if !more {
                     return false;
                 }
-                if !wanted(settings, actor) {
+                let back = std::mem::take(&mut actor.back) && !turned_down;
+                if back || !wanted(settings, actor) {
                     return true;
                 }
             }
@@ -506,11 +544,20 @@ async fn listen(
     let mut pending: Option<Instant> = None;
     let mut heard = None;
     let since = Instant::now();
+    // After the network came back the connection may be dead, which shows
+    // once the server's next word is overdue.
+    let mut proof: Option<Instant> = None;
     let end = loop {
         if !on(settings, actor) {
             break End::Off;
         }
+        if std::mem::take(&mut actor.back) {
+            proof = Some(Instant::now() + crate::net::timeouts::scaled(NEXT_WORD));
+        }
         let quiet = stall.saturating_sub(heard.unwrap_or(since).elapsed());
+        let quiet = proof.map_or(quiet, |by| {
+            quiet.min(by.saturating_duration_since(Instant::now()))
+        });
         tokio::select! {
             notice = events.next(quiet) => {
                 let notice = match notice {
@@ -518,9 +565,15 @@ async fn listen(
                     Ok(None) => break End::Dropped(CoreError::Network(
                         "the server ended the connection for events without closing it".into(),
                     )),
+                    // The subscription's client keeps other connections
+                    // from before, so a new one takes its place.
+                    Err(_) if proof.is_some_and(|by| by <= Instant::now()) => {
+                        break End::Lost("no word since the network came back".into());
+                    }
                     Err(error) => break End::Dropped(error),
                 };
                 heard = Some(Instant::now());
+                proof = None;
                 if !notice.changes.is_empty() {
                     tracing::debug!(account_id, changes = ?notice.changes, "Exchange push: the server told of changes");
                     actor.note(notice.changes);

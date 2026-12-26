@@ -14,7 +14,10 @@ pub struct Item {
     pub address_data: Option<String>,
     pub display_name: Option<String>,
     pub principal: Option<String>,
-    pub home_set: Option<String>,
+    /// Every address the principal's `addressbook-home-set` holds.
+    pub home_sets: Vec<String>,
+    /// The principal it belongs to (DAV:owner).
+    pub owner: Option<String>,
     pub is_addressbook: bool,
     /// `None` when the server omitted privilege information.
     pub can_write: Option<bool>,
@@ -28,6 +31,8 @@ pub struct Item {
 pub struct Multistatus {
     pub items: Vec<Item>,
     pub sync_token: Option<String>,
+    /// The answer came to its end.
+    pub complete: bool,
 }
 
 fn local(value: &str) -> std::borrow::Cow<'_, str> {
@@ -59,8 +64,9 @@ fn merge_props(item: &mut Item, props: Item) {
     if props.principal.is_some() {
         item.principal = props.principal;
     }
-    if props.home_set.is_some() {
-        item.home_set = props.home_set;
+    item.home_sets.extend(props.home_sets);
+    if props.owner.is_some() {
+        item.owner = props.owner;
     }
     item.is_addressbook |= props.is_addressbook;
     if props.can_write.is_some() {
@@ -116,6 +122,7 @@ pub fn parse(body: &str) -> Result<Multistatus> {
                     "current-user-principal" => href_target = Some("principal"),
                     "addressbook-home-set" => href_target = Some("home"),
                     "add-member" => href_target = Some("add-member"),
+                    "owner" => href_target = Some("owner"),
                     "current-user-privilege-set" => {
                         if let Some(item) = props.as_mut().or(current.as_mut()) {
                             item.can_write = Some(false);
@@ -180,6 +187,7 @@ pub fn parse(body: &str) -> Result<Multistatus> {
                 path.pop();
                 let value = text.trim();
                 match name.as_ref() {
+                    "multistatus" if path.is_empty() => out.complete = true,
                     "response" => {
                         if let Some(mut item) = current.take() {
                             if out.items.len() >= MAX_ITEMS {
@@ -215,7 +223,8 @@ pub fn parse(body: &str) -> Result<Multistatus> {
                         if let Some(item) = props.as_mut().or(current.as_mut()) {
                             match href_target {
                                 Some("principal") => item.principal = Some(value.to_owned()),
-                                Some("home") => item.home_set = Some(value.to_owned()),
+                                Some("home") => item.home_sets.push(value.to_owned()),
+                                Some("owner") => item.owner = Some(value.to_owned()),
                                 Some("add-member") => item.add_member = Some(value.to_owned()),
                                 _ if !in_propstat && item.href.is_empty() => {
                                     item.href = value.to_owned()
@@ -224,7 +233,7 @@ pub fn parse(body: &str) -> Result<Multistatus> {
                             }
                         }
                     }
-                    "current-user-principal" | "addressbook-home-set" | "add-member" => {
+                    "current-user-principal" | "addressbook-home-set" | "owner" | "add-member" => {
                         href_target = None
                     }
                     "status" => {
@@ -307,7 +316,7 @@ pub fn home_set() -> String {
     r#"<?xml version="1.0"?><d:propfind xmlns:d="DAV:" xmlns:c="urn:ietf:params:xml:ns:carddav"><d:prop><c:addressbook-home-set/></d:prop></d:propfind>"#.into()
 }
 pub fn collections() -> String {
-    r#"<?xml version="1.0"?><d:propfind xmlns:d="DAV:" xmlns:cs="http://calendarserver.org/ns/"><d:prop><d:resourcetype/><d:displayname/><cs:getctag/><d:sync-token/><d:current-user-privilege-set/></d:prop></d:propfind>"#.into()
+    r#"<?xml version="1.0"?><d:propfind xmlns:d="DAV:" xmlns:cs="http://calendarserver.org/ns/"><d:prop><d:resourcetype/><d:displayname/><cs:getctag/><d:sync-token/><d:current-user-privilege-set/><d:owner/></d:prop></d:propfind>"#.into()
 }
 pub fn state() -> String {
     r#"<?xml version="1.0"?><d:propfind xmlns:d="DAV:" xmlns:cs="http://calendarserver.org/ns/"><d:prop><cs:getctag/><d:sync-token/></d:prop></d:propfind>"#.into()

@@ -16,9 +16,10 @@ export global WholeListUi {
     in property <bool> narrowed;
 
     // An action on the selection waits for the user's answer: its id, as
-    // the bulk toolbar names it, or "move", "copy" or "label", how many
-    // conversations or messages it acts on, the folder or label it takes
-    // them to, and whether Undo takes it back.
+    // the bulk toolbar names it, or "move", "copy", "label", "labels",
+    // "unlabel", "unlabels" or "unlabel_all", how many conversations or
+    // messages it acts on, the folder it takes them to or the labels they get
+    // or lose, and whether Undo takes it back.
     in-out property <bool> asking;
     in property <string> action;
     in property <int> asked-count;

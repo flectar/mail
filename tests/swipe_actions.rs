@@ -914,10 +914,10 @@ fn swipes_do_nothing_where_their_action_has_no_use() {
     assert_eq!(done(Role::Drafts), "- trash - - - - - -");
     assert_eq!(done(Role::Scheduled), "- trash - - - - - -");
 
-    // Mail with a label can be in the Inbox, mail in a folder can't.
+    // Mail with a label, and mail in a folder of the user's own.
     assert_eq!(done(Role::None), format!("archive {filed}"));
     ui.global::<SwipeSettings>().set_own_folder(true);
-    assert_eq!(done(Role::None), format!("- {filed}"));
+    assert_eq!(done(Role::None), format!("archive {filed}"));
     ui.global::<SwipeSettings>().set_own_folder(false);
 
     // Mail kept on this device.

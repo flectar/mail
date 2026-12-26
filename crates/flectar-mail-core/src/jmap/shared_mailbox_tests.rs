@@ -151,6 +151,7 @@ async fn a_shared_mailbox_brings_its_calendars_and_contacts() {
     .await
     .unwrap();
     config.settings.check_interval = crate::models::CheckInterval::Manual;
+    crate::db::testutil::store_settings(&ctx.db, &config).await;
 
     let mut nudges = ctx.calendars.watch(1).await;
     let (_commands, rx) = mpsc::channel(4);
@@ -162,10 +163,13 @@ async fn a_shared_mailbox_brings_its_calendars_and_contacts() {
         rx,
         settings,
         FolderChecks::default(),
-        ContactRequests {
-            rx: contacts_rx,
-            waiting: Vec::new(),
-        },
+        (
+            ContactRequests {
+                rx: contacts_rx,
+                waiting: Vec::new(),
+            },
+            mpsc::channel::<()>(1).1,
+        ),
     ));
     // The calendar task takes over from the nudge.
     tokio::time::timeout(Duration::from_secs(20), nudges.recv())
@@ -916,7 +920,7 @@ async fn contacts_the_openers_carddav_syncs_stay_there() {
         // Its settings show that the server has them either way.
         assert_eq!(offered_contacts(&ctx).await, [1]);
         ctx.db
-            .write(|conn| repo::carddav::retain_addressbooks(conn, 2, &HashSet::new()))
+            .write(|conn| repo::carddav::retain_addressbooks(conn, 2, &HashSet::new(), &[]))
             .await
             .unwrap();
         assert!(sync_contacts(&ctx, &mock).await);

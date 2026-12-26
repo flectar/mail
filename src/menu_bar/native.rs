@@ -229,14 +229,17 @@ impl Item {
         self.titles.replace(titles);
     }
 
-    fn show(&self, checked: bool, opposite: bool) {
+    fn show(&self, checked: bool, opposite: bool, named: Option<&str>) {
         self.native.setState(if checked {
             NSControlStateValueOn
         } else {
             NSControlStateValueOff
         });
         let titles = self.titles.borrow();
-        let title = &titles[usize::from(opposite && titles[1].length() > 0)];
+        let named = named.map(|named| NSString::from_str(&title(named)));
+        let title = named
+            .as_ref()
+            .unwrap_or(&titles[usize::from(opposite && titles[1].length() > 0)]);
         if !self.native.title().isEqualToString(title) {
             self.native.setTitle(title);
         }
@@ -467,6 +470,9 @@ impl Bar {
         item.show(
             command.as_ref().is_some_and(|command| command.checked),
             command.as_ref().is_some_and(|command| command.opposite),
+            command
+                .as_ref()
+                .and_then(|command| command.title.as_deref()),
         );
         command.is_some()
     }

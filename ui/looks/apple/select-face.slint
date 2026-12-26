@@ -10,6 +10,7 @@ export component SelectFace inherits Rectangle {
     // The content: the chosen value, or the placeholder while there is none.
     in property <string> text;
     in property <bool> has-value;
+    in property <bool> wraps;
     // The state.
     in property <bool> enabled;
     in property <bool> hovered;
@@ -19,6 +20,8 @@ export component SelectFace inherits Rectangle {
     in property <length> press-y;
     in property <bool> focus-visible;
     in property <bool> open;
+    // What the field needs beside its text.
+    out property <length> text-room: Apple.pop-up-text-x + Apple.pop-up-end + 18px;
 
     private property <bool> held: root.pressed || root.open;
 
@@ -48,6 +51,7 @@ export component SelectFace inherits Rectangle {
             color: !root.enabled ? Apple.disabled-label : root.has-value ? AppTheme.heading : AppTheme.placeholder;
             font-size: TypeScale.body;
             vertical-alignment: center;
+            wrap: root.wraps ? word-wrap : no-wrap;
             overflow: elide;
             accessible-role: none;
         }
@@ -70,6 +74,7 @@ export component SelectFace inherits Rectangle {
 export component SelectOptionFace inherits Rectangle {
     // The content.
     in property <string> text;
+    in property <bool> wraps;
     // The state.
     in property <bool> current;
     in property <bool> highlighted;
@@ -103,6 +108,7 @@ export component SelectOptionFace inherits Rectangle {
         color: root.ink;
         font-size: TypeScale.body;
         vertical-alignment: center;
+        wrap: root.wraps ? word-wrap : no-wrap;
         overflow: elide;
         accessible-role: none;
     }

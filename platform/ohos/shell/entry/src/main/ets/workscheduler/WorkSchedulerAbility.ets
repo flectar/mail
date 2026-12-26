@@ -9,10 +9,12 @@ import { notificationManager } from '@kit.NotificationKit';
 import { hilog } from '@kit.PerformanceAnalysisKit';
 import flectar from 'libflectar_mail_ohos.so';
 import { publishNotification, setBadge, withdrawNotifications } from '../common/NotificationPublisher';
+import { systemLanguages } from '../common/SystemLanguages';
 
 const LOG_TAG = 'FlectarOhos';
 
 interface FlectarHeadless {
+  setSystemLanguages?: (languages: string) => void;
   setBridge?: (bridge: HeadlessBridge) => void;
   setNotificationAvailability?: (state: number) => void;
   checkForMail?: (workId: number) => Promise<boolean>;
@@ -79,6 +81,7 @@ export default class WorkSchedulerAbility extends WorkSchedulerExtensionAbility 
         // The window owns the schedule; a check never reschedules itself.
         checksWanted: (): void => {},
       };
+      module.setSystemLanguages?.(systemLanguages());
       module.setBridge?.(bridge);
       module.setNotificationAvailability?.(
         notificationManager.isNotificationEnabledSync() ? 1 : 2);

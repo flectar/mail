@@ -345,6 +345,24 @@ pub(crate) fn set_local_hash(
     Ok(())
 }
 
+/// Forget that this device had the sends in the account that other devices
+/// scheduled, so that [`track`] doesn't upload their deletion once they are
+/// gone here: that would cancel a send on the device where it waits. This
+/// device is the one whose own record it keeps in step.
+pub(crate) fn forget_sends_of_others(conn: &Connection, account_id: i64) -> Result<()> {
+    conn.execute(
+        "DELETE FROM device_sync_local
+         WHERE lower(hex(record_id)) IN (
+             SELECT sync_id FROM synced_sends
+             WHERE account_id = ?1 AND origin NOT IN (
+                 SELECT lower(hex(own.record_id)) FROM device_sync_local own
+                 JOIN device_sync_mirror m ON m.record_id = own.record_id
+                 WHERE m.collection = 'device'))",
+        params![account_id],
+    )?;
+    Ok(())
+}
+
 /// The server's version of one record, if it has one.
 /// When the server's version of a record was written, in ms since the epoch.
 pub(crate) fn mirrored_stamp_ms(conn: &Connection, id: &RecordId) -> Result<Option<i64>> {

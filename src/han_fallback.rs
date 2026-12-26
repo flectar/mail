@@ -310,7 +310,7 @@ fn current_order() -> Vec<HanLanguage> {
         .lock()
         .unwrap_or_else(|error| error.into_inner())
         .clone();
-    let system: Vec<String> = sys_locale::get_locales().collect();
+    let system = crate::platform::system_languages();
     han_order(ui.iter().chain(&system).map(String::as_str))
 }
 

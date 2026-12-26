@@ -360,6 +360,10 @@ drag back from what was pressed in it only in the first half second, and it
 counted that by the application's clock. One that was busy in between got to the
 swipe too late, and the content stayed where it was.
 
+`0033-a-pasted-line-without-its-end.patch` leaves out the line breaks at the ends of
+what is pasted in a `TextInput` of one line. It made a space of each, so that a word
+copied with its line was looked for with a space after it.
+
 `0034-emoji-before-text-fonts.patch` asks the font for emoji before the fonts
 for text for a character that is an emoji by itself or followed by U+FE0F, and
 not for one followed by U+FE0E
@@ -397,8 +401,9 @@ line of a tall text input in view, tells the backend when an input is pressed
 and which part of it shows, lets a list on iOS give at its top, taps nothing
 with a finger that stops a list, takes a swipe by the finger's own times, asks
 the application where the text is that it draws itself, places each end of a
-selection beside its own letter and asks the font for emoji first for an emoji,
-remove the vendored crate, this directory, the three manifest patches, the root workspace exclusion, the `.gitattributes`
+selection beside its own letter, pastes a line without its line break and asks
+the font for emoji first for an emoji, remove the vendored crate, this directory,
+the three manifest patches, the root workspace exclusion, the `.gitattributes`
 entry, the verifier, its CI step, and its paragraph in
 `THIRD_PARTY_NOTICES.md`. Then update the three lockfiles and
 `packaging/flatpak/cargo-sources.json`.

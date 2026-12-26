@@ -20,6 +20,8 @@ pub(crate) struct OpenDrafts {
 struct OpenDraft {
     /// The composers and agent calls that have the draft open.
     holds: usize,
+    /// Those that only keep its files, for whom it isn't open.
+    file_holds: usize,
     /// The staged files that saves replaced while the draft was open.
     replaced: Vec<String>,
 }
@@ -31,12 +33,23 @@ impl OpenDrafts {
             drafts: Arc::clone(self),
             draft_id,
             staging_root,
+            files_only: false,
+        }
+    }
+
+    pub(crate) fn hold_files(self: &Arc<Self>, draft_id: i64, staging_root: PathBuf) -> DraftHold {
+        self.lock().entry(draft_id).or_default().file_holds += 1;
+        DraftHold {
+            drafts: Arc::clone(self),
+            draft_id,
+            staging_root,
+            files_only: true,
         }
     }
 
     /// The files of `replaced` that can go now: all of them, unless someone
-    /// has draft `draft_id` open. Then they stay until the last hold on the
-    /// draft is dropped.
+    /// has draft `draft_id` open or holds its files. Then they stay until the
+    /// last hold on the draft is dropped.
     pub(crate) fn unless_open(&self, draft_id: i64, replaced: Vec<String>) -> Vec<String> {
         match self.lock().get_mut(&draft_id) {
             Some(open) => {
@@ -47,9 +60,12 @@ impl OpenDrafts {
         }
     }
 
-    /// Whether someone has draft `draft_id` open.
+    /// Whether someone has draft `draft_id` open. A hold on its files alone
+    /// doesn't count.
     pub(crate) fn is_open(&self, draft_id: i64) -> bool {
-        self.lock().contains_key(&draft_id)
+        self.lock()
+            .get(&draft_id)
+            .is_some_and(|draft| draft.holds > 0)
     }
 
     fn lock(&self) -> MutexGuard<'_, HashMap<i64, OpenDraft>> {
@@ -59,13 +75,14 @@ impl OpenDrafts {
     }
 }
 
-/// A saved draft that a composer or an agent's call has open, until this is
-/// dropped.
-#[must_use = "the draft is open only while its hold lives"]
+/// A saved draft that a composer or an agent's call has open, or whose files
+/// are kept, until this is dropped.
+#[must_use = "the draft is held only while its hold lives"]
 pub struct DraftHold {
     drafts: Arc<OpenDrafts>,
     draft_id: i64,
     staging_root: PathBuf,
+    files_only: bool,
 }
 
 impl Drop for DraftHold {
@@ -75,8 +92,12 @@ impl Drop for DraftHold {
             let Some(open) = drafts.get_mut(&self.draft_id) else {
                 return;
             };
-            open.holds -= 1;
-            if open.holds > 0 {
+            if self.files_only {
+                open.file_holds -= 1;
+            } else {
+                open.holds -= 1;
+            }
+            if open.holds > 0 || open.file_holds > 0 {
                 return;
             }
             drafts
@@ -98,6 +119,14 @@ impl Core {
     pub fn hold_draft(&self, draft_id: i64) -> DraftHold {
         self.open_drafts
             .hold(draft_id, self.paths.draft_attachments_dir())
+    }
+
+    /// Keeps the files that saves replace in draft `draft_id` until the hold
+    /// is dropped, as Undo gives them back. The draft doesn't count as open,
+    /// so its send can end meanwhile.
+    pub fn hold_draft_files(&self, draft_id: i64) -> DraftHold {
+        self.open_drafts
+            .hold_files(draft_id, self.paths.draft_attachments_dir())
     }
 }
 
@@ -136,6 +165,39 @@ mod tests {
         // The draft is no longer open, so the next files go at once.
         let third = staged(&root, "third");
         assert_eq!(drafts.unless_open(7, vec![third.clone()]), [third]);
+    }
+
+    #[test]
+    fn a_hold_on_the_files_keeps_them_without_opening_the_draft() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().to_path_buf();
+        for files_go_last in [true, false] {
+            let drafts = Arc::new(OpenDrafts::default());
+            let replaced = staged(&root, "replaced");
+            let composer = drafts.hold(7, root.clone());
+            let files = drafts.hold_files(7, root.clone());
+            assert!(drafts.is_open(7));
+            assert!(drafts.unless_open(7, vec![replaced.clone()]).is_empty());
+            let last = if files_go_last {
+                drop(composer);
+                files
+            } else {
+                drop(files);
+                composer
+            };
+            assert_eq!(drafts.is_open(7), !files_go_last);
+            assert!(Path::new(&replaced).exists());
+            drop(last);
+            assert!(!drafts.is_open(7));
+            assert!(!Path::new(&replaced).exists());
+        }
+        // With nobody else there, files replaced from then on stay too.
+        let drafts = Arc::new(OpenDrafts::default());
+        let replaced = staged(&root, "replaced");
+        let _files = drafts.hold_files(7, root.clone());
+        assert!(!drafts.is_open(7));
+        assert!(drafts.unless_open(7, vec![replaced.clone()]).is_empty());
+        assert!(Path::new(&replaced).exists());
     }
 
     #[test]

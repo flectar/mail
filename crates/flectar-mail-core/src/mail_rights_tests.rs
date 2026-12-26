@@ -163,7 +163,7 @@ async fn mail_of_a_share_stays_where_its_owner_shares_no_other_folder() {
     };
     // An account of the user's own could have an Archive.
     let own = archive().await;
-    assert!(matches!(own, Err(CoreError::NotFound(_))), "{own:?}");
+    assert!(matches!(own, Err(CoreError::NoArchive(_))), "{own:?}");
 
     let shared = "UPDATE accounts SET settings_json = json_set(settings_json,
                       '$.connection.oauthLoginEmail', 'me@example.org')";
@@ -259,7 +259,8 @@ async fn a_label_the_server_never_hears_of_goes_on_any_mail() {
         let found = core.messages_with_label(vec![shared], label).await.unwrap();
         assert_eq!(found, labeled);
     }
-    assert!(queued(&core).await.is_empty());
+    // It is kept for Undo.
+    assert_eq!(queued(&core).await, ["add_label"]);
 }
 
 /// Labeling and copying ask nothing of mail that is so already.

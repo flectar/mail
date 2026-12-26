@@ -43,7 +43,8 @@ pub fn trust_server() {
 pub struct Draft {
     /// The id of its message, which each save replaces with a new one.
     message: String,
-    /// The id of its thread.
+    /// The id of its thread: its own id, or the thread of the message that a
+    /// reply answers.
     thread: String,
     pub mime: String,
     pub labels: BTreeSet<String>,
@@ -55,12 +56,12 @@ impl Draft {
     }
 }
 
-/// The drafts on Gmail, and the messages sent from them, by id, which is also
-/// the id of their thread, with the replies that came in; the drafts that
-/// changed, in order; the changes the account asked for; each request, as its
-/// method and target; a draft that another app discards right after the
-/// account next reads it; and how many changes a page of the history holds,
-/// when not all of them.
+/// The drafts on Gmail, the messages sent from them and the mail delivered to
+/// the Inbox, by id, which is also the id of their thread unless a reply put
+/// them in another one; the threads that changed, in order; the changes the
+/// account asked for; each request, as its method and target; a draft that
+/// another app discards right after the account next reads it; and how many
+/// changes a page of the history holds, when not all of them.
 #[derive(Default)]
 pub struct Gmail {
     pub drafts: BTreeMap<String, Draft>,
@@ -87,9 +88,25 @@ pub struct Gmail {
     pub user_labels: Vec<&'static str>,
     /// Signal when the next draft upload arrives and wait for permission to finish it.
     pub hold_upload: Option<(oneshot::Sender<()>, oneshot::Receiver<()>)>,
+    /// A thread whose next read in the full format gets its answer as the
+    /// thread is at that time, but only after the test releases it: a slow
+    /// answer of Gmail.
+    pub held: Option<Held>,
+    /// The next change whose path ends like this is made at once, but its
+    /// answer comes late: signal that it is made and wait for permission.
+    pub late_answer: Option<(&'static str, oneshot::Sender<()>, oneshot::Receiver<()>)>,
+    /// Requests whose path has this part find nothing.
+    pub gone: Option<&'static str>,
     /// Signal when the next read of the history arrives and wait for
     /// permission to answer it.
     pub hold_history: Option<(oneshot::Sender<()>, oneshot::Receiver<()>)>,
+}
+
+/// See [`Gmail::held`]. Only some tests hold a read.
+#[allow(dead_code)]
+pub struct Held {
+    pub thread: String,
+    pub release: Arc<tokio::sync::Notify>,
 }
 
 impl Gmail {
@@ -97,15 +114,22 @@ impl Gmail {
     /// a new one. Google doesn't say whether the new message stays in Trash,
     /// so here it does.
     pub fn write(&mut self, id: &str, mime: &str) {
+        let old = self.drafts.get(id);
+        let thread = old.map_or(id, |draft| &draft.thread).to_owned();
+        self.write_in(id, &thread, mime);
+    }
+
+    /// Write draft `id` in thread `thread`.
+    fn write_in(&mut self, id: &str, thread: &str, mime: &str) {
         let mut labels = BTreeSet::from(["DRAFT".to_owned()]);
         let old = self.drafts.get(id);
         if old.is_some_and(|draft| draft.labels.contains("TRASH")) {
             labels.insert("TRASH".to_owned());
         }
-        self.history.push(id.to_owned());
+        self.history.push(thread.to_owned());
         let draft = Draft {
             message: format!("{id}-{}", self.history.len()),
-            thread: id.to_owned(),
+            thread: thread.to_owned(),
             mime: mime.to_owned(),
             labels,
         };
@@ -115,7 +139,7 @@ impl Gmail {
     /// Reply `id` comes into the Inbox, in the thread of draft `thread`.
     #[allow(dead_code)] // Not every test that uses this module gets one.
     pub fn receive(&mut self, id: &str, thread: &str, mime: &str) {
-        self.history.push(id.to_owned());
+        self.history.push(thread.to_owned());
         let reply = Draft {
             message: format!("{id}-received"),
             thread: thread.to_owned(),
@@ -208,6 +232,23 @@ impl Gmail {
         })
     }
 
+    /// If a message is in thread `thread`.
+    fn has_thread(&self, thread: &str) -> bool {
+        self.drafts.values().any(|draft| draft.thread == thread)
+    }
+
+    /// The release of the read of `target`, when the test holds it, as
+    /// [`Gmail::held`] says.
+    fn hold(&mut self, method: &str, target: &str) -> Option<Arc<tokio::sync::Notify>> {
+        let (path, query) = target.split_once('?')?;
+        let thread = path.strip_prefix("/gmail/v1/users/me/threads/")?;
+        if method != "GET" || query.contains("format=metadata") {
+            return None;
+        }
+        let held = self.held.take_if(|held| held.thread == thread)?;
+        Some(held.release)
+    }
+
     fn history_id(&self) -> String {
         (FIRST_HISTORY_ID + self.history.len()).to_string()
     }
@@ -263,6 +304,9 @@ impl Gmail {
             (method, parts.as_slice()),
             ("POST", ["drafts"]) | ("PUT", ["drafts", _])
         );
+        if self.gone.is_some_and(|part| path.contains(part)) {
+            return missing;
+        }
         if draft_write != upload.is_some() || (draft_write && query != "uploadType=multipart") {
             return missing;
         }
@@ -277,7 +321,7 @@ impl Gmail {
             ["drafts", "send"] => String::new(),
             // A draft that went out is a draft no more.
             ["drafts", id] if !self.drafts.get(*id).is_some_and(Draft::unsent) => return missing,
-            ["threads", id] if !self.drafts.contains_key(*id) => return missing,
+            ["threads", id] if !self.has_thread(id) => return missing,
             ["threads" | "drafts", id] => (*id).to_owned(),
             _ => String::new(),
         };
@@ -352,15 +396,17 @@ impl Gmail {
             }),
             ("GET", ["drafts", _]) => {
                 let found = &self.drafts[&draft];
-                let message = json!({"id": found.message, "threadId": found.thread, "labelIds": found.labels});
+                let message = json!({
+                    "id": found.message, "threadId": found.thread, "labelIds": found.labels,
+                });
                 if self.discarding.take_if(|id| *id == draft).is_some() {
-                    self.drafts.remove(&draft);
-                    self.history.push(draft.clone());
+                    let thread = self.drafts.remove(&draft).unwrap().thread;
+                    self.history.push(thread);
                 }
                 json!({"id": draft, "message": message})
             }
             ("POST", ["drafts"]) | ("PUT", ["drafts", _]) => {
-                let Some(mime) = draft_mime(content_type, body) else {
+                let Some((metadata, mime)) = draft_parts(content_type, body) else {
                     return (
                         400,
                         json!({"error": {"code": 400, "message": "Invalid draft upload"}}),
@@ -371,12 +417,23 @@ impl Gmail {
                     _ => ("create", self.new_id(mime)),
                 };
                 self.calls.push(format!("{call} {id}"));
-                self.write(&id, mime);
+                // A new draft joins the thread it names, as a reply does.
+                let thread = metadata["message"]["threadId"].as_str();
+                match thread.filter(|thread| call == "create" && self.has_thread(thread)) {
+                    Some(thread) => self.write_in(&id, thread, mime),
+                    None => self.write(&id, mime),
+                }
                 let draft = &self.drafts[&id];
                 json!({
                     "id": id,
-                    "message": {"id": draft.message, "threadId": id, "labelIds": draft.labels},
+                    "message": {
+                        "id": draft.message, "threadId": draft.thread, "labelIds": draft.labels,
+                    },
                 })
+            }
+            ("DELETE", ["drafts", _]) => {
+                self.delete(&draft);
+                Value::Null
             }
             // drafts.send sends a draft as a new message. Google doesn't say
             // whether one in Trash leaves its sent copy there, so here it does.
@@ -389,9 +446,11 @@ impl Gmail {
                 draft.message = format!("{id}-sent");
                 draft.labels.remove("DRAFT");
                 draft.labels.insert("SENT".to_owned());
-                let sent = json!({"id": draft.message, "threadId": id, "labelIds": draft.labels});
+                let sent = json!({
+                    "id": draft.message, "threadId": draft.thread, "labelIds": draft.labels,
+                });
+                self.history.push(draft.thread.clone());
                 self.calls.push(format!("send {id}"));
-                self.history.push(id);
                 sent
             }
             // A page token is the place in the history where its page
@@ -581,7 +640,7 @@ impl Gmail {
         if !record.is_empty() {
             self.records.insert(self.history.len(), record.into());
         }
-        self.history.push(id.to_owned());
+        self.history.push(draft.thread.clone());
     }
 }
 
@@ -663,8 +722,9 @@ fn part(mail: &Message, id: u32, part_id: &str, files: &mut Vec<(String, Vec<u8>
     value
 }
 
-/// Remove only the multipart framing, including the CRLF before the closing boundary.
-fn draft_mime<'a>(content_type: &str, body: &'a str) -> Option<&'a str> {
+/// The metadata and the MIME of a draft upload. Remove only the multipart
+/// framing, including the CRLF before the closing boundary.
+fn draft_parts<'a>(content_type: &str, body: &'a str) -> Option<(Value, &'a str)> {
     let mut parts = content_type.split(';');
     if parts.next()?.trim() != "multipart/related" {
         return None;
@@ -682,7 +742,8 @@ fn draft_mime<'a>(content_type: &str, body: &'a str) -> Option<&'a str> {
     if metadata["message"].get("raw").is_some() {
         return None;
     }
-    mime.strip_suffix(&format!("\r\n--{boundary}--\r\n"))
+    let mime = mime.strip_suffix(&format!("\r\n--{boundary}--\r\n"))?;
+    Some((metadata, mime))
 }
 
 /// The lines of an HTTP head, without the blank one, and its body.
@@ -757,10 +818,24 @@ async fn serve(
             .filter_map(|line| line.split_once(':'))
             .find(|(name, _)| name.eq_ignore_ascii_case("content-type"))
             .map_or("", |(_, value)| value.trim());
-        let (status, answer) = gmail
-            .lock()
-            .unwrap()
-            .answer(method, target, content_type, &body);
+        let (answer, held, late) = {
+            let mut gmail = gmail.lock().unwrap();
+            let held = gmail.hold(method, target);
+            let path = target.split('?').next().unwrap();
+            let late = gmail
+                .late_answer
+                .take_if(|(end, ..)| method != "GET" && path.ends_with(*end));
+            let answer = gmail.answer(method, target, content_type, &body);
+            (answer, held, late)
+        };
+        if let Some(release) = held {
+            release.notified().await;
+        }
+        if let Some((_, made, resume)) = late {
+            let _ = made.send(());
+            let _ = resume.await;
+        }
+        let (status, answer) = answer;
         (status, "application/json", answer.to_string())
     };
     let head = format!(

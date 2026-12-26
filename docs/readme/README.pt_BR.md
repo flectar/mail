@@ -161,6 +161,35 @@ Os gráficos comparam nove clientes de e-mail no mesmo computador Linux e com a 
 
 ### Comparação com outros clientes
 
+Os gráficos acima comparam a memória e a velocidade. Esta tabela compara os recursos com os do Thunderbird 162, do Evolution 3.62, do Geary 51 e do Mailspring 2.0.3, em dezembro de 2026. Os cinco têm código aberto, funcionam no Linux e aceitam IMAP.
+
+| Recurso | Flectar&nbsp;Mail | Thunderbird | Evolution | Geary | Mailspring |
+| --- | :-: | :-: | :-: | :-: | :-: |
+| Windows e macOS | ✅ | ✅ | ❌ | ❌ | ✅ |
+| Android | ✅ | ✅ | ❌ | ❌ | ❌ |
+| iPhone e iPad | ✅¹ | ❌ | ❌ | ❌ | ❌ |
+| Sincronização criptografada de contas e configurações | ✅² | ❌ | ❌ | ❌ | ❌ |
+| Funciona sem motor de navegador | ✅ | ❌ | ❌ | ❌ | ❌ |
+| Calendário e catálogo de endereços | ✅ | ✅ | ✅ | ❌ | ✅ |
+| Tarefas | ❌ | ✅ | ✅ | ❌ | ❌ |
+| Caixa de entrada unificada | ✅ | ✅ | ✅³ | ❌ | ✅ |
+| Adiar mensagens | ✅ | 🧩 | ❌ | ❌ | ✅⁴ |
+| Agendar envio | ✅ | 🧩 | ❌ | ❌ | ✅⁴ |
+| Microsoft 365 | ✅ | ✅ | ✅ | ❌ | ✅ |
+| Exchange Server | ❌ | ✅ | ✅ | ❌ | ❌ |
+| POP3 | ✅ | ✅ | ✅ | ❌ | ❌ |
+| JMAP | ✅ | ❌ | ❌ | ❌ | ❌ |
+| OpenPGP | ✅⁵ | ✅ | ✅ | ❌ | ❌ |
+| S/MIME | ❌ | ✅ | ✅ | ❌ | ❌ |
+| Imagens remotas bloqueadas por padrão | ✅ | ✅ | ✅ | ✅ | ❌ |
+| Estilos nativos no Windows e no macOS (WinUI, AppKit) | ✅⁶ | ❌ | ❌ | ❌ | ❌ |
+| Extensões | ❌ | ✅ | ✅ | ❌ | ✅ |
+| Versão estável | ❌ | ✅ | ✅ | ✅ | ✅ |
+
+🧩 Com uma extensão. ¹ Via sideloading. ² O [Flectar Mail Sync](../features.md#flectar-mail-sync), um extra pago com teste grátis, também sincroniza assinaturas, mensagens adiadas e envios agendados. ³ Como uma pasta de pesquisa que você cria. ⁴ Sem o Pro, até 15 mensagens adiadas e 5 envios agendados por semana. ⁵ No desktop. ⁶ Escolhidos nas configurações, também no iOS e no Android ([imagens](#-estilos)).
+
+Esta outra tabela mostra como alguns clientes são feitos e como renderizam os e-mails.
+
 | Cliente de e-mail | Interface | Renderiza e-mails com | Plataformas |
 | --- | --- | --- | --- |
 | **Flectar Mail** | Aplicativo nativo em Rust | Blitz, um renderizador HTML/CSS em Rust; sem WebView | Windows, macOS, Linux, Android, iOS (via sideloading) |
@@ -399,6 +428,7 @@ O Flectar Mail está em desenvolvimento e ainda não é estável. As versões de
 
 <p>
   <a href="https://play.google.com/store/apps/details?id=com.flectar.mail"><img src="../../resources/badges/google-play-pt-br.svg" height="56" alt="Disponível no Google Play"></a>
+  <a href="https://snapcraft.io/flectar-mail"><img src="../../resources/badges/snap-store-pt-br.svg" height="56" alt="Disponível na Snap Store"></a>
 </p>
 
 > [!WARNING]
@@ -406,7 +436,7 @@ O Flectar Mail está em desenvolvimento e ainda não é estável. As versões de
 
 | Plataforma | Download | Observações |
 | --- | --- | --- |
-| Linux x64 e arm64 | AppImage, `.deb` para Debian/Ubuntu, `.rpm` para Fedora/openSUSE/RHEL 10 ou pacote Flatpak | Requer um chaveiro compatível com o Secret Service. O Flatpak é uma versão de teste para instalação manual e ainda não está no Flathub. |
+| Linux x64 e arm64 | AppImage, `.deb` para Debian/Ubuntu, `.rpm` para Fedora/openSUSE/RHEL 10, pacote Flatpak ou o [snap](https://snapcraft.io/flectar-mail) | Requer um chaveiro compatível com o Secret Service. O Flatpak é uma versão de teste para instalação manual e ainda não está no Flathub. |
 | Windows x64 e arm64 | Instalador `.exe` ou ZIP | Versões de teste não assinadas |
 | macOS 14+ (Apple silicon ou Intel) | DMG ou ZIP do aplicativo | Assinado com Developer ID e notarizado pela Apple |
 | Android 8.0+ (arm64) | [Google Play](https://play.google.com/store/apps/details?id=com.flectar.mail) ou APK assinado | Versões de teste, versões estáveis e o Google Play compartilham uma identidade de aplicativo. |
