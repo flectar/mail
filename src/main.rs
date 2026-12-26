@@ -10284,7 +10284,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
         if let Some(renderer) = idle_renderer.upgrade()
             && let Ok(mut renderer) = renderer.try_borrow_mut()
         {
-            renderer.release_paint_buffers();
+            renderer.release_painter();
         }
         #[cfg(desktop)]
         {
