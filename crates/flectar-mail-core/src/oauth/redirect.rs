@@ -128,12 +128,37 @@ impl OAuthRedirectGuard {
     }
 }
 
-/// The provider's `error` in its redirect. The window looks for the code at the
+/// What a provider's redirect calls its errors, in RFC 6749 (section 4.1.2.1)
+/// and OpenID Connect Core (section 3.1.2.6), and Google's own two.
+const ERRORS: &[&str] = &[
+    "invalid_request",
+    "unauthorized_client",
+    "access_denied",
+    "unsupported_response_type",
+    "invalid_scope",
+    "server_error",
+    "temporarily_unavailable",
+    "interaction_required",
+    "login_required",
+    "account_selection_required",
+    "consent_required",
+    "invalid_request_uri",
+    "invalid_request_object",
+    "request_not_supported",
+    "request_uri_not_supported",
+    "registration_not_supported",
+    "admin_policy_enforced",
+    "org_internal",
+];
+
+/// The provider's `error` in its redirect, by name only where it is a known
+/// one: an address can hold any words. The window looks for the code at the
 /// end, so it stays there.
 pub(super) fn refused(error: &str) -> CoreError {
     CoreError::Auth(match error {
         "access_denied" => format!("access wasn't allowed on the sign-in page: {error}"),
-        _ => format!("oauth error: {error}"),
+        error if ERRORS.contains(&error) => format!("oauth error: {error}"),
+        _ => "the sign-in page returned an error".to_owned(),
     })
 }
 
@@ -343,6 +368,30 @@ mod tests {
             parse_redirect_uri("com.flectar.mail.oauth://callback?error=access_denied&state=ok")
                 .is_err()
         );
+    }
+
+    #[test]
+    fn only_known_errors_are_named() {
+        assert_eq!(
+            refused("admin_policy_enforced").to_string(),
+            "auth failed: oauth error: admin_policy_enforced"
+        );
+        assert!(
+            refused("access_denied")
+                .to_string()
+                .ends_with("access_denied")
+        );
+        for error in [
+            "",
+            "Access_Denied",
+            "server_error\nCall us",
+            &"a".repeat(8000),
+        ] {
+            assert_eq!(
+                refused(error).to_string(),
+                "auth failed: the sign-in page returned an error"
+            );
+        }
     }
 
     #[test]
