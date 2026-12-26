@@ -2487,22 +2487,44 @@ impl Listed {
                 || repo::actions::has_pending_remote_creation(conn, id)?,
         )
     }
+
+    /// Whether a list with the messages `ids`, asked for beside other work,
+    /// is older than what is here of the conversation `provider_thread_id`.
+    fn is_behind(
+        &self,
+        conn: &rusqlite::Connection,
+        account_id: i64,
+        provider_thread_id: &str,
+        ids: &HashSet<String>,
+    ) -> Result<bool> {
+        if !matches!(self, Self::WholeSince(_)) {
+            return Ok(false);
+        }
+        for (id, gm_msgid) in messages_of(conn, account_id, provider_thread_id)? {
+            let missing = match gm_msgid {
+                Some(gm_msgid) => !ids.contains(&gm_msgid) && self.keeps(conn, id, &gm_msgid)?,
+                None => repo::actions::has_pending_remote_creation(conn, id)?,
+            };
+            if missing {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
 }
 
-/// The messages here of Gmail's conversation `provider_thread_id` that it has
-/// too, with their ids there.
+/// The messages here of Gmail's conversation `provider_thread_id`, with their
+/// ids there. A draft that wasn't uploaded yet has none.
 fn messages_of(
     conn: &rusqlite::Connection,
     account_id: i64,
     provider_thread_id: &str,
-) -> Result<Vec<(i64, String)>> {
+) -> Result<Vec<(i64, Option<String>)>> {
     let Some(thread_id) = repo::threads::by_gm_thrid(conn, account_id, provider_thread_id)? else {
         return Ok(Vec::new());
     };
-    let mut stmt = conn.prepare(
-        "SELECT id, gm_msgid FROM messages
-         WHERE account_id = ?1 AND thread_id = ?2 AND gm_msgid IS NOT NULL",
-    )?;
+    let mut stmt =
+        conn.prepare("SELECT id, gm_msgid FROM messages WHERE account_id = ?1 AND thread_id = ?2")?;
     let rows = stmt.query_map(params![account_id, thread_id], |row| {
         Ok((row.get(0)?, row.get(1)?))
     })?;
@@ -2561,18 +2583,30 @@ async fn store_resources(
             let mut outcome = StoreOutcome::default();
             let mut complete_by_thread = HashMap::<String, HashSet<String>>::new();
             let mut old_threads = Vec::<i64>::new();
-
-            for resource in parsed {
+            for resource in &parsed {
                 complete_by_thread
                     .entry(resource.thread_id.clone())
                     .or_default()
                     .insert(resource.provider_id.clone());
+            }
+            let mut behind = HashSet::new();
+            for (provider_thread_id, ids) in &complete_by_thread {
+                if listed.is_behind(&tx, account_id, provider_thread_id, ids)? {
+                    behind.insert(provider_thread_id.clone());
+                }
+            }
+
+            for resource in parsed {
                 let existing = repo::messages::by_gm_msgid(&tx, account_id, &resource.provider_id)?;
                 // It was here before Gmail was asked and isn't any more: it
-                // was replaced, sent or deleted meanwhile.
+                // was replaced, sent or deleted meanwhile. An unknown draft in
+                // a list that is behind can be a version of one that is here.
+                // The history tells the next pass of it if it is another.
                 if existing.is_none()
                     && matches!(&listed, Listed::WholeSince(before)
-                        if before.contains(&resource.provider_id))
+                        if before.contains(&resource.provider_id)
+                            || (behind.contains(&resource.thread_id)
+                                && resource.labels.iter().any(|label| label == "DRAFT")))
                 {
                     outcome.left_out.insert(resource.provider_id);
                     continue;
@@ -2847,7 +2881,10 @@ async fn store_resources(
             if !matches!(listed, Listed::Part) {
                 for (provider_thread_id, ids) in &complete_by_thread {
                     for (id, gm_msgid) in messages_of(&tx, account_id, provider_thread_id)? {
-                        if !ids.contains(&gm_msgid) && !listed.keeps(&tx, id, &gm_msgid)? {
+                        if let Some(gm_msgid) = gm_msgid
+                            && !ids.contains(&gm_msgid)
+                            && !listed.keeps(&tx, id, &gm_msgid)?
+                        {
                             repo::messages::delete(&tx, id)?;
                         }
                     }
@@ -2897,7 +2934,9 @@ async fn remove_provider_thread(
                 return Ok(Vec::new());
             };
             for (id, gm_msgid) in messages_of(&tx, account_id, &provider_thread_id)? {
-                if !Listed::Whole.keeps(&tx, id, &gm_msgid)? {
+                if let Some(gm_msgid) = gm_msgid
+                    && !Listed::Whole.keeps(&tx, id, &gm_msgid)?
+                {
                     repo::messages::delete(&tx, id)?;
                 }
             }
@@ -2967,19 +3006,60 @@ async fn sync_draft_map_at(
 ) -> Result<()> {
     let drafts = api.list_drafts_at(base).await?;
     let account_id = config.id;
-    ctx.db
+    let changed = ctx
+        .db
         .write(move |conn| {
-            conn.execute(
+            let tx = conn.transaction()?;
+            let waiting = drafts_waiting(&tx, account_id)?;
+            tx.execute(
                 "UPDATE messages SET gmail_draft_id = NULL
                  WHERE account_id = ?1 AND is_draft = 1 AND gm_msgid IS NOT NULL",
                 params![account_id],
             )?;
+            let mut changed = BTreeSet::new();
             for (draft_id, message_id) in drafts {
-                repo::gmail::set_draft_ids(conn, account_id, &message_id, &draft_id)?;
+                // Another app can have changed the draft since. What waits
+                // here goes into the same draft, not into a second one.
+                if let Some(id) = waiting.get(&draft_id) {
+                    changed.extend(take_doubles(&tx, *id, &message_id)?);
+                    tx.execute(
+                        "UPDATE messages SET gmail_draft_id = ?2 WHERE id = ?1",
+                        params![id, draft_id],
+                    )?;
+                } else {
+                    repo::gmail::set_draft_ids(&tx, account_id, &message_id, &draft_id)?;
+                }
             }
-            Ok(())
+            tx.commit()?;
+            Ok(Vec::from_iter(changed))
         })
-        .await
+        .await?;
+    if !changed.is_empty() {
+        ctx.bus.emit(CoreEvent::MailUpdated {
+            thread_ids: changed,
+        });
+    }
+    Ok(())
+}
+
+/// The account's drafts with a save or a send waiting, by their draft ids.
+fn drafts_waiting(conn: &rusqlite::Connection, account_id: i64) -> Result<HashMap<String, i64>> {
+    let drafts = conn
+        .prepare(
+            "SELECT gmail_draft_id, id FROM messages
+             WHERE is_draft = 1 AND gmail_draft_id IS NOT NULL AND id IN (
+               SELECT message_id FROM pending_actions
+               WHERE account_id = ?1 AND state IN ('pending','inflight'))",
+        )?
+        .query_map(params![account_id], |row| Ok((row.get(0)?, row.get(1)?)))?
+        .collect::<rusqlite::Result<Vec<(String, i64)>>>()?;
+    let mut waiting = HashMap::new();
+    for (draft_id, id) in drafts {
+        if repo::actions::has_pending_remote_creation(conn, id)? {
+            waiting.insert(draft_id, id);
+        }
+    }
+    Ok(waiting)
 }
 
 fn part_headers(part: &Value) -> BTreeMap<String, String> {
@@ -3676,7 +3756,7 @@ async fn hydrate_thread(
         .read(move |conn| messages_of(conn, account_id, &thread_id))
         .await?
         .into_iter()
-        .map(|(_, gm_msgid)| gm_msgid)
+        .filter_map(|(_, gm_msgid)| gm_msgid)
         .collect();
     let mut thread = api.thread(provider_thread_id, true).await?;
     let resources = thread
@@ -4647,10 +4727,10 @@ async fn agent_draft_replaced(
     }
 }
 
-/// Take away the other messages with the id `gm_msgid` on Gmail, which
-/// `message_id` has now: the reader can store a draft or a sent message from
-/// Gmail before the answer to its own upload comes. Returns their
-/// conversations.
+/// Take away the other messages with the id `gm_msgid` on Gmail, which the
+/// message `message_id` stands for: the reader can store a draft or a sent
+/// message from Gmail before the answer to its own upload comes, and a pass
+/// the version another app made of a draft. Returns their conversations.
 fn take_doubles(
     conn: &rusqlite::Connection,
     message_id: i64,
