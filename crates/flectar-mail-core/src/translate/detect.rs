@@ -443,7 +443,7 @@ pub(crate) fn primary(tag: &str) -> String {
 pub(crate) fn right_to_left(tag: &str) -> bool {
     matches!(
         primary(tag).as_str(),
-        "ar" | "he" | "fa" | "ur" | "yi" | "ps" | "sd" | "ug" | "dv" | "ckb"
+        "ar" | "he" | "fa" | "ur" | "yi" | "ps" | "sd" | "ug" | "dv" | "ckb" | "ks" | "prs"
     )
 }
 

@@ -44,6 +44,35 @@ pub(super) struct Part {
     before: Option<char>,
 }
 
+impl Part {
+    /// Whether it has something a reader would miss the translation of. An
+    /// address, a file name or an order number is the same in every
+    /// language, so a service may well leave it out.
+    fn has_prose(&self) -> bool {
+        let mut text = String::with_capacity(self.text.len());
+        for item in items(&self.text) {
+            match item.what {
+                What::Char(c) => text.push(c),
+                What::Kept => text.push(' '),
+                What::Open(_) | What::Close(_) => {}
+            }
+        }
+        text.split_whitespace()
+            .any(|word| word.chars().any(char::is_alphabetic) && !same_everywhere(word))
+    }
+}
+
+/// An address, a file or domain name, or letters mixed with digits. Only
+/// ASCII, as a script without spaces has whole sentences in one word.
+fn same_everywhere(word: &str) -> bool {
+    let word = word.trim_matches(|c: char| !c.is_alphanumeric());
+    word.is_ascii()
+        && (word.contains("://")
+            || word.contains(['@', '_'])
+            || word.contains(|c: char| c.is_ascii_digit())
+            || word.split('.').count() > 1 && word.split('.').all(|part| !part.is_empty()))
+}
+
 /// The parts of the pieces worth sending, each at most `limit` long.
 pub(super) fn split(pieces: &[Piece], limit: usize, measure: Measure) -> Vec<Part> {
     let mut parts = Vec::new();
@@ -53,6 +82,17 @@ pub(super) fn split(pieces: &[Piece], limit: usize, measure: Measure) -> Vec<Par
         }
     }
     parts
+}
+
+/// Which of `count` pieces lack the translation of a part with words in it.
+pub(super) fn left_out(count: usize, parts: &[Part], translated: &[String]) -> Vec<bool> {
+    let mut out = vec![false; count];
+    for (part, text) in parts.iter().zip(translated) {
+        if text.trim().is_empty() && part.has_prose() {
+            out[part.piece] = true;
+        }
+    }
+    out
 }
 
 /// The translation of each of `count` pieces from those of their `parts`, or

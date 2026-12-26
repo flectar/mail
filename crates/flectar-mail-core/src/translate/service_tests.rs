@@ -14,6 +14,20 @@ fn pieces(texts: &[&str]) -> Vec<Piece> {
         .collect()
 }
 
+impl Service {
+    /// A translation nothing is there of yet.
+    async fn translate(
+        &self,
+        pieces: &[Piece],
+        target: &str,
+        target_name: &str,
+        context: &str,
+    ) -> Result<Translated, TranslationError> {
+        self.translate_rest(pieces, target, target_name, context, &Progress::default())
+            .await
+    }
+}
+
 #[test]
 fn free_keys_go_to_the_free_api() {
     let Service::DeepL { base, .. } = Service::deepl("abc:fx".into()) else {
@@ -320,6 +334,483 @@ async fn a_model_server_without_json_mode_is_asked_without_it() {
     assert!(!requests[1].headers.contains_key("authorization"));
 }
 
+/// Missing pieces are retried in halves instead of the same batch again,
+/// so a model that answers only two entries per request still makes
+/// progress in a bounded number of requests.
+#[tokio::test]
+async fn missing_pieces_are_tried_again_in_halves() {
+    let (origin, requests) = server(|_, request| {
+        let body = request.json();
+        let user: Value =
+            serde_json::from_str(body["messages"][1]["content"].as_str().unwrap()).unwrap();
+        let texts = user["texts"].as_array().unwrap();
+        // Always answer only the first two ids asked for.
+        let answer: Vec<Value> = texts
+            .iter()
+            .take(2)
+            .map(|item| json!({ "id": item["id"], "text": item["text"].as_str().unwrap().to_uppercase() }))
+            .collect();
+        ok(json!({ "choices": [{ "message": { "content": json!({ "texts": answer }).to_string() } }] }))
+    })
+    .await;
+    let service = Service::Model {
+        url: origin,
+        model: "small".into(),
+        key: String::new(),
+    };
+    let words = [
+        "One", "Two", "Three", "Four", "Five", "Six", "Seven", "Eight",
+    ];
+    let out = service
+        .translate(&pieces(&words), "en", "English", "")
+        .await
+        .unwrap();
+    assert_eq!(
+        out.texts,
+        [
+            "ONE", "TWO", "THREE", "FOUR", "FIVE", "SIX", "SEVEN", "EIGHT"
+        ]
+    );
+    // 8 at once, then 4, 2, 1: at most seven requests for eight pieces
+    // (the exact split order is a stack, but no request repeats a whole
+    // group that just came back short).
+    let requests = requests.lock().unwrap();
+    let sizes: Vec<usize> = requests
+        .iter()
+        .map(|request| {
+            let user: Value =
+                serde_json::from_str(request.json()["messages"][1]["content"].as_str().unwrap())
+                    .unwrap();
+            user["texts"].as_array().unwrap().len()
+        })
+        .collect();
+    assert_eq!(sizes[0], 8);
+    assert!(sizes.iter().skip(1).all(|&n| n <= 4), "{sizes:?}");
+    assert!(requests.len() <= 8, "{sizes:?}");
+}
+
+/// A model that closes the texts array after the first entry, as
+/// IndexTranslate-2B on index-translate.bilibili.com does in JSON mode, but
+/// writes every entry when asked without response_format. The answers it
+/// gives are valid JSON only because the remaining entries become top-level
+/// keys; those entries still have to count.
+#[tokio::test]
+async fn a_model_that_puts_entries_outside_the_array_is_read_without_json_mode() {
+    let (origin, requests) = server(|_, request| {
+        let body = request.json();
+        let json_mode = body.get("response_format").is_some();
+        let user: Value =
+            serde_json::from_str(body["messages"][1]["content"].as_str().unwrap()).unwrap();
+        let upper = |item: &Value| {
+            json!({ "id": item["id"], "text": item["text"].as_str().unwrap().to_uppercase() })
+        };
+        let texts = user["texts"].as_array().unwrap();
+        let content = if json_mode {
+            // {"texts":[one],"id":2,"text":"TWO"}
+            let answer = upper(&texts[0]);
+            format!(
+                "{{\"texts\":[{}],\"id\":{},\"text\":\"{}\"}}",
+                answer,
+                texts[1]["id"],
+                texts[1]["text"].as_str().unwrap().to_uppercase()
+            )
+        } else {
+            // {"texts":[one]},{"id":2,"text":"TWO"}]}: an extra brace per entry.
+            let entries: Vec<String> = texts.iter().map(|item| upper(item).to_string()).collect();
+            format!("{{\"texts\":[{}]}}", entries.join("},"))
+        };
+        ok(json!({ "choices": [{ "message": { "content": content } }] }))
+    })
+    .await;
+    let service = Service::Model {
+        url: origin,
+        model: "Index-Translate-2B".into(),
+        key: String::new(),
+    };
+    let out = service
+        .translate(
+            &pieces(&["Hallo", "Zwei", "Drei", "Vier"]),
+            "en",
+            "English",
+            "",
+        )
+        .await
+        .unwrap();
+    assert_eq!(out.texts, ["HALLO", "ZWEI", "DREI", "VIER"]);
+    let requests = requests.lock().unwrap();
+    assert_eq!(requests.len(), 2, "one answer in JSON mode and one without");
+    let first = requests[0].json();
+    assert_eq!(first["response_format"]["type"], "json_object");
+    let second = requests[1].json();
+    assert!(second.get("response_format").is_none());
+    // Only for the two texts the first answer lacks.
+    let again: Value =
+        serde_json::from_str(second["messages"][1]["content"].as_str().unwrap()).unwrap();
+    assert_eq!(
+        again["texts"],
+        json!([{ "id": 1, "text": "Drei" }, { "id": 2, "text": "Vier" }])
+    );
+}
+
+fn small_model(url: String) -> Service {
+    Service::Model {
+        url,
+        model: "small".into(),
+        key: String::new(),
+    }
+}
+
+/// An answer to a model request, with this content.
+fn says(content: &str) -> crate::translate::test_server::Answer {
+    ok(json!({ "choices": [{ "message": { "content": content } }] }))
+}
+
+/// The proper answer to a model request, in upper case.
+fn shouted(asked: &[(u64, String)]) -> Value {
+    let texts: Vec<Value> = asked
+        .iter()
+        .map(|(id, text)| json!({ "id": id, "text": text.to_uppercase() }))
+        .collect();
+    json!({ "texts": texts })
+}
+
+/// Lets `progress` look as it will after `minutes`.
+fn later(progress: &Progress, minutes: u64) {
+    progress.so_far().since -= Duration::from_secs(minutes * 60);
+}
+
+/// 100 texts, which go to a model in three requests.
+fn hundred() -> Vec<Piece> {
+    let texts: Vec<String> = (0..100).map(|n| format!("Satz {n}")).collect();
+    pieces(&texts.iter().map(String::as_str).collect::<Vec<_>>())
+}
+
+/// A server that has every entry in the wrong place still sent them all.
+#[tokio::test]
+async fn a_damaged_answer_with_every_entry_is_not_paid_for_again() {
+    let (origin, requests) = server(|_, request| {
+        // {"texts":[]} and then every entry after it.
+        let entries = shouted(&model_answers(request))["texts"].to_string();
+        says(&format!("{{\"texts\":[]}} {entries}"))
+    })
+    .await;
+    let out = small_model(origin)
+        .translate(&hundred(), "en", "English", "")
+        .await
+        .unwrap();
+    assert_eq!(out.texts[99], "SATZ 99");
+    let requests = requests.lock().unwrap();
+    // Three requests for the message, and only the first in JSON mode: the
+    // rest of the message doesn't take the same detour.
+    let json_mode: Vec<bool> = requests
+        .iter()
+        .map(|request| request.json().get("response_format").is_some())
+        .collect();
+    assert_eq!(json_mode, [true, false, false]);
+}
+
+/// Every answer takes four minutes here and brings something, so the message
+/// is translated however long it takes in all.
+#[tokio::test]
+async fn a_slow_model_that_gets_on_may_take_its_time() {
+    let progress = std::sync::Arc::new(Progress::default());
+    let clock = std::sync::Arc::clone(&progress);
+    let (origin, requests) = server(move |_, request| {
+        later(&clock, 4);
+        let asked = model_answers(request);
+        let half = &asked[..asked.len().div_ceil(2)];
+        says(&shouted(half).to_string())
+    })
+    .await;
+    let out = small_model(origin)
+        .translate_rest(&hundred(), "en", "English", "", &progress)
+        .await
+        .unwrap();
+    assert!(out.texts.iter().all(|text| text.starts_with("SATZ")));
+    assert!(requests.lock().unwrap().len() > 20);
+}
+
+/// A model that writes nothing useful is left alone after a while, and the
+/// next try asks only for what it didn't get to.
+#[tokio::test]
+async fn a_model_that_gets_nowhere_is_left_alone_and_what_it_did_is_kept() {
+    let progress = std::sync::Arc::new(Progress::default());
+    let clock = std::sync::Arc::clone(&progress);
+    let works = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let works_now = std::sync::Arc::clone(&works);
+    let (origin, requests) = server(move |n, request| {
+        later(&clock, 4);
+        if n == 0 || works_now.load(std::sync::atomic::Ordering::Relaxed) {
+            says(&shouted(&model_answers(request)).to_string())
+        } else {
+            says("I cannot translate this.")
+        }
+    })
+    .await;
+    let service = small_model(origin);
+    let got = service
+        .translate_rest(&hundred(), "en", "English", "", &progress)
+        .await
+        .unwrap();
+    // What is there shows, and the rest is known to be missing.
+    assert_eq!(got.texts[39], "SATZ 39");
+    assert_eq!(got.texts[40], "");
+    assert_eq!(
+        got.left_out.iter().filter(|left_out| **left_out).count(),
+        60
+    );
+    // One that brought 40 texts, and two that brought nothing in 8 minutes.
+    assert_eq!(requests.lock().unwrap().len(), 3);
+
+    works.store(true, std::sync::atomic::Ordering::Relaxed);
+    progress.begin();
+    let out = service
+        .translate_rest(&hundred(), "en", "English", "", &progress)
+        .await
+        .unwrap();
+    assert!(out.texts.iter().all(|text| text.starts_with("SATZ")));
+    let requests = requests.lock().unwrap();
+    let again: Vec<String> = requests[3..]
+        .iter()
+        .flat_map(model_answers)
+        .map(|(_, text)| text)
+        .collect();
+    let rest: Vec<String> = (40..100).map(|n| format!("Satz {n}")).collect();
+    assert_eq!(again, rest);
+}
+
+/// Nothing at all came: there is nothing to show.
+#[tokio::test]
+async fn a_model_that_brings_nothing_is_busy() {
+    let progress = std::sync::Arc::new(Progress::default());
+    let clock = std::sync::Arc::clone(&progress);
+    let (origin, _) = server(move |_, _| {
+        later(&clock, 4);
+        says("I cannot translate this.")
+    })
+    .await;
+    let got = small_model(origin)
+        .translate_rest(&hundred(), "en", "English", "", &progress)
+        .await;
+    assert_eq!(got.unwrap_err(), TranslationError::TooMany);
+}
+
+/// An empty translation is none: it is asked for again.
+#[tokio::test]
+async fn an_empty_translation_is_asked_for_again() {
+    let (origin, requests) = server(|n, request| {
+        let mut answer = shouted(&model_answers(request));
+        if n == 0 {
+            answer["texts"][1]["text"] = json!("");
+        }
+        says(&answer.to_string())
+    })
+    .await;
+    let out = small_model(origin)
+        .translate(&pieces(&["Hallo", "Zwei"]), "en", "English", "")
+        .await
+        .unwrap();
+    assert_eq!(out.texts, ["HALLO", "ZWEI"]);
+    assert_eq!(requests.lock().unwrap().len(), 2);
+}
+
+/// It answers the connection but not in time: it is there, only too slow.
+#[tokio::test]
+async fn a_service_that_does_not_answer_in_time_is_busy() {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}/", listener.local_addr().unwrap());
+    let short = Duration::from_millis(50);
+    let got = send(url::Url::parse(&url).unwrap(), Auth::None, None, short).await;
+    assert_eq!(got.unwrap_err(), TranslationError::TooMany);
+
+    // Nobody listens there.
+    drop(listener);
+    let long = Duration::from_secs(30);
+    let got = send(url::Url::parse(&url).unwrap(), Auth::None, None, long).await;
+    assert_eq!(got.unwrap_err(), TranslationError::Unreachable);
+}
+
+/// Asked again sooner than it said, it would only say so again.
+#[tokio::test]
+async fn a_service_that_asks_for_a_long_wait_is_busy_at_once() {
+    for wait in ["31", "Fri, 31 Dec 2100 23:59:59 GMT"] {
+        let (origin, requests) =
+            server(move |_, _| (503, vec![("Retry-After", wait.to_owned())], "{}".to_owned()))
+                .await;
+        let service = Service::DeepL {
+            key: "k".into(),
+            base: origin,
+        };
+        let got = service
+            .translate(&pieces(&["Hallo"]), "en", "English", "")
+            .await;
+        assert_eq!(got.unwrap_err(), TranslationError::TooMany, "{wait}");
+        assert_eq!(requests.lock().unwrap().len(), 1, "{wait}");
+    }
+}
+
+/// A gateway gave up on the model, which may have done the work: it isn't
+/// asked for the same again, and on the next try for less at once.
+#[tokio::test]
+async fn a_model_too_slow_for_its_gateway_gets_smaller_requests() {
+    let (origin, requests) = server(|n, request| {
+        if n == 0 {
+            return (504, Vec::new(), "{}".to_owned());
+        }
+        says(&shouted(&model_answers(request)).to_string())
+    })
+    .await;
+    let service = small_model(origin);
+    let texts: Vec<String> = (0..10)
+        .map(|n| format!("Satz {n} {}", "x".repeat(280)))
+        .collect();
+    let texts = pieces(&texts.iter().map(String::as_str).collect::<Vec<_>>());
+    let progress = Progress::default();
+    let got = service
+        .translate_rest(&texts, "en", "English", "", &progress)
+        .await;
+    assert!(got.is_err());
+    assert_eq!(requests.lock().unwrap().len(), 1);
+    let out = service
+        .translate_rest(&texts, "en", "English", "", &progress)
+        .await
+        .unwrap();
+    assert!(out.texts.iter().all(|text| text.starts_with("SATZ")));
+    let sizes: Vec<usize> = requests
+        .lock()
+        .unwrap()
+        .iter()
+        .map(|request| model_answers(request).len())
+        .collect();
+    assert_eq!(sizes, [10, 5, 5]);
+}
+
+/// Two readers may translate the same message at once.
+#[tokio::test]
+async fn two_translations_of_the_same_ask_for_each_text_once() {
+    let (origin, requests) =
+        server(|_, request| says(&shouted(&model_answers(request)).to_string())).await;
+    let service = small_model(origin);
+    let (texts, progress) = (hundred(), Progress::default());
+    let translate = || service.translate_rest(&texts, "en", "English", "", &progress);
+    let (one, other) = tokio::join!(translate(), translate());
+    assert_eq!(one.unwrap().texts, other.unwrap().texts);
+    assert_eq!(requests.lock().unwrap().len(), 3);
+}
+
+/// DeepL bills every text it is sent.
+#[tokio::test]
+async fn deepl_is_asked_only_for_the_rest_after_an_error() {
+    let (origin, requests) = server(|n, request| {
+        if n == 1 {
+            return (456, Vec::new(), "{}".to_owned());
+        }
+        let texts = request.json()["text"].as_array().unwrap().clone();
+        ok(json!({ "translations": texts.iter().map(|text| json!({
+            "detected_source_language": if n == 0 { "DE" } else { "NL" },
+            "text": text.as_str().unwrap().to_uppercase(),
+        })).collect::<Vec<_>>() }))
+    })
+    .await;
+    let service = Service::DeepL {
+        key: "k".into(),
+        base: origin,
+    };
+    let progress = Progress::default();
+    let got = service
+        .translate_rest(&hundred(), "en-GB", "English", "", &progress)
+        .await;
+    assert_eq!(got.unwrap_err(), TranslationError::QuotaUsed);
+    let out = service
+        .translate_rest(&hundred(), "en-GB", "English", "", &progress)
+        .await
+        .unwrap();
+    assert!(out.texts.iter().all(|text| text.starts_with("SATZ")));
+    assert_eq!(out.source.as_deref(), Some("de"));
+    let requests = requests.lock().unwrap();
+    assert_eq!(requests.len(), 3);
+    assert_eq!(requests[2].json()["text"][0], "Satz 50");
+}
+
+#[test]
+fn model_answers_are_found_inside_or_outside_the_array() {
+    let inside = r#"{"texts":[{"id":1,"text":"Hallo"},{"id":2,"text":"Zwei"}]}"#;
+    assert_eq!(
+        answer_entries(inside, 2),
+        [(1, "Hallo".to_owned()), (2, "Zwei".to_owned())]
+    );
+    // The array closes after one item and the next item is at the top. Such
+    // an answer is valid JSON, so the usual parse finds only the first.
+    let outside = r#"{"texts":[{"id":1,"text":"Hallo"}],"id":2,"text":"Zwei \u00e9"}"#;
+    assert_eq!(
+        answer_entries(outside, 2),
+        [(1, "Hallo".to_owned()), (2, "Zwei é".to_owned())]
+    );
+    // An extra brace after every entry makes the answer invalid JSON.
+    let braces = r#"{"texts":[{"id":1,"text":"Hallo"}},{"id":2,"text":"Zwei \"zwei\""}]}"#;
+    assert_eq!(
+        answer_entries(braces, 2),
+        [(1, "Hallo".to_owned()), (2, "Zwei \"zwei\"".to_owned())]
+    );
+    // An escaped quote or backslash before the closing quote, and braces or
+    // an id/text pair told inside the translation, stay part of that text.
+    let tricky = r#"{"texts":[{"id":1,"text":"Use {\"id\": 2, \"text\": \"Ha\"} \\ ok"}]}"#;
+    assert_eq!(
+        answer_entries(tricky, 2),
+        [(1, "Use {\"id\": 2, \"text\": \"Ha\"} \\ ok".to_owned())]
+    );
+    // An entry written twice counts once, and stray JSON outside the answer
+    // is left out; entries in a different order keep their ids.
+    let mixed = r#"{"texts":[{"id":2,"text":"Zwei"}]} {"id":1,"text":"Hallo"} {"id":2,"text":"Zwei"} {"id":"x","text":"No"} {"text":"x","id":1}"#;
+    assert_eq!(
+        answer_entries(mixed, 2),
+        [(2, "Zwei".to_owned()), (1, "Hallo".to_owned())]
+    );
+    assert!(answer_entries("I cannot translate this.", 2).is_empty());
+}
+
+/// A text cut short without a word is worse than one that is asked for
+/// again.
+#[test]
+fn a_model_text_counts_only_when_it_is_whole() {
+    let two = (2, "Zwei".to_owned());
+    let second = r#"{"id":2,"text":"Zwei"}]}"#;
+    for (first, why) in [
+        (
+            r#"{"id":1,"text":"Klick auf "Bezahlen" bis Freitag."}"#,
+            "quotes that aren't escaped",
+        ),
+        (r#"{"id":1,"text":"Taste "}" drücken"}"#, "a quoted brace"),
+        (r#"{"id":1,"text":"Ein 27" Monitor"}"#, "an inch mark"),
+        (r#"{"id":1,"text":"Falsch \d"}"#, "an unknown escape"),
+    ] {
+        let answer = format!("{{\"texts\":[{first},{second}");
+        assert_eq!(answer_entries(&answer, 2), [two.clone()], "{why}");
+    }
+    let cut_off = r#"{"texts":[{"id":2,"text":"Zwei"},{"id":1,"text":"Hal"#;
+    assert_eq!(answer_entries(cut_off, 2), [two.clone()]);
+    // Line breaks as they are, and an entry that ends without its brace.
+    let raw = "{\"texts\":[{\"id\":1,\"text\":\"Eins\n\tzwei\", \"id\":2,\"text\":\"Zwei\"}]}";
+    assert_eq!(
+        answer_entries(raw, 2),
+        [(1, "Eins\n\tzwei".to_owned()), two]
+    );
+}
+
+/// Texts that may stand in the wrong place are not used.
+#[test]
+fn model_answers_with_impossible_numbers_are_not_used() {
+    let from_zero = r#"{"texts":[{"id":0,"text":"Hallo"},{"id":1,"text":"Zwei"}]}"#;
+    assert!(answer_entries(from_zero, 2).is_empty());
+    let too_high = r#"{"texts":[{"id":2,"text":"Hallo"}},{"id":3,"text":"Zwei"}]}"#;
+    assert!(answer_entries(too_high, 2).is_empty());
+    // The question, and then the answer.
+    let repeated = r#"{"texts":[{"id":1,"text":"Hallo"}]} {"texts":[{"id":1,"text":"Hello"},{"id":2,"text":"Two"}]}"#;
+    assert_eq!(answer_entries(repeated, 2), [(2, "Two".to_owned())]);
+    let twice = r#"{"texts":[{"id":1,"text":"Hallo"},{"id":1,"text":"Hello"}]}"#;
+    assert!(answer_entries(twice, 2).is_empty());
+}
+
 #[test]
 fn only_https_or_this_device_over_http() {
     assert!(checked_url("https://translate.example.com").is_ok());
@@ -416,4 +907,383 @@ async fn a_text_over_deepls_limit_goes_out_in_parts() {
     let requests = requests.lock().unwrap();
     assert_eq!(requests.len(), 2);
     assert!(requests.iter().all(|it| it.body.len() <= 128 * 1024));
+}
+
+#[tokio::test]
+async fn microsoft_gets_key_and_optional_region_and_tags_as_html() {
+    let (origin, requests) = server(|_, request| {
+        let items = request.json().as_array().unwrap().clone();
+        ok(Value::Array(
+            items
+                .iter()
+                .map(|item| {
+                    json!({
+                        "detectedLanguage": { "language": "de", "score": 1.0 },
+                        "translations": [{ "text": item["Text"].as_str().unwrap().to_uppercase(), "to": "en" }],
+                    })
+                })
+                .collect(),
+        ))
+    })
+    .await;
+    let service = Service::Microsoft {
+        key: "m-secret".into(),
+        region: "japanwest".into(),
+        seems: "de".into(),
+        base: origin.clone(),
+    };
+    assert!(service.keeps_tags());
+    let out = service
+        .translate(&pieces(&["Hallo <g1>Welt</g1>"]), "en", "English", "")
+        .await
+        .unwrap();
+    assert_eq!(out.texts, ["HALLO <G1>WELT</G1>"]);
+    assert_eq!(out.source.as_deref(), Some("de"));
+
+    let global = Service::Microsoft {
+        key: "m-global".into(),
+        region: String::new(),
+        seems: String::new(),
+        base: origin,
+    };
+    let _ = global
+        .translate(&pieces(&["Hallo"]), "zh-Hans", "Simplified Chinese", "")
+        .await
+        .unwrap();
+
+    let requests = requests.lock().unwrap();
+    assert_eq!(requests.len(), 2);
+    assert_eq!(requests[0].method, "POST");
+    assert_eq!(
+        requests[0].target,
+        "/translate?api-version=3.0&to=en&textType=html&suggestedFrom=de"
+    );
+    assert_eq!(requests[0].headers["ocp-apim-subscription-key"], "m-secret");
+    assert_eq!(
+        requests[0].headers["ocp-apim-subscription-region"],
+        "japanwest"
+    );
+    assert_eq!(
+        requests[1].target,
+        "/translate?api-version=3.0&to=zh-Hans&textType=html"
+    );
+    assert_eq!(requests[1].headers["ocp-apim-subscription-key"], "m-global");
+    assert!(
+        !requests[1]
+            .headers
+            .contains_key("ocp-apim-subscription-region")
+    );
+}
+
+/// The languages Microsoft lists with `"dir": "rtl"`.
+#[test]
+fn microsoft_s_right_to_left_languages_are_known() {
+    let microsoft = Service::microsoft("k".into(), String::new());
+    for code in [
+        "ar", "dv", "fa", "he", "ks", "ku", "prs", "ps", "sd", "ug", "ur",
+    ] {
+        assert!(microsoft.right_to_left(code), "{code}");
+    }
+    assert!(!microsoft.right_to_left("kmr"));
+    assert!(!Service::deepl("k".into()).right_to_left("ku"));
+}
+
+#[test]
+fn a_microsoft_region_may_be_written_as_the_portal_shows_it() {
+    for (written, sent) in [
+        ("eastus", "eastus"),
+        (" East US ", "eastus"),
+        ("West Europe", "westeurope"),
+        ("Global", ""),
+        ("", ""),
+    ] {
+        let Service::Microsoft { region, .. } = Service::microsoft("k".into(), written.into())
+        else {
+            unreachable!()
+        };
+        assert_eq!(region, sent, "{written}");
+    }
+}
+
+#[tokio::test]
+async fn microsoft_isn_t_asked_with_a_region_that_can_t_be_one() {
+    let (origin, requests) = server(|_, _| ok(json!([]))).await;
+    for written in ["east-us", "https://portal.azure.com", "östlich", "東日本"] {
+        let service = Service::Microsoft {
+            key: "k".into(),
+            region: written.into(),
+            seems: String::new(),
+            base: origin.clone(),
+        };
+        let refused = Err(TranslationError::KeyRefused);
+        assert_eq!(service.check().await, refused, "{written}");
+        let translated = service
+            .translate(&pieces(&["Hallo"]), "en", "English", "")
+            .await;
+        assert_eq!(translated.map(|_| ()), refused, "{written}");
+    }
+    assert!(requests.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn no_service_is_asked_with_a_key_that_can_t_be_one() {
+    let (origin, requests) = server(|_, _| (401, Vec::new(), "{}".to_owned())).await;
+    let services = |key: &str| {
+        [
+            Service::DeepL {
+                key: key.into(),
+                base: origin.clone(),
+            },
+            Service::Microsoft {
+                key: key.into(),
+                region: String::new(),
+                seems: String::new(),
+                base: origin.clone(),
+            },
+            Service::Model {
+                url: origin.clone(),
+                model: "m".into(),
+                key: key.into(),
+            },
+        ]
+    };
+    for key in ["one\ntwo", "\u{201c}key\u{201d}", "ключ", "one two"] {
+        for service in services(key) {
+            let got = service
+                .translate(&pieces(&["Hallo"]), "en", "English", "")
+                .await;
+            let refused = Err(TranslationError::KeyRefused);
+            assert_eq!(got.map(|_| ()), refused, "{key:?} {}", service.id());
+        }
+    }
+    assert!(requests.lock().unwrap().is_empty());
+    // White space around it doesn't count, and every sign on a keyboard may
+    // be in one.
+    for service in services(" a-B_9.~+/=:fx!\n") {
+        let got = service
+            .translate(&pieces(&["Hallo"]), "en", "English", "")
+            .await;
+        assert_eq!(got.map(|_| ()), Err(TranslationError::KeyRefused));
+    }
+    assert_eq!(requests.lock().unwrap().len(), 3);
+}
+
+/// Microsoft reads the texts as HTML, where `<x1/>` only opens a tag, and
+/// 120 of them would be one inside the other.
+#[tokio::test]
+async fn microsoft_gets_every_tag_closed_and_may_answer_in_either_form() {
+    let lines: String = (1..=120).map(|n| format!("Zeile {n}<x{n}/>")).collect();
+    for (closed, spaced) in [(true, false), (false, false), (true, true)] {
+        let (origin, requests) = server(move |_, request| {
+            let sent = request.json()[0]["Text"].as_str().unwrap().to_owned();
+            let text = match (closed, spaced) {
+                (true, false) => sent,
+                (true, true) => sent.replace("></x", " > </X"),
+                (false, _) => (1..=120).fold(sent, |text, n| {
+                    text.replace(&format!("<x{n}></x{n}>"), &format!("<x{n}/>"))
+                }),
+            };
+            ok(json!([{ "translations": [{ "text": text, "to": "en" }] }]))
+        })
+        .await;
+        let service = Service::Microsoft {
+            key: "k".into(),
+            region: String::new(),
+            seems: String::new(),
+            base: origin,
+        };
+        let text = format!("Tom &amp; <g121>{lines}</g121>");
+        let out = service
+            .translate(&pieces(&[&text]), "en", "English", "")
+            .await
+            .unwrap();
+        // The space it put inside a tag comes after it.
+        let space = if spaced { " " } else { "" };
+        assert_eq!(out.texts, [text.replace("/>", &format!("/>{space}"))]);
+
+        let sent = requests.lock().unwrap()[0].json()[0]["Text"].clone();
+        let sent = sent.as_str().unwrap();
+        assert!(!sent.contains("/>"), "{sent}");
+        let (mut open, mut deepest) = (0, 0);
+        for (at, _) in sent.match_indices('<') {
+            open = if sent[at..].starts_with("</") {
+                open - 1
+            } else {
+                open + 1
+            };
+            deepest = deepest.max(open);
+        }
+        assert_eq!((open, deepest), (0, 2), "the breaks are inside g121 only");
+    }
+}
+
+/// A greeting alone is often taken for another language.
+#[tokio::test]
+async fn the_language_of_most_of_the_text_counts() {
+    let long = "Der Bericht ist fertig und liegt im gemeinsamen Ordner. ".repeat(3);
+    let mut texts = vec!["Hallo Anna"; 60];
+    texts.push(&long);
+    texts.push(&long);
+    texts.push(&long);
+    texts.push(&long);
+    texts.push(&long);
+    let language = |text: &Value| {
+        if text.as_str().unwrap().starts_with("Hallo") {
+            "fi"
+        } else {
+            "de"
+        }
+    };
+    let (deepl, _) = server(move |_, request| {
+        let texts = request.json()["text"].as_array().unwrap().clone();
+        ok(json!({ "translations": texts.iter().map(|text| json!({
+            "detected_source_language": language(text),
+            "text": text,
+        })).collect::<Vec<_>>() }))
+    })
+    .await;
+    let (microsoft, _) = server(move |_, request| {
+        let texts = request.json().as_array().unwrap().clone();
+        ok(texts
+            .iter()
+            .map(|item| {
+                json!({
+                    "detectedLanguage": { "language": language(&item["Text"]), "score": 1.0 },
+                    "translations": [{ "text": item["Text"], "to": "en" }],
+                })
+            })
+            .collect())
+    })
+    .await;
+    for service in [
+        Service::DeepL {
+            key: "k".into(),
+            base: deepl,
+        },
+        Service::Microsoft {
+            key: "k".into(),
+            region: String::new(),
+            seems: String::new(),
+            base: microsoft,
+        },
+    ] {
+        let out = service
+            .translate(&pieces(&texts), "en", "English", "")
+            .await
+            .unwrap();
+        assert_eq!(out.source.as_deref(), Some("de"), "{}", service.id());
+    }
+}
+
+/// Microsoft refuses a language it doesn't have.
+#[test]
+fn microsoft_is_told_only_of_languages_it_has() {
+    let targets = ["de", "sr-Cyrl", "sr-Latn", "zh-Hans", "zh-Hant"].map(|code| Target {
+        code: code.into(),
+        name: String::new(),
+    });
+    for (language, told) in [
+        (Some("de"), "de"),
+        (Some("sr"), "sr-Cyrl"),
+        (Some("zh"), "zh-Hans"),
+        (Some("la"), ""),
+        (None, ""),
+    ] {
+        let service = Service::microsoft("k".into(), String::new());
+        let Service::Microsoft { seems, .. } = service.seeming(language, &targets) else {
+            unreachable!()
+        };
+        assert_eq!(seems, told, "{language:?}");
+    }
+}
+
+#[tokio::test]
+async fn microsoft_check_verifies_key_via_detect_and_fetches_languages() {
+    let (origin, requests) = server(|_, request| {
+        if request.target == "/detect?api-version=3.0" {
+            ok(json!([{ "language": "en", "score": 1.0, "isTranslationSupported": true }]))
+        } else if request.target == "/languages?api-version=3.0&scope=translation" {
+            ok(json!({
+                "translation": {
+                    "zh-Hans": { "name": "Chinese Simplified", "dir": "ltr" },
+                    "de": { "name": "German", "dir": "ltr" },
+                    "en": { "name": "English", "dir": "ltr" },
+                }
+            }))
+        } else {
+            (404, Vec::new(), "{}".to_owned())
+        }
+    })
+    .await;
+    let service = Service::Microsoft {
+        key: "m-key".into(),
+        region: "eastus".into(),
+        seems: String::new(),
+        base: origin,
+    };
+    service.check().await.unwrap();
+    let targets = service.targets().await.unwrap();
+    let codes: Vec<&str> = targets.iter().map(|target| target.code.as_str()).collect();
+    assert_eq!(codes, ["de", "en", "zh-Hans"]);
+    let requests = requests.lock().unwrap();
+    assert_eq!(requests[0].method, "POST");
+    assert_eq!(requests[0].target, "/detect?api-version=3.0");
+    assert_eq!(requests[0].headers["ocp-apim-subscription-key"], "m-key");
+    assert_eq!(
+        requests[0].headers["ocp-apim-subscription-region"],
+        "eastus"
+    );
+}
+
+#[tokio::test]
+async fn microsoft_errors_say_what_happened() {
+    for (status, body, error) in [
+        (
+            401,
+            json!({ "error": { "code": 401001, "message": "The request is not authorized." } }),
+            TranslationError::KeyRefused,
+        ),
+        (
+            403,
+            json!({ "error": { "code": 403001, "message": "The subscription has exceeded its free quota." } }),
+            TranslationError::QuotaUsed,
+        ),
+        (
+            403,
+            json!({ "error": { "code": 403000, "message": "The operation is not allowed." } }),
+            TranslationError::Service("The operation is not allowed.".into()),
+        ),
+        (
+            403,
+            json!({ "error": { "code": "AccessDenied", "message": "Access denied by the network rules." } }),
+            TranslationError::Service("Access denied by the network rules.".into()),
+        ),
+        (
+            400,
+            json!({ "error": { "code": 400050, "message": "The input text is too long." } }),
+            TranslationError::TooLong,
+        ),
+        (
+            400,
+            json!({ "error": { "code": 400077, "message": "The maximum request size has been exceeded." } }),
+            TranslationError::TooLong,
+        ),
+        (
+            400,
+            json!({ "error": { "code": 400036, "message": "The target language is not valid." } }),
+            TranslationError::Service("The target language is not valid.".into()),
+        ),
+    ] {
+        let (origin, _) = server(move |_, _| (status, Vec::new(), body.to_string())).await;
+        let service = Service::Microsoft {
+            key: "k".into(),
+            region: String::new(),
+            seems: String::new(),
+            base: origin,
+        };
+        let got = service
+            .translate(&pieces(&["Hallo"]), "en", "English", "")
+            .await;
+        assert_eq!(got.unwrap_err(), error);
+    }
 }

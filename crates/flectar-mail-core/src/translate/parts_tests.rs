@@ -228,3 +228,41 @@ fn a_part_that_did_not_come_back_stays_as_it_was() {
     let some = ["One is here.".to_owned(), String::new(), String::new()];
     assert_eq!(join(2, &parts, &some), ["One is here. Zwei ist hier.", ""]);
 }
+
+#[test]
+fn only_words_a_reader_would_miss_count_as_left_out() {
+    let left_out = |text: &str| {
+        let parts = split(&[piece(text)], 100, Measure::Characters);
+        super::left_out(1, &parts, &vec![String::new(); parts.len()])[0]
+    };
+    for same in [
+        "anna@example.de",
+        "https://example.de/bericht?id=17",
+        "<g1>www.example.de</g1>",
+        "(Rechnung_Mai.pdf)",
+        "RE-2025-0017",
+        "17 &amp; 4<x1/>--",
+    ] {
+        assert!(!left_out(same), "{same}");
+    }
+    for words in [
+        "Hallo",
+        "<g1>Bericht</g1>: https://example.de/",
+        "Tom &amp; Anna",
+        "请看https://example.cn/1",
+        "10月5日开会",
+    ] {
+        assert!(left_out(words), "{words}");
+    }
+}
+
+#[test]
+fn a_part_left_out_of_a_long_piece_is_known() {
+    let text = "Ein erster Satz. Ein zweiter Satz.";
+    let parts = cut_up(text, 20);
+    assert_eq!(parts.len(), 2);
+    let texts = ["A first sentence.".to_owned(), String::new()];
+    assert_eq!(left_out(1, &parts, &texts), [true]);
+    let texts = ["A first sentence.".to_owned(), "A second one.".to_owned()];
+    assert_eq!(left_out(1, &parts, &texts), [false]);
+}

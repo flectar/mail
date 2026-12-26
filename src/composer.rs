@@ -119,6 +119,8 @@ pub(super) struct ComposeSession {
     magnifying: Cell<bool>,
     contacts: RefCell<Vec<Address>>,
     contact_lookup: company_directory::Lookup,
+    /// The translation the Translate dialog waits for.
+    translation: RefCell<Option<tokio::task::AbortHandle>>,
     pub(super) intent: RefCell<ComposeIntent>,
     /// Keeps the saved draft this composer edits open, so that the files it
     /// opened stay for its own save when an agent replaces them (#1023).
@@ -1140,6 +1142,7 @@ impl Composers {
             magnifying: Cell::new(false),
             contacts: RefCell::default(),
             contact_lookup: company_directory::Lookup::default(),
+            translation: RefCell::default(),
             intent: RefCell::default(),
             draft_hold: RefCell::default(),
             kept: kept::Kept::default(),
@@ -2280,6 +2283,7 @@ impl ComposeSession {
         ui.set_plain_text(false);
         ui.set_translate_shown(crate::translation::ready());
         ui.set_translate_open(false);
+        self.end_translation();
         ui.set_translating(false);
         ui.set_improve_shown(crate::ai_features::ready());
         ui.set_ai_prompts(crate::ai_features::prompt_names());
@@ -2427,6 +2431,8 @@ impl ComposeSession {
         let main = HostRef::Main(app.clone_strong());
         copy_composer(&window.ui(), &main.ui());
         copy_preferences(&window.preferences(), &main.preferences());
+        // The Translate dialog doesn't move along.
+        self.end_translation();
         self.host_id.set(self.host_id.get().wrapping_add(1));
         *self.host.borrow_mut() = Host::Main(app.as_weak());
         self.connect();
@@ -2581,6 +2587,7 @@ impl ComposeSession {
             crate::agents::review_ended(draft_id);
         }
         self.stop_keeping();
+        self.end_translation();
         self.files.borrow_mut().clear();
         self.attaching.set(0);
         self.own_files.set(0);
@@ -2867,6 +2874,12 @@ impl ComposeSession {
         ui.on_translate(move |index, body, anchor, cursor| {
             if let Some(session) = weak.upgrade() {
                 session.translate(index, &body, anchor, cursor);
+            }
+        });
+        let weak = self.reference();
+        ui.on_translate_cancelled(move || {
+            if let Some(session) = weak.upgrade() {
+                session.end_translation();
             }
         });
         let weak = self.reference();
@@ -3637,6 +3650,7 @@ impl ComposeSession {
             };
             (document.revision(), start..end, html, text)
         };
+        self.end_translation();
         let ui = host.ui();
         ui.set_translating(true);
         ui.set_translate_failure("".into());
@@ -3651,22 +3665,34 @@ impl ComposeSession {
             }
         });
         let weak = self.this.clone();
-        let abort = task.abort_handle();
+        let id = task.id();
+        self.translation.replace(Some(task.abort_handle()));
         if slint::spawn_local(async move {
             let result = task.await;
             if let Some(session) = weak.upgrade() {
-                session.translated(revision, range, plain, result);
+                session.translated(id, revision, range, plain, result);
             }
         })
         .is_err()
         {
-            abort.abort();
-            ui.set_translating(false);
+            self.end_translation();
+        }
+    }
+
+    /// The Translate dialog closed. A result that is already on its way
+    /// changes nothing any more.
+    fn end_translation(&self) {
+        if let Some(task) = self.translation.take() {
+            task.abort();
+            if let Some(host) = self.host() {
+                host.ui().set_translating(false);
+            }
         }
     }
 
     fn translated(
         &self,
+        id: tokio::task::Id,
         revision: u64,
         range: std::ops::Range<usize>,
         plain: bool,
@@ -3675,6 +3701,10 @@ impl ComposeSession {
         let Some(host) = self.host() else {
             return;
         };
+        let waits = |task: &mut tokio::task::AbortHandle| task.id() == id;
+        if self.translation.borrow_mut().take_if(waits).is_none() {
+            return;
+        }
         let ui = host.ui();
         ui.set_translating(false);
         let translation = match result {
@@ -6129,6 +6159,72 @@ mod tests {
         let document = session.document.borrow();
         assert_eq!(document.text(), text);
         assert_eq!(document.body_html(), written.body_html());
+    }
+
+    /// The Translate dialog closed, by its Cancel, with the message or as the message moved to a
+    /// window: the work ends, and a translation that comes all the same changes nothing. One
+    /// for text that changed meanwhile doesn't go over it either.
+    #[test]
+    fn a_translation_nobody_waits_for_changes_nothing() {
+        type Work = tokio::task::JoinHandle<Result<String, flectar_mail_core::error::CoreError>>;
+        let setup = setup();
+        setup.app.invoke_open_compose("ana@example.test".into());
+        let session = setup.composers.in_app().unwrap();
+        let text = "Hallo Ana";
+        session.edit(|document| document.load(text, 0, 0));
+        let main = setup.app.global::<ComposerUi>();
+        let translate = || -> (Work, u64) {
+            let task: Work = setup._runtime.spawn(std::future::pending());
+            session.translation.replace(Some(task.abort_handle()));
+            main.set_translate_open(true);
+            main.set_translating(true);
+            (task, session.document.borrow().revision())
+        };
+        let comes = |task: &Work, revision| {
+            session.translated(task.id(), revision, 0..9, true, Ok(Ok("Hello Ana".into())));
+        };
+        let ends = |task: Work| {
+            // It never ends by itself.
+            let ended = setup
+                ._runtime
+                .block_on(async { tokio::time::timeout(Duration::from_secs(10), task).await });
+            assert!(ended.unwrap().unwrap_err().is_cancelled());
+        };
+
+        let (task, revision) = translate();
+        main.invoke_translate_cancelled();
+        assert!(!main.get_translating());
+        comes(&task, revision);
+        assert_eq!(main.get_body(), text);
+        assert_eq!(main.get_translate_failure(), "");
+        ends(task);
+
+        // The one asked for next isn't mistaken for it.
+        let (old, revision) = translate();
+        let (task, _) = translate();
+        comes(&old, revision);
+        assert!(main.get_translating());
+        assert_eq!(main.get_body(), text);
+
+        session.edit(|document| document.replace_word(0..5, "Liebe"));
+        comes(&task, revision);
+        assert_eq!(main.get_translate_failure(), "changed");
+        assert!(main.get_translate_open());
+        assert_eq!(main.get_body(), "Liebe Ana");
+
+        let (task, revision) = translate();
+        comes(&task, revision);
+        assert!(!main.get_translate_open());
+        assert_eq!(main.get_body(), "Hello Ana");
+
+        let (task, _) = translate();
+        main.invoke_pop_out();
+        ends(task);
+        let window = session.host().unwrap();
+        assert!(matches!(window, HostRef::Window(_)));
+        let (task, _) = translate();
+        session.dispose();
+        ends(task);
     }
 
     #[test]
