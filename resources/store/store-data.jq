@@ -13,7 +13,7 @@ def row($sender; $account; $initials; $address; $subject; $preview):
        subject: $subject, preview: $preview,
        label_categories: [], label_summary: "", labels: []};
 def mail_label($id; $name; $color):
-  {id: $id, name: $name, name_has_emoji: false, color: $color, applied: true, is_auto: false};
+  {id: $id, name: $name, color: $color, applied: true, is_auto: false};
 def contact($name; $initials; $email; $company; $detail):
   . + {name: $name, initials: $initials, email: $email, company: $company, detail: $detail};
 
