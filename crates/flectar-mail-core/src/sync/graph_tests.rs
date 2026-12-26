@@ -1041,12 +1041,52 @@ async fn mail_read_only_here_can_be_marked_unread_again() {
     f.actions().await;
     assert!(only_here(&f).await);
     f.act(id, ActionKind::MarkUnread, None).await;
-    assert!(!only_here(&f).await);
     f.actions().await;
     assert!(f.unfinished().await.is_empty());
+    assert!(!only_here(&f).await);
     assert_eq!(f.messages().await, [kept("Inbox", "Plan", false, true)]);
     let requests = f._server.finish().await;
     assert_eq!(requests.last().unwrap().body, json!({"isRead":false}));
+}
+
+#[tokio::test]
+async fn mail_read_only_here_stays_so_when_marking_it_unread_comes_to_nothing() {
+    let mut f = graph_fixture(vec![
+        delta(FOLDERS, vec![folder("inbox", "Inbox")]),
+        delta(INBOX, vec![message("inbox")]),
+        count(1),
+        refused(),
+        asks_for_receipt(),
+        refused(),
+        delta(FOLDERS, vec![]),
+        delta(INBOX, vec![unflagged("inbox", false)]),
+        count(1),
+        // The server refuses to mark it unread.
+        refused(),
+        delta(FOLDERS, vec![]),
+        delta(INBOX, vec![message("inbox")]),
+        count(1),
+    ])
+    .await;
+    f.pass().await;
+    let id = f.message_id("stable").await.unwrap();
+    f.act(id, ActionKind::MarkRead, None).await;
+    f.actions().await;
+
+    f.act(id, ActionKind::MarkUnread, None).await;
+    assert!(f.undo().await);
+    f.pass().await;
+    assert_eq!(f.messages().await, [kept("Inbox", "Plan", true, false)]);
+    let unread = f.unread_on_server("Inbox").await;
+    assert_eq!(unread, (Some(1), Some(0)), "after Undo");
+
+    f.act(id, ActionKind::MarkUnread, None).await;
+    f.actions().await;
+    f.pass().await;
+    assert_eq!(f.messages().await, [kept("Inbox", "Plan", true, true)]);
+    let unread = f.unread_on_server("Inbox").await;
+    assert_eq!(unread, (Some(1), Some(0)), "after a refusal");
+    f._server.finish().await;
 }
 
 #[tokio::test]

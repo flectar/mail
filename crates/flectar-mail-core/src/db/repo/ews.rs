@@ -589,12 +589,10 @@ pub fn keep_message(
 ) -> Result<bool> {
     let pending = super::actions::has_pending_for_message(conn, message.id)?;
     let mut is_read = is_read;
-    if message.is_read {
-        if is_read {
-            forget_read_only_here(conn, message.id)?;
-        } else {
-            is_read = is_read_only_here(conn, message.id)?;
-        }
+    if is_read {
+        forget_read_only_here(conn, message.id)?;
+    } else if message.is_read {
+        is_read = is_read_only_here(conn, message.id)?;
     }
     let (folder_id, is_read, is_starred) = if pending {
         (message.folder_id, message.is_read, message.is_starred)
@@ -612,7 +610,8 @@ pub fn keep_message(
 }
 
 /// Notes that the message is read here and stays unread on the server, unless
-/// it was marked unread here since.
+/// it was marked unread here since. Marking it unread later leaves the note
+/// until the server has that, as it can be taken back.
 pub fn note_read_only_here(conn: &Connection, id: i64) -> Result<()> {
     conn.prepare_cached(
         "INSERT OR IGNORE INTO read_only_here (message_id)
@@ -628,7 +627,7 @@ fn is_read_only_here(conn: &Connection, id: i64) -> Result<bool> {
         .query_row([id], |row| row.get(0))?)
 }
 
-/// The message is read on the server too, or unread here again.
+/// The message is read or unread on the server as it is here.
 pub fn forget_read_only_here(conn: &Connection, id: i64) -> Result<()> {
     conn.prepare_cached("DELETE FROM read_only_here WHERE message_id = ?1")?
         .execute([id])?;
