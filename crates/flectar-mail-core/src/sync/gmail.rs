@@ -11,7 +11,8 @@
 use super::body_failures::BodyFailure;
 use super::engine::{
     PauseEnd, PriorityFetchCmd, SERVER_SEARCH_PAGES, ServerHits, SyncCmd, SyncCtx, caught_up,
-    check_interval, note_limit, set_state, set_state_error, wait_for_turn, wait_out_pause,
+    check_interval, current_settings, note_limit, set_state, set_state_error, wait_for_turn,
+    wait_out_pause,
 };
 use super::{drop_agent_save, pacing};
 use crate::db::repo::{self, messages::NewMessage};
@@ -6077,7 +6078,7 @@ async fn run_actor(
         };
 
         set_state(&ctx, account_id, "syncing").await;
-        let settings = settings_rx.borrow_and_update().clone();
+        let settings = current_settings(&ctx, account_id, &mut settings_rx).await;
         let mail_history = settings.mail_history;
         let result = large_step(async {
             // Provider definitions must exist before replaying actions. This is

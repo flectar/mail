@@ -646,12 +646,13 @@ async fn background_isolates_bad_uid_and_caches_both_siblings() {
     // A subsequent drain must respect the poison message's deadline without
     // opening another connection or repeating the no-progress failure.
     let command_count = f.commands.lock().unwrap().len();
-    let mut settings = f.config.settings.clone();
-    settings.mail_history = MailHistory::All;
-    let (_settings, mut rx) = watch::channel(settings);
+    let mut config = f.config.clone();
+    config.settings.mail_history = MailHistory::All;
+    crate::db::testutil::store_settings(&f.ctx.db, &config).await;
+    let (_settings, mut rx) = watch::channel(config.settings.clone());
     tokio::time::timeout(
         std::time::Duration::from_secs(10),
-        drain_missing_bodies(&f.ctx, &f.config, &mut rx),
+        drain_missing_bodies(&f.ctx, &config, &mut rx),
     )
     .await
     .unwrap()
@@ -762,6 +763,30 @@ async fn rejected_fetch_does_not_trigger_compatibility_fallback() {
             .iter()
             .all(|(c, line)| *c == 0 && !line.contains("BODY.PEEK[]"))
     );
+}
+
+/// The user chose to download only headers, but the settings sent to the
+/// worker are older.
+#[tokio::test]
+async fn texts_download_as_the_stored_settings_say() {
+    let (f, session) = fixture(Behavior::Broken).await;
+    drop(session);
+    let mut config = f.config.clone();
+    config.settings.mail_history = MailHistory::All;
+    let sent = config.settings.clone();
+    config.settings.download = crate::models::DownloadPolicy::Headers;
+    crate::db::testutil::store_settings(&f.ctx.db, &config).await;
+    let before = f.commands.lock().unwrap().len();
+    let (_settings, mut rx) = watch::channel(sent);
+    tokio::time::timeout(
+        std::time::Duration::from_secs(10),
+        drain_missing_bodies(&f.ctx, &f.config, &mut rx),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    let commands = f.commands.lock().unwrap();
+    assert!(commands[before..].is_empty(), "{commands:?}");
 }
 
 #[tokio::test]
