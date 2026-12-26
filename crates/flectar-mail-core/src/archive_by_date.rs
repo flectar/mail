@@ -401,16 +401,16 @@ async fn send_all_to(ctx: &SyncCtx, account_id: i64, list: String, folder: i64) 
     let synced_again = ctx
         .db
         .write(move |conn| {
-            let path = existing(repo::folders::get(conn, folder)?)?.path;
-            let mut synced_again = None;
-            change_settings(conn, account_id, |settings| {
-                settings.archive_refused = None;
-                // One of this name could have been left out of sync before.
-                if settings.unsynced_folders.remove(&path) {
-                    synced_again = Some(settings.clone());
-                }
-            })?;
-            Ok(synced_again)
+            let tx = conn.transaction()?;
+            let folder = existing(repo::folders::get(&tx, folder)?)?;
+            let mut settings = existing_account(&tx, account_id)?.settings;
+            settings.archive_refused = None;
+            // One of this name could have been left out of sync before.
+            let synced_again =
+                repo::folders::sync_again(&tx, &folder, &mut settings.unsynced_folders)?;
+            repo::accounts::set_settings(&tx, account_id, &settings)?;
+            tx.commit()?;
+            Ok(synced_again.then_some(settings))
         })
         .await?;
     if let Some(settings) = synced_again {
