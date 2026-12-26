@@ -1185,7 +1185,7 @@ export component MailReadingPane inherits FocusScope {
     in property <image> selected_favicon;
     in property <bool> selected_has_favicon: false;
     in property <string> selected_plain_text: "";
-    in property <string> selected_source: "";
+    in-out property <string> selected_source: "";
     in property <string> selected_text: "";
     in property <bool> has_selection: false;
     in property <string> clipboard_request: "";
@@ -1602,6 +1602,10 @@ export component MailReadingPane inherits FocusScope {
     callback open_message_in_browser();
     callback copy_email_status(string);
     callback report_rendering_issue();
+    callback html-source() -> string;
+    changed source_mode => {
+        root.selected_source = root.source_mode ? root.html-source() : "";
+    }
     callback email-pointer-event(float, float, string, bool, bool, bool, bool);
     callback email-scroll(float, float);
     callback email-key-event(string, bool, bool, bool, bool, bool, bool);
@@ -2196,13 +2200,12 @@ export component MailReadingPane inherits FocusScope {
         clipboard-source.text = text;
         clipboard-source.select-all();
         clipboard-source.copy();
+        clipboard-source.text = "";
     }
 
     changed clipboard-request-id => {
         if root.clipboard-request-id > 0 {
-            clipboard-source.text = root.clipboard_request;
-            clipboard-source.select-all();
-            clipboard-source.copy();
+            root.copy-to-clipboard(root.clipboard_request);
         }
     }
 
@@ -4523,9 +4526,7 @@ export component MailReadingPane inherits FocusScope {
                     muted-color: root.muted-text;
                     title-color: root.title-color;
                     copy-source => {
-                        clipboard-source.text = root.selected_source;
-                        clipboard-source.select-all();
-                        clipboard-source.copy();
+                        root.copy-to-clipboard(root.html-source());
                         root.copy_email_status("Copied HTML source");
                     }
                     report-issue => { root.report_rendering_issue(); }

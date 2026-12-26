@@ -58,12 +58,11 @@ impl WindowReader {
 
     /// The message the window shows: one of its conversation's, or its row
     /// while the conversation loads.
-    fn shown(&self) -> MailMessage {
-        self.messages
-            .borrow()
-            .get(self.selected.get())
-            .cloned()
-            .unwrap_or_else(|| self.row.borrow().clone())
+    fn with_shown<R>(&self, f: impl FnOnce(&MailMessage) -> R) -> R {
+        match self.messages.borrow().get(self.selected.get()) {
+            Some(message) => f(message),
+            None => f(&self.row.borrow()),
+        }
     }
 
     /// Whether `row` is the conversation this window shows.
@@ -173,8 +172,13 @@ pub(crate) fn row(id: u64) -> Option<MailMessage> {
     Some(find(id)?.row.borrow().clone())
 }
 
+#[cfg(test)]
 pub(crate) fn shown_message(id: u64) -> Option<MailMessage> {
-    Some(find(id)?.shown())
+    with_shown_message(id, MailMessage::clone)
+}
+
+pub(crate) fn with_shown_message<R>(id: u64, f: impl FnOnce(&MailMessage) -> R) -> Option<R> {
+    Some(find(id)?.with_shown(f))
 }
 
 /// What lays out the window's message.
@@ -990,6 +994,7 @@ fn connect(windows: &Rc<Windows>, app: &AppWindow, reader: &Rc<WindowReader>) {
     crate::quick_reply::attach(&host);
     crate::remote_images::attach(&host, &windows.state, &windows.runtime);
     crate::message_source::attach(&host);
+    crate::reader_host::offer_source(&host, &windows.state);
     crate::message_files::attach(&host);
     crate::mail_rules::attach(&host);
     crate::event_from_message::attach(&host);

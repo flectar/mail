@@ -341,6 +341,14 @@ pub(super) fn shown_sender(sender: &str) -> String {
     }
 }
 
+/// The HTML of a message, or of its preview while its body isn't here.
+pub(super) fn html_source(email: &MailMessage) -> std::borrow::Cow<'_, str> {
+    email.html.as_deref().map_or_else(
+        || preview_document(&email.preview).into(),
+        std::borrow::Cow::from,
+    )
+}
+
 pub(super) fn apply_email(
     host: &ReaderRef,
     email: MailMessage,
@@ -411,7 +419,7 @@ pub(super) fn apply_email(
     crate::attachment_controller::project(host, &email, same_message);
     ui.set_email_scroll_y(scroll);
 
-    let fallback_html = preview_document(&email.preview);
+    let source = html_source(&email);
     // A message the user translated shows its translation (#240), and plain
     // text shows laid out for reading (#544).
     let translation = crate::translation::shown_html(i64::from(email.id));
@@ -460,8 +468,7 @@ pub(super) fn apply_email(
     let html = translation
         .as_deref()
         .or(plain.as_deref())
-        .or(email.html.as_deref())
-        .unwrap_or(&fallback_html);
+        .unwrap_or(&source);
     use std::hash::{Hash, Hasher};
     let mut hash = std::collections::hash_map::DefaultHasher::new();
     html.hash(&mut hash);
@@ -484,7 +491,9 @@ pub(super) fn apply_email(
         scroll = (scroll + if blocked { -banner } else { banner }).min(0.0);
     }
     // The source is the message's own, translated or not.
-    ui.set_selected_source(email.html.as_deref().unwrap_or(&fallback_html).into());
+    if ui.get_source_mode() {
+        ui.set_selected_source(source.as_ref().into());
+    }
     ui.set_remote_images_blocked(blocked);
     ui.set_remote_images_shown(allow_remote_images && scanned.has_remote_images());
     // Those of the message before. Its own are counted once they are in.

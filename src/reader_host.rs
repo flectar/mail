@@ -118,6 +118,28 @@ pub(crate) fn listed_in(state: &RefCell<InboxState>, key: ReaderKey) -> Option<S
 /// The message a reader shows: one of its conversation's, or the list row
 /// while the conversation loads.
 pub(crate) fn shown_message(state: &RefCell<InboxState>, key: ReaderKey) -> Option<MailMessage> {
+    with_shown_message(state, key, MailMessage::clone)
+}
+
+/// The HTML source of the message a reader shows.
+pub(crate) fn html_source(state: &RefCell<InboxState>, key: ReaderKey) -> slint::SharedString {
+    with_shown_message(state, key, |message| {
+        mail_render_projection::html_source(message).as_ref().into()
+    })
+    .unwrap_or_default()
+}
+
+/// The reader takes the source as it shows it, and doesn't keep it.
+pub(crate) fn offer_source(host: &ReaderRef, state: &Rc<RefCell<InboxState>>) {
+    let (state, key) = (Rc::clone(state), host.key());
+    host.ui().on_html_source(move || html_source(&state, key));
+}
+
+fn with_shown_message<R>(
+    state: &RefCell<InboxState>,
+    key: ReaderKey,
+    f: impl FnOnce(&MailMessage) -> R,
+) -> Option<R> {
     match key {
         ReaderKey::Main => {
             let state = state.borrow();
@@ -132,10 +154,10 @@ pub(crate) fn shown_message(state: &RefCell<InboxState>, key: ReaderKey) -> Opti
             } else {
                 row
             };
-            Some(shown.clone())
+            Some(f(shown))
         }
         #[cfg(desktop)]
-        ReaderKey::Window(id) => crate::reader_window::shown_message(id),
+        ReaderKey::Window(id) => crate::reader_window::with_shown_message(id, f),
     }
 }
 
