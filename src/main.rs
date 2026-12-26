@@ -202,6 +202,8 @@ mod sidebar_views;
 mod single_instance;
 #[cfg(desktop)]
 mod spare_frames;
+#[cfg(desktop)]
+mod try_drive;
 mod startup;
 mod startup_metrics;
 mod store_damage;
@@ -9886,6 +9888,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
     #[cfg(desktop)]
     if !start_hidden {
         gpu_start::showing(&app);
+        try_drive::start(&app);
     }
 
     let closing_app = app.as_weak();

@@ -21,6 +21,11 @@ use buffer::WaylandBuffer;
 
 struct State;
 
+fn try_old() -> bool {
+    static OLD: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *OLD.get_or_init(|| std::env::var_os("SOFTBUFFER_TRY_OLD").is_some())
+}
+
 #[derive(Debug)]
 pub struct WaylandDisplayImpl<D: ?Sized> {
     conn: Option<Connection>,
@@ -231,7 +236,7 @@ impl<D: HasDisplayHandle + ?Sized, W: HasWindowHandle> SurfaceInterface<D, W>
                 // A release may have arrived since the last frame
                 let _ = event_queue.dispatch_pending(&mut State);
                 // Block until one of the buffers is released
-                while !front.released() && !back.released() {
+                while (try_old() || !front.released()) && !back.released() {
                     event_queue.blocking_dispatch(&mut State).map_err(|err| {
                         SoftBufferError::PlatformError(
                             Some("Wayland dispatch failure".to_string()),
@@ -244,13 +249,13 @@ impl<D: HasDisplayHandle + ?Sized, W: HasWindowHandle> SurfaceInterface<D, W>
             // Many compositors are done with a buffer once they made a texture of it. The front
             // one then takes the next frame, which draws over the last one, and the back one
             // isn't needed. The others keep the front one for as long as it is shown.
-            self.in_front = front.released();
+            self.in_front = !try_old() && front.released();
             if self.in_front {
                 front.resize(width.get(), height.get());
             } else {
                 back.resize(width.get(), height.get());
                 // Copying the last frame is faster than drawing all of it again
-                if !matches!(back.age, 1 | 2) && front.has_last_frame(width.get(), height.get()) {
+                if !try_old() && !matches!(back.age, 1 | 2) && front.has_last_frame(width.get(), height.get()) {
                     back.copy_from(front);
                 }
             }
@@ -270,6 +275,7 @@ impl<D: HasDisplayHandle + ?Sized, W: HasWindowHandle> SurfaceInterface<D, W>
                     &self.display.qh,
                 ),
             ));
+            self.in_front = !try_old();
         };
 
         let buffer = self.next_buffer();
@@ -286,6 +292,9 @@ impl<D: HasDisplayHandle + ?Sized, W: HasWindowHandle> SurfaceInterface<D, W>
 
     #[cfg(target_os = "linux")]
     fn release_spare_memory(&mut self) -> bool {
+        if try_old() {
+            return false;
+        }
         let Some((front, back)) = &mut self.buffers else {
             return false;
         };

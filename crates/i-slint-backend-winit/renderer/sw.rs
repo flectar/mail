@@ -259,6 +259,8 @@ impl super::WinitCompatibleRenderer for WinitSoftwareRenderer {
             .resize(width, height)
             .map_err(|e| format!("Error resizing softbuffer surface: {e}"))?;
 
+        let try_times = std::env::var_os("TRY_DRIVE");
+        let try_start = std::time::Instant::now();
         let mut target_buffer = surface
             .buffer_mut()
             .map_err(|e| format!("Error retrieving softbuffer rendering buffer: {e}"))?;
@@ -269,6 +271,13 @@ impl super::WinitCompatibleRenderer for WinitSoftwareRenderer {
             2 => RepaintBufferType::SwappedBuffers,
             _ => RepaintBufferType::NewBuffer,
         });
+
+        if let Some(dir) = &try_times
+            && std::path::Path::new(dir).join("full").exists()
+        {
+            self.renderer.set_repaint_buffer_type(RepaintBufferType::NewBuffer);
+        }
+        let try_got = try_start.elapsed();
 
         let region = if std::env::var_os("SLINT_LINE_BY_LINE").is_none() {
             let buffer: &mut [SoftBufferPixel] =
@@ -304,6 +313,14 @@ impl super::WinitCompatibleRenderer for WinitSoftwareRenderer {
             })
         };
 
+        if try_times.is_some() {
+            let area: u64 = region.iter().map(|(_, s)| s.width as u64 * s.height as u64).sum();
+            eprintln!(
+                "TRY-FRAME {width}x{height} age {age} get {} draw {} area {area}",
+                try_got.as_micros(),
+                (try_start.elapsed() - try_got).as_micros()
+            );
+        }
         let damage = region
             .iter()
             .filter_map(|(pos, size)| {
