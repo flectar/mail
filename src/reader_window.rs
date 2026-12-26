@@ -655,6 +655,7 @@ fn render(windows: &Windows, reader: &WindowReader) {
     );
     reminder.set_open_due(shown.reply_reminder_due);
     reminder.set_can_remind(sent_here);
+    crate::ignored_mail::show_selected(&host, &windows.state);
     if let Err(error) = apply_email(&host, shown, &reader.renderer, false, allow_remote) {
         app.set_render_status(UiMessage::detail("Could not show the message: {}", error));
     }
@@ -906,6 +907,7 @@ fn connect(windows: &Rc<Windows>, app: &AppWindow, reader: &Rc<WindowReader>) {
     crate::unsubscribe::attach(&host);
     crate::block_sender::attach(&host);
     crate::sender_contact::attach(&host);
+    crate::ignored_mail::attach(&host);
     crate::remote_images::attach(&host, &windows.state, &windows.runtime);
     crate::message_source::attach(&host);
     crate::mail_rules::attach(&host);

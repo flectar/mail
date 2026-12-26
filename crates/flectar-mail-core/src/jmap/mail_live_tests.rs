@@ -224,6 +224,100 @@ async fn real_server_keeps_mail_that_is_elsewhere_when_trash_is_emptied() {
     }
 }
 
+/// `$muted` both ways (RFC 9979 section 7.6): an ignored conversation has it,
+/// and what is taken off there ends the choice here.
+#[tokio::test]
+#[ignore = "needs a disposable Stalwart or Cyrus account on loopback"]
+async fn real_server_keeps_ignored_conversations_muted() {
+    use super::mute_tests::{ignored, thread_of};
+    let (url, user, password) = real_server(
+        "FLECTAR_CONTACTS_TEST_USER",
+        "FLECTAR_CONTACTS_TEST_PASSWORD",
+    );
+    let c = client::connect_with(&user, &user, &password, &url, None)
+        .await
+        .unwrap();
+    let (_dir, ctx, config) = fixture().await;
+    persist_session(&ctx, config.id, &c).await.unwrap();
+    let inbox = mailbox_with(&c, "inbox").await;
+    let lists = new_mailbox(&c, "Lists").await;
+    sync_mailboxes(&ctx, config.id, &c).await.unwrap();
+    let plans = format!("plans-{}@flectar.test", now_ms());
+    let answer = async |name: &str, subject: &str, answers: &[&str]| {
+        let mail = json!({
+            "messageId": [name], "references": answers, "inReplyTo": answers,
+            "from": [{"email": "sam@example.test"}], "subject": subject,
+            "bodyValues": {"text": {"value": "See you then."}},
+            "textBody": [{"partId": "text", "type": "text/plain"}]
+        });
+        created(&c, "Email/set", in_mailboxes(mail, &[&lists])).await
+    };
+    let settle = async || {
+        run_sync(&ctx, &config, &c).await.unwrap();
+        while execute_actions(&ctx, &config, &c).await.unwrap() {}
+        run_sync(&ctx, &config, &c).await.unwrap();
+    };
+    let marks = async |id: &str| {
+        let get = json!({"accountId": c.account_id, "ids": [id], "properties": ["keywords"]});
+        let keywords = on_mail(&c, "Email/get", get).await["list"][0]["keywords"].clone();
+        ["$muted", "$seen"].map(|keyword| keywords[keyword] == true)
+    };
+    let mail = json!({
+        "messageId": [&plans], "from": [{"email": "sam@example.test"}], "subject": "Plans",
+        "keywords": {"$seen": true}, "bodyValues": {"text": {"value": "Friday?"}},
+        "textBody": [{"partId": "text", "type": "text/plain"}]
+    });
+    let first = created(&c, "Email/set", in_mailboxes(mail, &[&inbox])).await;
+    settle().await;
+    let thread = thread_of(&ctx, &first).await;
+    ctx.db
+        .write(move |conn| {
+            let tx = conn.transaction()?;
+            crate::ignored_mail::ignore_thread(&tx, thread, &mut Default::default())?;
+            tx.commit()?;
+            Ok(())
+        })
+        .await
+        .unwrap();
+    settle().await;
+    assert_eq!(marks(&first).await, [true, true]);
+
+    // An answer in another mailbox and under a new subject.
+    let one = format!("one-{plans}");
+    let second = answer(&one, "Somewhere else", &[&plans]).await;
+    settle().await;
+    assert_eq!(marks(&second).await, [true, true]);
+
+    // Both are deleted for good, and the next answer is still quiet.
+    let destroy = json!({"accountId": c.account_id, "destroy": [first, second]});
+    on_mail(&c, "Email/set", destroy).await;
+    settle().await;
+    assert!(filing_tests::here(&ctx, &second).await.is_empty());
+    let two = format!("two-{plans}");
+    let third = answer(&two, "Once more", &[&one]).await;
+    settle().await;
+    assert_eq!(marks(&third).await, [true, true]);
+
+    // Another program ends it, and later ignores the conversation again.
+    let mute = async |muted: Value| {
+        let update = json!({
+            "accountId": c.account_id, "update": {&third: {"keywords/$muted": muted}}
+        });
+        on_mail(&c, "Email/set", update).await;
+        settle().await;
+    };
+    mute(Value::Null).await;
+    assert!(!ignored(&ctx).await.contains(&two));
+    let heard = answer(&format!("three-{plans}"), "Once more", &[&two]).await;
+    settle().await;
+    assert_eq!(marks(&heard).await, [false, false]);
+    mute(json!(true)).await;
+    assert!(ignored(&ctx).await.contains(&two));
+    let quiet = answer(&format!("four-{plans}"), "Once more", &[&two]).await;
+    settle().await;
+    assert!(marks(&quiet).await[1]);
+}
+
 /// A move or copy that waited changes only the mailboxes it is about: what
 /// another app did to the others meanwhile stays.
 #[tokio::test]

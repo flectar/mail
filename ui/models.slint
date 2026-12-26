@@ -245,6 +245,8 @@ export struct EmailRow {
     has_replied: bool,
     // Nobody replied in time to mail the user asked to be reminded about.
     reply_due: bool,
+    // The user ignores the conversation (src/ignored_mail.rs).
+    ignored: bool,
     // Sent with high importance (#236), for a marker in the list.
     high_importance: bool,
     message_count: int,

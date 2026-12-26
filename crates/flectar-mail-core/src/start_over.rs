@@ -52,6 +52,8 @@ const CARRIED: &[&str] = &[
     "cross_store_operations",
     "folders",
     "gmail_labels",
+    "ignored_mail",
+    "ignored_message_ids",
     "jmap_address_books",
     "jmap_card_books",
     "jmap_cards",
@@ -110,6 +112,7 @@ const LEFT: &[&str] = &[
     "message_translations",
     "messages",
     "messages_to_index_again",
+    "mute_keywords",
     // A new store numbers its messages from the start, and the numbers the
     // calendar store still names are cleared: see `Aftermath::mail_links`.
     "message_id_floor",

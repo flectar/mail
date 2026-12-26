@@ -11740,6 +11740,8 @@ mod draft_tests;
 mod filing_tests;
 #[path = "mail_live_tests.rs"]
 mod mail_live_tests;
+#[path = "mute_tests.rs"]
+mod mute_tests;
 #[path = "rights_tests.rs"]
 mod rights_tests;
 #[path = "shared_mailbox_tests.rs"]
