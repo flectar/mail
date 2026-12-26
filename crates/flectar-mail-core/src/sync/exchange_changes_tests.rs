@@ -614,7 +614,7 @@ async fn a_send_beside_a_waiting_move_tells_that_the_server_is_away() {
     let error = run_actions(&fixture.ctx, &config, &away, &mut false).await;
     assert!(error.unwrap_err().never_connected());
     let error = crate::queue::execute_due_sends(&fixture.ctx, &config).await;
-    let error = error.err().expect("the server is away");
+    let error = error.expect_err("the server is away");
     assert!(error.never_connected(), "{error:?}");
     let left = fixture.unfinished().await;
     let send = left.iter().find(|(kind, ..)| kind == "send").unwrap();
