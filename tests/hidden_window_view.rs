@@ -1,6 +1,8 @@
 //! A window hidden to the tray lets go of its mail view, and shows the same
 //! picture when it comes back.
-use flectar_mail::{AccountRow, AppWindow, ComposerUi, EmailReader, ReaderUi, SidebarRow};
+use flectar_mail::{
+    AccountRow, AppWindow, ComposerUi, EmailReader, Notice, ReaderUi, SidebarRow, Translation,
+};
 use i_slint_core::{item_tree::ItemRc, window::WindowInner};
 use slint::platform::{
     Platform, WindowAdapter,
@@ -97,6 +99,21 @@ fn a_hidden_window_drops_its_mail_view_and_brings_it_back() {
     shown.set_remote_images_shown(true);
     assert!(!app.get_view_releasable());
     shown.set_remote_images_shown(false);
+    let translation = app.global::<Translation>();
+    translation.set_state("translating".into());
+    render();
+    assert!(!app.get_view_releasable());
+    // It is told when what kept the view ends.
+    let at_rest = Rc::new(std::cell::Cell::new(0));
+    let told = Rc::clone(&at_rest);
+    app.on_view_at_rest(move || told.set(told.get() + 1));
+    translation.set_state("shown".into());
+    render();
+    assert!(app.get_view_releasable());
+    assert_eq!(at_rest.get(), 1);
+    app.global::<Notice>().set_shown(true);
+    assert!(!app.get_view_releasable());
+    app.global::<Notice>().set_shown(false);
     app.global::<ComposerUi>().set_open(true);
     render();
     assert!(!app.get_view_releasable());
