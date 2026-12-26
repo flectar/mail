@@ -20,6 +20,8 @@ export global TemplateForm {
     // Whether to discard its changes, and what closes then.
     in-out property <bool> asking;
     in-out property <TemplateExit> exit;
+    // The template closed, saved or not.
+    callback ended();
 
     public function start(id: int, name: string, shortcut: string, subject: string, body: string) {
         root.id = id;

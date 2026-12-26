@@ -51,6 +51,51 @@ pub struct Mailto {
     pub attachment_requests: Vec<String>,
 }
 
+/// What another app asks to pre-fill beside a link or without one, as Android
+/// apps hand over recipients, a subject and text to share. It is no more
+/// trusted than a link, and [`Mailto::fill_in`] checks it the same way.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Extras {
+    pub to: Vec<String>,
+    pub cc: Vec<String>,
+    pub bcc: Vec<String>,
+    pub subject: Option<String>,
+    pub text: Option<String>,
+}
+
+impl Mailto {
+    /// Take from `extras` the fields the link left empty. Text longer than
+    /// [`MAX_URI_BYTES`] is cut, as no link could carry it.
+    pub fn fill_in(&mut self, extras: &Extras) {
+        for (list, values) in [
+            (&mut self.to, &extras.to),
+            (&mut self.cc, &extras.cc),
+            (&mut self.bcc, &extras.bcc),
+        ] {
+            if list.is_empty() {
+                for value in values {
+                    push_mailboxes(list, within_limit(value));
+                }
+            }
+        }
+        if self.subject.is_none() {
+            self.subject = extras
+                .subject
+                .as_deref()
+                .map(|value| single_line(within_limit(value)))
+                .filter(|subject| !subject.is_empty());
+        }
+        if self.body.as_ref().is_none_or(String::is_empty) {
+            self.body = extras.text.as_deref().map(within_limit).map(body);
+        }
+        remove_repeated_recipients(self);
+    }
+}
+
+fn within_limit(value: &str) -> &str {
+    &value[..value.floor_char_boundary(value.len().min(MAX_URI_BYTES))]
+}
+
 /// Whether `value` is a mailto URI (scheme names are case-insensitive).
 pub fn is_mailto(value: &str) -> bool {
     value
@@ -458,6 +503,59 @@ mod tests {
         assert_eq!(emails(&message.to), ["a@example.com"]);
         assert_eq!(message.subject.as_deref(), Some("Hi"));
         assert_eq!(message.body.as_deref(), Some("There"));
+    }
+
+    #[test]
+    fn extras_fill_only_what_the_link_leaves_out() {
+        let extras = Extras {
+            to: vec!["extra@example.com".into()],
+            cc: vec!["Jane <jane@example.com>".into(), "a@example.com".into()],
+            bcc: vec!["b@example.com, c@example.com".into()],
+            subject: Some("From the extras".into()),
+            text: Some("Text".into()),
+        };
+        let mut message = parse("mailto:a@example.com?subject=From%20the%20link").unwrap();
+        message.fill_in(&extras);
+        assert_eq!(emails(&message.to), ["a@example.com"]);
+        // An address already in To isn't repeated in Cc.
+        assert_eq!(emails(&message.cc), ["jane@example.com"]);
+        assert_eq!(message.cc[0].name.as_deref(), Some("Jane"));
+        assert_eq!(emails(&message.bcc), ["b@example.com", "c@example.com"]);
+        assert_eq!(message.subject.as_deref(), Some("From the link"));
+        assert_eq!(message.body.as_deref(), Some("Text"));
+
+        let mut message = Mailto::default();
+        message.fill_in(&extras);
+        assert_eq!(emails(&message.to), ["extra@example.com"]);
+        assert_eq!(message.subject.as_deref(), Some("From the extras"));
+    }
+
+    #[test]
+    fn extras_are_checked_like_a_link() {
+        let mut message = Mailto::default();
+        message.fill_in(&Extras {
+            to: vec![
+                "nobody".into(),
+                "a\u{202E}b@example.com".into(),
+                "ok@example.com\r\nBcc: x@example.com".into(),
+            ],
+            subject: Some("One\r\nBcc: x@example.com".into()),
+            text: Some("One\r\ntwo\u{0}\tthree".into()),
+            ..Extras::default()
+        });
+        assert!(message.to.is_empty());
+        assert!(message.bcc.is_empty());
+        assert_eq!(message.subject.as_deref(), Some("One  Bcc: x@example.com"));
+        assert_eq!(message.body.as_deref(), Some("One\ntwo\tthree"));
+
+        let mut message = Mailto::default();
+        message.fill_in(&Extras {
+            subject: Some(" \n".into()),
+            text: Some("é".repeat(MAX_URI_BYTES)),
+            ..Extras::default()
+        });
+        assert_eq!(message.subject, None);
+        assert_eq!(message.body.unwrap().len(), MAX_URI_BYTES);
     }
 
     #[test]

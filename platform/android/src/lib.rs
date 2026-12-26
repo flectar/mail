@@ -167,6 +167,8 @@ fn run_app(app: slint::android::AndroidApp) {
 #[cfg(target_os = "android")]
 mod credentials;
 #[cfg(target_os = "android")]
+mod incoming;
+#[cfg(target_os = "android")]
 mod java;
 #[cfg(target_os = "android")]
 mod notifications;

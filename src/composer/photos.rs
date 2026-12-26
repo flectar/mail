@@ -442,8 +442,7 @@ impl ComposeSession {
             return;
         }
         if let Some(host) = self.host() {
-            let (notice, error) = attachments_notice(added, skipped);
-            host.ui().set_notice(notice, error);
+            say_attached(&host.ui(), added, skipped);
         }
     }
 }
