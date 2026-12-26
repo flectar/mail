@@ -1797,19 +1797,24 @@ async fn check_folders(
     if resynced.is_empty() {
         return Ok(());
     }
-    ctx.db
+    // The mail that came no longer counts as only on the server.
+    let changed = ctx
+        .db
         .write(move |conn| {
             let tx = conn.transaction()?;
+            let mut changed = false;
             for folder_id in resynced {
-                tx.execute(
-                    "UPDATE folders SET backfill_done = 1 WHERE id = ?1",
-                    params![folder_id],
-                )?;
+                changed |= repo::folders::set_backfill(&tx, folder_id, None, true)?;
             }
             tx.commit()?;
-            Ok(())
+            Ok(changed)
         })
-        .await
+        .await?;
+    if changed {
+        ctx.bus
+            .emit(CoreEvent::ServerOnlyUnreadChanged { account_id });
+    }
+    Ok(())
 }
 
 /// Checks the folders in `checks` that this device leaves out of its sync,

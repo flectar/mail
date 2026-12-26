@@ -6161,15 +6161,27 @@ async fn a_folder_synced_again_catches_up_after_a_restart() {
     assert!(mock.calls("Email/query").is_empty());
 
     config.settings.unsynced_folders.clear();
+    // Its one message is unread, and only on the server so far.
+    let only_there = async || {
+        ctx.db
+            .read(|conn| repo::folders::server_only_unseen(conn, &[10]))
+            .await
+            .unwrap()
+    };
     ctx.db
-        .write(|conn| repo::folders::reopen_backfill(conn, 10))
+        .write(|conn| {
+            repo::folders::reopen_backfill(conn, 10)?;
+            repo::folders::set_server_unseen(conn, 10, 1)
+        })
         .await
         .unwrap();
+    assert_eq!(only_there().await, Some(1));
     assert!(pass(&config).await.is_err());
     assert!(stored_mail(&ctx).await.is_empty());
     fail.store(false, Ordering::SeqCst);
     pass(&config).await.unwrap();
     assert_eq!(stored_mail(&ctx).await, ["only-lists"]);
+    assert_eq!(only_there().await, Some(0));
 
     // It caught up, so the next pass only follows the changes.
     let queries = mock.calls("Email/query").len();
