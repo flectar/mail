@@ -7730,7 +7730,7 @@ mod tests {
             Some("Mine".into()),
         );
         assert!(drop_agent_save(&ctx, 1).await.unwrap());
-        let dropped = ("cancelled".to_owned(), "none".to_owned(), None);
+        let dropped = ("done".to_owned(), "none".to_owned(), None);
         assert_eq!(state(agents.0).await.unwrap(), dropped);
         assert_eq!(state(agents.1).await.unwrap(), dropped);
         assert_eq!(state(others).await.unwrap(), kept);
