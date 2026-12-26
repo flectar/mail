@@ -3,6 +3,8 @@
 pub mod cache;
 pub mod dav;
 pub mod jmap;
+#[cfg(test)]
+mod jmap_tests;
 pub mod mail_search;
 pub mod onedrive;
 #[cfg(test)]
@@ -151,6 +153,9 @@ pub struct FileNode {
     /// The folder or file that a OneDrive shortcut leads to.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub target: Option<String>,
+    /// The path a link in a JMAP storage leads to.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub link_target: Option<Box<[String]>>,
     /// What tells whether something in a OneDrive folder has changed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub drive_contents: Option<DriveContents>,
