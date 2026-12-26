@@ -1241,7 +1241,8 @@ async fn read_openpgp(
 ) -> (Option<i64>, Result<OpenedMessage, String>) {
     let message_id = match target {
         crate::mail::MailTarget::Message { id, .. } => id,
-        crate::mail::MailTarget::Thread(thread_id) => {
+        crate::mail::MailTarget::Thread(thread_id)
+        | crate::mail::MailTarget::Drafts(thread_id) => {
             match core.get_latest_thread_body(thread_id).await {
                 Ok(newest) => newest.id,
                 Err(e) => return (None, Err(e.to_string())),

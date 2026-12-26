@@ -91,6 +91,8 @@ pub(crate) struct WarmStartMessage {
     #[serde(default)]
     pub(crate) from_trash: bool,
     #[serde(default)]
+    pub(crate) in_drafts: bool,
+    #[serde(default)]
     pub(crate) archivable: Archivable,
     #[serde(default)]
     pub(crate) archive_list: mail::ArchiveList,
@@ -128,6 +130,7 @@ impl From<&mail::MailMessage> for WarmStartMessage {
             rights: message.rights,
             in_trash: message.in_trash,
             from_trash: message.from_trash,
+            in_drafts: message.in_drafts,
             archivable: message.archivable,
             archive_list: message.archive_list,
         }
@@ -183,6 +186,7 @@ impl From<WarmStartMessage> for mail::MailMessage {
             can_unsubscribe: false,
             can_block: false,
             reply_list: None,
+            in_drafts: message.in_drafts,
             in_shared_mailbox: false,
             sender_blocked: false,
             invitation: None,
@@ -2086,6 +2090,7 @@ mod warm_start_tests {
             can_unsubscribe: false,
             can_block: false,
             reply_list: None,
+            in_drafts: false,
             in_shared_mailbox: false,
             sender_blocked: false,
             invitation: None,

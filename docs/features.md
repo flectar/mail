@@ -225,8 +225,9 @@ Operators narrow a search, as in Gmail:
   `filename:pdf` messages with an attachment whose name has that text.
 - `in:inbox`, `in:sent`, `in:drafts`, `in:archive`, `in:spam` and `in:trash`
   search one kind of folder. Trash and Spam are left out unless a search names
-  them, and `in:anywhere` takes them in too. A search started in Trash or Spam
-  looks in that folder, and `in:anywhere` or another `in:` looks elsewhere.
+  them, and `in:anywhere` takes them in too. A search started in Trash, Spam
+  or Drafts looks in that folder, and `in:anywhere` or another `in:` looks
+  elsewhere.
 - `after:2026/01/31` and `before:2026/02/28` keep mail received from the start
   of that day, or before it, in your time zone. `newer_than:7d` and
   `older_than:1y` count back from now in days (`d`), months (`m`) or years
