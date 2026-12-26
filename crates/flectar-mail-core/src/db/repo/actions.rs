@@ -50,6 +50,10 @@ const JMAP_ACCOUNTS: &str = "(SELECT id FROM accounts WHERE mail_protocol = 'jma
 /// SQL for the accounts whose folders are labels.
 const GMAIL_ACCOUNTS: &str = "(SELECT id FROM accounts WHERE mail_protocol = 'gmail')";
 
+/// What an Undo doesn't find when its message isn't where the change had put
+/// it any more.
+pub const MOVED_ON: &str = "the message to move back";
+
 /// Why Empty Trash ends when mail goes to Trash while it waits.
 pub const TRASH_GREW: &str =
     "mail was moved to Trash before it was emptied. Empty Trash again to delete everything in it";
@@ -105,6 +109,10 @@ fn behind_older_sql(account: &str, waits: &str) -> String {
                 THEN pending_actions.kind IN ('add_label', 'remove_label')
                   AND json_extract(older.payload, '$.labelId')
                     = json_extract(pending_actions.payload, '$.labelId')
+              WHEN older.kind IN ('set_keyword', 'clear_keyword')
+                THEN pending_actions.kind IN ('set_keyword', 'clear_keyword')
+                  AND json_extract(older.payload, '$.keyword')
+                    = json_extract(pending_actions.payload, '$.keyword')
               WHEN older.kind IN ('star', 'unstar')
                 THEN pending_actions.kind IN ('star', 'unstar')
               WHEN older.kind IN ('mark_read', 'mark_unread')
@@ -402,6 +410,20 @@ pub fn due_calendar(
         .query_map(params![account_id, now, limit], from_row)?
         .collect::<rusqlite::Result<Vec<_>>>()?;
     Ok(rows)
+}
+
+/// The events that the calendar actions not done yet are about.
+pub fn queued_calendar_events(conn: &Connection, account_id: i64) -> Result<HashSet<i64>> {
+    let mut stmt = conn.prepare(
+        "SELECT payload ->> '$.eventId' FROM pending_actions
+         WHERE account_id = ?1 AND state IN ('pending', 'inflight')
+           AND kind LIKE 'cal!_%' ESCAPE '!'",
+    )?;
+    let events = stmt
+        .query_map([account_id], |row| row.get::<_, Option<i64>>(0))?
+        .filter_map(rusqlite::Result::transpose)
+        .collect::<rusqlite::Result<_>>()?;
+    Ok(events)
 }
 
 /// Due actions of the kind `kind` in every account, oldest first.
@@ -1377,6 +1399,23 @@ pub fn defer_offline(conn: &Connection, id: i64, retry_at: i64, error: &str) -> 
     Ok(())
 }
 
+/// Make the account's calendar changes that wait because of `error` due at
+/// `now`.
+pub fn expedite_offline_calendar(
+    conn: &Connection,
+    account_id: i64,
+    error: &str,
+    now: i64,
+) -> Result<()> {
+    conn.execute(
+        "UPDATE pending_actions SET not_before = ?3
+         WHERE account_id = ?1 AND state = 'pending' AND kind LIKE 'cal_%'
+           AND last_error = ?2 AND not_before > ?3",
+        params![account_id, error, now],
+    )?;
+    Ok(())
+}
+
 /// Move the account's sends that are due at `now` to `until`, without
 /// counting an attempt, noting `error` as the reason. Returns their ids.
 pub fn defer_due_sends(
@@ -1674,15 +1713,25 @@ pub fn files_mail(kind: &str) -> bool {
     )
 }
 
-/// SQL over `pending_actions`: one that changes a flag or a label of a message.
+/// SQL over `pending_actions`: one that changes a flag, a label or
+/// another keyword of a message.
 const MARKS_MAIL: &str =
-    "kind IN ('mark_read','mark_unread','star','unstar','add_label','remove_label')";
+    "kind IN ('mark_read','mark_unread','star','unstar','add_label','remove_label',
+              'set_keyword','clear_keyword')";
 
-/// Whether an action of this kind changes a flag or a label of a message.
+/// Whether an action of this kind changes a flag, a label or another
+/// keyword of a message.
 pub fn marks_mail(kind: &str) -> bool {
     matches!(
         kind,
-        "mark_read" | "mark_unread" | "star" | "unstar" | "add_label" | "remove_label"
+        "mark_read"
+            | "mark_unread"
+            | "star"
+            | "unstar"
+            | "add_label"
+            | "remove_label"
+            | "set_keyword"
+            | "clear_keyword"
     )
 }
 
@@ -1881,13 +1930,15 @@ pub fn forget_unsure(conn: &Connection, id: i64) -> Result<()> {
 /// action from accidentally suppressing an unrelated remote mailbox move.
 pub fn jmap_reconciliation_guards(conn: &Connection, message_id: i64) -> Result<(bool, bool)> {
     Ok(conn.query_row(
-        "SELECT
+        &format!(
+            "SELECT
            EXISTS(SELECT 1 FROM pending_actions
                   WHERE message_id=?1 AND state IN ('pending','inflight')
-                    AND kind IN ('mark_read','mark_unread','star','unstar','add_label','remove_label')),
+                    AND {MARKS_MAIL}),
            EXISTS(SELECT 1 FROM pending_actions
                   WHERE message_id=?1 AND state IN ('pending','inflight')
-                    AND kind IN ('archive','unarchive','trash','spam','not_spam','move','copy'))",
+                    AND kind IN ('archive','unarchive','trash','spam','not_spam','move','copy'))"
+        ),
         params![message_id],
         |row| Ok((row.get(0)?, row.get(1)?)),
     )?)
@@ -2179,7 +2230,7 @@ mod tests {
         let message = |subject| testutil::seed_message(&conn, "a@test.dev", subject, false).1;
         let (plans, lunch) = (message("plans"), message("lunch"));
         let queue = |kind, message, label: i64| {
-            let payload = serde_json::json!({ "labelId": label });
+            let payload = serde_json::json!({ "labelId": label, "keyword": "$muted" });
             enqueue(&conn, 1, kind, Some(message), None, &payload, None).unwrap()
         };
         for (protocol, older, newer, waits) in [
@@ -2193,6 +2244,9 @@ mod tests {
             ("imap", ("add_label", 7), ("remove_label", 7), true),
             ("imap", ("add_label", 7), ("add_label", 8), false),
             ("imap", ("remove_label", 7), ("move", 0), false),
+            ("imap", ("set_keyword", 0), ("clear_keyword", 0), true),
+            ("jmap", ("set_keyword", 0), ("clear_keyword", 0), true),
+            ("jmap", ("set_keyword", 0), ("mark_read", 0), false),
             ("gmail", ("remove_label", 7), ("move", 0), true),
             ("jmap", ("mark_read", 0), ("mark_unread", 0), true),
             ("jmap", ("archive", 0), ("mark_read", 0), false),

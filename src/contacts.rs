@@ -1317,6 +1317,37 @@ mod tests {
         assert!(!has_unsaved_edits(&app, &state.borrow()));
     }
 
+    /// As a message's menus ask for it, from the mail screen. The contact
+    /// needn't be in the list.
+    #[test]
+    fn a_contact_from_a_message_opens_once_changes_may_go() {
+        let (app, state, stored, draw) = shown_contacts();
+        stored.borrow_mut().push(ContactRecord {
+            id: 9,
+            name: "Zoe".into(),
+            is_managed: true,
+            account_ids: vec![1],
+            ..contact("zoe@example.com")
+        });
+        for (answer, open, notes) in [
+            ("Keep editing", "Ann", "Met in Turin"),
+            ("Discard changes", "Zoe", ""),
+        ] {
+            app.set_contact_notes("Met in Turin".into());
+            app.set_active_view("mail".into());
+            draw();
+            app.set_active_view("contacts".into());
+            app.invoke_ask_to_leave_contact(9);
+            draw();
+            assert_eq!(app.get_contact_name(), "Ann", "it asks first");
+            click(&app, answer);
+            draw();
+            assert_eq!(app.get_contact_name(), open);
+            assert_eq!(app.get_contact_notes(), notes);
+        }
+        assert!(!has_unsaved_edits(&app, &state.borrow()));
+    }
+
     #[test]
     fn back_leaves_the_form_once_changes_may_go() {
         let (app, state, _stored, draw) = shown_contacts();

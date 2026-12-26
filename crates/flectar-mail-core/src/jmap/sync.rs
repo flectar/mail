@@ -68,14 +68,15 @@ const BODY_DOWNLOAD_EMAILS: usize = ATTACHMENT_LISTING_EMAILS;
 /// longer one downloads whole, as when it's opened.
 const MAX_BODY_VALUE_BYTES: usize = 1024 * 1024;
 /// The header fields a body downloaded ahead of time reads, as the whole
-/// message would give them: whether its sender is verified, and how to
-/// unsubscribe.
-const BODY_HEADERS: [&str; 5] = [
+/// message would give them: whether its sender is verified, how to
+/// unsubscribe, and where the list takes mail.
+const BODY_HEADERS: [&str; 6] = [
     "From",
     "Authentication-Results",
     "List-Unsubscribe",
     "List-Unsubscribe-Post",
     "List-Id",
+    "List-Post",
 ];
 
 /// `folder_checks` holds the folders left out of the account's sync that
@@ -700,7 +701,7 @@ impl Interest {
 /// await here finished, which would lose the push it took.
 fn wake_calendars(calendars: &crate::caldav::task::CalTasks, account_id: i64) {
     let calendars = calendars.clone();
-    tokio::spawn(async move { calendars.nudge(Some(account_id)).await });
+    tokio::spawn(async move { calendars.wake(account_id).await });
 }
 
 /// What a push of changed states told of that a worker follows: mail,
@@ -809,6 +810,29 @@ fn role(value: Role) -> Option<&'static str> {
     }
 }
 
+/// The mailbox that is the account's archive by its name, where the server
+/// gives none the role: one at the top level without a role of its own, as in
+/// an Exchange account, that shows its mail and takes more. Someone who shares
+/// their mailboxes may have an archive that isn't shared, so there none is.
+fn archive_by_name(c: &ConnectedClient, mailboxes: &[Mailbox]) -> Option<String> {
+    if c.shared || mailboxes.iter().any(|m| m.role() == Role::Archive) {
+        return None;
+    }
+    mailboxes
+        .iter()
+        .filter(|mailbox| {
+            mailbox.role() == Role::None
+                && mailbox.parent_id().is_none()
+                && mailbox
+                    .my_rights()
+                    .is_none_or(|rights| rights.may_read_items() && rights.may_add_items())
+        })
+        .filter_map(|mailbox| Some((mailbox.name()?, mailbox.id()?)))
+        .filter(|(name, _)| roles::names_archive(name))
+        .min()
+        .map(|(_, id)| id.to_owned())
+}
+
 /// Keep the server's `mailbox` as the folder `path`, with what the user may do
 /// there (RFC 8621 section 2, `myRights`). One whose mail they may not read
 /// only holds the folders in it. Returns the folder's id.
@@ -901,6 +925,7 @@ pub(crate) async fn sync_mailboxes(
             }
         }
     }
+    let archive = archive_by_name(c, &mailboxes);
     let changed = ctx
         .db
         .write(move |conn| {
@@ -923,7 +948,11 @@ pub(crate) async fn sync_mailboxes(
                     local_account,
                     &mailbox,
                     &display_name,
-                    role(mailbox.role()),
+                    if archive.as_deref() == Some(id) {
+                        Some(roles::ARCHIVE)
+                    } else {
+                        role(mailbox.role())
+                    },
                 )?;
                 local_ids.insert(id.to_owned(), local_id);
             }
@@ -2417,6 +2446,7 @@ async fn persist_emails(
                         list_unsubscribe: None,
                         list_unsubscribe_post: None,
                         list_id: header_text(&email, "List-Id").and_then(crate::mime::list_id),
+                        list_post: None,
                         sender_addr: None,
                         sender_verification: crate::models::SenderVerification::None,
                         receipt_to,
@@ -2479,9 +2509,16 @@ async fn persist_emails(
                             )),
                             text: None,
                             attachments_known: true,
+                            keywords,
                         },
                     )?
                 } else {
+                    if !pending_keywords {
+                        crate::ignored_mail::note_keywords(&tx, local_id, &keywords, !full_sync)?;
+                    }
+                    if inserted {
+                        crate::ignored_mail::found(&tx, local_id)?;
+                    }
                     Default::default()
                 };
                 if !sorted.unwanted
@@ -2494,6 +2531,7 @@ async fn persist_emails(
                 if sorted.waiting {
                     if let Some(audible) = announce
                         && !turned_away
+                        && !sorted.ignored
                     {
                         crate::rules::hold(&tx, local_id, audible)?;
                     }
@@ -3304,6 +3342,7 @@ async fn persist_bodies(ctx: &SyncCtx, account_id: i64, bodies: Vec<DownloadedBo
                         headers.list_unsubscribe.as_deref(),
                         headers.list_unsubscribe_post.as_deref(),
                         headers.list_id.as_deref(),
+                        headers.list_post.as_deref(),
                     )?;
                 }
                 repo::search::index_message(&tx, message_id)?;
@@ -3484,14 +3523,46 @@ async fn failed(
     }
 }
 
-/// Why the server didn't change an Email, the only one of its call or one of
-/// several. Stalwart makes all changes of a call or none: when another device
-/// changes one of the Emails at that moment, it refuses the others too. So
-/// only one that went `alone` counts as refused.
-fn not_changed(error: jmap_client::Error, alone: bool) -> CoreError {
-    match client::map_error(error) {
-        CoreError::JmapRefused(reason) if !alone => CoreError::Jmap(reason),
-        error => error,
+/// Why the server didn't change an Email.
+enum Unchanged {
+    /// For this one, or for the whole account.
+    Itself(CoreError),
+    /// For this one, or for another one of the same call. RFC 8620 (section
+    /// 5.3) has a server answer for each by itself, but Stalwart makes all
+    /// changes of a call or none: when another device changes one of the
+    /// Emails at that moment, it answers `forbidden` for the others too.
+    Unclear(CoreError),
+}
+
+impl Unchanged {
+    /// Reads the `error` of an Email, the only one of its call or one of
+    /// several.
+    fn read(error: jmap_client::Error, alone: bool) -> Self {
+        let forbidden = matches!(
+            &error,
+            jmap_client::Error::Set(error) if error.type_ == SetErrorType::Forbidden
+        );
+        let error = client::map_error(error);
+        if forbidden && !alone {
+            Self::Unclear(error)
+        } else {
+            Self::Itself(error)
+        }
+    }
+
+    /// Whether the server didn't refuse the Email, but failed another way, as
+    /// when it is busy.
+    fn is_trouble(&self) -> bool {
+        matches!(self, Self::Itself(error) if !matches!(error, CoreError::JmapRefused(_)))
+    }
+
+    /// The error of the Email, which only counts as refused when that is
+    /// clear.
+    fn into_error(self) -> CoreError {
+        match self {
+            Self::Unclear(CoreError::JmapRefused(reason)) => CoreError::Jmap(reason),
+            Self::Unclear(error) | Self::Itself(error) => error,
+        }
     }
 }
 
@@ -3523,7 +3594,7 @@ async fn record_failure(
         match on_server(ctx, c, &ended).await {
             Ok(emails) => {
                 for action in ended {
-                    crate::queue::fail_action(ctx, action, error.to_string()).await?;
+                    crate::queue::fail_action(ctx, action, &error).await?;
                 }
                 for emails in in_parts(emails, crate::CHANGES_AT_ONCE) {
                     show_as_on_server(ctx, account_id, emails).await?;
@@ -3624,6 +3695,7 @@ async fn show_as_on_server(ctx: &SyncCtx, account_id: i64, emails: Vec<Email>) -
                     let has = |keyword: &str| keywords.iter().any(|set| set == keyword);
                     repo::messages::set_flags(&tx, row.id, has("$seen"), has("$flagged"))?;
                     repo::labels::reconcile_keywords(&tx, row.id, &keywords)?;
+                    crate::ignored_mail::note_keywords(&tx, row.id, &keywords, true)?;
                 }
                 let mailboxes = email
                     .mailbox_ids()
@@ -3747,8 +3819,8 @@ async fn execute_action(
             let deletion = std::slice::from_ref(action);
             let (kept, refused) = purge_emails(ctx, c, deletion, &ids, &[mailbox_id]).await?;
             let kept = refile(ctx, config.id, kept).await?;
-            if let Some(error) = refused.into_values().next() {
-                return Err(error);
+            if let Some(unchanged) = refused.into_values().next() {
+                return Err(unchanged.into_error());
             }
             let filed = filed_since(ctx, deletion).await?;
             snapshot_ids.retain(|id| !kept.contains(id) && !filed.contains_key(id));
@@ -3774,13 +3846,19 @@ async fn execute_action(
                 .read(move |conn| repo::folders::get(conn, folder_id))
                 .await?;
             // The mailbox went away since: nothing of it is left to mark.
-            let Some(mailbox_id) = folder
+            let Some((mailbox_id, role)) = folder
                 .filter(|folder| folder.account_id == config.id)
-                .and_then(|folder| folder.jmap_id)
+                .and_then(|folder| Some((folder.jmap_id?, folder.role)))
             else {
                 return Ok(());
             };
-            let refused = mark_mailbox_read(c, &mailbox_id, before).await?;
+            // Sent doesn't show those of its messages that were thrown away.
+            let hidden = if role.as_deref() == Some(roles::SENT) {
+                thrown_away_mailboxes(ctx, config.id).await?
+            } else {
+                Vec::new()
+            };
+            let refused = mark_mailbox_read(c, &mailbox_id, &hidden, before).await?;
             if !refused.is_empty() && action.attempts + 1 < MAX_REFUSALS {
                 return Err(CoreError::JmapRefused(
                     "some of the mailbox's messages can't be marked read".into(),
@@ -3836,15 +3914,20 @@ async fn execute_action(
 }
 
 /// Mark a mailbox's unread messages that arrived before `before` (in
-/// milliseconds) seen (#234). JMAP has no call for a whole mailbox, so each
-/// round asks for as many unread ones as one Email/set takes and marks
-/// them, until none are left. Returns those the server doesn't let this
-/// account mark, as when one is in another mailbox too that doesn't allow it.
+/// milliseconds) seen (#234), but for those also in one of `hidden`. JMAP has
+/// no call for a whole mailbox, so each round asks for as many unread ones as
+/// one Email/set takes and marks them, until none are left. Returns those the
+/// server doesn't let this account mark, as when one is in another mailbox too
+/// that doesn't allow it.
 async fn mark_mailbox_read(
     c: &ConnectedClient,
     mailbox_id: &str,
+    hidden: &[String],
     before: i64,
 ) -> Result<Vec<String>> {
+    use jmap_client::core::query::Filter;
+    use jmap_client::email::query::Filter as Email;
+
     let batch = c
         .client
         .session()
@@ -3853,11 +3936,14 @@ async fn mark_mailbox_read(
     let mut previous = Vec::new();
     let mut refused = Vec::new();
     loop {
-        let filter = jmap_client::core::query::Filter::and([
-            jmap_client::email::query::Filter::in_mailbox(mailbox_id),
-            jmap_client::email::query::Filter::not_keyword("$seen"),
-            jmap_client::email::query::Filter::before(before / 1000),
-        ]);
+        let mut conditions: Vec<Filter<Email>> = vec![
+            Email::in_mailbox(mailbox_id).into(),
+            Email::not_keyword("$seen").into(),
+            Email::before(before / 1000).into(),
+        ];
+        if !hidden.is_empty() {
+            conditions.push(Filter::not(hidden.iter().map(Email::in_mailbox)));
+        }
         let mut request = c.request();
         // The refused ones stay unread, ahead of what is left, newest first.
         request
@@ -3866,7 +3952,7 @@ async fn mark_mailbox_read(
             .sort([jmap_client::email::query::Comparator::received_at().descending()])
             .position(i32::try_from(refused.len()).unwrap_or(i32::MAX))
             .limit(batch)
-            .filter(filter);
+            .filter(Filter::and(conditions));
         let response: QueryResponse = c.send_single(request).await.map_err(client::map_error)?;
         let ids = response.ids().to_vec();
         if ids.is_empty() {
@@ -3973,7 +4059,7 @@ async fn filed_since(
 
 /// The Emails that a deletion left in other mailboxes, and those that the
 /// server didn't change, each with its reason.
-type Purged = (Vec<Filed>, HashMap<String, CoreError>);
+type Purged = (Vec<Filed>, HashMap<String, Unchanged>);
 
 /// Delete Emails for good from the mailboxes `emptied`, but for those filed
 /// elsewhere since the `deletions` were queued. Destroying one takes it out of
@@ -4013,6 +4099,71 @@ async fn purge_emails(
     Ok(all)
 }
 
+/// [`purge_emails`] for the Emails `ids` that the server refused together, each
+/// in a call of its own, all in one request. Once the server takes one of them
+/// after all, its mail is in another state than the calls after it ask for. So
+/// these change nothing, and go again later.
+async fn purge_one_by_one(
+    ctx: &SyncCtx,
+    c: &ConnectedClient,
+    deletions: &[repo::actions::PendingAction],
+    ids: &[String],
+    emptied: &[String],
+) -> Result<Purged> {
+    let (state, mut mail) = read_filed(c, ids).await.map_err(client::map_error)?;
+    let filed = filed_since(ctx, deletions).await?;
+    let filed: HashSet<_> = filed.into_values().flatten().collect();
+    mail.retain(|(id, _)| !filed.contains(id));
+    for (_, mailboxes) in &mut mail {
+        mailboxes.retain(|mailbox| !emptied.contains(mailbox));
+    }
+    if mail.is_empty() {
+        return Ok(Purged::default());
+    }
+    let calls = mail.iter().map(|(id, elsewhere)| {
+        let mut set = json!({"accountId": c.account_id, "ifInState": state});
+        if elsewhere.is_empty() {
+            set["destroy"] = json!([id]);
+        } else {
+            // Null takes it out of one (RFC 8620 section 5.3).
+            let out = emptied
+                .iter()
+                .map(|mailbox| (format!("mailboxIds/{mailbox}"), Value::Null));
+            set["update"] = json!({ id: out.collect::<serde_json::Map<_, _>>() });
+        }
+        ("Email/set", set)
+    });
+    let using = [client::CORE_CAPABILITY, client::MAIL_CAPABILITY];
+    let answers = c.calls(&using, calls.collect()).await;
+    let answers = answers.map_err(client::map_error)?;
+    let (mut kept, mut refused) = Purged::default();
+    for ((id, elsewhere), answer) in mail.into_iter().zip(answers) {
+        let set = methods::done(answer, "Email/set");
+        let set = set.and_then(|set| Ok(serde_json::from_value::<EmailSetResponse>(set)?));
+        let mut set = match set {
+            Ok(set) => set,
+            Err(error) => {
+                refused.insert(id, Unchanged::Itself(error));
+                continue;
+            }
+        };
+        let destroys = elsewhere.is_empty();
+        let went = still_there(if destroys {
+            set.destroyed(&id)
+        } else {
+            set.updated(&id).map(|_| ())
+        });
+        match went {
+            Ok(true) if !destroys => kept.push((id, elsewhere)),
+            Ok(_) => {}
+            Err(error) => {
+                refused.insert(id, Unchanged::read(error, true));
+            }
+        }
+    }
+    Ok((kept, refused))
+}
+
 /// One batch of [`purge_emails`]. The server refuses it, as a
 /// `stateMismatch`, when any mail changed after this read where it is.
 async fn purge_batch(
@@ -4048,7 +4199,7 @@ async fn purge_batch(
     let mut went_through = |id: &String, outcome: jmap_client::Result<bool>| match outcome {
         Ok(was_there) => was_there,
         Err(error) => {
-            refused.insert(id.clone(), not_changed(error, alone));
+            refused.insert(id.clone(), Unchanged::read(error, alone));
             false
         }
     };

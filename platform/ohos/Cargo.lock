@@ -2287,7 +2287,6 @@ dependencies = [
  "slint-ohos-backend",
  "tokio",
  "tracing",
- "tracing-subscriber",
  "url",
  "webpki-roots",
 ]

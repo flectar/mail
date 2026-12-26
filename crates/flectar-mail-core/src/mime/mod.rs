@@ -65,6 +65,8 @@ pub struct ParsedHeaders {
     /// The list's identifier from List-Id (RFC 2919), lowercase and without
     /// its description or angle brackets.
     pub list_id: Option<String>,
+    /// The address that takes mail for the list, from List-Post.
+    pub list_post: Option<String>,
     /// The party that actually transmitted the message, when its domain does
     /// NOT align with From: (mailing lists, ESPs, send-on-behalf - and mail
     /// whose From: is spoofed). First misaligned identity out of the RFC 5322
@@ -2772,7 +2774,8 @@ fn cid_references(html: &str) -> impl Iterator<Item = CidReference<'_>> {
 
 /// The attribute that names the attachment an image shows, which the reader
 /// opens and saves from its menu. The core writes it only into an `<img>`
-/// whose `src` it fills, and the sanitizer keeps no `data-` attribute of a
+/// whose `src` it fills, or whose image is over its limits and has a `src`
+/// of only `cid:`, and the sanitizer keeps no `data-` attribute of a
 /// sender's, so the body can't name another file.
 pub const IMAGE_ATTACHMENT_ATTRIBUTE: &str = "data-attachment";
 
@@ -2912,6 +2915,23 @@ fn sniffed_image_type(bytes: &[u8]) -> Option<&'static str> {
     }
 }
 
+/// Has each image of `over_limits` (attachments, keyed by [`normalize_cid`])
+/// name its attachment ([`IMAGE_ATTACHMENT_ATTRIBUTE`]) though the HTML can't
+/// hold it.
+pub fn name_cid_images_over_limits(
+    html: &str,
+    over_limits: &std::collections::HashMap<String, i64>,
+) -> String {
+    rewrite_cid_references(
+        html,
+        |id| over_limits.get(id).copied(),
+        |_| "cid:".len(),
+        // Not the sender's ID, which can hold quotes.
+        |rewritten, _| rewritten.push_str("cid:"),
+        |attachment| Some(*attachment),
+    )
+}
+
 /// Write cached CID image bytes directly into the final HTML. This avoids a
 /// second set of large base64 strings while the rewritten document is built.
 /// Also says which attachments the HTML now shows. With `mark`, each image's
@@ -3017,7 +3037,8 @@ mod media_type_tests {
 #[cfg(test)]
 mod cid_tests {
     use super::{
-        CidImage, normalize_cid, referenced_cids, rewrite_cid_src, rewrite_cid_src_with_images,
+        CidImage, name_cid_images_over_limits, normalize_cid, referenced_cids, rewrite_cid_src,
+        rewrite_cid_src_with_images,
     };
     use std::collections::{HashMap, HashSet};
 
@@ -3082,6 +3103,28 @@ mod cid_tests {
         let (unmarked, shown) = rewrite_cid_src_with_images(html, &map, false);
         assert!(!unmarked.contains("data-attachment"));
         assert_eq!(shown, HashSet::from([7]));
+    }
+
+    #[test]
+    fn names_the_attachments_of_images_over_the_limits() {
+        let over_limits = HashMap::from([("big\"@x".to_owned(), 7)]);
+        let html = concat!(
+            r#"<img src='cid:<big"@x>' alt="Chart"><img src="cid:logo@x">"#,
+            r#"<td background='cid:big"@x'>"#,
+        );
+        let named = name_cid_images_over_limits(html, &over_limits);
+        assert_eq!(
+            named,
+            concat!(
+                r#"<img src="cid:" data-attachment="7" alt="Chart"><img src="cid:logo@x">"#,
+                r#"<td background="cid:">"#,
+            )
+        );
+        // The images that fit are drawn next, and leave these as they are.
+        let map = HashMap::from([("logo@x".to_owned(), image(8, "image/png", &[1, 2, 3]))]);
+        let (rewritten, shown) = rewrite_cid_src_with_images(&named, &map, true);
+        assert!(rewritten.contains(r#"<img src="cid:" data-attachment="7""#));
+        assert_eq!(shown, HashSet::from([8]));
     }
 
     #[test]
@@ -4386,6 +4429,7 @@ fn parse_headers(msg: &mail_parser::Message) -> ParsedHeaders {
         list_unsubscribe: raw_header(msg, "List-Unsubscribe"),
         list_unsubscribe_post: raw_header(msg, "List-Unsubscribe-Post"),
         list_id: raw_header(msg, "List-Id").and_then(|raw| list_id(&raw)),
+        list_post: raw_header(msg, "List-Post").and_then(|raw| list_post(&raw)),
         via,
         sender_verification,
         authentication_stamp,
@@ -4662,6 +4706,41 @@ pub fn list_id(raw: &str) -> Option<String> {
     let id = id.trim();
     (!id.is_empty() && id.len() <= 255 && !id.contains(char::is_whitespace))
         .then(|| id.to_ascii_lowercase())
+}
+
+/// The address a List-Post value names (RFC 2369 section 3.4). None for a
+/// list that takes no mail, or takes it on a website only. The value is URLs
+/// in angle brackets with commas between them, and what stands before or
+/// after those means nothing (section 2).
+pub fn list_post(raw: &str) -> Option<String> {
+    let mut rest = raw;
+    loop {
+        let (url, after) = past_comments(rest).strip_prefix('<')?.split_once('>')?;
+        let mailbox = crate::mailto::parse(url).and_then(|message| message.to.into_iter().next());
+        if let Some(mailbox) = mailbox {
+            return Some(mailbox.email);
+        }
+        rest = past_comments(after).strip_prefix(',')?;
+    }
+}
+
+/// `text` from the first letter that isn't blank space or in a comment, which
+/// stands in parentheses and can hold others (RFC 5322 section 3.2.2).
+fn past_comments(text: &str) -> &str {
+    let mut depth = 0_usize;
+    let mut letters = text.char_indices();
+    while let Some((at, letter)) = letters.next() {
+        match letter {
+            '(' => depth += 1,
+            ')' if depth > 0 => depth -= 1,
+            '\\' if depth > 0 => {
+                letters.next();
+            }
+            _ if depth > 0 || letter.is_whitespace() => {}
+            _ => return &text[at..],
+        }
+    }
+    ""
 }
 
 /// Parse a full raw RFC 5322 message.
@@ -7126,6 +7205,40 @@ mod tests {
         assert_eq!(
             parse_message(raw).unwrap().headers.list_id.as_deref(),
             Some("dev.lists.example")
+        );
+    }
+
+    #[test]
+    fn list_post_names_the_address_that_takes_the_lists_mail() {
+        for (raw, address) in [
+            (
+                "<mailto:users@lists.example?subject=Hello>",
+                Some("users@lists.example"),
+            ),
+            (
+                "<https://lists.example/post>, <MAILTO:users@lists.example> (Moderated)",
+                Some("users@lists.example"),
+            ),
+            (
+                " (A (nested\\)) note) <mailto:users@lists.example>",
+                Some("users@lists.example"),
+            ),
+            ("NO (posting not allowed)", None),
+            ("NO, ask <mailto:owner@lists.example>", None),
+            (
+                "<https://lists.example/post> or <mailto:owner@lists.example>",
+                None,
+            ),
+            ("<https://lists.example/post>", None),
+            ("<mailto:>", None),
+            ("", None),
+        ] {
+            assert_eq!(list_post(raw).as_deref(), address, "{raw}");
+        }
+        let raw = b"From: a@b.example\r\nList-Post:\r\n <mailto:users@lists.example>\r\n\r\nbody";
+        assert_eq!(
+            parse_message(raw).unwrap().headers.list_post.as_deref(),
+            Some("users@lists.example")
         );
     }
 

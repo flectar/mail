@@ -518,10 +518,12 @@ fn close(id: u64) {
     let _ = reader.window.hide();
     crate::invitation::forget(key);
     crate::read_receipts::forget(key);
+    crate::sender_contact::forget(key);
     crate::translation::forget(key);
     crate::ai_features::forget(key);
     crate::unsubscribe::forget(key);
     crate::message_source::forget(key);
+    crate::account_mail_preferences::forget(key);
     // The window goes once the event that closed it is handled, as the
     // callback that asked may still be running.
     Timer::single_shot(Duration::ZERO, move || {
@@ -720,9 +722,11 @@ fn render(windows: &Windows, reader: &WindowReader) {
     );
     reminder.set_open_due(shown.reply_reminder_due);
     reminder.set_can_remind(sent_here);
+    crate::ignored_mail::show_selected(&host, &windows.state);
     if let Err(error) = apply_email(&host, shown, &reader.renderer, false, allow_remote) {
         app.set_render_status(UiMessage::detail("Could not show the message: {}", error));
     }
+    crate::reader_host::shown_again(&windows.state, &host);
 }
 
 /// The window's row as the list has it now: labels and flags change there.
@@ -735,9 +739,10 @@ fn refresh_row(windows: &Windows, reader: &WindowReader) {
     if let Some(current) = current {
         let mut row = reader.row.borrow_mut();
         // The window stays with what it was opened from.
-        let from_trash = row.from_trash;
+        let (from_trash, archive_list) = (row.from_trash, row.archive_list);
         row.clone_from(current);
         row.from_trash = from_trash;
+        row.archive_list = archive_list;
     }
 }
 
@@ -751,13 +756,13 @@ pub(super) fn list_changed() {
         return;
     };
     for reader in all() {
-        let (labels, rights, in_trash) = {
+        let (labels, rights, in_trash, archives) = {
             let row = reader.row.borrow();
-            (row.labels.clone(), row.rights, row.in_trash)
+            (row.labels.clone(), row.rights, row.in_trash, row.archives())
         };
         refresh_row(&windows, &reader);
         let row = reader.row.borrow().clone();
-        if row.rights != rights || row.in_trash != in_trash {
+        if row.rights != rights || row.in_trash != in_trash || row.archives() != archives {
             crate::mail_limits::show_selected(&reader.reader(&app), Some(&row));
         }
         // The rights say which labels the picker lists.
@@ -948,6 +953,7 @@ fn connect(windows: &Rc<Windows>, app: &AppWindow, reader: &Rc<WindowReader>) {
         });
     let email = host.email();
     email.on_mailbox_text(|name, address| mailbox_text(&name, &address).into());
+    email.on_email_within(|address, room| email_within(&address, room).into());
     email.on_ensure_body(move |message_id| ensure_body(id, message_id));
     email.on_retry_images(move || show_again(id));
     email.on_retry_body(move |message_id| {
@@ -968,6 +974,8 @@ fn connect(windows: &Rc<Windows>, app: &AppWindow, reader: &Rc<WindowReader>) {
     crate::ai_features::attach(&host);
     crate::unsubscribe::attach(&host);
     crate::block_sender::attach(&host);
+    crate::sender_contact::attach(&host);
+    crate::ignored_mail::attach(&host);
     crate::remote_images::attach(&host, &windows.state, &windows.runtime);
     crate::message_source::attach(&host);
     crate::mail_rules::attach(&host);
@@ -1178,12 +1186,15 @@ fn act(id: u64, action: &str) {
         return;
     }
     let row = reader.row.borrow().clone();
+    // Nothing here to archive: the key does nothing.
+    let Some(operation) = mail_work::Operation::on_row(action, &row) else {
+        return;
+    };
     // The buttons for it are hidden, but its keys work still.
     if !crate::mail_limits::allows(row.rights, action) {
         crate::undo::not_allowed(&app);
         return;
     }
-    let operation = mail_work::Operation::Action(action.to_owned());
     // Marking by hand settles the read state, as in the main window: the
     // window's wait mustn't change it afterwards.
     if operation.sets_read_state() {

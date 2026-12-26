@@ -1,12 +1,10 @@
 //! Thin HTTP layer for WebDAV verbs. The `Transport` trait is the seam that
 //! makes discovery/sync/push unit-testable against canned responses.
 
-use std::sync::{Mutex, PoisonError};
-use std::time::Duration;
-
 use crate::error::{CoreError, Result};
 use crate::http_body;
 use crate::net::proxy::Owner;
+use crate::net::retry_after::NamedWait;
 
 use super::origins::Origins;
 
@@ -99,11 +97,6 @@ pub trait Transport: Send + Sync {
             "calendar href changed origin; refusing to forward credentials".into(),
         ))
     }
-
-    /// How long the last answer asked to wait (RFC 9110 §10.2.3).
-    fn named_wait(&self) -> Option<Duration> {
-        None
-    }
 }
 
 pub struct HttpTransport {
@@ -111,7 +104,7 @@ pub struct HttpTransport {
     auth: DavAuth,
     /// Boxed, as it is several times the size of the others.
     origins: Box<Origins>,
-    named_wait: Mutex<Option<Duration>>,
+    wait: NamedWait,
 }
 
 impl HttpTransport {
@@ -143,7 +136,7 @@ impl HttpTransport {
             client,
             auth,
             origins: Box::new(Origins::new(base_url)),
-            named_wait: Mutex::default(),
+            wait: NamedWait::default(),
         })
     }
 
@@ -154,6 +147,12 @@ impl HttpTransport {
             self.origins.follow_home_set(&home_set);
         }
         self
+    }
+
+    /// The server's word to wait, while the wait it named goes on. No
+    /// request goes out until it is over.
+    pub(crate) fn asked_to_wait(&self) -> Option<CoreError> {
+        self.wait.goes_on()
     }
 
     /// Whether a request to `url` would go out.
@@ -177,13 +176,6 @@ impl Transport for HttpTransport {
         ))
     }
 
-    fn named_wait(&self) -> Option<Duration> {
-        *self
-            .named_wait
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-    }
-
     async fn request(
         &self,
         method: &str,
@@ -199,6 +191,9 @@ impl Transport for HttpTransport {
             return Err(CoreError::CalDav(
                 "calendar URL changed origin; refusing to forward credentials".into(),
             ));
+        }
+        if let Some(wait) = self.wait.goes_on() {
+            return Err(wait);
         }
         // A calendar object is stored as iCalendar (RFC 4791 §5.3.2); every
         // other body is a WebDAV XML request.
@@ -228,13 +223,12 @@ impl Transport for HttpTransport {
                 CoreError::CalDav(format!("request: {}", e.without_url()))
             }
         })?;
-        *self
-            .named_wait
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner) = crate::net::retry_after::of(resp.headers());
         let status = resp.status().as_u16();
         if status == 401 {
             return Err(CoreError::NeedsReauth);
+        }
+        if let Some(wait) = self.wait.asked_by(&resp) {
+            return Err(wait);
         }
         let etag = resp
             .headers()
