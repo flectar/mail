@@ -28,14 +28,14 @@ use blitz_traits::net::NetWaker;
 use blitz_traits::{SmolStr, net::NetProvider, node_id::NodeId, shell::Viewport};
 use details::FindMatch;
 pub(crate) use details::set_default_summary;
-pub(crate) use quotes::{
-    Repeated, is_opened as quote_is_opened, set_name as set_quote_name,
-    set_opened as set_quote_opened, shows_alike,
-};
 pub(crate) use embedded::{HEADER_VALUE, HeaderLines, set_header_lines};
 use keyboard_types::{Key, NamedKey};
 pub(crate) use layout_block::{LayoutPicture, paint_layout_block};
 use parley::layout::PositionedLayoutItem;
+pub(crate) use quotes::{
+    Repeated, forget_messages as forget_opened_quotes, is_opened as quote_is_opened,
+    set_name as set_quote_name, set_opened as set_quote_opened, shows_alike,
+};
 use semantics::*;
 #[cfg(feature = "gpu-renderer")]
 use slint::wgpu_30::wgpu;
@@ -961,13 +961,16 @@ impl GpuEmailRenderer {
         let top = self.visible_scroll_y - self.tile_height;
         let bottom = self.visible_scroll_y + self.visible_height + self.tile_height;
         let mut priorities = std::collections::HashSet::new();
-        // Only image elements are inspected; the shared scheduler holds no DOM
-        // or image buffers and reorders requests that have not started yet.
-        email.document.visit(|_, node| {
+        // Only elements with images are inspected; the shared scheduler holds no
+        // DOM or image buffers and reorders requests that have not started yet.
+        let mut add = |node: &blitz_dom::Node| {
             let Some(element) = node.element_data() else {
                 return;
             };
-            if element.name.local.as_str() != "img" && element.background_images.is_empty() {
+            if element.name.local.as_str() != "img"
+                && element.background_images.is_empty()
+                && element.content_image.is_none()
+            {
                 return;
             }
             let y = node.absolute_position(0.0, 0.0).y;
@@ -991,11 +994,24 @@ impl GpuEmailRenderer {
                     url.as_str(),
                 ));
             }
-            for image in element.background_images.iter().flatten() {
+            for image in element
+                .background_images
+                .iter()
+                .flatten()
+                .chain(&element.content_image)
+            {
                 priorities.insert(crate::remote::resource_key(
                     email.document.id(),
                     image.url.as_str(),
                 ));
+            }
+        };
+        email.document.visit(|_, node| {
+            add(node);
+            for id in [node.before(), node.after()].into_iter().flatten() {
+                if let Some(generated) = email.document.get_node(id) {
+                    add(generated);
+                }
             }
         });
         let mut current = self

@@ -721,8 +721,10 @@ pub(super) unsafe extern "C" fn files_dropped_napi(
                         .collect(),
                 ),
                 Ok(_) => {}
+                // The error itself can quote the list, which names files.
                 Err(error) => slint_ohos_backend::ohos_error!(
-                    "mail: filesDropped: invalid file list: {error}"
+                    "mail: filesDropped: invalid file list ({:?})",
+                    error.classify()
                 ),
             }
         }

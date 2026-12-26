@@ -2844,6 +2844,55 @@ async fn guests_hear_of_an_edit_from_the_server_or_from_here() {
     }
 }
 
+/// As of an edit: from the server or from here, never from both.
+#[tokio::test]
+async fn guests_hear_of_a_cancellation_from_the_server_or_from_here() {
+    let everyone = &["guest@calendar.example", "client@elsewhere.example"][..];
+    for (sql, told) in [
+        ("", &["client@elsewhere.example"][..]),
+        (
+            "UPDATE calendar_connections SET auto_schedule = 0",
+            everyone,
+        ),
+        (
+            "UPDATE calendar_connections SET schedule_addresses = '[\"other@calendar.example\"]'",
+            everyone,
+        ),
+        (
+            "UPDATE calendar_connections SET kind = 'jmap', remote_account_id = 'a1'",
+            &["client@elsewhere.example"],
+        ),
+        // Exchange tells them itself.
+        ("UPDATE calendar_connections SET kind = 'microsoft'", &[]),
+        // On this device alone no server does.
+        ("UPDATE calendar_events SET calendar_id = NULL", everyone),
+    ] {
+        let (_temp, core, id) = core(&meeting()).await;
+        core.calendar_db
+            .write(move |conn| {
+                conn.execute_batch("UPDATE calendar_events SET is_local = 1")?;
+                conn.execute_batch(sql)?;
+                Ok(())
+            })
+            .await
+            .unwrap();
+        core.delete_event(id, true).await.unwrap();
+        let mailed = mailed(&core).await;
+        assert_eq!(mailed.len(), usize::from(!told.is_empty()), "{sql}");
+        for (to, _, cancellation) in &mailed {
+            assert!(cancellation.contains("METHOD:CANCEL"), "{cancellation}");
+            for address in [
+                "guest@calendar.example",
+                "client@elsewhere.example",
+                "nobody@elsewhere.example",
+                "owner@calendar.example",
+            ] {
+                assert_eq!(to.contains(address), told.contains(&address), "{sql}: {to}");
+            }
+        }
+    }
+}
+
 #[tokio::test]
 async fn edits_tell_no_one_unasked_or_when_the_server_does() {
     let (_temp, core, id) = core(EVENT).await;
@@ -4332,6 +4381,7 @@ async fn mail_a_jmap_server_refused_to_send_goes_from_here() {
     }
     let (to, _, cancellation) = &sent[2];
     assert!(to.contains("guest@elsewhere.example"), "{to}");
+    assert!(!to.contains("owner@calendar.example"), "{to}");
     assert!(cancellation.contains("METHOD:CANCEL"), "{cancellation}");
     assert!(
         cancellation.contains("UID:retro@this.device"),

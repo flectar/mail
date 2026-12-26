@@ -221,7 +221,7 @@ fn finish_read(row: &MailMessage, token: u64, result: Result<Option<MailConversa
             Ok(None) => return,
             Err(error) => {
                 if render_timings_enabled() {
-                    eprintln!("body prefetch failed: {error}");
+                    tracing::warn!(%error, "body prefetch failed");
                 }
                 return;
             }

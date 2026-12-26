@@ -7,6 +7,7 @@ use crate::node::{Node, NodeFlags};
 use crate::tree::NodeTree;
 use crate::{
     BaseDocument, net::ImageHandler, node::ImageResourceData, node::Status, util::ImageLayerKind,
+    util::ImageType,
 };
 use style::matching::StyleChange;
 use style::properties::ComputedValues;
@@ -407,7 +408,9 @@ pub(crate) fn compute_layout_damage(old: &ComputedValues, new: &ComputedValues) 
             }
         }
 
-        if new.is_pseudo_style() && old.get_counters().content != new.get_counters().content {
+        if (new.is_pseudo_style() && old.get_counters().content != new.get_counters().content)
+            || crate::stylo::content_image_url(old) != crate::stylo::content_image_url(new)
+        {
             return true;
         }
 
@@ -555,6 +558,7 @@ impl BaseDocument {
             }
             self.flush_image_layers_from_style(node_id, ImageLayerKind::Background);
             self.flush_image_layers_from_style(node_id, ImageLayerKind::Mask);
+            self.flush_content_image_from_style(node_id);
         }
     }
 
@@ -648,6 +652,83 @@ impl BaseDocument {
 
             // Element will always exist due to resize_with above
             elem_images[idx] = new_image;
+        }
+    }
+
+    /// Flush a CSS `content: url(...)` replacement image from style to the
+    /// element's `content_image` slot, fetching it if not yet cached.
+    pub(crate) fn flush_content_image_from_style(&mut self, node_id: NodeId) {
+        let doc_id = self.id();
+        let node = &self.nodes[node_id];
+        let style = {
+            let stylo_element_data = node.try_stylo_element_data().and_then(|s| s.get());
+            let primary_styles = stylo_element_data
+                .as_ref()
+                .and_then(|data| data.styles.get_primary());
+            let Some(style) = primary_styles else {
+                return;
+            };
+            style.clone()
+        };
+        self.content_image_sets |= crate::stylo::is_content_image_set(&style);
+        let desired_url = match crate::stylo::content_image_url(&style) {
+            Some(ComputedUrl::Valid(url)) => Some(url.clone()),
+            _ => None,
+        };
+        let Some(elem) = self.nodes[node_id].data.downcast_element() else {
+            return;
+        };
+        let current_url = elem.content_image.as_ref().map(|data| &data.url);
+        let unchanged = match (&desired_url, current_url) {
+            (Some(new_url), Some(old_url)) => **new_url == **old_url,
+            (None, None) => true,
+            _ => false,
+        };
+        if unchanged {
+            return;
+        }
+
+        let new_image = desired_url.map(|new_url| {
+            let url_str = new_url.as_str();
+            if let Some(cached_image) = self.image_cache.get(url_str) {
+                ImageResourceData {
+                    url: new_url,
+                    status: Status::Ok,
+                    image: cached_image.clone(),
+                }
+            } else if let Some(waiting_list) = self.pending_images.get_mut(url_str) {
+                waiting_list.push((node_id, ImageType::Content));
+                ImageResourceData::new(new_url)
+            } else {
+                self.pending_images
+                    .insert(url_str.to_string(), vec![(node_id, ImageType::Content)]);
+                self.net_provider.fetch(
+                    doc_id,
+                    crate::net::stamped_request((*new_url).clone(), self.abort_signal.as_ref()),
+                    ResourceHandler::boxed(
+                        self.tx.clone(),
+                        doc_id,
+                        None,
+                        self.shell_provider.clone(),
+                        ImageHandler::new(ImageType::Content).with_limits(self.image_decode_limits),
+                    ),
+                );
+                ImageResourceData::new(new_url)
+            }
+        });
+
+        let (parent, layout_parent) = {
+            let node = self.nodes.get_mut(node_id).unwrap();
+            node.data.downcast_element_mut().unwrap().content_image = new_image;
+            node.clear_layout_cache();
+            node.insert_damage(ALL_DAMAGE);
+            (node.parent, node.layout_parent.get())
+        };
+        for ancestor_id in [parent, layout_parent].into_iter().flatten() {
+            if let Some(ancestor) = self.nodes.get_mut(ancestor_id) {
+                ancestor.clear_layout_cache();
+                ancestor.insert_damage(ALL_DAMAGE);
+            }
         }
     }
 }

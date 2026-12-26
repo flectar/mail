@@ -232,6 +232,19 @@ fn a_scrolled_list_scrolls_instead() {
 }
 
 #[test]
+fn a_glide_that_ends_at_the_top_leaves_the_next_pull_to_refresh() {
+    let (screen, ui) = pull_harness();
+    ui.set_scroll(-300.0);
+    screen.advance(16);
+    screen.drag(100.0, 16, 200.0);
+    screen.advance(100);
+    assert_eq!(ui.get_scroll(), 0.0, "it glided to its top");
+    assert_eq!(ui.get_refreshes(), 0);
+    screen.drag(100.0, 16, 300.0);
+    assert_eq!(ui.get_refreshes(), 1);
+}
+
+#[test]
 fn taps_still_reach_the_rows() {
     let (screen, ui) = pull_harness();
     for hold in [30, 300] {

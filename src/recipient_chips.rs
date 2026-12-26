@@ -4,7 +4,7 @@
 
 use crate::recipient_field::{parse_address, recipient_entries, split_last_entry};
 use crate::{RecipientChip, RecipientChips};
-use flectar_mail_core::link_safety::shown_email;
+use flectar_mail_core::link_safety::{names_a_person, shown_email};
 use slint::{ModelRc, VecModel};
 
 /// Answers the questions the recipient rows ask `RecipientChips`.
@@ -17,14 +17,22 @@ pub(crate) fn install(chips: &RecipientChips<'_>) {
     chips.on_join(|committed, typed| join(&committed, &typed).into());
 }
 
-/// One chip per entry, labelled with its name when it has one, and marked
-/// when sending can't read it as an address. Addresses show as they do in an
-/// open message, while `raw` stays as written for sending and editing.
+/// One chip per entry, labelled with its name when it has one that stands
+/// for a person, and marked when sending can't read it as an address.
+/// Addresses show as they do in an open message, while `raw` stays as written
+/// for sending and editing.
 fn field_chips(field: &str) -> Vec<RecipientChip> {
     recipient_entries(field)
         .map(|entry| match parse_address(entry) {
             Ok(address) => RecipientChip {
-                label: shown_label(address.name.as_deref().unwrap_or(&address.email)).into(),
+                label: shown_label(
+                    address
+                        .name
+                        .as_deref()
+                        .filter(|name| names_a_person(name))
+                        .unwrap_or(&address.email),
+                )
+                .into(),
                 raw: entry.into(),
                 shown: shown_entry(entry, &address.email).into(),
                 invalid: false,
@@ -138,6 +146,35 @@ mod tests {
             ]
         );
         assert_eq!(chips[0].raw.as_str(), "\"Doe, Jane\" <jane@example.com>");
+    }
+
+    #[test]
+    fn a_name_that_reads_as_an_address_leaves_the_label_to_the_address() {
+        let field = "ann@example.org <ann@example.com>, \
+                     \"Doe, Jane @ Berlin\" <jane@example.com>, \
+                     bob@example.com <bob@example.com>, \
+                     BOB@Example.com <bob@example.com>, \
+                     ada@b\u{fc}cher.example <ada@xn--bcher-kva.example>, \
+                     דנה <dana@example.com>, \
+                     דנה dan@example.org <dana@example.com>, \
+                     \u{200b} <carl@example.com>";
+        let chips = field_chips(field);
+        let labels: Vec<_> = chips.iter().map(|chip| chip.label.as_str()).collect();
+        assert_eq!(
+            labels,
+            [
+                "ann@example.com",
+                "Doe, Jane @ Berlin",
+                "bob@example.com",
+                "bob@example.com",
+                "ada@b\u{fc}cher.example",
+                "דנה",
+                "dana@example.com",
+                "carl@example.com",
+            ]
+        );
+        let written: Vec<_> = chips.iter().map(|chip| chip.raw.to_string()).collect();
+        assert_eq!(written, recipient_entries(field).collect::<Vec<_>>());
     }
 
     #[test]

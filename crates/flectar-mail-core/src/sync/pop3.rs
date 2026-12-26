@@ -1114,9 +1114,11 @@ async fn store(
                             headers: header_fields,
                             text: parsed.text.clone(),
                             attachments_known: true,
+                            keywords: Vec::new(),
                         },
                     )?
                 } else {
+                    crate::ignored_mail::found(tx, imported.message_id)?;
                     Default::default()
                 };
                 if !sorted.unwanted {

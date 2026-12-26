@@ -246,6 +246,7 @@ fn holds_block_inline(node: &Node) -> bool {
     display.outside() == DisplayOutside::Inline
         && display.inside() == DisplayInside::Flow
         && !is_inline_box_element(&element.name.local)
+        && !element.has_loaded_content_image()
         && node.is_or_contains_block()
 }
 
@@ -721,6 +722,17 @@ fn collect_layout_children_with_wrap(
 
     flush_pseudo_elements(doc, container_node_id);
 
+    if let Some(element) = doc.nodes[container_node_id].data.downcast_element_mut()
+        && element.has_loaded_content_image()
+    {
+        // A table laid out before its image came would still paint its
+        // collapsed borders and its rows' backgrounds.
+        if matches!(element.special_data, SpecialElementData::TableRoot(_)) {
+            element.special_data = SpecialElementData::None;
+        }
+        return;
+    }
+
     if let Some(el) = doc.nodes[container_node_id].data.downcast_element() {
         // Handle text inputs
         let tag_name = el.name.local.as_ref();
@@ -1140,6 +1152,7 @@ fn flush_pseudo_elements(doc: &mut BaseDocument, node_id: NodeId) {
             node.insert_damage(ALL_DAMAGE);
 
             doc.pending_style_image_nodes.push(new_node_id);
+            doc.flush_content_image_from_style(new_node_id);
         }
 
         // Else: Update psuedo element
@@ -1181,17 +1194,25 @@ fn flush_pseudo_elements(doc: &mut BaseDocument, node_id: NodeId) {
                 (None, None) => {}
             }
 
-            let mut node_styles = doc.nodes[pe_node_id]
-                .try_stylo_element_data_mut()
-                .and_then(|s| s.get_mut());
-            let node_styles = &mut node_styles.as_mut().unwrap();
-            node_styles.damage.insert(ALL_DAMAGE);
-            let primary_styles = &mut node_styles.styles.primary;
+            let restyled = {
+                let mut node_styles = doc.nodes[pe_node_id]
+                    .try_stylo_element_data_mut()
+                    .and_then(|s| s.get_mut());
+                let node_styles = &mut node_styles.as_mut().unwrap();
+                node_styles.damage.insert(ALL_DAMAGE);
+                let primary_styles = &mut node_styles.styles.primary;
 
-            if !std::ptr::eq(&**primary_styles.as_ref().unwrap(), &*pe_style) {
-                *primary_styles = Some(pe_style);
-                node_styles.set_restyled();
+                if !std::ptr::eq(&**primary_styles.as_ref().unwrap(), &*pe_style) {
+                    *primary_styles = Some(pe_style);
+                    node_styles.set_restyled();
+                    true
+                } else {
+                    false
+                }
+            };
+            if restyled {
                 doc.pending_style_image_nodes.push(pe_node_id);
+                doc.flush_content_image_from_style(pe_node_id);
             }
         }
     }
@@ -1445,7 +1466,9 @@ pub(crate) fn find_inline_layout_embedded_boxes(
                     (DisplayOutside::Inline, DisplayInside::Flow) => {
                         let tag_name = &element_data.name.local;
 
-                        if is_inline_box_element(tag_name) {
+                        if is_inline_box_element(tag_name)
+                            || element_data.has_loaded_content_image()
+                        {
                             layout_children.push(node_id);
                         } else if *tag_name == local_name!("br") {
                             node.remove_damage(CONSTRUCT_DESCENDENT | CONSTRUCT_FC | CONSTRUCT_BOX);
@@ -1720,7 +1743,9 @@ pub(crate) fn build_inline_layout_into(
                     (DisplayOutside::Inline, DisplayInside::Flow) => {
                         let tag_name = &element_data.name.local;
 
-                        if is_inline_box_element(tag_name) {
+                        if is_inline_box_element(tag_name)
+                            || element_data.has_loaded_content_image()
+                        {
                             if box_kind == InlineBoxKind::InFlow {
                                 text_transformer.word_break(builder);
                                 edges.push_scopes(builder);

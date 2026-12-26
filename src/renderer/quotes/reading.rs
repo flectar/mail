@@ -1147,7 +1147,7 @@ fn is_unknown(property: &str) -> bool {
     matches!(
         property,
         // The same address can stand for another picture.
-        "background-image" | "border-image-source" | "list-style-image" | "mask-image"
+        "background-image" | "border-image-source" | "content" | "list-style-image" | "mask-image"
         // It stands wherever the page has room, or doesn't show.
         | "position" | "visibility"
         // Its colors depend on the system's.

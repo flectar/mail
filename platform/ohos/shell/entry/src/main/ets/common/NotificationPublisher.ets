@@ -181,8 +181,8 @@ export async function publishNotification(
     await notificationManager.publish(notification);
     hilog.info(0x0000, LOG_TAG, 'notification published');
   } catch (error) {
-    hilog.error(0x0000, LOG_TAG, 'notification failed: %{public}s',
-      (error as BusinessError).message);
+    hilog.error(0x0000, LOG_TAG, 'notification failed: %{public}d',
+      (error as BusinessError).code);
   }
 }
 
