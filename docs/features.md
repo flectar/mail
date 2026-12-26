@@ -1446,6 +1446,17 @@ the keyboard, Ctrl+Shift+L, Ctrl+Shift+E and Ctrl+Shift+R align paragraphs
 left, center and right, and Ctrl+\\ removes formatting (Command instead of
 Ctrl on a Mac).
 
+**Find and replace…** in the composer's **⋯** menu, or Ctrl+F while writing
+(Command-F on a Mac), finds text in the message, whatever its case, and
+replaces the match it shows or all of them. The new text looks like the text it
+replaces, and one undo brings all of it back. It starts with the words that are
+selected. Return goes to the next match and Shift+Return to the one before.
+**Replace all** leaves quoted lines, a forwarded message and the signature as they
+are. **Replace** changes a match there as well. An original that shows folded below
+the message isn't searched, also while it is open, until **Edit as text** makes it
+part of the message. Words in a table or another layout that is kept as it came
+aren't searched.
+
 **Paragraph style** in the toolbar makes a paragraph a heading in one of three
 sizes, or body text again, and so do Ctrl+Alt+1, 2, 3 and 0. Enter at the end
 of a heading goes on in body text. **Increase indent** and **Decrease indent**
@@ -1544,6 +1555,24 @@ or when you leave the app on a phone whose connection isn't metered. A new
 message or reply you haven't written in isn't kept, and one you discard is gone
 from both places. A forward saved before its files have arrived fetches them
 when you open it again, and can't be sent without them unless you remove them.
+
+With **Reply under the open message** on in Settings → General → Composing,
+**Your reply** under the message takes a short answer without opening the
+composer first, in a window with room for it. It is a reply like any other: it
+quotes the original, gets the signature, and makes the usual checks when you
+press **Send** or Ctrl+Return (Cmd+Return on a Mac). The composer opens when
+something keeps the reply from going out, and for **Schedule send**. Choose
+**Reply all** above the field to answer everyone, or the button beside it to go
+on in the composer with what you wrote. Above the field you see who the reply
+goes to, and the address it comes from when the message didn't reach that one.
+Escape leaves the field and keeps the text.
+
+What you write there is kept like a message in the composer. When you open
+another message, close the conversation's window or quit, it goes to Drafts,
+and **Continue editing** under the message opens it again, on another computer
+too once your drafts have synced. While the app keeps running with its main
+window closed, your reply stays under its message until the window is back.
+Windows that show the same message show the same reply.
 
 A reply quotes the original without its signature, the lines after `-- `, and
 each quote level takes one more `>`. **Start replies below the quote**, in the

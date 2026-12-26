@@ -307,8 +307,15 @@ fn protected_sent_drafts_show_what_went_out() {
             composed.draft_id = Some(core.save_draft(composed.clone()).await.unwrap());
         }
         save_and_send(&core, composed).await;
-        // The first move put the draft from the other app in Trash.
-        assert!(mime("shared2").contains("multipart/encrypted"));
+        // The first move deleted the draft from the other app, so the one that
+        // went out has its id.
+        assert!(mime("shared").contains("multipart/encrypted"));
+        let calls = gmail.lock().unwrap().calls.clone();
+        let of_shared = calls.iter().filter(|call| call.contains(" shared"));
+        assert_eq!(
+            of_shared.collect::<Vec<_>>(),
+            ["delete shared", "create shared", "send shared"]
+        );
         assert_eq!(holding(dir.path(), &secrets), Vec::<PathBuf>::new());
 
         // Then the user only signs it.

@@ -4865,6 +4865,9 @@ pub struct Settings {
     /// window of their own instead of over the mail (#254).
     #[serde(default)]
     pub compose_in_window: bool,
+    /// On the desktop, a field under the open message takes a reply to it.
+    #[serde(default)]
+    pub reply_under_message: bool,
     /// The account new messages start from on this device (#571), or none
     /// for the account the mail view shows. Replies and forwards answer
     /// from the address the message reached either way. Account ids differ
@@ -5131,9 +5134,10 @@ pub struct AiPrompt {
 }
 
 impl AiSettings {
-    /// A server and a model are set, so AI features can run.
+    /// A server and a model are set, so AI features can run. Never in a build
+    /// without them, whatever the saved or imported settings say.
     pub fn ready(&self) -> bool {
-        !self.url.trim().is_empty() && !self.model.trim().is_empty()
+        crate::ai::offered() && !self.url.trim().is_empty() && !self.model.trim().is_empty()
     }
 }
 
@@ -5405,6 +5409,7 @@ impl Default for Settings {
             compose_font: default_compose_font(),
             compose_text_size: default_compose_text_size(),
             compose_in_window: false,
+            reply_under_message: false,
             new_mail_account: None,
             link_expiry_days: default_link_expiry_days(),
             link_password: false,
@@ -6051,6 +6056,16 @@ mod tests {
     }
 
     #[test]
+    fn ai_runs_with_a_server_and_a_model_in_a_build_that_has_it() {
+        let ai = AiSettings {
+            url: "http://localhost:1/v1".into(),
+            model: "small".into(),
+            ..Default::default()
+        };
+        assert_eq!(ai.ready(), crate::ai::offered());
+    }
+
+    #[test]
     fn settings_serde_defaults_for_new_fields() {
         let s: Settings = serde_json::from_str(
             r#"{"theme":"snow","undoSendSeconds":5,"loadRemoteImages":false}"#,
@@ -6140,6 +6155,7 @@ mod tests {
         assert!(s.conversation_view);
         // Messages are written over the mail until Settings says otherwise.
         assert!(!s.compose_in_window);
+        assert!(!s.reply_under_message);
         // New mail starts from the account the mail view shows.
         assert_eq!(s.new_mail_account, None);
         // One message is open at a time until Settings says otherwise.

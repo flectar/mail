@@ -156,8 +156,54 @@ pub(super) fn prepare_message_compose(
         });
     }
 
+    let ReplyAddresses {
+        from: sender_email,
+        to,
+        cc,
+    } = reply_addresses(source, action == "reply_all")?;
+    let attribution = translate(match &sent_at {
+        Some(sent_at) => UiMessage::arguments("On {}, {} wrote:", sent_at, &sender),
+        None => UiMessage::detail("{} wrote:", &sender),
+    });
+    // A reply leaves the original's signature out of what it quotes (#544).
+    let quote = ComposeQuote::reply(
+        &attribution,
+        crate::compose_quote::without_signature(original_body),
+        source.html_body.as_deref(),
+    );
+
+    Ok(PreparedMessageCompose {
+        account_id: source.account_id,
+        sender_email,
+        to: join_addresses(to),
+        cc: join_addresses(cc),
+        subject: prefixed_subject(&source.subject, "Re"),
+        body: String::new(),
+        saved: None,
+        quote: Some(quote),
+        intent: ComposeIntent {
+            mode: action.to_owned(),
+            in_reply_to_message_id: Some(source.message_id),
+            in_reply_to_header: None,
+            draft_id: None,
+        },
+        plain_original: source.html_body.is_none(),
+    })
+}
+
+/// Who a reply to a message goes to, and the address it's from.
+pub(super) struct ReplyAddresses<'a> {
+    pub from: String,
+    pub to: Vec<&'a flectar_mail_core::models::Address>,
+    pub cc: Vec<&'a flectar_mail_core::models::Address>,
+}
+
+pub(super) fn reply_addresses(
+    source: &ComposeSource,
+    all: bool,
+) -> Result<ReplyAddresses<'_>, String> {
     let is_own = |email: &str| is_own_address(&source.sender_identities, email);
-    let sender_email = reply_sender(
+    let from = reply_sender(
         &source.sender_identities,
         source
             .to
@@ -198,45 +244,16 @@ pub(super) fn prepare_message_compose(
     let candidates = answered
         .into_iter()
         .chain(source.to.iter())
-        .chain(source.cc.iter().filter(|_| action == "reply_all"));
-    let recipients = deduplicated_addresses(candidates, is_own);
-    if recipients.is_empty() {
+        .chain(source.cc.iter().filter(|_| all));
+    let mut to = deduplicated_addresses(candidates, is_own);
+    if to.is_empty() {
         return Err("the selected message has no reply recipient".to_owned());
     }
-    let (to, copied) = recipients.split_at(in_to.min(recipients.len()));
-    let cc = if action == "reply_all" {
-        join_addresses(copied.iter().copied())
-    } else {
-        String::new()
-    };
-    let attribution = translate(match &sent_at {
-        Some(sent_at) => UiMessage::arguments("On {}, {} wrote:", sent_at, &sender),
-        None => UiMessage::detail("{} wrote:", &sender),
-    });
-    // A reply leaves the original's signature out of what it quotes (#544).
-    let quote = ComposeQuote::reply(
-        &attribution,
-        crate::compose_quote::without_signature(original_body),
-        source.html_body.as_deref(),
-    );
-
-    Ok(PreparedMessageCompose {
-        account_id: source.account_id,
-        sender_email,
-        to: join_addresses(to.iter().copied()),
-        cc,
-        subject: prefixed_subject(&source.subject, "Re"),
-        body: String::new(),
-        saved: None,
-        quote: Some(quote),
-        intent: ComposeIntent {
-            mode: action.to_owned(),
-            in_reply_to_message_id: Some(source.message_id),
-            in_reply_to_header: None,
-            draft_id: None,
-        },
-        plain_original: source.html_body.is_none(),
-    })
+    let mut cc = to.split_off(in_to.min(to.len()));
+    if !all {
+        cc.clear();
+    }
+    Ok(ReplyAddresses { from, to, cc })
 }
 
 pub(super) fn compose_addresses(addresses: &[flectar_mail_core::models::Address]) -> String {
@@ -278,7 +295,7 @@ fn deduplicated_addresses<'a>(
         .collect()
 }
 
-fn join_addresses<'a>(
+pub(super) fn join_addresses<'a>(
     addresses: impl IntoIterator<Item = &'a flectar_mail_core::models::Address>,
 ) -> String {
     let mut output = String::new();
@@ -808,7 +825,9 @@ mod tests {
     #[test]
     fn replies_use_wildcard_and_subaddress_matches_and_exclude_them_from_reply_all() {
         let mut source = source();
-        source.sender_identities.push(identity("*@team.example", false, false));
+        source
+            .sender_identities
+            .push(identity("*@team.example", false, false));
         source.to = vec![
             address("Support", "support@team.example"),
             address("Alex", "alex+launch@example.com"),
@@ -1201,10 +1220,7 @@ mod tests {
             "ada@example.com\ngr",
             &address("Grace", "grace@example.com"),
         );
-        assert_eq!(
-            completed,
-            "ada@example.com, Grace <grace@example.com>, "
-        );
+        assert_eq!(completed, "ada@example.com, Grace <grace@example.com>, ");
     }
 
     #[test]

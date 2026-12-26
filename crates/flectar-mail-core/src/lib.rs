@@ -166,6 +166,16 @@ impl InlineImageLimits {
     };
 }
 
+/// A message to reply to, as this device has it stored.
+pub struct StoredForCompose {
+    /// Its body is as it was written.
+    pub detail: MessageDetail,
+    /// The reader shows messages it carries below that.
+    pub shows_messages: bool,
+    /// Its HTML still refers to images by their Content-ID.
+    pub lacks_images: bool,
+}
+
 /// An attachment's row, as fetching it reads it.
 struct StoredAttachment {
     message_id: i64,
@@ -2427,6 +2437,7 @@ impl Core {
             push_hubs: self.push_hubs.clone(),
             workers: Arc::downgrade(&self.handles),
             open_drafts: self.open_drafts.clone(),
+            jmap_sends: Arc::default(),
         }
     }
 
@@ -7057,6 +7068,72 @@ impl Core {
         Ok(detail)
     }
 
+    /// As [`Self::get_body_for_compose`], once the text is on this device: one
+    /// that isn't yet is waited for, for as long as that takes. `None` when it
+    /// can't be downloaded.
+    pub async fn get_whole_body_for_compose(
+        &self,
+        message_id: i64,
+    ) -> Result<Option<MessageDetail>> {
+        use tokio::sync::broadcast::error::RecvError;
+        // It may arrive right after the first look.
+        let mut events = self.bus.subscribe();
+        loop {
+            let detail = self.get_body_for_compose(message_id).await?;
+            if detail.body_state == "cached" {
+                return Ok(Some(detail));
+            }
+            if detail.body_failure.is_some() {
+                return Ok(None);
+            }
+            loop {
+                match events.recv().await {
+                    Ok(CoreEvent::MailUpdated { thread_ids })
+                        if thread_ids.contains(&detail.thread_id) =>
+                    {
+                        break;
+                    }
+                    Ok(_) => {}
+                    Err(RecvError::Lagged(_)) => break,
+                    Err(RecvError::Closed) => return Ok(None),
+                }
+            }
+        }
+    }
+
+    /// As [`Self::get_body_for_compose`], read only from what this device has
+    /// stored: it asks the server for nothing, and says when images are left
+    /// out for it.
+    pub async fn get_stored_body_for_compose(&self, message_id: i64) -> Result<StoredForCompose> {
+        let (mut detail, shows_messages) = self
+            .db
+            .read(move |conn| {
+                let mut detail = repo::messages::detail(conn, message_id)?;
+                let written = repo::messages::written_body(conn, message_id)?;
+                let shows_messages = written.is_some();
+                if let Some(written) = written {
+                    detail.text_body = written.text;
+                    detail.html_body = written.html;
+                }
+                Ok((detail, shows_messages))
+            })
+            .await?;
+        self.fill_reply_addresses(&mut detail).await?;
+        let mut lacks_images = false;
+        if let Some(html) = detail.html_body.take() {
+            let drawn = self
+                .draw_cid_images(message_id, html, InlineImageLimits::QUOTE, false)
+                .await;
+            lacks_images = !crate::mime::referenced_cids(&drawn.html).is_empty();
+            detail.html_body = Some(drawn.html);
+        }
+        Ok(StoredForCompose {
+            detail,
+            shows_messages,
+            lacks_images,
+        })
+    }
+
     /// Fill in the Reply-To and the mailing list's address of a message whose
     /// row lacks them from the original kept on this device: mail stored
     /// before they were kept has them only there. They're stored for the
@@ -9159,6 +9236,14 @@ impl Core {
         Ok(applied)
     }
 
+    /// The newest draft that answers message `message_id`, and how its text starts, unless
+    /// it is on its way out.
+    pub async fn draft_answering(&self, message_id: i64) -> Result<Option<(i64, String)>> {
+        self.db
+            .read(move |conn| repo::messages::draft_answering(conn, message_id))
+            .await
+    }
+
     /// Whether all of the mail is drafts, each target as far as the folder
     /// beside it has it, or all of it without one. Only drafts move into
     /// Drafts.
@@ -9627,7 +9712,7 @@ impl Core {
             let left = UNHOLD_WAIT.saturating_sub(started.elapsed());
             // A try that failed, or no more time: it stays held, unless the
             // server is answering for it right now.
-            let failure = if attempts > 0 {
+            let failure = if attempts > 0 || last_error.is_some() {
                 Some(last_error.unwrap_or_default())
             } else if left.is_zero() {
                 Some("the mail server did not answer in time".to_owned())
@@ -9635,9 +9720,30 @@ impl Core {
                 None
             } else {
                 match account_id {
-                    // A sync of the account runs the cancel, and says whether
-                    // it reached the server.
-                    Some(account_id) => self.sync_account_once(account_id, left).await.err(),
+                    // A sync of the account runs the cancel, beside the rest
+                    // of its work, and says whether it reached the server.
+                    Some(account_id) => {
+                        let woken = self
+                            .handles
+                            .read()
+                            .await
+                            .get(&account_id)
+                            .is_some_and(|handle| handle.wake_sender());
+                        let synced = async {
+                            let synced = self.sync_account_once(account_id, left).await;
+                            // A long sync takes no more commands once enough
+                            // wait, and the cancel still runs beside it.
+                            if woken && synced.is_err() {
+                                let left = UNHOLD_WAIT.saturating_sub(started.elapsed());
+                                tokio::time::sleep(left.min(UNHOLD_BESIDE_WAIT)).await;
+                            }
+                            synced
+                        };
+                        tokio::select! {
+                            synced = synced => synced.err(),
+                            () = self.unsend_tried(action_id) => None,
+                        }
+                    }
                     None => Some("the account is not syncing".to_owned()),
                 }
             };
@@ -9653,6 +9759,30 @@ impl Core {
                 }
             }
             tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+        }
+    }
+
+    /// Waits until the cancel that a held send waits for was tried, however it
+    /// went.
+    async fn unsend_tried(&self, action_id: i64) {
+        loop {
+            tokio::time::sleep(SEND_STATUS_POLL_INTERVAL).await;
+            // One that the server put off has an error, but no attempt.
+            let waits = self
+                .db
+                .read(move |conn| {
+                    Ok(conn.query_row(
+                        "SELECT EXISTS (SELECT 1 FROM pending_actions
+                           WHERE id = ?1 AND state IN ('pending', 'inflight')
+                             AND attempts = 0 AND last_error IS NULL)",
+                        [action_id],
+                        |row| row.get::<_, bool>(0),
+                    )?)
+                })
+                .await;
+            if !waits.unwrap_or(false) {
+                return;
+            }
         }
     }
 
@@ -10006,7 +10136,16 @@ impl Core {
         let observed_at = now_ms();
         let mut permissions = None;
         let mut first_unreached = None;
+        // When another send of the account was last under way. They go out
+        // one after another, so the message couldn't start until then.
+        let mut held_up = None;
         loop {
+            let behind = self
+                .db
+                .read(move |conn| repo::actions::behind_another_send(conn, action_id));
+            if behind.await? {
+                held_up = Some(now_ms());
+            }
             let status = self
                 .db
                 .read(move |conn| {
@@ -10103,7 +10242,7 @@ impl Core {
                         return Err(CoreError::Other(last_error.unwrap()));
                     }
                 }
-                "pending" if send_start_expired(now_ms(), observed_at, not_before) => {
+                "pending" if send_start_expired(now_ms(), observed_at, not_before.max(held_up)) => {
                     if self.cancel_send(action_id).await? {
                         return Err(CoreError::Smtp(format!(
                             "message delivery did not start within {} seconds of its scheduled time",
@@ -11697,7 +11836,10 @@ impl Core {
                 .get(&row.account_id)
                 .cloned()
                 .ok_or_else(|| CoreError::NotFound(format!("account {}", row.account_id)))?;
-            (handle.fetch_attachment(attachment_id).await?, None)
+            (
+                handle.fetch_attachment(attachment_id, row.size).await?,
+                None,
+            )
         };
         self.store_attachment_file(
             attachment_id,
@@ -15648,7 +15790,7 @@ impl Core {
     /// user can pick one. Uses the saved key.
     pub async fn ai_list_models(&self, url: String) -> Result<Vec<String>> {
         let url = url.trim().to_owned();
-        if url.is_empty() {
+        if url.is_empty() || !ai::offered() {
             return Err(CoreError::AiNotConfigured);
         }
         self.credentials.ask_again();
@@ -18900,6 +19042,8 @@ fn schedule_shared_send(
 
 /// How long cancelling a send the mail server holds waits for the server.
 const UNHOLD_WAIT: std::time::Duration = std::time::Duration::from_secs(20);
+/// How much of it is left to a cancel whose account takes no sync now.
+const UNHOLD_BESIDE_WAIT: std::time::Duration = std::time::Duration::from_secs(5);
 
 /// Remove the `originals` no message in `store` refers to, returning how
 /// many. One that did not read as the store started over is none of them:
@@ -21773,6 +21917,64 @@ mod body_failure_tests {
         body_failures::release_all(&core.sync_ctx(), 1, [message_id], BodyFailure::Failed).await;
         core.stop_actor(1).await;
         assert_eq!(core.body_failures.recorded(message_id), None);
+    }
+
+    /// A reply quotes the whole message, whose text may still be on its way,
+    /// and doesn't wait for one that can't be downloaded.
+    #[tokio::test]
+    async fn a_message_to_quote_is_whole_once_its_text_is_here() {
+        let (_tmp, core, thread_id, message_id) = core_with_message().await;
+        let mut requests = worker(&core).await;
+        let whole = tokio::spawn({
+            let core = core.clone();
+            async move { core.get_whole_body_for_compose(message_id).await.unwrap() }
+        });
+        assert!(matches!(
+            requests.recv().await,
+            Some(PriorityFetchCmd::Body(id)) if id == message_id
+        ));
+        // Other mail that changes says nothing of it.
+        core.bus.emit(CoreEvent::MailUpdated {
+            thread_ids: vec![thread_id + 1],
+        });
+        core.db
+            .write(move |conn| {
+                conn.execute(
+                    "INSERT OR REPLACE INTO message_bodies (message_id, text_body)
+                     VALUES (?1, 'All of it')",
+                    [message_id],
+                )?;
+                conn.execute(
+                    "UPDATE messages SET body_state = 'cached' WHERE id = ?1",
+                    [message_id],
+                )?;
+                Ok(())
+            })
+            .await
+            .unwrap();
+        core.bus.emit(CoreEvent::MailUpdated {
+            thread_ids: vec![thread_id],
+        });
+        let whole = tokio::time::timeout(std::time::Duration::from_secs(5), whole)
+            .await
+            .expect("the text is here")
+            .unwrap();
+        assert_eq!(whole.unwrap().text_body.as_deref(), Some("All of it"));
+
+        core.db
+            .write(move |conn| {
+                conn.execute(
+                    "UPDATE messages SET body_state = 'none' WHERE id = ?1",
+                    [message_id],
+                )?;
+                Ok(())
+            })
+            .await
+            .unwrap();
+        let _ = core.request_body(1, message_id, true).await;
+        body_failures::release_all(&core.sync_ctx(), 1, [message_id], BodyFailure::Failed).await;
+        let failed = core.get_whole_body_for_compose(message_id).await.unwrap();
+        assert!(failed.is_none());
     }
 
     /// A removed account's failures go with its messages.
@@ -24931,6 +25133,43 @@ mod send_confirmation_tests {
             .unwrap()
             .unwrap()
             .unwrap();
+    }
+
+    /// The account's sends go out one after another, so a message waits
+    /// for one that takes long, and is taken back only when nothing keeps
+    /// it from starting (#1701).
+    #[tokio::test]
+    async fn issue_1701_a_send_waits_while_another_one_is_under_way() {
+        let (core, _temp, action_id) = send_action().await;
+        let other = core
+            .db
+            .write(move |conn| {
+                conn.execute(
+                    "UPDATE pending_actions SET not_before = ?2 WHERE id = ?1",
+                    rusqlite::params![action_id, now_ms() - 120_000],
+                )?;
+                let payload = serde_json::json!({ "draftId": 2 });
+                let other = repo::actions::enqueue(conn, 1, "send", None, None, &payload, None)?;
+                repo::actions::set_state(conn, other, "inflight", None)?;
+                Ok(other)
+            })
+            .await
+            .unwrap();
+        let waiting_core = core.clone();
+        let waiter = tokio::spawn(async move { waiting_core.wait_for_send(action_id).await });
+        tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+        // Its own time to start begins once the other one is done.
+        core.db
+            .write(move |conn| repo::actions::set_state(conn, other, "done", None))
+            .await
+            .unwrap();
+        tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+        assert!(!waiter.is_finished());
+        waiter.abort();
+
+        // With nothing before it, the time it had is over.
+        let error = core.wait_for_send(action_id).await.unwrap_err();
+        assert!(error.to_string().contains("did not start"), "{error}");
     }
 
     #[tokio::test]
