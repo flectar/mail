@@ -1707,6 +1707,60 @@ async fn a_draft_scheduled_in_another_app_is_not_sent_as_well() {
     mock.task.abort();
 }
 
+/// The draft that another app scheduled went out, and the server still has it
+/// in Scheduled. It counts as sent: a send here submits nothing, and asks when
+/// the text changed since. A save leaves it there.
+#[tokio::test]
+async fn a_draft_that_went_out_from_scheduled_counts_as_sent() {
+    let marked = json!({"mailboxIds": {"scheduled-remote": true}, "keywords": {"$draft": true}});
+    for (status, at) in [
+        ("final", "2099-01-01T08:00:00Z"),
+        ("pending", "2020-01-01T08:00:00Z"),
+    ] {
+        for (sends, changed) in [(true, false), (true, true), (false, true)] {
+            let case = format!("{status}, sends: {sends}, changed: {changed}");
+            let (_dir, ctx, config, mock, draft) = with_draft(MockJmap {
+                emails: vec![plans_draft("E1")],
+                places: draft_e1(),
+                imported: Some(Arc::default()),
+                ..MockJmap::default()
+            })
+            .await;
+            if changed {
+                written_since(&ctx, draft).await;
+            }
+            put(&mock, "E1", marked.clone());
+            mock.submissions.lock().unwrap().push(json!({
+                "id": "S1", "emailId": "E1", "identityId": "I1", "undoStatus": status,
+                "sendAt": at
+            }));
+            let queued = queue(&ctx, sends, draft).await;
+            run_due(&ctx, &config, &mock).await;
+            let (state, _, payload) = action(&ctx, queued).await;
+            assert_eq!(submitted(&mock), ["E1"], "{case}");
+            if sends && changed {
+                assert_eq!(
+                    (state.as_str(), &payload["uncertain"]),
+                    ("failed", &json!(true)),
+                    "{case}"
+                );
+                assert_eq!(there(&mock), ["E1"], "{case}");
+                assert_eq!(here(&ctx).await, [None, Some("E1".to_owned())], "{case}");
+            } else {
+                assert_eq!(state, "done", "{case}");
+                let left: &[&str] = if sends {
+                    &["E1"]
+                } else {
+                    &["E-uploaded-1", "E1"]
+                };
+                assert_eq!(there(&mock), left, "{case}");
+                assert_eq!(here(&ctx).await, emails(left), "{case}");
+            }
+            mock.task.abort();
+        }
+    }
+}
+
 /// A copy that differs only in its Bcc, or in how many files it has, stays
 /// without being downloaded at each save.
 #[tokio::test]
