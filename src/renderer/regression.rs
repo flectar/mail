@@ -1108,15 +1108,20 @@ fn css_images_for_dense_screens_load_only_there() {
 
 #[test]
 fn a_css_image_with_an_absurd_density_keeps_its_size() {
-    for density in ["1e-38x", "0x"] {
+    let logo = |density: &str| {
         let html = format!(
             "<style>#logo{{content:image-set(url(https://example.com/logo.png) {density})}}</style><body style='margin:0'><div id='logo'>Brand</div></body>"
         );
-        let (mut r, images) = deferred(&html, 520, 1.0);
-        images.deliver("logo.png", png(100, 40));
-        r.render_cpu_if_needed(520, 400, 1.0).unwrap();
-        assert_eq!(size_of(&r, "logo"), (100.0, 40.0), "{density}");
-    }
+        deferred(&html, 520, 1.0)
+    };
+    let (mut r, images) = logo("1e-38x");
+    images.deliver("logo.png", png(100, 40));
+    r.render_cpu_if_needed(520, 400, 1.0).unwrap();
+    assert_eq!(size_of(&r, "logo"), (100.0, 40.0));
+    // One of zero is no image, so none is asked for and the text stays.
+    let (r, images) = logo("0x");
+    assert!(images.0.lock().unwrap().is_empty());
+    assert!(r.text_at(10.0, 10.0));
 }
 
 #[test]
