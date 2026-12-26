@@ -4,7 +4,7 @@
 //! main window free to read mail or start another message.
 
 use super::*;
-use crate::mail::{DraftRefused, NotQueued};
+use crate::mail::{DraftRefused, NotQueued, NotSent};
 use crate::rich_compose::{EditMark, EditState, PastedLayout};
 use flectar_mail_core::models::{
     Address, AttachmentMeta, AutomaticCopies, CancelledSend, Importance, SaveDraftArgs,
@@ -5353,7 +5353,9 @@ impl ComposeSession {
                     if let Some(draft_id) = draft_id {
                         self.not_queued(&core, draft_id, before);
                     }
-                    let message = UiMessage::detail("Could not schedule the message: {}", error);
+                    let message = error.not_queued(|error| {
+                        UiMessage::detail("Could not schedule the message: {}", error)
+                    });
                     ui.set_notice(message.clone(), true);
                     app.set_sync_status(message);
                 }
@@ -5373,7 +5375,7 @@ impl ComposeSession {
                             .runtime
                             .block_on(core.send_now(queued.action_id))
                             .map_err(|error| NotQueued {
-                                error,
+                                error: NotSent::Failed(error),
                                 draft_id: Some(queued.draft_id),
                             })?;
                     }
@@ -5418,7 +5420,8 @@ impl ComposeSession {
                     if let Some(draft_id) = draft_id {
                         self.not_queued(&core, draft_id, before);
                     }
-                    let message = UiMessage::detail("Compose failed: {}", error);
+                    let message =
+                        error.not_queued(|error| UiMessage::detail("Compose failed: {}", error));
                     ui.set_notice(message.clone(), true);
                     app.set_sync_status(message);
                 }

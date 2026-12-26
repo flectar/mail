@@ -1341,6 +1341,58 @@ async fn a_version_of_an_interrupted_save_sent_elsewhere_is_asked_about() {
     }
 }
 
+/// The same before the draft is scheduled. The sent message shows here once the
+/// save is done, so scheduling asks at once. One that goes out only later is
+/// asked about when it shows.
+#[tokio::test]
+async fn a_version_of_an_interrupted_save_sent_elsewhere_is_known_to_a_later_schedule() {
+    let sent = json!({"mailboxIds": {"sent-remote": true}, "keywords": {"$seen": true}});
+    for replaced in [false, true] {
+        let out = if replaced { "E3" } else { "E-uploaded-1" };
+        let (_dir, ctx, config, mock, draft) = with_draft(MockJmap {
+            emails: vec![plans_draft("E1"), plans_draft("E3")],
+            places: draft_e1(),
+            imported: Some(Arc::default()),
+            lose_import: Arc::new(AtomicBool::new(true)),
+            ..MockJmap::default()
+        })
+        .await;
+        put(&mock, "E3", Value::Null);
+        written_since(&ctx, draft).await;
+        let saves = save(&ctx, draft).await;
+        run_due(&ctx, &config, &mock).await;
+        assert_eq!(action(&ctx, saves).await.0, "pending", "{replaced}");
+
+        if replaced {
+            put(&mock, "E1", Value::Null);
+            put(&mock, "E-uploaded-1", Value::Null);
+            put(&mock, "E3", draft_in("drafts-remote"));
+        } else {
+            put(&mock, "E-uploaded-1", sent.clone());
+        }
+        let now = "UPDATE pending_actions SET not_before = 0 WHERE id = ?1";
+        run_sql(&ctx, now, saves).await;
+        run_due(&ctx, &config, &mock).await;
+        assert_eq!(action(&ctx, saves).await.0, "done", "{replaced}");
+        assert_eq!(
+            here(&ctx).await.contains(&Some(out.to_owned())),
+            !replaced,
+            "only what went out shows as a message of its own"
+        );
+        let parted = ctx
+            .db
+            .write(move |conn| repo::draft_versions::part_if_out(conn, draft));
+        assert_eq!(parted.await.unwrap().is_some(), !replaced, "{replaced}");
+        let id = message_id_of(&ctx, draft).await;
+        assert_eq!(id.as_deref() == Some("plans@mail.example"), replaced);
+        send_of(&ctx, draft, json!({"scheduled": true})).await;
+        if replaced {
+            assert!(in_doubt(&ctx, draft).await);
+        }
+        mock.task.abort();
+    }
+}
+
 /// Most uploads whose answer is lost never arrived. The save that is due again
 /// leaves no doubt then, so what another device sends is the text here.
 #[tokio::test]
