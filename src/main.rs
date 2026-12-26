@@ -2837,6 +2837,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
                     let app = app_weak_for_notifier.clone();
                     Timer::single_shot(Duration::ZERO, move || {
                         gpu_start::presented();
+                        window_chrome::launch_shown();
                         if let Some(app) = app.upgrade() {
                             mailto_links::open_pending_soon(&app);
                         }
