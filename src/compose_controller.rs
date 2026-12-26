@@ -666,10 +666,10 @@ pub(super) fn complete_compose_recipient(
         return recipients.to_owned();
     }
     let prefix = prefix.trim_end();
-    // The same quoting and control handling as replies. A name that reads as
-    // an address is left out.
+    // The same quoting and control handling as replies. A name that
+    // doesn't stand for the person is left out.
     let recipient = match contact.name.as_deref() {
-        Some(name) if flectar_mail_core::link_safety::reads_as_address(name) => {
+        Some(name) if !flectar_mail_core::link_safety::names_a_person(name) => {
             contact.email.clone()
         }
         _ => format_address(contact),
@@ -1132,6 +1132,12 @@ mod tests {
                 .map(|entry| crate::recipient_field::parse_address(entry).unwrap().email)
                 .collect::<Vec<_>>();
             assert_eq!(emails, ["jane@sender.example", "next@sender.example"]);
+        }
+        for name in ["other\u{200a}@\u{200a}sender", "\u{200b}"] {
+            assert_eq!(
+                complete_compose_recipient("ja", &address(name, "jane@sender.example")),
+                "jane@sender.example, "
+            );
         }
         let jane = address("Doe, Jane @ Berlin", "jane@sender.example");
         assert_eq!(
