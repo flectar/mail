@@ -30,6 +30,7 @@ pub(crate) fn set_permissions(app: &AppWindow, requests: Vec<SendPermissionReque
                 action_id,
                 draft_id,
                 own: None,
+                _files: None,
                 undone: false,
                 needs_permission: None,
                 awake: Awake::default(),
