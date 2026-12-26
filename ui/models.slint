@@ -248,6 +248,9 @@ export struct EmailRow {
     // Sent with high importance (#236), for a marker in the list.
     high_importance: bool,
     message_count: int,
+    // It counts the messages to send of a conversation in Drafts or
+    // Scheduled, not all it has.
+    counts_unsent: bool,
     // The names of the labels other than automatic categories, and the
     // categories the labels include, which the window names in its language.
     label_summary: string,
