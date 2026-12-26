@@ -1,8 +1,8 @@
 diff --git a/crates/i-slint-core/graphics/image.rs b/crates/i-slint-core/graphics/image.rs
-index 1cde6fd0c..4fa79e6cf 100644
+index 94990d7a5..2b2c5122e 100644
 --- a/crates/i-slint-core/graphics/image.rs
 +++ b/crates/i-slint-core/graphics/image.rs
-@@ -771,6 +771,12 @@ impl ImageInner {
+@@ -774,6 +774,12 @@ impl ImageInner {
                  || format.as_slice() == b"svgz"
                  || (format.is_empty() && (data.starts_with(b"<?xml") || data.starts_with(b"<svg")))
              {
