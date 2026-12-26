@@ -96,6 +96,8 @@ pub(crate) struct WarmStartMessage {
     pub(crate) archivable: Archivable,
     #[serde(default)]
     pub(crate) archive_list: mail::ArchiveList,
+    #[serde(default)]
+    pub(crate) in_scheduled: bool,
     // Verification codes come from message bodies, which stay out of this
     // file, and file chips act on attachment ids that a stored body can
     // replace; the list shows both once the mail store answers.
@@ -133,6 +135,7 @@ impl From<&mail::MailMessage> for WarmStartMessage {
             in_drafts: message.in_drafts,
             archivable: message.archivable,
             archive_list: message.archive_list,
+            in_scheduled: message.in_scheduled,
         }
     }
 }
@@ -188,6 +191,7 @@ impl From<WarmStartMessage> for mail::MailMessage {
             can_block: false,
             reply_list: None,
             in_drafts: message.in_drafts,
+            in_scheduled: message.in_scheduled,
             in_shared_mailbox: false,
             sender_blocked: false,
             text_repair: Default::default(),
@@ -2099,6 +2103,7 @@ mod warm_start_tests {
             can_block: false,
             reply_list: None,
             in_drafts: false,
+            in_scheduled: false,
             in_shared_mailbox: false,
             sender_blocked: false,
             text_repair: Default::default(),

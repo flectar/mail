@@ -1091,7 +1091,11 @@ fn action_targets(
             .filter(|message| takes(message))
             .and_then(MailTarget::of)
         {
-            Some(MailTarget::Thread(thread) | MailTarget::Drafts(thread)) => threads.push(thread),
+            Some(
+                MailTarget::Thread(thread)
+                | MailTarget::Drafts(thread)
+                | MailTarget::Scheduled(thread),
+            ) => threads.push(thread),
             Some(MailTarget::Message { id, .. }) => messages.push(id),
             None => {}
         }

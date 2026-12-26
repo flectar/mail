@@ -164,6 +164,8 @@ pub struct MailMessage {
     /// Drafts, and for a list row, that Drafts lists it. A draft's row in any
     /// other list is known by its rights ([`RowRights::unsent`]).
     pub in_drafts: bool,
+    /// Scheduled lists it, as a row, for what waits there to be sent.
+    pub in_scheduled: bool,
     /// It is in a mailbox that others use too, where blocking its sender
     /// does nothing.
     pub in_shared_mailbox: bool,
@@ -254,6 +256,7 @@ impl MailMessage {
             can_block: false,
             reply_list: None,
             in_drafts: email.folder == "Drafts",
+            in_scheduled: false,
             in_shared_mailbox: false,
             sender_blocked: false,
             text_repair: Default::default(),
@@ -331,16 +334,35 @@ impl MailMessage {
         self.archive_list = ArchiveList::Nowhere;
     }
 
+    /// Makes it a row of Scheduled, which lists a conversation for its
+    /// scheduled messages. As in Drafts, there is no archive or spam for
+    /// those.
+    fn list_in_scheduled(&mut self) {
+        self.in_scheduled = true;
+        self.rights = self.rights.for_drafts(self.account_uses_labels);
+    }
+
     /// Takes on what the list has now for the same mail, `current`, and stays
-    /// a row of the list it is from, Drafts or another.
+    /// a row of the list it is from: Drafts, Scheduled or another.
     #[cfg(desktop)]
     pub(crate) fn update_from(&mut self, current: &Self) {
         let before = std::mem::replace(self, current.clone());
-        if before.in_drafts && !self.in_drafts {
+        let lists = |row: &Self| (row.in_drafts, row.in_scheduled);
+        if lists(&before) == lists(self) {
+            return;
+        }
+        let from_drafts = std::mem::take(&mut self.in_drafts);
+        self.in_scheduled = false;
+        if before.in_drafts {
             self.list_in_drafts();
-        } else if !before.in_drafts && self.in_drafts {
-            self.in_drafts = false;
+            return;
+        }
+        if from_drafts {
             self.label = before.label;
+        }
+        if before.in_scheduled {
+            self.list_in_scheduled();
+        } else {
             self.rights = before.rights;
         }
     }
@@ -632,12 +654,14 @@ impl DraftRefused {
 /// message the row shows. Tab routing and snooze are a conversation's either way.
 /// A row in Drafts stands for the drafts of its conversation: what takes mail
 /// away takes those alone, and marks are the conversation's. So does a row of
-/// any list whose conversation is only drafts in Drafts.
+/// any list whose conversation is only drafts in Drafts. A row in Scheduled
+/// stands for the scheduled messages of its conversation in the same way.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum MailTarget {
     Thread(i64),
     Message { id: i64, thread_id: i64 },
     Drafts(i64),
+    Scheduled(i64),
 }
 
 impl MailTarget {
@@ -646,6 +670,7 @@ impl MailTarget {
         let thread_id = row.thread_id?;
         Some(match row.message_id {
             Some(id) => Self::Message { id, thread_id },
+            None if row.in_scheduled => Self::Scheduled(thread_id),
             None if row.is_draft() => Self::Drafts(thread_id),
             // With one in Trash as well, Delete is for that too.
             None if row.rights.unsent && row.in_trash == InTrash::None => Self::Drafts(thread_id),
@@ -655,15 +680,16 @@ impl MailTarget {
 
     pub fn thread_id(self) -> i64 {
         match self {
-            Self::Thread(thread_id) | Self::Message { thread_id, .. } | Self::Drafts(thread_id) => {
-                thread_id
-            }
+            Self::Thread(thread_id)
+            | Self::Message { thread_id, .. }
+            | Self::Drafts(thread_id)
+            | Self::Scheduled(thread_id) => thread_id,
         }
     }
 
     fn action_target(self) -> ActionTarget {
         match self {
-            Self::Thread(thread_id) | Self::Drafts(thread_id) => {
+            Self::Thread(thread_id) | Self::Drafts(thread_id) | Self::Scheduled(thread_id) => {
                 ActionTarget::Threads(vec![thread_id])
             }
             Self::Message { id, .. } => ActionTarget::Messages(vec![id]),
@@ -674,6 +700,9 @@ impl MailTarget {
     fn taken_target(self) -> ActionTarget {
         match self {
             Self::Drafts(thread_id) => ActionTarget::Drafts(vec![thread_id]),
+            // The queue of mail actions names these messages before it takes
+            // them.
+            Self::Scheduled(_) => ActionTarget::Messages(Vec::new()),
             target => target.action_target(),
         }
     }
@@ -1697,11 +1726,15 @@ impl CoreMailSource {
         let from_trash = shows_only_trash(query, resolved.view);
         let in_drafts = shows_only_drafts(query, resolved.view);
         let archive_list = ArchiveList::of(query, resolved);
+        // A search there finds mail of every folder.
+        let in_scheduled = resolved.view == View::Scheduled && query.trim().is_empty();
         let rows = rows
             .into_iter()
             .map(|mut message| {
                 if in_drafts {
                     message.list_in_drafts();
+                } else if in_scheduled {
+                    message.list_in_scheduled();
                 }
                 MailMessage {
                     from_trash,
@@ -2036,10 +2069,16 @@ impl CoreMailSource {
             })
             .await
             .map_err(|error| error.to_string())?;
-        let current = self
+        let mut current = self
             .current_row(row, accounts)
             .await?
             .unwrap_or_else(|| row.clone());
+        // Once its messages are sent or drafts again, the row stands for the
+        // whole conversation.
+        current.in_scheduled = false;
+        if row.in_scheduled && self.waits_in_scheduled(row).await? {
+            current.list_in_scheduled();
+        }
         let mut listed = current.clone();
         if row.in_drafts {
             listed.list_in_drafts();
@@ -2061,10 +2100,24 @@ impl CoreMailSource {
             .any(|message| message.in_drafts && message.is_draft());
         let mut shown = if has_drafts { listed } else { current };
         // That is in no list, and Archive takes it from wherever it is.
-        if row.in_drafts && !has_drafts {
+        if row.in_drafts && !has_drafts || row.in_scheduled && !shown.in_scheduled {
             shown.archive_list = ArchiveList::Wherever;
         }
         Ok((shown, conversation))
+    }
+
+    /// Whether what `row` shows, its message or any of its conversation, is in
+    /// Scheduled.
+    #[cfg(desktop)]
+    async fn waits_in_scheduled(&self, row: &MailMessage) -> Result<bool, String> {
+        let Some(thread_id) = row.thread_id else {
+            return Ok(false);
+        };
+        let scheduled = self.scheduled_messages(thread_id).await?;
+        Ok(match row.message_id {
+            Some(id) => scheduled.contains(&id),
+            None => !scheduled.is_empty(),
+        })
     }
 
     /// `row` as the core has it now, or None when its mail is gone.
@@ -4009,6 +4062,14 @@ impl CoreMailSource {
             .map_err(|error| error.to_string())
     }
 
+    /// The messages that a conversation has in Scheduled.
+    pub async fn scheduled_messages(&self, thread_id: i64) -> Result<Vec<i64>, String> {
+        self.core
+            .scheduled_messages(thread_id)
+            .await
+            .map_err(|error| error.to_string())
+    }
+
     /// Stop the scheduled send of a draft, which stays.
     pub async fn cancel_scheduled_send(&self, draft_id: i64) -> Result<CancelledSend, String> {
         self.core
@@ -4023,7 +4084,9 @@ impl CoreMailSource {
     pub async fn unsubscribe_message_of(&self, target: MailTarget) -> Result<Option<i64>, String> {
         match target {
             MailTarget::Message { id, .. } => Ok(Some(id)),
-            MailTarget::Thread(thread_id) | MailTarget::Drafts(thread_id) => self
+            MailTarget::Thread(thread_id)
+            | MailTarget::Drafts(thread_id)
+            | MailTarget::Scheduled(thread_id) => self
                 .core
                 .thread_unsubscribe_message(thread_id)
                 .await
@@ -4189,9 +4252,9 @@ impl CoreMailSource {
     pub async fn rule_from(&self, target: MailTarget) -> Result<MailRule, String> {
         match target {
             MailTarget::Message { id, .. } => self.core.rule_from_message(id).await,
-            MailTarget::Thread(thread_id) | MailTarget::Drafts(thread_id) => {
-                self.core.rule_from_thread(thread_id).await
-            }
+            MailTarget::Thread(thread_id)
+            | MailTarget::Drafts(thread_id)
+            | MailTarget::Scheduled(thread_id) => self.core.rule_from_thread(thread_id).await,
         }
         .map_err(|error| error.to_string())
     }
@@ -4591,7 +4654,9 @@ impl CoreMailSource {
     ) -> Result<flectar_mail_core::models::EventFromMessage, String> {
         let message_id = match target {
             MailTarget::Message { id, .. } => id,
-            MailTarget::Thread(thread_id) | MailTarget::Drafts(thread_id) => {
+            MailTarget::Thread(thread_id)
+            | MailTarget::Drafts(thread_id)
+            | MailTarget::Scheduled(thread_id) => {
                 self.core
                     .get_latest_thread_body(thread_id)
                     .await
@@ -6080,6 +6145,7 @@ fn summary_to_message(
         can_block: false,
         reply_list: None,
         in_drafts: false,
+        in_scheduled: false,
         in_shared_mailbox: false,
         sender_blocked: false,
         text_repair: Default::default(),
@@ -6219,6 +6285,7 @@ fn message_summary_to_message(
         can_block: false,
         reply_list: None,
         in_drafts: false,
+        in_scheduled: false,
         in_shared_mailbox: false,
         sender_blocked: false,
         text_repair: Default::default(),
@@ -6418,6 +6485,7 @@ fn detail_to_message(
         can_block: !message.is_draft && !message.is_outgoing && message.from.email.contains('@'),
         reply_list: None,
         in_drafts: message.in_drafts,
+        in_scheduled: false,
         in_shared_mailbox: message.in_shared_mailbox,
         sender_blocked: message.sender_blocked,
         text_repair: message.text_repair,
@@ -6704,6 +6772,7 @@ mod tests {
                 send_error: None,
                 in_spam: false,
                 in_drafts: false,
+                in_scheduled: false,
                 in_shared_mailbox: false,
                 sender_blocked: false,
                 receipt_request: None,

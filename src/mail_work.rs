@@ -254,6 +254,12 @@ impl Operation {
         })
     }
 
+    /// Whether it takes mail away from where it is.
+    fn takes(&self) -> bool {
+        self.core_action()
+            .is_some_and(|(kind, _)| kind.keeps_waiting_mail_out())
+    }
+
     /// The label it puts on mail (`true`) or takes off it.
     fn label(&self) -> Option<(i64, bool)> {
         match self {
@@ -603,6 +609,14 @@ async fn run(request: ActionRequest) -> ActionResult {
         cancels_sends,
     } = request;
     let ids = || operations.iter().map(|(id, _, _)| *id).collect::<Vec<_>>();
+    let operations = match name_scheduled(&core, &operations).await {
+        Ok(named) => named,
+        Err(error) => {
+            let message = UiMessage::detail("Message action failed: {}", error);
+            return ActionResult::stopped(epoch, ids(), Stopped::Tells(message));
+        }
+    };
+    let ids = || operations.iter().map(|(id, _, _)| *id).collect::<Vec<_>>();
     let mut may_still_go_out = false;
     match check_sends(&core, &operations, cancels_sends).await {
         Ok(Sends::Go) => {}
@@ -642,6 +656,35 @@ async fn run(request: ActionRequest) -> ActionResult {
     .await;
     result.may_still_go_out = may_still_go_out;
     result
+}
+
+/// `operations` with the scheduled messages that a move or deletion takes from
+/// a row in Scheduled. Once their sends are cancelled, nothing tells them from
+/// the other drafts of their conversation.
+async fn name_scheduled(
+    core: &CoreMailSource,
+    operations: &[(i32, MailTarget, Operation)],
+) -> Result<Vec<(i32, MailTarget, Operation)>, String> {
+    let mut named = Vec::with_capacity(operations.len());
+    for (row, target, operation) in operations {
+        let MailTarget::Scheduled(thread_id) = *target else {
+            named.push((*row, *target, operation.clone()));
+            continue;
+        };
+        if !operation.takes() {
+            named.push((*row, *target, operation.clone()));
+            continue;
+        }
+        let scheduled = core.scheduled_messages(thread_id).await?;
+        if scheduled.is_empty() {
+            return Err("message is no longer available".to_owned());
+        }
+        named.extend(scheduled.into_iter().map(|id| {
+            let target = MailTarget::Message { id, thread_id };
+            (*row, target, operation.clone())
+        }));
+    }
+    Ok(named)
 }
 
 /// What the moves and deletions of a batch would leave where it is because
@@ -2411,23 +2454,30 @@ mod tests {
         };
 
         // Archive leaves the draft where it is, and the notice says what to
-        // do.
-        report(&app, start(draft, "archive"));
-        assert!(notice.get_shown());
-        assert_eq!(
-            notice.get_message().key,
-            "A scheduled message stays where it is until it's sent. Cancel send to move it."
-        );
+        // do. So it does on a row in Scheduled, though its conversation may
+        // have other mail to move.
+        let from_scheduled = MailTarget::Scheduled(thread_id);
+        for target in [draft, from_scheduled] {
+            report(&app, start(target, "archive"));
+            assert!(notice.get_shown());
+            assert_eq!(
+                notice.get_message().key,
+                "A scheduled message stays where it is until it's sent. Cancel send to move it."
+            );
+            notice.invoke_dismiss();
+        }
         assert_eq!(folder_role(), roles::DRAFTS);
         assert_eq!(scheduled(), 1);
 
         // Move to trash asks first, for the conversation (the default
         // grouping) and for the message (the grouping by messages).
-        // A row in Drafts asks as its conversation does.
+        // A row in Drafts asks as its conversation does, and one in Scheduled
+        // as its message does.
         let from_drafts = MailTarget::Drafts(thread_id);
         for (target, kind) in [
             (thread, "conversation"),
             (from_drafts, "conversation"),
+            (from_scheduled, "message"),
             (draft, "message"),
         ] {
             let result = start(target, "trash");
@@ -2480,6 +2530,11 @@ mod tests {
         }
         assert_eq!(folder_role(), roles::DRAFTS);
         assert_eq!(scheduled(), 0);
+
+        // A row in Scheduled that nothing waits in any more takes nothing.
+        report(&app, start(from_scheduled, "trash"));
+        assert_eq!(notice.get_message().key, "Message action failed: {}");
+        assert_eq!(folder_role(), roles::DRAFTS);
     }
 
     #[tokio::test]

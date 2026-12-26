@@ -3195,6 +3195,7 @@ mod tests {
             can_block: false,
             reply_list: None,
             in_drafts: false,
+            in_scheduled: false,
             in_shared_mailbox: false,
             sender_blocked: false,
             text_repair: Default::default(),

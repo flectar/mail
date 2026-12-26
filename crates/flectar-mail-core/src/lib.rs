@@ -9768,6 +9768,13 @@ impl Core {
             .await
     }
 
+    /// The messages that a conversation has in Scheduled.
+    pub async fn scheduled_messages(&self, thread_id: i64) -> Result<Vec<i64>> {
+        self.db
+            .read(move |conn| repo::threads::scheduled_of(conn, thread_id))
+            .await
+    }
+
     /// Stop a draft's scheduled send. The message stays a draft, to edit or
     /// schedule again. Says whether a send was waiting, and whether another
     /// of the user's devices may still send it.
