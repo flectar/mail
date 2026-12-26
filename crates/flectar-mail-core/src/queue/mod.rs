@@ -100,6 +100,7 @@ pub(crate) fn may_have_run(error: &CoreError) -> bool {
             | CoreError::NotFound(_)
             | CoreError::NotAllowed(_)
             | CoreError::ScheduledElsewhere
+            | CoreError::NotSent(_)
             | CoreError::ImapRefused(_)
             | CoreError::JmapRefused(_)
             | CoreError::ExchangeRefused(_)
@@ -528,6 +529,17 @@ fn changes_mail(kind: &str) -> bool {
         || repo::actions::marks_mail(kind)
         || deletes(kind)
         || matches!(kind, "mark_folder_read" | "empty_trash")
+}
+
+/// Say that `send`, which ended as [`repo::sent_drafts::end_waiting`] tells, may
+/// have gone out.
+pub(crate) fn tell_uncertain(ctx: &SyncCtx, send: i64) {
+    let error = CoreError::SendUncertain(crate::error::SENT_ALREADY.into());
+    ctx.bus.emit(CoreEvent::ActionState {
+        action_id: send,
+        state: "uncertain".into(),
+        error: Some(error.to_string()),
+    });
 }
 
 /// Mark an exhausted action failed and undo its optimistic move when it is

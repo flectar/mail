@@ -1461,6 +1461,20 @@ impl AccountConfig {
         self.sends_mail() || !self.jmap_shared_mailbox()
     }
 
+    /// Whether drafts written here are saved on the account's server too.
+    /// Those of an account that protects its mail stay on this device until
+    /// they are sent, so that none goes up in plain text.
+    pub fn uploads_drafts(&self) -> bool {
+        match self.mail_protocol {
+            MailProtocol::Gmail | MailProtocol::Jmap => !self.settings.security.enabled(),
+            MailProtocol::Imap
+            | MailProtocol::Pop3
+            | MailProtocol::Local
+            | MailProtocol::Exchange
+            | MailProtocol::Graph => false,
+        }
+    }
+
     /// Whose proxy settings the account's connections follow: its own once
     /// it's saved, the app's while it's being set up.
     pub fn proxy_owner(&self) -> crate::net::proxy::Owner {

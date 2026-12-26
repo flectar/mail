@@ -42,7 +42,7 @@ pub fn trust_server() {
 
 pub struct Draft {
     /// The id of its message, which each save replaces with a new one.
-    message: String,
+    pub message: String,
     /// The id of its thread: its own id, or the thread of the message that a
     /// reply answers.
     thread: String,
@@ -79,6 +79,10 @@ pub struct Gmail {
     /// Gmail changes no labels, and answers each request to with this status:
     /// 400 as for a change it refuses, or that of a server error.
     pub refusing: Option<u16>,
+    /// Gmail takes no draft, and answers each with 400.
+    pub refusing_drafts: bool,
+    /// The search doesn't know the messages by their Message-ID yet.
+    pub search_behind: bool,
     /// Gmail refuses the access token, as it does after the user took back
     /// the grant.
     pub unauthorized: bool,
@@ -93,7 +97,8 @@ pub struct Gmail {
     /// answer of Gmail.
     pub held: Option<Held>,
     /// The next change whose path ends like this is made at once, but its
-    /// answer comes late: signal that it is made and wait for permission.
+    /// answer comes late: signal that it is made and wait for permission. A
+    /// permission that is dropped ends the connection without an answer.
     pub late_answer: Option<(&'static str, oneshot::Sender<()>, oneshot::Receiver<()>)>,
     /// Requests whose path has this part find nothing.
     pub gone: Option<&'static str>,
@@ -310,6 +315,12 @@ impl Gmail {
         if draft_write != upload.is_some() || (draft_write && query != "uploadType=multipart") {
             return missing;
         }
+        if draft_write && self.refusing_drafts {
+            return (
+                400,
+                json!({"error": {"code": 400, "message": "Invalid draft"}}),
+            );
+        }
         // A request names a message by its id, which a new version changes.
         let full = query.split('&').any(|pair| pair == "format=full");
         let draft = match parts.as_slice() {
@@ -361,6 +372,9 @@ impl Gmail {
                 let message_id = message_id.map(|id| id.trim_matches(['<', '>']).to_owned());
                 let found = self.listed(query, false).filter(|(_, draft)| {
                     message_id.as_ref().is_none_or(|wanted| {
+                        if self.search_behind {
+                            return false;
+                        }
                         let mail = mail_parser::MessageParser::default().parse(&draft.mime);
                         mail.and_then(|mail| mail.message_id().map(str::to_owned))
                             .is_some_and(|id| id == *wanted)
@@ -371,6 +385,10 @@ impl Gmail {
                         .map(|(_, draft)| json!({"id": draft.message, "threadId": draft.thread}))
                         .collect::<Vec<_>>()
                 })
+            }
+            ("GET", ["messages", _]) if query == "format=raw" => {
+                let found = &self.drafts[&draft];
+                json!({"id": found.message, "raw": URL_SAFE_NO_PAD.encode(&found.mime)})
             }
             ("GET", ["messages", _]) => self.message(&draft, full),
             ("GET", ["messages", _, "attachments", attachment]) => {
@@ -833,7 +851,9 @@ async fn serve(
         }
         if let Some((_, made, resume)) = late {
             let _ = made.send(());
-            let _ = resume.await;
+            if resume.await.is_err() {
+                return tls.shutdown().await;
+            }
         }
         let (status, answer) = answer;
         (status, "application/json", answer.to_string())
