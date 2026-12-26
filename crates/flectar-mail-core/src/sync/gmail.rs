@@ -678,7 +678,7 @@ impl GmailApi {
                 .get(&url)
                 .bearer_auth(token)
                 // A large message gets time to arrive, as base64, at 64 KiB/s.
-                .timeout(HTTP_TIMEOUT.max(Duration::from_secs(size * 4 / 3 / (64 * 1024))))
+                .timeout(crate::net::timeouts::for_size(HTTP_TIMEOUT, size * 4 / 3))
                 .send()
                 .await
                 .map_err(network_error)?;
@@ -2267,7 +2267,7 @@ impl GmailApi {
         body.extend_from_slice(format!("\r\n--{boundary}--\r\n").as_bytes());
         let body = hyper::body::Bytes::from(body);
         // A large message gets time to upload at 64 KiB/s.
-        let timeout = HTTP_TIMEOUT.max(Duration::from_secs(raw.len() as u64 / (64 * 1024)));
+        let timeout = crate::net::timeouts::for_size(HTTP_TIMEOUT, raw.len() as u64);
         for attempt in 0..2 {
             let token = self.token().await?;
             self.spend(units);

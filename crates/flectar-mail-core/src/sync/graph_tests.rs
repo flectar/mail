@@ -1,7 +1,7 @@
 //! Exercise the real mailbox worker, SQLite and durable queue over HTTP.
 use super::*;
 use crate::accounts::providers::GRAPH;
-use crate::graph::test_server::{MockGraph, Response, grant};
+use crate::graph::test_server::{MockGraph, Pace, Response, grant};
 use serde_json::{Value, json};
 
 const FOLDERS: &str = "https://graph.microsoft.com/v1.0/me/mailFolders/delta?$deltatoken=folders";
@@ -15,6 +15,11 @@ const TRASH: &str =
     "https://graph.microsoft.com/v1.0/me/mailFolders/deleteditems/messages/delta?$deltatoken=trash";
 
 async fn graph_fixture(replies: Vec<Response>) -> Fixture<MockGraph> {
+    let replies = replies.into_iter().map(|reply| (reply, Pace::AtOnce));
+    paced_fixture(replies.collect()).await
+}
+
+async fn paced_fixture(replies: Vec<(Response, Pace)>) -> Fixture<MockGraph> {
     let (dir, ctx) = context();
     let config = ctx
         .db
@@ -50,8 +55,8 @@ async fn graph_fixture(replies: Vec<Response>) -> Fixture<MockGraph> {
     let names = WELL_KNOWN
         .into_iter()
         .chain(["archive", SYNC_ISSUES])
-        .map(|name| Response::json(json!({"id":name})));
-    let server = MockGraph::start(names.chain(replies).collect()).await;
+        .map(|name| (Response::json(json!({"id":name})), Pace::AtOnce));
+    let server = MockGraph::start_paced(names.chain(replies).collect()).await;
     server.sign_in(&ctx.tokens, config.id).await;
     let session = Session {
         client: crate::sync::exchange::Mailbox::open(&ctx, &config)
@@ -590,6 +595,75 @@ async fn graph_prefetch_respects_attachment_policy_and_records_mime_size() {
         requests.last().unwrap().path,
         "/v1.0/me/messages/stable/$value"
     );
+}
+
+/// A message a rule waits for comes for as long as its data does, so the
+/// next pass doesn't start over with it (#1701). One that comes ahead of
+/// time ends in time, as the account's sync waits for it.
+#[tokio::test]
+async fn issue_1701_a_rule_gets_a_large_graph_message_on_a_slow_line() {
+    let raw = "From: jo@example.com\r\nTo: ana@example.com\r\nSubject: Plan\r\n\r\nYour invoice";
+    // Two seconds in all, of a server that may be silent for one.
+    let slow = || Pace::Pieces(10, Duration::from_millis(200));
+    let mut second = message("inbox");
+    second["id"] = json!("second");
+    second["subject"] = json!("Lunch");
+    second["internetMessageId"] = json!("<lunch@example.com>");
+    let at_once = |reply| (reply, Pace::AtOnce);
+    let mut f = paced_fixture(vec![
+        at_once(delta(FOLDERS, vec![folder("inbox", "Inbox")])),
+        at_once(delta(INBOX, vec![second])),
+        at_once(count(1)),
+        at_once(delta(FOLDERS, vec![])),
+        at_once(delta(INBOX, vec![message("inbox")])),
+        (Response::json(json!(raw)), slow()),
+        at_once(count(2)),
+        (Response::json(json!(raw)), slow()),
+    ])
+    .await;
+    let crate::sync::exchange::Mailbox::Graph(mail) = &mut f.session.client else {
+        panic!("the account isn't on Graph");
+    };
+    mail.set_wait(Duration::from_secs(1));
+    f.pass().await;
+    let account_id = f.config.id;
+    f.ctx
+        .db
+        .write(move |conn| {
+            let rule = crate::models::MailRule {
+                id: 0,
+                account_id: Some(account_id),
+                name: "Invoices".into(),
+                enabled: true,
+                match_all: true,
+                conditions: vec![crate::models::RuleCondition {
+                    field: crate::models::RuleField::Body,
+                    header: String::new(),
+                    op: crate::models::RuleOp::Contains,
+                    value: "invoice".into(),
+                    negate: false,
+                }],
+                actions: vec![crate::models::RuleAction::MarkRead],
+                stop: false,
+            };
+            repo::rules::save(conn, &rule, now_ms()).map(drop)
+        })
+        .await
+        .unwrap();
+    f.pass().await;
+    assert_eq!(f.body("stable").await.0, "cached");
+    assert_eq!(
+        f.messages().await,
+        [
+            kept("Inbox", "Lunch", false, true),
+            kept("Inbox", "Plan", true, true)
+        ]
+    );
+
+    f.config.settings.download = DownloadPolicy::Messages;
+    let ahead = download_ahead(&f.ctx, &f.config, &f.session.client).await;
+    assert!(matches!(ahead, Err(CoreError::Offline)), "{ahead:?}");
+    assert_eq!(f.body("second").await.0, "none");
 }
 
 #[tokio::test]
