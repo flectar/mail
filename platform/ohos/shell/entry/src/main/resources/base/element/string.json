@@ -5,7 +5,7 @@
     { "name": "EntryAbility_label", "value": "Flectar Mail" },
     {
       "name": "pasteboard_permission_reason",
-      "value": "Used to paste the copied text into the message body, subject and recipient fields."
+      "value": "Used to paste copied text and pictures into messages and other fields."
     },
     { "name": "privacy_consent_title", "value": "Privacy policy" },
     {

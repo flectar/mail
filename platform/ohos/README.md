@@ -473,8 +473,9 @@ OpenHarmony 6.0.2.130 (API 22), foldable phone (HUAWEI Mate X7):
 ## Known limitations
 
 - Pasting what another app copied uses the ACL permission
-  `ohos.permission.READ_PASTEBOARD` (approved). A hap that declares it
-  installs only with a signing profile whose `acls.allowed-acls` lists it.
+  `ohos.permission.READ_PASTEBOARD`, which Huawei grants to each app on request.
+  A hap that declares it installs only with a signing profile whose
+  `acls.allowed-acls` lists it.
 - Backup and snapshot import and multi-account setups are not yet exercised on
   device.
 - The clipboard carries text and HTML only, so pictures can't be pasted.
