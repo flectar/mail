@@ -446,7 +446,7 @@ type Opened = Result<(), String>;
 /// that a phone's keyboard comes up with it.
 type Form = (&'static str, fn(&App) -> Opened, bool);
 
-const FORMS: [Form; 53] = [
+const FORMS: [Form; 54] = [
     // Over mail.
     ("New folder", |app| app.press("New folder"), true),
     (
@@ -751,6 +751,14 @@ const FORMS: [Form; 53] = [
             app.settings("Accounts");
             app.app.set_account_form_open(true);
             Ok(())
+        },
+        false,
+    ),
+    (
+        "Connect Gmail",
+        |app| {
+            app.settings("Accounts");
+            app.press("Add Gmail")
         },
         false,
     ),
@@ -1528,6 +1536,48 @@ fn a_word_goes_with_its_field() {
     app.app.hide().unwrap();
 }
 
+/// Return in a field connects Gmail once the address and the app password are
+/// there, in Settings and on the welcome screen (#1719).
+#[test]
+fn return_connects_gmail() {
+    let app = App::new();
+    let connected = Rc::new(Cell::new(0));
+    let count = connected.clone();
+    app.app
+        .on_add_password_account(move |_, _, _, _, _, _, _, _, _| count.set(count.get() + 1));
+    for settings in [true, false] {
+        connected.set(0);
+        if settings {
+            app.settings("Accounts");
+            app.press("Add Gmail").unwrap();
+            assert_eq!(app.focused_label(), "Email address");
+        } else {
+            app.reset();
+            app.app.set_connected_accounts(model(Vec::new()));
+            app.settle();
+            app.press("Use a Gmail app password").unwrap();
+            app.tab_to("Email address");
+        }
+        for key in ["j", "@", "b"] {
+            app.key(key);
+        }
+        app.key(Key::Return);
+        assert_eq!(connected.get(), 0, "without the password");
+        app.tab_to("Google app password");
+        app.key("p");
+        app.key(Key::Return);
+        assert_eq!(connected.get(), 1, "settings: {settings}");
+        assert_eq!(app.app.get_account_email(), "j@b");
+        app.app.set_account_setup_in_progress(true);
+        app.key(Key::Return);
+        assert_eq!(connected.get(), 1, "while it connects");
+        app.app.set_account_setup_in_progress(false);
+        app.app.set_account_form_open(false);
+        app.settle();
+    }
+    app.app.hide().unwrap();
+}
+
 /// Escape closes the email templates whichever of their buttons was used
 /// (#1609).
 #[test]
@@ -1858,6 +1908,15 @@ const FILLED: [Filled; 14] = [
             "IMAP server",
             "SMTP server",
         ],
+        "Connect account",
+    ),
+    (
+        "Gmail with an app password",
+        |app| {
+            app.settings("Accounts");
+            app.press("Add Gmail")
+        },
+        &["Email address", "Google app password"],
         "Connect account",
     ),
     (

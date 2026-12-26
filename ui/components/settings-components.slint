@@ -969,6 +969,8 @@ export component FormField inherits VerticalBox {
     // What is wrong with the text, shown under the field, or "".
     in property <string> error;
     callback edited(string);
+    // Return was pressed.
+    callback accepted();
     forward-focus: field;
 
     padding: 0px;
@@ -993,6 +995,7 @@ export component FormField inherits VerticalBox {
         invalid: root.error != "";
         input-description: root.error;
         edited(value) => { root.edited(value); }
+        accepted => { root.accepted(); }
     }
     if root.error != "" : Text {
         text: root.error;

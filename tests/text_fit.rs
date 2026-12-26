@@ -1364,6 +1364,14 @@ fn states() -> Vec<State> {
             app.set_settings_tab("General".into());
             app.invoke_open_settings();
         }),
+        State {
+            dismiss: Some("Cancel"),
+            ..state("settings gmail form", |app| {
+                app.set_settings_tab("Accounts".into());
+                app.invoke_open_settings();
+                press(app, "Add Gmail");
+            })
+        },
         state("settings profile editor", |app| {
             app.set_settings_tab("Accounts".into());
             app.invoke_open_settings();

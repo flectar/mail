@@ -1,7 +1,7 @@
 //! The mail account form shows what it will submit: values reset or filled in
 //! after the user typed reach the fields, and closing Settings closes the form.
 
-use flectar_mail::{AppWindow, LocalMailUi, NewSenderName};
+use flectar_mail::{AccountDiscovery, AppWindow, LocalMailUi, NewSenderName};
 use i_slint_core::accessibility::{
     AccessibilityAction, AccessibleStringProperty, SupportedAccessibilityAction,
 };
@@ -521,6 +521,72 @@ fn a_long_address_leaves_the_close_button_in_the_card() {
     // The card keeps 12 px to the window's sides.
     assert!(right < 348.0, "the button ends at {right}");
     assert_eq!(close(9), right);
+}
+
+/// Add Gmail starts Google's sign-in where the app has one, and opens the form
+/// for a Google app password where it hasn't (#1719).
+#[test]
+fn add_gmail_works_with_and_without_googles_sign_in() {
+    slint::platform::set_platform(Box::new(Headless)).unwrap();
+    for (width, height) in [(1320, 800), (390, 844), (320, 480)] {
+        let app = AppWindow::new().unwrap();
+        app.window()
+            .set_size(slint::PhysicalSize::new(width, height));
+        app.set_startup_ready(true);
+        // With mail there is no welcome screen.
+        app.global::<LocalMailUi>().set_account_id(1);
+        app.set_settings_tab("Accounts".into());
+        app.invoke_open_settings();
+        app.show().unwrap();
+        let settle = slint::platform::update_timers_and_animations;
+        settle();
+        let signed_in = Rc::new(RefCell::new(Vec::new()));
+        let record = signed_in.clone();
+        app.on_start_oauth(move |provider| record.borrow_mut().push(provider.to_string()));
+        let servers = Rc::new(Cell::new(0));
+        let asked = servers.clone();
+        app.global::<AccountDiscovery>()
+            .on_use_gmail_servers(move || asked.set(asked.get() + 1));
+
+        app.set_google_oauth_available(true);
+        settle();
+        press(app.window(), "Add Gmail");
+        settle();
+        assert_eq!(*signed_in.borrow(), ["gmail"], "{width}");
+        assert!(!app.get_account_form_open(), "{width}");
+
+        app.set_google_oauth_available(false);
+        settle();
+        press(app.window(), "Add Gmail");
+        settle();
+        assert_eq!(signed_in.borrow().len(), 1, "{width}");
+        assert_eq!(servers.get(), 1, "{width}");
+        for part in [
+            "Connect Gmail",
+            "How to get an app password",
+            "Email address",
+            "Google app password",
+            "Sender name",
+        ] {
+            assert!(shows_label(app.window(), part), "{width}: {part}");
+        }
+        for part in ["Username", "IMAP", "IMAP server", "Port", "SMTP server"] {
+            assert!(!shows_label(app.window(), part), "{width}: {part}");
+        }
+
+        // Left, it forgets the password, and the other form is whole again.
+        app.set_account_password("typed".into());
+        press(app.window(), "Cancel");
+        settle();
+        assert_eq!(app.get_account_password(), "", "{width}");
+        press(app.window(), "Add mail account");
+        settle();
+        assert!(shows_label(app.window(), "Connect a mail account"));
+        assert!(shows_label(app.window(), "SMTP server"), "{width}");
+        assert!(!shows_label(app.window(), "Google app password"));
+        assert_eq!(servers.get(), 1, "{width}");
+        app.hide().unwrap();
+    }
 }
 
 /// The forms for a new account, in Settings and on the welcome screen, ask for

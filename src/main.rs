@@ -8534,6 +8534,16 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
                 ));
                 return;
             };
+            // An account that signed in through Google can't do so again here,
+            // and takes no password in its place.
+            if !app.get_google_oauth_available()
+                && signed_in_through_google(&state_for_account.borrow().account_configs, &email)
+            {
+                app.set_sync_status(UiMessage::plain(
+                    "Gmail can’t sign in with Google in this copy of the app. To use this account here, remove it and add it again with a Google app password.",
+                ));
+                return;
+            }
             // JMAP and Exchange servers give the name themselves.
             let named = sends_mail
                 && matches!(mail_protocol, MailProtocol::Imap | MailProtocol::Pop3);

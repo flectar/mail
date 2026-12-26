@@ -396,4 +396,108 @@ mod tests {
         // Nothing for a protocol the provider doesn't offer.
         assert!(transport("ada@example.org", MailProtocol::Pop3, &discovery).is_none());
     }
+
+    /// Settings and the welcome screen connect every Google address with
+    /// Gmail's servers, a Google Workspace one on its own domain as well,
+    /// also after another form had servers of its own (#1719).
+    #[test]
+    fn the_gmail_form_connects_with_gmails_servers() {
+        use super::*;
+        use i_slint_core::accessibility::{
+            AccessibilityAction, AccessibleStringProperty, SupportedAccessibilityAction,
+        };
+        use i_slint_core::item_tree::ItemRc;
+        use slint::platform::software_renderer::{MinimalSoftwareWindow, RepaintBufferType};
+        use std::ops::ControlFlow;
+
+        /// Presses the last control with this label, which is the open form's.
+        fn press(app: &AppWindow, label: &str) {
+            slint::platform::update_timers_and_animations();
+            let window = i_slint_core::window::WindowInner::from_pub(app.window());
+            let mut last = None;
+            let _ = ItemRc::new_root(window.component()).visit_descendants(|item| {
+                let named = item.accessible_string_property(AccessibleStringProperty::Label);
+                if named.as_deref() == Some(label)
+                    && item
+                        .supported_accessibility_actions()
+                        .contains(SupportedAccessibilityAction::Default)
+                {
+                    last = Some(item.clone());
+                }
+                ControlFlow::<()>::Continue(())
+            });
+            last.unwrap_or_else(|| panic!("no control is called {label:?}"))
+                .accessible_action(&AccessibilityAction::Default);
+            slint::platform::update_timers_and_animations();
+        }
+
+        let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
+        let platform = crate::mail_window_tests::Headless(window);
+        slint::platform::set_platform(Box::new(platform)).unwrap();
+        for (settings, other, gmail, leave) in [
+            (true, "Add mail account", "Add Gmail", "Cancel"),
+            (
+                false,
+                "Connect another provider",
+                "Use a Gmail app password",
+                "Back",
+            ),
+        ] {
+            let app = AppWindow::new().unwrap();
+            app.window().set_size(slint::PhysicalSize::new(1320, 1600));
+            app.set_startup_ready(true);
+            if settings {
+                // With mail there is no welcome screen.
+                app.global::<LocalMailUi>().set_account_id(1);
+                app.set_settings_tab("Accounts".into());
+                app.invoke_open_settings();
+            }
+            app.show().unwrap();
+            let form = app.as_weak();
+            app.global::<AccountDiscovery>()
+                .on_use_gmail_servers(move || use_gmail_servers(&form.unwrap()));
+            let connected = Rc::new(RefCell::new(Vec::new()));
+            let record = connected.clone();
+            app.on_add_password_account(
+                move |protocol, email, username, password, _, imap, imap_port, smtp, smtp_port| {
+                    record.borrow_mut().push(
+                        [
+                            protocol, email, username, password, imap, imap_port, smtp, smtp_port,
+                        ]
+                        .map(String::from),
+                    );
+                },
+            );
+
+            press(&app, other);
+            press(&app, "POP3");
+            app.set_incoming_host("mail.example.com".into());
+            app.set_account_username("jane".into());
+            press(&app, leave);
+            for address in ["jane@example.com", "jane@googlemail.com"] {
+                press(&app, gmail);
+                app.set_account_email(address.into());
+                app.set_account_password("app password".into());
+                press(&app, "Connect account");
+                assert_eq!(
+                    connected.borrow_mut().pop().unwrap(),
+                    [
+                        "imap",
+                        address,
+                        "",
+                        "app password",
+                        "imap.gmail.com",
+                        "993",
+                        "smtp.gmail.com",
+                        "465"
+                    ],
+                    "{gmail}"
+                );
+                assert_eq!(app.get_incoming_security(), "tls");
+                assert_eq!(app.get_smtp_security(), "tls");
+                press(&app, leave);
+            }
+            app.hide().unwrap();
+        }
+    }
 }

@@ -4236,6 +4236,13 @@ msgid ""
 msgstr ""
 
 #: ui/app.slint
+#: ui/dialogs/settings-dialog.slint
+msgid ""
+"Gmail can’t sign in with Google in this copy of the app. To use this "
+"account here, remove it and add it again with a Google app password."
+msgstr ""
+
+#: ui/app.slint
 msgid "Choose Gmail or Outlook OAuth."
 msgstr ""
 
@@ -5551,6 +5558,7 @@ msgid ""
 msgstr ""
 
 #: ui/components/account-mail-preferences.slint
+#: ui/components/gmail-app-password.slint
 #: ui/dialogs/settings-dialog.slint
 #: ui/remote-images.slint
 #: ui/shared-mailboxes.slint
@@ -7917,6 +7925,24 @@ msgstr ""
 
 #: ui/components/font-picker.slint
 msgid "No matching fonts"
+msgstr ""
+
+#: ui/components/gmail-app-password.slint
+msgid "Connect Gmail"
+msgstr ""
+
+#: ui/components/gmail-app-password.slint
+msgid ""
+"Use an app password created in your Google Account. Keep your regular Google "
+"password private."
+msgstr ""
+
+#: ui/components/gmail-app-password.slint
+msgid "How to get an app password"
+msgstr ""
+
+#: ui/components/gmail-app-password.slint
+msgid "Google app password"
 msgstr ""
 
 #: ui/components/invitation-card.slint
@@ -13331,10 +13357,6 @@ msgid "Delete profile"
 msgstr ""
 
 #: ui/dialogs/settings-dialog.slint
-msgid "For Gmail with an app password, use Add mail account."
-msgstr ""
-
-#: ui/dialogs/settings-dialog.slint
 msgid "Add mail account"
 msgstr ""
 
@@ -14470,12 +14492,6 @@ msgstr ""
 #: ui/dialogs/settings-dialog.slint
 msgid ""
 "Gmail needs your app keys to sign in on this device. Save them to sign in."
-msgstr ""
-
-#: ui/dialogs/settings-dialog.slint
-msgid ""
-"Gmail can’t sign in with Google in this copy of the app. To use this "
-"account here, remove it and add it again with a Google app password."
 msgstr ""
 
 #: ui/dialogs/shortcut-editor.slint
@@ -17740,16 +17756,6 @@ msgid "Sync with another device"
 msgstr ""
 
 #: ui/views/onboarding-view.slint
-msgid "Connect Gmail"
-msgstr ""
-
-#: ui/views/onboarding-view.slint
-msgid ""
-"Use an app password created in your Google Account. Keep your regular Google "
-"password private."
-msgstr ""
-
-#: ui/views/onboarding-view.slint
 msgid "Connect using JMAP for mail sync and sending."
 msgstr ""
 
@@ -17768,15 +17774,7 @@ msgid "Enter your email address to look up IMAP and SMTP settings."
 msgstr ""
 
 #: ui/views/onboarding-view.slint
-msgid "How to get an app password"
-msgstr ""
-
-#: ui/views/onboarding-view.slint
 msgid "Username (defaults to email)"
-msgstr ""
-
-#: ui/views/onboarding-view.slint
-msgid "Google app password"
 msgstr ""
 
 #: ui/views/onboarding-view.slint
