@@ -280,7 +280,7 @@ pub(super) fn apply_background_mail_page(
             }
         }
         state.messages = merged;
-        state.mailboxes = mailboxes;
+        state.set_mailboxes(mailboxes);
         state.next_cursor = next;
         // Mail that arrives pushes the reader's conversation down the list,
         // further than a refresh reads when there is much of it. Its row is
@@ -1058,6 +1058,7 @@ pub(super) fn render_current(
             .set_selected_details(MessageDetails::default());
         app.global::<ReaderUi>().set_selected_label("".into());
         app.global::<ReaderUi>().set_selected_is_draft(false);
+        app.global::<ReaderUi>().set_selected_draft_moves(false);
         app.global::<ReaderUi>().set_selected_initials("?".into());
         app.global::<ReaderUi>().set_selected_starred(false);
         app.global::<ReaderUi>().set_selected_unread(false);
@@ -1075,6 +1076,7 @@ pub(super) fn render_current(
         crate::attachment_controller::clear(&ReaderRef::main(app));
         crate::translation::clear(&ReaderRef::main(app));
         crate::ai_features::clear(&ReaderRef::main(app));
+        crate::quick_reply::clear(&ReaderRef::main(app));
         app.global::<EmailReader>().set_message_id(-1);
         app.global::<EmailReader>().set_authored_text("".into());
         app.global::<EmailReader>().set_notice("".into());
@@ -1705,7 +1707,6 @@ fn project_label_rows(
                 has_children: false,
                 expanded: true,
                 can_create_children: false,
-                name_has_emoji: contains_emoji(&label.name),
                 color: label_color(&label.color),
                 applied: applied.contains(&label.id),
                 is_auto: label.is_auto,
@@ -1747,7 +1748,6 @@ fn applied_label_rows(
                 has_children: false,
                 expanded: true,
                 can_create_children: false,
-                name_has_emoji: contains_emoji(&label.name),
                 color: label_color(&label.color),
                 applied: true,
                 is_auto: label.is_auto,
@@ -1938,6 +1938,7 @@ pub(super) fn same_email_row(a: &EmailRow, b: &EmailRow) -> bool {
         && a.has_attachments == b.has_attachments
         && a.has_replied == b.has_replied
         && a.message_count == b.message_count
+        && a.counts_unsent == b.counts_unsent
         && a.label_summary == b.label_summary
         && a.label_categories.iter().eq(b.label_categories.iter())
         && a.account_uses_labels == b.account_uses_labels
@@ -2005,6 +2006,7 @@ pub(super) fn make_rows<M: std::borrow::Borrow<MailMessage>>(
                 message_count: i32::try_from(email.message_count)
                     .unwrap_or(i32::MAX)
                     .max(1),
+                counts_unsent: email.in_drafts || email.in_scheduled,
                 label_summary: label_summary(&email.labels, labels).into(),
                 label_categories: ModelRc::new(VecModel::from(label_categories(
                     &email.labels,
@@ -2601,13 +2603,6 @@ pub(super) fn schedule_profile_avatar_fetches(
     }
 }
 
-pub(super) fn contains_emoji(text: &str) -> bool {
-    use unicode_properties::UnicodeEmoji as _;
-
-    text.chars()
-        .any(|character| character.is_emoji_char() && !character.is_ascii())
-}
-
 pub(super) fn make_mailbox_rows(
     mailboxes: &[MailboxEntry],
     avatars: &HashMap<i64, ProfileAvatarImages>,
@@ -2713,7 +2708,6 @@ pub(super) fn make_mailbox_rows(
                 can_rename: mailbox.can_rename,
                 can_delete: mailbox.can_delete,
                 can_hide: mailbox.can_hide,
-                label_has_emoji: contains_emoji(&mailbox.label),
                 label: mailbox.label.clone().into(),
                 scope: mailbox.scope.map(slint::SharedString::from).unwrap_or_default(),
                 context: mailbox.context.clone().into(),
@@ -3194,6 +3188,7 @@ mod tests {
             can_block: false,
             reply_list: None,
             in_drafts: false,
+            in_scheduled: false,
             in_shared_mailbox: false,
             sender_blocked: false,
             text_repair: Default::default(),
@@ -4401,26 +4396,6 @@ mod tests {
         assert_eq!(count(&excluded, "Account:1:Spam"), "5");
         assert_eq!(count(&excluded, "Account:1:Trash"), "3");
         assert_eq!(count(&excluded, "Folder:10"), "13");
-    }
-
-    #[test]
-    fn mail_ui_detects_emoji_names() {
-        assert!(contains_emoji("🚗🚗"));
-        assert!(contains_emoji("Cars 🚗"));
-        assert!(!contains_emoji("Cars"));
-        assert!(!contains_emoji("Folder 1"));
-
-        let labels = [flectar_mail_core::models::Label {
-            id: 1,
-            name: "🚗🚗".into(),
-            color: "#4a86e8".into(),
-            keyword: "Cars".into(),
-            position: 0,
-            owner_account_id: None,
-            is_auto: false,
-            list_visibility: Default::default(),
-        }];
-        assert!(project_label_rows(&labels, &[1], None, "")[0].name_has_emoji);
     }
 
     #[test]

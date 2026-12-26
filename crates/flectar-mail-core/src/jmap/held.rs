@@ -569,7 +569,16 @@ async fn settle(
     let scheduled = scheduled_mailbox(ctx, config.id).await?;
     let drafts =
         ensure_role_mailbox(ctx, config.id, c, roles::DRAFTS, "Drafts", Role::Drafts).await?;
-    let place = place(c, email_id).await?;
+    let place = match place(c, email_id).await {
+        Ok(place) => place,
+        // The server has cancelled it, whatever becomes of this question.
+        // The cancel itself put the message in Drafts.
+        Err(error) if ended == Ended::CancelledHere => {
+            tracing::info!(account_id = config.id, %error, "the JMAP server didn't say where a cancelled message is");
+            None
+        }
+        Err(error) => return Err(error),
+    };
     let due = ended == Ended::Forgotten && now_ms() >= send_at;
     let went_out = match &place {
         _ if ended == Ended::CancelledHere => false,
@@ -604,7 +613,8 @@ async fn back_to_drafts(
     place: Option<Place>,
 ) -> Result<()> {
     let in_drafts = match place {
-        // Gone: the next sync takes it away here too.
+        // Gone, so the next sync takes it away here too, or its cancel put it
+        // there and the server didn't say more.
         None => true,
         Some(place) if place.draft && place.in_mailbox(&drafts) => true,
         Some(_) => {

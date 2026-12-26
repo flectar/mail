@@ -315,6 +315,11 @@ pub(super) fn ids_with_role(conn: &Connection, roles: &[&str]) -> Result<Vec<i64
         .collect::<rusqlite::Result<_>>()?)
 }
 
+/// The ids of every Trash and Spam, and of the folders inside them.
+pub fn trash_and_spam(conn: &Connection) -> Result<Vec<i64>> {
+    ids_with_role(conn, &[roles::TRASH, roles::SPAM])
+}
+
 /// `ids` as SQL writes a list of them.
 pub(super) fn id_list(ids: &[i64]) -> String {
     let ids = ids.iter().map(i64::to_string).collect::<Vec<_>>();
@@ -1058,6 +1063,32 @@ pub fn set_backfill(conn: &Connection, id: i64, cursor: Option<i64>, done: bool)
             named_params! { ":id": id, ":cursor": cursor, ":done": done },
         )
     })
+}
+
+/// Notes that folder `id` still has to get mail of the account's history, as
+/// this device syncs it again after it was left out (#253).
+pub fn reopen_backfill(conn: &Connection, id: i64) -> Result<()> {
+    conn.execute(
+        "UPDATE folders SET backfill_done = 0 WHERE id = ?1",
+        params![id],
+    )?;
+    Ok(())
+}
+
+/// Takes `folder` out of those that `unsynced` leaves out, for this device to
+/// sync it again (#253). Returns whether it was one of them. JMAP reads the
+/// changes of the account, not of a folder, so there the folder is noted for
+/// the worker to list, or the mail it missed would stay away.
+pub fn sync_again(
+    conn: &Connection,
+    folder: &Folder,
+    unsynced: &mut BTreeSet<String>,
+) -> Result<bool> {
+    let left_out = unsynced.remove(&folder.path);
+    if left_out && super::accounts::protocol(conn, folder.account_id)? == Some(MailProtocol::Jmap) {
+        reopen_backfill(conn, folder.id)?;
+    }
+    Ok(left_out)
 }
 
 /// Re-open historical work after an account's download window changes. Keep

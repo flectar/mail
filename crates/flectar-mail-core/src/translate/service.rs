@@ -51,6 +51,11 @@ const MODEL_BYTES: usize = 3_000;
 /// A model too slow for a request gets half as much on the next try, down to
 /// this.
 const MODEL_BYTES_LEAST: usize = MODEL_BYTES / 8;
+/// A request in JSON mode with no more text than this that a gateway gave up
+/// on is asked once more without it, as some models get stuck in JSON mode.
+/// A larger one may only need longer, and its model may still be at it. One
+/// this small can add a quarter of a usual request to a slow model's work.
+const MODEL_BYTES_SMALL: usize = MODEL_BYTES / 4;
 const MODEL_TEXTS: usize = 40;
 /// How long one request to a model may take. A server on the user's device
 /// may load the model first, which Ollama gives up on only when it stalls for
@@ -131,7 +136,7 @@ struct SoFar {
     /// The languages the service found the texts in.
     found: Found,
     /// The model is asked without JSON mode: its server has none, or it wrote
-    /// damaged JSON in it.
+    /// damaged JSON or got stuck in it.
     plain: bool,
     /// The bytes of text in one request to the model.
     model_bytes: usize,
@@ -969,16 +974,12 @@ fn answer_entries(content: &str, count: usize) -> Vec<(usize, String)> {
     // pair in the content. An entry that can't be read leaves the ones after
     // it alone. In a text the quotes around "id" are escaped, so a pair
     // written in a translation is never taken for an entry.
-    for (at, id) in content.match_indices("\"id\"") {
+    for (at, _) in content.match_indices("\"id\"") {
         if !content[..at].trim_end().ends_with(['{', ',']) {
             continue;
         }
-        let rest = &content[at + id.len()..];
-        if let Some((id, after_id)) = json_digits_after(rest, ':')
-            && let Some((key, after_key)) = json_string_after(&rest[after_id..], ',')
-            && key == "text"
-            && let Some((text, after_text)) = json_string_after(&rest[after_id + after_key..], ':')
-            && ends_entry(&rest[after_id + after_key + after_text..])
+        if let Some((id, rest)) = entry_start(&content[at..])
+            && let Some(text) = entry_text(rest)
             && let Ok(id) = id.parse()
         {
             found.push((id, text));
@@ -999,6 +1000,52 @@ fn answer_entries(content: &str, count: usize) -> Vec<(usize, String)> {
     entries
 }
 
+/// The number of the entry whose `"id": N, "text":` starts `rest`, and what
+/// follows. An `"id"` without all of that may be a word of a text, in quotes
+/// that a model forgot to escape.
+fn entry_start(rest: &str) -> Option<(String, &str)> {
+    let rest = rest.strip_prefix("\"id\"")?;
+    let (id, after_id) = json_digits_after(rest, ':')?;
+    let (key, after_key) = json_string_after(&rest[after_id..], ',')?;
+    let rest = rest[after_id + after_key..].trim_start();
+    (key == "text").then_some((id, rest.strip_prefix(':')?))
+}
+
+/// The text of the entry whose string literal starts `rest`, if it is whole.
+fn entry_text(rest: &str) -> Option<String> {
+    let literal = rest.trim_start();
+    match json_literal(literal, 0) {
+        Some((text, end)) if ends_entry(&literal[end..]) => Some(text),
+        _ => curly_ended(literal),
+    }
+}
+
+/// The text of the string literal at the start of `rest` that ends with a ”
+/// in place of its closing quote, as Index-Translate-2B writes some Chinese
+/// ones. Only what closes the entry and opens the next one may follow, up to
+/// the next one's `"id"` or the end of the answer, so no words of it are lost.
+fn curly_ended(rest: &str) -> Option<String> {
+    let (literal, next) = match json_literal(rest, 0) {
+        Some((_, end)) => rest.split_at(end - 1),
+        None => (rest, ""),
+    };
+    if !next.is_empty() && entry_start(next).is_none() {
+        return None;
+    }
+    let ended = literal.trim_end_matches(|c: char| c.is_whitespace() || "{}],`".contains(c));
+    let text = ended.strip_suffix('”')?;
+    // A brace opened in the text may be closed by what looks like the
+    // entry's own.
+    if !ends_entry(&rest[ended.len()..]) || text.matches('{').count() > text.matches('}').count() {
+        return None;
+    }
+    // The ” that ends a quotation is part of the sentence. Languages open one
+    // with “, „ or ”, and close it with ” or “.
+    let in_quotation = text.matches(['“', '„', '”']).count() % 2 == 1;
+    let text = if in_quotation { ended } else { text };
+    json_literal(&format!("{text}\""), 0).map(|(text, _)| text)
+}
+
 /// Whether an entry ends before `rest`. A quote that a model forgot to
 /// escape ends the text too early, and words of it follow, also after a `}`
 /// of its own.
@@ -1009,7 +1056,7 @@ fn ends_entry(rest: &str) -> bool {
         return after.is_empty() || after.starts_with([',', ']', '}', '{']);
     }
     rest.strip_prefix(',')
-        .is_some_and(|after| after.trim_start().starts_with("\"id\""))
+        .is_some_and(|after| entry_start(after.trim_start()).is_some())
 }
 
 /// The id of an answer item: a number, or a number written as a string.
@@ -1154,15 +1201,20 @@ async fn model_translate(
                 progress.ask_for_less();
             }
         })?;
-        if GAVE_UP.contains(&status) {
-            progress.ask_for_less();
-            return Err(TranslationError::TooMany);
-        }
-        if status == 400 && json_mode && text.contains("response_format") {
-            // A server without JSON mode: ask again without it.
+        let gave_up = GAVE_UP.contains(&status);
+        let bytes: usize = group.iter().map(|&index| texts[index].len()).sum();
+        let stuck = gave_up && bytes <= MODEL_BYTES_SMALL;
+        let refused = status == 400 && text.contains("response_format");
+        if json_mode && (stuck || refused) {
+            // A server without JSON mode, or a model that gets stuck in it:
+            // ask again without it.
             progress.so_far().plain = true;
             queue.push(group);
             continue;
+        }
+        if gave_up {
+            progress.ask_for_less();
+            return Err(TranslationError::TooMany);
         }
         if status != 200 {
             return Err(status_error(status, &text));

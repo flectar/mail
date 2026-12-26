@@ -266,3 +266,21 @@ async fn a_refusal_is_not_in_a_backup() {
     assert_eq!(saved.archive_refused, None);
     assert_eq!(saved.archive_by, ArchiveBy::Month);
 }
+
+/// A folder of the same name was left out of sync before. Its mail can be out
+/// of date for agents until the sync that follows.
+#[tokio::test]
+async fn a_folder_synced_again_needs_a_new_sync_for_agents() {
+    let (_dir, core) =
+        started("INSERT INTO folders (id, account_id, path) VALUES (2, 1, '2026');").await;
+    let ctx = core.sync_ctx();
+    let send = || send_all_to(&ctx, 1, "[\"2026\"]".into(), 2);
+    let before = core.sync_baseline.of(1);
+    // The next change is later than the start.
+    tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+    send().await.unwrap();
+    assert_eq!(core.sync_baseline.of(1), before);
+    core.set_folder_synced(2, false).await.unwrap();
+    send().await.unwrap();
+    assert!(core.sync_baseline.of(1) > before);
+}

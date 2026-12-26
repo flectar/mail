@@ -5,16 +5,18 @@
 //! (src/composer.rs).
 
 mod permission;
+mod saves;
 #[cfg(all(test, desktop))]
 mod tests;
 
 use permission::Request;
 pub(super) use permission::set_permissions;
+pub(super) use saves::{Ended, ended, saving};
 
 use super::*;
 use crate::{mail_scope::label_category, mail_work::UndoableBatch};
 use flectar_mail_core::{
-    db::repo, error::CoreError, events::ChangeFailure, models::QueueSendResult,
+    DraftHold, db::repo, error::CoreError, events::ChangeFailure, models::QueueSendResult,
     unshared_drafts::MovedDrafts,
 };
 use i_slint_core::window::WindowInner;
@@ -33,6 +35,10 @@ const ANSWER_NOTICE_FOR: Duration = Duration::from_secs(4);
 struct Pending {
     action_id: i64,
     draft_id: i64,
+    /// What discarding the message takes back, once its sending is undone.
+    own: Option<composer::OwnSave>,
+    /// Keeps the files of the draft that `own` gives back.
+    _files: Option<DraftHold>,
     /// Taken back: how it ended is no news.
     undone: bool,
     /// Waits for the user to let the app send for this account.
@@ -76,6 +82,8 @@ enum Shown {
     },
     /// Conversations, or the replies to a message, that are ignored now.
     Ignore(flectar_mail_core::ignored_mail::Ignoring),
+    /// The events a calendar file just added.
+    Import { added: Vec<i64> },
     /// The mail of an account waits for the user's permission to send it.
     Permission(Request),
     /// A message that may have been sent already, and its draft.
@@ -84,10 +92,16 @@ enum Shown {
     Moved(MovedDrafts),
     /// An action on a lot of mail still runs.
     Working,
+    /// Messages are being saved as files.
+    Saving,
+    /// How that ended.
+    Saved,
     /// A draft is on its way from the server.
     Loading,
     /// The server didn't make a change.
     Failed,
+    /// An event saved in a calendar that the calendar's filter hides.
+    SavedOutOfView(i64),
     /// News with nothing to take back.
     Note,
 }
@@ -116,6 +130,7 @@ struct Undo {
     failed: RefCell<startup::FailedChanges>,
     /// The notice of them waits until the one that shows is gone.
     untold: Cell<bool>,
+    saves: RefCell<saves::Saves>,
     /// Counts the notices shown, so that a timer hides only its own.
     serial: Cell<u64>,
     hide: slint::Timer,
@@ -156,6 +171,7 @@ pub(super) fn install(
             shown: RefCell::default(),
             failed: RefCell::default(),
             untold: Cell::new(false),
+            saves: RefCell::default(),
             serial: Cell::new(0),
             hide: slint::Timer::default(),
             working: slint::Timer::default(),
@@ -206,9 +222,9 @@ pub(super) fn holds(queued: &QueueSendResult) -> bool {
 }
 
 /// A message left its composer and waits out its delay.
-pub(super) fn sending(app: &AppWindow, queued: QueueSendResult) {
+pub(super) fn sending(app: &AppWindow, queued: QueueSendResult, own: Option<composer::OwnSave>) {
     with_undo(|undo| {
-        if !undo.watch(queued.action_id, queued.draft_id) {
+        if !undo.watch(queued.action_id, queued.draft_id, own) {
             return;
         }
         undo.show(
@@ -322,6 +338,34 @@ pub(super) fn tell(app: &AppWindow, message: UiMessage) {
     with_undo(|undo| undo.show(app, Shown::Note, message, "", Some(ANSWER_NOTICE_FOR)));
 }
 
+/// An event was saved in calendar `id`, which the calendar's filter hides:
+/// say so, with a button that shows the calendar again.
+pub(super) fn saved_out_of_view(app: &AppWindow, id: i64) {
+    with_undo(|undo| {
+        undo.show(
+            app,
+            Shown::SavedOutOfView(id),
+            UiMessage::plain("Event saved in a calendar you've hidden."),
+            "show-calendar",
+            Some(GESTURE_NOTICE_FOR),
+        );
+    });
+}
+
+/// Calendar `id` shows again, or all of them do with no `id`: the notice of
+/// an event saved out of view goes.
+pub(super) fn back_in_view(id: Option<i64>) {
+    with_undo(|undo| {
+        let told = match &*undo.shown.borrow() {
+            Some(Shown::SavedOutOfView(told)) => id.is_none_or(|id| id == *told),
+            _ => false,
+        };
+        if told {
+            undo.hide_notice();
+        }
+    });
+}
+
 /// Mail stays as it was, as the folders it is in don't let the user do what
 /// they asked for.
 pub(super) fn not_allowed(app: &AppWindow) {
@@ -350,6 +394,29 @@ pub(super) fn partly_allowed(app: &AppWindow) {
 
 fn partly_allowed_message() -> UiMessage {
     UiMessage::plain("You don't have permission to change some of this mail.")
+}
+
+/// A calendar file was just imported: tell what came in, with Undo, and
+/// what couldn't be read.
+pub(super) fn imported(app: &AppWindow, import: flectar_mail_core::models::EventImport) {
+    with_undo(|undo| {
+        let count = import.added.len();
+        let (shown, message, action) = if count == 0 {
+            let message = UiMessage::plain("No new events to import.");
+            (Shown::Note, message, "")
+        } else {
+            let message = UiMessage::detail("Imported {} events.", count);
+            let added = import.added;
+            (Shown::Import { added }, message, "undo")
+        };
+        undo.show(app, shown, message, action, Some(GESTURE_NOTICE_FOR));
+        if import.unreadable > 0 {
+            app.global::<Notice>().set_note(UiMessage::detail(
+                "{} events can't be read and are left out",
+                import.unreadable,
+            ));
+        }
+    });
 }
 
 /// Tell of something the user must not miss: it stays until they close it
@@ -466,14 +533,17 @@ fn not_undone(error: &CoreError) -> UiMessage {
 pub(super) fn working() {
     with_undo(|undo| {
         let weak = Rc::downgrade(undo);
-        undo.working
-            .start(slint::TimerMode::SingleShot, WORKING_NOTICE_AFTER, move || {
+        undo.working.start(
+            slint::TimerMode::SingleShot,
+            WORKING_NOTICE_AFTER,
+            move || {
                 if let Some(undo) = weak.upgrade()
                     && let Some(app) = undo.app.upgrade()
                 {
                     undo.show(&app, Shown::Working, UiMessage::plain("Working…"), "", None);
                 }
-            });
+            },
+        );
     });
 }
 
@@ -576,7 +646,8 @@ fn labels_message(added: bool, names: &[String]) -> UiMessage {
 }
 
 /// The app is ending: messages still waiting out their delay leave now
-/// rather than at the next start, as far as `limit` allows.
+/// rather than at the next start, as far as `limit` allows. Without any time
+/// left none begins to, as it would be cut off.
 pub(super) fn send_before_exit(runtime: &tokio::runtime::Handle, limit: Duration) {
     with_undo(|undo| {
         let waiting = undo
@@ -589,7 +660,7 @@ pub(super) fn send_before_exit(runtime: &tokio::runtime::Handle, limit: Duration
         let Some(core) = undo.state.borrow().core.clone() else {
             return;
         };
-        if waiting.is_empty() {
+        if waiting.is_empty() || limit.is_zero() {
             return;
         }
         // The time limit is set inside the runtime, whose timer it needs.
@@ -663,16 +734,19 @@ fn give_keys_back(app: &AppWindow) {
 impl Undo {
     /// Follow the send `action_id` of draft `draft_id` to its end. False
     /// without a mail store.
-    fn watch(&self, action_id: i64, draft_id: i64) -> bool {
+    fn watch(&self, action_id: i64, draft_id: i64, own: Option<composer::OwnSave>) -> bool {
         let Some(core) = self.state.borrow().core.clone() else {
             return false;
         };
         // A phone keeps the app running until the message is out.
         let awake = Awake::default();
         awake.hold();
+        let gives_back = matches!(own, Some(composer::OwnSave::Changed(..)));
         self.pending.borrow_mut().push(Pending {
             action_id,
             draft_id,
+            _files: gives_back.then(|| core.file_core().hold_draft_files(draft_id)),
+            own,
             undone: false,
             needs_permission: None,
             awake: awake.clone(),
@@ -769,7 +843,8 @@ impl Undo {
 
     fn hide_notice(self: &Rc<Self>) {
         self.hide.stop();
-        *self.shown.borrow_mut() = None;
+        let gone = self.shown.take();
+        self.saves_read(gone.as_ref());
         if let Some(app) = self.app.upgrade() {
             app.global::<Notice>().set_shown(false);
             if self.untold.get() {
@@ -777,6 +852,7 @@ impl Undo {
             } else {
                 self.failed.borrow_mut().action_ids.clear();
                 self.ask_again(&app);
+                self.show_saves();
             }
         }
     }
@@ -791,6 +867,7 @@ impl Undo {
             Some(Shown::Permission(request)) => self.decline(request),
             Some(Shown::Uncertain { action_id, .. }) => self.told_of_uncertain(action_id),
             Some(Shown::Moved(moved)) => self.told_of(moved),
+            Some(Shown::Saving) => self.close_saves(),
             _ => self.hide_notice(),
         }
     }
@@ -833,6 +910,7 @@ impl Undo {
                 },
             ) => self.undo_block(&app, address, action_ids),
             ("undo", Shown::Ignore(done)) => self.undo_ignore(&app, done),
+            ("undo", Shown::Import { added }) => self.undo_import(&app, added),
             ("open-draft", Shown::Send { draft_id, .. }) => {
                 self.hide_notice();
                 composer::reopen_draft(draft_id);
@@ -848,8 +926,13 @@ impl Undo {
                     self.told_of_uncertain(action_id);
                 }
             }
+            ("show-calendar", Shown::SavedOutOfView(id)) => {
+                self.hide_notice();
+                app.invoke_calendar_toggle_agenda_filter(id as i32, true);
+            }
             ("allow-send", Shown::Permission(request)) => self.allow(&app, request),
             ("cancel-allow", Shown::Permission(_)) => self.cancel_allow(),
+            ("cancel-save", Shown::Saving) => self.cancel_saves(),
             _ => {}
         }
     }
@@ -922,6 +1005,7 @@ impl Undo {
         };
         match self.runtime.block_on(core.cancel_send(action_id)) {
             Ok(true) => {
+                let mut own = None;
                 if let Some(pending) = self
                     .pending
                     .borrow_mut()
@@ -929,9 +1013,10 @@ impl Undo {
                     .find(|pending| pending.action_id == action_id)
                 {
                     pending.undone = true;
+                    own = pending.own.take();
                 }
                 self.hide_notice();
-                composer::reopen_draft(draft_id);
+                composer::reopen_unsent(draft_id, own);
             }
             // Already on its way: its end comes as usual.
             Ok(false) => self.show(
@@ -993,6 +1078,22 @@ impl Undo {
         let core = core.file_core();
         self.take_back(app, async move {
             let undone = core.undo_ignore(done).await;
+            undone.map(|()| true).map_err(|error| not_undone(&error))
+        });
+    }
+
+    fn undo_import(self: &Rc<Self>, app: &AppWindow, added: Vec<i64>) {
+        let core = self
+            .state
+            .borrow()
+            .core
+            .as_ref()
+            .map(CoreMailSource::file_core);
+        let Some(core) = core else {
+            return;
+        };
+        self.take_back(app, async move {
+            let undone = core.undo_event_import(added).await;
             undone.map(|()| true).map_err(|error| not_undone(&error))
         });
     }

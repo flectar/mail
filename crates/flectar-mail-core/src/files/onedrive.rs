@@ -6,6 +6,7 @@
 //! address of its own that needs none.
 
 use super::{CollisionPolicy, DriveContents, FileNode, MAX_TRANSFER, Rights, err, validate_name};
+use crate::accounts::credentials;
 use crate::error::{CoreError, Result};
 use crate::links::onedrive::file_name;
 use crate::net::{proxy::Owner, retry_after};
@@ -77,6 +78,7 @@ impl Access {
                     .map_err(|error| match error {
                         CoreError::NeedsReauth => err(RECONNECT),
                         CoreError::Offline | CoreError::Network(_) => err(UNREACHABLE),
+                        error if credentials::is_missing(&error) => err(RECONNECT),
                         error => error,
                     })
             }

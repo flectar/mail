@@ -10,6 +10,7 @@ pub(crate) mod local;
 pub(crate) mod outage;
 pub mod pacing;
 pub(crate) mod pop3;
+pub(crate) mod progress;
 pub(crate) mod server_wait;
 pub(crate) mod stored_body;
 pub mod threading;
@@ -90,8 +91,8 @@ pub(crate) async fn is_local_only_draft(ctx: &SyncCtx, message_id: i64) -> Resul
                     Ok(gm_msgid.is_none() && gmail_draft_id.is_none() && !creating()?)
                 }
                 MailProtocol::Jmap => Ok(jmap_id.is_none() && !creating()?),
-                // An IMAP account never uploads a draft, and its send leaves
-                // the draft where it is.
+                // An IMAP account never uploads a draft, and its send only
+                // removes one that the server has.
                 MailProtocol::Imap => {
                     if uid.is_some() || waits_for_copy {
                         return Ok(false);

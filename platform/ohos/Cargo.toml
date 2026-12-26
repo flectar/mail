@@ -23,6 +23,14 @@ slint = { version = "=1.19.1", default-features = false, features = [
     "unstable-wgpu-30",
 ] }
 
+# AppGallery's package is built like the releases of the other platforms. A
+# build on a device keeps Cargo's quicker defaults.
+[profile.store]
+inherits = "release"
+lto = "thin"
+codegen-units = 1
+strip = "symbols"
+
 # OpenHarmony is `target_os = "linux"` without Fontconfig. fontique's published
 # `fontconfig-dlopen` feature tolerates the missing library and leaves the
 # system backend empty; the backend registers `/system/fonts` explicitly.

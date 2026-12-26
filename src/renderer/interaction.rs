@@ -1,5 +1,6 @@
 use super::details::{self, FindMatch, Searchable};
 use super::*;
+use crate::text_search::{self, Sought};
 use blitz_dom::node::TextLayout;
 use parley::layout::{Affinity, Cursor};
 use style::values::specified::box_::DisplayOutside;
@@ -395,8 +396,8 @@ impl GpuEmailRenderer {
         let Some(email) = self.email.as_ref() else {
             return;
         };
-        let query = self.find_query.to_lowercase();
-        if query.is_empty() {
+        let sought = Sought::new(&self.find_query);
+        if sought.is_empty() {
             return;
         }
         for run in details::searchable(&email.document) {
@@ -407,7 +408,7 @@ impl GpuEmailRenderer {
                 Searchable::Shown(id) => {
                     if let Some(inline) = text::inline(&email.document, id) {
                         self.find_matches.extend(
-                            text::matches(inline, &query)
+                            text::matches(inline, &sought)
                                 .take(2000 - self.find_matches.len())
                                 .map(|r| FindMatch::Shown(id, r.start, r.end)),
                         );
@@ -415,7 +416,9 @@ impl GpuEmailRenderer {
                 }
                 Searchable::Hidden { details, blocks } => {
                     for block in blocks {
-                        let found = block.to_lowercase().matches(&query).count();
+                        let found =
+                            text_search::places(&block, block.char_indices(), &sought, true)
+                                .count();
                         self.find_matches
                             .extend(std::iter::repeat_n(FindMatch::Hidden(details), found));
                     }

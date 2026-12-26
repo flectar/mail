@@ -2187,7 +2187,7 @@ impl Source<'_> {
                             repo::jmap_calendars::settle_row(&tx, &connection, push.row.event.id)?;
                         }
                         Outcome::Destroyed(event_id) => {
-                            repo::calendar::hard_delete(&tx, event_id)?;
+                            repo::calendar::deleted_on_server(&tx, event_id)?;
                         }
                         Outcome::Lost(remote_id) => {
                             repo::jmap_calendars::lost(&tx, connection.id, &remote_id)?;

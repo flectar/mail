@@ -139,13 +139,7 @@ fn refusal(response: &DavResponse) -> Option<CoreError> {
             "The Google Contacts CardDAV API (carddav.googleapis.com) is off in the Google Cloud project of this app's keys. Turn it on there.",
         ));
     }
-    if response.status == 429
-        || has(&[
-            "RATE_LIMIT_EXCEEDED",
-            "rateLimitExceeded",
-            "userRateLimitExceeded",
-        ])
-    {
+    if response.status == 429 || over_limit(&response.body) {
         return Some(CoreError::RateLimited {
             service: "Google".into(),
             kind: LimitKind::Requests,
@@ -154,6 +148,22 @@ fn refusal(response: &DavResponse) -> Option<CoreError> {
         });
     }
     None
+}
+
+/// Whether a refusal of Google's is for too many requests.
+pub(crate) fn over_limit(body: &str) -> bool {
+    reasons(body).iter().any(|reason| {
+        matches!(
+            reason.as_str(),
+            "RATE_LIMIT_EXCEEDED" | "rateLimitExceeded" | "userRateLimitExceeded"
+        )
+    })
+}
+
+/// [`over_limit`] of a calendar, which also has a limit to how many events are
+/// made in it over a longer time.
+pub(crate) fn over_calendar_limit(body: &str) -> bool {
+    over_limit(body) || reasons(body).iter().any(|reason| reason == "quotaExceeded")
 }
 
 /// The reasons of a Google JSON error, in its older `errors` list or its

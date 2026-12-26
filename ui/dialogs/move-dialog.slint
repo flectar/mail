@@ -22,7 +22,6 @@ export struct MoveTargetRow {
     // Where the folder is, where indentation doesn't show it.
     detail: string,
     depth: int,
-    label_has_emoji: bool,
 }
 
 // The non-drag way to move mail into a folder (WCAG 2.5.7), and to copy it.
@@ -54,6 +53,7 @@ export global MovePickerUi {
     // heading's translated name, or the folder's own.
     public pure function display-name(kind: string, label: string) -> string {
         if kind == "inbox" { return MailboxWords.name(MailboxRole.inbox); }
+        if kind == "drafts" { return MailboxWords.name(MailboxRole.drafts); }
         if kind == "archive" { return MailboxWords.name(MailboxRole.archive); }
         if kind == "spam" { return MailboxWords.name(MailboxRole.spam); }
         if kind == "trash" { return MailboxWords.name(MailboxRole.trash); }
@@ -133,7 +133,6 @@ export component MoveDialog inherits Rectangle {
                 color: AppTheme.muted;
                 font-size: TypeScale.caption;
                 font-weight: 600;
-                font-family: row.label_has_emoji ? "Noto Emoji" : "";
                 vertical-alignment: bottom;
                 overflow: elide;
                 accessible-role: none;
@@ -158,6 +157,7 @@ export component MoveDialog inherits Rectangle {
                     width: LayoutMetrics.icon-size;
                     height: LayoutMetrics.icon-size;
                     source: row.kind == "inbox" ? Icons.inbox-flectar-filled
+                        : row.kind == "drafts" ? Icons.draft-filled
                         : row.kind == "archive" ? Icons.archive-filled
                         : row.kind == "spam" ? Icons.alert-filled
                         : row.kind == "trash" ? Icons.trash-filled
@@ -168,6 +168,7 @@ export component MoveDialog inherits Rectangle {
                     colorize: parent.inverse ? ControlMetrics.contrast-ink
                         : SidebarMetrics.plain-icons ? AppTheme.heading
                         : row.kind == "inbox" ? MailIconPalette.inbox
+                        : row.kind == "drafts" ? MailIconPalette.drafts
                         : row.kind == "archive" ? MailIconPalette.archive
                         : row.kind == "spam" ? MailIconPalette.spam
                         : row.kind == "trash" ? MailIconPalette.trash
@@ -184,7 +185,6 @@ export component MoveDialog inherits Rectangle {
                     color: parent.inverse ? ControlMetrics.contrast-ink : AppTheme.heading;
                     font-size: TypeScale.body;
                     font-weight: SidebarMetrics.label-weight;
-                    font-family: row.label_has_emoji ? "Noto Emoji" : "";
                     vertical-alignment: center;
                     overflow: elide;
                     accessible-role: none;

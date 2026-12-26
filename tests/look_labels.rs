@@ -4,7 +4,7 @@
 //! the whole window, in the default look.
 use i_slint_core::item_rendering::RenderText;
 use i_slint_core::item_tree::{ItemRc, ParentItemTraversalMode};
-use i_slint_core::items::{Clip, ComplexText, SimpleText, TextWrap};
+use i_slint_core::items::{AccessibleRole, Clip, ComplexText, SimpleText, TextWrap};
 use i_slint_core::layout::Orientation;
 use i_slint_core::window::WindowInner;
 use slint::fontique_012::fontique::{Blob, FallbackKey, Script};
@@ -115,7 +115,24 @@ fn hidden(item: &ItemRc) -> bool {
     false
 }
 
-/// The texts that are shown, and which of them their box cuts.
+/// Whether the item, a button's label, reaches past the button's sides.
+fn sticks_out(item: &ItemRc) -> bool {
+    let sides = |item: &ItemRc| {
+        let left = item.map_to_window(item.geometry().origin).x;
+        (left, left + item.geometry().width())
+    };
+    let mut current = item.parent_item(ParentItemTraversalMode::StopAtPopups);
+    while let Some(ancestor) = current {
+        if ancestor.accessible_role() == AccessibleRole::Button {
+            let ((left, right), (start, end)) = (sides(item), sides(&ancestor));
+            return left + 0.5 < start || right > end + 0.5;
+        }
+        current = ancestor.parent_item(ParentItemTraversalMode::StopAtPopups);
+    }
+    false
+}
+
+/// The texts that are shown, and which of them their box or button cuts.
 fn cut_texts(window: &slint::Window) -> (usize, Vec<String>) {
     let inner = WindowInner::from_pub(window);
     let adapter = inner.window_adapter();
@@ -147,6 +164,8 @@ fn cut_texts(window: &slint::Window) -> (usize, Vec<String>) {
         };
         if has + 0.5 < needed {
             cut.push(format!("{text:?} has {has:.1}px of {needed:.1}px"));
+        } else if sticks_out(item) {
+            cut.push(format!("{text:?} sticks out of its button"));
         }
         ControlFlow::Continue(())
     });

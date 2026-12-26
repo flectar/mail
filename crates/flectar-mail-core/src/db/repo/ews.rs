@@ -270,7 +270,8 @@ pub fn rename_in_tree(conn: &Connection, account_id: i64, ews_id: &str, name: &s
     Ok(())
 }
 
-fn by_ews_id(conn: &Connection, account_id: i64, ews_id: &str) -> Result<Option<i64>> {
+/// The account's folder with this id on the server, by its id here.
+pub fn by_ews_id(conn: &Connection, account_id: i64, ews_id: &str) -> Result<Option<i64>> {
     Ok(conn
         .query_row(
             "SELECT id FROM folders WHERE account_id = ?1 AND ews_id = ?2",
@@ -472,6 +473,17 @@ pub fn narrow_listing(conn: &Connection, folder_id: i64, history_from: Option<i6
     Ok(())
 }
 
+/// Whether the sync of `folder` can go on from where it was: its listing can
+/// have started over meanwhile, which then goes first.
+pub fn goes_on(conn: &Connection, folder: &SyncedFolder) -> Result<bool> {
+    Ok(conn.query_row(
+        "SELECT EXISTS (SELECT 1 FROM folders
+                        WHERE id = ?1 AND ews_item_state IS ?2 AND ews_listing = ?3)",
+        params![folder.id, folder.item_state, folder.listing],
+        |row| row.get(0),
+    )?)
+}
+
 pub fn set_item_state(conn: &Connection, folder_id: i64, state: &str) -> Result<()> {
     conn.execute(
         "UPDATE folders SET ews_item_state = ?2 WHERE id = ?1",
@@ -520,6 +532,55 @@ pub fn finish_listing(conn: &Connection, folder_id: i64) -> Result<Removed> {
     Ok(removed)
 }
 
+/// Ends a folder's listing, but leaves the mail that it didn't meet for
+/// [`unlisted`]: some of it came in while the listing ran.
+pub fn end_listing(conn: &Connection, folder_id: i64) -> Result<()> {
+    conn.execute(
+        "UPDATE folders SET ews_listing = 0 WHERE id = ?1",
+        params![folder_id],
+    )?;
+    Ok(())
+}
+
+/// At most `most` messages of a folder that no listing and no change named yet,
+/// with their ids on the server: those whose id here is above `past`, and with
+/// `after`, only the ones received later. What has work queued waits for it.
+pub fn unlisted(
+    conn: &Connection,
+    folder_id: i64,
+    past: i64,
+    after: Option<i64>,
+    most: usize,
+) -> Result<Vec<(i64, String)>> {
+    Ok(conn
+        .prepare_cached(
+            "SELECT id, ews_id FROM messages m
+             WHERE folder_id = ?1 AND ews_unlisted = 1 AND ews_id IS NOT NULL AND id > ?2
+               AND (?3 IS NULL OR COALESCE(internal_date, date) > ?3)
+               AND NOT EXISTS (SELECT 1 FROM pending_actions a
+                               WHERE a.message_id = m.id AND a.state IN ('pending', 'inflight'))
+             ORDER BY id LIMIT ?4",
+        )?
+        .query_map(params![folder_id, past, after, most as i64], |row| {
+            Ok((row.get(0)?, row.get(1)?))
+        })?
+        .collect::<rusqlite::Result<Vec<_>>>()?)
+}
+
+/// Notes whether the message `id` still waits for a listing or a change to
+/// name it.
+pub fn set_unlisted(conn: &Connection, id: i64, unlisted: bool) -> Result<()> {
+    conn.prepare_cached("UPDATE messages SET ews_unlisted = ?2 WHERE id = ?1")?
+        .execute(params![id, unlisted])?;
+    Ok(())
+}
+
+pub fn is_unlisted(conn: &Connection, id: i64) -> Result<bool> {
+    Ok(conn
+        .prepare_cached("SELECT ews_unlisted FROM messages WHERE id = ?1")?
+        .query_row(params![id], |row| row.get(0))?)
+}
+
 /// A message of the account kept here, by its id on the server.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct KeptMessage {
@@ -528,9 +589,14 @@ pub struct KeptMessage {
     pub thread_id: Option<i64>,
     pub raw_path: Option<String>,
     pub subject: String,
+    /// The subject is from the message's own text, so it can differ from the
+    /// server's.
+    pub own_subject: bool,
     pub is_read: bool,
     pub is_starred: bool,
     pub is_draft: bool,
+    /// The version the server gave the draft. One that came over Exchange Web
+    /// Services in an earlier version of the app has none.
     pub graph_draft_key: Option<String>,
     /// It is a draft written on this device.
     pub edited_here: bool,
@@ -545,7 +611,9 @@ pub fn message(conn: &Connection, account_id: i64, ews_id: &str) -> Result<Optio
             "SELECT id, folder_id, thread_id, raw_path, subject, is_read, is_starred, is_draft,
                     has_attachments, size, graph_draft_key,
                     is_draft = 1 AND EXISTS (SELECT 1 FROM drafts_meta d
-                                             WHERE d.message_id = messages.id)
+                                             WHERE d.message_id = messages.id),
+                    EXISTS (SELECT 1 FROM text_readings t
+                            WHERE t.message_id = messages.id AND t.own_header = 1)
              FROM messages WHERE account_id = ?1 AND ews_id = ?2",
         )?
         .query_row(params![account_id, ews_id], |row| {
@@ -562,6 +630,7 @@ pub fn message(conn: &Connection, account_id: i64, ews_id: &str) -> Result<Optio
                 size: row.get(9)?,
                 graph_draft_key: row.get(10)?,
                 edited_here: row.get(11)?,
+                own_subject: row.get(12)?,
             })
         })
         .optional()?)
@@ -603,6 +672,17 @@ pub fn keep_message(
         || is_starred != message.is_starred)
 }
 
+/// Notes the version that the draft `id` has on the server once a change from
+/// here is made there.
+pub fn set_draft_version(conn: &Connection, id: i64, version: &str) -> Result<()> {
+    conn.execute(
+        "UPDATE messages SET graph_draft_key = ?2
+         WHERE id = ?1 AND is_draft = 1 AND ews_id IS NOT NULL",
+        params![id, version],
+    )?;
+    Ok(())
+}
+
 /// The message was marked read or unread on the server. Returns whether
 /// that changed it here.
 pub fn set_read(conn: &Connection, message: &KeptMessage, is_read: bool) -> Result<bool> {
@@ -630,6 +710,28 @@ fn detach_edited_draft(conn: &Connection, id: i64) -> Result<bool> {
         )?
         .execute([id])?
         == 1)
+}
+
+/// The draft `id` stood for the copy in Sent of what it was when it went out,
+/// and is another message now. The copy comes as one of its own with the next
+/// listing of Sent.
+pub fn leave_copy(conn: &Connection, id: i64) -> Result<()> {
+    let account_id: Option<i64> = conn
+        .query_row(
+            "UPDATE messages SET ews_id = NULL, ews_unlisted = 0
+             WHERE id = ?1 AND is_draft = 1 AND ews_id IS NOT NULL
+             RETURNING account_id",
+            params![id],
+            |row| row.get(0),
+        )
+        .optional()?;
+    let Some(account_id) = account_id else {
+        return Ok(());
+    };
+    match super::folders::by_role(conn, account_id, crate::models::roles::SENT)? {
+        Some(sent) => list_again(conn, sent.id),
+        None => Ok(()),
+    }
 }
 
 /// Removes a message that is no longer on the server, unless work queued on
@@ -980,6 +1082,20 @@ pub fn known_ids(conn: &Connection, account_id: i64, ids: &[String]) -> Result<H
         }
     }
     Ok(known)
+}
+
+/// Those of `ids` that a listing of the folder or a change to it named already.
+pub fn met_ids(conn: &Connection, folder_id: i64, ids: &[String]) -> Result<HashSet<String>> {
+    let mut stmt = conn.prepare_cached(
+        "SELECT 1 FROM messages WHERE folder_id = ?1 AND ews_id = ?2 AND ews_unlisted = 0",
+    )?;
+    let mut met = HashSet::new();
+    for id in ids {
+        if stmt.exists(params![folder_id, id])? {
+            met.insert(id.clone());
+        }
+    }
+    Ok(met)
 }
 
 /// An Exchange message whose body downloads ahead of time (#253).

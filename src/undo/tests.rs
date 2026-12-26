@@ -189,6 +189,34 @@ fn a_rule_tells_what_it_changed() {
     );
 }
 
+/// An event saved where the calendar's filter hides it is told of, and the
+/// notice's button shows that calendar again.
+#[test]
+fn an_event_saved_out_of_view_can_be_shown() {
+    let inbox = open_app();
+    let app = &inbox.app;
+    let asked = Rc::new(RefCell::new(Vec::new()));
+    let filter = Rc::clone(&asked);
+    app.on_calendar_toggle_agenda_filter(move |id, shown| filter.borrow_mut().push((id, shown)));
+    let notice = app.global::<Notice>();
+    for id in [12, crate::calendar::ON_THIS_DEVICE] {
+        saved_out_of_view(app, id);
+        assert!(notice.get_shown());
+        let said = notice.get_message().key;
+        assert_eq!(said, "Event saved in a calendar you've hidden.");
+        assert!(!offers(app), "there is nothing to take back");
+        notice.invoke_act();
+        assert!(!notice.get_shown());
+        assert_eq!(asked.take(), [(id as i32, true)]);
+    }
+    // Shown again in the filter's list, the calendar needs no notice.
+    for (shown, gone) in [(Some(7), false), (Some(12), true), (None, true)] {
+        saved_out_of_view(app, 12);
+        back_in_view(shown);
+        assert_eq!(!notice.get_shown(), gone, "{shown:?}");
+    }
+}
+
 /// The notice about a change that wasn't made says why in plain words, and
 /// after them only what the server said (#1602).
 #[test]
@@ -487,4 +515,87 @@ fn moved_drafts_are_told_of_until_closed() {
     assert_eq!(said(), Some(("sales@example.org".to_owned(), false)));
     notice.invoke_dismiss();
     assert_eq!(said(), None);
+}
+
+/// Messages being saved as files have a notice of their own (#1672). It comes
+/// back after others, and no notice keeps the user from hearing how it ended.
+#[test]
+fn a_save_is_told_of_beside_everything_else() {
+    use tokio::sync::oneshot::{Receiver, channel, error::TryRecvError};
+    let inbox = open_app();
+    let app = &inbox.app;
+    let notice = app.global::<Notice>();
+    let begin = || {
+        let (stop, stopped) = channel();
+        let number = saving(stop);
+        with_undo(|undo| undo.saves_take_long());
+        (number, stopped)
+    };
+    let runs = |stopped: &mut Receiver<()>| stopped.try_recv() == Err(TryRecvError::Empty);
+    let says = || {
+        assert!(notice.get_shown());
+        notice.get_message().key.to_string()
+    };
+    let end = |number, stays| {
+        let text = UiMessage::detail("{} messages saved.", 2);
+        let note = UiMessage::detail("Could not save the rest: {}", "full");
+        ended(number, vec![Ended { text, note, stays }]);
+    };
+    let block = || blocked(app, "ana@example.org".into(), Vec::new());
+
+    let (save, mut stopped) = begin();
+    assert_eq!(says(), "Saving…");
+    block();
+    assert!(offers(app));
+    notice.invoke_dismiss();
+    assert_eq!(says(), "Saving…");
+    // Another action on a lot of mail starts and ends meanwhile.
+    working();
+    worked();
+    assert_eq!(says(), "Saving…");
+    with_undo(|undo| {
+        let text = UiMessage::plain("Working…");
+        undo.show(app, Shown::Working, text, "", None);
+    });
+    worked();
+    assert_eq!(says(), "Saving…");
+    assert!(runs(&mut stopped));
+
+    // The end waits for an Undo, and is told again if another notice took its
+    // place.
+    block();
+    end(save, true);
+    assert!(offers(app));
+    notice.invoke_dismiss();
+    assert_eq!(says(), "{} messages saved.");
+    assert_eq!(notice.get_note_message().key, "Could not save the rest: {}");
+    block();
+    assert_eq!(notice.get_note_message().key, "");
+    notice.invoke_dismiss();
+    assert_eq!(says(), "{} messages saved.");
+    notice.invoke_dismiss();
+    assert!(!notice.get_shown());
+
+    // Close hides it, and the save goes on.
+    let (save, mut stopped) = begin();
+    notice.invoke_dismiss();
+    assert!(!notice.get_shown());
+    assert!(runs(&mut stopped));
+    end(save, false);
+    assert_eq!(says(), "{} messages saved.");
+    notice.invoke_dismiss();
+
+    // Two at once share it. Cancel ends both, and each is told.
+    let ((one, mut first), (two, mut second)) = (begin(), begin());
+    assert_eq!(notice.get_action(), "cancel-save");
+    notice.invoke_act();
+    assert!(!notice.get_shown());
+    assert!(!runs(&mut first) && !runs(&mut second));
+    end(one, false);
+    end(two, false);
+    for _ in 0..2 {
+        assert_eq!(says(), "{} messages saved.");
+        notice.invoke_dismiss();
+    }
+    assert!(!notice.get_shown());
 }

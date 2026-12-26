@@ -624,7 +624,8 @@ async fn a_service_that_does_not_answer_in_time_is_busy() {
     assert_eq!(got.unwrap_err(), TranslationError::TooMany);
 
     // Nobody listens there.
-    drop(listener);
+    let (port, _port_in_use) = crate::net::closed_loopback_port();
+    let url = format!("http://127.0.0.1:{port}/");
     let long = Duration::from_secs(30);
     let got = send(url::Url::parse(&url).unwrap(), Auth::None, None, long).await;
     assert_eq!(got.unwrap_err(), TranslationError::Unreachable);
@@ -683,6 +684,102 @@ async fn a_model_too_slow_for_its_gateway_gets_smaller_requests() {
         .map(|request| model_answers(request).len())
         .collect();
     assert_eq!(sizes, [10, 5, 5]);
+}
+
+/// Whether each request asked for JSON mode, and for how many texts.
+fn asked_for(requests: &Mutex<Vec<crate::translate::test_server::Request>>) -> Vec<(bool, usize)> {
+    let requests = requests.lock().unwrap();
+    let asked = requests.iter().map(|request| {
+        let json_mode = request.json().get("response_format").is_some();
+        (json_mode, model_answers(request).len())
+    });
+    asked.collect()
+}
+
+/// `count` texts of 100 bytes.
+fn hundred_bytes_each(count: usize) -> Vec<Piece> {
+    let texts: Vec<String> = (0..count).map(|n| format!("Satz {n:095}")).collect();
+    pieces(&texts.iter().map(String::as_str).collect::<Vec<_>>())
+}
+
+/// The last texts of a message never come in JSON mode, though they are few.
+/// Without it they come at once, and what is left goes the same way.
+#[tokio::test]
+async fn a_small_request_stuck_in_json_mode_is_asked_again_without_it() {
+    let (origin, requests) = server(|_, request| {
+        if request.json().get("response_format").is_some() {
+            return (504, Vec::new(), "{}".to_owned());
+        }
+        says(&shouted(&model_answers(request)).to_string())
+    })
+    .await;
+    let service = small_model(origin);
+    let progress = Progress::default();
+    let few = hundred_bytes_each(MODEL_BYTES_SMALL / 100);
+    let out = service
+        .translate_rest(&few, "en", "English", "", &progress)
+        .await
+        .unwrap();
+    assert!(out.texts.iter().all(|text| text.starts_with("SATZ")));
+    assert_eq!(asked_for(&requests), [(true, 7), (false, 7)]);
+    let more = hundred_bytes_each(50);
+    let out = service
+        .translate_rest(&more, "en", "English", "", &progress)
+        .await
+        .unwrap();
+    assert!(out.texts.iter().all(|text| text.starts_with("SATZ")));
+    // As large as before, since the size wasn't what held it up.
+    assert_eq!(
+        asked_for(&requests)[2..],
+        [(false, MODEL_BYTES / 100), (false, 13)]
+    );
+}
+
+/// The model is slow and not stuck. It is asked twice in the first try, and
+/// from then on once.
+#[tokio::test]
+async fn a_small_request_too_slow_without_json_mode_too_ends_the_try() {
+    let (origin, requests) = server(|_, _| (524, Vec::new(), "{}".to_owned())).await;
+    let service = small_model(origin);
+    let progress = Progress::default();
+    let few = hundred_bytes_each(5);
+    for tries in 1..=2 {
+        let got = service
+            .translate_rest(&few, "en", "English", "", &progress)
+            .await;
+        assert_eq!(got.unwrap_err(), TranslationError::TooMany);
+        assert_eq!(requests.lock().unwrap().len(), 1 + tries);
+        assert_eq!(progress.so_far().model_bytes, MODEL_BYTES >> tries);
+    }
+    assert_eq!(asked_for(&requests), [(true, 5), (false, 5), (false, 5)]);
+}
+
+/// A gateway may wait so long that the try is over when it gives up.
+#[tokio::test]
+async fn a_small_request_that_used_up_the_time_is_not_asked_again() {
+    let progress = std::sync::Arc::new(Progress::default());
+    let clock = std::sync::Arc::clone(&progress);
+    let (origin, requests) = server(move |_, _| {
+        clock.wait_out();
+        (504, Vec::new(), "{}".to_owned())
+    })
+    .await;
+    let got = small_model(origin)
+        .translate_rest(&hundred_bytes_each(5), "en", "English", "", &progress)
+        .await;
+    assert_eq!(got.unwrap_err(), TranslationError::TooMany);
+    assert_eq!(asked_for(&requests), [(true, 5)]);
+}
+
+/// The model may still be busy with a large request.
+#[tokio::test]
+async fn a_large_request_that_took_too_long_is_not_asked_twice() {
+    let (origin, requests) = server(|_, _| (504, Vec::new(), "{}".to_owned())).await;
+    let service = small_model(origin);
+    let many = hundred_bytes_each(MODEL_BYTES_SMALL / 100 + 1);
+    let got = service.translate(&many, "en", "English", "").await;
+    assert_eq!(got.unwrap_err(), TranslationError::TooMany);
+    assert_eq!(asked_for(&requests), [(true, 8)]);
 }
 
 /// A paragraph that came whole isn't cut for the smaller requests after it,
@@ -835,6 +932,95 @@ fn a_model_text_counts_only_when_it_is_whole() {
         answer_entries(raw, 2),
         [(1, "Eins\n\tzwei".to_owned()), two]
     );
+}
+
+/// Index-Translate-2B ends some Chinese entries with ” in place of the
+/// closing quote.
+#[test]
+fn a_model_text_may_end_with_a_curly_quote() {
+    let read = |answer: &str, count| -> Vec<String> {
+        let mut entries = answer_entries(answer, count);
+        entries.sort();
+        let ids: Vec<usize> = entries.iter().map(|(id, _)| *id).collect();
+        assert_eq!(ids, (1..=count).collect::<Vec<_>>(), "{answer}");
+        entries.into_iter().map(|(_, text)| text).collect()
+    };
+    // Only the first ends as it should. The fourth ends with a quotation.
+    let answer = r#"{"texts": [{"id": 1, "text": "关于“服务通知”"}, {"id": 2, "text": "服务将短暂中断。”}, {"id": 3, "text": "请保存<g1>您的工作</g1>。”},
+        {"id": 4, "text": "他说：“明天见。””}, {"id": 5, "text": "谢谢。”}]}"#;
+    assert_eq!(
+        read(answer, 5),
+        [
+            "关于“服务通知”",
+            "服务将短暂中断。",
+            "请保存<g1>您的工作</g1>。",
+            "他说：“明天见。”",
+            "谢谢。"
+        ]
+    );
+    // Whatever closes the entry, and a last one in a code block.
+    for after in ["}", "}}", "}]}", "}\n  ]\n}\n```"] {
+        let answer = format!(r#"{{"texts": [{{"id": 1, "text": "谢谢。”{after}"#);
+        assert_eq!(read(&answer, 1), ["谢谢。"], "{after}");
+    }
+    let beside = r#"{"texts":[], "id":1,"text":"谢谢。”, "id":2,"text":"再见。”}"#;
+    assert_eq!(read(beside, 2), ["谢谢。", "再见。"]);
+    // A quotation inside the sentence, or at its end, keeps its ”.
+    for (written, text) in [
+        ("点击“付款”按钮。", "点击“付款”按钮。"),
+        ("他说：“明天见。", "他说：“明天见。”"),
+        ("„Ja“, sagte sie.", "„Ja“, sagte sie."),
+        ("Powiedział „tak", "Powiedział „tak”"),
+        ("Hon sade ”ja", "Hon sade ”ja”"),
+        (r#"第一行\n\"第二行\""#, "第一行\n\"第二行\""),
+        ("代码{“a”: “b”}, 然后继续。", "代码{“a”: “b”}, 然后继续。"),
+    ] {
+        let answer =
+            format!(r#"{{"texts":[{{"id":1,"text":"{written}”}},{{"id":2,"text":"Zwei"}}]}}"#);
+        assert_eq!(read(&answer, 2), [text, "Zwei"], "{written}");
+    }
+}
+
+/// A ” that may not be the end of a text doesn't cut it short.
+#[test]
+fn a_model_text_is_not_cut_at_a_curly_quote() {
+    let whole = r#"{"texts":[{"id":1,"text":"代码{“a”: “b”}, 然后”}, 继续。"}]}"#;
+    let text = "代码{“a”: “b”}, 然后”}, 继续。".to_owned();
+    assert_eq!(answer_entries(whole, 1), [(1, text)]);
+    for (first, why) in [
+        (
+            r#""代码{“a”: “b”}, 点击"付款"继续。"},"#,
+            "quotes that aren't escaped after it",
+        ),
+        (
+            r#""点击"付款"。”},"#,
+            "quotes that aren't escaped before it",
+        ),
+        (r#""代码{“a”: “b”},"#, "a brace of the text"),
+        (r#""错误\d。”},"#, "an unknown escape"),
+        (r#""字段“name”, "id" 必填。"},"#, "a quoted id"),
+        (
+            r#""Felder “name”, "id" und "text" sind Pflicht."},"#,
+            "a quoted id and text",
+        ),
+        (
+            r#""Maße in 27", "id" fehlt."},"#,
+            "a quoted id after an inch mark",
+        ),
+    ] {
+        let answer = format!(r#"{{"texts":[{{"id":1,"text":{first}{{"id":2,"text":"Zwei"}}]}}"#);
+        assert_eq!(
+            answer_entries(&answer, 2),
+            [(2, "Zwei".to_owned())],
+            "{why}"
+        );
+    }
+    // The answer broke off.
+    for text in ["他说“好”", "他说“好”,", "他说“好”, 然后", "代码{“a”: “b”}"]
+    {
+        let answer = format!(r#"{{"texts":[{{"id":1,"text":"{text}"#);
+        assert!(answer_entries(&answer, 1).is_empty(), "{text}");
+    }
 }
 
 /// Texts that may stand in the wrong place are not used.
