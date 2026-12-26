@@ -1323,6 +1323,22 @@ impl Core {
         };
         tracing::debug!(?report, "Flectar Mail Sync run");
 
+        // What arrived is this device's own from now on, so that it goes from
+        // the group when it is deleted here before the next run.
+        let mut names_after = names.clone();
+        for entry in run
+            .incoming
+            .values()
+            .filter_map(|change| change.next.as_ref())
+        {
+            if let Some(name) = collections::record_name(entry)
+                && !names_after.contains(&name)
+                && let Ok(id) = client.named_record_id(&name).await
+            {
+                names_after.insert(name, id);
+            }
+        }
+
         let secrets = run.secrets.take();
         let applied = {
             let clock = Arc::clone(&clock);
@@ -1347,16 +1363,28 @@ impl Core {
                         })
                         .filter_map(|(id, mirrored)| Some((*id, mirrored.content.entry()?.clone())))
                         .collect();
-                    let applied = collections::apply(
+                    let mut applied = collections::apply(
                         &tx,
                         &run.incoming,
                         &waiting,
                         &local_before,
                         &local_now,
                     )?;
-                    let after =
-                        collections::snapshot(&tx, &names, &run.mirror, (device_id, device_body))?;
+                    let after = collections::snapshot(
+                        &tx,
+                        &names_after,
+                        &run.mirror,
+                        (device_id, device_body),
+                    )?;
                     collections::settle(&tx, &applied.settled, &after)?;
+                    let dropped = collections::drop_deleted_again(
+                        &tx,
+                        &run.deleted_again,
+                        &local_before,
+                        &after,
+                    )?;
+                    applied.settings_changed |= dropped.settings_changed;
+                    applied.threads_changed.extend(dropped.threads_changed);
                     if adopting {
                         tx.execute("UPDATE device_sync SET adopting = 0 WHERE id = 1", [])?;
                     }
