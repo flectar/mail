@@ -203,7 +203,7 @@ y admiten IMAP.
 | OpenPGP | ✅⁵ | ✅ | ✅ | ❌ | ❌ |
 | S/MIME | ❌ | ✅ | ✅ | ❌ | ❌ |
 | Imágenes remotas bloqueadas por defecto | ✅ | ✅ | ✅ | ✅ | ❌ |
-| Sigue tu tema de Omarchy | ✅ | 🧩 | ❌ | ❌ | 🧩 |
+| Estilos nativos en Windows y macOS (WinUI, AppKit) | ✅⁶ | ❌ | ❌ | ❌ | ❌ |
 | Complementos | ❌ | ✅ | ✅ | ❌ | ✅ |
 | Versión estable | ❌ | ✅ | ✅ | ✅ | ✅ |
 
@@ -211,7 +211,8 @@ y admiten IMAP.
 Sync](../features.md#flectar-mail-sync), un extra de pago con prueba gratuita,
 también sincroniza firmas, mensajes pospuestos y envíos programados. ³ Como
 carpeta de búsqueda que creas tú. ⁴ Sin Pro, hasta 15 mensajes pospuestos y 5
-envíos programados por semana. ⁵ En el escritorio.
+envíos programados por semana. ⁵ En el escritorio. ⁶ Se eligen en los ajustes,
+también en iOS y Android ([imágenes](#-estilos)).
 
 Esta otra tabla muestra cómo están hechos algunos clientes y cómo renderizan el
 correo.

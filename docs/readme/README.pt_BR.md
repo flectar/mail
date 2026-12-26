@@ -182,11 +182,11 @@ Os gráficos acima comparam a memória e a velocidade. Esta tabela compara os re
 | OpenPGP | ✅⁵ | ✅ | ✅ | ❌ | ❌ |
 | S/MIME | ❌ | ✅ | ✅ | ❌ | ❌ |
 | Imagens remotas bloqueadas por padrão | ✅ | ✅ | ✅ | ✅ | ❌ |
-| Segue seu tema do Omarchy | ✅ | 🧩 | ❌ | ❌ | 🧩 |
+| Estilos nativos no Windows e no macOS (WinUI, AppKit) | ✅⁶ | ❌ | ❌ | ❌ | ❌ |
 | Extensões | ❌ | ✅ | ✅ | ❌ | ✅ |
 | Versão estável | ❌ | ✅ | ✅ | ✅ | ✅ |
 
-🧩 Com uma extensão. ¹ Via sideloading. ² O [Flectar Mail Sync](../features.md#flectar-mail-sync), um extra pago com teste grátis, também sincroniza assinaturas, mensagens adiadas e envios agendados. ³ Como uma pasta de pesquisa que você cria. ⁴ Sem o Pro, até 15 mensagens adiadas e 5 envios agendados por semana. ⁵ No desktop.
+🧩 Com uma extensão. ¹ Via sideloading. ² O [Flectar Mail Sync](../features.md#flectar-mail-sync), um extra pago com teste grátis, também sincroniza assinaturas, mensagens adiadas e envios agendados. ³ Como uma pasta de pesquisa que você cria. ⁴ Sem o Pro, até 15 mensagens adiadas e 5 envios agendados por semana. ⁵ No desktop. ⁶ Escolhidos nas configurações, também no iOS e no Android ([imagens](#-estilos)).
 
 Esta outra tabela mostra como alguns clientes são feitos e como renderizam os e-mails.
 

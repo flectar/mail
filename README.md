@@ -197,14 +197,15 @@ Thunderbird 162, Evolution 3.62, Geary 51 and Mailspring 2.0.3, as of December
 | OpenPGP | ✅⁵ | ✅ | ✅ | ❌ | ❌ |
 | S/MIME | ❌ | ✅ | ✅ | ❌ | ❌ |
 | Remote images blocked by default | ✅ | ✅ | ✅ | ✅ | ❌ |
-| Follows your Omarchy theme | ✅ | 🧩 | ❌ | ❌ | 🧩 |
+| Native looks on Windows and macOS (WinUI, AppKit) | ✅⁶ | ❌ | ❌ | ❌ | ❌ |
 | Add-ons | ❌ | ✅ | ✅ | ❌ | ✅ |
 | Stable release | ❌ | ✅ | ✅ | ✅ | ✅ |
 
 🧩 With an add-on. ¹ Sideloaded. ² [Flectar Mail
 Sync](docs/features.md#flectar-mail-sync), a paid extra with a free trial, also
 syncs signatures, snoozes and scheduled emails. ³ As a search folder you set up.
-⁴ Up to 15 snoozes and 5 scheduled emails a week without Pro. ⁵ On desktop.
+⁴ Up to 15 snoozes and 5 scheduled emails a week without Pro. ⁵ On desktop. ⁶
+Chosen in Settings, also on iOS and Android ([pictures](#-looks)).
 
 This table shows how some clients are built and how they render email.
 

@@ -182,11 +182,11 @@ Les graphiques ci-dessus comparent la mémoire et la vitesse. Ce tableau compare
 | OpenPGP | ✅⁵ | ✅ | ✅ | ❌ | ❌ |
 | S/MIME | ❌ | ✅ | ✅ | ❌ | ❌ |
 | Images distantes bloquées par défaut | ✅ | ✅ | ✅ | ✅ | ❌ |
-| Suit votre thème Omarchy | ✅ | 🧩 | ❌ | ❌ | 🧩 |
+| Styles natifs sous Windows et macOS (WinUI, AppKit) | ✅⁶ | ❌ | ❌ | ❌ | ❌ |
 | Modules complémentaires | ❌ | ✅ | ✅ | ❌ | ✅ |
 | Version stable | ❌ | ✅ | ✅ | ✅ | ✅ |
 
-🧩 Avec un module complémentaire. ¹ Par sideloading. ² [Flectar Mail Sync](../features.md#flectar-mail-sync), une option payante avec un essai gratuit, synchronise aussi les signatures, les messages reportés et les envois programmés. ³ Avec un dossier de recherche à créer vous-même. ⁴ Sans Pro, jusqu’à 15 messages reportés et 5 envois programmés par semaine. ⁵ Sur ordinateur.
+🧩 Avec un module complémentaire. ¹ Par sideloading. ² [Flectar Mail Sync](../features.md#flectar-mail-sync), une option payante avec un essai gratuit, synchronise aussi les signatures, les messages reportés et les envois programmés. ³ Avec un dossier de recherche à créer vous-même. ⁴ Sans Pro, jusqu’à 15 messages reportés et 5 envois programmés par semaine. ⁵ Sur ordinateur. ⁶ À choisir dans les paramètres, aussi sous iOS et Android ([images](#-styles)).
 
 Cet autre tableau montre comment certains clients sont conçus et comment ils affichent les e-mails.
 

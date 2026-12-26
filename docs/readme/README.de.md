@@ -182,11 +182,11 @@ Die Diagramme oben vergleichen Speicher und Geschwindigkeit. Diese Tabelle vergl
 | OpenPGP | ✅⁵ | ✅ | ✅ | ❌ | ❌ |
 | S/MIME | ❌ | ✅ | ✅ | ❌ | ❌ |
 | Externe Bilder standardmäßig gesperrt | ✅ | ✅ | ✅ | ✅ | ❌ |
-| Folgt deinem Omarchy-Design | ✅ | 🧩 | ❌ | ❌ | 🧩 |
+| Native Stile unter Windows und macOS (WinUI, AppKit) | ✅⁶ | ❌ | ❌ | ❌ | ❌ |
 | Add-ons | ❌ | ✅ | ✅ | ❌ | ✅ |
 | Stabile Version | ❌ | ✅ | ✅ | ✅ | ✅ |
 
-🧩 Mit einem Add-on. ¹ Per Sideloading. ² [Flectar Mail Sync](../features.md#flectar-mail-sync), ein kostenpflichtiger Zusatz mit kostenloser Testphase, synchronisiert auch Signaturen sowie zurückgestellte und geplante Nachrichten. ³ Als Suchordner, den du selbst anlegst. ⁴ Ohne Pro bis zu 15 zurückgestellte und 5 geplante Nachrichten pro Woche. ⁵ Auf dem Desktop.
+🧩 Mit einem Add-on. ¹ Per Sideloading. ² [Flectar Mail Sync](../features.md#flectar-mail-sync), ein kostenpflichtiger Zusatz mit kostenloser Testphase, synchronisiert auch Signaturen sowie zurückgestellte und geplante Nachrichten. ³ Als Suchordner, den du selbst anlegst. ⁴ Ohne Pro bis zu 15 zurückgestellte und 5 geplante Nachrichten pro Woche. ⁵ Auf dem Desktop. ⁶ In den Einstellungen wählbar, auch unter iOS und Android ([Bilder](#-stile)).
 
 Diese Tabelle zeigt, wie einige Clients gebaut sind und wie sie E-Mails darstellen.
 
