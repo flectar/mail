@@ -850,6 +850,7 @@ fn reset(app: &AppWindow) {
     app.global::<FindInText>().set_open(false);
     app.global::<FindInText>().set_replaced(0);
     app.global::<QuickReply>().set_offered(false);
+    app.global::<QuickReply>().set_continues(false);
     app.set_calendar_editor_open(false);
     app.global::<CalendarFiles>().set_stage("".into());
     show_agenda(app, &calendar_events());
@@ -1209,6 +1210,15 @@ fn states() -> Vec<State> {
                 let reply = app.global::<QuickReply>();
                 reply.set_offered(true);
                 reply.set_written("Thanks, see you on Friday.".into());
+            })
+        },
+        State {
+            desktop_only: true,
+            ..state("mail quick reply continued", |app| {
+                let reply = app.global::<QuickReply>();
+                reply.set_offered(true);
+                reply.set_continues(true);
+                reply.set_draft("Thanks, see you on Friday.".into());
             })
         },
         state("message details", |app| {
