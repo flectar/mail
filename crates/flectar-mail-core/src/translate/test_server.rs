@@ -1,4 +1,4 @@
-//! A stand-in translation service for tests.
+//! A stand-in web service for tests.
 
 use serde_json::Value;
 use std::collections::HashMap;

@@ -71,6 +71,7 @@ mod open_drafts;
 pub mod open_messages;
 pub mod pop3;
 mod prefetch;
+pub mod product_news;
 pub mod queue;
 mod read_receipts;
 pub mod remote_images;
