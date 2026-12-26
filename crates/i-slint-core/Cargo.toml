@@ -90,6 +90,7 @@ shared-parley = [
     "dep:parley",
     "dep:skrifa",
     "dep:icu_normalizer",
+    "dep:icu_properties",
 ]
 shared-swash = ["dep:swash"]
 std = [
@@ -202,6 +203,12 @@ features = ["default"]
 default-features = false
 
 [dependencies.icu_normalizer]
+version = "2"
+features = ["compiled_data"]
+optional = true
+default-features = false
+
+[dependencies.icu_properties]
 version = "2"
 features = ["compiled_data"]
 optional = true
