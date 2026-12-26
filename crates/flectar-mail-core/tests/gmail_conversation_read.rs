@@ -453,6 +453,32 @@ async fn a_scheduled_send_without_a_file() {
     assert!(!sent.contains("plan.txt"), "{sent}");
 }
 
+/// A send stopped the save of the newest text. Taken back, it leaves the save
+/// to do, or Gmail would keep the text before.
+async fn a_send_taken_back() {
+    for undo in [true, false] {
+        let case = Case::start().await;
+        let draft = case.uploaded().await;
+        case.hold_saves().await;
+        case.save(Some(draft), "Second").await;
+        let send = case.send(draft, Some(now_ms() + 3_600_000)).await;
+        case.release_saves().await;
+        assert_eq!(case.gmail().calls, ["create offer2"]);
+
+        if undo {
+            assert!(case.core.cancel_send(send).await.unwrap());
+        } else {
+            case.core.cancel_scheduled_send(draft).await.unwrap();
+        }
+        wait_for("saved the draft on Gmail", async || {
+            case.gmail().calls.last().unwrap() == "update offer2"
+        })
+        .await;
+        let saved = case.gmail().drafts["offer2"].mime.clone();
+        assert!(saved.contains("Second"), "{saved}");
+    }
+}
+
 /// The message is archived and marked read, and a pass has read that from
 /// Gmail before the older list comes.
 async fn an_archived_message() {
@@ -531,6 +557,7 @@ fn what_changes_while_a_conversation_downloads_stays() {
         a_scheduled_send_of_a_newer_text,
         a_save_of_a_newer_text,
         a_scheduled_send_without_a_file,
+        a_send_taken_back,
         an_archived_message,
         a_message_that_is_gone,
     ];

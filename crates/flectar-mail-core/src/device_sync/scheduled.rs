@@ -496,7 +496,11 @@ pub(super) fn put(
                 && action_state(conn, action)?.is_some_and(|(state, _)| state == "cancelled") => {}
         // Sent or cancelled on another device: this device's send stops.
         SENT | CANCELLED => {
-            repo::actions::try_cancel(conn, action)?;
+            if shared.state == CANCELLED {
+                repo::actions::take_back(conn, action)?;
+            } else {
+                repo::actions::try_cancel(conn, action)?;
+            }
             synced_sends::set_action(conn, sync_id, None)?;
             synced_sends::set_may_send_until(conn, sync_id, None)?;
             synced_sends::drop_shadow(conn, sync_id)?;
@@ -669,7 +673,7 @@ pub(super) fn remove(
             fail(conn, action, Some(MAYBE_SENT), now)?;
             removed.maybe_sent = Some(action);
         } else {
-            repo::actions::try_cancel(conn, action)?;
+            repo::actions::take_back(conn, action)?;
         }
     }
     removed.thread = thread_of_action(conn, action)?;
@@ -910,7 +914,12 @@ pub(crate) fn drive(
                     synced_sends::set_shadow(conn, &send.sync_id, None)?;
                     driven.upload = true;
                 } else {
-                    repo::actions::try_cancel(conn, action)?;
+                    if send.state == CANCELLED {
+                        repo::actions::take_back(conn, action)?;
+                        driven.nudge(send.account_id);
+                    } else {
+                        repo::actions::try_cancel(conn, action)?;
+                    }
                     synced_sends::drop_shadow(conn, &send.sync_id)?;
                 }
                 synced_sends::set_action(conn, &send.sync_id, None)?;
@@ -2259,6 +2268,35 @@ mod tests {
             "a dropped old version is no cancellation"
         );
         assert_eq!(send.action_id, None);
+    }
+
+    /// An earlier send stopped the save of the draft. Once another device
+    /// cancels this one, the draft has to be saved, but not once it is sent.
+    #[test]
+    fn a_draft_is_saved_when_another_device_cancels_its_send() {
+        for (state, saves) in [(CANCELLED, 1), (SENT, 0)] {
+            let conn = setup("E1");
+            conn.execute("UPDATE messages SET body_state = 'cached'", [])
+                .unwrap();
+            let save = repo::actions::queue_save(&conn, 1, 9, Some(5), None).unwrap();
+            repo::actions::try_cancel(&conn, save).unwrap();
+            let (sync_id, action) = scheduled_here(&conn);
+            let ended = Shared {
+                state,
+                ..shared(Some("E1"), None)
+            };
+            put(&conn, &sync_id, &ended, 1).unwrap();
+            assert_eq!(action_state(&conn, action), "cancelled");
+            let waiting: i64 = conn
+                .query_row(
+                    "SELECT COUNT(*) FROM pending_actions
+                     WHERE kind = 'save_draft' AND state = 'pending'",
+                    [],
+                    |row| row.get(0),
+                )
+                .unwrap();
+            assert_eq!(waiting, saves, "{state}");
+        }
     }
 
     #[test]
