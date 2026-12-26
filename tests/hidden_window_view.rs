@@ -1,7 +1,8 @@
 //! A window hidden to the tray lets go of its mail view, and shows the same
 //! picture when it comes back.
 use flectar_mail::{
-    AccountRow, AppWindow, ComposerUi, EmailReader, Notice, ReaderUi, SidebarRow, Translation,
+    AccountRow, AppWindow, ComposerUi, EmailReader, Notice, QuickReply, ReaderUi, SidebarRow,
+    TextEncoding, Translation,
 };
 use i_slint_core::{item_tree::ItemRc, window::WindowInner};
 use slint::platform::{
@@ -110,6 +111,23 @@ fn a_hidden_window_drops_its_mail_view_and_brings_it_back() {
     shown.set_remote_images_shown(true);
     assert!(!app.get_view_releasable());
     shown.set_remote_images_shown(false);
+    // A reply written under the message, or one that goes to everyone.
+    let reply = app.global::<QuickReply>();
+    for (written, recipients) in [("Yes", 0), ("", 1)] {
+        reply.set_written(written.into());
+        reply.set_recipients(recipients);
+        render();
+        assert!(!app.get_view_releasable(), "{written:?}, {recipients}");
+        reply.set_written("".into());
+        reply.set_recipients(0);
+        render();
+        assert!(app.get_view_releasable());
+    }
+    let encoding = app.global::<TextEncoding>();
+    encoding.set_working(true);
+    render();
+    assert!(!app.get_view_releasable());
+    encoding.set_working(false);
     let translation = app.global::<Translation>();
     translation.set_state("translating".into());
     render();

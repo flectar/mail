@@ -2071,13 +2071,19 @@ export component MailReadingPane inherits FocusScope {
         && !EmailReader.find-open && !EmailReader.caret-mode && !EmailReader.reader-mode && !EmailReader.opens-in-reader-mode
         && EmailReader.auto-fit && !EmailReader.sections-changed && email-scroll.content-x == 0px && root.translation-at-rest
         && ReadReceipts.returned.length <= 3 && !Invitation.working && !MessageColors.original && AiSummary.state == "" && AiSummary.replies-state == ""
-        && root.kept-open-total <= 0px;
+        && root.kept-open-total <= 0px && root.reply-at-rest && !TextEncoding.working;
+    // The reply under the message is empty and says who it goes to by itself.
+    // One that is written goes to Drafts once its message goes.
+    private property <bool> reply-at-rest: QuickReply.written == "" && QuickReply.recipients == 0
+        && !QuickReply.sending && !QuickReply.continues;
     // A translation is asked for again when the message opens in a language
     // that is always translated, even after the user went back to the original.
     private property <bool> translation-at-rest: Translation.state != "translating" && Translation.state != "failed"
         && !(Translation.state == "offer" && Translation.always);
     // The keys go to the message.
     out property <bool> message-focused: email-focus.has-focus;
+    // They go to the reply under it.
+    out property <bool> reply-focused: root.quick-reply && root.writing-reply;
     private property <int> back-presses: DialogBack.view-presses;
     changed back-presses => {
         root.rendering_info_open = false;

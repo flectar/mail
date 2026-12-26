@@ -52,10 +52,11 @@ export component MailView inherits FocusScope {
     // Another mail view would show the same: nothing is typed, marked or
     // turned on in this one that only it knows.
     out property <bool> at-rest: reading-pane.at-rest && root.search_query == "" && root.folder_filter_query == ""
-        && root.selection-count == 0 && !list-pane.bars-hidden;
-    // Where the keys went last: "list", "message" or "search". They stay
-    // there while the window has no focus. A view that takes the place of
-    // this one goes on from there.
+        && root.selection-count == 0 && !list-pane.bars-hidden && root.keys-place != "reply";
+    // Where the keys went last: "list", "message", "search" or "reply", which
+    // is the field under the message and keeps this view. They stay there
+    // while the window has no focus. A view that takes the place of this one
+    // goes on from there.
     in-out property <string> keys-place: "list";
     in-out property <bool> cursor-ring: false;
     in-out property <int> cursor-id: -1;
@@ -70,10 +71,12 @@ export component MailView inherits FocusScope {
     private property <bool> list-has-keys: list-pane.keyboard-focused;
     private property <bool> message-has-keys: reading-pane.message-focused;
     private property <bool> search-has-keys: list-pane.search-focused;
+    private property <bool> reply-has-keys: reading-pane.reply-focused;
     private property <int> list-cursor: list-pane.keyboard-email-id;
     changed list-has-keys => { root.note-keys(); }
     changed message-has-keys => { root.note-keys(); }
     changed search-has-keys => { root.note-keys(); }
+    changed reply-has-keys => { root.note-keys(); }
     changed list-focus-visible => { root.note-keys(); }
     changed list-cursor => { root.cursor-id = root.list-cursor; }
     function note-keys() {
@@ -84,6 +87,8 @@ export component MailView inherits FocusScope {
             root.keys-place = "message";
         } else if root.search-has-keys {
             root.keys-place = "search";
+        } else if root.reply-has-keys {
+            root.keys-place = "reply";
         }
     }
     public function take-place(place: string, id: int, ring: bool, past-header: length, heading-hidden: bool) {
