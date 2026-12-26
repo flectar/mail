@@ -768,6 +768,8 @@ pub fn delete(conn: &Connection, id: i64) -> Result<()> {
         super::jmap_contacts::note_kept_contacts(conn, id)?;
     }
     super::graph_sends::forget(conn, id)?;
+    // What the user's other devices scheduled in it still goes out from them.
+    crate::device_sync::forget_sends_of_others(conn, id)?;
     conn.execute("DELETE FROM accounts WHERE id = ?1", params![id])?;
     crate::open_messages::forget_parts_without_message(conn)?;
     Ok(())

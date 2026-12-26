@@ -346,8 +346,8 @@ pub(crate) fn set_local_hash(
 }
 
 /// Forget that this device had the sends in the account that other devices
-/// scheduled, so that [`track`] doesn't upload their deletion once they are
-/// gone here: that would cancel a send on the device where it waits. This
+/// scheduled, as the account goes from here, so that [`track`] doesn't upload
+/// their deletion: they are those devices' to send or cancel. This
 /// device is the one whose own record it keeps in step.
 pub(crate) fn forget_sends_of_others(conn: &Connection, account_id: i64) -> Result<()> {
     conn.execute(
@@ -451,13 +451,59 @@ pub(crate) fn track(
     let mirror = load_mirror(conn)?;
     let outbox = load_outbox(conn)?;
     let base_seq = |id: &RecordId| mirror.get(id).map_or(0, |mirrored| mirrored.seq);
+    let mut queued = queue_changed(conn, local, clock, &hashes, &mirror, &outbox)?;
+    for id in hashes.keys().filter(|id| !local.contains_key(*id)) {
+        // The deletion names the collection of what it deletes: as the
+        // server has it, or as it waits to go up.
+        let collection = mirror
+            .get(id)
+            .map(|mirrored| mirrored.content.collection())
+            .or_else(|| outbox.get(id).map(|pending| pending.content.collection()))
+            .unwrap_or_default()
+            .to_owned();
+        save_outbox_entry(
+            conn,
+            &Pending {
+                record_id: *id,
+                base_seq: outbox.get(id).map_or_else(|| base_seq(id), |p| p.base_seq),
+                stamp: clock.now(),
+                content: Content::Deleted { collection },
+            },
+        )?;
+        set_local_hash(conn, id, None)?;
+        queued += 1;
+    }
+    Ok(queued)
+}
+
+/// Queue an upload for each of the items `local` that changed since the last
+/// check, and none for what isn't among them.
+pub(crate) fn track_only(
+    conn: &Connection,
+    local: &BTreeMap<RecordId, Entry>,
+    clock: &Clock,
+) -> Result<usize> {
+    let hashes = load_local_hashes(conn)?;
+    let (mirror, outbox) = (load_mirror(conn)?, load_outbox(conn)?);
+    queue_changed(conn, local, clock, &hashes, &mirror, &outbox)
+}
+
+fn queue_changed(
+    conn: &Connection,
+    local: &BTreeMap<RecordId, Entry>,
+    clock: &Clock,
+    hashes: &BTreeMap<RecordId, [u8; 32]>,
+    mirror: &BTreeMap<RecordId, Mirrored>,
+    outbox: &BTreeMap<RecordId, Pending>,
+) -> Result<usize> {
+    let base_seq = |id: &RecordId| mirror.get(id).map_or(0, |mirrored| mirrored.seq);
     let mut queued = 0;
     for (id, entry) in local {
         let hash = body_hash(entry);
         if hashes.get(id) == Some(&hash) {
             continue;
         }
-        if !outbox.contains_key(id) && awaits_group_copy(id, entry, &hashes, &mirror) {
+        if !outbox.contains_key(id) && awaits_group_copy(id, entry, hashes, mirror) {
             continue;
         }
         // A newer version wrote this record with fields this one would drop:
@@ -491,34 +537,16 @@ pub(crate) fn track(
         }
         set_local_hash(conn, id, Some(hash))?;
     }
-    for id in hashes.keys().filter(|id| !local.contains_key(*id)) {
-        // The deletion names the collection of what it deletes: as the
-        // server has it, or as it waits to go up.
-        let collection = mirror
-            .get(id)
-            .map(|mirrored| mirrored.content.collection())
-            .or_else(|| outbox.get(id).map(|pending| pending.content.collection()))
-            .unwrap_or_default()
-            .to_owned();
-        save_outbox_entry(
-            conn,
-            &Pending {
-                record_id: *id,
-                base_seq: outbox.get(id).map_or_else(|| base_seq(id), |p| p.base_seq),
-                stamp: clock.now(),
-                content: Content::Deleted { collection },
-            },
-        )?;
-        set_local_hash(conn, id, None)?;
-        queued += 1;
-    }
     Ok(queued)
 }
 
 /// A record change the app must take on after a run.
 #[derive(Clone, Debug)]
 pub(crate) struct Incoming {
-    /// The record as this device knew it, to find what a deletion removes.
+    /// The record as this device knew it, to find what a deletion removes. A
+    /// deleted scheduled send has the last version the server held, which
+    /// tells whether it still waited; `None` when this device may have missed
+    /// that one.
     pub previous: Option<Entry>,
     /// `None` deletes the item.
     pub next: Option<Entry>,
@@ -534,6 +562,11 @@ pub(crate) struct RunStore {
     pub chain: Option<Vec<ChainOp>>,
     pub secrets: Option<Secrets>,
     clock: Arc<Clock>,
+    /// The newest change this run read, and the newest that it didn't get to
+    /// see: the server gives only the last version of each record, so a
+    /// sequence number it leaves out was that of an earlier one.
+    read: u64,
+    left_out: u64,
     /// The mirror and outbox as loaded: [`RunStore::save`] writes only what
     /// the run changed.
     loaded_mirror: BTreeMap<RecordId, Mirrored>,
@@ -555,7 +588,23 @@ impl RunStore {
             chain: None,
             secrets: None,
             clock,
+            read: row.cursor,
+            left_out: 0,
         })
+    }
+
+    /// Whether every version of a record since `known` was read, now that its
+    /// version at `seq` came.
+    fn read_all(&mut self, known: u64, seq: u64) -> bool {
+        if seq <= self.read {
+            // The whole group is read again, as when the server lost changes
+            // and gives their numbers to others.
+            self.left_out = u64::MAX;
+        } else if seq > self.read + 1 {
+            self.left_out = self.left_out.max(seq - 1);
+        }
+        self.read = self.read.max(seq);
+        self.left_out <= known
     }
 
     fn take(&mut self, id: RecordId, previous: Option<Entry>, next: Option<Entry>) {
@@ -669,6 +718,8 @@ impl Store for RunStore {
     fn apply(&mut self, changes: &[Remote], cursor: u64) -> std::result::Result<(), StoreError> {
         for change in changes {
             let id = change.record_id;
+            let known = self.mirror.get(&id).map_or(0, |mirrored| mirrored.seq);
+            let read_all = self.read_all(known, change.seq);
             let base_entry = self
                 .mirror
                 .get(&id)
@@ -688,7 +739,13 @@ impl Store for RunStore {
                 // edits.
                 (Content::Deleted { .. }, _) => {
                     self.outbox.remove(&id);
+                    let last = base_entry.clone().filter(|_| read_all);
                     self.take(id, base_entry, None);
+                    if change.content.collection() == super::collections::SCHEDULED
+                        && let Some(incoming) = self.incoming.get_mut(&id)
+                    {
+                        incoming.previous = last;
+                    }
                 }
                 (Content::Entry(remote), None) => self.take(id, base_entry, Some(remote.clone())),
                 // A local deletion wins over the other device's edit. It
@@ -751,6 +808,11 @@ impl Store for RunStore {
                     }
                 }
             }
+        }
+        // Those after the last change, which this device couldn't read.
+        if cursor > self.read {
+            self.left_out = self.left_out.max(cursor);
+            self.read = cursor;
         }
         self.cursor = cursor;
         Ok(())
@@ -1119,6 +1181,73 @@ mod tests {
             },
         );
         assert_eq!(run.compactable(100, 10).unwrap(), vec![(old, 2)]);
+    }
+
+    /// The server gives the last version of each record, so a number missing
+    /// between two changes was that of a version this device never sees.
+    #[test]
+    fn a_deleted_send_has_its_last_version_unless_one_was_missed() {
+        let id = [4u8; 16];
+        let sent = |state: &str| Entry {
+            collection: "scheduled".into(),
+            schema: 1,
+            body: json!({ "state": state }),
+        };
+        let gone = Content::Deleted {
+            collection: "scheduled".into(),
+        };
+        let waiting = sent("scheduled");
+        let cancelled = sent("cancelled");
+        let (this, other) = ([4u8; 16], [5u8; 16]);
+        let theme = || Content::Entry(pref("snow"));
+        // The device read up to 3, and saw the send in version 3.
+        for (changes, last) in [
+            (vec![(this, 4, gone.clone())], Some(&waiting)),
+            (
+                vec![(other, 4, theme()), (this, 5, gone.clone())],
+                Some(&waiting),
+            ),
+            (
+                vec![(this, 4, gone.clone()), (other, 9, theme())],
+                Some(&waiting),
+            ),
+            (vec![(this, 5, gone.clone())], None),
+            (vec![(other, 5, theme()), (this, 6, gone.clone())], None),
+            // Everything is read again.
+            (vec![(this, 2, gone.clone())], None),
+        ] {
+            let conn = testutil::conn();
+            let (mut run, _) = run_with(&conn, id, Content::Entry(waiting.clone()));
+            run.read = 3;
+            let changes: Vec<_> = changes
+                .into_iter()
+                .map(|(record_id, seq, content)| Remote {
+                    record_id,
+                    seq,
+                    stamp: stamp(20 + seq, 8),
+                    content,
+                })
+                .collect();
+            run.apply(&changes, 9).unwrap();
+            let incoming = &run.incoming[&id];
+            assert!(incoming.next.is_none());
+            assert_eq!(incoming.previous.as_ref(), last, "{changes:?}");
+        }
+
+        // Cancelled and then forgotten, both heard of in one run.
+        let conn = testutil::conn();
+        let (mut run, _) = run_with(&conn, id, Content::Entry(waiting));
+        run.read = 3;
+        for (seq, content) in [(4, Content::Entry(cancelled.clone())), (5, gone)] {
+            let change = Remote {
+                record_id: id,
+                seq,
+                stamp: stamp(20 + seq, 8),
+                content,
+            };
+            run.apply(&[change], seq).unwrap();
+        }
+        assert_eq!(run.incoming[&id].previous, Some(cancelled));
     }
 
     #[test]

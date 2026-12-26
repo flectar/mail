@@ -513,10 +513,19 @@ pub(crate) fn snapshot(
     }
 
     for send in repo::synced_sends::all(conn)? {
-        let (Some(id), Some(account)) = (
-            sync_id_bytes(&send.sync_id),
-            ids.by_local.get(&send.account_id),
-        ) else {
+        let Some(id) = sync_id_bytes(&send.sync_id) else {
+            continue;
+        };
+        // A send the group has stays shared when its account no longer syncs,
+        // as one that another device removed: the devices that keep the
+        // account still agree on which of them sends it.
+        let named = mirror
+            .get(&id)
+            .and_then(|mirrored| mirrored.content.entry())
+            .and_then(|entry| super::scheduled::parse(&entry.body))
+            .map(|record| record.account);
+        let own = ids.by_local.get(&send.account_id).map(String::as_str);
+        let Some(account) = own.or(named) else {
             continue;
         };
         let (file, preview) = repo::synced_sends::file(conn, &send.sync_id)?;
@@ -702,6 +711,8 @@ pub(crate) struct Applied {
     pub threads_changed: Vec<i64>,
     /// Sends here that another device says may have gone out.
     pub maybe_sent: Vec<i64>,
+    /// Accounts with a send that this device now sends by itself.
+    pub sends_due: Vec<i64>,
     /// Another device blocked a sender, or stopped blocking one.
     pub blocked_changed: bool,
     /// Another device chose other folders for an account's roles, such as
@@ -799,14 +810,14 @@ pub(crate) fn apply(
                     (_, Some(next)) if !readable(next) => Outcome::Waiting,
                     (_, Some(next)) => apply_put(conn, settings, &id, next, applied)?,
                     (Some(previous), None) => {
-                        apply_delete(conn, settings, &id, previous, applied)?;
+                        apply_delete(conn, settings, &id, previous, true, applied)?;
                         Outcome::Applied
                     }
                     // Deleted while this device was out of the group: its own
                     // copy goes too, rather than coming back for every device.
                     (None, None) => {
                         if let Some(own) = local_before.get(&id) {
-                            apply_delete(conn, settings, &id, own, applied)?;
+                            apply_delete(conn, settings, &id, own, false, applied)?;
                         }
                         Outcome::Applied
                     }
@@ -1552,8 +1563,14 @@ fn apply_scheduled(
     let Some(record) = super::scheduled::parse(body) else {
         return Ok(Outcome::Ignored);
     };
-    let Some(account_id) = account_ids(conn)?.by_sync.get(record.account).copied() else {
-        return Ok(Outcome::Waiting);
+    let sync_id = sync_id_hex(id);
+    let account_id = match account_ids(conn)?.by_sync.get(record.account) {
+        Some(account_id) => *account_id,
+        // Its account no longer syncs here.
+        None => match repo::synced_sends::get(conn, &sync_id)? {
+            Some(send) => send.account_id,
+            None => return Ok(Outcome::Waiting),
+        },
     };
     let shared = repo::synced_sends::Shared {
         account_id,
@@ -1567,7 +1584,6 @@ fn apply_scheduled(
         claim_until: record.claim.map(|(_, until)| until),
         sending: record.sending,
     };
-    let sync_id = sync_id_hex(id);
     if let Some(thread) = super::scheduled::put(conn, &sync_id, &shared, crate::models::now_ms())? {
         applied.threads_changed.push(thread);
     }
@@ -1671,11 +1687,14 @@ pub(crate) fn settle(
     Ok(())
 }
 
+/// Take on that the record is gone from the group. `last` says whether
+/// `previous` is the last version it had there.
 fn apply_delete(
     conn: &Connection,
     settings: &mut Settings,
     id: &RecordId,
     previous: &Entry,
+    last: bool,
     applied: &mut Applied,
 ) -> Result<()> {
     match previous.collection.as_str() {
@@ -1692,14 +1711,6 @@ fn apply_delete(
                 )
                 .optional()?
             {
-                // One that the server no longer shares goes here as well.
-                // Until then nothing of it syncs, and what another device
-                // scheduled in it stays that device's.
-                if repo::accounts::get_config(conn, local_id)?
-                    .is_some_and(|config| config.jmap_shared_mailbox())
-                {
-                    super::store::forget_sends_of_others(conn, local_id)?;
-                }
                 conn.execute(
                     "UPDATE accounts SET sync_id = NULL WHERE id = ?1",
                     params![local_id],
@@ -1767,9 +1778,12 @@ fn apply_delete(
             }
         }
         SCHEDULED => {
-            if let Some(thread) = super::scheduled::remove(conn, &sync_id_hex(id))? {
-                applied.threads_changed.push(thread);
-            }
+            let last = super::scheduled::parse(&previous.body).filter(|_| last);
+            let now = crate::models::now_ms();
+            let removed = super::scheduled::remove(conn, &sync_id_hex(id), last.as_ref(), now)?;
+            applied.threads_changed.extend(removed.thread);
+            applied.sends_due.extend(removed.nudge);
+            applied.maybe_sent.extend(removed.maybe_sent);
         }
         // Dismissed, or answered, on another device.
         REMINDER => {
@@ -3149,7 +3163,7 @@ mod tests {
 
     /// A shared mailbox that its server no longer shares goes from one device
     /// after the other. What a device scheduled in it is that device's to end,
-    /// so no other one deletes it (#1494).
+    /// so no other one deletes it (#1494), and it stays shared until then.
     #[test]
     fn a_send_another_device_scheduled_stays_when_its_mailbox_goes_here() {
         const OWN: RecordId = [1; 16];
@@ -3203,6 +3217,8 @@ mod tests {
                 let previous = local().remove(&id);
                 let next = None;
                 apply_incoming(&conn, id, Incoming { previous, next });
+                assert_eq!(track(), 0);
+                repo::accounts::delete(&conn, mailbox).unwrap();
             } else {
                 let group = super::super::GroupView {
                     me: Some(sync_id_hex(&OWN)),
@@ -3224,6 +3240,143 @@ mod tests {
             // This device's own goes from the others with its mailbox.
             assert!(outbox[&ours].content.entry().is_none());
         }
+    }
+
+    /// An account in which this device, `OWN`, and another one scheduled a
+    /// message each, which the server has.
+    struct Shared {
+        conn: Connection,
+        account: i64,
+        clock: Clock,
+    }
+
+    impl Shared {
+        const OWN: RecordId = [1; 16];
+        const ACCOUNT: RecordId = [0xcc; 16];
+        const THEIRS: RecordId = [5; 16];
+        const OURS: RecordId = [6; 16];
+
+        fn new() -> Self {
+            let conn = testutil::conn();
+            let account = account(&conn, "me@example.com", &sync_id_hex(&Self::ACCOUNT));
+            for (id, origin) in [(Self::THEIRS, [9; 16]), (Self::OURS, Self::OWN)] {
+                let send = repo::synced_sends::Shared {
+                    account_id: account,
+                    message_id: "plans@example.com",
+                    send_at: 4_000_000_000_000,
+                    origin: &sync_id_hex(&origin),
+                    draft_ref: Some("v1"),
+                    state: "scheduled",
+                    error: None,
+                    claimed_by: None,
+                    claim_until: None,
+                    sending: None,
+                };
+                repo::synced_sends::put_shared(&conn, &sync_id_hex(&id), &send, 0).unwrap();
+            }
+            let clock = Clock::new(Self::OWN, None);
+            let shared = Self {
+                conn,
+                account,
+                clock,
+            };
+            shared.track();
+            for (id, entry) in &shared.local() {
+                mirror_row(&shared.conn, id, entry);
+            }
+            shared
+                .conn
+                .execute("DELETE FROM device_sync_outbox", [])
+                .unwrap();
+            assert_eq!(shared.track(), 0);
+            shared
+        }
+
+        fn local(&self) -> BTreeMap<RecordId, Entry> {
+            let mirror = super::super::store::load_mirror(&self.conn).unwrap();
+            let own = (Self::OWN, json!({}));
+            snapshot(&self.conn, &Names::default(), &mirror, own).unwrap()
+        }
+
+        fn track(&self) -> usize {
+            super::super::store::track(&self.conn, &self.local(), &self.clock).unwrap()
+        }
+
+        /// What waits to go up of a record: `None` for nothing, and a
+        /// deletion without an entry.
+        fn waiting(&self, id: &RecordId) -> Option<Option<Entry>> {
+            let mut outbox = super::super::store::load_outbox(&self.conn).unwrap();
+            Some(outbox.remove(id)?.content.into_entry())
+        }
+    }
+
+    #[test]
+    fn scheduled_mail_stays_shared_when_another_device_removes_its_account() {
+        let shared = Shared::new();
+        let previous = shared.local().remove(&Shared::ACCOUNT);
+        let removed = Incoming {
+            previous,
+            next: None,
+        };
+        apply_incoming(&shared.conn, Shared::ACCOUNT, removed);
+        let local = shared.local();
+        assert!(!local.contains_key(&Shared::ACCOUNT));
+        assert!(local.contains_key(&Shared::THEIRS) && local.contains_key(&Shared::OURS));
+        assert_eq!(shared.track(), 0, "nothing changes for the others");
+
+        // Another device that keeps the account claims this device's.
+        let previous = local.get(&Shared::OURS).cloned();
+        let mut next = previous.clone().unwrap();
+        next.body["claim"] = json!({"device": "bb", "until": 9});
+        let claimed = Incoming {
+            previous,
+            next: Some(next),
+        };
+        apply_incoming(&shared.conn, Shared::OURS, claimed);
+        let get = |id: &RecordId| {
+            repo::synced_sends::get(&shared.conn, &sync_id_hex(id))
+                .unwrap()
+                .unwrap()
+        };
+        assert_eq!(get(&Shared::OURS).claimed_by.as_deref(), Some("bb"));
+
+        // One cancelled here is cancelled there.
+        let theirs = get(&Shared::THEIRS).sync_id;
+        repo::synced_sends::set_state(&shared.conn, &theirs, "cancelled", None, 1).unwrap();
+        shared.track();
+        let cancelled = shared.waiting(&Shared::THEIRS).unwrap().unwrap();
+        assert_eq!(cancelled.body["state"], "cancelled");
+    }
+
+    #[test]
+    fn removing_an_account_here_leaves_the_other_devices_their_scheduled_mail() {
+        let shared = Shared::new();
+        repo::accounts::delete(&shared.conn, shared.account).unwrap();
+        shared.track();
+        assert_eq!(shared.waiting(&Shared::THEIRS), None);
+        assert_eq!(shared.waiting(&Shared::OURS), Some(None), "its own goes");
+        assert_eq!(shared.waiting(&Shared::ACCOUNT), Some(None));
+    }
+
+    #[test]
+    fn a_send_cancelled_here_just_before_its_account_goes_is_cancelled_there() {
+        let shared = Shared::new();
+        let theirs = sync_id_hex(&Shared::THEIRS);
+        repo::synced_sends::set_state(&shared.conn, &theirs, "cancelled", None, 1).unwrap();
+        let queue = |account| {
+            let accounts = [account];
+            let device = Shared::OWN;
+            super::super::scheduled::queue_changes(&shared.conn, &accounts, device, &shared.clock)
+                .unwrap();
+        };
+        queue(shared.account + 1);
+        assert_eq!(shared.waiting(&Shared::THEIRS), None, "another account's");
+        queue(shared.account);
+        assert_eq!(shared.waiting(&Shared::ACCOUNT), None);
+        repo::accounts::delete(&shared.conn, shared.account).unwrap();
+        shared.track();
+        let cancelled = shared.waiting(&Shared::THEIRS).unwrap().unwrap();
+        assert_eq!(cancelled.body["state"], "cancelled");
     }
 
     #[test]
