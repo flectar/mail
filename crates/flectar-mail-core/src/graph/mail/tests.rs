@@ -1,7 +1,7 @@
 use super::*;
 use crate::accounts::credentials::DevelopmentFileCredentialStore;
 use crate::exchange::changes::Marks;
-use crate::exchange::mail::Delta;
+use crate::exchange::mail::{Delta, ItemChange};
 use crate::graph::test_server::{MockGraph, Pace, Response as Reply};
 use crate::oauth::redirect::LoopbackRedirectBroker;
 use serde_json::json;
@@ -94,11 +94,11 @@ async fn delta_cursors_are_bound_to_the_folder_and_collection_before_use_or_stor
     ])
     .await;
     assert!(mail.folders(Some(wrong)).await.is_err());
-    assert!(mail.messages("AbC", Some(tree)).await.is_err());
-    assert!(mail.messages("abc", Some(wrong)).await.is_err());
-    assert!(mail.messages("abc", None).await.is_err());
+    assert!(mail.messages("AbC", Some(tree), false).await.is_err());
+    assert!(mail.messages("abc", Some(wrong), false).await.is_err());
+    assert!(mail.messages("abc", None, false).await.is_err());
     assert!(matches!(
-        mail.messages("a/b=", Some(valid)).await,
+        mail.messages("a/b=", Some(valid), false).await,
         Ok(Delta::Page(_))
     ));
     let requests = mock.finish().await;
@@ -107,6 +107,114 @@ async fn delta_cursors_are_bound_to_the_folder_and_collection_before_use_or_stor
         requests[1].path,
         valid.strip_prefix("https://graph.microsoft.com").unwrap()
     );
+}
+
+#[tokio::test]
+async fn the_newest_mail_goes_on_only_in_its_folder() {
+    let next = "https://graph.microsoft.com/v1.0/me/mailFolders('abc')/messages?$skip=50";
+    let mut row = json!({"id":"m","parentFolderId":"abc","isDraft":false,"isRead":true});
+    row["hasAttachments"] = json!(false);
+    let (_dir, mut mock, mail) = mailbox(vec![
+        Reply::json(json!({"value":[row], "@odata.nextLink":next})),
+        Reply::json(json!({"value":[]})),
+        Reply::json(json!({"value":[], "@odata.nextLink":next})),
+        status(404),
+    ])
+    .await;
+    let page = mail.newest("abc", None).await.unwrap().unwrap();
+    assert_eq!(page.items[0].id, "m");
+    assert_eq!(page.next.as_deref(), Some(next));
+    let last = mail.newest("abc", Some(next)).await.unwrap().unwrap();
+    assert!(last.items.is_empty() && last.next.is_none());
+    // Another folder's list, and the folder's changes, aren't more of it.
+    assert!(mail.newest("AbC", Some(next)).await.is_err());
+    let changes = "https://graph.microsoft.com/v1.0/me/mailFolders/abc/messages/delta?$skip=50";
+    assert!(mail.newest("abc", Some(changes)).await.is_err());
+    // One that isn't followed does no harm.
+    assert!(mail.newest("AbC", None).await.is_ok());
+    assert!(mail.newest("abc", None).await.unwrap().is_none());
+    let requests = mock.finish().await;
+    assert_eq!(requests.len(), 4);
+    assert!(
+        requests[0]
+            .path
+            .ends_with("&%24orderby=receivedDateTime+desc&%24top=50"),
+        "{}",
+        requests[0].path
+    );
+}
+
+#[tokio::test]
+async fn a_message_without_a_good_answer_is_left_out_of_its_page() {
+    let whole = |id: &str| json!({"id":id,"parentFolderId":"abc","isDraft":false,"isRead":true,"hasAttachments":false});
+    let link = "https://graph.microsoft.com/v1.0/me/mailFolders/abc/messages/delta?opaque";
+    let ids = ["denied", "refused", "slow", "faulty", "short", "gone"];
+    let rows = || {
+        let mut rows = ids.map(|id| json!({"id":id})).to_vec();
+        rows.push(whole("whole"));
+        // New, and then read.
+        rows.extend([whole("twice"), json!({"id":"twice","isRead":true})]);
+        rows
+    };
+    // Each is asked for once, and those the server has a fault with again.
+    let answers = || {
+        [
+            status(403),
+            status(400),
+            status(500),
+            status(500),
+            Reply::json(json!({"id":"short"})),
+            status(404),
+            status(403),
+            status(503),
+            status(504),
+            Reply::json(whole("slow")),
+            status(500),
+        ]
+    };
+    let page = || Reply::json(json!({"value":rows(), "@odata.deltaLink":link}));
+    let mut replies = vec![page()];
+    replies.extend(answers());
+    replies.push(Reply::json(json!({"value":rows()})));
+    replies.extend(answers());
+    // A limit isn't about the message.
+    replies.extend([page(), status(429)]);
+    let (_dir, mut mock, mail) = mailbox(replies).await;
+    let Delta::Page(read) = mail.messages("abc", None, false).await.unwrap() else {
+        panic!("no page");
+    };
+    let named = |change: &ItemChange| match change {
+        ItemChange::Created { id, .. } => id.clone(),
+        ItemChange::Deleted { id } => format!("-{id}"),
+        other => panic!("{other:?}"),
+    };
+    let changes = read.page.changes.iter().map(named).collect::<Vec<_>>();
+    assert_eq!(changes, ["slow", "-gone", "whole", "twice"]);
+    let left_out = ["denied", "refused", "short", "twice", "faulty"];
+    assert_eq!(read.left_out, left_out);
+    let newest = mail.newest("abc", None).await.unwrap().unwrap();
+    let newest = newest.items.into_iter().map(|item| item.id);
+    assert_eq!(newest.collect::<Vec<_>>(), ["slow", "whole", "twice"]);
+    assert!(matches!(
+        mail.messages("abc", None, false).await,
+        Err(CoreError::RateLimited { .. })
+    ));
+    mock.finish().await;
+}
+
+#[tokio::test]
+async fn a_large_page_is_asked_for_by_its_request() {
+    let link = "https://graph.microsoft.com/v1.0/me/mailFolders/abc/messages/delta?opaque";
+    let page = || Reply::json(json!({"value":[], "@odata.deltaLink":link}));
+    let (_dir, mut mock, mail) = mailbox(vec![page(), page()]).await;
+    for large in [true, false] {
+        assert!(mail.messages("abc", Some(link), large).await.is_ok());
+    }
+    let requests = mock.finish().await;
+    for (request, size) in requests.iter().zip([200, 50]) {
+        let prefer = format!("IdType=\"ImmutableId\", odata.maxpagesize={size}\r\n");
+        assert!(request.headers.contains(&prefer), "{}", request.headers);
+    }
 }
 
 #[tokio::test]
@@ -158,7 +266,7 @@ async fn partial_delta_gets_current_properties_and_treats_a_lost_item_as_removed
         })),
         status(404),
     ]).await;
-    let Delta::Page(data) = mail.messages("inbox", None).await.unwrap() else {
+    let Delta::Page(data) = mail.messages("inbox", None, false).await.unwrap() else {
         panic!("no page")
     };
     assert_eq!(data.page.changes.len(), 2);

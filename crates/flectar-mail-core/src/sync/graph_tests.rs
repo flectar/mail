@@ -4,6 +4,9 @@ use crate::accounts::providers::GRAPH;
 use crate::graph::test_server::{MockGraph, Pace, Response, grant};
 use serde_json::{Value, json};
 
+#[path = "graph_listing_tests.rs"]
+mod graph_listing_tests;
+
 const FOLDERS: &str = "https://graph.microsoft.com/v1.0/me/mailFolders/delta?$deltatoken=folders";
 const NEXT: &str =
     "https://graph.microsoft.com/v1.0/me/mailfolders('inbox')/messages/delta?$skiptoken=A%2BB%3D";
@@ -63,6 +66,7 @@ async fn paced_fixture(replies: Vec<(Response, Pace)>) -> Fixture<MockGraph> {
             .await
             .unwrap(),
         folders: None,
+        rounds: HashMap::new(),
     };
     let events = ctx.bus.subscribe();
     Fixture {
