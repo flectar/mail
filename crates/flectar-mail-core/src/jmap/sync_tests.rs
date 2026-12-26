@@ -131,6 +131,8 @@ struct MockJmap {
     forget_seen: bool,
     /// What a download of these blobs returns; any other is a short message.
     blobs: Vec<(&'static str, &'static str)>,
+    /// How long a download takes, in ten pieces.
+    slow_downloads: Option<Duration>,
     /// Email/query refuses to search headers, as a server may (RFC 8621
     /// section 4.4.1).
     no_header_search: bool,
@@ -288,6 +290,7 @@ impl Default for MockJmap {
             seen: Arc::default(),
             forget_seen: false,
             blobs: Vec::new(),
+            slow_downloads: None,
             no_header_search: false,
             refuse_updates: false,
             updates_too_fast: false,
@@ -663,6 +666,15 @@ impl MockJmap {
                 response
             );
             tokio::time::sleep(hold).await;
+            if let Some(whole) = self.slow_downloads.filter(|_| download) {
+                for piece in http.as_bytes().chunks(http.len().div_ceil(10)) {
+                    tokio::time::sleep(whole / 10).await;
+                    if stream.get_mut().write_all(piece).await.is_err() {
+                        return;
+                    }
+                }
+                continue;
+            }
             // The client may have given up on a slow answer.
             if stream.get_mut().write_all(http.as_bytes()).await.is_err() {
                 return;
@@ -6111,6 +6123,52 @@ async fn an_invitation_downloads_its_calendar() {
         .await
         .unwrap();
     assert_eq!(calendar.as_deref(), Some(INVITATION));
+    mock.task.abort();
+}
+
+/// What comes ahead of time ends after its limit, as the account's sync
+/// waits for it. Opened, the same message comes for as long as its data does
+/// (#1701).
+#[tokio::test]
+async fn issue_1701_a_slow_message_ahead_of_time_makes_way() {
+    let (_dir, ctx, config) = fixture().await;
+    let mut long = with_bodies(email("email-a", "thread-a"), "A long text", None);
+    long["bodyValues"]["10"]["isTruncated"] = json!(true);
+    let mut invitation = with_bodies(email("email-b", "thread-b"), "Join us", None);
+    invitation["attachments"] = json!([{
+        "partId": "3", "blobId": "calendar-b", "size": INVITATION.len(),
+        "type": "text/calendar", "name": "invite.ics"
+    }]);
+    let mut mock = MockJmap {
+        emails: vec![long, invitation],
+        blobs: vec![("calendar-b", INVITATION)],
+        max_objects_in_get: 500,
+        // The connection waits for one.
+        slow_downloads: Some(Duration::from_secs(2)),
+        ..MockJmap::default()
+    }
+    .start()
+    .await;
+    run_sync(&ctx, &config, &mock.connected).await.unwrap();
+    mock.connected.timeout = Duration::from_secs(1);
+    assert!(download_once(&ctx, &config, &mock.connected).await);
+    let mut asked = mock.downloads.lock().unwrap().clone();
+    asked.sort_unstable();
+    assert_eq!(asked, ["blob-email-a", "calendar-b"]);
+    for remote_id in ["email-a", "email-b"] {
+        let message = message_with(&ctx, remote_id).await;
+        assert_eq!(message.body_state, "none", "{remote_id}");
+    }
+    // They wait, and don't come ahead of time again.
+    assert!(!download_once(&ctx, &config, &mock.connected).await);
+
+    let message_id = message_with(&ctx, "email-a").await.id;
+    let mut session = Some(mock.connected);
+    fetch_body(&ctx, &config, &mut session, message_id)
+        .await
+        .unwrap();
+    let message = message_with(&ctx, "email-a").await;
+    assert_eq!(message.body_state, "cached");
     mock.task.abort();
 }
 

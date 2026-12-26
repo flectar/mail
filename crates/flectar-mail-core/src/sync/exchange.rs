@@ -37,9 +37,9 @@ use crate::models::{AccountConfig, AuthKind, DownloadPolicy, MailProtocol, now_m
 use crate::oauth::tokens::TokenProvider;
 use crate::sync::body_failures::{self, BodyFailure};
 use crate::sync::engine::{
-    FolderChecks, PauseEnd, PriorityFetchCmd, SyncCmd, SyncCtx, caught_up, check_interval,
-    note_limit, record_content_failure_details, reserve_background_body_bytes, set_state,
-    set_state_error, wait_for_turn, wait_out_pause,
+    BodyFetch, FolderChecks, PauseEnd, PriorityFetchCmd, SyncCmd, SyncCtx, caught_up,
+    check_interval, note_limit, record_content_failure_details, reserve_background_body_bytes,
+    set_state, set_state_error, wait_for_turn, wait_out_pause,
 };
 use crate::sync::ingest::{self, Delivery, Importer};
 use crate::sync::pacing;
@@ -1899,14 +1899,7 @@ pub(crate) async fn download(client: &Mailbox, ews_id: &str, size: Option<i64>) 
     Ok(raw)
 }
 
-enum BodyFetch {
-    Open,
-    Refresh,
-    Background,
-}
-
-/// Fetch the whole message and resume any rules waiting for it. Refresh
-/// also repairs a cached message whose file disappeared.
+/// Fetch the whole message and resume any rules waiting for it.
 async fn fetch_body(
     ctx: &SyncCtx,
     config: &AccountConfig,

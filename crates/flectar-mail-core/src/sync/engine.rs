@@ -240,6 +240,19 @@ pub(crate) enum PriorityFetchCmd {
     },
 }
 
+/// What a message downloads for, which says how long it may take.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum BodyFetch {
+    /// Somebody opened it, or a rule reads it. It comes for as long as its
+    /// data does (#1701).
+    Open,
+    /// As `Open`, and also when it's cached, as its file disappeared.
+    Refresh,
+    /// Ahead of time. The account's sync waits for it, so it ends after the
+    /// server timeout, however much of it came.
+    Background,
+}
+
 /// What a server search of one account found: its messages, kept here as
 /// their headers, newest first, and where the search goes on from unless it
 /// found all there is.
