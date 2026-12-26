@@ -1063,6 +1063,51 @@ async fn archiving_by_month_makes_the_mailbox_on_the_server() {
     assert_eq!(here(&ctx, "mail").await, [INBOX, PROJECT]);
 }
 
+/// Mail is archived into a mailbox that this device left out of its sync.
+/// Another device filed mail there, which the worker heard of at the time.
+/// That mail comes with the next pass.
+#[tokio::test]
+async fn archiving_into_a_mailbox_left_out_gets_the_mail_it_missed() {
+    const MONTH: &str = "month-remote";
+    let mail: [(&str, &[&str]); 2] = [("mail", &[INBOX]), ("missed", &[PROJECT])];
+    let server = MockJmap::default();
+    let made = server.made_mailboxes.clone();
+    let (_dir, ctx, config, mock) = filed(server, &mail).await;
+    let mut year = mailbox("year-remote", "2026", None);
+    year["parentId"] = json!(ARCHIVE);
+    let mut month = mailbox(MONTH, "2026-06", None);
+    month["parentId"] = json!("year-remote");
+    made.lock().unwrap().extend([year, month]);
+    let there_only = in_mailboxes(json!({}), &[MONTH])["mailboxIds"].clone();
+    mock.places.lock().unwrap().get_mut("missed").unwrap()["mailboxIds"] = there_only;
+    by_month(&ctx).await;
+    let left_out = async || {
+        let config = ctx.db.read(|conn| repo::accounts::get_config(conn, 1));
+        config.await.unwrap().unwrap().settings.unsynced_folders
+    };
+    let mut leaving = config.clone();
+    leaving.settings = ctx
+        .db
+        .read(|conn| repo::accounts::get_config(conn, 1))
+        .await
+        .unwrap()
+        .unwrap()
+        .settings;
+    let path = "Archive / 2026 / 2026-06".to_owned();
+    leaving.settings.unsynced_folders.insert(path);
+    crate::db::testutil::store_settings(&ctx.db, &leaving).await;
+
+    act(&ctx, "mail", ActionKind::Archive, (None, None)).await;
+    run_due(&ctx, &config, &mock).await;
+    assert_eq!(here(&ctx, "mail").await, [MONTH]);
+    assert!(left_out().await.is_empty());
+    check_folders(&ctx, &config, &mock.connected, &FolderChecks::default())
+        .await
+        .unwrap();
+    assert_eq!(here(&ctx, "missed").await, [MONTH]);
+    mock.task.abort();
+}
+
 #[tokio::test]
 async fn a_mailbox_by_month_the_server_refuses_leaves_the_mail_in_the_archive() {
     let server = MockJmap {
