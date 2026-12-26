@@ -89,6 +89,9 @@ pub enum CoreError {
     CardDav(String),
     #[error("not found: {0}")]
     NotFound(String),
+    /// The account with this address has no folder that archived mail goes to.
+    #[error("not found: no archive folder")]
+    NoArchive(String),
     /// The folders the mail is in, or was to go to, don't allow the action
     /// (see [`crate::repo::rights`]). Nothing changed.
     #[error("{}", .0.not_allowed())]
@@ -147,7 +150,7 @@ impl CoreError {
             CoreError::Mime(_) => "mime",
             CoreError::CalDav(_) => "caldav",
             CoreError::CardDav(_) => "carddav",
-            CoreError::NotFound(_) => "not_found",
+            CoreError::NotFound(_) | CoreError::NoArchive(_) => "not_found",
             CoreError::NotAllowed(_) => "not_allowed",
             CoreError::Offline => "offline",
             CoreError::NotConnected(error) => error.code(),

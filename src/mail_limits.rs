@@ -15,13 +15,17 @@ pub(super) fn limits(rights: RowRights) -> MailLimits {
         no_marking: !rights.mark_read,
         no_starring: !rights.set_keywords,
         deletes_for_good: false,
+        archives_nothing: false,
     }
 }
 
 /// What the windows leave out for a row, and what Delete does to it.
 pub(super) fn of(row: &MailMessage) -> MailLimits {
+    let archives_nothing = row.archives().is_none();
     MailLimits {
         deletes_for_good: row.deletes_for_good(),
+        no_archive: archives_nothing || !row.rights.archive,
+        archives_nothing,
         ..limits(row.rights)
     }
 }
@@ -54,6 +58,7 @@ pub(super) fn any_of(mut mail: impl Iterator<Item = RowRights>) -> RowRights {
 pub(super) fn show_checked(app: &AppWindow, state: &InboxState) {
     app.global::<MailLimitsUi>()
         .set_checked(state.selected_limits());
+    crate::ignored_mail::show_checked(app, state);
 }
 
 /// Leave out of a reader's window what the conversation it shows doesn't

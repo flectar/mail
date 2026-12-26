@@ -149,12 +149,18 @@ export component ComposerFromRow inherits Rectangle {
         + max(16px, account-email-probe.preferred-height);
     private property <length> option-pitch: PopupMenuSpace.touch || root.compact ? LayoutMetrics.touch-target + 2px
         : 8px + max(24px, option-probe.preferred-height);
+    // What the menu can have between its ends.
+    private property <length> menu-room: PopupMenuSpace.clear-height(1000px) - 2 * MenuMetrics.ends;
     // The addresses the menu lists: none for an account with one, and a
-    // single search row past ten.
-    private property <int> sender-rows: root.sender-names.length > 10 ? 1
+    // single search row past ten or past what fits under an account, as on a
+    // phone held sideways. Of the accounts it shows up to five.
+    private property <int> most-senders: clamp(floor((root.menu-room - root.account-pitch - 9px) / root.option-pitch), 1, 10);
+    private property <int> sender-rows: root.sender-names.length > root.most-senders ? 1
         : root.sender-names.length > 1 ? root.sender-names.length : 0;
-    private property <length> accounts-height: min(5, root.accounts.length) * root.account-pitch;
+    private property <length> accounts-height: min(min(5, root.accounts.length) * root.account-pitch,
+        max(root.account-pitch, root.menu-room - (root.sender-rows > 0 ? 9px : 0px) - root.sender-rows * root.option-pitch));
     private property <length> senders-top: MenuMetrics.ends + root.accounts-height + (root.sender-rows > 0 ? 9px : 0px);
+    private property <length> senders-end: max(52px, root.senders-top + root.sender-rows * root.option-pitch + MenuMetrics.ends);
     private property <string> sender-label: root.sender-index >= 0 && root.sender-index < root.sender-names.length
         ? root.sender-names[root.sender-index] : root.from-label;
     private property <string> signature-label: root.signature-index <= 0 || root.signature-index >= root.signature-names.length
@@ -179,7 +185,7 @@ export component ComposerFromRow inherits Rectangle {
                     : root.accounts[index].name + "  <" + root.accounts[index].email + ">";
                 root.changed(root.selected-account-id);
             }
-        } else if (root.sender-names.length > 10) {
+        } else if (root.sender-names.length > root.most-senders) {
             root.more-senders();
         } else if (index - root.accounts.length < root.sender-names.length) {
             root.sender-chosen(index - root.accounts.length);
@@ -439,9 +445,9 @@ export component ComposerFromRow inherits Rectangle {
 
     from-popup := PopupWindow {
         x: trigger.x;
-        y: trigger.y + trigger.height + 4px;
+        y: PopupMenuSpace.clear-y(trigger.y + trigger.height + 4px, self.height, root.absolute-position.y, 0px);
         width: max(trigger.width, min(410px, root.width - self.x - 12px));
-        height: max(52px, root.senders-top + root.sender-rows * root.option-pitch + MenuMetrics.ends);
+        height: PopupMenuSpace.clear-height(root.senders-end);
         close-policy: close-on-click-outside;
         forward-focus: from-list;
 
@@ -567,7 +573,7 @@ export component ComposerFromRow inherits Rectangle {
                     background: root.frame-border-color;
                 }
 
-                if root.sender-names.length > 10 : more-row := PressSurface {
+                if root.sender-names.length > root.most-senders : more-row := PressSurface {
                     property <bool> lit: root.highlighted-index == root.accounts.length || more-hit.has-hover;
 
                     pressed: more-hit.pressed;
@@ -600,7 +606,7 @@ export component ComposerFromRow inherits Rectangle {
                     }
                 }
 
-                if root.sender-names.length > 1 && root.sender-names.length <= 10 : Rectangle {
+                if root.sender-names.length > 1 && root.sender-names.length <= root.most-senders : Rectangle {
                     x: MenuMetrics.side;
                     y: root.senders-top;
                     width: parent.width - 2 * MenuMetrics.side;
@@ -656,8 +662,8 @@ export component ComposerFromRow inherits Rectangle {
     signature-popup := PopupWindow {
         width: 230px;
         x: min(root.width - self.width - 12px, signature-trigger.x);
-        y: signature-trigger.y + signature-trigger.height + 4px;
-        height: min(8, root.signature-names.length) * root.option-pitch + 2 * MenuMetrics.ends;
+        y: PopupMenuSpace.clear-y(signature-trigger.y + signature-trigger.height + 4px, self.height, root.absolute-position.y, 0px);
+        height: PopupMenuSpace.clear-height(min(8, root.signature-names.length) * root.option-pitch + 2 * MenuMetrics.ends);
         close-policy: close-on-click-outside;
         forward-focus: signature-list;
 
@@ -792,6 +798,8 @@ export component ComposerRecipients inherits Rectangle {
         + max(15px, suggestion-email-probe.preferred-height);
     callback search-contacts(string);
     callback contact-selected(int);
+    // Return in the last of the fields, with nothing typed there.
+    callback finished();
     private property <bool> show-cc: root.cc != "";
     private property <bool> show-bcc: root.bcc != "";
     // Recipients filled in for the user, such as from a mail link, always
@@ -843,6 +851,16 @@ export component ComposerRecipients inherits Rectangle {
         if has-cursor {
             root.active-recipient = 0;
             to-row.focus();
+        }
+    }
+
+    function go-on-after(field: int) {
+        if field < 1 && root.show-cc {
+            cc-row.focus();
+        } else if field < 2 && root.show-bcc {
+            bcc-row.focus();
+        } else {
+            root.finished();
         }
     }
 
@@ -921,6 +939,7 @@ export component ComposerRecipients inherits Rectangle {
                     chip-border: root.subtle-border-color;
                     suggestions-open: root.contact-menu-open;
                     edited(value) => { root.search-field(0, value); }
+                    finished => { root.go-on-after(0); }
                     move-suggestion(delta) => { root.move-contact-highlight(delta); }
                     accept-suggestion => { root.choose-highlighted-contact(); }
                     dismiss-suggestions => { root.suggestions-dismissed = true; }
@@ -930,6 +949,7 @@ export component ComposerRecipients inherits Rectangle {
                     visible: root.show-cc;
                     suggestions-open: root.contact-menu-open;
                     edited(value) => { root.search-field(1, value); }
+                    finished => { root.go-on-after(1); }
                     move-suggestion(delta) => { root.move-contact-highlight(delta); }
                     accept-suggestion => { root.choose-highlighted-contact(); }
                     dismiss-suggestions => { root.suggestions-dismissed = true; }
@@ -949,6 +969,7 @@ export component ComposerRecipients inherits Rectangle {
                     visible: root.show-bcc;
                     suggestions-open: root.contact-menu-open;
                     edited(value) => { root.search-field(2, value); }
+                    finished => { root.go-on-after(2); }
                     move-suggestion(delta) => { root.move-contact-highlight(delta); }
                     accept-suggestion => { root.choose-highlighted-contact(); }
                     dismiss-suggestions => { root.suggestions-dismissed = true; }
@@ -1009,6 +1030,8 @@ export component ComposerSubject inherits Rectangle {
     in property <color> muted-color;
     in property <color> title-color;
     out property <bool> has-cursor: subject-input.has-focus;
+    // Return, which goes on to the text.
+    callback finished();
 
     public function focus-subject() {
         subject-input.focus();
@@ -1053,5 +1076,6 @@ export component ComposerSubject inherits Rectangle {
                 font-weight: 600;
                 single-line: true;
                 vertical-alignment: center;
+                accepted => { root.finished(); }
             }
 }

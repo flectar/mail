@@ -105,7 +105,7 @@ impl Transfer {
             }
             let message = match result {
                 Ok(None) => return,
-                Err(error) => UiMessage::detail("Could not import allowed senders: {}", error),
+                Err(error) => UiMessage::failed("Could not import allowed senders: {}", error),
                 Ok(Some(Err(ImportError::TooLarge))) => {
                     UiMessage::plain("This file is too large for a list of allowed senders.")
                 }
@@ -158,7 +158,7 @@ impl Transfer {
                 Ok(true) => undo::tell(&app, UiMessage::plain("Allowed senders exported.")),
                 Err(error) => undo::tell(
                     &app,
-                    UiMessage::detail("Could not export allowed senders: {}", error),
+                    UiMessage::failed("Could not export allowed senders: {}", error),
                 ),
             }
         });

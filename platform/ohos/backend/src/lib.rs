@@ -72,7 +72,8 @@ pub fn start(
                     "system fonts registered; Han fallback families: {han_families}"
                 ));
                 if let Err(err) = app_factory() {
-                    log::error(&format!("application terminated: {err}"));
+                    log::error("application terminated");
+                    log::info_private(&err.to_string());
                 }
             }));
             if let Err(payload) = result {
@@ -81,9 +82,8 @@ pub fn start(
                     .map(|message| (*message).to_owned())
                     .or_else(|| payload.downcast_ref::<String>().cloned())
                     .unwrap_or_else(|| "non-string panic payload".to_owned());
-                log::error(&format!(
-                    "slint thread panicked: {message}; aborting to avoid a frozen window"
-                ));
+                log::error("slint thread panicked; aborting to avoid a frozen window");
+                log::info_private(&message);
                 std::process::abort();
             }
         })?;

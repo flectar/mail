@@ -7,6 +7,7 @@ import android.content.IntentSender;
 import android.content.pm.PackageInfo;
 import android.content.pm.PackageManager;
 import android.content.pm.Signature;
+import android.graphics.Color;
 import android.graphics.Insets;
 import android.net.Uri;
 import android.os.Build;
@@ -445,9 +446,15 @@ public final class FlectarActivity extends NativeActivity {
     private static native void nativeMicrosoftRedirect(String redirectUri);
 
     @Override
+    @SuppressWarnings("deprecation")
     protected void onCreate(Bundle savedInstanceState) {
         FlectarApplication.windowOpened();
         super.onCreate(savedInstanceState);
+        if (Build.VERSION.SDK_INT >= 35) {
+            // Without a color for their bar, Android colors its buttons for
+            // the light background of the theme, on a dark page too.
+            getWindow().setNavigationBarColor(Color.TRANSPARENT);
+        }
         if (savedInstanceState != null) {
             pendingDocumentRequest=savedInstanceState.getLong("pendingDocumentRequest",-1);
             pendingDocumentExport=savedInstanceState.getString("pendingDocumentExport","");

@@ -225,6 +225,11 @@ pub(crate) fn opens_in_reader_mode(message: &MailMessage) -> bool {
     message.html_part && SETTINGS.get().0 == MessageView::Reader
 }
 
+/// Every message was deleted, and new ones get their numbers.
+pub(crate) fn forget_messages() {
+    SWITCHED.take();
+}
+
 fn switched(message_id: i32) -> bool {
     SWITCHED.with_borrow(|switched| switched.contains(&message_id))
 }

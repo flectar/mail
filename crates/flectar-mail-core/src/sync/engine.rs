@@ -535,6 +535,8 @@ pub struct SyncCtx {
     pub body_failures: Arc<super::body_failures::BodyFailures>,
     /// The push connections of JMAP sign-ins, one for each.
     pub(crate) push_hubs: Arc<crate::jmap::push::PushHubs>,
+    /// The drafts that a composer or an agent's call has open.
+    pub(crate) open_drafts: Arc<crate::open_drafts::OpenDrafts>,
 }
 
 #[cfg(test)]
@@ -571,6 +573,7 @@ impl SyncCtx {
             calendars,
             body_failures: Default::default(),
             push_hubs: Default::default(),
+            open_drafts: Default::default(),
         }
     }
 }
@@ -3188,7 +3191,7 @@ async fn sync_folder(
                     &fresh_folder,
                     new,
                     notify_min_uid,
-                    NewHeaders::Insert,
+                    NewHeaders::Arrived,
                 )
                 .await?;
                 if !thread_ids.is_empty() {
@@ -4122,6 +4125,8 @@ async fn fetch_waiting_bodies(
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum NewHeaders {
     Insert,
+    /// Mail that came to the folder since sync last looked, in any folder.
+    Arrived,
     /// Mail a server search found, kept like any other, with the folder's scan
     /// position where the live sync left it: it may be past mail the sync
     /// hasn't fetched yet.
@@ -4357,9 +4362,21 @@ async fn store_headers(
                             text: None,
                             // The attachments are known with the body.
                             attachments_known: false,
+                            keywords: fh.flags.keywords.clone(),
                         },
                     )?,
-                    None => Default::default(),
+                    // A filter on the server can put it straight into another
+                    // folder.
+                    None if new_headers == NewHeaders::Arrived => crate::rules::Sorted {
+                        ignored: crate::ignored_mail::arrived(&tx, msg_id, &fh.flags.keywords)?,
+                        ..Default::default()
+                    },
+                    None => {
+                        let keywords = &fh.flags.keywords;
+                        crate::ignored_mail::note_keywords(&tx, msg_id, keywords, true)?;
+                        crate::ignored_mail::found(&tx, msg_id)?;
+                        Default::default()
+                    }
                 };
                 if !sorted.unwanted {
                     importer.learn_contacts(&tx, &parsed, &imported)?;
@@ -4368,13 +4385,13 @@ async fn store_headers(
                 // account was being followed.
                 let live = notify_min_uid.is_some_and(|min_uid| fh.uid >= min_uid);
                 if sorted.waiting {
-                    importer.hold(&tx, &imported, live)?;
+                    importer.hold(&tx, &imported, live && !sorted.ignored)?;
                 } else {
                     importer.announce(&tx, &imported, live && !sorted.silent())?;
                 }
             }
 
-            if max_uid > 0 && new_headers == NewHeaders::Insert {
+            if max_uid > 0 && matches!(new_headers, NewHeaders::Insert | NewHeaders::Arrived) {
                 repo::folders::set_last_seen_uid(&tx, folder_id, max_uid)?;
             }
             let (mut thread_ids, fresh_ids) = importer.finish(&tx)?;
@@ -4431,10 +4448,12 @@ async fn reconcile_flags(ctx: &SyncCtx, session: &mut Session, folder: &Folder) 
                     }
                     let labels_changed =
                         repo::labels::reconcile_keywords(&tx, row.id, &flags.keywords)?;
+                    let ignored_changed =
+                        crate::ignored_mail::note_keywords(&tx, row.id, &flags.keywords, true)?;
                     // Another device sent or declined the read receipt.
                     let receipt_answered =
                         flags.mdn_sent && repo::messages::mark_receipt_handled(&tx, row.id)?;
-                    if (flags_changed || labels_changed || receipt_answered)
+                    if (flags_changed || labels_changed || ignored_changed || receipt_answered)
                         && let Some(tid) = row.thread_id
                     {
                         repo::threads::recompute(&tx, tid)?;
@@ -4510,7 +4529,9 @@ async fn reconcile_mailbox(
                     if repo::actions::has_pending_for_message(&tx, id)? {
                         continue;
                     }
-                    repo::messages::delete(&tx, id)?;
+                    if !repo::messages::detach_edited_draft(&tx, id)? {
+                        repo::messages::delete(&tx, id)?;
+                    }
                     left.extend(row.message_id);
                     if let Some(tid) = row.thread_id {
                         repo::threads::recompute(&tx, tid)?;
@@ -5465,6 +5486,8 @@ async fn drain_missing_bodies(
     let mut exhausted = HashSet::new();
     let mut pass_persisted = 0u64;
     let mut pass_had_chunks = false;
+    // Held from the first body to download until this returns.
+    let mut under_way = None;
 
     // Most ticks find nothing to download, which one read tells.
     let cutoff_ms = settings_rx.borrow().mail_history.cutoff_ms_at(now_ms());
@@ -5576,6 +5599,7 @@ async fn drain_missing_bodies(
             return Ok(());
         }
         did_work = true;
+        under_way.get_or_insert_with(|| ctx.pace.start_body_download());
         pass_had_chunks = true;
         tracing::debug!(
             account_id,

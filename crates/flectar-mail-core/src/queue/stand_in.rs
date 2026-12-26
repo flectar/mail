@@ -34,6 +34,8 @@ pub(super) type Mailboxes = BTreeMap<String, (u32, Vec<Stored>)>;
 /// How a server does things.
 pub(super) struct Ways {
     pub(super) capabilities: &'static str,
+    /// The flags its mailboxes keep (PERMANENTFLAGS), if it says so.
+    pub(super) permanent: Option<&'static str>,
     /// The UIDVALIDITY of its mailboxes.
     pub(super) uid_validity: u32,
     /// It says which UIDs moved and copied messages got (COPYUID).
@@ -64,6 +66,7 @@ impl Default for Ways {
     fn default() -> Self {
         Self {
             capabilities: "IMAP4rev1 MOVE UIDPLUS",
+            permanent: None,
             uid_validity: 7,
             tells_uids: false,
             longest_command: usize::MAX,
@@ -273,8 +276,12 @@ fn respond(
             Some(mailbox) => mailbox,
         };
         *selected = name.into();
+        let permanent = ways
+            .permanent
+            .map(|flags| format!("* OK [PERMANENTFLAGS ({flags})] kept\r\n"))
+            .unwrap_or_default();
         format!(
-            "* {} EXISTS\r\n* OK [UIDVALIDITY {}] valid\r\n* OK [UIDNEXT {next}] next\r\n",
+            "{permanent}* {} EXISTS\r\n* OK [UIDVALIDITY {}] valid\r\n* OK [UIDNEXT {next}] next\r\n",
             messages.len(),
             ways.uid_validity
         )

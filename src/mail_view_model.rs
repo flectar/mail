@@ -160,6 +160,7 @@ pub(super) fn carry_selected_detail(
     summary.cc_people = std::mem::take(&mut selected_detail.cc_people);
     summary.reply_to_people = std::mem::take(&mut selected_detail.reply_to_people);
     summary.reply_to_line = selected_detail.reply_to_line.take();
+    summary.reply_list = selected_detail.reply_list.take();
     summary.attachments = std::mem::take(&mut selected_detail.attachments);
     summary.body_pending = false;
 }
@@ -973,7 +974,7 @@ pub(super) fn render_current(
             OPENING.set(Some(opening));
             let show = move || {
                 if let Err(error) = show() {
-                    eprintln!("message: {error}");
+                    tracing::warn!(%error, "a message could not be shown");
                 }
             };
             let app = app.as_weak();
@@ -1268,6 +1269,7 @@ fn show_selected(
     );
     reminder.set_open_due(display_email.reply_reminder_due);
     reminder.set_can_remind(sent_here);
+    crate::ignored_mail::show_selected(&ReaderRef::main(app), state);
     let allow_remote_images = {
         let state = state.borrow();
         state.allow_remote_images(
@@ -1282,6 +1284,7 @@ fn show_selected(
         use_wgpu,
         allow_remote_images,
     );
+    crate::reader_host::shown_again(state, &ReaderRef::main(app));
     // Messages kept open show their messages as they are now.
     let mut state = state.borrow_mut();
     if kept_messages::paint(app, &mut state) {
@@ -1911,6 +1914,7 @@ pub(super) fn make_rows<M: std::borrow::Borrow<MailMessage>>(
                 has_attachments: email.has_attachments,
                 has_replied: email.has_replied,
                 reply_due: email.reply_reminder_due,
+                ignored: crate::ignored_mail::is_ignored(email),
                 high_importance: email.high_importance,
                 message_count: i32::try_from(email.message_count)
                     .unwrap_or(i32::MAX)
@@ -3101,6 +3105,7 @@ mod tests {
             remote_image_sender: None,
             can_unsubscribe: false,
             can_block: false,
+            reply_list: None,
             in_shared_mailbox: false,
             sender_blocked: false,
             invitation: None,
@@ -3114,6 +3119,8 @@ mod tests {
             rights: Default::default(),
             in_trash: Default::default(),
             from_trash: false,
+            archivable: Default::default(),
+            archive_list: Default::default(),
         }
     }
 
@@ -3139,14 +3146,14 @@ mod tests {
             email: "edsger@example.com".into(),
         }];
         email.date_ms = 1_763_745_720_000;
-        let details = super::super::mail_render_projection::message_details(&email);
-        let rows = |model: ModelRc<slint::SharedString>| {
+        let details = super::super::mail_render_projection::message_details(&email, false, &[]);
+        let rows = |model: ModelRc<MessagePerson>| {
             (0..model.row_count())
                 .filter_map(|index| model.row_data(index))
-                .map(|row| row.to_string())
+                .map(|row| row.text.to_string())
                 .collect::<Vec<_>>()
         };
-        assert_eq!(details.from, "Ada Lovelace <ada@example.com>");
+        assert_eq!(details.from.text, "Ada Lovelace <ada@example.com>");
         assert_eq!(
             rows(details.to),
             ["Grace <grace@example.com>", "alan@example.com"]
@@ -3156,11 +3163,90 @@ mod tests {
     }
 
     #[test]
+    fn the_details_offer_to_save_everyone_but_oneself_and_a_drafts_people() {
+        use flectar_mail_core::models::Address;
+        let mut email = message(1);
+        email.sender = "Ada Lovelace".into();
+        email.address = "ada@lovelace.example".into();
+        email.to_people = vec![Address {
+            name: Some("Me".into()),
+            email: "me@home.example".into(),
+        }];
+        email.cc_people = vec![
+            Address {
+                name: Some(" Grace Hopper ".into()),
+                email: "grace@hopper.example".into(),
+            },
+            Address {
+                name: None,
+                email: "alan@turing.example".into(),
+            },
+            Address {
+                name: Some("No one".into()),
+                email: "undisclosed-recipients:".into(),
+            },
+        ];
+        let own = ["Me@Home.example".to_owned()];
+        let people = |model: ModelRc<MessagePerson>| {
+            (0..model.row_count())
+                .filter_map(|index| model.row_data(index))
+                .map(|person| {
+                    (
+                        person.name.to_string(),
+                        person.address.to_string(),
+                        person.offered,
+                    )
+                })
+                .collect::<Vec<_>>()
+        };
+        let details = super::super::mail_render_projection::message_details(&email, false, &own);
+        assert_eq!(
+            (
+                details.from.name.as_str(),
+                details.from.address.as_str(),
+                details.from.offered
+            ),
+            ("Ada Lovelace", "ada@lovelace.example", true)
+        );
+        // The user's own address isn't someone to save.
+        assert_eq!(
+            people(details.to),
+            [("Me".into(), "me@home.example".into(), false)]
+        );
+        // Nor is an address a contact can't keep. Someone with no name is
+        // known by their address alone.
+        assert_eq!(
+            people(details.cc),
+            [
+                ("Grace Hopper".into(), "grace@hopper.example".into(), true),
+                (String::new(), "alan@turing.example".into(), true),
+                ("No one".into(), "undisclosed-recipients:".into(), false),
+            ]
+        );
+        assert!(!details.from.saved);
+
+        // Mail the user sent is from them.
+        email.is_outgoing = true;
+        let details = super::super::mail_render_projection::message_details(&email, false, &own);
+        assert!(!details.from.offered);
+        assert!(
+            people(details.cc)
+                .iter()
+                .all(|(name, _, offered)| *offered || name == "No one")
+        );
+
+        // A draft offers no one.
+        let details = super::super::mail_render_projection::message_details(&email, true, &own);
+        assert!(!details.from.offered);
+        assert!(people(details.cc).iter().all(|(_, _, offered)| !offered));
+    }
+
+    #[test]
     fn the_details_say_where_replies_go_and_whether_to_warn() {
         use flectar_mail_core::models::Address;
         use flectar_mail_core::reply_to_line::ReplyToLine;
         let mut email = message(1);
-        let details = super::super::mail_render_projection::message_details(&email);
+        let details = super::super::mail_render_projection::message_details(&email, false, &[]);
         assert_eq!(details.reply_to.row_count(), 0);
         assert_eq!(details.reply_to_addresses, "");
         assert!(!details.reply_to_warning);
@@ -3178,7 +3264,7 @@ mod tests {
         // A list that asks replies to go to itself hides the line, and its
         // details still say so.
         email.reply_to_people = people.clone();
-        let details = super::super::mail_render_projection::message_details(&email);
+        let details = super::super::mail_render_projection::message_details(&email, false, &[]);
         assert_eq!(details.reply_to_addresses, "");
         assert_eq!(details.reply_to.row_count(), 2);
 
@@ -3186,7 +3272,7 @@ mod tests {
             addresses: people,
             warning: true,
         });
-        let details = super::super::mail_render_projection::message_details(&email);
+        let details = super::super::mail_render_projection::message_details(&email, false, &[]);
         assert_eq!(
             details.reply_to.row_data(0).unwrap(),
             "Billing <collect@elsewhere.test>"
@@ -3215,8 +3301,8 @@ mod tests {
             addresses: vec![reply],
             warning: false,
         });
-        let details = super::super::mail_render_projection::message_details(&email);
-        assert_eq!(details.from, "Support <help@xn--80ak6aa92e.com>");
+        let details = super::super::mail_render_projection::message_details(&email, false, &[]);
+        assert_eq!(details.from.text, "Support <help@xn--80ak6aa92e.com>");
         assert_eq!(details.reply_to.row_data(0).unwrap(), "Billing <pay@xn--pypal-4ve.com>");
         assert_eq!(details.reply_to_addresses, "pay@xn--pypal-4ve.com");
     }
@@ -3246,11 +3332,16 @@ mod tests {
         open.body_pending = false;
         open.reply_to_line = Some(line.clone());
         open.reply_to_people = line.addresses.clone();
+        open.reply_list = Some("users@lists.example".into());
         let mut old = vec![open];
         let mut refreshed = vec![message(1)];
         carry_selected_detail(&mut old, &mut refreshed, Some(1));
         assert_eq!(refreshed[0].reply_to_people, line.addresses);
         assert_eq!(refreshed[0].reply_to_line, Some(line));
+        assert_eq!(
+            refreshed[0].reply_list.as_deref(),
+            Some("users@lists.example")
+        );
     }
 
     #[test]

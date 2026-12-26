@@ -7,6 +7,7 @@ use super::{
     xml,
 };
 use crate::{
+    caldav::lies_in,
     db::{Db, repo},
     error::{CoreError, Result},
     events::{CoreEvent, EventBus},
@@ -96,26 +97,85 @@ pub async fn sync_account(
     transport: &dyn Transport,
     account_id: i64,
 ) -> Result<bool> {
-    let mut changed = push_dirty(db, transport, account_id).await?;
-    let books = db
-        .read(move |conn| repo::carddav::list_addressbooks(conn, Some(account_id)))
+    let (kept, books, uploads) = db
+        .read(move |conn| {
+            let kept = repo::carddav::get_config(conn, account_id)?
+                .map(|config| config.home_set_url)
+                .filter(|home| !home.is_empty());
+            Ok((
+                kept,
+                repo::carddav::list_addressbooks(conn, Some(account_id))?,
+                repo::carddav::pending_uploads(conn, account_id)?,
+            ))
+        })
         .await?;
-    for book in books.into_iter().filter(|book| book.enabled) {
+    // The user's own first. A book in somebody else's home set that hangs or
+    // refuses the sign-in, while the server answers otherwise, leaves out
+    // only those beside it.
+    let is_own = |url: &str| kept.as_ref().is_none_or(|home| lies_in(url, home));
+    let (own, further): (Vec<_>, Vec<_>) = books
+        .into_iter()
+        .filter(|book| book.enabled)
+        .partition(|book| is_own(&book.url));
+    let (theirs, uploads): (Vec<_>, Vec<_>) = uploads
+        .into_iter()
+        .partition(|upload| further.iter().any(|book| book.id == upload.addressbook_id));
+    let mut changed = push(db, transport, uploads).await?;
+    let mut answered = !own.is_empty();
+    for book in own {
         changed |= sync_addressbook(db, transport, book.id, &book.url).await?;
+    }
+    let mut away: Vec<String> = Vec::new();
+    let mut failure = None;
+    for book in further {
+        let beside = resolve(&book.url, "..")?;
+        if away.contains(&beside) {
+            continue;
+        }
+        let uploads = theirs
+            .iter()
+            .filter(|upload| upload.addressbook_id == book.id)
+            .cloned()
+            .collect();
+        let synced = async {
+            let pushed = push(db, transport, uploads).await?;
+            Ok(pushed | sync_addressbook(db, transport, book.id, &book.url).await?)
+        }
+        .await;
+        match synced {
+            Ok(synced) => {
+                changed |= synced;
+                answered = true;
+            }
+            Err(error @ (CoreError::NeedsReauth | CoreError::Offline)) if answered => {
+                tracing::warn!(book_id = book.id, %error, "address book left out");
+                let name = book.display_name.unwrap_or_default();
+                failure.get_or_insert_with(|| super::err(format!("{name}: {error}")));
+                away.push(beside);
+            }
+            Err(error) => return Err(error),
+        }
     }
     if changed {
         bus.emit(CoreEvent::ContactsUpdated { account_id });
     }
-    Ok(changed)
+    failure.map_or(Ok(changed), Err)
 }
 
-/// Upload local changes. Google takes new contacts by POST to the address
-/// book's add-member URL (RFC 5995): a PUT lands at another address under
-/// another UID, which the next sync would bring back as a second contact.
+/// Send the local changes that wait up.
+#[cfg(test)]
 async fn push_dirty(db: &Db, transport: &dyn Transport, account_id: i64) -> Result<bool> {
-    let objects = db
+    let uploads = db
         .read(move |conn| repo::carddav::pending_uploads(conn, account_id))
         .await?;
+    push(db, transport, uploads).await
+}
+
+async fn push(
+    db: &Db,
+    transport: &dyn Transport,
+    objects: Vec<repo::carddav::PendingUpload>,
+) -> Result<bool> {
     let changed = !objects.is_empty();
     // Where each address book takes new contacts, asked once a run.
     let mut add_members = HashMap::<i64, Option<String>>::new();

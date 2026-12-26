@@ -1402,7 +1402,7 @@ mod switch {
             .calendar_db
             .write(move |conn| {
                 connection.id = repo::caldav::insert_connection(conn, &connection)?;
-                crate::store_discovered_calendars(conn, &connection, &found)?;
+                crate::store_discovered_calendars(conn, &connection, &found, &[])?;
                 Ok(connection.id)
             })
             .await

@@ -55,7 +55,7 @@ pub fn error(message: &str) {
 }
 
 /// Log text the app doesn't control at info level to hilog only. It may name
-/// the user's files, so a release build shows it as `<private>`.
+/// the user's files or accounts, so a release build shows it as `<private>`.
 pub fn info_private(message: &str) {
     write(LOG_INFO, PRIVATE_FORMAT, message);
 }

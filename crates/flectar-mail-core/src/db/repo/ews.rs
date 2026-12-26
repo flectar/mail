@@ -532,6 +532,8 @@ pub struct KeptMessage {
     pub is_starred: bool,
     pub is_draft: bool,
     pub graph_draft_key: Option<String>,
+    /// It is a draft written on this device.
+    pub edited_here: bool,
     pub has_attachments: bool,
     /// What the server said the message takes, attachments included.
     pub size: Option<i64>,
@@ -541,7 +543,9 @@ pub fn message(conn: &Connection, account_id: i64, ews_id: &str) -> Result<Optio
     Ok(conn
         .prepare_cached(
             "SELECT id, folder_id, thread_id, raw_path, subject, is_read, is_starred, is_draft,
-                    has_attachments, size, graph_draft_key
+                    has_attachments, size, graph_draft_key,
+                    is_draft = 1 AND EXISTS (SELECT 1 FROM drafts_meta d
+                                             WHERE d.message_id = messages.id)
              FROM messages WHERE account_id = ?1 AND ews_id = ?2",
         )?
         .query_row(params![account_id, ews_id], |row| {
@@ -557,6 +561,7 @@ pub fn message(conn: &Connection, account_id: i64, ews_id: &str) -> Result<Optio
                 has_attachments: row.get(8)?,
                 size: row.get(9)?,
                 graph_draft_key: row.get(10)?,
+                edited_here: row.get(11)?,
             })
         })
         .optional()?)
@@ -612,13 +617,16 @@ pub fn set_read(conn: &Connection, message: &KeptMessage, is_read: bool) -> Resu
 }
 
 /// A server draft edited on this device has a drafts_meta row. If Outlook
-/// changes or deletes its copy, leave the user's work as a local draft.
+/// changes or deletes its copy, leave the user's work as a local draft, unless
+/// it was thrown away.
 fn detach_edited_draft(conn: &Connection, id: i64) -> Result<bool> {
     Ok(conn
         .prepare_cached(
             "UPDATE messages SET ews_id = NULL, graph_draft_key = NULL, ews_unlisted = 0
-         WHERE id = ?1 AND is_draft = 1 AND graph_draft_key IS NOT NULL
-           AND EXISTS (SELECT 1 FROM drafts_meta WHERE message_id = ?1)",
+         WHERE id = ?1 AND is_draft = 1 AND ews_id IS NOT NULL
+           AND EXISTS (SELECT 1 FROM drafts_meta WHERE message_id = ?1)
+           AND NOT EXISTS (SELECT 1 FROM folders f
+                           WHERE f.id = messages.folder_id AND f.role = 'trash')",
         )?
         .execute([id])?
         == 1)

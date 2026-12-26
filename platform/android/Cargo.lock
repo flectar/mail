@@ -2172,7 +2172,6 @@ dependencies = [
  "slint",
  "tokio",
  "tracing",
- "tracing-subscriber",
  "url",
 ]
 
