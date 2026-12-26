@@ -1582,8 +1582,11 @@ pub struct Core {
     /// there is one at most.
     removing_account: Arc<std::sync::Mutex<Option<i64>>>,
     /// Held while what is left of a removed account is deleted, so that no
-    /// two do it for one number. It may be held while the keyring asks the
-    /// user, so nothing else waits for it.
+    /// two do it for one number. Adding and removing a server for large files
+    /// wait for it too: a new server may get the number of one that is gone,
+    /// whose password may be on its way out, and a removed one leaves a
+    /// password to delete. It may be held while the keyring asks the user, so
+    /// nothing the window's thread waits for may wait for it.
     removal_cleanup_lock: Arc<tokio::sync::Mutex<()>>,
     /// Wakes the loop that copies and moves mail to other accounts.
     transfers: Arc<tokio::sync::Notify>,

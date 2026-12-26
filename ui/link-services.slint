@@ -28,6 +28,8 @@ export global LinkServices {
     in property <string> state: "idle";
     // The account whose storage is being turned on in the browser, or 0.
     in property <int> authorizing: 0;
+    // The service that's being removed, or 0.
+    in property <int> removing: 0;
     in property <string> error: "";
     // How long links work: 7, 14, 30 or 90 days, or as long as the file is kept.
     in-out property <int> expiry-index: 2;
@@ -124,6 +126,7 @@ export component LargeFilesCard inherits Rectangle {
                 width: max(80px, self.content-width);
                 text: @tr("Remove");
                 accessible-label: @tr("Remove {} ({})", service.name, service.detail);
+                enabled: LinkServices.removing != service.id;
                 clicked => { LinkServices.remove(service.id); }
             }
             if service.id == 0 && LinkServices.authorizing != service.account-id : Button {
