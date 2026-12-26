@@ -321,8 +321,9 @@ fn an_address_comes_from_the_text_when_there_is_none_without_it() {
 
 #[test]
 fn a_field_read_again_ends_where_it_ended() {
-    let raw = b"Subject: \x1b$B@A5a=q\r\nFrom: first@example.com\r\n\
-                From: second@example.org\r\n\
+    // Of two senders the last one counts, unless the subject took its line.
+    let raw = b"From: second@example.org\r\nSubject: \x1b$B@A5a=q\r\n\
+                From: first@example.com\r\n\
                 Content-Type: text/plain; charset=iso-2022-jp\r\n\r\nHello";
     let named = TextEncoding::named("iso-2022-jp");
     for headers in [
