@@ -428,6 +428,8 @@ impl Actions {
         };
         let ui = app.global::<SyncUi>();
         let adding = ui.get_dialog() == "invite";
+        let attempt = self.controller.attempt.get();
+        let began = ui.get_pairing_stage();
         let texts = ScanTexts {
             hint: ui.get_scan_hint().into(),
             close: ui.get_scan_close().into(),
@@ -439,37 +441,46 @@ impl Actions {
         let actions = self.clone();
         self.run(
             async move { Ok(scan.await) },
-            move |ui, controller, result| match result.unwrap_or(Ok(None)) {
-                Ok(Some(code)) if is_pairing_code(&code) => {
-                    if adding {
-                        actions.answer_code(code);
-                    } else {
-                        actions.join_scanned(code);
-                    }
+            move |ui, controller, result| {
+                // The dialog can go on while a picture is searched: it was
+                // cancelled, or another device used the code it shows. That
+                // code only running out doesn't end the scan.
+                let stage = ui.get_pairing_stage();
+                if controller.attempt.get() != attempt || (stage != began && stage != "expired") {
+                    return;
                 }
-                // Closing the scanner keeps Add a device's own code, and
-                // leaves Connect this device, which had only the scanner.
-                Ok(None) => {
-                    if !adding {
-                        ui.set_dialog("".into());
-                    }
-                }
-                outcome => {
-                    if let (Some(pairing), Some(core)) =
-                        (controller.end_attempt(ui), actions.core())
-                    {
-                        core.device_sync_cancel_pairing(pairing);
-                    }
-                    let stage = match outcome {
-                        Err(ScanError::CameraDenied) => "camera",
-                        Err(ScanError::NoCode) => "no-code",
-                        Err(ScanError::Unavailable(reason)) => {
-                            tracing::warn!(%reason, "the QR code scanner didn't start");
-                            "scanner"
+                match result.unwrap_or(Ok(None)) {
+                    Ok(Some(code)) if is_pairing_code(&code) => {
+                        if adding {
+                            actions.answer_code(code);
+                        } else {
+                            actions.join_scanned(code);
                         }
-                        _ => "not-found",
-                    };
-                    ui.set_pairing_stage(stage.into());
+                    }
+                    // Closing the scanner keeps Add a device's own code, and
+                    // leaves Connect this device, which had only the scanner.
+                    Ok(None) => {
+                        if !adding {
+                            ui.set_dialog("".into());
+                        }
+                    }
+                    outcome => {
+                        if let (Some(pairing), Some(core)) =
+                            (controller.end_attempt(ui), actions.core())
+                        {
+                            core.device_sync_cancel_pairing(pairing);
+                        }
+                        let stage = match outcome {
+                            Err(ScanError::CameraDenied) => "camera",
+                            Err(ScanError::NoCode) => "no-code",
+                            Err(ScanError::Unavailable(reason)) => {
+                                tracing::warn!(%reason, "the QR code scanner didn't start");
+                                "scanner"
+                            }
+                            _ => "not-found",
+                        };
+                        ui.set_pairing_stage(stage.into());
+                    }
                 }
             },
         );
@@ -1277,6 +1288,185 @@ fn reload_accounts(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::mail_window_tests::{Event, Headless, WithEvents};
+    use flectar_mail_core::accounts::credentials::DevelopmentFileCredentialStore;
+    use slint::platform::software_renderer::{MinimalSoftwareWindow, RepaintBufferType};
+    use std::sync::{Mutex, mpsc};
+
+    /// Starts like a pairing code and holds none, so the dialog says at once
+    /// that it doesn't work.
+    const SCANNED: &str = "flectar-mail-sync:pair?";
+
+    /// A scanner that finds what the test says, when it says so.
+    #[derive(Default)]
+    struct StandIn(Mutex<Option<tokio::sync::oneshot::Sender<ScanResult>>>);
+
+    impl QrScannerHost for StandIn {
+        fn available(&self) -> bool {
+            true
+        }
+
+        fn scan(&self, _: ScanTexts) -> ScanFuture {
+            let (sender, receiver) = tokio::sync::oneshot::channel();
+            *self.0.lock().unwrap() = Some(sender);
+            Box::pin(async move { receiver.await.unwrap() })
+        }
+    }
+
+    /// The pairing dialogs' actions with a window and a core of their own.
+    struct Pairing {
+        app: AppWindow,
+        actions: Actions,
+        scanner: Arc<StandIn>,
+        events: mpsc::Receiver<Event>,
+        runtime: tokio::runtime::Runtime,
+        _dir: tempfile::TempDir,
+    }
+
+    impl Pairing {
+        fn new() -> Self {
+            let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
+            let (sender, events) = mpsc::channel();
+            slint::platform::set_platform(Box::new(WithEvents(Headless(window), sender))).unwrap();
+            let app = AppWindow::new().unwrap();
+            let runtime = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .unwrap();
+            let dir = tempfile::tempdir().unwrap();
+            let core = runtime
+                .block_on(CoreMailSource::start(
+                    flectar_mail_core::config::Paths::for_tests(dir.path()),
+                    Arc::new(DevelopmentFileCredentialStore::new(
+                        dir.path().join("credentials.json"),
+                    )),
+                    Arc::new(flectar_mail_core::oauth::redirect::LoopbackRedirectBroker::default()),
+                ))
+                .unwrap();
+            let (favicons, _) = bounded_ui_channel();
+            let (avatars, _) = bounded_ui_channel();
+            let mut state = InboxState::empty(
+                None,
+                UiSender::new(favicons, UiWake::new(app.as_weak(), |_| {})),
+                None,
+                UiSender::new(avatars, UiWake::new(app.as_weak(), |_| {})),
+                false,
+                false,
+                WarmStartCacheWriter::spawn(runtime.handle(), dir.path().join("warm.json")),
+            );
+            state.core = Some(core);
+            let scanner = Arc::new(StandIn::default());
+            let actions = Actions {
+                app: app.as_weak(),
+                state: Rc::new(RefCell::new(state)),
+                runtime: runtime.handle().clone(),
+                controller: Rc::default(),
+                urls: ExternalUrlOpener::default(),
+                documents: documents::default_provider(),
+                temp_dir: dir.path().into(),
+                scanner: Some(scanner.clone()),
+            };
+            Self {
+                app,
+                actions,
+                scanner,
+                events,
+                runtime,
+                _dir: dir,
+            }
+        }
+
+        fn ui(&self) -> SyncUi<'_> {
+            self.app.global::<SyncUi>()
+        }
+
+        /// `dialog` at `stage` of the pairing `number`.
+        fn show(&self, dialog: &str, stage: &str, number: Option<u64>) {
+            self.ui().set_dialog(dialog.into());
+            self.actions.controller.start_attempt(&self.ui(), stage);
+            self.actions.controller.pairing.set(number);
+        }
+
+        /// The scan ends with `result`, and the dialog does what follows.
+        fn scanned(&self, result: ScanResult) {
+            let sender = self.scanner.0.lock().unwrap().take().unwrap();
+            sender.send(result).unwrap();
+            for _ in 0..1_000 {
+                self.runtime
+                    .block_on(async { tokio::time::sleep(Duration::from_millis(5)).await });
+                while let Ok(event) = self.events.try_recv() {
+                    event();
+                }
+                if !self.ui().get_busy() {
+                    return;
+                }
+            }
+            panic!("the dialog still waits");
+        }
+
+        /// The dialog, its stage and its pairing.
+        fn shown(&self) -> (String, String, Option<u64>) {
+            let ui = self.ui();
+            (
+                ui.get_dialog().into(),
+                ui.get_pairing_stage().into(),
+                self.actions.controller.pairing.get(),
+            )
+        }
+    }
+
+    fn found() -> ScanResult {
+        Ok(Some(SCANNED.into()))
+    }
+
+    #[test]
+    fn a_code_found_after_cancel_connects_nothing() {
+        let pairing = Pairing::new();
+        pairing.show("join", "", None);
+        pairing.actions.scan();
+        pairing.ui().set_dialog("".into());
+        pairing.actions.cancel_pairing();
+        pairing.scanned(found());
+        assert_eq!(pairing.shown(), ("".into(), "".into(), None));
+
+        // Without Cancel the same code gets an answer.
+        pairing.show("join", "", None);
+        pairing.actions.scan();
+        pairing.scanned(found());
+        assert_eq!(pairing.shown(), ("join".into(), "not-found".into(), None));
+    }
+
+    #[test]
+    fn a_scan_leaves_the_pairing_that_came_after_it() {
+        let pairing = Pairing::new();
+        for result in [Err(ScanError::NoCode), Ok(None), found()] {
+            // Use a code, while the picture is searched.
+            pairing.show("invite", "code", Some(1));
+            pairing.actions.scan();
+            pairing.show("invite", "code", Some(2));
+            pairing.scanned(result.clone());
+            let code = ("invite".into(), "code".into(), Some(2));
+            assert_eq!(pairing.shown(), code, "{result:?}");
+
+            // Another device used the code the dialog shows.
+            pairing.show("invite", "code", Some(3));
+            pairing.actions.scan();
+            show_step(&pairing.ui(), PairingEvent::Request { words: Vec::new() });
+            pairing.scanned(result.clone());
+            let request = ("invite".into(), "request".into(), Some(3));
+            assert_eq!(pairing.shown(), request, "{result:?}");
+        }
+    }
+
+    #[test]
+    fn a_shown_code_that_runs_out_leaves_the_scan() {
+        let pairing = Pairing::new();
+        pairing.show("invite", "code", Some(1));
+        pairing.actions.scan();
+        show_step(&pairing.ui(), PairingEvent::Expired);
+        pairing.scanned(found());
+        assert_eq!(pairing.shown(), ("invite".into(), "failed".into(), None));
+    }
 
     #[test]
     fn a_new_recovery_code_is_offered_under_a_name_of_its_own() {

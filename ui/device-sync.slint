@@ -1419,6 +1419,7 @@ export component InviteDeviceDialog inherits SyncModal {
             horizontal-stretch: 1;
             height: LayoutMetrics.small-control-height;
             text: @tr("Scan QR code");
+            enabled: !SyncUi.busy;
             clicked => {
                 root.with-code = false;
                 SyncUi.scan();
@@ -1467,6 +1468,7 @@ export component InviteDeviceDialog inherits SyncModal {
             width: max(130px, self.content-width);
             height: invite-answers.row-height;
             text: @tr("Scan QR code");
+            enabled: !SyncUi.busy;
             clicked => {
                 root.with-code = false;
                 SyncUi.scan();
