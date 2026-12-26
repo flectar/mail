@@ -4924,6 +4924,7 @@ async fn an_imap_account_checks_as_often_as_it_should_in_an_outage() {
     let server = crate::sync::outage::Outage::start().await;
     let (_dir, ctx, mut config, _) = deleted_mail_context(server.port).await;
     config.settings.check_interval = crate::models::CheckInterval::Minutes(1);
+    crate::db::testutil::store_settings(&ctx.db, &config).await;
     let (_tx, actor) = spawn_actor(&ctx, &config);
     server.is_tried_each_minute(&ctx.db).await;
     actor.abort();

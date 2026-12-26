@@ -1369,6 +1369,7 @@ async fn a_pass_uses_the_stored_choice_of_folders() {
         body_rx,
         settings_rx,
         FolderChecks::default(),
+        mpsc::channel(1).0.downgrade(),
     );
     tokio::time::timeout(std::time::Duration::from_secs(20), async {
         while fixture.messages().await != [kept("Projects", "Plans", false, false)] {
@@ -1491,6 +1492,7 @@ async fn an_exchange_account_is_back_soon_after_its_server() {
     let server = crate::sync::outage::Outage::start().await;
     let fixture = fixture(&Mailbox::new()).await;
     let config = at_port(&fixture.config, server.port);
+    crate::db::testutil::store_settings(&fixture.ctx.db, &config).await;
     let (commands, rx) = mpsc::channel(8);
     let (_bodies, body_rx) = mpsc::channel(8);
     let (_settings, settings_rx) = watch::channel(config.settings.clone());
@@ -1518,6 +1520,7 @@ async fn an_exchange_account_tries_once_the_network_is_back() {
     let server = crate::sync::outage::Outage::start().await;
     let fixture = fixture(&Mailbox::new()).await;
     let config = at_port(&fixture.config, server.port);
+    crate::db::testutil::store_settings(&fixture.ctx.db, &config).await;
     let (commands, rx) = mpsc::channel(8);
     let (_bodies, body_rx) = mpsc::channel(8);
     let (_settings, settings_rx) = watch::channel(config.settings.clone());
@@ -1552,10 +1555,11 @@ struct Worker {
 }
 
 impl Worker {
-    fn start(fixture: &Fixture) -> Self {
+    async fn start(fixture: &Fixture) -> Self {
         let mut config = fixture.config.clone();
         config.settings.push = false;
         config.settings.check_interval = CheckInterval::Manual;
+        crate::db::testutil::store_settings(&fixture.ctx.db, &config).await;
         let (commands, rx) = mpsc::channel(32);
         let (_bodies, body_rx) = mpsc::channel(8);
         let (_settings, settings_rx) = watch::channel(config.settings.clone());
@@ -1644,7 +1648,7 @@ async fn only_a_server_that_is_there_uses_up_the_tries_of_a_change() {
     mailbox.go_away_for(&everything);
     tokio::time::pause();
     let mut events = fixture.ctx.bus.subscribe();
-    let worker = Worker::start(&fixture);
+    let worker = Worker::start(&fixture).await;
     for _ in 0..12 {
         at_this_moment(a_pass(&mut events, false)).await;
         at_this_moment(all_due(&fixture)).await;
@@ -1661,7 +1665,7 @@ async fn only_a_server_that_is_there_uses_up_the_tries_of_a_change() {
     // Now it is there, and fails over the move alone.
     mailbox.go_away_for(&["MoveItem"]);
     fixture.act(second, ActionKind::Star, None).await;
-    let worker = Worker::start(&fixture);
+    let worker = Worker::start(&fixture).await;
     let tries = async || {
         let read = fixture.ctx.db.read(move |conn| {
             Ok(conn.query_row(
@@ -1709,7 +1713,7 @@ async fn a_change_behind_one_without_an_answer_goes_at_once() {
     let marked = fixture.message_id("m-1").await.unwrap();
     let moved = fixture.message_id("m-2").await.unwrap();
     let mut events = fixture.ctx.bus.subscribe();
-    let worker = Worker::start(&fixture);
+    let worker = Worker::start(&fixture).await;
     let first_pass = tokio::time::timeout(A_LONG_TIME, a_pass(&mut events, true));
     first_pass.await.expect("the first pass");
 
@@ -1749,7 +1753,7 @@ async fn changes_without_an_answer_bring_no_pass_after_pass() {
     }
     mailbox.go_away_for(&["UpdateItem", "MoveItem"]);
     let mut events = fixture.ctx.bus.subscribe();
-    let _worker = Worker::start(&fixture);
+    let _worker = Worker::start(&fixture).await;
     let pass = tokio::time::timeout(A_LONG_TIME, a_pass(&mut events, true));
     pass.await.expect("the pass");
     // Time for another, should it follow.
@@ -1774,6 +1778,7 @@ async fn a_pass_widened_to_every_folder_stays_so_after_a_wait() {
 
     let mut config = fixture.config.clone();
     config.settings.check_interval = CheckInterval::Manual;
+    crate::db::testutil::store_settings(&fixture.ctx.db, &config).await;
     let (commands, rx) = mpsc::channel(32);
     let (_settings, settings_rx) = watch::channel(config.settings.clone());
     let (wake, woken) = mpsc::channel(1);
