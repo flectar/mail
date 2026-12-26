@@ -15,6 +15,11 @@ const TRIES: u32 = 3;
 /// The longest wait between those tries. A server that asks for a longer one
 /// counts as out of reach.
 const LONGEST_WAIT: Duration = Duration::from_secs(5 * 60);
+/// The longest file name most file systems take, in bytes.
+const NAME_BYTES: usize = 255;
+/// The longest one in a folder that eCryptfs encrypts, as some network drives
+/// do.
+const SHORT_NAME_BYTES: usize = 143;
 
 /// What [`Core::save_messages`](crate::Core::save_messages) did.
 #[derive(Debug, Default)]
@@ -181,23 +186,39 @@ fn out_of_reach(error: &CoreError) -> bool {
 }
 
 /// The names of the files of one run.
-#[derive(Default)]
 struct FileNames {
+    /// The most bytes the folder takes in a name.
+    longest: usize,
     /// In lower case, as Windows and macOS mostly don't tell them apart.
     taken: HashSet<String>,
     /// The number to try next for each name that was asked for.
     next: HashMap<String, u32>,
 }
 
+impl Default for FileNames {
+    fn default() -> Self {
+        Self {
+            longest: NAME_BYTES,
+            taken: HashSet::new(),
+            next: HashMap::new(),
+        }
+    }
+}
+
 impl FileNames {
     /// Writes `raw` to a new file in `folder` called `name`, or `name (2)`
-    /// and so on where that's taken, and returns where it is.
+    /// and so on where that's taken, and returns where it is. A name too long
+    /// for the folder is cut.
     async fn save(&mut self, folder: &Path, name: &str, raw: &[u8]) -> Result<PathBuf> {
         let next = self.next.entry(name.to_lowercase()).or_insert(1);
         loop {
-            let numbered = numbered(name, *next);
-            *next += 1;
+            let numbered = numbered(name, *next, self.longest);
             let path = folder.join(&numbered);
+            if self.longest > SHORT_NAME_BYTES && too_long(&path) {
+                self.longest = SHORT_NAME_BYTES;
+                continue;
+            }
+            *next += 1;
             if self.taken.contains(&numbered.to_lowercase()) || exists(&path) {
                 continue;
             }
@@ -222,11 +243,50 @@ fn exists(path: &Path) -> bool {
     std::fs::symlink_metadata(path).is_ok()
 }
 
-/// `name` with `number` before its extension, but for the first.
-fn numbered(name: &str, number: u32) -> String {
-    match name.rsplit_once('.') {
-        _ if number < 2 => name.to_owned(),
-        Some((stem, extension)) => format!("{stem} ({number}).{extension}"),
-        None => format!("{name} ({number})"),
+/// Whether the folder takes no name as long as that of `path`.
+fn too_long(path: &Path) -> bool {
+    std::fs::symlink_metadata(path)
+        .is_err_and(|error| error.kind() == std::io::ErrorKind::InvalidFilename)
+}
+
+/// `name` with `number` before its extension, but for the first, in no more
+/// than `longest` bytes.
+fn numbered(name: &str, number: u32, longest: usize) -> String {
+    let (stem, extension) = name.rsplit_once('.').unwrap_or((name, ""));
+    let mut end = String::new();
+    if number > 1 {
+        end = format!(" ({number})");
+    }
+    if stem.len() < name.len() {
+        end = format!("{end}.{extension}");
+    }
+    let room = longest.saturating_sub(end.len());
+    let stem = if stem.len() > room {
+        stem[..stem.floor_char_boundary(room)].trim_end()
+    } else {
+        stem
+    };
+    format!("{stem}{end}")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_long_name_is_cut_before_its_number_and_extension() {
+        let name = format!("{}.eml", "\u{4fe1}".repeat(200));
+        for (number, longest, letters, end) in [
+            (1, NAME_BYTES, 83, ".eml"),
+            (2, NAME_BYTES, 82, " (2).eml"),
+            (12, SHORT_NAME_BYTES, 44, " (12).eml"),
+        ] {
+            let cut = numbered(&name, number, longest);
+            assert_eq!(cut, format!("{}{end}", "\u{4fe1}".repeat(letters)));
+            assert!(cut.len() <= longest);
+        }
+        assert_eq!(numbered("Trip.eml", 1, NAME_BYTES), "Trip.eml");
+        assert_eq!(numbered("Trip.eml", 2, NAME_BYTES), "Trip (2).eml");
+        assert_eq!(numbered("Trip", 2, NAME_BYTES), "Trip (2)");
     }
 }

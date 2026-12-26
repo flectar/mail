@@ -878,6 +878,32 @@ async fn a_folder_that_takes_no_files_ends_the_save() {
     assert!(saved.missing.is_empty(), "the next one was still tried");
 }
 
+/// A name of 200 Chinese letters is longer than file systems take, with a
+/// number behind it even more so.
+#[tokio::test]
+async fn messages_with_long_names_are_all_saved() {
+    let accounts = accounts(tempfile::tempdir().unwrap()).await;
+    let receipt = accounts.message(accounts.pop3, "Receipt").await.unwrap();
+    let itinerary = accounts.message(accounts.pop3, "Itinerary").await.unwrap();
+    let folder = tempfile::tempdir().unwrap();
+    let long = format!("{}.eml", "\u{4fe1}".repeat(200));
+
+    let messages = vec![
+        (receipt, long.clone()),
+        (itinerary, long),
+        (receipt, "Receipt.eml".into()),
+    ];
+    let never = std::future::pending();
+    let saved = accounts
+        .core
+        .save_messages(messages, folder.path(), never)
+        .await;
+
+    assert!(saved.stopped.is_none(), "{:?}", saved.stopped);
+    assert_eq!(saved.files.len(), 3);
+    assert_eq!(names_in(folder.path()).len(), 3);
+}
+
 /// The mail of the POP3 account as if it were on the IMAP server at `port`,
 /// with no copy of `messages` on this device: they have the UIDs 1, 2 and so
 /// on there. The connection isn't encrypted, or its end would be the
