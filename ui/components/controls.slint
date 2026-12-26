@@ -749,6 +749,13 @@ export component LineEdit inherits Rectangle {
     select-all => { editor.select-all(); }
     copy => { editor.copy(); }
 
+    // Typing goes on after text the field was given, such as the letter a search
+    // began with.
+    public function move-caret-to-end() {
+        // Offsets past the end of the text land at its end.
+        editor.set-selection-offsets(2147483647, 2147483647);
+    }
+
     if editor.has-focus && root.enabled : FocusRing {
         field: true;
         radius: root.border-radius;

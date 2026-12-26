@@ -15,6 +15,11 @@ pub(crate) struct DragOpenedRows {
 }
 
 impl DragOpenedRows {
+    /// Mail from the list is being dragged, so rows it opens may still close.
+    pub(crate) fn dragging(&self) -> bool {
+        self.dragging
+    }
+
     /// Mail from the list starts being dragged. Rows an earlier drag opened
     /// stay as they are, even if that drag's end never came.
     pub(crate) fn start(&mut self) {

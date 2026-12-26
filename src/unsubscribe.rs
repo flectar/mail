@@ -311,7 +311,9 @@ impl Controller {
                     crate::undo::gesture(reader.app(), action_ids, batch);
                 }
                 Ok(Acted::Done { .. }) => {}
-                Ok(Acted::NotAllowed) => crate::undo::not_allowed(reader.app()),
+                Ok(acted @ (Acted::NotAllowed | Acted::NoArchive(_))) => {
+                    crate::undo::tell_refusals(reader.app(), &acted)
+                }
                 Err(error) => reader
                     .app()
                     .set_render_status(UiMessage::detail("Message action failed: {}", error)),
