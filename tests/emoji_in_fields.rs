@@ -14,6 +14,7 @@ use slint::platform::{
 use slint::{ComponentHandle, Rgb8Pixel};
 use std::{ops::ControlFlow, path::Path, process::Command, rc::Rc};
 
+#[allow(dead_code)]
 #[path = "../src/emoji_font.rs"]
 mod emoji_font;
 
