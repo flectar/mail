@@ -41,7 +41,7 @@ impl Core {
             failed.retain(|_, until| *until > now);
             match self.next_prefetch(&failed).await {
                 Ok(Some((attachment_id, account_id))) => {
-                    if let Err(error) = self.get_attachment(attachment_id).await {
+                    if let Err(error) = self.attachment_ahead(attachment_id, account_id).await {
                         tracing::debug!(attachment_id, %error, "an attachment didn't download ahead of time");
                         failed.insert(attachment_id, now + RETRY_AFTER_MS);
                         // The server refused the account's sign-in: its other
@@ -92,6 +92,28 @@ impl Core {
                 },
             }
         }
+    }
+
+    /// Downloads an attachment that nobody asked for. A JMAP server's keeps
+    /// coming for as long as its data does, and what somebody opens waits
+    /// behind it, so here it has the account's server timeout in all (#1701).
+    pub(crate) async fn attachment_ahead(&self, attachment_id: i64, account_id: i64) -> Result<()> {
+        let config = self
+            .db
+            .read(move |conn| repo::accounts::get_config(conn, account_id))
+            .await?;
+        let limit = config
+            .filter(|config| config.mail_protocol == MailProtocol::Jmap)
+            .map(|config| config.settings.connection.server_timeout());
+        let download = self.get_attachment(attachment_id);
+        match limit {
+            // Its worker stops the download once nobody waits for it.
+            Some(limit) => tokio::time::timeout(limit, download).await.map_err(|_| {
+                CoreError::Network("the attachment took too long ahead of time".into())
+            })?,
+            None => download.await,
+        }?;
+        Ok(())
     }
 
     /// The attachment to download next, and its account: of the accounts set
