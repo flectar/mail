@@ -33,6 +33,7 @@ pub use browser::ExternalUrlOpener;
 mod calendar;
 mod calendar_editor;
 mod calendar_editor_times;
+mod calendar_files;
 mod calendar_form;
 mod calendar_layout;
 mod calendars;
@@ -8475,6 +8476,13 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
         &app,
         &state,
         &contact_state,
+        &runtime,
+        &platform.documents,
+        platform.paths.temp_dir(),
+    );
+    calendar_files::install(
+        &app,
+        &state,
         &runtime,
         &platform.documents,
         platform.paths.temp_dir(),

@@ -38,6 +38,8 @@ pub(crate) enum Check {
     Due,
     /// A connection that failed is to be tried again.
     Again,
+    /// A connection has more to send than went at once.
+    More,
 }
 
 /// Why a task was nudged, as a nudge itself doesn't say: several that come
@@ -197,7 +199,7 @@ impl ServerWait {
         }
         let waits = |next: Next| next.at > now;
         match check {
-            Check::Asked | Check::Woken => self.next.is_some_and(waits),
+            Check::Asked | Check::Woken | Check::More => self.next.is_some_and(waits),
             Check::Due | Check::Returned => {
                 self.next.is_some_and(|next| next.limited && waits(next))
             }

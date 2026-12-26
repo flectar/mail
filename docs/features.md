@@ -1178,6 +1178,20 @@ of week** in Settings → General → System.
 
 In the week view, a line across today shows the current time.
 
+**Import events…** in the calendar's **⋯** menu takes in the events of a
+calendar file (`.ics`), as other calendars export them, up to 32 MB. Before
+anything is added, it says how many events the file has and how many can't be
+read. Choose the calendar they go to, or keep them on this device. Events the
+calendar already has stay as they are, and guests are left out, so no server
+invites anyone. Outlook can't take a series with moved or deleted dates as a
+new event, so such a series stays on this device. **Undo** takes the whole
+import back.
+
+**Export a calendar…** saves the events of one calendar, or those only on this
+device, to such a file, without cancelled events and invitations that wait for
+an answer. This device has an Outlook calendar's events from about 3 months
+before you added it to about a year ahead.
+
 **Create event…** in a message's **More** menu opens the event editor with the
 message's subject as the title, the sender and the other people it went to as
 attendees, and what the sender wrote, without the messages it quotes, as the

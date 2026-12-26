@@ -160,14 +160,14 @@ export component ContactImportDialog inherits Rectangle {
             if root.narrow : VerticalLayout {
                 spacing: 8px;
                 Button {
-                    height: LayoutMetrics.medium-control-height;
+                    height: LayoutMetrics.touch-target;
                     primary: true;
                     enabled: !root.working && !root.idle;
                     text: root.working ? @tr("Importing…") : @tr("Import");
                     clicked => { ContactImport.confirm(root.choice); }
                 }
                 Button {
-                    height: LayoutMetrics.medium-control-height;
+                    height: LayoutMetrics.touch-target;
                     enabled: !root.working;
                     text: @tr("Cancel");
                     clicked => { ContactImport.close(); }

@@ -78,6 +78,8 @@ enum Shown {
     },
     /// Conversations, or the replies to a message, that are ignored now.
     Ignore(flectar_mail_core::ignored_mail::Ignoring),
+    /// The events a calendar file just added.
+    Import { added: Vec<i64> },
     /// The mail of an account waits for the user's permission to send it.
     Permission(Request),
     /// A message that may have been sent already, and its draft.
@@ -354,6 +356,29 @@ fn partly_allowed_message() -> UiMessage {
     UiMessage::plain("You don't have permission to change some of this mail.")
 }
 
+/// A calendar file was just imported: tell what came in, with Undo, and
+/// what couldn't be read.
+pub(super) fn imported(app: &AppWindow, import: flectar_mail_core::models::EventImport) {
+    with_undo(|undo| {
+        let count = import.added.len();
+        let (shown, message, action) = if count == 0 {
+            let message = UiMessage::plain("No new events to import.");
+            (Shown::Note, message, "")
+        } else {
+            let message = UiMessage::detail("Imported {} events.", count);
+            let added = import.added;
+            (Shown::Import { added }, message, "undo")
+        };
+        undo.show(app, shown, message, action, Some(GESTURE_NOTICE_FOR));
+        if import.unreadable > 0 {
+            app.global::<Notice>().set_note(UiMessage::detail(
+                "{} events can't be read and are left out",
+                import.unreadable,
+            ));
+        }
+    });
+}
+
 /// Tell of something the user must not miss: it stays until they close it
 /// or another notice replaces it, so on a phone it shows once the composer
 /// that covers the window closes.
@@ -468,14 +493,17 @@ fn not_undone(error: &CoreError) -> UiMessage {
 pub(super) fn working() {
     with_undo(|undo| {
         let weak = Rc::downgrade(undo);
-        undo.working
-            .start(slint::TimerMode::SingleShot, WORKING_NOTICE_AFTER, move || {
+        undo.working.start(
+            slint::TimerMode::SingleShot,
+            WORKING_NOTICE_AFTER,
+            move || {
                 if let Some(undo) = weak.upgrade()
                     && let Some(app) = undo.app.upgrade()
                 {
                     undo.show(&app, Shown::Working, UiMessage::plain("Working…"), "", None);
                 }
-            });
+            },
+        );
     });
 }
 
@@ -836,6 +864,7 @@ impl Undo {
                 },
             ) => self.undo_block(&app, address, action_ids),
             ("undo", Shown::Ignore(done)) => self.undo_ignore(&app, done),
+            ("undo", Shown::Import { added }) => self.undo_import(&app, added),
             ("open-draft", Shown::Send { draft_id, .. }) => {
                 self.hide_notice();
                 composer::reopen_draft(draft_id);
@@ -998,6 +1027,22 @@ impl Undo {
         let core = core.file_core();
         self.take_back(app, async move {
             let undone = core.undo_ignore(done).await;
+            undone.map(|()| true).map_err(|error| not_undone(&error))
+        });
+    }
+
+    fn undo_import(self: &Rc<Self>, app: &AppWindow, added: Vec<i64>) {
+        let core = self
+            .state
+            .borrow()
+            .core
+            .as_ref()
+            .map(CoreMailSource::file_core);
+        let Some(core) = core else {
+            return;
+        };
+        self.take_back(app, async move {
+            let undone = core.undo_event_import(added).await;
             undone.map(|()| true).map_err(|error| not_undone(&error))
         });
     }

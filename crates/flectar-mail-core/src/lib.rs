@@ -11,6 +11,7 @@ pub mod autolabel;
 mod body_requests;
 pub mod caldav;
 pub mod calendar;
+pub mod calendar_files;
 mod calendar_mail;
 pub mod carddav;
 mod cleanup;

@@ -60,6 +60,7 @@ import { ProfileEditor } from "profile-editor.slint";
 export { ProfileEditor }
 export { TemplateForm } from "template-form.slint";
 export { ContactImport } from "contact-import.slint";
+export { CalendarFiles } from "calendar-files.slint";
 export { CompanyDirectory, DirectoryStatus, DirectoryRow } from "company-directory.slint";
 import { CompanyDirectory } from "company-directory.slint";
 import { CompanyDirectoryDialog } from "dialogs/company-directory-dialog.slint";
@@ -125,6 +126,8 @@ import { BlockSenderDialog } from "dialogs/block-sender-dialog.slint";
 import { DiscardQuestion } from "dialogs/discard-question.slint";
 import { ContactImportDialog } from "dialogs/contact-import-dialog.slint";
 import { ContactImport } from "contact-import.slint";
+import { CalendarFilesDialog } from "dialogs/calendar-files-dialog.slint";
+import { CalendarFiles } from "calendar-files.slint";
 import { BlockSender } from "block-sender.slint";
 import { RemoteImages, RemoteImageDialog } from "remote-images.slint";
 import { BoundComposer, ComposerUi } from "components/composer-ui.slint";
@@ -833,6 +836,19 @@ export global I18n {
 
     ui-message-calendar(key, argument, second-argument, third-argument) => {
         if (key == "Local calendar") { return @tr("Local calendar"); }
+        if (key == "Import events") { return @tr("Import events"); }
+        if (key == "Export a calendar") { return @tr("Export a calendar"); }
+        if (key == "Calendar files") { return @tr("Calendar files"); }
+        if (key == "No new events to import.") { return @tr("No new events to import."); }
+        if (key == "Imported {} events.") { return @tr("Imported one event." | "Imported {0} events." % round(argument.to-float()), argument); }
+        if (key == "{} events can't be read and are left out") { return @tr("{n} event can't be read and is left out" | "{n} events can't be read and are left out" % round(argument.to-float())); }
+        if (key == "No events found in this file.") { return @tr("No events found in this file."); }
+        if (key == "This file is larger than {} MB.") { return @tr("This file is larger than {} MB.", argument); }
+        if (key == "Could not read the calendar file: {}") { return @tr("Could not read the calendar file: {}", argument); }
+        if (key == "This calendar has no events.") { return @tr("This calendar has no events."); }
+        if (key == "Calendar exported.") { return @tr("Calendar exported."); }
+        if (key == "Could not import events: {}") { return @tr("Could not import events: {}", argument); }
+        if (key == "Could not export the calendar: {}") { return @tr("Could not export the calendar: {}", argument); }
         if (key == "Calendar") { return @tr("Calendar"); }
         if (key == "Choose a calendar before saving.") { return @tr("Choose a calendar before saving."); }
         if (key == "“{}” is not an email address.") { return @tr("“{}” is not an email address.", argument); }
@@ -2289,6 +2305,7 @@ export component AppWindow inherits Window {
     private property <bool> form-open: Unsubscribe.stage != ""
         || CompanyDirectory.account-id > 0
         || ContactImport.stage != ""
+        || CalendarFiles.stage != ""
         || AccountImport.open
         || MovePickerUi.open
         || WhenUi.open
@@ -3886,6 +3903,14 @@ export component AppWindow inherits Window {
     }
 
     if ContactImport.stage != "" : ContactImportDialog {
+        x: root.content-x;
+        y: root.content-y;
+        width: root.content-width;
+        height: root.content-height;
+        z: 16000;
+    }
+
+    if CalendarFiles.stage != "" : CalendarFilesDialog {
         x: root.content-x;
         y: root.content-y;
         width: root.content-width;

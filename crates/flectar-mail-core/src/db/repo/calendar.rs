@@ -1458,6 +1458,23 @@ pub fn hard_delete(conn: &Connection, event_id: i64) -> Result<()> {
     Ok(())
 }
 
+/// After its server deleted an event: the row goes, unless the event was
+/// brought back here meanwhile. That one waits to go up as a new one.
+pub fn deleted_on_server(conn: &Connection, event_id: i64) -> Result<()> {
+    conn.execute(
+        "DELETE FROM calendar_events WHERE id = ?1 AND deleted = 1",
+        params![event_id],
+    )?;
+    conn.execute(
+        "UPDATE calendar_events
+         SET caldav_href = NULL, etag = NULL, server_raw = NULL, dirty = 1,
+             sequence = sequence + 1
+         WHERE id = ?1",
+        params![event_id],
+    )?;
+    Ok(())
+}
+
 /// After a successful PUT: record the server's identity for the row. The
 /// row is no longer pending when the version that went up, `sequence`, and
 /// its non-scheduling fields still match. Those fields don't advance SEQUENCE.
