@@ -2,13 +2,25 @@ use super::*;
 use crate::accounts::credentials::DevelopmentFileCredentialStore;
 use crate::exchange::changes::Marks;
 use crate::exchange::mail::Delta;
-use crate::graph::test_server::{MockGraph, Response as Reply};
+use crate::graph::test_server::{MockGraph, Pace, Response as Reply};
 use crate::oauth::redirect::LoopbackRedirectBroker;
 use serde_json::json;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::{Duration, Instant};
 
 async fn mailbox(replies: Vec<Reply>) -> (tempfile::TempDir, MockGraph, Mail) {
+    signed_in(MockGraph::start(replies).await).await
+}
+
+/// A mailbox that waits a second where an account waits 30, or longer.
+async fn slow_mailbox(replies: Vec<(Reply, Pace)>) -> (tempfile::TempDir, MockGraph, Mail) {
+    let (dir, mock, mut mail) = signed_in(MockGraph::start_paced(replies).await).await;
+    mail.set_wait(Duration::from_secs(1));
+    (dir, mock, mail)
+}
+
+async fn signed_in(mock: MockGraph) -> (tempfile::TempDir, MockGraph, Mail) {
     let dir = tempfile::tempdir().unwrap();
     let tokens = TokenProvider::new(
         Arc::new(DevelopmentFileCredentialStore::new(
@@ -16,7 +28,6 @@ async fn mailbox(replies: Vec<Reply>) -> (tempfile::TempDir, MockGraph, Mail) {
         )),
         Arc::new(LoopbackRedirectBroker::default()),
     );
-    let mock = MockGraph::start(replies).await;
     mock.sign_in(&tokens, 1).await;
     (dir, mock, Mail::new(1, tokens))
 }
@@ -815,4 +826,86 @@ async fn a_request_that_found_no_server_says_so() {
         (error.to_string().as_str(), error.code()),
         ("offline", "offline")
     );
+}
+
+/// A message on a slow line takes longer than a small request may, and comes
+/// for as long as its data does (#1701).
+#[tokio::test]
+async fn issue_1701_a_graph_message_comes_for_as_long_as_data_does() {
+    let raw = "Subject: Plans\r\n\r\nHello.\r\n".repeat(20);
+    let text = || Reply::json(json!(raw));
+    // Two seconds in all, without a pause near the limit of one.
+    let pieces = Pace::Pieces(10, Duration::from_millis(200));
+    let (_dir, mut mock, mail) = slow_mailbox(vec![(text(), pieces)]).await;
+    let whole = mail.mime("large", MAX_MESSAGE_BYTES).await.unwrap();
+    assert_eq!(whole, raw.as_bytes());
+    mock.finish().await;
+
+    // One that stops in the middle, or never starts, ends all the same.
+    for pace in [Pace::Stops, Pace::After(Duration::from_secs(60))] {
+        let (_dir, _mock, mail) = slow_mailbox(vec![(text(), pace)]).await;
+        let started = Instant::now();
+        let error = mail.mime("large", MAX_MESSAGE_BYTES).await.unwrap_err();
+        assert!(matches!(error, CoreError::Offline), "{error:?}");
+        let took = started.elapsed();
+        assert!(took >= Duration::from_millis(900), "{took:?}");
+        assert!(took < Duration::from_secs(20), "{took:?}");
+    }
+
+    // One that comes ahead of time holds up the sync, so it ends in time.
+    let pieces = Pace::Pieces(10, Duration::from_millis(200));
+    let (_dir, _mock, mail) = slow_mailbox(vec![(text(), pieces)]).await;
+    let error = mail.mime_ahead("large", MAX_MESSAGE_BYTES).await;
+    assert!(matches!(error, Err(CoreError::Offline)), "{error:?}");
+}
+
+/// What goes up gets time for its size (#1701).
+#[tokio::test]
+async fn issue_1701_a_graph_upload_gets_time_for_its_size() {
+    let before = || -> crate::smtp::BeforeEnd { Box::pin(async { Ok(()) }) };
+    let accepted = || Reply {
+        status: 202,
+        body: Value::Null,
+    };
+    let late = || Pace::After(Duration::from_millis(1500));
+    // 256 KiB as base64, which is four seconds.
+    let large = vec![b'a'; 192 * 1024];
+    let (_dir, mut mock, mail) = slow_mailbox(vec![(accepted(), late())]).await;
+    mail.send(&large, &before).await.unwrap();
+    assert_eq!(mock.finish().await.len(), 1);
+
+    // A small one ends after the second, and may have gone out.
+    let (_dir, _mock, mail) = slow_mailbox(vec![(accepted(), late())]).await;
+    let sent = mail.send(b"Subject: Plans\r\n\r\n", &before).await;
+    assert!(matches!(sent, Err(CoreError::SendUncertain(_))), "{sent:?}");
+
+    // So does a large one once its time is up.
+    let never = Pace::After(Duration::from_secs(60));
+    let (_dir, _mock, mail) = slow_mailbox(vec![(accepted(), never)]).await;
+    let started = Instant::now();
+    let sent = mail.send(&large, &before).await;
+    assert!(matches!(sent, Err(CoreError::SendUncertain(_))), "{sent:?}");
+    let took = started.elapsed();
+    assert!(took >= Duration::from_millis(3900), "{took:?}");
+    assert!(took < Duration::from_secs(30), "{took:?}");
+
+    // The pieces of a large file have theirs.
+    let (_, _, upload) = with_files();
+    let session =
+        json!({"uploadUrl":"https://outlook.office.com/api/v2.0/session?authtoken=opaque"});
+    let (_dir, mut mock, mail) = slow_mailbox(vec![
+        (status(201), Pace::AtOnce),
+        (created(session), Pace::AtOnce),
+        (
+            Reply::json(json!({"nextExpectedRanges":["2097152"]})),
+            late(),
+        ),
+        (status(201), late()),
+        (accepted(), Pace::AtOnce),
+    ])
+    .await;
+    mail.upload_and_send("draft", &upload, &before)
+        .await
+        .unwrap();
+    assert_eq!(mock.finish().await.len(), 5);
 }

@@ -202,8 +202,10 @@ pub struct AccountHandle {
     restore_tx: Option<mpsc::Sender<RestoreRequest>>,
     /// Unset for local mail, which has no settings.
     settings_tx: Option<watch::Sender<crate::models::AccountSettings>>,
-    /// The account's server timeout, which its tasks wait by (#252).
-    server_timeout: std::time::Duration,
+    /// The account's server timeout (#252), which limits how long an
+    /// attachment is waited for. Unset where the account's worker ends a
+    /// download by itself when the server is silent, see [`ends_by_itself`].
+    attachment_timeout: Option<std::time::Duration>,
     /// IMAP, JMAP and Exchange accounts: folders opened that the account's
     /// sync leaves out, which its next pass checks (#253).
     folder_checks: Option<FolderChecks>,
@@ -243,6 +245,19 @@ pub(crate) enum PriorityFetchCmd {
         limit: usize,
         complete: oneshot::Sender<std::result::Result<ServerHits, String>>,
     },
+}
+
+/// What a message downloads for, which says how long it may take.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum BodyFetch {
+    /// Somebody opened it, or a rule reads it. It comes for as long as its
+    /// data does (#1701).
+    Open,
+    /// As `Open`, and also when it's cached, as its file disappeared.
+    Refresh,
+    /// Ahead of time. The account's sync waits for it, so it ends after the
+    /// server timeout, however much of it came.
+    Background,
 }
 
 /// What a server search of one account found: its messages, kept here as
@@ -430,7 +445,15 @@ impl AccountHandle {
             .map_err(CoreError::Other)
     }
 
-    pub async fn fetch_attachment(&self, attachment_id: i64) -> Result<Vec<u8>> {
+    /// The file of attachment `attachment_id`, from a message of
+    /// `message_size` bytes, all of which may have to come for it. It's
+    /// waited for as long as its data comes, or on IMAP and Gmail, whose
+    /// workers don't tell, as long as a message of that size may take.
+    pub async fn fetch_attachment(
+        &self,
+        attachment_id: i64,
+        message_size: Option<i64>,
+    ) -> Result<Vec<u8>> {
         let (tx, rx) = oneshot::channel();
         tokio::time::timeout(
             std::time::Duration::from_secs(10),
@@ -442,15 +465,21 @@ impl AccountHandle {
         .await
         .map_err(|_| CoreError::Other("attachment reader queue is busy".into()))?
         .map_err(|_| CoreError::Other("attachment reader stopped".into()))?;
-        tokio::time::timeout(
-            crate::net::timeouts::stretch(imap::ATTACHMENT_TIMEOUT, self.server_timeout)
-                + std::time::Duration::from_secs(10),
-            rx,
-        )
-        .await
-        .map_err(|_| CoreError::Imap("attachment request timed out".into()))?
-        .map_err(|_| CoreError::Other("attachment reader stopped".into()))?
-        .map_err(CoreError::Other)
+        let answer = match self.attachment_timeout {
+            Some(timeout) => {
+                let least = imap::ATTACHMENT_TIMEOUT;
+                let size = message_size.map_or(0, |size| size.max(0) as u64);
+                let wait = crate::net::timeouts::for_size(least, size);
+                let wait = crate::net::timeouts::stretch(wait, timeout);
+                tokio::time::timeout(wait + std::time::Duration::from_secs(10), rx)
+                    .await
+                    .map_err(|_| CoreError::Imap("attachment request timed out".into()))?
+            }
+            None => rx.await,
+        };
+        answer
+            .map_err(|_| CoreError::Other("attachment reader stopped".into()))?
+            .map_err(CoreError::Other)
     }
 }
 
@@ -466,7 +495,7 @@ impl AccountHandle {
             send_tx: None,
             restore_tx: None,
             settings_tx: None,
-            server_timeout: crate::net::timeouts::STANDARD,
+            attachment_timeout: Some(crate::net::timeouts::STANDARD),
             folder_checks: Some(FolderChecks::default()),
             contacts_tx: None,
             tasks: Default::default(),
@@ -525,7 +554,7 @@ mod account_handle_tests {
             send_tx: Some(send_tx),
             restore_tx: None,
             settings_tx: Some(settings_tx),
-            server_timeout: crate::net::timeouts::STANDARD,
+            attachment_timeout: Some(crate::net::timeouts::STANDARD),
             folder_checks: None,
             contacts_tx: None,
             tasks: Default::default(),
@@ -534,6 +563,44 @@ mod account_handle_tests {
         assert!(handle.send(SyncCmd::RunActions));
         assert!(matches!(rx.recv().await, Some(SyncCmd::RunActions)));
         assert_eq!(send_rx.recv().await, Some(()));
+    }
+
+    /// An attachment that takes an hour still comes where the worker ends by
+    /// itself when the server is silent. Elsewhere it has the time its
+    /// message's size takes (#1701).
+    #[tokio::test(start_paused = true)]
+    async fn issue_1701_an_attachment_is_waited_for_while_its_data_comes() {
+        use std::time::Duration;
+        let hour = Duration::from_secs(60 * 60);
+        for (protocol, limited) in [
+            (MailProtocol::Jmap, false),
+            (MailProtocol::Exchange, false),
+            (MailProtocol::Graph, false),
+            (MailProtocol::Imap, true),
+            (MailProtocol::Gmail, true),
+        ] {
+            let (body_tx, mut body_rx) = mpsc::channel(1);
+            let worker = tokio::spawn(async move {
+                while let Some(PriorityFetchCmd::Attachment { complete, .. }) = body_rx.recv().await
+                {
+                    tokio::time::sleep(hour).await;
+                    let _ = complete.send(Ok(b"plan".to_vec()));
+                }
+            });
+            let mut handle = AccountHandle::for_test_bodies(7, body_tx, worker);
+            handle.attachment_timeout =
+                (!ends_by_itself(protocol)).then_some(crate::net::timeouts::STANDARD);
+            let started = tokio::time::Instant::now();
+            let fetched = handle.fetch_attachment(1, Some(16 * 1024 * 1024)).await;
+            if limited {
+                assert!(fetched.is_err(), "{protocol:?}");
+                // 256 seconds for 16 MiB, and 10 more.
+                assert_eq!(started.elapsed(), Duration::from_secs(266), "{protocol:?}");
+            } else {
+                assert_eq!(fetched.unwrap(), b"plan", "{protocol:?}");
+                assert_eq!(started.elapsed(), hour, "{protocol:?}");
+            }
+        }
     }
 }
 
@@ -617,6 +684,17 @@ impl SyncCtx {
     }
 }
 
+/// Whether the worker that opens the mail of a `protocol` account ends a
+/// download when the server is silent, and only then (#1701).
+fn ends_by_itself(protocol: MailProtocol) -> bool {
+    match protocol {
+        MailProtocol::Jmap | MailProtocol::Exchange | MailProtocol::Graph => true,
+        MailProtocol::Gmail | MailProtocol::Imap | MailProtocol::Pop3 | MailProtocol::Local => {
+            false
+        }
+    }
+}
+
 pub fn spawn_account(ctx: SyncCtx, config: AccountConfig) -> AccountHandle {
     let account_id = config.id;
     // Mail on this device connects nowhere.
@@ -629,6 +707,7 @@ pub fn spawn_account(ctx: SyncCtx, config: AccountConfig) -> AccountHandle {
     // Every task of the account waits for its servers as long as its server
     // timeout says (#252).
     let server_timeout = config.settings.connection.server_timeout();
+    let attachment_timeout = (!ends_by_itself(config.mail_protocol)).then_some(server_timeout);
     let folder_checks = matches!(
         config.mail_protocol,
         MailProtocol::Imap | MailProtocol::Jmap | MailProtocol::Exchange | MailProtocol::Graph
@@ -788,7 +867,7 @@ pub fn spawn_account(ctx: SyncCtx, config: AccountConfig) -> AccountHandle {
         send_tx,
         restore_tx,
         settings_tx: Some(settings_tx),
-        server_timeout,
+        attachment_timeout,
         folder_checks,
         contacts_tx,
         tasks: Arc::new(std::sync::Mutex::new(joins)),
@@ -807,7 +886,7 @@ pub fn spawn_local(ctx: SyncCtx, account_id: i64) -> AccountHandle {
         send_tx: None,
         restore_tx: None,
         settings_tx: None,
-        server_timeout: crate::net::timeouts::STANDARD,
+        attachment_timeout: Some(crate::net::timeouts::STANDARD),
         folder_checks: None,
         contacts_tx: None,
         tasks: Arc::new(std::sync::Mutex::new(vec![join])),
