@@ -229,6 +229,9 @@ pub(super) struct ComposeSession {
     /// The reply is written in the field under the message it answers, and the
     /// window it is in isn't shown.
     under: RefCell<Option<UnderMessage>>,
+    /// The original's HTML with its images, while they are fetched for a reply
+    /// written there.
+    quoted_images: RefCell<Option<tokio::sync::oneshot::Receiver<Option<String>>>>,
     /// Where the user's own text starts: after the original, in a reply below it.
     own_text_at: Cell<usize>,
     /// The picker of the message's window of its own, which asks there.
@@ -648,6 +651,8 @@ pub(super) fn accounts_changed(app: &AppWindow) {
             }
         }
     });
+    // The field under a message says where its reply comes from.
+    crate::quick_reply::accounts_changed();
 }
 
 /// The composers that wait for one of the sends `action_ids` close, and the
@@ -781,6 +786,7 @@ pub(super) fn save_open_messages() {
             };
             crate::input_method::finish_word(host.window());
             session.make_waiting_changes();
+            session.take_images();
             let ui = host.ui();
             let body = ui.get_body();
             if !session.should_save_on_quit(&ui, &body) {
@@ -1255,6 +1261,7 @@ impl Composers {
             remind_at: Cell::new(None),
             reply_step: Cell::new(None),
             under: RefCell::default(),
+            quoted_images: RefCell::default(),
             own_text_at: Cell::new(0),
             #[cfg(desktop)]
             window_picker: RefCell::default(),
@@ -1462,7 +1469,7 @@ impl Composers {
             .flatten();
         let session = match written {
             Some(session) => session,
-            None => self.open_from_message(app, reader, action, false)?,
+            None => self.open_from_message(app, reader, action, None)?,
         };
         if let Some(text) = reply {
             session.edit_outside_field(|document| {
@@ -1475,13 +1482,14 @@ impl Composers {
 
     /// Reply, reply all, forward, edit as new, or edit the selected draft.
     /// Opens the composer to answer, forward or edit the message `reader`
-    /// shows, and returns its session. With `under`, its window isn't shown.
+    /// shows, and returns its session. A reply written under the message takes it
+    /// as it is stored, `under`, and its window isn't shown.
     fn open_from_message(
         self: &Rc<Self>,
         app: &AppWindow,
         reader: ReaderKey,
         action: &str,
-        under: bool,
+        under: Option<mail::StoredSource>,
     ) -> Option<Rc<ComposeSession>> {
         let (row, conversation_message_id) = self.shown_message(reader);
         let core = self.core();
@@ -1508,10 +1516,17 @@ impl Composers {
             crate::undo::tell(app, UiMessage::plain("Add an account to send mail."));
             return None;
         }
-        let source = match self
-            .runtime
-            .block_on(core.load_compose_source(&row, conversation_message_id))
-        {
+        // Of one written under the message, whether it still lacks images.
+        let lacks_images = under
+            .as_ref()
+            .map(|stored| stored.read && stored.lacks_images);
+        let loaded = match under {
+            Some(stored) => Ok(stored.source),
+            None => self
+                .runtime
+                .block_on(core.load_compose_source(&row, conversation_message_id)),
+        };
+        let source = match loaded {
             Ok(source) => source,
             Err(error) => {
                 crate::undo::tell(app, UiMessage::detail("Could not open composer: {}", error));
@@ -1563,7 +1578,7 @@ impl Composers {
             return None;
         };
 
-        let session = if under {
+        let session = if lacks_images.is_some() {
             self.start_under(app, reader, source.message_id)
         } else {
             self.start_for(app, reader)
@@ -1628,10 +1643,12 @@ impl Composers {
         if matches!(mode, "reply" | "reply_all" | "forward") {
             session.record_opened(&ui);
         }
-        #[cfg(desktop)]
-        if !under {
-            session.show_window();
+        if let Some(lacks_images) = lacks_images {
+            session.keep_original(&core, source, lacks_images);
+            return Some(session);
         }
+        #[cfg(desktop)]
+        session.show_window();
         // A forward, and a message edited as new, carry the original's files.
         if matches!(action, "forward" | "edit_as_new") {
             session.attach_originals(
@@ -2733,6 +2750,7 @@ impl ComposeSession {
         *self.intent.borrow_mut() = ComposeIntent::default();
         *self.draft_hold.borrow_mut() = None;
         *self.quote.borrow_mut() = None;
+        *self.quoted_images.borrow_mut() = None;
         *self.quote_renderer.borrow_mut() = None;
         *self.left_out_quote.borrow_mut() = None;
         *self.edited_quote.borrow_mut() = None;
@@ -5741,6 +5759,9 @@ impl ComposeSession {
             }
             session.apply_preferences(account_id, result);
             session.take_reply_step();
+            if session.is_under_message() {
+                crate::quick_reply::replies_changed();
+            }
         })
         .is_err()
         {

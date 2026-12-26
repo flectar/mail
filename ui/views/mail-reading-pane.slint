@@ -1255,7 +1255,12 @@ export component MailReadingPane inherits FocusScope {
     private property <bool> room-for-reply-now: root.height >= root.heading-height + 460px;
     changed room-for-reply-now => { root.room-for-reply = self.room-for-reply-now; }
     private property <bool> quick-reply: QuickReply.offered && !root.compact && root.has_selected && !root.selected_is_draft
-        && LocalMailUi.can-send && root.room-for-reply;
+        && LocalMailUi.can-send && (root.room-for-reply || QuickReply.written != "");
+    changed quick-reply => {
+        if !root.quick-reply { QuickReply.focused = false; }
+    }
+    private property <int> message-left: QuickReply.message-left;
+    changed message-left => { typed-on.focus(); }
     private property <bool> writing-reply;
     private property <[PopupMenuEntry]> message-menu-entries: [
         { id: "edit_draft", title: @tr("Continue editing"), icon: Icons.compose, hidden: !root.menu-draft },
@@ -1605,6 +1610,28 @@ export component MailReadingPane inherits FocusScope {
             root.source_mode = false;
             MessageSource.shown = false;
             EmailReader.find-open = false;
+        }
+    }
+
+    // The message went away while someone wrote under it. The rest of what they
+    // type goes nowhere, and no letter of it is a command, until another key or
+    // a click.
+    typed-on := FocusScope {
+        x: 0px;
+        y: 0px;
+        width: 0px;
+        height: 0px;
+        focus-on-click: false;
+        focus-on-tab-navigation: false;
+        key-pressed(event) => {
+            if event.modifiers.control || event.modifiers.meta || event.modifiers.alt || event.text == Key.Tab || event.text == Key.Backtab {
+                return reject;
+            }
+            if event.text == Key.Escape || event.text == Key.UpArrow || event.text == Key.DownArrow
+                || event.text == Key.PageUp || event.text == Key.PageDown || event.text == Key.Home || event.text == Key.End {
+                if root.has_selected { root.focus-content(); }
+            }
+            return accept;
         }
     }
 
@@ -4038,8 +4065,15 @@ export component MailReadingPane inherits FocusScope {
                                 padding-bottom: root.page-padding;
 
                                 QuickReplyCard {
-                                    init => { root.writing-reply = false; }
-                                    changed writing => { root.writing-reply = self.writing; }
+                                    init => {
+                                        root.writing-reply = false;
+                                        QuickReply.focused = false;
+                                    }
+                                    changed writing => {
+                                        root.writing-reply = self.writing;
+                                        QuickReply.focused = self.writing;
+                                        if self.writing { QuickReply.entered(); }
+                                    }
                                     left => { root.focus-content(); }
                                 }
                             }

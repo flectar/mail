@@ -5,6 +5,12 @@ use super::*;
 use crate::mail_window_tests::Event;
 use crate::reader_window_tests::{self as windows, Inbox, inbox_with_events, list, show_in_main};
 use crate::{QuickReply, ReaderWindows, reader_window};
+use i_slint_core::{
+    input::{FocusReason, InternalKeyEvent, KeyEventType},
+    items::TextInput,
+    window::WindowInner,
+};
+use slint::platform::{Key, WindowEvent};
 use std::sync::mpsc::Receiver;
 
 /// Conversation 1's message is open in the main window, with the field.
@@ -115,6 +121,61 @@ impl Reading {
                 .collect::<Result<Vec<String>, _>>()?)
         });
         self.inbox.runtime.block_on(read).unwrap()
+    }
+
+    /// Adds account 2, whose inbox has message 5, with the settings, the
+    /// protocol unless it is that of account 1, and the server it sends with.
+    fn add_account(&self, settings: &'static str, protocol: &'static str, smtp: &'static str) {
+        let add = self.inbox.core.file_core().db.write(move |conn| {
+            conn.execute(
+                "INSERT INTO accounts (id,email,provider,auth_kind,username,incoming_host,incoming_port,smtp_host,smtp_port,created_at,mail_protocol,settings_json)
+                 SELECT 2,'team@example.test',provider,auth_kind,'team',incoming_host,incoming_port,?3,smtp_port,created_at,
+                        COALESCE(NULLIF(?2,''),mail_protocol),CASE ?1 WHEN '{}' THEN settings_json ELSE ?1 END
+                   FROM accounts WHERE id=1",
+                (settings, protocol, smtp),
+            )?;
+            conn.execute_batch(
+                "INSERT INTO folders (id,account_id,path,role) VALUES (5,2,'INBOX','inbox');
+                 INSERT INTO threads (id,account_id,subject_norm,last_message_at,message_count) VALUES (5,2,'tickets',5,1);
+                 INSERT INTO messages (id,account_id,thread_id,folder_id,uid,subject,from_addr,date,is_read,body_state)
+                 VALUES (5,2,5,5,5,'Tickets','dana@example.test',5,1,'cached');",
+            )?;
+            Ok(())
+        });
+        self.inbox.runtime.block_on(add).unwrap();
+        let accounts = self
+            .inbox
+            .runtime
+            .block_on(self.inbox.core.file_core().list_accounts())
+            .unwrap();
+        self.inbox.state.borrow_mut().connected_accounts = accounts;
+    }
+
+    /// The app started again on the same files, after it ended without a word.
+    fn next_start(&self) -> CoreMailSource {
+        let dir = self.inbox._dir.path();
+        self.inbox
+            .runtime
+            .block_on(CoreMailSource::start(
+                flectar_mail_core::config::Paths::for_tests(dir),
+                std::sync::Arc::new(
+                    flectar_mail_core::accounts::credentials::DevelopmentFileCredentialStore::new(
+                        dir.join("credentials.json"),
+                    ),
+                ),
+                std::sync::Arc::new(
+                    flectar_mail_core::oauth::redirect::LoopbackRedirectBroker::default(),
+                ),
+            ))
+            .unwrap()
+    }
+
+    /// The text of each message on its way.
+    fn sent(&self) -> Vec<String> {
+        self.rows(
+            "SELECT b.text_body FROM pending_actions a JOIN message_bodies b ON b.message_id = a.message_id
+              WHERE a.kind = 'send'",
+        )
     }
 
     /// The text of each saved draft that isn't in Trash.
@@ -403,21 +464,7 @@ fn a_reply_that_may_be_out_says_so_in_the_composer() {
 #[test]
 fn a_reply_comes_from_the_account_of_its_message() {
     let reading = reading();
-    windows::write(
-        &reading.inbox,
-        "INSERT INTO accounts (id,email,provider,auth_kind,username,incoming_host,incoming_port,smtp_host,smtp_port,created_at,mail_protocol,settings_json)
-         SELECT 2,'team@example.test',provider,auth_kind,'team',incoming_host,incoming_port,smtp_host,smtp_port,created_at,mail_protocol,settings_json FROM accounts WHERE id=1;
-         INSERT INTO folders (id,account_id,path,role) VALUES (5,2,'INBOX','inbox');
-         INSERT INTO threads (id,account_id,subject_norm,last_message_at,message_count) VALUES (5,2,'tickets',5,1);
-         INSERT INTO messages (id,account_id,thread_id,folder_id,uid,subject,from_addr,date,is_read,body_state)
-         VALUES (5,2,5,5,5,'Tickets','dana@example.test',5,1,'cached');",
-    );
-    let accounts = reading
-        .inbox
-        .runtime
-        .block_on(reading.inbox.core.file_core().list_accounts())
-        .unwrap();
-    reading.inbox.state.borrow_mut().connected_accounts = accounts;
+    reading.add_account("{}", "", "smtp.example.test");
     reading.show(5);
     reading.type_in("Two, please.");
     let host = reading.session().host().unwrap();
@@ -425,25 +472,27 @@ fn a_reply_comes_from_the_account_of_its_message() {
     assert_eq!(host.ui().get_to(), "dana@example.test");
 }
 
-/// The field itself, as the keyboard and a screen reader reach it.
-#[test]
-fn keys_send_the_reply_and_leave_the_field() {
-    use i_slint_core::{
-        input::{FocusReason, InternalKeyEvent, KeyEventType},
-        items::TextInput,
-        window::WindowInner,
-    };
-    use slint::platform::{Key, WindowEvent};
-    let reading = reading();
-    let app = &reading.inbox.app;
-    app.global::<crate::MotionSettings>().set_enabled(false);
-    app.set_startup_hydrated(true);
-    app.show().unwrap();
-    let window = app.window();
-    window.set_size(slint::PhysicalSize::new(1400, 1000));
-    settle(window);
-    let field = || {
-        find_item(window, |item| {
+/// The window that shows the field, for the keyboard and a screen reader.
+struct Keys<'a> {
+    window: &'a slint::Window,
+}
+
+impl<'a> Keys<'a> {
+    fn on(window: &'a slint::Window) -> Self {
+        window.set_size(slint::PhysicalSize::new(1400, 1000));
+        settle(window);
+        Self { window }
+    }
+
+    fn main(app: &'a AppWindow) -> Self {
+        app.global::<crate::MotionSettings>().set_enabled(false);
+        app.set_startup_hydrated(true);
+        app.show().unwrap();
+        Self::on(app.window())
+    }
+
+    fn field(&self) -> i_slint_core::item_tree::ItemRc {
+        find_item(self.window, |item| {
             item.is_visible()
                 && item.downcast::<TextInput>().is_some()
                 && item
@@ -454,66 +503,437 @@ fn keys_send_the_reply_and_leave_the_field() {
                     == Some("Your reply")
         })
         .expect("the field")
-    };
-    let focus = || {
-        WindowInner::from_pub(window).set_focus_item(&field(), true, FocusReason::PointerClick);
-    };
-    let has_focus = || {
-        let focused = WindowInner::from_pub(window).focus_item.borrow().upgrade();
-        focused.is_some_and(|item| item == field())
-    };
-    let control = |key: Key| {
-        let text: SharedString = Key::Control.into();
-        window.dispatch_event(WindowEvent::KeyPressed { text: text.clone() });
-        press_key(window, key);
-        window.dispatch_event(WindowEvent::KeyReleased { text });
-    };
-    let compose = |word: &str| {
-        window.dispatch_event(WindowEvent::internal(InternalKeyEvent {
-            event_type: KeyEventType::UpdateComposition,
-            preedit_text: word.into(),
-            ..InternalKeyEvent::default()
-        }));
-    };
+    }
 
-    focus();
+    fn focus(&self) {
+        WindowInner::from_pub(self.window).set_focus_item(
+            &self.field(),
+            true,
+            FocusReason::PointerClick,
+        );
+        slint::platform::update_timers_and_animations();
+    }
+
+    fn has_focus(&self) -> bool {
+        let focused = WindowInner::from_pub(self.window)
+            .focus_item
+            .borrow()
+            .upgrade();
+        focused.is_some_and(|item| item == self.field())
+    }
+
+    fn press(&self, key: impl Into<SharedString>) {
+        press_key(self.window, key);
+    }
+
+    fn control(&self, key: Key) {
+        let text: SharedString = Key::Control.into();
+        self.window
+            .dispatch_event(WindowEvent::KeyPressed { text: text.clone() });
+        press_key(self.window, key);
+        self.window
+            .dispatch_event(WindowEvent::KeyReleased { text });
+    }
+
+    fn compose(&self, word: &str) {
+        self.window
+            .dispatch_event(WindowEvent::internal(InternalKeyEvent {
+                event_type: KeyEventType::UpdateComposition,
+                preedit_text: word.into(),
+                ..InternalKeyEvent::default()
+            }));
+    }
+}
+
+/// The field itself, as the keyboard and a screen reader reach it.
+#[test]
+fn keys_send_the_reply_and_leave_the_field() {
+    let reading = reading();
+    let keys = Keys::main(&reading.inbox.app);
+    keys.focus();
     // A letter goes into the field, not to a command of that letter.
-    press_key(window, 'r');
-    press_key(window, 'e');
+    keys.press('r');
+    keys.press('e');
     assert_eq!(reading.field().get_written(), "re");
     assert_eq!(reading.sessions().len(), 1);
-    press_key(window, Key::Escape);
-    assert!(!has_focus());
+    keys.press(Key::Escape);
+    assert!(!keys.has_focus());
     assert_eq!(reading.field().get_written(), "re");
     // The field is left, so the empty shortcut does nothing more there.
-    control(Key::Return);
+    keys.control(Key::Return);
     assert_eq!(reading.sessions().len(), 1);
 
     // A word an input method is still at counts, and goes along.
     reading.type_in("");
-    focus();
-    compose("안녕");
+    keys.focus();
+    keys.compose("안녕");
     assert_eq!(reading.field().get_written(), "");
-    control(Key::Return);
+    keys.control(Key::Return);
     reading.until(|| reading.sessions().is_empty());
-    let sent = reading.rows(
-        "SELECT b.text_body FROM pending_actions a JOIN message_bodies b ON b.message_id = a.message_id
-          WHERE a.kind = 'send'",
-    );
+    let sent = reading.sent();
     assert_eq!(sent.len(), 1);
     assert!(sent[0].starts_with("안녕"), "{sent:?}");
 
     // As the app quits, too.
     reading.turn();
-    focus();
-    compose("네");
+    keys.focus();
+    keys.compose("네");
     save_open_messages();
     assert!(
         reading.drafts().iter().any(|text| text.starts_with("네")),
         "{:?}",
         reading.drafts()
     );
-    assert!(labelled(window, "Send").is_some());
+    assert!(labelled(keys.window, "Send").is_some());
+}
+
+/// The message goes away by itself while someone writes under it, as when
+/// another device moves it.
+#[test]
+fn what_is_typed_after_the_message_went_away_answers_no_other() {
+    let reading = reading();
+    let keys = Keys::main(&reading.inbox.app);
+    keys.focus();
+    keys.press('y');
+    keys.compose("안녕");
+    reading.show(2);
+    assert_eq!(reading.field().get_written(), "");
+    keys.press('e');
+    keys.press('a');
+    keys.control(Key::Return);
+    reading.turn();
+    assert!(!keys.has_focus());
+    assert_eq!(reading.field().get_written(), "");
+    // What was written before is the first message's, with the unfinished word.
+    reading.until(|| reading.sessions().is_empty());
+    let drafts = reading.drafts();
+    assert_eq!(drafts.len(), 1);
+    assert!(drafts[0].starts_with("y안녕"), "{drafts:?}");
+    // None of the letters was a command, and nothing was sent.
+    let actions = "SELECT kind FROM pending_actions WHERE kind IN ('archive', 'send')";
+    assert!(reading.rows(actions).is_empty());
+
+    // Another key goes back to the message, and the field takes text again.
+    keys.press(Key::Escape);
+    keys.focus();
+    keys.press('o');
+    assert_eq!(reading.field().get_written(), "o");
+    let host = reading.session().host().unwrap();
+    assert_eq!(host.ui().get_subject(), "Re: Lunch on Friday");
+}
+
+/// Another message was chosen, and the reader still shows the one before it.
+#[test]
+fn a_letter_waits_until_the_reader_settles_on_its_message() {
+    let reading = reading();
+    let state = &reading.inbox.state;
+    let first = state.borrow().selected_id;
+    let row = {
+        let state = state.borrow();
+        let mut rows = state.messages.iter();
+        rows.find(|row| row.thread_id == Some(2)).unwrap().id
+    };
+    state.borrow_mut().selected_id = Some(row);
+    reading.type_in("Yes");
+    assert!(reading.sessions().is_empty());
+    assert_eq!(reading.field().get_written(), "Yes");
+
+    // The message is the chosen one again.
+    state.borrow_mut().selected_id = first;
+    let main = reader_host::ReaderRef::main(&reading.inbox.app);
+    let shown = reader_host::shown_message(state, ReaderKey::Main).unwrap();
+    crate::quick_reply::project(&main, &shown);
+    assert_eq!(reading.field().get_written(), "Yes");
+    let host = reading.session().host().unwrap();
+    assert_eq!(host.ui().get_to(), "sender@example.test");
+
+    // A reply that is there takes the letter, whatever is chosen next.
+    state.borrow_mut().selected_id = Some(row);
+    reading.type_in("Yes, please.");
+    assert!(host.ui().get_body().starts_with("Yes, please."));
+    assert_eq!(reading.sessions().len(), 1);
+}
+
+#[test]
+fn a_key_right_after_send_begins_no_second_reply() {
+    let reading = reading();
+    reading.type_in("Yes, please.");
+    reading.session();
+    reading.field().invoke_send();
+    // Before the next turn of the event loop.
+    assert_eq!(reading.field().get_written(), "");
+    reading.type_in("\n");
+    assert!(reading.sessions().is_empty());
+    reading.turn();
+    assert_eq!(reading.sent().len(), 1);
+    assert_eq!(reading.field().get_written(), "");
+
+    // The composer has the reply now, and a field that doesn't know yet
+    // begins no second one.
+    reading.type_in("See you on Friday.");
+    let session = reading.session();
+    session.show_whole(None);
+    reading.type_in("See you on Friday.\n");
+    assert_eq!(reading.sessions().len(), 1);
+    assert!(reading.field().get_continues());
+}
+
+#[test]
+fn a_reader_window_that_closes_keeps_the_unfinished_word() {
+    let reading = reading();
+    let app = &reading.inbox.app;
+    let row = reader_host::row(&reading.inbox.state, ReaderKey::Main).unwrap();
+    app.global::<ReaderWindows>().invoke_open(row.id);
+    reader_window::load_now(1, &reading.inbox.runtime);
+    // Only that window shows the message.
+    reading.show(2);
+    let other = reader_window::host(1).unwrap().upgrade().unwrap();
+    let keys = Keys::on(other.window());
+    keys.focus();
+    keys.press('y');
+    keys.compose("안녕");
+    reader_window::close_all();
+    reading.until(|| reading.sessions().is_empty());
+    let drafts = reading.drafts();
+    assert_eq!(drafts.len(), 1);
+    assert!(drafts[0].starts_with("y안녕"), "{drafts:?}");
+}
+
+/// It says so before the first letter, and without a composer.
+#[test]
+fn the_field_says_who_the_reply_goes_to() {
+    let reading = reading();
+    windows::write(
+        &reading.inbox,
+        "UPDATE messages SET reply_to = '[{\"name\":\"Dana, Sales\",\"email\":\"sales@example.test\"}]' WHERE id = 1;",
+    );
+    let field = reading.field();
+    assert_eq!(field.get_to(), "");
+    field.set_focused(true);
+    field.invoke_entered();
+    reading.until(|| !field.get_to().is_empty());
+    assert!(reading.sessions().is_empty());
+    assert_eq!(field.get_to(), "\"Dana, Sales\" <sales@example.test>");
+    assert_eq!(field.get_from(), "");
+
+    field.set_recipients(1);
+    field.invoke_choose_recipients();
+    reading.turn();
+    assert_eq!(
+        field.get_to(),
+        "Dana, Sales, ben@example.test, cleo@example.test"
+    );
+    assert!(field.get_everyone().contains("<sales@example.test>"));
+    reading.type_in("Fine.");
+    let host = reading.session().host().unwrap();
+    assert!(host.ui().get_cc().contains("cleo@example.test"));
+    assert_eq!(
+        field.get_to(),
+        "Dana, Sales, ben@example.test, cleo@example.test"
+    );
+
+    // The copies the account adds get it too.
+    host.ui().set_bcc("Archive <archive@example.test>".into());
+    crate::quick_reply::show_replies();
+    assert!(field.get_everyone().contains("archive@example.test"));
+
+    // Another message has other people.
+    reading.show(2);
+    assert_eq!(field.get_to(), "");
+}
+
+/// The address a message reached answers it, and no line names it. Another
+/// one is named.
+#[test]
+fn a_reply_comes_from_the_address_its_message_reached() {
+    let reading = reading();
+    windows::write(
+        &reading.inbox,
+        "INSERT INTO sender_identities (account_id,email,is_primary,is_provider_default,verification_status)
+         VALUES (1,'tickets@example.test',0,0,'accepted');
+         UPDATE messages SET to_json = '[{\"name\":null,\"email\":\"tickets@example.test\"}]' WHERE id = 1;
+         UPDATE messages SET to_json = '[{\"name\":null,\"email\":\"everyone@example.test\"}]' WHERE id = 2;",
+    );
+    reading.show(2);
+    reading.show(1);
+    reading.type_in("Two, please.");
+    let host = reading.session().host().unwrap();
+    reading.turn();
+    let sender = host.preferences().get_composer_sender_email();
+    assert_eq!(sender, "tickets@example.test");
+    assert_eq!(reading.field().get_from(), "");
+
+    reading.show(2);
+    reading.until(|| reading.sessions().is_empty());
+    reading.type_in("Fine.");
+    reading.session();
+    reading.turn();
+    assert_eq!(reading.field().get_from(), "fixture@example.test");
+}
+
+#[test]
+fn a_reply_moves_to_another_account_in_plain_sight() {
+    let reading = reading();
+    reading.add_account("{}", "", "smtp.example.test");
+    reading.type_in("Two, please.");
+    reading.session();
+    assert_eq!(reading.field().get_from(), "");
+    // The message's account stops sending.
+    let app = &reading.inbox.app;
+    app.set_compose_account_id(2);
+    app.set_compose_from_label("team@example.test".into());
+    app.set_connected_accounts(ModelRc::new(VecModel::from(vec![
+        AccountRow {
+            id: 1,
+            receive_only: true,
+            ..Default::default()
+        },
+        AccountRow {
+            id: 2,
+            ..Default::default()
+        },
+    ])));
+    accounts_changed(app);
+    assert_eq!(reading.field().get_from(), "team@example.test");
+    let host = reading.session().host().unwrap();
+    reading.turn();
+    assert_eq!(host.ui().get_account_id(), 2);
+    assert_eq!(reading.field().get_from(), "team@example.test");
+    assert_eq!(reading.field().get_written(), "Two, please.");
+}
+
+/// Mail in a shared mailbox the user can't send from is answered from the
+/// account that opens it, and the field says so.
+#[test]
+fn a_reply_to_a_shared_mailboxs_mail_says_where_it_comes_from() {
+    let reading = reading();
+    reading.add_account(
+        r#"{"receivesOnly":true,"connection":{"incomingSecurity":"tls","smtpSecurity":"tls","oauthLoginEmail":"fixture@example.test"}}"#,
+        "jmap",
+        "",
+    );
+    windows::write(
+        &reading.inbox,
+        "UPDATE accounts SET mail_protocol = 'jmap' WHERE id = 1",
+    );
+    reading.show(5);
+    reading.field().invoke_entered();
+    reading.until(|| !reading.field().get_to().is_empty());
+    assert_eq!(reading.field().get_from(), "fixture@example.test");
+    reading.type_in("Two, please.");
+    let host = reading.session().host().unwrap();
+    assert_eq!(host.ui().get_account_id(), 1);
+    assert_eq!(host.ui().get_to(), "dana@example.test");
+    assert_eq!(reading.field().get_from(), "fixture@example.test");
+}
+
+/// The pictures the reply quotes are fetched behind it.
+#[test]
+fn a_reply_waits_for_its_originals_pictures_only_when_it_leaves() {
+    let reading = reading();
+    windows::write(
+        &reading.inbox,
+        "INSERT OR REPLACE INTO message_bodies (message_id,text_body,html_body)
+         VALUES (1,'Look','<p>Look</p>')",
+    );
+    reading.type_in("Nice.");
+    let session = reading.session();
+    let (fetched, images) = tokio::sync::oneshot::channel();
+    *session.quoted_images.borrow_mut() = Some(images);
+    reading.type_in("Nice picture.");
+    reading.field().invoke_send();
+    reading.turn();
+    assert!(reading.sent().is_empty());
+    assert!(reading.field().get_sending());
+    // A key meanwhile changes nothing.
+    reading.type_in("Nice picture.\n");
+    assert_eq!(reading.field().get_written(), "Nice picture.");
+
+    fetched
+        .send(Some("<p>Quarterly plan, whole</p>".into()))
+        .unwrap();
+    session.take_images();
+    session.take_reply_step();
+    reading.until(|| reading.sessions().is_empty());
+    let sent = reading.rows(
+        "SELECT b.html_body FROM pending_actions a JOIN message_bodies b ON b.message_id = a.message_id
+          WHERE a.kind = 'send'",
+    );
+    assert_eq!(sent.len(), 1);
+    assert!(sent[0].contains("Quarterly plan, whole"), "{sent:?}");
+    assert!(sent[0].contains("Nice picture."), "{sent:?}");
+}
+
+/// The message as this device has it says what is still to be fetched.
+#[test]
+fn a_message_to_answer_is_read_without_its_missing_pictures() {
+    let reading = reading();
+    windows::write(
+        &reading.inbox,
+        "INSERT OR REPLACE INTO message_bodies (message_id,text_body,html_body)
+         VALUES (1,'Look','<p>Look</p><img src=\"cid:photo\">');
+         UPDATE messages SET body_state = 'cached' WHERE id = 1;
+         INSERT INTO attachments (message_id,part_id,content_id,filename,mime_type,size,is_inline)
+         VALUES (1,'2','photo','photo.png','image/png',9,1);",
+    );
+    let core = &reading.inbox.core;
+    let stored = reading
+        .inbox
+        .runtime
+        .block_on(core.stored_compose_source(1))
+        .unwrap();
+    assert!(stored.read && stored.lacks_images);
+    assert!(stored.source.html_body.unwrap().contains("<p>Look</p>"));
+    assert_eq!(stored.source.text_body, "Look");
+    windows::write(
+        &reading.inbox,
+        "UPDATE message_bodies SET html_body = '<p>Look</p>' WHERE message_id = 1",
+    );
+    let stored = reading
+        .inbox
+        .runtime
+        .block_on(core.stored_compose_source(1))
+        .unwrap();
+    assert!(stored.read && !stored.lacks_images);
+}
+
+/// The app ended without a word, as after a power cut.
+#[test]
+fn a_reply_comes_back_after_a_crash() {
+    let reading = reading();
+    reading.type_in("Before the crash");
+    reading.session();
+    let noted = || reading.rows("SELECT CAST(COUNT(*) AS TEXT) FROM open_messages");
+    reading.until(|| noted() == ["1"]);
+    let next = reading.next_start();
+    let saved = reading
+        .inbox
+        .runtime
+        .block_on(next.draft_answering(1))
+        .unwrap();
+    let (_, text) = saved.expect("a draft that answers the message");
+    assert!(text.starts_with("Before the crash"), "{text}");
+}
+
+/// One left on another device is a draft like any other.
+#[test]
+fn a_draft_from_the_server_goes_on_in_the_composer() {
+    let reading = reading();
+    windows::write(
+        &reading.inbox,
+        "INSERT INTO messages (id,account_id,thread_id,folder_id,uid,subject,from_addr,date,is_read,is_draft,body_state,snippet)
+         VALUES (9,1,1,3,9,'Re: Quarterly plan','fixture@example.test',9,1,1,'cached','From the phone');
+         INSERT INTO message_bodies (message_id,text_body) VALUES (9,'From the phone');
+         INSERT INTO message_refs (message_id,ref_message_id,position) VALUES (9,'plan@example.test',0);",
+    );
+    reading.show(2);
+    reading.show(1);
+    reading.until(|| reading.field().get_continues());
+    assert_eq!(reading.field().get_draft(), "From the phone");
+    reading.field().invoke_go_on(0, 0);
+    reading.until(|| reading.composers.in_app().is_some());
+    let main = reading.inbox.app.global::<ComposerUi>();
+    assert_eq!(main.get_body(), "From the phone");
 }
 
 #[test]
