@@ -106,12 +106,10 @@ pub(super) fn misses_google_sign_in(
 /// so for Gmail's servers it loses its spaces, also the no-break ones a web
 /// page may have. Other servers may take spaces as part of a password.
 pub(super) fn password_to_send(protocol: MailProtocol, server: &str, password: &str) -> String {
-    let gmail = match protocol {
-        MailProtocol::Imap => flectar_mail_core::accounts::providers::GMAIL.incoming_host,
-        MailProtocol::Pop3 => "pop.gmail.com",
-        _ => return password.to_owned(),
-    };
-    if server.trim().eq_ignore_ascii_case(gmail) {
+    let server = server.trim().to_ascii_lowercase();
+    if matches!(protocol, MailProtocol::Imap | MailProtocol::Pop3)
+        && flectar_mail_core::accounts::providers::GMAIL_INCOMING_HOSTS.contains(&server.as_str())
+    {
         password.split_whitespace().collect()
     } else {
         password.to_owned()
@@ -1292,6 +1290,14 @@ mod mail_transport_suggestion_tests {
         );
         assert_eq!(
             sent(MailProtocol::Pop3, "pop.gmail.com"),
+            "abcdefghijklmnop"
+        );
+        assert_eq!(
+            sent(MailProtocol::Imap, "imap.googlemail.com"),
+            "abcdefghijklmnop"
+        );
+        assert_eq!(
+            sent(MailProtocol::Pop3, "pop.googlemail.com"),
             "abcdefghijklmnop"
         );
         assert_eq!(sent(MailProtocol::Imap, "imap.example.com"), PASTED);
