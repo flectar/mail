@@ -26,7 +26,7 @@ pub(crate) async fn run(
                     }
                 }
                 // Bodies are stored with each message.
-                Some(SyncCmd::RunActions | SyncCmd::FetchBody { .. }) => {}
+                Some(SyncCmd::RunActions | SyncCmd::NetworkBack | SyncCmd::FetchBody { .. }) => {}
             },
             read = reads.recv() => match read {
                 None => return,

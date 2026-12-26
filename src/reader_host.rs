@@ -51,7 +51,7 @@ impl ChangedMail<'_> {
     /// Whether it reaches the conversation of `row`, of which a reader has
     /// loaded `messages`.
     pub(crate) fn reaches(&self, row: &MailMessage, messages: &[MailMessage]) -> bool {
-        let waits = |message: &MailMessage| message.send_at.is_some();
+        let waits = |message: &MailMessage| message.send_at.is_some() || message.send_uncertain;
         self.all
             || row
                 .thread_id
@@ -130,6 +130,18 @@ pub(crate) fn shown_message(state: &RefCell<InboxState>, key: ReaderKey) -> Opti
         }
         #[cfg(desktop)]
         ReaderKey::Window(id) => crate::reader_window::shown_message(id),
+    }
+}
+
+/// What lays out the message a reader shows.
+pub(crate) fn renderer(
+    state: &RefCell<InboxState>,
+    key: ReaderKey,
+) -> Option<Rc<RefCell<crate::renderer::GpuEmailRenderer>>> {
+    match key {
+        ReaderKey::Main => Some(Rc::clone(&state.borrow().email_renderer)),
+        #[cfg(desktop)]
+        ReaderKey::Window(id) => crate::reader_window::renderer(id),
     }
 }
 

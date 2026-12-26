@@ -90,8 +90,8 @@ pub(crate) async fn is_local_only_draft(ctx: &SyncCtx, message_id: i64) -> Resul
                     Ok(gm_msgid.is_none() && gmail_draft_id.is_none() && !creating()?)
                 }
                 MailProtocol::Jmap => Ok(jmap_id.is_none() && !creating()?),
-                // An IMAP account never uploads a draft, and its send leaves
-                // the draft where it is.
+                // An IMAP account never uploads a draft, and its send only
+                // removes one that the server has.
                 MailProtocol::Imap => {
                     if uid.is_some() || waits_for_copy {
                         return Ok(false);
@@ -165,6 +165,16 @@ pub(crate) async fn finish_permanent_delete(ctx: &SyncCtx, message_id: Option<i6
 
 /// [`finish_permanent_delete`] for each of `message_ids`.
 pub(crate) async fn finish_permanent_deletes(ctx: &SyncCtx, message_ids: Vec<i64>) -> Result<()> {
+    remove_but(ctx, message_ids, |_, _| Ok(false)).await
+}
+
+/// Remove `message_ids` from the cache, but for each that `stays`, which is
+/// asked as it would go.
+pub(crate) async fn remove_but(
+    ctx: &SyncCtx,
+    message_ids: Vec<i64>,
+    stays: fn(&rusqlite::Transaction<'_>, i64) -> Result<bool>,
+) -> Result<()> {
     for some in message_ids.chunks(crate::CHANGES_AT_ONCE) {
         let some = some.to_vec();
         let (changed, raw_paths, staged_paths) = ctx
@@ -177,6 +187,9 @@ pub(crate) async fn finish_permanent_deletes(ctx: &SyncCtx, message_ids: Vec<i64
                     let Some(row) = repo::messages::get_row(&tx, message_id)? else {
                         continue;
                     };
+                    if stays(&tx, message_id)? {
+                        continue;
+                    }
                     raw_paths.extend(row.raw_path);
                     staged_paths.extend(repo::messages::take_draft_attachment_paths(
                         &tx, message_id,

@@ -224,3 +224,305 @@ async fn undo_takes_back_a_long_batch_and_leaves_out_only_what_it_cannot() {
     assert_eq!(messages_in(&core, 1).await.len(), mail.len());
     assert_eq!(waiting_actions(&core).await, 1);
 }
+
+/// A conversation with an answer begun twice: the mail it answers in the
+/// Inbox (1), its two drafts in Drafts (4), and one thrown away before (5).
+async fn seed_answers(core: &Core) -> (i64, [i64; 4]) {
+    core.db
+        .write(|conn| {
+            conn.execute_batch(
+                "INSERT INTO folders (id, account_id, path, role)
+                   VALUES (4, 1, 'Drafts', 'drafts'), (5, 1, 'Trash', 'trash'),
+                          (6, 1, 'Spam', 'spam'), (7, 1, 'Projects', NULL);",
+            )?;
+            let (thread, received) = testutil::seed_message(conn, "a@test.dev", "Plan", false);
+            let mut mail = [received; 4];
+            for (draft, folder) in mail[1..].iter_mut().zip([4, 4, 5]) {
+                let (other, id) = testutil::seed_message(conn, "me@test.dev", "Re: Plan", false);
+                // The next conversation gets the number of the one deleted here,
+                // and `seed_message` makes the UID and the Message-ID of it.
+                conn.execute(
+                    "UPDATE messages SET thread_id = ?1, folder_id = ?2, is_draft = 1,
+                            uid = 100 + id, message_id = 'draft-' || id
+                     WHERE id = ?3",
+                    [thread, folder, id],
+                )?;
+                conn.execute("DELETE FROM threads WHERE id = ?1", [other])?;
+                *draft = id;
+            }
+            repo::threads::recompute(conn, thread)?;
+            Ok((thread, mail))
+        })
+        .await
+        .unwrap()
+}
+
+async fn homes(core: &Core, mail: [i64; 4]) -> [i64; 4] {
+    core.db
+        .read(move |conn| {
+            Ok(mail.map(|id| {
+                let row = repo::messages::get_row(conn, id).unwrap().unwrap();
+                row.folder_id.unwrap()
+            }))
+        })
+        .await
+        .unwrap()
+}
+
+#[tokio::test]
+async fn what_drafts_has_of_a_conversation_moves_alone() {
+    let (_temp, core) = start().await;
+    let (thread, mail) = seed_answers(&core).await;
+    let before = [1, 4, 4, 5];
+    let into_projects = ActionParams {
+        target_folder_id: Some(7),
+        source_folder_id: Some(4),
+        ..ActionParams::default()
+    };
+    for (kind, params, folder) in [
+        (ActionKind::Trash, None, 5),
+        (ActionKind::Move, Some(into_projects), 7),
+    ] {
+        let done = core
+            .perform_action(PerformActionArgs {
+                kind,
+                target: ActionTarget::Drafts(vec![thread]),
+                params,
+            })
+            .await
+            .unwrap();
+        assert_eq!(done.action_ids.len(), 2, "{kind:?}");
+        assert_eq!(homes(&core, mail).await, [1, folder, folder, 5], "{kind:?}");
+        assert!(core.undo_actions(done.action_ids).await.unwrap());
+        assert_eq!(homes(&core, mail).await, before, "{kind:?}");
+    }
+
+    // Nothing there is in Trash, so nothing is deleted for good.
+    let done = core
+        .perform_action(PerformActionArgs {
+            kind: ActionKind::DeletePermanently,
+            target: ActionTarget::Drafts(vec![thread]),
+            params: None,
+        })
+        .await
+        .unwrap();
+    assert!(done.action_ids.is_empty());
+}
+
+/// Nobody sent what is in Drafts, so it goes neither to Archive nor to Spam,
+/// however it is chosen. Other mail of its conversation does, and so does a
+/// draft that somebody moved to a folder of their own.
+#[tokio::test]
+async fn a_draft_in_drafts_is_not_archived_or_spam() {
+    let (_temp, core) = start().await;
+    let (thread, mail) = seed_answers(&core).await;
+    let act = |kind, target, folder| {
+        core.perform_action(PerformActionArgs {
+            kind,
+            target,
+            params: Some(ActionParams {
+                target_folder_id: folder,
+                ..ActionParams::default()
+            }),
+        })
+    };
+    let ways = [
+        (ActionKind::Archive, None),
+        (ActionKind::Spam, None),
+        (ActionKind::Move, Some(2)),
+        (ActionKind::Move, Some(6)),
+    ];
+    for (kind, folder) in ways {
+        for target in [
+            ActionTarget::Drafts(vec![thread]),
+            ActionTarget::Messages(vec![mail[1]]),
+        ] {
+            let done = act(kind, target, folder).await;
+            assert!(matches!(done, Err(CoreError::NotAllowed(_))), "{kind:?}");
+        }
+        let both = ActionTarget::Messages(vec![mail[0], mail[1]]);
+        let done = act(kind, both, folder).await.unwrap();
+        assert_eq!(done.refused, [mail[1]], "{kind:?}");
+        assert!(core.undo_actions(done.action_ids).await.unwrap());
+        assert_eq!(homes(&core, mail).await, [1, 4, 4, 5], "{kind:?}");
+    }
+
+    // With its conversation it stays without a word.
+    let done = act(
+        ActionKind::Archive,
+        ActionTarget::Threads(vec![thread]),
+        None,
+    )
+    .await
+    .unwrap();
+    assert!(done.refused.is_empty());
+    assert_eq!(homes(&core, mail).await, [2, 4, 4, 5]);
+
+    let own = || ActionTarget::Messages(vec![mail[2]]);
+    act(ActionKind::Move, own(), Some(7)).await.unwrap();
+    act(ActionKind::Spam, own(), None).await.unwrap();
+    assert_eq!(homes(&core, mail).await, [2, 4, 6, 5]);
+
+    // A conversation that is only a draft has nothing else to archive.
+    let (alone, draft) = core
+        .db
+        .write(|conn| {
+            let (thread, draft) = testutil::seed_message(conn, "me@test.dev", "Notes", false);
+            conn.execute(
+                "UPDATE messages SET folder_id = 4, is_draft = 1 WHERE id = ?1",
+                [draft],
+            )?;
+            Ok((thread, draft))
+        })
+        .await
+        .unwrap();
+    let done = act(
+        ActionKind::Archive,
+        ActionTarget::Threads(vec![alone]),
+        None,
+    )
+    .await;
+    assert!(matches!(done, Err(CoreError::NotAllowed(_))));
+    assert_eq!(homes(&core, [draft; 4]).await, [4; 4]);
+}
+
+#[tokio::test]
+async fn drafts_stay_in_their_account() {
+    let (_temp, core) = start().await;
+    let (thread, mail) = seed_answers(&core).await;
+    let moved = core
+        .transfer_mail(ActionTarget::Drafts(vec![thread]), 3, true)
+        .await;
+    assert!(matches!(
+        moved,
+        Err(CoreError::NotAllowed(ActionKind::Move))
+    ));
+    assert_eq!(homes(&core, mail).await, [1, 4, 4, 5]);
+}
+
+/// How many reminders for want of an answer and how many snoozes
+/// conversation `thread` has.
+async fn waits(core: &Core, thread: i64) -> (i64, i64) {
+    core.db
+        .read(move |conn| {
+            Ok(conn.query_row(
+                "SELECT (SELECT COUNT(*) FROM reply_reminders WHERE thread_id = ?1),
+                        (SELECT COUNT(*) FROM snoozes WHERE thread_id = ?1)",
+                [thread],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )?)
+        })
+        .await
+        .unwrap()
+}
+
+/// Mail the user sent waits for an answer. A draft that goes from its
+/// conversation doesn't end that, nor the conversation's snooze, but the sent
+/// mail going does, and so does the last of a conversation of drafts alone.
+#[tokio::test]
+async fn drafts_that_go_leave_what_their_conversation_waits_for() {
+    let (_temp, core) = start().await;
+    let (thread, mail) = seed_answers(&core).await;
+    core.db
+        .write(move |conn| {
+            conn.execute_batch(
+                "INSERT INTO folders (id, account_id, path, role) VALUES (8, 1, 'Sent', 'sent')",
+            )?;
+            conn.execute(
+                "UPDATE messages SET folder_id = 8, is_outgoing = 1, message_id = 'sent@test.dev'
+                 WHERE id = ?1",
+                [mail[0]],
+            )?;
+            repo::reply_reminders::set(conn, 1, "sent@test.dev", 1)?;
+            // Its time has come, which Archive and Move to end too.
+            conn.execute("UPDATE reply_reminders SET due_at = 1", [])?;
+            repo::snoozes::set(conn, thread, 1, i64::MAX, None)
+        })
+        .await
+        .unwrap();
+    assert_eq!(waits(&core, thread).await, (1, 1));
+    let act = |kind, target, folder| {
+        core.perform_action(PerformActionArgs {
+            kind,
+            target,
+            params: Some(ActionParams {
+                target_folder_id: folder,
+                ..ActionParams::default()
+            }),
+        })
+    };
+    for (kind, folder) in [(ActionKind::Trash, None), (ActionKind::Move, Some(7))] {
+        let done = act(kind, ActionTarget::Drafts(vec![thread]), folder)
+            .await
+            .unwrap();
+        assert_eq!(done.action_ids.len(), 2, "{kind:?}");
+        assert_eq!(waits(&core, thread).await, (1, 1), "{kind:?}");
+        assert!(core.undo_actions(done.action_ids).await.unwrap());
+    }
+    act(
+        ActionKind::Move,
+        ActionTarget::Messages(vec![mail[0]]),
+        Some(7),
+    )
+    .await
+    .unwrap();
+    assert_eq!(waits(&core, thread).await, (0, 1));
+    act(
+        ActionKind::Trash,
+        ActionTarget::Messages(vec![mail[0]]),
+        None,
+    )
+    .await
+    .unwrap();
+    assert_eq!(waits(&core, thread).await, (0, 0));
+
+    let alone = core
+        .db
+        .write(|conn| {
+            let (alone, draft) = testutil::seed_message(conn, "me@test.dev", "Notes", false);
+            conn.execute(
+                "UPDATE messages SET folder_id = 4, is_draft = 1 WHERE id = ?1",
+                [draft],
+            )?;
+            repo::snoozes::set(conn, alone, 1, i64::MAX, None)?;
+            Ok(alone)
+        })
+        .await
+        .unwrap();
+    assert_eq!(waits(&core, alone).await, (0, 1));
+    act(ActionKind::Trash, ActionTarget::Drafts(vec![alone]), None)
+        .await
+        .unwrap();
+    assert_eq!(waits(&core, alone).await, (0, 0));
+}
+
+/// A folder is a label in Gmail, and a draft there can have none.
+#[tokio::test]
+async fn a_draft_in_gmail_moves_to_no_label() {
+    let (_temp, core) = start().await;
+    let (thread, mail) = seed_answers(&core).await;
+    core.db
+        .write(|conn| {
+            Ok(conn.execute(
+                "UPDATE accounts SET mail_protocol = 'gmail', provider = 'gmail' WHERE id = 1",
+                [],
+            )?)
+        })
+        .await
+        .unwrap();
+    let moved = core
+        .perform_action(PerformActionArgs {
+            kind: ActionKind::Move,
+            target: ActionTarget::Drafts(vec![thread]),
+            params: Some(ActionParams {
+                target_folder_id: Some(7),
+                ..ActionParams::default()
+            }),
+        })
+        .await;
+    assert!(matches!(
+        moved,
+        Err(CoreError::NotAllowed(ActionKind::Move))
+    ));
+    assert_eq!(homes(&core, mail).await, [1, 4, 4, 5]);
+}

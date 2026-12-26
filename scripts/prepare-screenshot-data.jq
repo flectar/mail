@@ -152,6 +152,7 @@ def event_defaults:
     | .label.is_global = (.label.is_global // false)
     | .label.gmail = (.label.gmail // false)
     | .label.listing = (.label.listing // "shown")
+    | .label.place = (.label.place // 0)
     | .label.count = (.label.count // "")
   )
 | .mail_labels |= map(
@@ -165,6 +166,7 @@ def event_defaults:
     | .is_global = (.is_global // false)
     | .gmail = (.gmail // false)
     | .listing = (.listing // "shown")
+    | .place = (.place // 0)
     | .count = (.count // "")
   )
 | .mail_label_results |= map(
@@ -178,6 +180,7 @@ def event_defaults:
     | .is_global = (.is_global // false)
     | .gmail = (.gmail // false)
     | .listing = (.listing // "shown")
+    | .place = (.place // 0)
     | .count = (.count // "")
   )
 | (.thread_messages // [] | length) as $thread_count
@@ -207,6 +210,7 @@ def event_defaults:
         | .is_global = (.is_global // false)
         | .gmail = (.gmail // false)
         | .listing = (.listing // "shown")
+        | .place = (.place // 0)
       )
     | .favicon = favicon_path(.address)
     | .favicon_small = favicon_path(.address)

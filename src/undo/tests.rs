@@ -259,3 +259,315 @@ fn undo_tells_in_plain_words_why_it_could_not() {
         "Could not undo: disk"
     );
 }
+
+/// The notice of labels names them, and Undo tells when one is gone.
+#[test]
+fn labels_are_named_and_can_be_taken_back() {
+    let inbox = open_app();
+    let app = &inbox.app;
+    let notice = app.global::<Notice>();
+    let label = |(id, name): (i64, &str)| flectar_mail_core::models::Label {
+        id,
+        name: name.into(),
+        color: "#6b7280".into(),
+        keyword: name.into(),
+        position: 0,
+        owner_account_id: Some(id % 2 + 1),
+        is_auto: false,
+        list_visibility: Default::default(),
+    };
+    let long = "x".repeat(70);
+    inbox.state.borrow_mut().labels = [
+        (1, "Work"),
+        (2, "Work"),
+        (3, "Trip"),
+        (4, "Home"),
+        (5, "Taxes"),
+        (6, "Later"),
+        (7, long.as_str()),
+    ]
+    .map(label)
+    .to_vec();
+    let told = |kind, labels: &[i64]| {
+        let batch = UndoableBatch {
+            kind,
+            conversations: true,
+            count: 2,
+            partly: false,
+            labels: labels.to_vec(),
+        };
+        gesture(app, vec![1], batch);
+        assert!(offers(app));
+        let message = notice.get_message();
+        (message.key.to_string(), message.argument.to_string())
+    };
+    let says = |key: &str, names: &str| (key.to_owned(), names.to_owned());
+    assert_eq!(told("label", &[1]), says("Label added: {}", "Work"));
+    assert_eq!(told("unlabel", &[3]), says("Label removed: {}", "Trip"));
+    // Both accounts have a label of that name.
+    assert_eq!(told("label", &[1, 2]), says("Label added: {}", "Work"));
+    assert_eq!(
+        told("label", &[1, 3]),
+        says("Labels added: {}", "Work, Trip")
+    );
+    assert_eq!(
+        told("unlabel", &[1, 3, 4, 5, 6]),
+        says("Labels removed: {}", "Work, Trip, Home, Taxes…")
+    );
+    let cut = format!("{}…", "x".repeat(60));
+    assert_eq!(told("label", &[7]), says("Label added: {}", &cut));
+
+    let gone = CoreError::NotFound(repo::labels::GONE.into());
+    assert_eq!(
+        not_undone(&gone).key(),
+        "A label was deleted in the meantime and can't be put back."
+    );
+    let busy = CoreError::Other("database busy".into());
+    assert_eq!(not_undone(&busy).key(), "Could not undo: {}");
+}
+
+/// The app ended while a message waited for its confirmation. The next start
+/// tells of it, though nothing happens to it then (#1621).
+#[test]
+fn a_start_tells_of_a_message_that_may_be_out() {
+    let inbox = open_app();
+    let app = &inbox.app;
+    let core = inbox.state.borrow().core.clone().unwrap();
+    let listens = |core: &mail::CoreMailSource| {
+        let pending = Arc::new(Mutex::new(startup::PendingCoreUpdates::default()));
+        startup::spawn_core_event_listener(
+            inbox.runtime.handle(),
+            core.clone(),
+            Arc::clone(&pending),
+            UiWake::new(app.as_weak(), |_| {}),
+        );
+        inbox.runtime.block_on(async {
+            for _ in 0..200 {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+                if pending.lock().unwrap().send_uncertain {
+                    return true;
+                }
+            }
+            false
+        })
+    };
+    inbox
+        .runtime
+        .block_on(core.file_core().db.write(|conn| {
+            conn.execute_batch(
+                "INSERT INTO messages (id,account_id,subject,from_addr,date,is_draft)
+                 VALUES (11,1,'Plans','me@example.test',1,1);
+                 INSERT INTO pending_actions (id,account_id,kind,message_id,payload,state,created_at)
+                 VALUES (21,1,'send',11,'{\"uncertain\":true}','failed',1);",
+            )?;
+            Ok(())
+        }))
+        .unwrap();
+    assert!(listens(&core));
+    sends_uncertain(app);
+    let notice = app.global::<Notice>();
+    assert!(notice.get_shown());
+    notice.invoke_dismiss();
+    // Closed, it is no news at the start after that.
+    assert!(!listens(&core));
+}
+
+/// A message that may have been sent is told of until the user closes the
+/// notice, one after another, and after a notice that took its place (#1621).
+#[test]
+fn a_message_that_may_be_out_is_told_of_until_closed() {
+    let inbox = open_app();
+    let app = &inbox.app;
+    let core = inbox.state.borrow().core.clone().unwrap().file_core();
+    let notice = app.global::<Notice>();
+    let said = || {
+        let message = notice.get_message();
+        notice
+            .get_shown()
+            .then(|| (message.key.to_string(), message.argument.to_string()))
+    };
+    // None waits.
+    sends_uncertain(app);
+    assert_eq!(said(), None);
+
+    inbox
+        .runtime
+        .block_on(core.db.write(|conn| {
+            conn.execute_batch(
+                "INSERT INTO messages (id,account_id,subject,from_addr,date,is_draft)
+                 VALUES (11,1,'Pl\u{202e}ans','me@example.test',1,1),
+                        (12,1,'','me@example.test',1,1);
+                 INSERT INTO pending_actions (id,account_id,kind,message_id,payload,state,created_at)
+                 VALUES (21,1,'send',11,'{\"uncertain\":true}','failed',1),
+                        (22,1,'send',12,'{\"uncertain\":true}','failed',1);",
+            )?;
+            Ok(())
+        }))
+        .unwrap();
+    let rest =
+        "may already have been sent. If you send it again, it may arrive twice. Your draft is kept.";
+    let plans = Some((format!("“{{}}” {rest}"), "Plans".to_owned()));
+    let unnamed = Some((format!("This message {rest}"), String::new()));
+    sends_uncertain(app);
+    assert_eq!(said(), plans);
+    assert_eq!(notice.get_action(), "open-draft");
+    warn(app, UiMessage::plain("Add an event title."));
+    notice.invoke_dismiss();
+    assert_eq!(said(), plans);
+    notice.invoke_dismiss();
+    assert_eq!(said(), unnamed);
+
+    // It stays while other mail changes, and goes once the message is sent
+    // again.
+    sends_changed();
+    assert_eq!(said(), unnamed);
+    inbox
+        .runtime
+        .block_on(core.db.write(|conn| {
+            Ok(conn.execute(
+                "UPDATE pending_actions SET state='pending', payload='{}' WHERE id=22",
+                [],
+            )?)
+        }))
+        .unwrap();
+    sends_changed();
+    assert_eq!(said(), None);
+    sends_uncertain(app);
+    assert_eq!(said(), None);
+}
+
+/// Why a message wasn't sent is a sentence of its own in the notice.
+#[test]
+fn a_failed_send_says_why_in_a_sentence() {
+    let says =
+        |why: &str| UiMessage::detail("Message was not sent: {} Your draft is preserved.", why);
+    for (error, why) in [
+        ("the server refused it", "the server refused it."),
+        ("Not allowed. ", "Not allowed."),
+    ] {
+        let message = mail::NotSent::Failed(error.into()).message();
+        assert!(message == says(why), "{error:?}");
+    }
+}
+
+/// What moved out of a mailbox that is no longer shared is told of until the
+/// user closes it, one mailbox after another, and after a notice that took its
+/// place.
+#[test]
+fn moved_drafts_are_told_of_until_closed() {
+    let inbox = open_app();
+    let app = &inbox.app;
+    let notice = app.global::<Notice>();
+    let said = || {
+        let message = notice.get_message();
+        let sent = message.key.ends_with("sent already.");
+        notice
+            .get_shown()
+            .then(|| (message.argument.to_string(), sent))
+    };
+    let moved = |mailbox: &str, may_be_sent| MovedDrafts {
+        mailbox: mailbox.into(),
+        may_be_sent,
+    };
+    let team = Some(("team@example.org".to_owned(), true));
+    drafts_moved(app, Vec::new());
+    assert_eq!(said(), None);
+    drafts_moved(
+        app,
+        vec![
+            moved("team@example.org", true),
+            moved("sales@example.org", false),
+        ],
+    );
+    assert_eq!(said(), team);
+    warn(app, UiMessage::plain("Add an event title."));
+    notice.invoke_dismiss();
+    assert_eq!(said(), team);
+    notice.invoke_dismiss();
+    assert_eq!(said(), Some(("sales@example.org".to_owned(), false)));
+    notice.invoke_dismiss();
+    assert_eq!(said(), None);
+}
+
+/// Messages being saved as files have a notice of their own (#1672). It comes
+/// back after others, and no notice keeps the user from hearing how it ended.
+#[test]
+fn a_save_is_told_of_beside_everything_else() {
+    use tokio::sync::oneshot::{Receiver, channel, error::TryRecvError};
+    let inbox = open_app();
+    let app = &inbox.app;
+    let notice = app.global::<Notice>();
+    let begin = || {
+        let (stop, stopped) = channel();
+        let number = saving(stop);
+        with_undo(|undo| undo.saves_take_long());
+        (number, stopped)
+    };
+    let runs = |stopped: &mut Receiver<()>| stopped.try_recv() == Err(TryRecvError::Empty);
+    let says = || {
+        assert!(notice.get_shown());
+        notice.get_message().key.to_string()
+    };
+    let end = |number, stays| {
+        let text = UiMessage::detail("{} messages saved.", 2);
+        let note = UiMessage::detail("Could not save the rest: {}", "full");
+        ended(number, vec![Ended { text, note, stays }]);
+    };
+    let block = || blocked(app, "ana@example.org".into(), Vec::new());
+
+    let (save, mut stopped) = begin();
+    assert_eq!(says(), "Saving…");
+    block();
+    assert!(offers(app));
+    notice.invoke_dismiss();
+    assert_eq!(says(), "Saving…");
+    // Another action on a lot of mail starts and ends meanwhile.
+    working();
+    worked();
+    assert_eq!(says(), "Saving…");
+    with_undo(|undo| {
+        let text = UiMessage::plain("Working…");
+        undo.show(app, Shown::Working, text, "", None);
+    });
+    worked();
+    assert_eq!(says(), "Saving…");
+    assert!(runs(&mut stopped));
+
+    // The end waits for an Undo, and is told again if another notice took its
+    // place.
+    block();
+    end(save, true);
+    assert!(offers(app));
+    notice.invoke_dismiss();
+    assert_eq!(says(), "{} messages saved.");
+    assert_eq!(notice.get_note_message().key, "Could not save the rest: {}");
+    block();
+    assert_eq!(notice.get_note_message().key, "");
+    notice.invoke_dismiss();
+    assert_eq!(says(), "{} messages saved.");
+    notice.invoke_dismiss();
+    assert!(!notice.get_shown());
+
+    // Close hides it, and the save goes on.
+    let (save, mut stopped) = begin();
+    notice.invoke_dismiss();
+    assert!(!notice.get_shown());
+    assert!(runs(&mut stopped));
+    end(save, false);
+    assert_eq!(says(), "{} messages saved.");
+    notice.invoke_dismiss();
+
+    // Two at once share it. Cancel ends both, and each is told.
+    let ((one, mut first), (two, mut second)) = (begin(), begin());
+    assert_eq!(notice.get_action(), "cancel-save");
+    notice.invoke_act();
+    assert!(!notice.get_shown());
+    assert!(!runs(&mut first) && !runs(&mut second));
+    end(one, false);
+    end(two, false);
+    for _ in 0..2 {
+        assert_eq!(says(), "{} messages saved.");
+        notice.invoke_dismiss();
+    }
+    assert!(!notice.get_shown());
+}

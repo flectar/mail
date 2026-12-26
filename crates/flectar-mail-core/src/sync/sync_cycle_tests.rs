@@ -53,7 +53,7 @@ where
     }
 }
 
-fn tls_acceptor() -> tokio_rustls::TlsAcceptor {
+pub(super) fn tls_acceptor() -> tokio_rustls::TlsAcceptor {
     let config = rustls::ServerConfig::builder_with_provider(Arc::new(
         rustls::crypto::ring::default_provider(),
     ))
@@ -553,7 +553,9 @@ async fn an_inbox_count_taken_after_new_mail_arrived_is_not_kept() {
     assert_eq!((server_only, told), (None, false));
 }
 
-async fn deleted_mail_context(port: u16) -> (tempfile::TempDir, SyncCtx, AccountConfig, Folder) {
+pub(super) async fn deleted_mail_context(
+    port: u16,
+) -> (tempfile::TempDir, SyncCtx, AccountConfig, Folder) {
     let dir = tempfile::tempdir().unwrap();
     let credentials: CredentialStoreHandle = Arc::new(
         credentials::DevelopmentFileCredentialStore::new(dir.path().join("credentials.json")),
@@ -2767,6 +2769,19 @@ async fn history_goes_on_past_a_header_fetch_the_server_turns_down() {
     server.await.unwrap();
 }
 
+async fn store_history(ctx: &SyncCtx, account_id: i64, history: MailHistory) {
+    ctx.db
+        .write(move |conn| {
+            let mut settings = repo::accounts::get_config(conn, account_id)?
+                .unwrap()
+                .settings;
+            settings.mail_history = history;
+            repo::accounts::set_settings(conn, account_id, &settings)
+        })
+        .await
+        .unwrap();
+}
+
 /// A bounded history download leaves the messages the ledger retries to it,
 /// rather than asking for them in every chunk, which kept a chunk the
 /// server wouldn't send from ever finishing (#968).
@@ -2795,6 +2810,21 @@ async fn bounded_history_leaves_ledger_messages_to_the_ledger() {
     let mut session = connect(&ctx, &config).await.unwrap();
     imap::select(&mut session, "INBOX").await.unwrap();
 
+    // The account got a longer history while this step ran for the earlier
+    // one, so the folder isn't complete.
+    let history_done = async || {
+        ctx.db
+            .read(move |conn| Ok(repo::folders::get(conn, folder_id)?.unwrap().backfill_done))
+            .await
+            .unwrap()
+    };
+    store_history(&ctx, config.id, MailHistory::All).await;
+    bounded_history_backfill(&ctx, &config, &mut session, &folder, MailHistory::OneMonth)
+        .await
+        .unwrap();
+    assert!(!history_done().await);
+
+    store_history(&ctx, config.id, MailHistory::OneMonth).await;
     bounded_history_backfill(&ctx, &config, &mut session, &folder, MailHistory::OneMonth)
         .await
         .unwrap();
@@ -4033,6 +4063,72 @@ async fn history_backfill_goes_on_past_a_refused_folder() {
     assert_eq!(sign_ins, 1, "{commands:?}");
 }
 
+/// A history worker whose copy of the settings is older than the store uses
+/// the stored mail history. Its step then completes the folder, and the worker
+/// doesn't search the folder again and again.
+#[tokio::test]
+async fn history_backfill_uses_the_stored_mail_history() {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let commands = Arc::new(Mutex::new(Vec::<String>::new()));
+    let server = serve(listener, commands.clone(), |command, fields| {
+        let tag = fields[0];
+        match fields[1] {
+            "LOGIN" => format!("{tag} OK logged in\r\n"),
+            "CAPABILITY" => format!("* CAPABILITY IMAP4rev1 IDLE\r\n{tag} OK capability\r\n"),
+            "SELECT" => format!(
+                "* 0 EXISTS\r\n* OK [UIDVALIDITY 7] valid\r\n\
+                 * OK [UIDNEXT 10] next\r\n{tag} OK [READ-WRITE] selected\r\n"
+            ),
+            "UID" if fields[2] == "SEARCH" => format!("* SEARCH\r\n{tag} OK searched\r\n"),
+            other => panic!("unexpected command {other}: {command:?}"),
+        }
+    });
+
+    let (_dir, ctx, mut config, inbox) = deleted_mail_context(port).await;
+    let account_id = config.id;
+    ctx.db
+        .write(move |conn| repo::folders::set_backfill(conn, inbox.id, Some(10), false))
+        .await
+        .unwrap();
+    store_history(&ctx, account_id, MailHistory::ThreeMonths).await;
+    config.settings.mail_history = MailHistory::OneMonth;
+
+    let (nudge, rx) = mpsc::channel(1);
+    let (pool_tx, _pool_rx) = mpsc::channel(1);
+    let (_settings, settings_rx) = watch::channel(config.settings.clone());
+    let worker = tokio::spawn(run_history_backfill(
+        ctx.clone(),
+        config.clone(),
+        rx,
+        pool_tx,
+        settings_rx,
+    ));
+    nudge.send(()).await.unwrap();
+    tokio::time::timeout(std::time::Duration::from_secs(10), server)
+        .await
+        .expect("the history worker never signed out")
+        .unwrap();
+    drop(nudge);
+    tokio::time::timeout(std::time::Duration::from_secs(5), worker)
+        .await
+        .expect("the history worker didn't stop")
+        .unwrap();
+
+    let commands = commands.lock().unwrap().clone();
+    let searches = commands
+        .iter()
+        .filter(|command| command.contains("UID SEARCH SINCE"))
+        .count();
+    assert_eq!(searches, 1, "{commands:?}");
+    let folder = ctx
+        .db
+        .read(move |conn| Ok(repo::folders::get(conn, inbox.id)?.unwrap()))
+        .await
+        .unwrap();
+    assert!(folder.backfill_done);
+}
+
 /// Text outside ASCII goes to the server as a literal, as quoted strings
 /// hold ASCII only (RFC 3501 section 4.3, #768). A server without LITERAL+
 /// asks for each literal, and one with it takes them without asking. Only a
@@ -4544,7 +4640,7 @@ async fn subscribed_folders_only_lists_and_syncs_just_those() {
 
 /// A folder chosen for a role such as Sent keeps it each time the folder
 /// list is read, and is listed with subscribed folders only though not
-/// subscribed (#252).
+/// subscribed (#252). So are the folders of the Archive by date.
 #[tokio::test]
 async fn folders_chosen_for_roles_keep_them_when_folders_are_listed() {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -4562,6 +4658,9 @@ async fn folders_chosen_for_roles_keep_them_when_folders_are_listed() {
                  * LIST (\\HasNoChildren) \"/\" Gesendet\r\n\
                  * LIST (\\HasNoChildren) \"/\" Projects\r\n\
                  * LIST (\\HasNoChildren) \"/\" Shared\r\n\
+                 * LIST (\\HasChildren \\Archive) \"/\" Archive\r\n\
+                 * LIST (\\HasNoChildren) \"/\" Archive/2026\r\n\
+                 * LIST (\\HasNoChildren) \"/\" Archive/Projects\r\n\
                  {tag} OK list completed\r\n"
             ),
             other => panic!("unexpected command {other}: {command:?}"),
@@ -4576,7 +4675,15 @@ async fn folders_chosen_for_roles_keep_them_when_folders_are_listed() {
                 .settings
                 .folder_roles
                 .insert(roles::SENT.into(), "Gesendet".into());
-            repo::accounts::set_settings(conn, account_id, &config.settings)
+            config.settings.archived_by_date = true;
+            repo::accounts::set_settings(conn, account_id, &config.settings)?;
+            let archive = Some(roles::ARCHIVE);
+            let archive = repo::folders::upsert(conn, account_id, "Archive", Some("/"), archive)?;
+            for path in ["Archive/2026", "Archive/Projects"] {
+                let folder = repo::folders::upsert(conn, account_id, path, Some("/"), None)?;
+                repo::folders::set_parent(conn, folder, Some(archive))?;
+            }
+            Ok(())
         })
         .await
         .unwrap();
@@ -4604,7 +4711,9 @@ async fn folders_chosen_for_roles_keep_them_when_folders_are_listed() {
         .unwrap();
     assert_eq!(sent.as_deref(), Some("Gesendet"));
     paths.sort();
-    assert_eq!(paths, ["Gesendet", "INBOX", "Projects", "Sent"]);
+    let archives = ["Archive", "Archive/2026"];
+    assert_eq!(paths[..2], archives);
+    assert_eq!(paths[2..], ["Gesendet", "INBOX", "Projects", "Sent"]);
 }
 
 /// The folders listed with subscribed folders only from a server that turns
@@ -4682,7 +4791,9 @@ async fn without_subscriptions_on_the_server_every_folder_is_listed() {
 }
 
 /// A server that turns down every sign-in with `reply`, counting them.
-async fn refusing_server(reply: &'static str) -> (u16, Arc<std::sync::atomic::AtomicUsize>) {
+pub(super) async fn refusing_server(
+    reply: &'static str,
+) -> (u16, Arc<std::sync::atomic::AtomicUsize>) {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let port = listener.local_addr().unwrap().port();
     let sign_ins = Arc::new(std::sync::atomic::AtomicUsize::new(0));
@@ -4753,7 +4864,7 @@ async fn throttled(
 }
 
 /// The sync actor of `config`, with channels to it.
-fn spawn_actor(
+pub(super) fn spawn_actor(
     ctx: &SyncCtx,
     config: &AccountConfig,
 ) -> (mpsc::Sender<SyncCmd>, tokio::task::JoinHandle<()>) {
@@ -4773,7 +4884,7 @@ fn spawn_actor(
     (tx, actor)
 }
 
-async fn check_now(tx: &mpsc::Sender<SyncCmd>) -> std::result::Result<(), String> {
+pub(super) async fn check_now(tx: &mpsc::Sender<SyncCmd>) -> std::result::Result<(), String> {
     let (done, answer) = oneshot::channel();
     tx.send(SyncCmd::SyncNow {
         complete: Some(done),
@@ -4792,7 +4903,18 @@ async fn an_imap_account_is_back_soon_after_its_server() {
     let (_dir, ctx, config, _) = deleted_mail_context(server.port).await;
     let (tx, actor) = spawn_actor(&ctx, &config);
     server
-        .passes(|| tx.try_send(SyncCmd::RunActions).unwrap())
+        .passes(&ctx.db, || tx.try_send(SyncCmd::RunActions).unwrap())
+        .await;
+    actor.abort();
+}
+
+#[tokio::test]
+async fn an_imap_account_tries_once_the_network_is_back() {
+    let server = crate::sync::outage::Outage::start().await;
+    let (_dir, ctx, config, _) = deleted_mail_context(server.port).await;
+    let (tx, actor) = spawn_actor(&ctx, &config);
+    server
+        .is_tried_once_the_network_is_back(&ctx.db, || tx.try_send(SyncCmd::NetworkBack).unwrap())
         .await;
     actor.abort();
 }
@@ -4802,8 +4924,9 @@ async fn an_imap_account_checks_as_often_as_it_should_in_an_outage() {
     let server = crate::sync::outage::Outage::start().await;
     let (_dir, ctx, mut config, _) = deleted_mail_context(server.port).await;
     config.settings.check_interval = crate::models::CheckInterval::Minutes(1);
+    crate::db::testutil::store_settings(&ctx.db, &config).await;
     let (_tx, actor) = spawn_actor(&ctx, &config);
-    server.is_tried_each_minute().await;
+    server.is_tried_each_minute(&ctx.db).await;
     actor.abort();
 }
 
@@ -4918,6 +5041,169 @@ async fn a_wait_the_server_named_is_kept_when_someone_asks_for_a_check() {
 
     tx.send(SyncCmd::Shutdown).await.unwrap();
     actor.await.unwrap();
+}
+
+/// A folder synced again can have more new mail than one cycle has time for.
+/// Each cycle asks once which mail is new and reads what it can of it. The
+/// cycles follow each other until it has all of it, also after a restart, and
+/// don't wait for the next check, which some accounts never make.
+#[tokio::test]
+async fn a_folder_with_much_new_mail_goes_on_in_the_next_cycle() {
+    let last = 2 * HEADER_CHUNK + 1;
+    for restarted in [false, true] {
+        let commands = Arc::<Mutex<Vec<String>>>::default();
+        // The first answer takes all the time of its cycle.
+        let slow = Arc::new(std::sync::atomic::AtomicBool::new(true));
+        let (_dir, mut ctx, mut config, inbox) = deleted_mail_context(1).await;
+        let mut server;
+        let (account_id, inbox_id) = (config.id, inbox.id);
+        let lists_id = ctx
+            .db
+            .write(move |conn| {
+                repo::folders::set_uid_state(conn, inbox_id, Some(7), Some(10), None)?;
+                repo::folders::set_last_seen_uid(conn, inbox_id, 9)?;
+                synced_folder(conn, account_id, "Lists", 1, 0, 0)
+            })
+            .await
+            .unwrap();
+        let serve_lists = async || {
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let port = listener.local_addr().unwrap().port();
+            let slow = slow.clone();
+            let server = serve(listener, commands.clone(), move |command, fields| {
+                let tag = fields[0];
+                match fields[1] {
+                    "LOGIN" => format!("{tag} OK logged in\r\n"),
+                    "CAPABILITY" => {
+                        format!("* CAPABILITY IMAP4rev1 LIST-STATUS\r\n{tag} OK capability\r\n")
+                    }
+                    "LIST" => format!(
+                        "* LIST () \"/\" INBOX\r\n\
+                         * STATUS INBOX (MESSAGES 0 UIDNEXT 10 UNSEEN 0 UIDVALIDITY 7)\r\n\
+                         * LIST () \"/\" Lists\r\n\
+                         * STATUS Lists (MESSAGES {last} UIDNEXT {} UNSEEN {last} UIDVALIDITY 7)\r\n\
+                         {tag} OK list completed\r\n",
+                        last + 1
+                    ),
+                    "SELECT" => {
+                        let (exists, uid_next) = if command.contains("INBOX") {
+                            (0, 10)
+                        } else {
+                            (last, last + 1)
+                        };
+                        format!(
+                            "* {exists} EXISTS\r\n* OK [UIDVALIDITY 7] valid\r\n\
+                             * OK [UIDNEXT {uid_next}] next\r\n{tag} OK [READ-WRITE] selected\r\n"
+                        )
+                    }
+                    "UID" if fields[2] == "SEARCH" => {
+                        let from: usize = command
+                            .split_once("UID SEARCH UID ")
+                            .and_then(|(_, range)| range.split_once(':'))
+                            .map_or(1, |(from, _)| from.parse().unwrap());
+                        let uids: Vec<_> = (from..=last).map(|uid| uid.to_string()).collect();
+                        format!("* SEARCH {}\r\n{tag} OK searched\r\n", uids.join(" "))
+                    }
+                    "UID" if fields[2] == "FETCH" => {
+                        if slow.swap(false, std::sync::atomic::Ordering::Relaxed) {
+                            std::thread::sleep(crate::queue::MAX_SLICE_DURATION);
+                        }
+                        let uids = fields[3].split(',').flat_map(|part| {
+                            let (from, to) = part.split_once(':').unwrap_or((part, part));
+                            from.parse::<u32>().unwrap()..=to.parse().unwrap()
+                        });
+                        let replies: String = uids.map(|uid| header_reply(uid, uid)).collect();
+                        format!("{replies}{tag} OK fetched\r\n")
+                    }
+                    other => panic!("unexpected command {other}: {command:?}"),
+                }
+            });
+            (port, server)
+        };
+        (config.incoming_port, server) = serve_lists().await;
+        let mut session = connect(&ctx, &config).await.unwrap();
+        let (hist_tx, _hist_rx) = mpsc::channel(1);
+        let mut remaining = Vec::new();
+        for cycle in 1..=2 {
+            if restarted && cycle == 2 {
+                imap::logout(session).await;
+                server.await.unwrap();
+                ctx.pace = Default::default();
+                (config.incoming_port, server) = serve_lists().await;
+                session = connect(&ctx, &config).await.unwrap();
+            }
+            remaining.push(
+                run_cycle(
+                    &ctx,
+                    &config,
+                    &mut session,
+                    &hist_tx,
+                    &mut None,
+                    &mut listed_now(),
+                    CycleMode {
+                        cycle,
+                        foreground_only: false,
+                        immediate_follow_up: !restarted && cycle > 1,
+                        list_status: true,
+                        inbox_pushed: PushedChanges::default(),
+                        folders: FolderSync::default(),
+                    },
+                )
+                .await
+                .unwrap(),
+            );
+        }
+        // Each cycle tells the worker if the next one must follow at once.
+        assert_eq!(remaining, [true, false]);
+        assert_eq!(stored_uids(&ctx, lists_id).await.len(), last);
+        let searches = commands
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|c| c.contains("UID SEARCH UID "))
+            .count();
+        assert_eq!(searches, 2);
+        imap::logout(session).await;
+        server.await.unwrap();
+    }
+}
+
+/// A folder synced again is checked by a worker whose copy of the settings
+/// still leaves it out.
+#[tokio::test]
+async fn a_cycle_uses_the_stored_choice_of_folders() {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let (opened, mut lists_opened) = mpsc::unbounded_channel();
+    let _server = serve(listener, Arc::default(), move |command, fields| {
+        let tag = fields[0];
+        match fields[1] {
+            "LOGIN" => format!("{tag} OK logged in\r\n"),
+            "CAPABILITY" => format!("* CAPABILITY IMAP4rev1\r\n{tag} OK capability\r\n"),
+            "LIST" => format!(
+                "* LIST () \"/\" INBOX\r\n* LIST () \"/\" Lists\r\n{tag} OK list completed\r\n"
+            ),
+            "SELECT" => {
+                if command.contains("Lists") {
+                    let _ = opened.send(());
+                }
+                format!(
+                    "* 0 EXISTS\r\n* OK [UIDVALIDITY 7] valid\r\n\
+                     * OK [UIDNEXT 10] next\r\n{tag} OK [READ-WRITE] selected\r\n"
+                )
+            }
+            _ => format!("{tag} OK done\r\n"),
+        }
+    });
+    let (_dir, ctx, mut config, _) = deleted_mail_context(port).await;
+    // The store leaves no folder out.
+    config.settings.unsynced_folders.insert("Lists".into());
+    let (_commands, actor) = spawn_actor(&ctx, &config);
+    tokio::time::timeout(std::time::Duration::from_secs(10), lists_opened.recv())
+        .await
+        .expect("the folder was never checked")
+        .unwrap();
+    actor.abort();
 }
 
 /// A folder this device leaves out of its sync isn't opened by a cycle,
@@ -6361,4 +6647,222 @@ async fn real_imap_server_keeps_ignored_conversations_muted() {
     put(&mut other, "Lists", "two", "<one@example.test>", false).await;
     account.check().await.unwrap();
     assert!(!account.row("two").await.is_read);
+}
+
+const POLISH: &str = "Dzień dobry, przesyłam zaległą fakturę za styczeń. Proszę o potwierdzenie, \
+                      że wszystko się zgadza, i życzę miłego dnia.";
+const POLISH_SUBJECT: &str = "Zaległa płatność";
+
+/// The header of a message, whose sender and subject are in Windows-1250
+/// without saying so, and its plan with a text that names `charset`.
+fn polish_header(charset: Option<&str>) -> FetchedHeader {
+    let raw = |text: &str| encoding_rs::WINDOWS_1250.encode(text).0.into_owned();
+    FetchedHeader {
+        header_bytes: [
+            b"Message-ID: <bill@example.test>\r\nFrom: ".as_slice(),
+            &raw("Łucja"),
+            b" <lucja@example.test>\r\nTo: reader@example.test\r\nSubject: ",
+            &raw(POLISH_SUBJECT),
+            b"\r\n\r\n",
+        ]
+        .concat(),
+        mime_plan: Some(crate::mime::MimePlan {
+            text_sections: vec![crate::mime::PlannedTextSection {
+                section: "1".into(),
+                kind: crate::mime::TextSectionKind::Plain,
+                mime_type: "text/plain".into(),
+                transfer_encoding: "8bit".into(),
+                charset: charset.map(str::to_owned),
+                size: 200,
+                message: None,
+                whole_body: false,
+            }],
+            ..Default::default()
+        }),
+        ..deletion_header(7, false)
+    }
+}
+
+/// Store the header of a Polish message that names `charset` as IMAP lists
+/// it, and then its text as IMAP hands it over. Returns its subject, its
+/// sender, and its text.
+async fn polish_message(
+    ctx: &SyncCtx,
+    config: &AccountConfig,
+    folder: &Folder,
+    charset: Option<&str>,
+) -> crate::models::MessageDetail {
+    let text = encoding_rs::WINDOWS_1250.encode(POLISH).0;
+    stored_as_imap_does(ctx, config, folder, polish_header(charset), &text).await
+}
+
+/// Store `header` as IMAP lists it, and then its text, `text` as its plan
+/// names it.
+async fn stored_as_imap_does(
+    ctx: &SyncCtx,
+    config: &AccountConfig,
+    folder: &Folder,
+    header: FetchedHeader,
+    text: &[u8],
+) -> crate::models::MessageDetail {
+    let plan = header.mime_plan.clone().unwrap();
+    let named = plan.text_sections[0].charset.clone();
+    store_headers(ctx, config, folder, vec![header], None, NewHeaders::Insert)
+        .await
+        .unwrap();
+    let folder_id = folder.id;
+    let message_id = ctx
+        .db
+        .write(move |conn| {
+            let id = repo::messages::by_folder_uid(conn, folder_id, 7)?
+                .unwrap()
+                .id;
+            conn.execute(
+                "UPDATE messages SET body_state = 'fetching' WHERE id = ?1",
+                [id],
+            )?;
+            Ok(id)
+        })
+        .await
+        .unwrap();
+    let named = named.map_or(String::new(), |charset| format!("; charset={charset}"));
+    let content = decode_selective_content(
+        PlannedBodyFetch {
+            message_id,
+            uid: 7,
+            plan,
+            country: Some("pl".into()),
+        },
+        vec![imap::FetchedSection {
+            section: "1".into(),
+            mime_header: format!("Content-Type: text/plain{named}\r\n\r\n").into_bytes(),
+            body: text.to_vec(),
+        }],
+    )
+    .unwrap();
+    persist_selective_batch(
+        ctx,
+        config.id,
+        SelectivePersistGuard::Priority { folder_id },
+        vec![content],
+        None,
+    )
+    .await
+    .unwrap();
+    ctx.db
+        .read(move |conn| repo::messages::detail(conn, message_id))
+        .await
+        .unwrap()
+}
+
+/// The header comes before the text, which says what encoding both are in
+/// (#883).
+#[tokio::test]
+async fn a_raw_sender_and_subject_read_as_the_text_that_comes_later() {
+    for charset in [None, Some("windows-1250")] {
+        let (_dir, ctx, config, folder) = deleted_mail_context(1).await;
+        let shown = polish_message(&ctx, &config, &folder, charset).await;
+        assert_eq!(shown.subject, POLISH_SUBJECT, "{charset:?}");
+        assert_eq!(shown.from.name.as_deref(), Some("Łucja"), "{charset:?}");
+        assert_eq!(shown.text_body.as_deref().map(str::trim), Some(POLISH));
+        assert_eq!(shown.text_repair, crate::models::TextRepair::None);
+    }
+}
+
+/// The sender is learned with the header, before the text says how to read
+/// the name.
+#[tokio::test]
+async fn a_learned_contact_takes_the_name_its_message_turns_out_to_have() {
+    for (learned, expected) in [("guessed", "Łucja"), ("Lucy", "Lucy")] {
+        let (_dir, ctx, config, folder) = deleted_mail_context(1).await;
+        let shown = polish_message(&ctx, &config, &folder, None).await;
+        let id = shown.id;
+        let contact = ctx
+            .db
+            .write(move |conn| {
+                // As the header alone was read.
+                conn.execute(
+                    "UPDATE messages SET from_name = 'guessed' WHERE id = ?1",
+                    [id],
+                )?;
+                conn.execute("DELETE FROM contacts", [])?;
+                conn.execute(
+                    "INSERT INTO contacts (email, name, folded)
+                     VALUES ('lucja@example.test', ?1, 'guessed lucja@example.test')",
+                    [learned],
+                )?;
+                let header = polish_header(None).header_bytes;
+                let encoding = crate::mime::TextEncoding::named("windows-1250");
+                let headers = crate::mime::parse_header_block_with(&header, encoding.as_ref())?;
+                repo::text_readings::store_header(conn, id, &headers)?;
+                Ok(
+                    conn.query_row("SELECT name, folded FROM contacts", [], |row| {
+                        Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+                    })?,
+                )
+            })
+            .await
+            .unwrap();
+        assert_eq!(contact.0, expected);
+        assert_eq!(contact.1.starts_with("guessed"), expected != "Łucja");
+    }
+}
+
+/// Text in plain letters says nothing about a subject that names the wrong
+/// encoding, and one that names the right one has nothing to repair.
+#[tokio::test]
+async fn a_wrong_subject_over_a_plain_text_offers_a_repair() {
+    use crate::models::TextRepair;
+    use base64::Engine;
+    let subject = encoding_rs::WINDOWS_1250.encode(POLISH_SUBJECT).0;
+    let subject = base64::engine::general_purpose::STANDARD.encode(subject);
+    for (name, text_repair) in [
+        ("iso-8859-1", TextRepair::Offered),
+        ("windows-1250", TextRepair::None),
+    ] {
+        for charset in [None, Some("us-ascii"), Some("iso-8859-1")] {
+            let (_dir, ctx, config, folder) = deleted_mail_context(1).await;
+            let header = FetchedHeader {
+                header_bytes: format!(
+                    "Message-ID: <bill@example.test>\r\nFrom: Ana <ana@example.pl>\r\n\
+                     Subject: =?{name}?B?{subject}?=\r\n\r\n"
+                )
+                .into_bytes(),
+                ..polish_header(charset)
+            };
+            let shown = stored_as_imap_does(&ctx, &config, &folder, header, b"Hello Ana").await;
+            assert_eq!(
+                shown.subject == POLISH_SUBJECT,
+                name == "windows-1250",
+                "{name}"
+            );
+            assert_eq!(shown.text_repair, text_repair, "{name} over {charset:?}");
+        }
+    }
+}
+
+/// A message whose encoding was repaired reads so when the server lists it
+/// anew, as after a move or when its folder is read from the start.
+#[tokio::test]
+async fn a_repaired_message_stays_repaired_when_it_is_listed_anew() {
+    use crate::models::TextRepair;
+    let (_dir, ctx, config, folder) = deleted_mail_context(1).await;
+    let shown = polish_message(&ctx, &config, &folder, Some("iso-8859-1")).await;
+    assert_eq!(shown.text_repair, TextRepair::Offered);
+    assert_ne!(shown.text_body.as_deref().map(str::trim), Some(POLISH));
+    let id = shown.id;
+    ctx.db
+        .write(move |conn| {
+            repo::text_readings::set_repaired(conn, id, true)?;
+            conn.execute("DELETE FROM messages WHERE id = ?1", [id])?;
+            Ok(())
+        })
+        .await
+        .unwrap();
+
+    let again = polish_message(&ctx, &config, &folder, Some("iso-8859-1")).await;
+    assert_eq!(again.text_repair, TextRepair::Repaired);
+    assert_eq!(again.subject, POLISH_SUBJECT);
+    assert_eq!(again.from.name.as_deref(), Some("Łucja"));
+    assert_eq!(again.text_body.as_deref().map(str::trim), Some(POLISH));
 }

@@ -173,14 +173,18 @@ pub fn is_anothers(
         .is_some_and(|row| row.id != draft_id))
 }
 
-/// Whether a message with the draft's Message-ID is here that is no draft.
+/// Whether another message with the draft's Message-ID is here that went out,
+/// or that the server holds to send it. One in Scheduled can still be marked
+/// as a draft.
 pub fn went_out(conn: &Connection, draft_id: i64) -> Result<bool> {
     Ok(conn.query_row(
         "SELECT EXISTS (
            SELECT 1 FROM messages d
            JOIN messages o ON o.account_id = d.account_id AND o.message_id = d.message_id
-           WHERE d.id = ?1 AND d.message_id <> '' AND o.id <> d.id AND o.is_draft = 0)",
-        params![draft_id],
+           LEFT JOIN folders f ON f.id = o.folder_id
+           WHERE d.id = ?1 AND d.message_id <> '' AND o.id <> d.id
+             AND (o.is_draft = 0 OR f.role = ?2))",
+        params![draft_id, crate::models::roles::SCHEDULED],
         |row| row.get(0),
     )?)
 }

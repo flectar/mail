@@ -396,7 +396,8 @@ pub fn recompute(conn: &Connection, thread_id: i64) -> Result<()> {
 
 fn find_places_of_threads(conn: &Connection, rows: &mut [ThreadSummary]) -> Result<()> {
     find_places(conn, MailGrouping::Conversations, rows, |row| {
-        (row.id, &mut row.in_trash, &mut row.archivable)
+        let rights = &mut row.rights;
+        (row.id, &mut row.in_trash, &mut row.archivable, rights)
     })
 }
 
@@ -404,21 +405,23 @@ fn find_places_of_threads(conn: &Connection, rows: &mut [ThreadSummary]) -> Resu
 /// archive, each row given by its id and where the answers go. A message has
 /// something left to throw away where the Trash action finds a folder to take
 /// it from: any of a JMAP message's, and another one's home. Archive looks in
-/// the same folders.
+/// the same folders. Rows with nothing but drafts in Drafts, and maybe in
+/// Trash, get the rights those have.
 fn find_places<T>(
     conn: &Connection,
     grouping: MailGrouping,
     rows: &mut [T],
-    parts: impl Fn(&mut T) -> (i64, &mut InTrash, &mut Archivable),
+    parts: impl Fn(&mut T) -> (i64, &mut InTrash, &mut Archivable, &mut RowRights),
 ) -> Result<()> {
+    type Places = (InTrash, Archivable, bool, bool);
     let ids = rows.iter_mut().map(|row| parts(row).0).collect::<Vec<_>>();
     if ids.is_empty() {
         return Ok(());
     }
-    // A conversation's draft stays in Drafts. One chosen itself goes.
-    let (key, draft) = match grouping {
+    // A draft stays in Drafts. Other mail there goes when it is chosen itself.
+    let (key, in_drafts) = match grouping {
         MailGrouping::Conversations => ("thread_id", ""),
-        MailGrouping::Messages => ("id", "OR home.role IS 'drafts'"),
+        MailGrouping::Messages => ("id", "OR home.role IS 'drafts' AND m.is_draft = 0"),
     };
     let filed = |role: &str| {
         format!(
@@ -427,7 +430,8 @@ fn find_places<T>(
         )
     };
     // The + has it look up a message's few folders among the user's own, not
-    // the message in each of those.
+    // the message in each of those. A message in no folder has nothing to
+    // archive, and its NULL would fail the whole list.
     let found = conn
         .prepare_cached(&format!(
             "SELECT m.{key},
@@ -438,12 +442,18 @@ fn find_places<T>(
                         OR a.mail_protocol = 'jmap' AND {in_inbox}) AS in_inbox,
                     MAX(CASE a.mail_protocol
                         WHEN 'gmail' THEN 0
-                        WHEN 'jmap' THEN NOT {put_away} AND EXISTS
+                        WHEN 'jmap' THEN NOT {put_away} AND NOT EXISTS
+                            (SELECT 1 FROM message_folders mf
+                             WHERE mf.message_id = m.id AND +mf.folder_id IN {archived})
+                            AND EXISTS
                             (SELECT 1 FROM message_folders mf
                              WHERE mf.message_id = m.id AND +mf.folder_id IN {own})
-                        ELSE home.id IN {own} END
-                        {draft}) AS elsewhere,
-                    MAX(a.mail_protocol = 'local') AS on_device
+                        ELSE COALESCE(home.id IN {own}, 0) END
+                        {in_drafts}) AS elsewhere,
+                    MAX(a.mail_protocol = 'local') AS on_device,
+                    MIN(m.is_draft AND (home.role IS 'drafts' OR home.role IS 'trash'))
+                        AND MAX(home.role IS 'drafts') AS unsent,
+                    MAX(a.mail_protocol = 'gmail') AS uses_labels
              FROM messages m
              JOIN accounts a ON a.id = m.account_id
              LEFT JOIN folders home ON home.id = m.folder_id
@@ -452,8 +462,9 @@ fn find_places<T>(
             in_trash = filed("= 'trash'"),
             not_in_trash = filed("IS NOT 'trash'"),
             in_inbox = filed("= 'inbox'"),
-            own = super::folders::OWN,
-            put_away = filed("IN ('trash', 'spam', 'archive')"),
+            own = super::folders::own_sql(),
+            put_away = filed("IN ('trash', 'spam')"),
+            archived = super::folders::ARCHIVED,
         ))?
         .query_map(params![serde_json::to_string(&ids)?], |row| {
             let in_trash = match (row.get(1)?, row.get(2)?) {
@@ -461,18 +472,27 @@ fn find_places<T>(
                 (true, true) => InTrash::Part,
                 (true, false) => InTrash::All,
             };
+            let unsent = row.get(6)?;
             let archivable = match (row.get(5)?, row.get(3)?, row.get(4)?) {
                 (true, _, _) => Archivable::Never,
+                _ if unsent => Archivable::None,
                 (false, true, _) => Archivable::Inbox,
                 (false, false, true) => Archivable::Elsewhere,
                 (false, false, false) => Archivable::None,
             };
-            Ok((row.get(0)?, (in_trash, archivable)))
+            let places = (in_trash, archivable, unsent, row.get(7)?);
+            Ok((row.get(0)?, places))
         })?
-        .collect::<rusqlite::Result<std::collections::HashMap<i64, _>>>()?;
+        .collect::<rusqlite::Result<std::collections::HashMap<i64, Places>>>()?;
     for row in rows {
-        let (id, in_trash, archivable) = parts(row);
-        (*in_trash, *archivable) = found.get(&id).copied().unwrap_or_default();
+        let (id, in_trash, archivable, rights) = parts(row);
+        let (thrown_away, to_archive, unsent, uses_labels) =
+            found.get(&id).copied().unwrap_or_default();
+        (*in_trash, *archivable) = (thrown_away, to_archive);
+        if unsent {
+            // One in Trash as well still leaves that.
+            *rights = rights.for_drafts(uses_labels && thrown_away == InTrash::None);
+        }
     }
     Ok(())
 }
@@ -600,6 +620,19 @@ pub(super) fn in_drafts() -> String {
     )
 }
 
+/// The drafts that conversation `thread_id` has in Drafts, those that wait in
+/// Scheduled included.
+pub fn drafts_of(conn: &Connection, thread_id: i64) -> Result<Vec<i64>> {
+    let mut statement = conn.prepare_cached(
+        "SELECT m.id FROM messages m JOIN folders home ON home.id = m.folder_id
+         WHERE m.thread_id = ?1 AND m.is_draft = 1 AND home.role = ?2 ORDER BY m.id",
+    )?;
+    let drafts = statement
+        .query_map(params![thread_id, roles::DRAFTS], |row| row.get(0))?
+        .collect::<rusqlite::Result<_>>()?;
+    Ok(drafts)
+}
+
 /// Message `m` is in one of `folders` as their lists show mail: a folder of
 /// its own or, in a Gmail or JMAP account, another folder or label. `folders`
 /// completes a comparison with a folder's id, `= ?2` or `IN (SELECT ...)`.
@@ -610,36 +643,55 @@ pub(super) fn in_drafts() -> String {
 /// links, in half the time. Mail without a folder of its own is in none of
 /// them, rather than NULL.
 fn in_folders(folders: &str) -> String {
+    filed_in(folders, "mf.folder_id")
+}
+
+/// [`in_folders`], with the column that finds another folder of a message:
+/// `mf.folder_id` tries each of `folders`, `+mf.folder_id` reads the few that
+/// the message has, which is faster where `folders` can be many.
+fn filed_in(folders: &str, column: &str) -> String {
     format!(
         "(COALESCE(m.folder_id {folders}, 0)
           OR (EXISTS (SELECT 1 FROM message_folders mf WHERE mf.folder_id {folders})
               AND EXISTS (SELECT 1 FROM message_folders mf
-                          WHERE mf.message_id = m.id AND mf.folder_id {folders})
+                          WHERE mf.message_id = m.id AND {column} {folders})
               AND EXISTS (SELECT 1 FROM accounts ma
                           WHERE ma.id = m.account_id
                             AND (ma.provider = 'gmail' OR ma.mail_protocol = 'jmap'))))"
     )
 }
 
-/// Message `m` is in neither Trash nor Spam. Starred, Sent and the labels
-/// list only such mail, which can keep its star, its labels and, in a Gmail
-/// or JMAP account, its place in Sent when it is thrown away.
+/// Message `m` is in neither Trash nor Spam, nor in a folder inside them.
+/// Starred, Sent and the labels list only such mail, which can keep its star,
+/// its labels and, in a Gmail or JMAP account, its place in Sent when it is
+/// thrown away.
 pub(crate) fn not_in_trash_or_spam() -> String {
-    let folders = format!(
-        "IN (SELECT f.id FROM folders f WHERE f.role IN ('{}', '{}'))",
+    outside(&super::folders::ids_with_role_sql(&[
         roles::TRASH,
-        roles::SPAM
-    );
-    format!("NOT {}", in_folders(&folders))
+        roles::SPAM,
+    ]))
+}
+
+/// The same with the ids of those folders in `away`: a query for them, or the
+/// ids themselves in a statement that runs once for each conversation.
+pub(super) fn outside(away: &str) -> String {
+    let away = format!("IN ({away})");
+    format!("NOT {}", filed_in(&away, "+mf.folder_id"))
 }
 
 /// Message `m` is in Sent as its list shows mail.
-pub(super) fn in_sent() -> String {
-    let folders = format!(
-        "IN (SELECT f.id FROM folders f WHERE f.role = '{}')",
+fn in_sent() -> String {
+    let sent = format!(
+        "SELECT f.id FROM folders f WHERE f.role = '{}'",
         roles::SENT
     );
-    format!("{} AND {}", in_folders(&folders), not_in_trash_or_spam())
+    format!("{} AND {}", in_any(&sent), not_in_trash_or_spam())
+}
+
+/// Message `m` is in one of the folders with the ids in `folders`, a query or
+/// the ids themselves.
+pub(super) fn in_any(folders: &str) -> String {
+    in_folders(&format!("IN ({folders})"))
 }
 
 /// Message `m` is listed under the label with the id `label`. Its folders are
@@ -744,7 +796,7 @@ fn build_filter(
         View::Sent => where_clauses.push(listed(in_sent())),
         View::Drafts => where_clauses.push(listed(in_drafts())),
         View::Done => {
-            let c = in_role(roles::ARCHIVE, &mut bind);
+            let c = listed(in_folders(&format!("IN {}", super::folders::ARCHIVED)));
             let inbox = in_role(roles::INBOX, &mut bind);
             where_clauses.push(c);
             where_clauses.push(format!("NOT {inbox}"));
@@ -1005,6 +1057,8 @@ const ALL_FOR_ONE_HELD: i64 = 100;
 enum HeldBy {
     Folder(i64),
     Role(&'static str),
+    /// The Archives with their folders by date.
+    Archive,
     ManualLabel(i64),
     AutoLabel(i64),
     Stars,
@@ -1028,7 +1082,7 @@ impl HeldBy {
             View::Scheduled => Some(Self::Schedule),
             View::Sent => Some(Self::Role(roles::SENT)),
             View::Drafts => Some(Self::Role(roles::DRAFTS)),
-            View::Done => Some(Self::Role(roles::ARCHIVE)),
+            View::Done => Some(Self::Archive),
             View::Trash => Some(Self::Role(roles::TRASH)),
             View::Spam => Some(Self::Role(roles::SPAM)),
             View::All => None,
@@ -1092,6 +1146,7 @@ impl HeldBy {
                 bind.push(Box::new(role));
                 format!("f.role = ?{}", bind.len())
             }
+            Self::Archive => format!("f.id IN {}", super::folders::ARCHIVED),
             Self::ManualLabel(id) => {
                 bind.push(Box::new(id));
                 let label = bind.len();
@@ -1518,7 +1573,8 @@ pub fn get_message_summaries(
         .collect::<rusqlite::Result<Vec<_>>>()?;
     super::rights::limit_messages(conn, &mut rows)?;
     find_places(conn, MailGrouping::Messages, &mut rows, |row| {
-        (row.id, &mut row.in_trash, &mut row.archivable)
+        let rights = &mut row.rights;
+        (row.id, &mut row.in_trash, &mut row.archivable, rights)
     })?;
     let mut by_id: std::collections::HashMap<i64, MessageSummary> =
         rows.into_iter().map(|m| (m.id, m)).collect();
@@ -2236,6 +2292,50 @@ mod tests {
         assert_eq!(thread_ids(View::Spam), [junk]);
     }
 
+    /// A folder deleted elsewhere can sit in Trash as a whole, with its mail
+    /// still in it (#1622).
+    #[test]
+    fn starred_leaves_out_mail_in_folders_inside_trash_and_spam() {
+        let conn = crate::db::testutil::conn();
+        crate::db::testutil::seed_account(&conn);
+        crate::db::testutil::seed_folders_inside_trash(&conn);
+        let starred = |folder: i64| {
+            let (thread_id, message_id) =
+                crate::db::testutil::seed_message(&conn, "sender@example.com", "Starred", false);
+            conn.execute(
+                "UPDATE messages SET folder_id = ?1, is_starred = 1 WHERE id = ?2",
+                [folder, message_id],
+            )
+            .unwrap();
+            recompute(&conn, thread_id).unwrap();
+            (folder, thread_id, message_id)
+        };
+        let all = (2..=11).map(starred).collect::<Vec<_>>();
+        let kept = all.iter().filter(|(folder, ..)| (7..=10).contains(folder));
+        let (threads, messages): (Vec<_>, Vec<_>) = kept.map(|(_, t, m)| (*t, *m)).unzip();
+
+        let mut listed = list(&conn, &scope(View::Starred))
+            .unwrap()
+            .threads
+            .iter()
+            .map(|thread| thread.id)
+            .collect::<Vec<_>>();
+        listed.sort_unstable();
+        assert_eq!(listed, threads);
+        assert_eq!(count(&conn, &scope(View::Starred)).unwrap(), 4);
+        let mut listed = message_ids(&conn, &scope(View::Starred));
+        listed.sort_unstable();
+        assert_eq!(listed, messages);
+        // The folder itself still shows its mail.
+        for (folder, thread, _) in all {
+            let folder = ListArgs {
+                folder_id: Some(folder),
+                ..scope(View::All)
+            };
+            assert_eq!(list(&conn, &folder).unwrap().threads[0].id, thread);
+        }
+    }
+
     /// Mail in Trash and Spam keeps its labels, and in a Gmail account its
     /// place in Sent, but neither list shows it.
     #[test]
@@ -2291,8 +2391,109 @@ mod tests {
         }
     }
 
+    /// A JMAP account with folders inside Trash and Spam, and an unread
+    /// message in each folder from 2 to 11 that is in Sent (12) too and has the
+    /// label 90. Returns the (thread, message) that neither is in.
+    fn mail_in_folders_inside_trash(conn: &Connection) -> Vec<(i64, i64)> {
+        crate::db::testutil::seed_account(conn);
+        crate::db::testutil::seed_folders_inside_trash(conn);
+        conn.execute_batch(
+            "UPDATE accounts SET mail_protocol = 'jmap';
+             INSERT INTO folders (id, account_id, path, role) VALUES (12, 1, 'Sent', 'sent');
+             INSERT INTO labels (id, name, keyword) VALUES (90, 'Plans', 'Plans');",
+        )
+        .unwrap();
+        let mail = (2..=11).map(|folder| (folder, filed_and_labelled(conn, &[folder, 12])));
+        let mail = mail.collect::<Vec<_>>();
+        let kept = mail.iter().filter(|(folder, _)| (7..=10).contains(folder));
+        kept.map(|(_, ids)| *ids).collect()
+    }
+
+    /// An unread message with the label 90 in `folders`, the first its home.
+    fn filed_and_labelled(conn: &Connection, folders: &[i64]) -> (i64, i64) {
+        let (thread, message) =
+            crate::db::testutil::seed_message(conn, "ana@example.org", "Plans", false);
+        super::super::gmail::set_message_folders(conn, message, folders).unwrap();
+        conn.execute(
+            "UPDATE messages SET folder_id = ?1, uid = NULL WHERE id = ?2",
+            params![folders[0], message],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO message_labels (message_id, label_id) VALUES (?1, 90)",
+            [message],
+        )
+        .unwrap();
+        (thread, message)
+    }
+
+    /// Asserts that the list `args` shows just the mail in `kept`.
+    fn assert_lists(conn: &Connection, args: &ListArgs, kept: &[(i64, i64)]) {
+        let (mut threads, messages): (Vec<_>, Vec<_>) = kept.iter().copied().unzip();
+        threads.sort_unstable();
+        threads.dedup();
+        let listed = list(conn, args).unwrap().threads;
+        let mut listed = listed.iter().map(|thread| thread.id).collect::<Vec<_>>();
+        listed.sort_unstable();
+        assert_eq!(listed, threads);
+        assert_eq!(count(conn, args).unwrap(), threads.len());
+        let mut listed = message_ids(conn, args);
+        listed.sort_unstable();
+        assert_eq!(listed, messages);
+    }
+
+    /// Mail in a folder that was moved into Trash as a whole keeps its labels,
+    /// but a label doesn't list or count it (#1622).
+    #[test]
+    fn labels_leave_out_mail_in_folders_inside_trash_and_spam() {
+        let conn = crate::db::testutil::conn();
+        let kept = mail_in_folders_inside_trash(&conn);
+        let mut label = scope(View::All);
+        label.tab = Some(TabFilter::ManualLabel(90));
+        assert_lists(&conn, &label, &kept);
+        for grouping in [MailGrouping::Conversations, MailGrouping::Messages] {
+            let badges = super::super::counts::mailbox_badge_counts(&conn, grouping).unwrap();
+            assert_eq!(badges[0].labels, [(90, 4)], "{grouping:?}");
+        }
+    }
+
+    /// In a JMAP account such mail can be in Sent as well, which leaves it out
+    /// too (#1622), but for the rest of its conversation.
+    #[test]
+    fn sent_leaves_out_mail_in_folders_inside_trash_and_spam() {
+        let conn = crate::db::testutil::conn();
+        let mut kept = mail_in_folders_inside_trash(&conn);
+        let sent = |conn: &Connection| {
+            [MailGrouping::Conversations, MailGrouping::Messages].map(|grouping| {
+                super::super::counts::mailbox_badge_counts(conn, grouping).unwrap()[0].sent
+            })
+        };
+        assert_lists(&conn, &scope(View::Sent), &kept);
+        assert_eq!(sent(&conn), [4, 4]);
+
+        // One conversation has other mail in Sent, and one only in Projects.
+        for other in [12, 9] {
+            let (thread, _) = filed_and_labelled(&conn, &[3, 12]);
+            let (own_thread, reply) = filed_and_labelled(&conn, &[other]);
+            conn.execute(
+                "UPDATE messages SET thread_id = ?1 WHERE id = ?2",
+                params![thread, reply],
+            )
+            .unwrap();
+            conn.execute("DELETE FROM threads WHERE id = ?1", [own_thread])
+                .unwrap();
+            recompute(&conn, thread).unwrap();
+            if other == 12 {
+                kept.push((thread, reply));
+            }
+        }
+        assert_lists(&conn, &scope(View::Sent), &kept);
+        assert_eq!(sent(&conn), [5, 5]);
+    }
+
     /// A row tells what it has to archive: mail in the Inbox, else mail in the
-    /// user's own folders. A draft is that only for its own row.
+    /// user's own folders. In Drafts it is that only for its own row, and a
+    /// draft there has nothing.
     #[test]
     fn rows_tell_what_they_have_to_archive() {
         use Archivable::{Elsewhere, Inbox, None as Nothing};
@@ -2360,6 +2561,14 @@ mod tests {
             assert_eq!(filed(&[folder]), (has, has), "{folder}");
         }
         assert_eq!(filed(&[3, 1]), (Inbox, Inbox));
+        conn.execute_batch("UPDATE messages SET is_draft = 1")
+            .unwrap();
+        for folders in [&[5][..], &[5, 3]] {
+            assert_eq!(filed(folders), (Nothing, Nothing), "{folders:?}");
+        }
+        assert_eq!(filed(&[3]), (Elsewhere, Elsewhere));
+        conn.execute_batch("UPDATE messages SET is_draft = 0")
+            .unwrap();
         assert_eq!(filed(&[4, 3]), (Elsewhere, Elsewhere));
         assert_eq!(filed(&[3, 2]), (Nothing, Nothing));
         conn.execute_batch("UPDATE accounts SET mail_protocol = 'gmail', provider = 'gmail'")
@@ -2386,6 +2595,67 @@ mod tests {
         assert_eq!(rows[1].archivable, Inbox);
         let conversation = get_summary(&conn, thread).unwrap().unwrap();
         assert_eq!(conversation.archivable, Inbox);
+    }
+
+    /// A draft in Drafts goes neither to Archive nor to Spam, and in Gmail to
+    /// no other folder. Its row says so, and that of a conversation with no
+    /// other mail.
+    #[test]
+    fn rows_of_drafts_tell_where_those_can_go() {
+        let conn = crate::db::testutil::conn();
+        crate::db::testutil::seed_account(&conn);
+        conn.execute_batch(
+            "INSERT INTO folders (id, account_id, path, role) VALUES
+             (2, 1, 'Drafts', 'drafts'), (3, 1, 'Trash', 'trash'), (4, 1, 'Project', NULL);",
+        )
+        .unwrap();
+        let (thread, first) =
+            crate::db::testutil::seed_message(&conn, "me@example.org", "Plans", false);
+        let (own, second) =
+            crate::db::testutil::seed_message(&conn, "me@example.org", "Re: Plans", false);
+        conn.execute(
+            "UPDATE messages SET thread_id = ?1, uid = 10000 WHERE id = ?2",
+            params![thread, second],
+        )
+        .unwrap();
+        conn.execute("DELETE FROM threads WHERE id = ?1", [own])
+            .unwrap();
+        recompute(&conn, thread).unwrap();
+        let all = RowRights::ALL;
+        let (kept, labeled) = (all.for_drafts(false), all.for_drafts(true));
+        // The folder of each message, whether each is a draft, and what the
+        // conversation and the first message allow.
+        let cases = [
+            ("imap", [2, 2], [true, true], kept, kept),
+            ("imap", [2, 1], [true, false], all, kept),
+            ("imap", [2, 4], [true, true], all, kept),
+            ("imap", [4, 4], [true, true], all, all),
+            ("imap", [3, 3], [true, true], all, all),
+            ("gmail", [2, 2], [true, true], labeled, labeled),
+            // What is in Trash can still be deleted for good.
+            ("gmail", [2, 3], [true, true], kept, labeled),
+        ];
+        for (protocol, folders, drafts, conversation, row) in cases {
+            conn.execute(
+                "UPDATE accounts SET mail_protocol = ?1,
+                        provider = CASE ?1 WHEN 'gmail' THEN 'gmail' ELSE 'generic' END",
+                [protocol],
+            )
+            .unwrap();
+            for (message, (folder, draft)) in [first, second].iter().zip(folders.iter().zip(drafts))
+            {
+                conn.execute(
+                    "UPDATE messages SET folder_id = ?1, is_draft = ?2 WHERE id = ?3",
+                    params![folder, draft, message],
+                )
+                .unwrap();
+            }
+            let case = format!("{protocol} {folders:?}");
+            let summary = get_summary(&conn, thread).unwrap().unwrap();
+            assert_eq!(summary.rights, conversation, "{case}");
+            let rows = get_message_summaries(&conn, &[first]).unwrap();
+            assert_eq!(rows[0].rights, row, "{case}");
+        }
     }
 
     /// A conversation whose first message is in the inbox and whose reply was

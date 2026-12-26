@@ -40,6 +40,7 @@ define_class!(
 /// A sidebar of AppKit's in a window.
 pub(crate) struct Sidebar {
     ground: Retained<Ground>,
+    item: Retained<NSSplitViewItem>,
     /// AppKit's views don't keep their controllers.
     _split: Retained<NSSplitViewController>,
     margin: f64,
@@ -93,9 +94,7 @@ impl Sidebar {
         let place = content.convertRect_toView(content.bounds(), Some(&ground));
         let margin = place.origin.y.clamp(0.0, 16.0);
         if margin > 0.0 {
-            ground.setFrame(frame(width - margin));
-            set_thickness(&item, width - 2.0 * margin);
-            ground.layoutSubtreeIfNeeded();
+            lay_out(&ground, &item, width, margin);
             // The window itself shows around the panel, as the content beside
             // it does.
             if let Some(window) = view.window() {
@@ -104,6 +103,7 @@ impl Sidebar {
         }
         Some(Self {
             ground,
+            item,
             _split: split,
             margin,
         })
@@ -112,6 +112,11 @@ impl Sidebar {
     /// How far AppKit keeps the sidebar from the window's edges.
     pub(crate) fn margin(&self) -> f64 {
         self.margin
+    }
+
+    /// Take `width` of the window, with the room around the sidebar.
+    pub(crate) fn set_width(&self, width: f64) {
+        lay_out(&self.ground, &self.item, width, self.margin);
     }
 
     /// Whether the sidebar is in `view`.
@@ -129,6 +134,18 @@ impl Sidebar {
     pub(crate) fn remove(self) {
         self.ground.removeFromSuperview();
     }
+}
+
+/// Give the sidebar in `ground` `width` of the window, where AppKit keeps it
+/// `margin` from the window's edges and from the content beside it.
+fn lay_out(ground: &Ground, item: &NSSplitViewItem, width: f64, margin: f64) {
+    let height = ground.frame().size.height;
+    ground.setFrame(NSRect::new(
+        NSPoint::ZERO,
+        NSSize::new(width - margin, height),
+    ));
+    set_thickness(item, width - 2.0 * margin);
+    ground.layoutSubtreeIfNeeded();
 }
 
 /// Make `item` exactly `width` wide. The least width goes down before the

@@ -1,9 +1,10 @@
 //! Durable JMAP Mail synchronization and submission actor.
 
+use crate::archive_by_date;
 use crate::db::repo;
 use crate::db::repo::folders::FolderPermissions;
 use crate::db::repo::messages::NewMessage;
-use crate::error::{CoreError, Result};
+use crate::error::{CoreError, LimitKind, Result};
 use crate::events::CoreEvent;
 use crate::jmap::client::{self, ConnectedClient};
 use crate::jmap::held::Standing;
@@ -16,13 +17,13 @@ use crate::models::{
 use crate::queue::{batch::in_parts, note_each};
 use crate::sync::body_failures::{self, BodyFailure};
 use crate::sync::engine::{
-    FolderChecks, PauseEnd, PriorityFetchCmd, SERVER_SEARCH_PAGES, ServerHits, SyncCmd, SyncCtx,
-    caught_up, check_interval, note_limit, set_state, set_state_error, wait_for_turn,
-    wait_out_pause,
+    BodyFetch, FolderChecks, PauseEnd, PriorityFetchCmd, SERVER_SEARCH_PAGES, ServerHits, SyncCmd,
+    SyncCtx, caught_up, check_interval, current_settings, note_limit, set_state, set_state_error,
+    wait_for_turn, wait_out_pause,
 };
 use crate::sync::pacing;
 use crate::waiting::large_step;
-use futures::{FutureExt, StreamExt};
+use futures::FutureExt;
 use jmap_client::core::error::MethodErrorType;
 use jmap_client::core::query::QueryResponse;
 use jmap_client::core::response::{
@@ -43,7 +44,10 @@ use tokio::time::Instant;
 
 mod changes;
 mod drafts;
+mod sends;
 use drafts::NewVersion;
+use sends::Page;
+pub(crate) use sends::Sends;
 
 pub(super) const PAGE: usize = 500;
 const MAX_QUERY_RESTARTS: usize = 3;
@@ -82,7 +86,7 @@ const BODY_HEADERS: [&str; 6] = [
 /// `folder_checks` holds the folders left out of the account's sync that
 /// were opened, which its next pass checks (#253). `contacts_rx` brings
 /// requests to sync the account's contacts now, each answered once a sync
-/// that started after it finished.
+/// that started after it finished. `send_rx` tells of new sends.
 pub(crate) fn spawn(
     ctx: SyncCtx,
     config: AccountConfig,
@@ -90,7 +94,7 @@ pub(crate) fn spawn(
     body_rx: mpsc::Receiver<PriorityFetchCmd>,
     settings_rx: watch::Receiver<crate::models::AccountSettings>,
     folder_checks: FolderChecks,
-    contacts_rx: mpsc::Receiver<oneshot::Sender<()>>,
+    (contacts_rx, send_rx): (mpsc::Receiver<oneshot::Sender<()>>, mpsc::Receiver<()>),
 ) -> Vec<tokio::task::JoinHandle<()>> {
     debug_assert_eq!(config.mail_protocol, MailProtocol::Jmap);
     let contacts = ContactRequests {
@@ -104,7 +108,7 @@ pub(crate) fn spawn(
             rx,
             settings_rx,
             folder_checks,
-            contacts,
+            (contacts, send_rx),
         )),
         crate::net::timeouts::spawn(body_actor(ctx, config, body_rx)),
     ]
@@ -205,7 +209,7 @@ async fn actor(
     mut rx: mpsc::Receiver<SyncCmd>,
     mut settings: watch::Receiver<crate::models::AccountSettings>,
     folder_checks: FolderChecks,
-    mut contacts: ContactRequests,
+    (mut contacts, mut send_rx): (ContactRequests, mpsc::Receiver<()>),
 ) {
     let mut waiters = Vec::new();
     // Waits after failures other than the server asking to wait. Those the
@@ -252,40 +256,15 @@ async fn actor(
                     waiters.extend(complete);
                     contacts_due = true;
                 }
+                SyncCmd::NetworkBack => {
+                    // A connection from before may be dead.
+                    session = None;
+                    contacts_due = true;
+                }
                 _ => {}
             }
         }
-        // The account's settings as they are now. A change that woke the
-        // worker is marked seen already, so `has_changed` can't tell of it.
-        let before = std::mem::replace(&mut config.settings, settings.borrow_and_update().clone());
-        // A folder synced again catches up on the mail it missed (#253).
-        let resynced = before
-            .unsynced_folders
-            .difference(&config.settings.unsynced_folders)
-            .cloned()
-            .collect::<std::collections::BTreeSet<_>>();
-        if !resynced.is_empty() {
-            let account_id = config.id;
-            match ctx
-                .db
-                .read(move |conn| {
-                    Ok(repo::folders::list(conn, Some(account_id))?
-                        .into_iter()
-                        .filter(|folder| resynced.contains(&folder.path))
-                        .map(|folder| folder.id)
-                        .collect::<Vec<_>>())
-                })
-                .await
-            {
-                Ok(ids) => folder_checks
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner)
-                    .extend(ids),
-                Err(error) => {
-                    tracing::warn!(account_id, %error, "JMAP: a folder synced again couldn't be found")
-                }
-            }
-        }
+        config.settings = current_settings(&ctx, config.id, &mut settings).await;
         if !pacing::push(&config.settings) {
             listener = None;
         } else if listener.is_none() {
@@ -365,27 +344,22 @@ async fn actor(
             }
             let started = now_ms();
             set_state(&ctx, config.id, "syncing").await;
+            // Before any send, which would make the mailboxes for drafts and
+            // sent mail if they weren't known yet.
             sync_mailboxes(&ctx, config.id, &connected).await?;
-            sync_emails(&ctx, &config, &connected, live_since).await?;
-            // Folders left out that were opened, or synced again, since the
-            // last pass (#253). A pass that fails checks them in the next.
-            let checks = std::mem::take(
-                &mut *folder_checks
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner),
+            let mail = sync_mail(
+                &ctx,
+                &config,
+                &connected,
+                live_since,
+                &folder_checks,
+                started,
             );
-            if !checks.is_empty()
-                && let Err(error) = check_left_out(&ctx, &config, &connected, &checks).await
-            {
-                folder_checks
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner)
-                    .extend(checks);
-                return Err(error);
-            }
-            caught_up(&ctx, config.id, started).await;
-            crate::sync::engine::settle_waiting_rules(&ctx, config.id).await;
-            let actions_remaining = execute_actions(&ctx, &config, &connected).await?;
+            let (changes_remaining, sent) =
+                sends::beside(&ctx, &config, &connected, &mut send_rx, mail).await?;
+            // Nothing is sent from here on, as what follows looks after what
+            // the server holds to send later.
+            let actions_remaining = sent.leaves_work(&ctx, config.id).await? || changes_remaining;
             // Scheduled mail the server holds: released, cancelled
             // elsewhere, or new from another device. Never fails a sync.
             if connected.supports_submission
@@ -407,6 +381,7 @@ async fn actor(
         // The next check as the account's settings say, varied a little so
         // accounts don't check together; none when it checks only when asked.
         let interval = check_interval(&ctx.db, &config.settings).await;
+        let refused = matches!(outcome, Err(CoreError::Auth(_) | CoreError::NeedsReauth));
         let (connected, delay) = match outcome {
             Ok((connected, actions_remaining)) => {
                 retry.reset();
@@ -467,6 +442,8 @@ async fn actor(
         }
         let mut downloading = connected.is_some();
         let mut listing = connected.is_some();
+        // The network came back, so the connection may be dead.
+        let mut fresh = false;
         loop {
             // Contacts, body downloads and attachment listing fill idle time
             // and give way as soon as anything else needs the actor: contacts
@@ -493,34 +470,59 @@ async fn actor(
                 Some(connected) if idle_work => match wake.now_or_never() {
                     Some(wake) => wake,
                     None => {
-                        if contacts_due {
-                            contacts_due = false;
-                            contacts_failed =
-                                !large_step(super::contacts::sync(&ctx, config.id, connected))
-                                    .await;
-                            contacts.answer();
-                        } else if downloading {
-                            let download =
-                                download_bodies(&ctx, &config, connected, &mut body_bytes);
-                            downloading = match large_step(download).await {
-                                Ok(downloaded) => downloaded,
-                                Err(error) => {
-                                    tracing::warn!(account_id = config.id, %error, "JMAP body download failed; retrying after the next sync");
-                                    false
-                                }
-                            };
-                        } else {
-                            let list =
-                                list_attachments(&ctx, &config, connected, &mut listing_bytes);
-                            listing = match large_step(list).await {
-                                Ok(listed) => listed,
-                                Err(error) => {
-                                    tracing::warn!(account_id = config.id, %error, "JMAP attachment listing failed; retrying after the next sync");
-                                    false
-                                }
-                            };
+                        let step = async {
+                            if contacts_due {
+                                contacts_due = false;
+                                contacts_failed =
+                                    !large_step(super::contacts::sync(&ctx, config.id, connected))
+                                        .await;
+                                contacts.answer();
+                            } else if downloading {
+                                let download =
+                                    download_bodies(&ctx, &config, connected, &mut body_bytes);
+                                downloading = match large_step(download).await {
+                                    Ok(downloaded) => downloaded,
+                                    Err(error) => {
+                                        tracing::warn!(account_id = config.id, %error, "JMAP body download failed; retrying after the next sync");
+                                        false
+                                    }
+                                };
+                            } else {
+                                let list =
+                                    list_attachments(&ctx, &config, connected, &mut listing_bytes);
+                                listing = match large_step(list).await {
+                                    Ok(listed) => listed,
+                                    Err(error) => {
+                                        tracing::warn!(account_id = config.id, %error, "JMAP attachment listing failed; retrying after the next sync");
+                                        false
+                                    }
+                                };
+                            }
+                            Ok(())
+                        };
+                        let beside = sends::beside(&ctx, &config, connected, &mut send_rx, step);
+                        let more = match large_step(beside).await {
+                            Ok(((), sent)) => sent.leaves_work(&ctx, config.id).await,
+                            Err(error) => Err(error),
+                        };
+                        match more {
+                            Ok(false) => continue,
+                            Ok(true) => break,
+                            // The next pass keeps the wait the server asked
+                            // for, and says so if it refuses the sign-in.
+                            Err(error @ CoreError::RateLimited { .. }) => {
+                                note_limit(&ctx, config.id, &error);
+                                break;
+                            }
+                            Err(CoreError::Auth(_) | CoreError::NeedsReauth) => {
+                                fresh = true;
+                                break;
+                            }
+                            Err(error) => {
+                                tracing::warn!(account_id = config.id, %error, "JMAP sends failed; retrying after the next sync");
+                                continue;
+                            }
                         }
-                        continue;
                     }
                 },
                 _ => wake.await,
@@ -528,6 +530,16 @@ async fn actor(
             match wake {
                 Wake::Shutdown => return,
                 Wake::Sync { contacts } => contacts_due |= contacts || contacts_failed,
+                Wake::Returned => {
+                    fresh = true;
+                    // An account that checks only when asked, or whose
+                    // sign-in was refused, goes on waiting. Its next pass
+                    // connects again.
+                    if refused || (interval.is_none() && connected.is_some()) {
+                        continue;
+                    }
+                    contacts_due = true;
+                }
                 // Mail is as it was. Without a connection, a pass makes one.
                 Wake::Contacts => {
                     contacts_due = true;
@@ -546,8 +558,33 @@ async fn actor(
             }
             break;
         }
-        session = connected;
+        session = connected.filter(|_| !fresh);
     }
+}
+
+/// The part of a pass that sends go out beside: the account's mail, the
+/// folders left out in `folder_checks`, and the changes made here. Returns
+/// whether to go on with more of those that are due.
+async fn sync_mail(
+    ctx: &SyncCtx,
+    config: &AccountConfig,
+    c: &ConnectedClient,
+    live_since: i64,
+    folder_checks: &FolderChecks,
+    started: i64,
+) -> Result<bool> {
+    sends::read_left(ctx, config, c).await?;
+    sync_emails(ctx, config, c, live_since).await?;
+    check_folders(ctx, config, c, folder_checks).await?;
+    caught_up(ctx, config.id, started).await;
+    crate::sync::engine::settle_waiting_rules(ctx, config.id).await;
+    execute_changes(
+        ctx,
+        config,
+        c,
+        Instant::now() + crate::queue::MAX_SLICE_DURATION,
+    )
+    .await
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -557,6 +594,8 @@ enum Wake {
     Sync {
         contacts: bool,
     },
+    /// The network came back.
+    Returned,
     /// Contacts changed, or were asked for, and mail is as it was.
     Contacts,
 }
@@ -605,6 +644,7 @@ async fn next_wake(
                     waiters.extend(complete);
                     Wake::Sync { contacts: true }
                 }
+                Some(SyncCmd::NetworkBack) => Wake::Returned,
                 Some(_) => Wake::Sync { contacts: false },
             },
             Some(done) = contacts.rx.recv() => {
@@ -1646,6 +1686,7 @@ async fn sync_emails(
     live_since: i64,
 ) -> Result<()> {
     let account_id = config.id;
+    let listed = ctx.jmap_sends.so_far();
     let (ids, mut destroyed, checkpoint_state, full) =
         match unfinished_full_sync(ctx, account_id).await? {
             Some(state) => (
@@ -1719,6 +1760,7 @@ async fn sync_emails(
     // New mail whose rules wait for its body, which comes once the pages
     // are stored.
     let mut waiting = Vec::new();
+    let mut asked = ctx.jmap_sends.so_far();
     let mut fetched = pages.next(c).await?;
     while let Some((emails, not_found)) = fetched.take() {
         destroyed.extend(not_found);
@@ -1727,12 +1769,17 @@ async fn sync_emails(
                 .iter()
                 .filter_map(|email| email.id().map(str::to_owned)),
         );
+        let page = Page {
+            emails,
+            asked: Some(asked),
+        };
+        asked = ctx.jmap_sends.so_far();
         let (next, persisted) = tokio::join!(
             pages.next(c),
             persist_emails(
                 ctx,
                 config,
-                emails,
+                page,
                 full,
                 insert_after,
                 live_since,
@@ -1745,7 +1792,15 @@ async fn sync_emails(
     fetch_waiting_bodies(ctx, config, c, waiting).await;
     destroyed.sort();
     destroyed.dedup();
-    finish_email_sync(ctx, config, remote_ids, destroyed, checkpoint_state, full).await
+    finish_email_sync(
+        ctx,
+        config,
+        (remote_ids, listed),
+        destroyed,
+        checkpoint_state,
+        full,
+    )
+    .await
 }
 
 /// `ids` from Email/changes, but those of mail that isn't here yet and is only
@@ -1802,6 +1857,75 @@ async fn without_left_out_mail(
         .into_iter()
         .filter(|id| here.contains(id) || wanted.contains(id))
         .collect())
+}
+
+/// Checks the folders left out that were opened since the last pass, which
+/// `opened` holds, and catches up those synced again (#253). The store keeps
+/// which ones must catch up, so a restart doesn't lose them. A pass that fails
+/// leaves both to the next.
+async fn check_folders(
+    ctx: &SyncCtx,
+    config: &AccountConfig,
+    c: &ConnectedClient,
+    opened: &FolderChecks,
+) -> Result<()> {
+    let account_id = config.id;
+    let unsynced = config.settings.unsynced_folders.clone();
+    let resynced = ctx
+        .db
+        .read(move |conn| {
+            Ok(repo::folders::list(conn, Some(account_id))?
+                .into_iter()
+                .filter(|folder| {
+                    folder.jmap_id.is_some()
+                        && !folder.backfill_done
+                        && repo::folders::syncs(folder, &unsynced)
+                })
+                .map(|folder| folder.id)
+                .collect::<Vec<_>>())
+        })
+        .await?;
+    let asked = std::mem::take(
+        &mut *opened
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner),
+    );
+    let checks = asked
+        .iter()
+        .chain(&resynced)
+        .copied()
+        .collect::<HashSet<_>>();
+    if checks.is_empty() {
+        return Ok(());
+    }
+    if let Err(error) = check_left_out(ctx, config, c, &checks).await {
+        opened
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .extend(asked);
+        return Err(error);
+    }
+    if resynced.is_empty() {
+        return Ok(());
+    }
+    // The mail that came no longer counts as only on the server.
+    let changed = ctx
+        .db
+        .write(move |conn| {
+            let tx = conn.transaction()?;
+            let mut changed = false;
+            for folder_id in resynced {
+                changed |= repo::folders::set_backfill(&tx, folder_id, None, true)?;
+            }
+            tx.commit()?;
+            Ok(changed)
+        })
+        .await?;
+    if changed {
+        ctx.bus
+            .emit(CoreEvent::ServerOnlyUnreadChanged { account_id });
+    }
+    Ok(())
 }
 
 /// Checks the folders in `checks` that this device leaves out of its sync,
@@ -1888,9 +2012,15 @@ pub(super) async fn read_again(
         rule_headers: &[],
     };
     let mut gone = Vec::new();
+    let mut asked = ctx.jmap_sends.so_far();
     while let Some((emails, not_found)) = pages.next(c).await? {
         gone.extend(not_found);
-        persist_emails(ctx, config, emails, false, since, i64::MAX, None).await?;
+        let page = Page {
+            emails,
+            asked: Some(asked),
+        };
+        persist_emails(ctx, config, page, false, since, i64::MAX, None).await?;
+        asked = ctx.jmap_sends.so_far();
     }
     if gone.is_empty() {
         return Ok(());
@@ -2047,12 +2177,14 @@ fn first(values: Option<&[String]>) -> Option<String> {
 /// stored, so an interrupted run need not fetch it again. An Email received
 /// before `insert_after` only updates a message already here. Rules sort mail
 /// new here (#238) with `rules`, the headers they test fetched with it, unless
-/// it is None: what a search on the server finds is never new mail. Returns
-/// the new mail whose rules wait for its body.
+/// it is None: what a search on the server finds is never new mail. An Email
+/// of a message that is being sent, or was since the page was asked for, stays
+/// for the next pass (see [`sends`]). Returns the new mail whose rules wait
+/// for its body.
 async fn persist_emails(
     ctx: &SyncCtx,
     config: &AccountConfig,
-    emails: Vec<Email>,
+    page: Page,
     full_sync: bool,
     insert_after: Option<i64>,
     live_since: i64,
@@ -2060,12 +2192,19 @@ async fn persist_emails(
 ) -> Result<Vec<i64>> {
     let account_id = config.id;
     let shared = config.jmap_shared_mailbox();
-    let (thread_ids, notified_threads, stale_paths, waiting) = ctx
+    let Page { emails, asked } = page;
+    let sends = ctx.jmap_sends.clone();
+    let (thread_ids, notified_threads, stale_paths, waiting, left) = ctx
         .db
         .write(move |conn| {
             let tx = conn.transaction()?;
             let settings = repo::settings::get(&tx)?;
             let mut waiting = Vec::new();
+            let mut left = Vec::new();
+            let sending = match asked {
+                Some(asked) => sends.under_way(&tx, account_id, asked)?,
+                None => HashSet::new(),
+            };
             let (outgoing_learning_since, incoming_learning_since) =
                 repo::contacts::learning_boundaries(&tx, account_id, now_ms())?;
             let account_emails = repo::sender_identities::own_addresses(&tx, account_id)?;
@@ -2092,12 +2231,6 @@ async fn persist_emails(
                     .id()
                     .map(str::to_owned)
                     .ok_or_else(|| CoreError::Jmap("Email/get returned an object without id".into()))?;
-                if full_sync {
-                    tx.prepare_cached(
-                        "INSERT OR IGNORE INTO jmap_full_sync_stored(account_id,email_id) VALUES(?1,?2)",
-                    )?
-                    .execute(params![account_id, remote_id])?;
-                }
                 let mut folders = Vec::new();
                 for mailbox_id in email.mailbox_ids() {
                     match repo::folders::by_jmap_id(&tx, account_id, mailbox_id)? {
@@ -2151,6 +2284,22 @@ async fn persist_emails(
                 let in_drafts = folders
                     .iter()
                     .any(|folder| folder.role.as_deref() == Some(roles::DRAFTS));
+                if !sending.is_empty()
+                    && sends::is_of(
+                        &tx,
+                        &sending,
+                        linked.as_ref().map(|row| row.id),
+                        message_id.as_deref().filter(|_| in_drafts),
+                    )?
+                {
+                    // A full sync that starts again skips what is noted there.
+                    tx.prepare_cached(
+                        "DELETE FROM jmap_full_sync_stored WHERE account_id=?1 AND email_id=?2",
+                    )?
+                    .execute(params![account_id, remote_id])?;
+                    left.push(remote_id);
+                    continue;
+                }
                 // A version of a draft that is about to go: the draft has a
                 // newer one, or was deleted here (#1493).
                 if linked.is_none()
@@ -2199,6 +2348,16 @@ async fn persist_emails(
                 };
                 if existing.is_none() && insert_after.is_some_and(|after| date < after) {
                     continue;
+                }
+                // A full sync that stops midway and starts again skips only
+                // what it stored. An older Email that it skips stays wanted,
+                // because the mail history can become longer before the next
+                // pass.
+                if full_sync {
+                    tx.prepare_cached(
+                        "INSERT OR IGNORE INTO jmap_full_sync_stored(account_id,email_id) VALUES(?1,?2)",
+                    )?
+                    .execute(params![account_id, remote_id])?;
                 }
                 let remote_thread = email
                     .thread_id()
@@ -2288,6 +2447,17 @@ async fn persist_emails(
                     }
                     continue;
                 }
+                // Sent or scheduled elsewhere, the Email becomes a message of its
+                // own beside a draft that says something else here by now.
+                let goes_out = !is_draft
+                    || primary_folder.role.as_deref() == Some(roles::SCHEDULED);
+                let existing = match existing {
+                    Some(row) if same_email && goes_out && kept_as_draft(&tx, row.id)? => {
+                        changed_threads.extend(row.thread_id);
+                        None
+                    }
+                    existing => existing,
+                };
                 let inserted = existing.is_none();
                 let is_junk = folders.iter().any(|folder| {
                     matches!(folder.role.as_deref(), Some(roles::SPAM) | Some(roles::TRASH))
@@ -2327,7 +2497,33 @@ async fn persist_emails(
                 // its notification may play a sound.
                 let mut announce = None;
 
-                if let Some(existing) = existing {
+                if let Some(existing) = &existing
+                    && same_email
+                    && changed_here(&tx, existing.id)?
+                {
+                    // Its text, subject and recipients are only here (#1632).
+                    // An agent's draft whose save failed for good keeps its
+                    // text here too.
+                    (pending_keywords, _) =
+                        repo::actions::jmap_reconciliation_guards(&tx, existing.id)?;
+                    folder_ids = with_queued_moves(&tx, existing.id, &folders)?;
+                    local_id = existing.id;
+                    tx.prepare_cached(
+                        "UPDATE messages SET thread_id=?2, folder_id=?3,
+                           is_read=CASE WHEN ?6 THEN is_read ELSE ?4 END,
+                           is_starred=CASE WHEN ?6 THEN is_starred ELSE ?5 END
+                         WHERE id=?1",
+                    )?
+                    .execute(params![
+                        local_id,
+                        thread_id,
+                        folder_ids.first(),
+                        is_read,
+                        is_starred,
+                        pending_keywords,
+                    ])?;
+                    changed_threads.extend(existing.thread_id);
+                } else if let Some(existing) = existing {
                     (pending_keywords, _) =
                         repo::actions::jmap_reconciliation_guards(&tx, existing.id)?;
                     folder_ids = with_queued_moves(&tx, existing.id, &folders)?;
@@ -2345,12 +2541,18 @@ async fn persist_emails(
                     // arrives: a code comes only from a confirmed sender, and
                     // the server's verdict comes with the body.
                     let verification_code: Option<String> = None;
+                    // What was read from the message itself stays, unless the
+                    // message is another one now.
+                    let own_header = existing.jmap_blob_id == blob_id
+                        && repo::text_readings::has_own_header(&tx, existing.id)?;
                     // JMAP messages carry no IMAP UID; an adopted one drops
                     // the UID its earlier copy had in another folder.
                     tx.prepare_cached(
                         "UPDATE messages SET uid=NULL, thread_id=?2, folder_id=?3,
-                           message_id=?4, subject=?5, from_name=?6, from_addr=?7, to_json=?8,
-                           cc_json=?9, bcc_json=?10, date=?11, internal_date=?11,
+                           message_id=?4, subject=CASE WHEN ?24 THEN subject ELSE ?5 END,
+                           from_name=CASE WHEN ?24 THEN from_name ELSE ?6 END, from_addr=?7,
+                           to_json=CASE WHEN ?24 THEN to_json ELSE ?8 END,
+                           cc_json=CASE WHEN ?24 THEN cc_json ELSE ?9 END, bcc_json=?10, date=?11, internal_date=?11,
                            is_read=CASE WHEN ?21 THEN is_read ELSE ?12 END,
                            is_starred=CASE WHEN ?21 THEN is_starred ELSE ?13 END,
                            is_draft=?14, is_outgoing=?15, is_automated=?16,
@@ -2388,6 +2590,7 @@ async fn persist_emails(
                         pending_keywords as i64,
                         verification_code,
                         repo::messages::addresses_or_null(&reply_to)?,
+                        own_header,
                     ])?;
                     local_id = existing.id;
                     repo::messages::set_jmap_remote(
@@ -2556,9 +2759,11 @@ async fn persist_emails(
                 notified_threads,
                 stale_paths,
                 waiting,
+                left,
             ))
         })
         .await?;
+    ctx.jmap_sends.leave(left);
     publish_changes(ctx, thread_ids, stale_paths).await;
     if !notified_threads.is_empty() {
         ctx.bus.emit(CoreEvent::MailNew {
@@ -2580,8 +2785,9 @@ async fn fetch_waiting_bodies(
     waiting: Vec<i64>,
 ) {
     for message_id in waiting {
+        let connection = BodyConnection::Shared(c);
         if let Err(error) =
-            fetch_body_over(ctx, config, BodyConnection::Shared(c), message_id).await
+            fetch_body_over(ctx, config, connection, message_id, BodyFetch::Open).await
         {
             tracing::warn!(account_id = config.id, message_id, %error, "receive: a body for rules failed");
         }
@@ -2590,23 +2796,32 @@ async fn fetch_waiting_bodies(
 
 /// Applies remote deletions and full-sync reconciliation before checkpointing.
 /// Waiting for every header page keeps surviving threads and their snoozes alive.
+/// `listed` is the sends that had ended when the listing of `remote_ids` began:
+/// it can lack what was sent since, which stays for the next pass.
+///
+/// If the account's mail history changed while the pass ran, the pass stores no
+/// checkpoint. The next pass is then a full sync for the new history, and it
+/// doesn't fetch again what an unfinished full sync stored.
 async fn finish_email_sync(
     ctx: &SyncCtx,
     config: &AccountConfig,
-    remote_ids: HashSet<String>,
+    (remote_ids, listed): (HashSet<String>, u64),
     destroyed: Vec<String>,
     state: String,
     full: bool,
 ) -> Result<()> {
     let account_id = config.id;
-    let cutoff = config.settings.mail_history.cutoff_ms_at(now_ms());
+    let mail_history = config.settings.mail_history;
+    let cutoff = mail_history.cutoff_ms_at(now_ms());
     let unsynced = config.settings.unsynced_folders.clone();
-    let (thread_ids, stale_paths) = ctx
+    let sends = ctx.jmap_sends.clone();
+    let (thread_ids, stale_paths, left, stands) = ctx
         .db
         .write(move |conn| {
             let tx = conn.transaction()?;
             let mut changed_threads = HashSet::new();
             let mut stale_paths = Vec::new();
+            let mut left = Vec::new();
             delete_destroyed(
                 &tx,
                 account_id,
@@ -2622,6 +2837,7 @@ async fn finish_email_sync(
                     .map(|folder| folder.id)
                     .collect::<Vec<_>>();
                 let kept = repo::messages::only_in_folders(&tx, account_id, &left_out)?;
+                let sending = sends.under_way(&tx, account_id, listed)?;
                 let mut stmt = tx.prepare(
                     "SELECT id,thread_id,raw_path,jmap_id,date FROM messages
                      WHERE account_id=?1 AND jmap_id IS NOT NULL",
@@ -2644,6 +2860,10 @@ async fn finish_email_sync(
                         && !kept.contains(&id)
                         && !repo::actions::has_pending_remote_creation(&tx, id)?
                     {
+                        if sending.contains(&id) {
+                            left.push(remote_id);
+                            continue;
+                        }
                         if let Some(thread_id) = thread_id {
                             changed_threads.insert(thread_id);
                         }
@@ -2681,36 +2901,60 @@ async fn finish_email_sync(
             for thread_id in &changed_threads {
                 repo::threads::recompute(&tx, *thread_id)?;
             }
-            tx.execute(
-                "INSERT INTO jmap_sync_state(account_id,email_state,last_full_sync)
-                 VALUES(?1,?2,CASE WHEN ?3 THEN ?4 ELSE NULL END)
-                 ON CONFLICT(account_id) DO UPDATE SET email_state=excluded.email_state,
-                   last_full_sync=CASE WHEN ?3 THEN ?4 ELSE jmap_sync_state.last_full_sync END,
-                   full_sync_state=NULL",
-                params![account_id, state, full as i64, now_ms()],
-            )?;
-            tx.execute(
-                "DELETE FROM jmap_full_sync_stored WHERE account_id=?1",
-                params![account_id],
-            )?;
+            if repo::accounts::get_config(&tx, account_id)?
+                .is_some_and(|stored| stored.settings.mail_history == mail_history)
+            {
+                tx.execute(
+                    "INSERT INTO jmap_sync_state(account_id,email_state,last_full_sync)
+                     VALUES(?1,?2,CASE WHEN ?3 THEN ?4 ELSE NULL END)
+                     ON CONFLICT(account_id) DO UPDATE SET email_state=excluded.email_state,
+                       last_full_sync=CASE WHEN ?3 THEN ?4 ELSE jmap_sync_state.last_full_sync END,
+                       full_sync_state=NULL",
+                    params![account_id, state, full as i64, now_ms()],
+                )?;
+                tx.execute(
+                    "DELETE FROM jmap_full_sync_stored WHERE account_id=?1",
+                    params![account_id],
+                )?;
+            }
             tx.commit()?;
-            Ok((changed_threads.into_iter().collect::<Vec<_>>(), stale_paths))
+            let changed_threads = changed_threads.into_iter().collect::<Vec<_>>();
+            // Without a checkpoint the next pass has to do this one's work.
+            let stands = conn
+                .query_row(
+                    "SELECT email_state IS ?2 AND full_sync_state IS NULL
+                     FROM jmap_sync_state WHERE account_id=?1",
+                    params![account_id, state],
+                    |row| row.get(0),
+                )
+                .optional()?
+                .unwrap_or(false);
+            Ok((changed_threads, stale_paths, left, stands))
         })
         .await?;
+    ctx.jmap_sends.leave(left);
+    if !stands {
+        ctx.jmap_sends.pass_again();
+    }
     publish_changes(ctx, thread_ids, stale_paths).await;
     Ok(())
 }
 
-/// Whether the message, whose Email is gone, stays as a draft that is only
-/// here: one changed since its last version, whose save failed or couldn't be
-/// queued.
-fn kept_as_draft(tx: &rusqlite::Transaction<'_>, id: i64) -> Result<bool> {
-    let changed = tx
+/// Whether the message is a draft that was changed here since its last version
+/// on the server, as its save failed or couldn't be queued.
+fn changed_here(conn: &rusqlite::Connection, id: i64) -> Result<bool> {
+    Ok(conn
         .prepare_cached(
             "SELECT is_draft = 1 AND body_state = 'cached' AND internal_date IS NOT date
              FROM messages WHERE id = ?1",
         )?
-        .query_row([id], |row| row.get(0))?;
+        .query_row([id], |row| row.get(0))?)
+}
+
+/// Whether the message, whose Email is gone or went out, stays as a draft that
+/// is only here (see [`changed_here`]).
+fn kept_as_draft(tx: &rusqlite::Transaction<'_>, id: i64) -> Result<bool> {
+    let changed = changed_here(tx, id)?;
     if changed {
         repo::messages::forget_jmap_remote(tx, id)?;
     }
@@ -3119,6 +3363,11 @@ struct DownloadedBody {
     headers: Option<crate::mime::ParsedHeaders>,
     attachments: Vec<jmap_client::email::EmailBodyPart>,
     calendar_parts: Vec<String>,
+    /// A repair of its text encoding may show it another way.
+    repairable: bool,
+    /// The server lost letters of it, which the message itself says. It's
+    /// read once the message is opened.
+    read_again: bool,
 }
 
 /// Keeps what the server sent for `batch`. A message whose text didn't all
@@ -3126,6 +3375,12 @@ struct DownloadedBody {
 /// that carries one its body shows download whole instead, as when they're
 /// opened. One the server didn't send as it is here waits as a body that
 /// failed does, while header sync catches up with it.
+///
+/// Where the server lost letters in decoding a text, that part's own bytes
+/// say them (RFC 8621, section 4.1.4), and for a subject or a sender the
+/// message itself. Only new mail is read so at once, and only up to the size
+/// that downloads ahead of time: a first sync doesn't fetch each such message
+/// twice.
 async fn store_bodies(
     ctx: &SyncCtx,
     config: &AccountConfig,
@@ -3136,7 +3391,23 @@ async fn store_bodies(
     let mut bodies = Vec::new();
     let mut whole = Vec::new();
     let mut failed = Vec::new();
+    let ids: Vec<i64> = batch.iter().map(|message| message.message_id).collect();
+    let mut known: HashMap<i64, _> = ctx
+        .db
+        .read(move |conn| {
+            let since = now_ms() - crate::sync::ingest::CHIME_RECENT_MS;
+            ids.into_iter()
+                .map(|id| {
+                    let text = repo::text_readings::server_text(conn, id, since)?;
+                    let country = repo::messages::sender_country(conn, id)?;
+                    Ok((id, (text, country)))
+                })
+                .collect()
+        })
+        .await?;
     for message in batch {
+        let (known, country) = known.remove(&message.message_id).unwrap_or_default();
+        let small = message.size <= DownloadPolicy::LARGEST_ATTACHMENT;
         let Some(email) = emails
             .iter()
             .find(|email| email.id() == Some(message.remote_id.as_str()))
@@ -3161,15 +3432,42 @@ async fn store_bodies(
                 .is_some_and(crate::mime::is_message_type)
         });
         let text = if shows_message
+            || known.repaired
+            || known.broken_header && known.new && small
             || receipt
                 && u64::try_from(message.size)
                     .is_ok_and(|size| size <= crate::sync::engine::WHOLE_RECEIPT_LIMIT)
         {
             None
         } else {
-            body_text(email)
+            let mut own = HashMap::new();
+            if known.new && small {
+                for part in broken_text_parts(email) {
+                    let Some((id, blob)) = part.part_id().zip(part.blob_id()) else {
+                        continue;
+                    };
+                    match download_ahead(c, blob).await {
+                        Ok(bytes) => {
+                            own.extend(
+                                own_text(part, &bytes, country.as_deref())
+                                    .map(|text| (id.to_owned(), text)),
+                            );
+                        }
+                        Err(error) => {
+                            tracing::debug!(message_id = message.message_id, %error, "a text the server lost letters of stays as it gave it");
+                        }
+                    }
+                }
+            }
+            body_text(email, &own)
         };
-        let Some((text, html)) = text else {
+        let Some(BodyText {
+            text,
+            html,
+            repairable,
+            lost,
+        }) = text
+        else {
             whole.push(message.message_id);
             continue;
         };
@@ -3188,7 +3486,7 @@ async fn store_bodies(
             let Some(blob) = part.blob_id() else {
                 continue;
             };
-            match download_message_bounded(c, blob).await {
+            match download_ahead(c, blob).await {
                 Ok(bytes) => calendars.add(calendar, String::from_utf8_lossy(&bytes).into_owned()),
                 Err(error) => {
                     calendars_failed = Some(error);
@@ -3214,12 +3512,17 @@ async fn store_bodies(
             headers,
             attachments: attachments.to_vec(),
             calendar_parts,
+            repairable,
+            read_again: small && (lost || known.broken_header),
         });
     }
     persist_bodies(ctx, config.id, bodies).await?;
+    // Whatever downloads here comes ahead of time, so the account's sync has
+    // to get on with other work in time.
     for message_id in whole {
+        let connection = BodyConnection::Shared(c);
         if let Err(error) =
-            fetch_body_over(ctx, config, BodyConnection::Shared(c), message_id).await
+            fetch_body_over(ctx, config, connection, message_id, BodyFetch::Background).await
         {
             failed.push((message_id, error.to_string()));
         }
@@ -3241,15 +3544,69 @@ fn part_format(part: &jmap_client::email::EmailBodyPart) -> crate::mime::flowed:
     }
 }
 
+/// The text parts of an email that its server lost letters of.
+fn broken_text_parts(email: &Email) -> Vec<&jmap_client::email::EmailBodyPart> {
+    let mut parts: Vec<&jmap_client::email::EmailBodyPart> = Vec::new();
+    let text = email.text_body().unwrap_or_default().iter();
+    for part in text.chain(email.html_body().unwrap_or_default()) {
+        let broken = matches!(part.content_type(), Some("text/plain" | "text/html"))
+            && part
+                .part_id()
+                .and_then(|id| email.body_value(id))
+                .is_some_and(lost_letters);
+        if broken && !parts.iter().any(|seen| seen.part_id() == part.part_id()) {
+            parts.push(part);
+        }
+    }
+    parts
+}
+
+/// Whether the server couldn't decode all of a text. It says so, or leaves
+/// the replacement character in place of what it couldn't (RFC 8621, section
+/// 4.1.4).
+fn lost_letters(value: &jmap_client::email::EmailBodyValue) -> bool {
+    value.is_encoding_problem() || value.value().contains(char::REPLACEMENT_CHARACTER)
+}
+
+/// The text of a part from its own bytes, which come without its transfer
+/// encoding.
+fn own_text(
+    part: &jmap_client::email::EmailBodyPart,
+    bytes: &[u8],
+    country: Option<&str>,
+) -> Option<crate::mime::DecodedTextSection> {
+    let content_type = match part.header(&content_type_header()) {
+        Some(HeaderValue::AsText(value)) => value.trim().to_owned(),
+        _ => part.content_type().unwrap_or("text/plain").to_owned(),
+    };
+    let html = part.content_type() == Some("text/html");
+    let header = format!("Content-Type: {content_type}\r\nContent-Transfer-Encoding: 8bit\r\n\r\n");
+    crate::mime::decode_part_text(html, header.as_bytes(), bytes, country).ok()
+}
+
+/// What [`body_text`] reads.
+struct BodyText {
+    text: Option<String>,
+    html: Option<String>,
+    /// A repair of its encoding may show it another way.
+    repairable: bool,
+    /// The server lost letters of it.
+    lost: bool,
+}
+
 /// An email's text as its body parts give it, plain and sanitized HTML, each
 /// part joined as IMAP's background download joins them; None when a text
 /// part didn't come whole. A format=flowed part's paragraphs are each back
 /// on one line (RFC 3676), and an email without a plain part reads as its
-/// HTML.
-fn body_text(email: &Email) -> Option<(Option<String>, Option<String>)> {
+/// HTML. `own` holds the parts read from their own bytes, by part id.
+fn body_text(
+    email: &Email,
+    own: &HashMap<String, crate::mime::DecodedTextSection>,
+) -> Option<BodyText> {
     let mut seen = HashSet::new();
     let mut plain = Vec::new();
     let mut html = Vec::new();
+    let (mut repairable, mut lost) = (false, false);
     let parts = email.text_body().unwrap_or_default();
     for part in parts.iter().chain(email.html_body().unwrap_or_default()) {
         let Some(part_id) = part.part_id() else {
@@ -3268,6 +3625,15 @@ fn body_text(email: &Email) -> Option<(Option<String>, Option<String>)> {
         if value.is_truncated() {
             return None;
         }
+        if let Some(section) = own.get(part_id) {
+            repairable |= section.repaired.is_some();
+            let texts = if is_html { &mut html } else { &mut plain };
+            texts.push(section.content.clone());
+            continue;
+        }
+        let broken = lost_letters(value);
+        lost |= broken;
+        repairable |= broken || crate::mime::may_be_misread(value.value(), part_charset(part));
         if is_html {
             html.push(crate::mime::sanitize_html(value.value()));
         } else {
@@ -3278,7 +3644,26 @@ fn body_text(email: &Email) -> Option<(Option<String>, Option<String>)> {
     let plain = (!plain.is_empty())
         .then(|| plain.join("\n\n"))
         .or_else(|| html.as_deref().map(crate::mime::html_to_text));
-    Some((plain, html))
+    Some(BodyText {
+        text: plain,
+        html,
+        repairable,
+        lost,
+    })
+}
+
+/// The encoding a body part names, from the Content-Type field
+/// [`content_type_header`] asks for.
+fn part_charset(part: &jmap_client::email::EmailBodyPart) -> Option<&str> {
+    let Some(HeaderValue::AsText(value)) = part.header(&content_type_header()) else {
+        return None;
+    };
+    value.split(';').skip(1).find_map(|parameter| {
+        let (name, value) = parameter.split_once('=')?;
+        name.trim()
+            .eq_ignore_ascii_case("charset")
+            .then(|| value.trim().trim_matches(['\'', '"']))
+    })
 }
 
 /// Stores downloaded bodies whose messages still wait for them, as a
@@ -3316,13 +3701,22 @@ async fn persist_bodies(ctx: &SyncCtx, account_id: i64, bodies: Vec<DownloadedBo
                 // First, as a code in the body is offered only from a
                 // confirmed sender.
                 if let Some(headers) = &body.headers {
-                    let verification = repo::messages::vouched_for_message(
-                        &tx,
-                        message_id,
-                        headers.authentication_stamp.as_ref(),
-                        headers.sender_verification,
-                    )?;
+                    let verification =
+                        repo::messages::vouched_for_message(&tx, message_id, headers)?;
                     repo::messages::set_sender_verification(&tx, message_id, verification)?;
+                }
+                let own_header = repo::text_readings::has_own_header(&tx, message_id)?;
+                repo::text_readings::note(
+                    &tx,
+                    message_id,
+                    repo::text_readings::TextReading {
+                        repairable: body.repairable,
+                        repaired: false,
+                        own_header,
+                    },
+                )?;
+                if body.read_again {
+                    repo::messages::read_body_again_later(&tx, message_id)?;
                 }
                 // The files listed with the body decide the paperclip, as
                 // when the attachments are listed on their own.
@@ -3388,19 +3782,25 @@ async fn persist_bodies(ctx: &SyncCtx, account_id: i64, bodies: Vec<DownloadedBo
     Ok(())
 }
 
-/// Carries out the account's due actions, for as long as new mail can wait.
-/// Returns whether to go on with more that are due.
+/// Carries out the account's due changes and sends, as a pass does. Returns
+/// whether to go on with more that are due.
+#[cfg(test)]
 async fn execute_actions(
     ctx: &SyncCtx,
     config: &AccountConfig,
     c: &ConnectedClient,
 ) -> Result<bool> {
     let ends = Instant::now() + crate::queue::MAX_SLICE_DURATION;
-    execute_actions_until(ctx, config, c, ends).await
+    let (_wake, mut send_rx) = mpsc::channel(1);
+    let changes = execute_changes(ctx, config, c, ends);
+    let (more, sent) = sends::beside(ctx, config, c, &mut send_rx, changes).await?;
+    Ok(sent.leaves_work(ctx, config.id).await? || more)
 }
 
-/// [`execute_actions`] until `ends`, but at least the first of them.
-async fn execute_actions_until(
+/// Carries out the account's due actions but its sends (see [`sends`]) until
+/// `ends`, though at least the first of them. Returns whether to go on with
+/// more that are due.
+async fn execute_changes(
     ctx: &SyncCtx,
     config: &AccountConfig,
     c: &ConnectedClient,
@@ -3409,10 +3809,20 @@ async fn execute_actions_until(
     let account_id = config.id;
     // What the last plan had, if none of it could be claimed.
     let mut unclaimed = Vec::new();
+    let more = || {
+        ctx.db
+            .read(move |conn| repo::actions::has_due_except_send(conn, account_id, now_ms()))
+    };
     loop {
+        let server = archive_by_date::Server::Jmap(c);
+        archive_by_date::make_folders(ctx, config, server, ends).await?;
         let plan = ctx.db.read(move |conn| changes::plan(conn, account_id));
         let mut plan = plan.await?;
         let planned = std::mem::take(&mut plan.actions);
+        if planned.is_empty() {
+            // Mail can wait for a folder that the next turn makes.
+            return more().await;
+        }
         if planned == unclaimed {
             return Ok(false);
         }
@@ -3421,10 +3831,7 @@ async fn execute_actions_until(
             went_on |= execute_alone(ctx, config, c, action).await?;
         }
         if Instant::now() >= ends {
-            return ctx
-                .db
-                .read(move |conn| repo::actions::has_due(conn, account_id, now_ms()))
-                .await;
+            return more().await;
         }
         // Undo can have taken back all that was planned. What came after it
         // is next then.
@@ -3454,9 +3861,29 @@ async fn execute_alone(
     if !claimed {
         return Ok(put_off);
     }
+    execute_claimed(ctx, config, c, action, false).await?;
+    Ok(true)
+}
+
+/// Carries out an action that was claimed, and notes how it went. Returns an
+/// error that ends the pass. One that the server has no room for `beside` the
+/// account's other requests waits as it did, without a word of it.
+async fn execute_claimed(
+    ctx: &SyncCtx,
+    config: &AccountConfig,
+    c: &ConnectedClient,
+    action: repo::actions::PendingAction,
+    beside: bool,
+) -> Result<()> {
+    let action_id = action.id;
     // A send can end held or cancelled, not only done.
     let outcome = if action.kind == "send" {
-        super::held::send(ctx, config, c, &action).await
+        let sent = super::held::send(ctx, config, c, &action).await;
+        let draft_id = action.payload["draftId"].as_i64();
+        if let Some(message_id) = action.message_id.or(draft_id) {
+            ctx.jmap_sends.ended(message_id);
+        }
+        sent
     } else {
         execute_action(ctx, config, c, &action)
             .await
@@ -3465,7 +3892,7 @@ async fn execute_alone(
     let state = match outcome {
         Ok(super::held::Finish::Done) => "done",
         // Held by the server, or for its time here: it says so itself.
-        Ok(super::held::Finish::Waiting) => return Ok(true),
+        Ok(super::held::Finish::Waiting) => return Ok(()),
         Ok(super::held::Finish::Cancelled) => "cancelled",
         Err(error @ CoreError::SendUncertain(_)) => {
             let message = error.to_string();
@@ -3478,12 +3905,21 @@ async fn execute_alone(
                 state: "uncertain".into(),
                 error: Some(message),
             });
-            return Ok(true);
+            return Ok(());
         }
-        Err(error) => {
-            failed(ctx, config.id, c, &[action], error).await?;
-            return Ok(true);
+        Err(
+            error @ CoreError::RateLimited {
+                kind: LimitKind::Connections,
+                ..
+            },
+        ) if beside => {
+            note_each(ctx, &[action_id], |conn, id| {
+                repo::actions::set_state(conn, id, "pending", None)
+            })
+            .await?;
+            return Err(error);
         }
+        Err(error) => return failed(ctx, config.id, c, &[action], error).await,
     };
     ctx.db
         .write(move |conn| repo::actions::set_state(conn, action_id, state, None))
@@ -3493,7 +3929,7 @@ async fn execute_alone(
         state: state.into(),
         error: None,
     });
-    Ok(true)
+    Ok(())
 }
 
 /// Notes that the claimed `actions` failed together with `error`. Returns an
@@ -3577,8 +4013,9 @@ async fn record_failure(
     mut error: CoreError,
 ) -> Result<()> {
     let refused = matches!(error, CoreError::JmapRefused(_));
+    let scheduled = matches!(error, CoreError::ScheduledElsewhere);
     let most = |action: &repo::actions::PendingAction| match action.kind.as_str() {
-        "send" if !c.supports_submission => 1,
+        "send" if scheduled || !c.supports_submission => 1,
         "send" => crate::queue::MAX_ATTEMPTS,
         // Emptying a mailbox gets further with each try, though some of its
         // mail is refused.
@@ -3905,7 +4342,7 @@ async fn execute_action(
             gone_or_retry(&remote_id)
         }
         "save_draft" => save_draft_action(ctx, config, c, action).await,
-        "delete_draft" => drafts::delete(ctx, config.id, c, action).await,
+        "delete_draft" => drafts::delete(ctx, config, c, action).await,
         "snooze" | "unsnooze" | "show_in" => Ok(()),
         other => Err(CoreError::Jmap(format!(
             "unsupported queued JMAP action: {other}"
@@ -4659,11 +5096,13 @@ async fn save_draft_action(
         .or(action.message_id)
         .ok_or_else(|| CoreError::Jmap("draft save has no draftId".into()))?;
     // Read before the message is made, so that a change after it counts as one.
-    let made_from: i64 = ctx
+    // `changed` is whether the server lacks the text as it is by now.
+    let (made_from, changed): (i64, bool) = ctx
         .db
         .read(move |conn| {
             let sql = "SELECT date FROM messages WHERE id=?1";
-            Ok(conn.query_row(sql, params![draft_id], |row| row.get(0))?)
+            let date = conn.query_row(sql, params![draft_id], |row| row.get(0))?;
+            Ok((date, changed_here(conn, draft_id)?))
         })
         .await?;
     let (message_id, raw) = build_draft_message(ctx, config, c, draft_id).await?;
@@ -4735,6 +5174,9 @@ async fn save_draft_action(
             for left in &unknown {
                 destroy_email_if_present(c, left).await?;
             }
+            if let Some(existing) = existing_remote.as_deref().filter(|_| changed) {
+                return Err(changed_since_sent(ctx, config, c, draft_id, existing).await?);
+            }
             ctx.db
                 .write(move |conn| repo::draft_versions::forget_import(conn, draft_id))
                 .await?;
@@ -4745,10 +5187,8 @@ async fn save_draft_action(
         // Another app saved the draft, or an earlier upload's answer was
         // lost. Either way, the server's version stays, not an agent's. A
         // save of the user here since goes up beside it.
-        if crate::sync::drop_agent_save(ctx, draft_id).await? {
-            let theirs = NewVersion::found(theirs);
-            persist_remote_draft(ctx, draft_id, theirs, !noted.is_empty(), Vec::new()).await?;
-        }
+        let found = Some((theirs, !noted.is_empty()));
+        drafts::take_users(ctx, config, c, draft_id, found).await?;
         return Ok(());
     }
     // What earlier saves left there may be older than the draft is here. Each
@@ -4769,7 +5209,7 @@ async fn save_draft_action(
     if let Some(known) = &agents
         && !in_drafts(c, known, &draft_mailbox).await?
     {
-        crate::sync::drop_agent_save(ctx, draft_id).await?;
+        drafts::take_users(ctx, config, c, draft_id, None).await?;
         return Ok(());
     }
 
@@ -4789,15 +5229,29 @@ async fn save_draft_action(
         }
         None => Standing::Gone,
     };
+    let waits = match &existing_remote {
+        Some(existing) if !saving && standing == Standing::Scheduled => {
+            super::held::live_submission(c, existing).await?.is_some()
+        }
+        _ => false,
+    };
     match standing {
         // An Email that left Drafts went out, from another of the user's
         // devices: it stays as the message that was sent, never replaced. A
-        // send of this draft then finds it sent, and a save keeps the draft
-        // as a new Email.
-        Standing::Sent if !saving => return Ok(()),
+        // send of this draft then finds it sent, but asks about a text that
+        // changed here since, and a save keeps the draft as a new Email.
+        Standing::Sent if !saving => {
+            return match existing_remote.filter(|_| changed) {
+                Some(sent) => Err(changed_since_sent(ctx, config, c, draft_id, &sent).await?),
+                None => Ok(()),
+            };
+        }
+        // Another app scheduled the draft, whose message the server sends.
+        // One left in Scheduled that nothing sends any more gives way.
+        Standing::Scheduled if waits => return Err(CoreError::ScheduledElsewhere),
         // The user sent or discarded the agent's draft in another app.
         Standing::Gone if agents.is_some() => {
-            crate::sync::drop_agent_save(ctx, draft_id).await?;
+            drafts::take_users(ctx, config, c, draft_id, None).await?;
             return Ok(());
         }
         // Each save would leave another version behind.
@@ -4834,8 +5288,10 @@ async fn save_draft_action(
         destroy_email_if_present(c, &remote).await?;
         return Ok(());
     }
-    let before =
-        drafts::replace_version(ctx, config.id, c, draft_id, new, copies, &draft_mailbox).await?;
+    // A send counts the draft as the version that went out, and an agent's
+    // draft gives way to it.
+    let place = (draft_mailbox.as_str(), saving && agents.is_none());
+    let before = drafts::replace_version(ctx, config, c, draft_id, new, copies, place).await?;
     let changed_elsewhere = match before {
         Ok(Some(drafts::Before::Sent)) => !saving || agents.is_some(),
         Ok(Some(drafts::Before::Gone)) => agents.is_some(),
@@ -4852,9 +5308,11 @@ async fn save_draft_action(
     if changed_elsewhere
         && let Some(existing) = existing_remote.filter(|_| standing != Standing::Sent)
     {
-        drafts::take_back(ctx, c, draft_id, &remote, existing).await?;
+        drafts::take_back(ctx, c, draft_id, &remote, existing.clone()).await?;
         if saving {
-            crate::sync::drop_agent_save(ctx, draft_id).await?;
+            drafts::take_users(ctx, config, c, draft_id, None).await?;
+        } else if changed {
+            return Err(changed_since_sent(ctx, config, c, draft_id, &existing).await?);
         }
     }
     Ok(())
@@ -4934,6 +5392,15 @@ pub(super) async fn send_action(
             == Standing::Sent;
     if !already_submitted {
         let (sender_email, identity_id) = draft_sending_identity(ctx, c, draft_id).await?;
+        // What came before this can outlast the device's turn to send.
+        let action_id = action.id;
+        if !ctx
+            .db
+            .read(move |conn| repo::synced_sends::may_go_out(conn, action_id, now_ms()))
+            .await?
+        {
+            return Err(CoreError::Network("scheduled send claim expired".into()));
+        }
         let (request, create_id) = submission_request(
             c,
             &remote_email,
@@ -5053,8 +5520,9 @@ pub(super) async fn prepared_email(
 
 /// Refuse to send a draft whose message went out already as a copy of it, as
 /// after an upload whose answer was lost: a message here with its Message-ID
-/// is no draft, or the server has one. That is asked only for a draft with an
-/// upload that this device knows no end of.
+/// is no draft or waits in Scheduled, or the server has one that is no draft.
+/// The server is asked only for a draft with an upload that this device knows
+/// no end of.
 async fn refuse_second_send(ctx: &SyncCtx, c: &ConnectedClient, draft_id: i64) -> Result<()> {
     let (mut sent, unsure) = ctx
         .db
@@ -5091,27 +5559,52 @@ async fn refuse_second_send(ctx: &SyncCtx, c: &ConnectedClient, draft_id: i64) -
         };
     }
     if sent {
-        return Err(second_send(ctx, draft_id).await?);
+        return Err(second_send(ctx, draft_id, false).await?);
     }
     Ok(())
 }
 
 /// What a send of the draft ends with when a copy of it went out already. The
 /// draft becomes a message of its own, so that the user, who may have written
-/// something else in it, can send it all the same.
-async fn second_send(ctx: &SyncCtx, draft_id: i64) -> Result<CoreError> {
+/// something else in it, can send it all the same. It lets go of its Email if
+/// that is the copy that `went_out`.
+async fn second_send(ctx: &SyncCtx, draft_id: i64, went_out: bool) -> Result<CoreError> {
     ctx.db
         .write(move |conn| {
             conn.execute(
                 "UPDATE messages SET message_id = NULL WHERE id = ?1 AND is_draft = 1",
                 params![draft_id],
             )?;
+            if went_out {
+                repo::messages::forget_jmap_remote(conn, draft_id)?;
+            }
             repo::draft_versions::forget_import(conn, draft_id)
         })
         .await?;
     Ok(CoreError::SendUncertain(
         "a copy of this message went out already; check Sent before you send it again".into(),
     ))
+}
+
+/// What a send ends with when Email `sent` of the draft went out from another
+/// device and the text changed here since: the question of [`second_send`],
+/// which sends the user to Sent. A sync that came by while the send waited left
+/// the Email to the draft, and no later one would read it again. So it is read
+/// before the draft lets go of it, as a failure then leaves all for the next
+/// try. One after that must not lead to another try, which wouldn't ask.
+async fn changed_since_sent(
+    ctx: &SyncCtx,
+    config: &AccountConfig,
+    c: &ConnectedClient,
+    draft_id: i64,
+    sent: &str,
+) -> Result<CoreError> {
+    let emails = drafts::read_sent(c, sent).await?;
+    let question = second_send(ctx, draft_id, true).await?;
+    if let Err(error) = drafts::store_sent(ctx, config, emails).await {
+        tracing::warn!(account_id = config.id, %error, "a draft's sent version doesn't show here yet");
+    }
+    Ok(question)
 }
 
 /// The server's Email of a draft whose send checks first, when it holds the
@@ -5512,7 +6005,9 @@ pub(super) fn map_submission_error(error: jmap_client::Error) -> CoreError {
         error => error,
     };
     let uncertain = match &error {
-        jmap_client::Error::Transport(_) | jmap_client::Error::Parse(_) => true,
+        // Nothing went out without a connection.
+        jmap_client::Error::Transport(error) => !error.is_connect(),
+        jmap_client::Error::Parse(_) => true,
         jmap_client::Error::Internal(_) => true,
         jmap_client::Error::Problem(problem) => {
             problem.status().is_some_and(|status| status >= 500)
@@ -5521,7 +6016,8 @@ pub(super) fn map_submission_error(error: jmap_client::Error) -> CoreError {
     };
     if uncertain {
         CoreError::SendUncertain(format!(
-            "the server may have accepted the message, but confirmation was lost ({error}); check Sent before retrying"
+            "the server may have accepted the message, but confirmation was lost ({}); check Sent before retrying",
+            client::shown(&error)
         ))
     } else {
         client::map_error(error)
@@ -5594,10 +6090,15 @@ async fn body_actor(ctx: SyncCtx, config: AccountConfig, mut rx: mpsc::Receiver<
             }
             PriorityFetchCmd::Attachment {
                 attachment_id,
-                complete,
+                mut complete,
             } => {
                 let fetch = fetch_attachment(&ctx, &config, &mut session, attachment_id);
-                let result = large_step(fetch).await.map_err(|error| {
+                // One nobody waits for anymore makes way for the next.
+                let fetched = tokio::select! {
+                    fetched = large_step(fetch) => fetched,
+                    () = complete.closed() => continue,
+                };
+                let result = fetched.map_err(|error| {
                     session = None;
                     error.to_string()
                 });
@@ -5634,14 +6135,21 @@ async fn search_server(
 ) -> Result<ServerHits> {
     use crate::search::server::{JmapSearch, jmap};
     let account_id = config.id;
-    let folders = ctx
+    let (folders, archived) = ctx
         .db
-        .read(move |conn| repo::folders::list(conn, Some(account_id)))
+        .read(move |conn| {
+            let folders = repo::folders::list(conn, Some(account_id))?;
+            Ok((folders, repo::folders::archived(conn, account_id)?))
+        })
         .await?;
-    let mailboxes = folders
-        .iter()
-        .filter_map(|folder| Some((folder.role.as_deref()?, folder.jmap_id.clone()?)))
-        .collect::<HashMap<_, _>>();
+    let mut mailboxes = HashMap::<_, Vec<_>>::new();
+    for folder in &folders {
+        let role = folder.role.as_deref();
+        let role = role.or(archived.contains(&folder.id).then_some(roles::ARCHIVE));
+        if let (Some(role), Some(id)) = (role, folder.jmap_id.clone()) {
+            mailboxes.entry(role).or_default().push(id);
+        }
+    }
     let filter = match jmap(tree, &mailboxes) {
         JmapSearch::Nothing => {
             return Ok(ServerHits {
@@ -5702,12 +6210,14 @@ async fn search_server(
         }
     }
     for chunk in missing.chunks(max_objects_in_get(c).max(1)) {
+        let asked = Some(ctx.jmap_sends.so_far());
         let (emails, _) = fetch_headers(c, chunk, &[])
             .await
             .map_err(client::map_error)?;
         // Found mail notifies of nothing, whenever it arrived, and rules
         // leave it as it is.
-        persist_emails(ctx, config, emails, false, None, i64::MAX, None).await?;
+        let page = Page { emails, asked };
+        persist_emails(ctx, config, page, false, None, i64::MAX, None).await?;
     }
     let message_ids = ctx
         .db
@@ -5752,7 +6262,8 @@ async fn fetch_body(
     session: &mut Option<ConnectedClient>,
     message_id: i64,
 ) -> Result<()> {
-    fetch_body_over(ctx, config, BodyConnection::Own(session), message_id).await
+    let connection = BodyConnection::Own(session);
+    fetch_body_over(ctx, config, connection, message_id, BodyFetch::Open).await
 }
 
 /// The session a body comes over: the body fetcher's own, opened when it
@@ -5767,6 +6278,7 @@ async fn fetch_body_over(
     config: &AccountConfig,
     connection: BodyConnection<'_>,
     message_id: i64,
+    fetch: BodyFetch,
 ) -> Result<()> {
     let row = ctx
         .db
@@ -5794,7 +6306,12 @@ async fn fetch_body_over(
         BodyConnection::Own(session) => body_session(ctx, config, session).await?,
         BodyConnection::Shared(connected) => connected,
     };
-    let raw = download_message_bounded(connected, &expected_blob).await?;
+    let raw = match fetch {
+        BodyFetch::Background => download_ahead(connected, &expected_blob).await?,
+        BodyFetch::Open | BodyFetch::Refresh => {
+            download_message_bounded(connected, &expected_blob).await?
+        }
+    };
     let parsed = crate::mime::parse_message(&raw)?;
     let calendar_events = crate::sync::ingest::calendar_parts(&parsed);
     let path = crate::mail_files::write(
@@ -5859,6 +6376,20 @@ async fn fetch_body_over(
     Ok(())
 }
 
+/// A message or one of its parts that comes ahead of time. It ends after
+/// `c.timeout`, however much of it came, as the account's sync waits
+/// for it (#1701).
+async fn download_ahead(c: &ConnectedClient, blob_id: &str) -> Result<Vec<u8>> {
+    tokio::time::timeout(c.timeout, download_message_bounded(c, blob_id))
+        .await
+        .map_err(|_| {
+            CoreError::Network("JMAP message download took too long ahead of time".into())
+        })?
+}
+
+/// A message or one of its parts that somebody or a rule waits for, or that
+/// is saved, moved or edited. It comes for as long as its data does, and ends
+/// when the server is silent for `c.timeout` (#1701).
 pub(crate) async fn download_message_bounded(
     c: &ConnectedClient,
     blob_id: &str,
@@ -5866,12 +6397,19 @@ pub(crate) async fn download_message_bounded(
     use reqwest::header::CONTENT_LENGTH;
 
     let url = c.blob_url(blob_id, "message.eml", "message/rfc822");
-    let response = c.get(url).send().await.map_err(|error| {
+    let failed = |error| {
         CoreError::Network(format!(
             "JMAP message download failed: {}",
             client::transport_failure(error)
         ))
-    })?;
+    };
+    let silent = |_| {
+        CoreError::Network("JMAP message download failed: the server did not answer in time".into())
+    };
+    let mut response = tokio::time::timeout(c.timeout, c.get_large(url).send())
+        .await
+        .map_err(silent)?
+        .map_err(failed)?;
     let status = response.status();
     if matches!(status.as_u16(), 401 | 403) {
         return Err(CoreError::Auth(
@@ -5896,14 +6434,12 @@ pub(crate) async fn download_message_bounded(
         )));
     }
     let mut bytes = Vec::new();
-    let mut stream = response.bytes_stream();
-    while let Some(chunk) = stream.next().await {
-        let chunk = chunk.map_err(|error| {
-            CoreError::Network(format!(
-                "JMAP message download failed: {}",
-                client::transport_failure(error)
-            ))
-        })?;
+    // It goes on for as long as data keeps coming.
+    while let Some(chunk) = tokio::time::timeout(c.timeout, response.chunk())
+        .await
+        .map_err(silent)?
+        .map_err(failed)?
+    {
         if bytes.len().saturating_add(chunk.len()) > MAX_JMAP_MESSAGE_BYTES {
             return Err(CoreError::Jmap(format!(
                 "message exceeds the {} MiB local safety limit",
@@ -6011,6 +6547,40 @@ mod tests {
             map_submission_error(jmap_client::Error::Server("rejected".into())),
             CoreError::Jmap(_)
         ));
+        // A refusal with a reason leaves it open when the server failed.
+        let refused = |status| {
+            use jmap_client::core::error::{ProblemDetails, ProblemType};
+            let kind = ProblemType::Other("about:blank".into());
+            let detail = Some("The queue is broken".into());
+            map_submission_error(
+                ProblemDetails::new(kind, Some(status), None, detail, None, None).into(),
+            )
+        };
+        let error = refused(500);
+        assert!(matches!(error, CoreError::SendUncertain(_)), "{error:?}");
+        assert!(error.to_string().contains("The queue is broken"));
+        assert!(matches!(refused(400), CoreError::Jmap(_)));
+    }
+
+    /// Nothing went out when no connection came about. One that ends without
+    /// an answer leaves it open.
+    #[tokio::test]
+    async fn a_submission_without_a_connection_is_not_uncertain() {
+        let http = crate::net::tls::client_builder().build().unwrap();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}/jmap/", listener.local_addr().unwrap());
+        let (error, _) = tokio::join!(http.post(&url).send(), async {
+            drop(listener.accept().await.unwrap());
+        });
+        assert!(matches!(
+            map_submission_error(jmap_client::Error::Transport(error.unwrap_err())),
+            CoreError::SendUncertain(_)
+        ));
+        let (port, _port_in_use) = crate::net::closed_loopback_port();
+        let url = format!("http://127.0.0.1:{port}/jmap/");
+        let error = http.post(&url).send().await.unwrap_err();
+        let error = map_submission_error(jmap_client::Error::Transport(error));
+        assert!(!matches!(error, CoreError::SendUncertain(_)), "{error}");
     }
 
     #[tokio::test]

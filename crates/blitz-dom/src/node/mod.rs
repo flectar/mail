@@ -19,8 +19,8 @@ pub use custom_widget::{
 };
 pub use element::{
     CanvasData, DocumentData, ElementData, ImageData, ImageResourceData, InlineSlice, LayoutData,
-    ListItemLayout, ListItemLayoutPosition, Marker, RasterImageData, SpecialElementData,
-    SpecialElementType, Status,
+    ListItemLayout, ListItemLayoutPosition, Marker, RasterImageData, RasterImageStrip,
+    SpecialElementData, SpecialElementType, Status,
 };
 pub use node::*;
 pub use scrollbar::{ScrollbarColor, ScrollbarRef, ScrollbarWidth};

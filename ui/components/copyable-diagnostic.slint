@@ -9,6 +9,8 @@ export component CopyableDiagnostic inherits Rectangle {
     in property <string> text;
     in property <color> text-color;
     in property <length> font-size;
+    // Whether a screen reader says the text as it appears.
+    in property <AccessibleLiveness> live: off;
 
     height: max(28px, diagnostic-text.preferred-height);
     background: transparent;
@@ -32,6 +34,7 @@ export component CopyableDiagnostic inherits Rectangle {
             selection-background-color: AppTheme.text-selection;
             selection-foreground-color: AppTheme.on-text-selection;
             accessible-label: root.text;
+            accessible-live-region: root.live;
         }
 
         IconButton {

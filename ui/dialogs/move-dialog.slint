@@ -54,6 +54,7 @@ export global MovePickerUi {
     // heading's translated name, or the folder's own.
     public pure function display-name(kind: string, label: string) -> string {
         if kind == "inbox" { return MailboxWords.name(MailboxRole.inbox); }
+        if kind == "drafts" { return MailboxWords.name(MailboxRole.drafts); }
         if kind == "archive" { return MailboxWords.name(MailboxRole.archive); }
         if kind == "spam" { return MailboxWords.name(MailboxRole.spam); }
         if kind == "trash" { return MailboxWords.name(MailboxRole.trash); }
@@ -77,7 +78,6 @@ export component MoveDialog inherits Rectangle {
     function stop-naming() {
         root.naming = false;
         MovePickerUi.folder-error = "";
-        picker.start();
     }
     // Android's back and a mouse's back button close the picker as Escape
     // does, and the new folder's name before it.
@@ -159,6 +159,7 @@ export component MoveDialog inherits Rectangle {
                     width: LayoutMetrics.icon-size;
                     height: LayoutMetrics.icon-size;
                     source: row.kind == "inbox" ? Icons.inbox-flectar-filled
+                        : row.kind == "drafts" ? Icons.draft-filled
                         : row.kind == "archive" ? Icons.archive-filled
                         : row.kind == "spam" ? Icons.alert-filled
                         : row.kind == "trash" ? Icons.trash-filled
@@ -169,6 +170,7 @@ export component MoveDialog inherits Rectangle {
                     colorize: parent.inverse ? ControlMetrics.contrast-ink
                         : SidebarMetrics.plain-icons ? AppTheme.heading
                         : row.kind == "inbox" ? MailIconPalette.inbox
+                        : row.kind == "drafts" ? MailIconPalette.drafts
                         : row.kind == "archive" ? MailIconPalette.archive
                         : row.kind == "spam" ? MailIconPalette.spam
                         : row.kind == "trash" ? MailIconPalette.trash

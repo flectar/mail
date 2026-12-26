@@ -286,6 +286,7 @@ pub(super) fn reconcile_removed_account(state: &mut InboxState, account_id: i64)
     state
         .messages
         .retain(|message| message.account_id != account_id);
+    crate::sidebar_state::forget_account(state, account_id);
     state
         .mailboxes
         .retain(|mailbox| mailbox.account_id != account_id);
@@ -315,32 +316,7 @@ pub(super) fn reconcile_removed_account(state: &mut InboxState, account_id: i64)
     state.profile_avatar_images.remove(&account_id);
     state.profile_avatar_missing.remove(&account_id);
     state.profile_avatar_pending.remove(&account_id);
-    state.initialized_sidebar_accounts.remove(&account_id);
-    state
-        .collapsed_sidebar_sections
-        .remove(&format!("account:{account_id}"));
-    state
-        .collapsed_sidebar_sections
-        .remove(&format!("account-labels:{account_id}"));
-    state
-        .collapsed_sidebar_sections
-        .remove(&format!("account-labels-more:{account_id}"));
-    state
-        .collapsed_sidebar_sections
-        .remove(&crate::sidebar_views::account_more_key(account_id));
     state.non_empty_views.remove_account(account_id);
-    state.collapsed_folder_ids.retain(|id| {
-        state
-            .mailboxes
-            .iter()
-            .any(|mailbox| mailbox.folder_id == *id)
-    });
-    state.initialized_sidebar_folders.retain(|id| {
-        state
-            .mailboxes
-            .iter()
-            .any(|mailbox| mailbox.folder_id == *id)
-    });
     state.clear_checks();
     state.next_cursor = None;
     state.page = 1;
@@ -854,7 +830,9 @@ pub(super) fn apply_connected_account_rows(app: &AppWindow, rows: Vec<AccountRow
     } else {
         set_compose_account(app, selected);
     }
+    let before = connected_account_rows(app);
     app.set_connected_accounts(ModelRc::new(VecModel::from(rows)));
+    oauth_browser::accounts_changed(app, &before);
     crate::company_directory::accounts_changed(app);
     show_new_mail_accounts(app);
     composer::accounts_changed(app);
@@ -1058,15 +1036,26 @@ pub(super) fn reorder_connected_account_rows(
 
 /// Print the message `reader` shows.
 pub(super) fn print_shown_message(
+    app: &AppWindow,
     state: &Rc<RefCell<InboxState>>,
     reader: ReaderKey,
-) -> Result<(), String> {
-    let html = crate::reader_host::shown_message(state, reader)
-        .ok_or_else(|| "no message is selected".to_owned())?
-        .html
-        .ok_or_else(|| "message body is not ready".to_owned())?;
-    let printable = crate::email_document::export_html(&html, true);
-    open_temporary_html("flectar-mail-print-", &printable)
+) -> Result<(), UiMessage> {
+    let failed = |error: String| UiMessage::detail("Could not print message: {}", error);
+    let message = crate::reader_host::shown_message(state, reader)
+        .ok_or_else(|| failed("no message is selected".to_owned()))?;
+    // Its first words alone would read as the whole message on paper.
+    if message.html.is_none() && message.body_pending {
+        return Err(if message.body_failure.is_empty() {
+            UiMessage::plain("This message is still loading. Print it again in a moment.")
+        } else {
+            UiMessage::plain("This message couldn't be downloaded.")
+        });
+    }
+    let pictures = crate::reader_host::renderer(state, reader)
+        .map(|renderer| renderer.borrow().pictures_from_the_web())
+        .unwrap_or_default();
+    let page = crate::print_page::of(app, &message, pictures);
+    open_temporary_html(PRINTED_FILE, &page).map_err(failed)
 }
 
 /// Open the message `reader` shows in the browser.
@@ -1079,10 +1068,35 @@ pub(super) fn open_shown_message_in_browser(
     let html = message
         .html
         .unwrap_or_else(|| preview_document(&message.preview));
-    open_temporary_html(
-        "flectar-mail-message-",
-        &crate::email_document::export_html(&html, false),
-    )
+    open_temporary_html(MESSAGE_FILE, &crate::email_document::export_html(&html))
+}
+
+/// How the names of the files start that a browser prints and opens messages from.
+const PRINTED_FILE: &str = "flectar-mail-print-";
+const MESSAGE_FILE: &str = "flectar-mail-message-";
+/// How long a browser has to load such a file.
+const FILE_KEPT_FOR: std::time::Duration = std::time::Duration::from_secs(10 * 60);
+
+/// Delete the files in `folder` that an earlier run opened in a browser and couldn't delete
+/// itself. Newer ones may belong to another run of the app.
+pub(super) fn delete_left_temporary_html(folder: &std::path::Path) {
+    let Ok(entries) = std::fs::read_dir(folder) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        let ours = name.to_str().is_some_and(|name| {
+            name.ends_with(".html")
+                && (name.starts_with(PRINTED_FILE) || name.starts_with(MESSAGE_FILE))
+        });
+        let left = || {
+            let file = entry.metadata().ok().filter(|file| file.is_file())?;
+            file.modified().ok()?.elapsed().ok()
+        };
+        if ours && left().is_some_and(|age| age > FILE_KEPT_FOR) {
+            let _ = std::fs::remove_file(entry.path());
+        }
+    }
 }
 
 /// Materialize browser/print HTML without a predictable path or permissive
@@ -1108,7 +1122,7 @@ fn open_temporary_html(prefix: &str, html: &str) -> Result<(), String> {
     let _ = std::thread::Builder::new()
         .name("flectar-mail-temp-cleanup".into())
         .spawn(move || {
-            std::thread::sleep(std::time::Duration::from_secs(10 * 60));
+            std::thread::sleep(FILE_KEPT_FOR);
             let _ = std::fs::remove_file(path);
         });
     Ok(())
@@ -1127,6 +1141,45 @@ pub(super) fn normalize_appimage_environment() {
         // or any application worker thread exists, so no concurrent environment
         // access can race this process-wide mutation.
         unsafe { std::env::remove_var("XDG_DATA_DIRS") };
+    }
+}
+
+#[cfg(test)]
+mod temporary_html_tests {
+    use super::*;
+
+    #[test]
+    fn files_an_earlier_run_opened_in_a_browser_are_deleted() {
+        let folder = tempfile::tempdir().unwrap();
+        let old = std::time::SystemTime::now() - FILE_KEPT_FOR - FILE_KEPT_FOR;
+        let file = |name: &str, old_since: Option<std::time::SystemTime>| {
+            let file = std::fs::File::create(folder.path().join(name)).unwrap();
+            if let Some(time) = old_since {
+                file.set_modified(time).unwrap();
+            }
+        };
+        file("flectar-mail-print-abc123.html", Some(old));
+        file("flectar-mail-message-abc123.html", Some(old));
+        file("flectar-mail-print-new123.html", None);
+        file("flectar-mail-print-abc123.pdf", Some(old));
+        file("notes.html", Some(old));
+        std::fs::create_dir(folder.path().join("flectar-mail-print-folder.html")).unwrap();
+
+        delete_left_temporary_html(folder.path());
+
+        let left = std::fs::read_dir(folder.path()).unwrap();
+        let mut left: Vec<_> = left.map(|entry| entry.unwrap().file_name()).collect();
+        left.sort();
+        assert_eq!(
+            left,
+            [
+                "flectar-mail-print-abc123.pdf",
+                "flectar-mail-print-folder.html",
+                "flectar-mail-print-new123.html",
+                "notes.html",
+            ]
+        );
+        delete_left_temporary_html(&folder.path().join("missing"));
     }
 }
 
