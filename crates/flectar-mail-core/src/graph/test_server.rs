@@ -4,6 +4,7 @@
 
 use std::collections::HashMap;
 use std::sync::{Mutex, OnceLock};
+use std::time::Duration;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
 fn endpoints() -> &'static Mutex<HashMap<String, String>> {
@@ -69,6 +70,16 @@ impl Response {
     }
 }
 
+/// How a response goes out, once its request is here.
+pub(crate) enum Pace {
+    AtOnce,
+    After(Duration),
+    /// The body in so many pieces, with this long before each.
+    Pieces(usize, Duration),
+    /// Half of the body, and then nothing more.
+    Stops,
+}
+
 pub(crate) struct MockGraph {
     pub token: String,
     task: Option<tokio::task::JoinHandle<Vec<Request>>>,
@@ -76,6 +87,11 @@ pub(crate) struct MockGraph {
 
 impl MockGraph {
     pub async fn start(responses: Vec<Response>) -> Self {
+        let responses = responses.into_iter();
+        Self::start_paced(responses.map(|response| (response, Pace::AtOnce)).collect()).await
+    }
+
+    pub async fn start_paced(responses: Vec<(Response, Pace)>) -> Self {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let address = listener.local_addr().unwrap();
         static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
@@ -90,7 +106,7 @@ impl MockGraph {
             .insert(token.clone(), format!("http://{address}"));
         let task = tokio::spawn(async move {
             let mut requests = Vec::new();
-            for response in responses {
+            for (response, pace) in responses {
                 let (mut stream, _) =
                     tokio::time::timeout(std::time::Duration::from_secs(10), listener.accept())
                         .await
@@ -159,13 +175,31 @@ impl MockGraph {
                 } else {
                     ""
                 };
-                let reply = format!(
-                    "HTTP/1.1 {} Mock\r\n{wait}Content-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                let head = format!(
+                    "HTTP/1.1 {} Mock\r\n{wait}Content-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
                     response.status,
                     body.len(),
-                    body,
                 );
-                stream.write_all(reply.as_bytes()).await.unwrap();
+                if let Pace::After(wait) = pace {
+                    tokio::time::sleep(wait).await;
+                }
+                stream.write_all(head.as_bytes()).await.unwrap();
+                match pace {
+                    Pace::AtOnce | Pace::After(_) => {
+                        stream.write_all(body.as_bytes()).await.unwrap();
+                    }
+                    Pace::Pieces(count, pause) => {
+                        for piece in body.as_bytes().chunks(body.len().div_ceil(count)) {
+                            tokio::time::sleep(pause).await;
+                            stream.write_all(piece).await.unwrap();
+                        }
+                    }
+                    Pace::Stops => {
+                        let half = &body.as_bytes()[..body.len() / 2];
+                        stream.write_all(half).await.unwrap();
+                        std::future::pending::<()>().await;
+                    }
+                }
                 stream.shutdown().await.unwrap();
             }
             requests
