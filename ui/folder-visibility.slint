@@ -74,6 +74,9 @@ export component FoldersDialog inherits AccountListCard {
     about: root.has-sync
         ? @tr("Choose which folders show in the sidebar and the Move to list, and which ones this device syncs. A hidden folder's mail still downloads, and the folders in it are hidden too. A folder that doesn't sync is checked when you open it.")
         : @tr("Choose which folders show in the sidebar and the Move to list. A hidden folder's mail still downloads, and the folders in it are hidden too.");
+    // Archiving in Gmail only takes the Inbox label off, and mail kept on this
+    // device has no Archive.
+    archive-of: root.account.mail_protocol != "gmail" && root.account.mail_protocol != "local" ? root.account.id : -1;
     loaded: FolderVisibility.account-id == root.account.id && !FolderVisibility.loading;
     reading: @tr("Reading the folders…");
     // Many folders are found by searching, as the Move to list finds them.

@@ -127,7 +127,7 @@ fn behind_older_sql(account: &str, waits: &str) -> String {
 /// runs in the same pass, so Empty Trash keeps its place between what was
 /// queued before and after it, and [`claim`] checks how it ended. A move out of
 /// Trash queued after it, as Undo does, has to go first, though.
-fn may_run_sql(account: &str, now: &str) -> String {
+pub(crate) fn may_run_sql(account: &str, now: &str) -> String {
     let moves = format!(
         "(mv.state = 'inflight' OR (mv.state = 'pending' AND (mv.not_before > {now}
            OR (mv.created_at, mv.id) > (pending_actions.created_at, pending_actions.id))))"

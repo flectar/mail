@@ -244,6 +244,9 @@ fn filter_clause(filter: &Filter, bind: &mut Vec<Box<dyn rusqlite::types::ToSql>
             bind.push(Box::new(containing(&to.to_lowercase())));
             format!("LOWER(m.to_json) LIKE ?{} ESCAPE '\\'", bind.len())
         }
+        Filter::In(roles::ARCHIVE) => {
+            format!("m.folder_id IN {}", super::folders::ARCHIVED)
+        }
         Filter::In(role @ (roles::TRASH | roles::SPAM)) => in_away_folders(&[role]),
         Filter::In(role) => {
             bind.push(Box::new(*role));
