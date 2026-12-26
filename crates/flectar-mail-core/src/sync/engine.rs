@@ -41,6 +41,7 @@ use std::sync::{Arc, Weak};
 use tokio::sync::{RwLock, mpsc, oneshot, watch};
 
 use super::pacing::{self, Pause};
+use super::rest::Rest;
 
 const HEADER_CHUNK: usize = 200;
 /// How many times in all new Inbox mail the scan left to the failure ledger
@@ -90,7 +91,6 @@ const MAX_MICROSOFT_BATCH_BYTES: u64 = 4 * 1024 * 1024;
 /// connections per account, well under common server caps (Gmail allows 15).
 const BODY_POOL_CONNS: usize = 2;
 const HISTORY_CHUNK: u32 = 500;
-const CYCLE_SECS: u64 = 60;
 /// How long the folder list stays current before LIST reads it again, as in
 /// K-9 Mail (Geary: 15 minutes). A folder the server refuses to open has it
 /// read at once.
@@ -3721,8 +3721,9 @@ async fn mailbox_highest_uid(
 /// and extends the historical window on its own IMAP session, so the sync
 /// actor's cycles stay short (actions, new-mail checks, reconciliation) and it
 /// can sit in IDLE - new mail keeps landing within seconds even while months
-/// of history are downloading. Woken by the actor's nudges or a backstop tick;
-/// exits when the account handle is dropped.
+/// of history are downloading. Woken by the actor's nudges, by a write to the
+/// store once nothing was left ([`Rest`]), or a backstop tick; exits when the
+/// account handle is dropped.
 async fn run_history_backfill(
     ctx: SyncCtx,
     config: AccountConfig,
@@ -3732,17 +3733,13 @@ async fn run_history_backfill(
 ) {
     let account_id = config.id;
     let mut session: Option<Session> = None;
+    let mut writes = ctx.db.writes();
+    let mut rest = Rest::Minute;
     loop {
-        let closed = tokio::select! {
-            result = tokio::time::timeout(
-                std::time::Duration::from_secs(CYCLE_SECS),
-                rx.recv(),
-            ) => matches!(result, Ok(None)),
-            result = settings_rx.changed() => result.is_err(),
-        };
-        if closed {
+        if !rest.over(&mut rx, &mut settings_rx, &mut writes).await {
             return; // channel closed: account removed / shutdown
         }
+        rest = Rest::Minute;
         while rx.try_recv().is_ok() {} // coalesce piled-up nudges
 
         // While the server asks to wait, or refused the account's sign-in,
@@ -3770,6 +3767,7 @@ async fn run_history_backfill(
             if ctx.metered.downloads_wait() {
                 break 'work;
             }
+            writes.mark_unchanged();
             let mut progressed = match retry_one_header_failure(&ctx, &config, &mut session).await {
                 Ok(progressed) => progressed,
                 Err(e) => {
@@ -3808,11 +3806,15 @@ async fn run_history_backfill(
                 _ => 4,
             });
 
+            let mut all_here = true;
             for folder in ordered {
-                if folder.role.as_deref() == Some(roles::ALL) || refused.contains(&folder.id) {
+                if folder.role.as_deref() == Some(roles::ALL)
+                    || (folder.backfill_cursor.is_some() && folder.backfill_done)
+                {
                     continue;
                 }
-                if folder.backfill_cursor.is_some() && folder.backfill_done {
+                all_here = false;
+                if refused.contains(&folder.id) {
                     continue;
                 }
                 if session.is_none() {
@@ -3893,6 +3895,20 @@ async fn run_history_backfill(
             if !progressed {
                 // Fully caught up. Don't hold an idle connection open between
                 // ticks - servers reap them and the next step would fail.
+                let left = ctx
+                    .db
+                    .read(move |conn| {
+                        let unlinked = repo::messages::oldest_relink_pending(conn, account_id)?;
+                        let retry_at = repo::sync_failures::next_header_retry(conn, account_id)?;
+                        Ok((unlinked, retry_at))
+                    })
+                    .await;
+                if let Ok((None, retry_at)) = left {
+                    if all_here {
+                        rest = Rest::UntilChanged { retry_at };
+                    }
+                    break;
+                }
                 let unsynced = &settings.unsynced_folders;
                 if let Err(e) = settle_unlinked_mail(&ctx, &config, &mut session, unsynced).await {
                     tracing::warn!(account_id, error = %e, "could not settle mail without a UID; retrying later");
@@ -5984,8 +6000,9 @@ mod content_batch_tests {
 }
 
 /// Background body backfill. Waits for a nudge from the sync actor (headers
-/// just landed) or a periodic backstop tick, then drains every missing body
-/// for the account with up to BODY_POOL_CONNS concurrent IMAP connections.
+/// just landed), a write to the store once nothing was missing ([`Rest`]) or a
+/// periodic backstop tick, then drains every missing body for the account with
+/// up to BODY_POOL_CONNS concurrent IMAP connections.
 /// Runs beside the main actor, so folder/header sync, IDLE, and offline
 /// actions never wait behind bulk body downloads. Exits when the account
 /// handle is dropped (the nudge channel closes).
@@ -5996,17 +6013,13 @@ async fn run_backfill_pool(
     mut settings_rx: watch::Receiver<crate::models::AccountSettings>,
 ) {
     let account_id = config.id;
+    let mut writes = ctx.db.writes();
+    let mut rest = Rest::Minute;
     loop {
-        let closed = tokio::select! {
-            result = tokio::time::timeout(
-                std::time::Duration::from_secs(CYCLE_SECS),
-                rx.recv(),
-            ) => matches!(result, Ok(None)),
-            result = settings_rx.changed() => result.is_err(),
-        };
-        if closed {
+        if !rest.over(&mut rx, &mut settings_rx, &mut writes).await {
             return; // channel closed: account removed / shutdown
         }
+        rest = Rest::Minute;
         // Coalesce nudges that piled up while the previous drain ran.
         while rx.try_recv().is_ok() {}
         // While the server asks to wait, or refused the account's sign-in,
@@ -6015,8 +6028,10 @@ async fn run_backfill_pool(
         if pace.paused().is_some() || pace.waits_to_sign_in() {
             continue;
         }
-        if let Err(e) = drain_missing_bodies(&ctx, &config, &mut settings_rx).await {
-            tracing::warn!(account_id, error = %e, "body backfill: drain failed");
+        writes.mark_unchanged();
+        match drain_missing_bodies(&ctx, &config, &mut settings_rx).await {
+            Ok(left) => rest = left,
+            Err(e) => tracing::warn!(account_id, error = %e, "body backfill: drain failed"),
         }
     }
 }
@@ -6026,12 +6041,12 @@ async fn run_backfill_pool(
 /// parallel connections. Loops until a scan finds nothing left; bails out when
 /// a full round makes no forward progress (server unreachable, or every
 /// remaining UID vanished) so it can't spin - the next nudge or backstop tick
-/// retries.
+/// retries. Returns how long to rest before the next look.
 async fn drain_missing_bodies(
     ctx: &SyncCtx,
     config: &AccountConfig,
     settings_rx: &mut watch::Receiver<crate::models::AccountSettings>,
-) -> Result<()> {
+) -> Result<Rest> {
     use std::collections::{HashMap, HashSet, VecDeque};
     use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -6054,7 +6069,7 @@ async fn drain_missing_bodies(
         .read(move |conn| repo::messages::text_waits_since(conn, account_id, cutoff_ms))
         .await?;
     if !text_waits {
-        return Ok(());
+        return Ok(Rest::UntilChanged { retry_at: None });
     }
 
     loop {
@@ -6070,8 +6085,11 @@ async fn drain_missing_bodies(
         } = current_settings(ctx, account_id, settings_rx).await;
         // Only the headers are wanted, or the device waits for an unmetered
         // connection: messages download when they're opened (#253).
-        if download == crate::models::DownloadPolicy::Headers || ctx.metered.downloads_wait() {
-            return Ok(());
+        if download == crate::models::DownloadPolicy::Headers {
+            return Ok(Rest::UntilChanged { retry_at: None });
+        }
+        if ctx.metered.downloads_wait() {
+            return Ok(Rest::Minute);
         }
         let cutoff_ms = mail_history.cutoff_ms_at(now_ms());
         let folders = ctx
@@ -6152,7 +6170,7 @@ async fn drain_missing_bodies(
             if did_work {
                 tracing::info!(account_id, "body backfill: drained");
             }
-            return Ok(());
+            return Ok(Rest::Minute);
         }
         did_work = true;
         under_way.get_or_insert_with(|| ctx.pace.start_body_download());
@@ -7321,6 +7339,10 @@ mod network_return_tests;
 #[cfg(all(test, desktop))]
 #[path = "before_waiting_tests.rs"]
 mod before_waiting_tests;
+
+#[cfg(all(test, desktop))]
+#[path = "rest_tests.rs"]
+mod rest_tests;
 
 #[cfg(test)]
 mod sent_identity_tests {

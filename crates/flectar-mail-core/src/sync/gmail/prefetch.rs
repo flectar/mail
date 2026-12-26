@@ -23,8 +23,8 @@ use crate::sync::engine::{
     note_limit, record_content_failure_details, reserve_background_body_bytes,
 };
 use crate::sync::pacing::Backoff;
+use crate::sync::rest::more_to_download;
 use crate::waiting::large_step;
-use crate::wall_clock;
 use std::time::Duration;
 use tokio::sync::{mpsc, watch};
 use tokio::time::Instant;
@@ -195,21 +195,6 @@ async fn run_at(
                 Duration::ZERO
             }
         };
-    }
-}
-
-/// Wait until there can be a body to download again: something was written to
-/// the store, or `retry_at` came, when one that failed gets another try.
-async fn more_to_download(writes: &mut watch::Receiver<u64>, retry_at: Option<i64>) {
-    let retry = async {
-        match retry_at {
-            Some(at) => wall_clock::until(at).await,
-            None => std::future::pending().await,
-        }
-    };
-    tokio::select! {
-        Ok(()) = writes.changed() => {}
-        () = retry => {}
     }
 }
 
