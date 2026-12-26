@@ -396,6 +396,12 @@ Mail, Calendar, Files, Contacts and Settings build their sidebars from the
 same parts, in `sidebar-row.slint` and `sidebar-controls.slint`, with the
 measures in `SidebarStyle`. Every sidebar has the same background.
 
+On a computer the sidebar of Mail, Calendar, Files and Contacts is as wide as
+somebody drags its edge (`SidebarResizeHandle`), between the look's
+`sidebar-pane-min-width` and what the list and the message leave. Until then it
+has the look's `sidebar-width`. `SidebarPane.width` is the width it has now, so
+what stands beside the sidebar reads that.
+
 - The top holds the workspace's primary button, such as New email, and
   `SidebarSearch` when the sidebar can be searched. Settings has no primary
   button, so its search is at the top.

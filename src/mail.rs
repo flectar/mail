@@ -23,7 +23,7 @@ use flectar_mail_core::{
         RowRights, RsvpEventArgs, SaveDraftArgs, ScheduledSend, SearchCursor, SenderIdentity,
         ServerRules, ServerRulesAnswer, ServerSearchCursor, Settings, Snippet, ThreadCursor,
         ThreadSummary, UnfinishedRecipients, UnsubscribeOffer, UnsubscribeOutcome, View,
-        normalized_workspace_list_pane_width, roles,
+        normalized_workspace_list_pane_width, normalized_workspace_sidebar_width, roles,
     },
     open_messages::{OpenMessage, OpenSave},
     reply_to_line::list_to_reply_to,
@@ -3464,6 +3464,14 @@ impl CoreMailSource {
     pub async fn set_workspace_list_pane_width(&self, width: i64) -> Result<(), String> {
         self.update_settings(move |settings| {
             settings.workspace_list_pane_width = normalized_workspace_list_pane_width(width)
+        })
+        .await
+    }
+
+    /// `None` goes back to the look's own width.
+    pub async fn set_workspace_sidebar_width(&self, width: Option<i64>) -> Result<(), String> {
+        self.update_settings(move |settings| {
+            settings.workspace_sidebar_width = width.map(normalized_workspace_sidebar_width)
         })
         .await
     }

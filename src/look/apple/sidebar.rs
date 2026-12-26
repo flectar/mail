@@ -44,7 +44,7 @@ thread_local! {
         const { ManuallyDrop::new(RefCell::new(None)) };
 }
 
-/// Have AppKit's sidebar come and go with the look's.
+/// Have AppKit's sidebar come and go with the look's, and be as wide.
 pub(super) fn follow(app: &AppWindow) {
     let weak = app.as_weak();
     app.global::<SidebarMaterial>().on_shown_changed(move || {
@@ -52,6 +52,13 @@ pub(super) fn follow(app: &AppWindow) {
             show(&app);
         }
     });
+    let weak = app.as_weak();
+    app.global::<SidebarMaterial>()
+        .on_full_width_changed(move || {
+            if let Some(app) = weak.upgrade() {
+                widen(&app);
+            }
+        });
 }
 
 /// The main window is about to show. Where that takes a new one, the look
@@ -117,6 +124,21 @@ fn show(app: &AppWindow) {
         }) = &*placed.borrow()
         {
             sidebar.set_hidden(!shown);
+        }
+    });
+}
+
+/// AppKit's sidebar is as wide as the look's is when it's open, also while
+/// that one folds away.
+fn widen(app: &AppWindow) {
+    let width = app.global::<SidebarMaterial>().get_full_width();
+    PLACED.with(|placed| {
+        if let Some(Placed {
+            sidebar: Some(sidebar),
+            ..
+        }) = &*placed.borrow()
+        {
+            sidebar.set_width(f64::from(width));
         }
     });
 }

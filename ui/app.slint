@@ -109,10 +109,12 @@ export { KeyboardKeys, KeyChord } from "components/kbd.slint";
 import { FunctionalCalendarView } from "components/calendar.slint";
 import { CompactProductNav, ProductRail, WindowTopBar } from "components/workspace-navigation.slint";
 export { TabsUi, TabRow } from "components/workspace-navigation.slint";
+export { SidebarPane } from "components/sidebar-pane.slint";
 export { ProfileMenu } from "components/profile-switcher.slint";
 import { TabsUi } from "components/workspace-navigation.slint";
 import { TabOverview } from "components/tab-overview.slint";
 import { DrawerBehindBars, DrawerMetrics, WorkspaceFrame } from "components/workspace-layout.slint";
+import { SidebarRoom } from "components/sidebar-pane.slint";
 import { SidebarStyle } from "components/sidebar-row.slint";
 import { CalendarEventDialog } from "dialogs/calendar-event-dialog.slint";
 import { ComposeDialog } from "dialogs/compose-dialog.slint";
@@ -2887,6 +2889,10 @@ export component AppWindow inherits Window {
             muted-color: root.muted-text;
             open-settings => { root.toggle-settings(); }
             select-view(view) => { root.active_view = view; }
+        }
+
+        SidebarRoom {
+            room: parent.width - (RailMetrics.in-switcher ? 0px : LayoutMetrics.product-rail-width);
         }
 
         // The look's place for the destinations, where a look shows them itself
