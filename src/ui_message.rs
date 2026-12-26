@@ -126,6 +126,11 @@ impl ComposerUi<'_> {
         self.set_message(message.as_slint());
         self.set_notice_is_error(error);
     }
+
+    /// Whether `message` is what the message's notice says now.
+    pub(crate) fn notice_is(&self, message: &UiMessage) -> bool {
+        self.get_message() == message.as_slint()
+    }
 }
 
 impl Notice<'_> {

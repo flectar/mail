@@ -1211,6 +1211,7 @@ export component MailReadingPane inherits FocusScope {
     in property <string> selected_sender_verification: "";
     in property <bool> remote-images-blocked: false;
     in property <bool> print_supported: true;
+    in property <bool> browser_supported: true;
     // What the open conversation's folders allow. Local mail has no archive
     // or spam.
     private property <bool> can-archive: !LocalMailUi.selected && !MailLimitsUi.selected.no_archive;
@@ -1252,7 +1253,7 @@ export component MailReadingPane inherits FocusScope {
         { id: "labels", title: @tr("Manage labels"), icon: root.selected-account-uses-labels ? Icons.tag-filled : Icons.file-directory-filled, group: 1, hidden: root.menu-draft },
         { id: "openpgp", title: @tr("Decrypt / verify OpenPGP"), icon: Icons.lock, group: 1, hidden: root.menu-draft },
         { id: "print", title: @tr("Print message"), icon: Icons.printer, group: 2, hidden: root.menu-draft || !root.print_supported },
-        { id: "browser", title: @tr("Open in browser"), icon: Icons.browser, group: 2, hidden: root.menu-draft },
+        { id: "browser", title: @tr("Open in browser"), icon: Icons.browser, group: 2, hidden: root.menu-draft || !root.browser_supported },
         { id: "rendering_info", title: @tr("About email rendering"), icon: Icons.info, group: 2 },
         { id: "source", title: root.source_mode ? @tr("Show rendered message") : @tr("Show HTML source"), icon: root.source_mode ? Icons.browser : Icons.code, group: 2 },
         { id: "message_source", title: @tr("Show message source"), icon: Icons.mail-open, shortcut: Shortcuts.menu-text(Shortcuts.message-source), group: 2 },
@@ -3773,7 +3774,7 @@ export component MailReadingPane inherits FocusScope {
                                                         clicked => { Unsubscribe.start(); }
                                                     }
 
-                                                    if !root.compact && !root.selected_is_draft : ReaderControl {
+                                                    if root.browser_supported && !root.compact && !root.selected_is_draft : ReaderControl {
                                                         interactive: root.has_selected;
                                                         icon: Icons.browser;
                                                         tooltip-text: @tr("Open in browser");

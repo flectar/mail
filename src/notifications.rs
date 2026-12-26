@@ -473,6 +473,8 @@ pub(crate) enum Request {
     /// Open mailto links the system handed the app, as the desktop's link
     /// handler opens them.
     OpenMailLinks(Vec<String>),
+    /// Start a message with what another app shared.
+    OpenShared(crate::mailto_links::Shared),
 }
 
 type RequestHandler = Arc<dyn Fn(Request) + Send + Sync>;
@@ -866,8 +868,32 @@ pub(crate) fn open_mail_links(links: Vec<String>) {
     request(Request::OpenMailLinks(links));
 }
 
+/// Start a message with what another app shared, from any thread. It waits
+/// for the window as links do.
+pub(crate) fn open_shared(shared: crate::mailto_links::Shared) {
+    request(Request::OpenShared(shared));
+}
+
+/// Requests go to a handler while this is kept, and then wait for the next.
+/// Android can open another window in the same process, and what starts that
+/// one arrives before it can take requests.
+#[must_use]
+pub(crate) struct Serving(RequestHandler);
+
+impl Drop for Serving {
+    fn drop(&mut self) {
+        let mut requests = REQUESTS.lock().unwrap_or_else(PoisonError::into_inner);
+        // The next window may be serving them already.
+        if let Some(handler) = &requests.handler
+            && Arc::ptr_eq(handler, &self.0)
+        {
+            requests.handler = None;
+        }
+    }
+}
+
 /// Take the requests from now on, starting with the ones that waited.
-pub(crate) fn serve_requests(handler: impl Fn(Request) + Send + Sync + 'static) {
+pub(crate) fn serve_requests(handler: impl Fn(Request) + Send + Sync + 'static) -> Serving {
     let handler: RequestHandler = Arc::new(handler);
     let queued = {
         let mut requests = REQUESTS.lock().unwrap_or_else(PoisonError::into_inner);
@@ -877,6 +903,7 @@ pub(crate) fn serve_requests(handler: impl Fn(Request) + Send + Sync + 'static) 
     for request in queued {
         handler(request);
     }
+    Serving(handler)
 }
 
 /// The body of an account's summary of new mail: the first senders it
@@ -1628,6 +1655,35 @@ mod tests {
             starts_at: 10,
         });
         assert_eq!(response.mail_to_open(), None);
+    }
+
+    #[test]
+    fn requests_wait_between_two_windows() {
+        let links = |name: &str| Request::OpenMailLinks(vec![name.to_owned()]);
+        let serve = || {
+            let (sender, received) = std::sync::mpsc::channel();
+            let sender = Mutex::new(sender);
+            let serving = serve_requests(move |request| {
+                let _ = sender.lock().unwrap().send(request);
+            });
+            (serving, received)
+        };
+        request(links("before the first"));
+        let (first, received) = serve();
+        assert_eq!(received.try_recv(), Ok(links("before the first")));
+
+        // The first window closed, and Android starts the next.
+        drop(first);
+        request(links("before the second"));
+        assert!(received.try_recv().is_err());
+        let (second, received) = serve();
+        assert_eq!(received.try_recv(), Ok(links("before the second")));
+
+        // One that closes late leaves the next alone.
+        let (_third, received) = serve();
+        drop(second);
+        request(links("to the third"));
+        assert_eq!(received.try_recv(), Ok(links("to the third")));
     }
 
     #[test]
