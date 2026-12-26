@@ -104,7 +104,6 @@ fn rows(saved_searches: &[mail::SavedSearchEntry], collapsed: &HashSet<String>) 
                 id: i32::try_from(saved.id).ok()?,
                 name: saved.name.as_str().into(),
                 display_name: saved.name.as_str().into(),
-                name_has_emoji: contains_emoji(&saved.name),
                 count: if saved.unread > 0 {
                     saved.unread.to_string().into()
                 } else {

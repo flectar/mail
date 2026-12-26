@@ -309,7 +309,6 @@ fn slint_rows(
                     }
                     .into(),
                     label: target.account.clone().into(),
-                    label_has_emoji: contains_emoji(&target.account),
                     ..Default::default()
                 })
             }
@@ -341,7 +340,6 @@ fn slint_rows(
                     } else {
                         i32::try_from(target.depth).unwrap_or(0)
                     },
-                    label_has_emoji: contains_emoji(&target.label),
                 })
             }
             // Past every destination's key: the dialog asks for a name

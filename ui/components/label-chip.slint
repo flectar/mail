@@ -6,7 +6,6 @@ import { Icons } from "../look.slint";
 // same chip; the list's denser rows take the compact size.
 export component LabelChip inherits Rectangle {
     in property <string> name;
-    in property <bool> name-has-emoji: false;
     // Gmail labels are tags; other accounts file labels like folders.
     in property <bool> use-label-icon: false;
     in property <color> label-color;
@@ -49,7 +48,6 @@ export component LabelChip inherits Rectangle {
         color: root.text-color;
         font-size: TypeScale.caption;
         font-weight: MailListMetrics.chip-weight;
-        font-family: root.name-has-emoji ? "Noto Emoji" : "";
         overflow: elide;
         vertical-alignment: center;
     }

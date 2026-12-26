@@ -22,7 +22,6 @@ export struct MoveTargetRow {
     // Where the folder is, where indentation doesn't show it.
     detail: string,
     depth: int,
-    label_has_emoji: bool,
 }
 
 // The non-drag way to move mail into a folder (WCAG 2.5.7), and to copy it.
@@ -134,7 +133,6 @@ export component MoveDialog inherits Rectangle {
                 color: AppTheme.muted;
                 font-size: TypeScale.caption;
                 font-weight: 600;
-                font-family: row.label_has_emoji ? "Noto Emoji" : "";
                 vertical-alignment: bottom;
                 overflow: elide;
                 accessible-role: none;
@@ -185,7 +183,6 @@ export component MoveDialog inherits Rectangle {
                     color: parent.inverse ? ControlMetrics.contrast-ink : AppTheme.heading;
                     font-size: TypeScale.body;
                     font-weight: SidebarMetrics.label-weight;
-                    font-family: row.label_has_emoji ? "Noto Emoji" : "";
                     vertical-alignment: center;
                     overflow: elide;
                     accessible-role: none;

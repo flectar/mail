@@ -515,7 +515,6 @@ export component MailSidebar inherits CollapsibleWorkspaceSidebar {
                         label: MailboxWords.label-name(entry.label);
                         count: entry.label.count;
                         can-mark-all-read: entry.label.count != "" && entry.label.count != "0";
-                        label-has-emoji: entry.label.name_has_emoji;
                         left-padding: SidebarStyle.icon-left + SidebarStyle.branch-indent;
                         scope: "Category:" + entry.label.id;
                         mail-drop-enabled: true;
@@ -563,7 +562,6 @@ export component MailSidebar inherits CollapsibleWorkspaceSidebar {
                         accessible-name: @tr("Global label {}", entry.label.name);
                         count: entry.label.count;
                         can-mark-all-read: entry.label.count != "" && entry.label.count != "0";
-                        label-has-emoji: entry.label.name_has_emoji;
                         left-padding: SidebarStyle.icon-left + SidebarStyle.branch-indent;
                         label-id: entry.label.id;
                         editable-color: entry.label.color;
@@ -619,7 +617,6 @@ export component MailSidebar inherits CollapsibleWorkspaceSidebar {
                         label: entry.label.name;
                         accessible-name: @tr("Saved search {}", entry.label.name);
                         count: entry.label.count;
-                        label-has-emoji: entry.label.name_has_emoji;
                         left-padding: SidebarStyle.icon-left + SidebarStyle.branch-indent;
                         label-id: entry.label.id;
                         saved-search: true;
@@ -698,7 +695,6 @@ export component MailSidebar inherits CollapsibleWorkspaceSidebar {
                         row-height: root.touch-row;
 
                         label: entry.mailbox.role == MailboxRole.none ? entry.mailbox.label : MailboxWords.name(entry.mailbox.role);
-                        label-has-emoji: entry.mailbox.label_has_emoji;
                         count: entry.mailbox.count;
                         can-mark-all-read: entry.mailbox.count != "" && entry.mailbox.count != "0" && entry.mailbox.role != MailboxRole.drafts && !entry.mailbox.no_marking;
                         scope: entry.mailbox.scope;
@@ -802,7 +798,6 @@ export component MailSidebar inherits CollapsibleWorkspaceSidebar {
                         accessible-name: @tr("{} label, {} account", entry.label.name, entry.label.account_name);
                         count: entry.label.count;
                         can-mark-all-read: entry.label.count != "" && entry.label.count != "0";
-                        label-has-emoji: entry.label.name_has_emoji;
                         left-padding: SidebarStyle.icon-left + SidebarStyle.branch-indent
                             + entry.label.depth * SidebarStyle.branch-indent;
                         label-id: entry.label.id;

@@ -2161,7 +2161,6 @@ export component MailReadingPane inherits FocusScope {
                                                     for label in root.mail_labels : LabelChip {
                                                         visible: label.applied;
                                                         name: MailboxWords.label-name(label);
-                                                        name-has-emoji: label.name_has_emoji;
                                                         use-label-icon: root.selected-account-uses-labels;
                                                         label-color: label.color;
                                                         text-color: root.heading;
