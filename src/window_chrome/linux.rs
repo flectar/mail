@@ -108,7 +108,7 @@ struct State {
 }
 
 thread_local! {
-    static STATE: RefCell<State> = RefCell::default();
+    static STATE: RefCell<Box<State>> = RefCell::default();
 }
 
 pub(super) fn register(app: &AppWindow, runtime: &tokio::runtime::Handle) {

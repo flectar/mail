@@ -33,7 +33,7 @@ struct Form {
 }
 
 thread_local! {
-    static FORM: RefCell<Form> = RefCell::default();
+    static FORM: RefCell<Box<Form>> = RefCell::default();
 }
 
 /// A pending lookup from the manual form must never redirect an app password.
@@ -60,7 +60,7 @@ pub(super) fn suggest(
     if !takes_suggestion(app, protocol) {
         // The person entered servers of their own.
         FORM.with_borrow_mut(|form| {
-            *form = Form {
+            **form = Form {
                 found: form.found.take(),
                 ..Form::default()
             }
