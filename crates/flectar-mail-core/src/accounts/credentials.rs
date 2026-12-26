@@ -109,6 +109,28 @@ impl Slot {
     }
 }
 
+/// The slots of an account, or of the app itself under account id 0, that
+/// `delete_all` deletes in a store that can't list its entries, as the desktops'
+/// keyrings and HarmonyOS's Asset Store. Those that are named by an id of their
+/// own are noted and deleted by [`crate::removal_notes`].
+pub const WITHOUT_ID: [Slot; 15] = [
+    Slot::Password,
+    Slot::RefreshToken,
+    Slot::AccessToken,
+    Slot::OAuthClientId,
+    Slot::OAuthClientSecret,
+    Slot::OAuthBundle,
+    Slot::AiApiKey,
+    Slot::AccountCaldavPassword,
+    Slot::CarddavPassword,
+    Slot::DeviceSync,
+    Slot::SyncTrial,
+    Slot::DeeplKey,
+    Slot::LibreTranslateKey,
+    Slot::ProxyPassword,
+    Slot::SmtpPassword,
+];
+
 /// Platform-owned secret persistence. Implementations must be durable across
 /// process death and must never put secret material in SQLite or logs.
 pub trait CredentialStore: Send + Sync {

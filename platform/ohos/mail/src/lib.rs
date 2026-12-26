@@ -19,7 +19,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
-use flectar_mail::flectar_mail_core::accounts::credentials::{CredentialStore, Slot};
+use flectar_mail::flectar_mail_core::accounts::credentials::{CredentialStore, Slot, WITHOUT_ID};
 use flectar_mail::flectar_mail_core::error::{CoreError, Result as CoreResult};
 use slint_ohos_backend::ffi::{self, napi_env, napi_value};
 
@@ -1017,21 +1017,6 @@ impl CredentialStore for OhosFileCredentialStore {
 /// (see `slint_ohos_backend::asset`). No per-app permission is required.
 struct OhosAssetCredentialStore;
 
-const ALL_SLOTS: [Slot; 12] = [
-    Slot::Password,
-    Slot::RefreshToken,
-    Slot::AccessToken,
-    Slot::OAuthClientId,
-    Slot::OAuthClientSecret,
-    Slot::OAuthBundle,
-    Slot::AiApiKey,
-    Slot::AccountCaldavPassword,
-    Slot::CarddavPassword,
-    Slot::DeviceSync,
-    Slot::SyncTrial,
-    Slot::ProxyPassword,
-];
-
 impl OhosAssetCredentialStore {
     fn alias(account_id: i64, slot: Slot) -> String {
         format!("flectar:{account_id}:{}", slot.key())
@@ -1059,7 +1044,7 @@ impl CredentialStore for OhosAssetCredentialStore {
     }
 
     fn delete_all(&self, account_id: i64) -> CoreResult<()> {
-        for slot in ALL_SLOTS {
+        for slot in WITHOUT_ID {
             self.delete(account_id, slot)?;
         }
         Ok(())
