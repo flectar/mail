@@ -2,10 +2,12 @@
 //! conversation, which shows it, acts on it alone, and closes once the
 //! conversation leaves.
 use super::*;
+use crate::email_document::ScannedHtml;
 use crate::mail::{Acted, WindowReads};
 use crate::mail_window_tests::{Event, Events};
 use crate::reader_host::ChangedMail;
 use flectar_mail_core::accounts::credentials::DevelopmentFileCredentialStore;
+use flectar_mail_core::repeated_text::RepeatedEnd;
 use slint::platform::{
     Platform, WindowAdapter,
     software_renderer::{MinimalSoftwareWindow, RepaintBufferType},
@@ -1371,7 +1373,7 @@ fn opened_from(inbox: &Inbox, scope: Scope) -> [(i64, bool, String); 3] {
 
     let ahead = inbox
         .runtime
-        .block_on(inbox.core.load_stored_conversation(&row))
+        .block_on(inbox.core.load_stored_conversation(&row, Duration::ZERO))
         .unwrap()
         .unwrap();
     crate::body_prefetch::put(&row, ahead);
@@ -1426,7 +1428,7 @@ fn a_conversation_from_drafts_opens_on_its_draft() {
     let row = list(&inbox, Scope::UNIFIED_INBOX);
     let ahead = inbox
         .runtime
-        .block_on(inbox.core.load_stored_conversation(&row))
+        .block_on(inbox.core.load_stored_conversation(&row, Duration::ZERO))
         .unwrap()
         .unwrap();
     let row = list(&inbox, drafts);
@@ -1894,6 +1896,558 @@ fn the_reply_to_line_stays_out_without_a_reply_to_to_read() {
     );
     assert_eq!(without.reply_to_line, None);
     assert!(without.reply_to_people.is_empty());
+}
+
+/// Stores a message from Ben and what Ana sent back about it, and gives the
+/// row that opens Ana's. Each is its HTML and its text.
+fn reply_row(
+    inbox: &Inbox,
+    number: i64,
+    subject: &str,
+    [ben, ana]: [(Option<String>, Option<String>); 2],
+) -> MailMessage {
+    let (first, second) = (100 + 2 * number, 101 + 2 * number);
+    let sql = format!(
+        "INSERT INTO threads (id,account_id,subject_norm,last_message_at,message_count,unread_count)
+         VALUES ({first},1,'Plan',{second},2,0);
+         INSERT INTO messages (id,account_id,thread_id,folder_id,uid,subject,from_addr,to_json,date,is_read,body_state)
+         VALUES ({first},1,{first},1,{first},'Plan','ben@example.org','[]',{first},1,'cached'),
+                ({second},1,{first},1,{second},'{subject}','ana@example.org','[{{\"name\":null,\"email\":\"ben@example.org\"}}]',{second},1,'cached');"
+    );
+    inbox
+        .runtime
+        .block_on(inbox.core.file_core().db.write(move |conn| {
+            conn.execute_batch(&sql)?;
+            for (id, (html, text)) in [(first, ben), (second, ana)] {
+                conn.execute(
+                    "INSERT INTO message_bodies (message_id,html_body,text_body) VALUES (?1,?2,?3)",
+                    (id, html, text),
+                )?;
+            }
+            Ok(())
+        }))
+        .unwrap();
+    let mut row = inbox.state.borrow().messages[0].clone();
+    row.id = i32::try_from(second).unwrap();
+    row.thread_id = Some(first);
+    row.message_id = Some(second);
+    row
+}
+
+/// Whether the reader folds the end of Ana's message.
+fn folds(
+    inbox: &Inbox,
+    number: i64,
+    subject: &str,
+    bodies: [(Option<String>, Option<String>); 2],
+) -> bool {
+    let row = reply_row(inbox, number, subject, bodies);
+    show(inbox, &row);
+    // A busy machine takes longer than an opened message waits.
+    let message = inbox
+        .runtime
+        .block_on(
+            inbox
+                .core
+                .load_stored_conversation(&row, std::time::Duration::from_secs(20)),
+        )
+        .unwrap()
+        .unwrap()
+        .messages
+        .remove(0);
+    let html = crate::plain_text_view::shown_html(&message)
+        .or_else(|| message.html.clone())
+        .unwrap();
+    let repeated = renderer::Repeated {
+        end: kept_messages::shown_end(&message, &message.repeated_end, Default::default()),
+        open: false,
+    };
+    let mut renderer = GpuEmailRenderer::default();
+    let email = renderer
+        .prepare_scanned_html(&ScannedHtml::new(&html), false, &repeated)
+        .unwrap();
+    renderer.set_email(email);
+    // What the core finds, the reader finds as well.
+    assert_eq!(repeated.end.is_some(), renderer.quote_button().is_some());
+    renderer.quote_button().is_some()
+}
+
+/// The reader folds the message that a reply repeats, while a forward of the
+/// same message shows all of it.
+#[test]
+fn a_reply_folds_the_message_it_repeats_and_a_forward_does_not() {
+    let inbox = inbox();
+    let ben = "<p>Would Tuesday or Wednesday suit you? We meet at the station.</p>";
+    let ana = format!("<p>Tuesday!</p><blockquote>{ben}</blockquote>");
+    let html = |html: &str| (Some(html.to_owned()), None);
+    assert!(folds(&inbox, 0, "Re: Plan", [html(ben), html(&ana)]));
+    assert!(!folds(&inbox, 1, "Fwd: Plan", [html(ben), html(&ana)]));
+    assert!(!folds(
+        &inbox,
+        2,
+        "Re: Plan",
+        [html("<p>No.</p>"), html(&ana)]
+    ));
+}
+
+/// The core and the reader read the same message the same way, whatever its
+/// quote holds, so that what the one finds the other folds.
+#[test]
+fn the_reader_finds_every_end_that_the_core_finds() {
+    let inbox = inbox();
+    let html = [
+        "<p>10-12 people, 1 000 euros, \"fine\" &amp; done…</p>",
+        "<p>See <a href=\"https://example.com/?a=1&amp;b=2\">the list</a> or https://example.com/</p>",
+        "<table><tr><td>1</td><td>23</td></tr><tr><td></td><td>x</td></tr></table><p>Ben</p>",
+        "<p>Not <s>Monday</s> but <span style=\"background-color: yellow\">Tuesday</span></p>",
+        "<p>One</p><blockquote><p>Two</p><blockquote>Three</blockquote></blockquote>",
+        "<ul><li>One</li><li>Two</li></ul><pre>a  b\n&gt; c</pre>",
+        "<div dir=\"rtl\">هل يناسبك يوم الثلاثاء؟</div>",
+        "<ol start=\"3\"><li>One</li><li value=\"7\">Two</li></ol><p>a<br>b  c</p>",
+        "<p>我们星期二\n在车站见面。</p><p dir=\"auto\">x <span style=\"letter-spacing:3px\">y</span></p>",
+        "<p>a <s style=\"text-decoration:none\">b</s> <i>c</i>d</p>",
+    ]
+    .map(|ben| {
+        let ana = format!("<p>Yes!</p><blockquote>{ben}</blockquote>");
+        [(Some(ben.to_owned()), None), (Some(ana), None)]
+    });
+    let text = [
+        "Would Tuesday suit you?\n\n> 10 to 12 people & more\n\nBen\n",
+        "See www.example.com, https://example.com/?a=1&b=2 or ben@example.org\n",
+        "שלום Ana,\n\n12 - 3?\nHello שלום\n",
+    ]
+    .map(|ben| {
+        let quote: String = ben.lines().map(|line| format!("> {line}\n")).collect();
+        let ana = format!("Yes!\n\nBen wrote:\n{quote}");
+        [(None, Some(ben.to_owned())), (None, Some(ana))]
+    });
+    // An answer in HTML to a message of plain text.
+    let mixed = [
+        (None, Some("Would Tuesday\nsuit you?\n".to_owned())),
+        (
+            Some("<p>Yes!</p><blockquote>Would Tuesday<br>suit you?</blockquote>".to_owned()),
+            None,
+        ),
+    ];
+    let all = html.into_iter().chain(text).chain([mixed]);
+    for (number, bodies) in all.enumerate() {
+        let quoted = format!("{:?}", bodies[0]);
+        assert!(folds(&inbox, number as i64, "Re: Plan", bodies), "{quoted}");
+    }
+}
+
+fn meeting() -> [(Option<String>, Option<String>); 2] {
+    let ben = "<p>Would Tuesday or Wednesday suit you?</p>".to_owned();
+    let ana = format!("<p>Tuesday!</p><blockquote>{ben}</blockquote>");
+    [(Some(ben), None), (Some(ana), None)]
+}
+
+fn opened_message(inbox: &Inbox, row: &MailMessage) -> MailMessage {
+    inbox
+        .runtime
+        .block_on(inbox.core.load_conversation(row, None))
+        .unwrap()
+        .messages
+        .remove(0)
+}
+
+fn wait_until_found(inbox: &Inbox, row: &MailMessage) {
+    for _ in 0..2_000 {
+        if inbox.core.repeated_ends.found(i64::from(row.id)).is_some() {
+            return;
+        }
+        inbox
+            .runtime
+            .block_on(async { tokio::time::sleep(Duration::from_millis(5)).await });
+    }
+    panic!("the search never found it");
+}
+
+/// What the list and the reader do when a row opens: the search for the
+/// message before ends, and what was unread there is forgotten.
+fn show(inbox: &Inbox, row: &MailMessage) {
+    inbox
+        .core
+        .repeated_ends
+        .show(row.thread_id.unwrap(), None, &[], Default::default());
+}
+
+fn set_unread(inbox: &Inbox, id: i64) {
+    inbox
+        .runtime
+        .block_on(inbox.core.file_core().db.write(move |conn| {
+            conn.execute("UPDATE messages SET is_read=0 WHERE id=?1", [id])?;
+            Ok(())
+        }))
+        .unwrap();
+}
+
+fn mark_opened(inbox: &Inbox, row: &MailMessage) {
+    let target = MailTarget::Thread(row.thread_id.unwrap());
+    inbox
+        .runtime
+        .block_on(inbox.core.mark_opened(target))
+        .unwrap();
+}
+
+/// The reader shows the row's message, and all of its text.
+fn on_screen(inbox: &Inbox, row: &MailMessage) {
+    let ends = &inbox.core.repeated_ends;
+    ends.shown(i64::from(row.id), Some(&Default::default()));
+}
+
+/// Whether the newest message of a conversation repeats an earlier one, once
+/// the search for that is over.
+fn repeats(inbox: &Inbox, row: &MailMessage) -> bool {
+    let wait = Duration::from_secs(20);
+    let loaded = inbox
+        .runtime
+        .block_on(inbox.core.load_stored_conversation(row, wait))
+        .unwrap()
+        .unwrap();
+    loaded.messages.last().unwrap().repeated_end.html.is_some()
+}
+
+/// Opening a conversation marks all of it as read, often before the search
+/// begins. A message in it that nobody has read yet isn't folded away for
+/// that, until the conversation opens again.
+#[test]
+fn a_quote_of_a_message_that_was_unread_shows_whole_at_first() {
+    let inbox = inbox();
+    let other = reply_row(&inbox, 1, "Re: Plan", meeting());
+    // Marked before the search, and after it.
+    for (number, first) in [(2, true), (3, false)] {
+        let row = reply_row(&inbox, number, "Re: Plan", meeting());
+        set_unread(&inbox, row.thread_id.unwrap());
+        set_unread(&inbox, i64::from(row.id));
+        show(&inbox, &row);
+        if first {
+            mark_opened(&inbox, &row);
+        }
+        assert!(!repeats(&inbox, &row), "marked first: {first}");
+        if !first {
+            mark_opened(&inbox, &row);
+        }
+        // Loaded again, as after a sync, and chosen again in the list.
+        show(&inbox, &row);
+        assert!(!repeats(&inbox, &row), "marked first: {first}");
+
+        on_screen(&inbox, &row);
+        show(&inbox, &other);
+        show(&inbox, &row);
+        assert!(repeats(&inbox, &row), "marked first: {first}");
+    }
+}
+
+/// A conversation can open at another message than the unread one, or than the
+/// one that quotes it. Until the text of the first was on the screen, the quote
+/// of it stays open.
+#[test]
+fn a_quote_of_a_message_that_never_showed_stays_whole() {
+    let inbox = inbox();
+    let other = reply_row(&inbox, 1, "Re: Plan", meeting());
+    let visit = |row: &MailMessage| {
+        show(&inbox, &other);
+        show(&inbox, row);
+    };
+    // Then the message shows, or the answer with all of the quote.
+    for (number, shows_quote) in [(2, false), (3, true)] {
+        let row = reply_row(&inbox, number, "Re: Plan", meeting());
+        let ben = row.thread_id.unwrap();
+        set_unread(&inbox, ben);
+        show(&inbox, &row);
+        mark_opened(&inbox, &row);
+        let ends = &inbox.core.repeated_ends;
+        // Another one shows, and one whose text isn't there yet.
+        ends.shown(9_999, Some(&Default::default()));
+        ends.shown(ben, None);
+        for _ in 0..2 {
+            visit(&row);
+            assert!(!repeats(&inbox, &row), "with its quote: {shows_quote}");
+        }
+        if shows_quote {
+            on_screen(&inbox, &row);
+        } else {
+            ends.shown(ben, Some(&Default::default()));
+        }
+        assert!(!repeats(&inbox, &row), "with its quote: {shows_quote}");
+        visit(&row);
+        assert!(repeats(&inbox, &row), "with its quote: {shows_quote}");
+    }
+}
+
+/// Of the message that never showed, the answer quotes only the beginning.
+#[test]
+fn a_message_that_showed_in_part_is_not_known() {
+    let inbox = inbox();
+    let other = reply_row(&inbox, 1, "Re: Plan", meeting());
+    let [(ben, _), ana] = meeting();
+    let longer = ben.map(|ben| format!("{ben}<p>Bring the keys.</p>"));
+    let row = reply_row(&inbox, 2, "Re: Plan", [(longer, None), ana]);
+    let ben = row.thread_id.unwrap();
+    set_unread(&inbox, ben);
+    show(&inbox, &row);
+    mark_opened(&inbox, &row);
+    assert!(!repeats(&inbox, &row));
+    on_screen(&inbox, &row);
+    show(&inbox, &other);
+    show(&inbox, &row);
+    assert!(!repeats(&inbox, &row));
+    // Then all of it shows.
+    let ends = &inbox.core.repeated_ends;
+    ends.shown(ben, Some(&Default::default()));
+    show(&inbox, &other);
+    show(&inbox, &row);
+    assert!(repeats(&inbox, &row));
+}
+
+/// A body can be stored anew, as when a message downloads again.
+#[test]
+fn what_was_found_holds_for_the_bodies_that_were_compared() {
+    let inbox = inbox();
+    let changed = |html: String| html.replace("Wednesday", "Thursday");
+    for (number, of_reply) in [(1, false), (2, true)] {
+        let row = reply_row(&inbox, number, "Re: Plan", meeting());
+        show(&inbox, &row);
+        assert!(repeats(&inbox, &row));
+        let [(ben, _), (ana, _)] = meeting();
+        let (id, html) = if of_reply {
+            (i64::from(row.id), ana)
+        } else {
+            (row.thread_id.unwrap(), ben)
+        };
+        let before = opened_message(&inbox, &row);
+        let html = changed(html.unwrap());
+        inbox
+            .runtime
+            .block_on(inbox.core.file_core().db.write(move |conn| {
+                conn.execute(
+                    "UPDATE message_bodies SET html_body=?2 WHERE message_id=?1",
+                    (id, html),
+                )?;
+                Ok(())
+            }))
+            .unwrap();
+        // What is known of the reply's old body doesn't fold a new one, neither
+        // kept from before nor found for it since.
+        if of_reply {
+            let mut loaded = [opened_message(&inbox, &row)];
+            let folds = |message: &MailMessage, end: &RepeatedEnd| {
+                kept_messages::shown_end(message, end, Default::default()).is_some()
+            };
+            let end = inbox.core.repeated_ends.found(id).unwrap();
+            assert!(folds(&before, &end) && folds(&before, &before.repeated_end));
+            assert!(!folds(&loaded[0], &end));
+            let mut kept = kept_messages::KeptMessages::default();
+            kept.open.open(row.id, true);
+            kept_messages::keep_bodies(&kept, &[before], &mut loaded);
+            assert_eq!(loaded[0].repeated_end, end);
+            assert!(!folds(&loaded[0], &loaded[0].repeated_end));
+        }
+        assert!(!repeats(&inbox, &row), "of the reply: {of_reply}");
+    }
+}
+
+/// Plain text in the other font is another body.
+#[test]
+fn what_was_found_is_looked_for_again_in_the_other_font() {
+    let inbox = inbox();
+    let ben = "Would Tuesday or Wednesday suit you?\n";
+    let ana = format!("Tuesday!\n\n> {ben}");
+    let text = |text: &str| (None, Some(text.to_owned()));
+    let row = reply_row(&inbox, 0, "Re: Plan", [text(ben), text(&ana)]);
+    show(&inbox, &row);
+    let wait = Duration::from_secs(20);
+    let folds = || {
+        let loaded = inbox
+            .runtime
+            .block_on(inbox.core.load_stored_conversation(&row, wait))
+            .unwrap()
+            .unwrap();
+        let message = loaded.messages.last().unwrap();
+        kept_messages::shown_end(message, &message.repeated_end, Default::default()).is_some()
+    };
+    for fixed_width in [false, true, false] {
+        crate::plain_text_view::apply_settings(Default::default(), fixed_width);
+        assert!(folds(), "fixed width: {fixed_width}");
+    }
+}
+
+/// It would take as long the next time.
+#[test]
+fn a_comparison_that_took_too_long_is_not_made_again() {
+    let inbox = inbox();
+    let row = reply_row(&inbox, 0, "Re: Plan", meeting());
+    show(&inbox, &row);
+    assert!(repeats(&inbox, &row));
+    let (id, ends) = (i64::from(row.id), &inbox.core.repeated_ends);
+    ends.took_too_long(id);
+    assert!(ends.found(id).is_none());
+    assert!(!repeats(&inbox, &row));
+    // In other colors it is another one.
+    let mut colors = crate::message_appearance::EmailAppearance::default();
+    colors.dark = !colors.dark;
+    ends.show(row.thread_id.unwrap(), None, &[], colors);
+    assert!(repeats(&inbox, &row));
+}
+
+/// What was found in other colors doesn't fold.
+#[test]
+fn what_was_found_holds_for_the_colors_that_were_compared() {
+    let inbox = inbox();
+    let row = reply_row(&inbox, 0, "Re: Plan", meeting());
+    show(&inbox, &row);
+    assert!(repeats(&inbox, &row));
+    let message = opened_message(&inbox, &row);
+    let end = &message.repeated_end;
+    let mut colors = crate::message_appearance::EmailAppearance::default();
+    assert!(kept_messages::shown_end(&message, end, colors).is_some());
+    colors.dark = !colors.dark;
+    assert!(kept_messages::shown_end(&message, end, colors).is_none());
+    let (thread, ends) = (row.thread_id.unwrap(), &inbox.core.repeated_ends);
+    ends.show(thread, None, &[], colors);
+    assert!(ends.found(i64::from(row.id)).is_none());
+}
+
+/// One's own message is known, however the server has it.
+#[test]
+fn a_quote_of_what_one_sent_folds_unread_too() {
+    let inbox = inbox();
+    let row = reply_row(&inbox, 0, "Re: Plan", meeting());
+    let first = row.thread_id.unwrap();
+    set_unread(&inbox, first);
+    inbox
+        .runtime
+        .block_on(inbox.core.file_core().db.write(move |conn| {
+            conn.execute("UPDATE messages SET is_outgoing=1 WHERE id=?1", [first])?;
+            Ok(())
+        }))
+        .unwrap();
+    show(&inbox, &row);
+    assert!(repeats(&inbox, &row));
+}
+
+/// A conversation that opens notes by itself what is unread in it, whoever
+/// marks it as read afterwards.
+#[test]
+fn a_conversation_that_opens_notes_what_is_unread() {
+    let inbox = inbox();
+    let mut row = reply_row(&inbox, 0, "Re: Plan", meeting());
+    row.message_id = None;
+    set_unread(&inbox, row.thread_id.unwrap());
+    show(&inbox, &row);
+    inbox
+        .runtime
+        .block_on(inbox.core.load_conversation(&row, None))
+        .unwrap();
+    let target = MailTarget::Thread(row.thread_id.unwrap());
+    let read = flectar_mail_core::models::ActionKind::MarkRead;
+    let marked = inbox.core.perform_on_each(read, vec![target], None);
+    inbox.runtime.block_on(marked).remove(0).unwrap();
+    assert!(!repeats(&inbox, &row));
+}
+
+/// One in a window of its own is noted there, until that opens again.
+#[cfg(desktop)]
+#[test]
+fn what_was_unread_in_a_window_stays_noted_while_it_is_open() {
+    let inbox = inbox();
+    let row = reply_row(&inbox, 0, "Re: Plan", meeting());
+    let other = reply_row(&inbox, 1, "Re: Plan", meeting());
+    let (thread, ends) = (row.thread_id.unwrap(), &inbox.core.repeated_ends);
+    set_unread(&inbox, thread);
+    show(&inbox, &other);
+    ends.show_in_window(thread, Default::default());
+    mark_opened(&inbox, &row);
+    let main = other.thread_id.unwrap() + 100;
+    ends.show(main, None, &[thread], Default::default());
+    assert!(!repeats(&inbox, &row));
+    on_screen(&inbox, &row);
+    ends.show_in_window(thread, Default::default());
+    assert!(repeats(&inbox, &row));
+}
+
+#[test]
+fn a_quote_of_a_message_that_was_read_folds_in_an_unread_one() {
+    let inbox = inbox();
+    let row = reply_row(&inbox, 0, "Re: Plan", meeting());
+    set_unread(&inbox, i64::from(row.id));
+    show(&inbox, &row);
+    mark_opened(&inbox, &row);
+    assert!(repeats(&inbox, &row));
+}
+
+/// What was found is no longer true once the user marks the message that is
+/// repeated as unread.
+#[test]
+fn a_quote_shows_whole_again_once_its_message_is_marked_unread() {
+    let inbox = inbox();
+    let row = reply_row(&inbox, 0, "Re: Plan", meeting());
+    show(&inbox, &row);
+    assert!(repeats(&inbox, &row));
+    set_unread(&inbox, row.thread_id.unwrap());
+    assert!(!repeats(&inbox, &row));
+}
+
+/// On a slow device the search can take longer than a message waits for it.
+#[test]
+fn a_message_whose_search_was_late_folds_the_next_time_and_not_on_screen() {
+    let inbox = inbox();
+    let row = reply_row(&inbox, 0, "Re: Plan", meeting());
+    let turn = inbox.runtime.block_on(inbox.core.repeated_ends.turn.lock());
+    let first = opened_message(&inbox, &row);
+    assert!(first.repeated_end.html.is_none());
+    // The same message loads again meanwhile, and its search goes on.
+    assert!(opened_message(&inbox, &row).repeated_end.html.is_none());
+    drop(turn);
+    wait_until_found(&inbox, &row);
+    let second = opened_message(&inbox, &row);
+    assert!(second.repeated_end.html.is_some());
+
+    // Loaded again while it shows, it stays as it is.
+    let mut kept = kept_messages::KeptMessages::default();
+    kept.open.open(row.id, true);
+    let mut loaded = [second];
+    kept_messages::keep_bodies(&kept, std::slice::from_ref(&first), &mut loaded);
+    assert!(loaded[0].repeated_end.html.is_none());
+}
+
+/// The first page of the list brings the message it opens along.
+#[test]
+fn a_message_that_opens_with_the_list_is_not_searched() {
+    let inbox = inbox();
+    let row = reply_row(&inbox, 0, "Re: Plan", meeting());
+    let with_the_list = || {
+        inbox
+            .runtime
+            .block_on(inbox.core.load_stored_conversation(&row, Duration::ZERO))
+            .unwrap()
+            .unwrap()
+            .messages
+            .remove(0)
+    };
+    assert!(with_the_list().repeated_end.html.is_none());
+    inbox
+        .runtime
+        .block_on(async { tokio::time::sleep(Duration::from_millis(200)).await });
+    assert!(inbox.core.repeated_ends.found(i64::from(row.id)).is_none());
+    // What is known by then folds.
+    opened_message(&inbox, &row);
+    wait_until_found(&inbox, &row);
+    assert!(with_the_list().repeated_end.html.is_some());
+}
+
+#[test]
+fn the_search_for_a_message_ends_when_another_one_opens() {
+    let inbox = inbox();
+    let left = reply_row(&inbox, 0, "Re: Plan", meeting());
+    let next = reply_row(&inbox, 1, "Re: Plan", meeting());
+    let turn = inbox.runtime.block_on(inbox.core.repeated_ends.turn.lock());
+    opened_message(&inbox, &left);
+    opened_message(&inbox, &next);
+    drop(turn);
+    wait_until_found(&inbox, &next);
+    assert!(inbox.core.repeated_ends.found(i64::from(left.id)).is_none());
 }
 
 /// Archive takes a conversation's mail out of the folder whose list shows it,

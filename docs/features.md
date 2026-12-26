@@ -52,8 +52,20 @@ A closer look at what the [README](../README.md) summarizes.
 ## Conversation threads
 
 Replies stay grouped in chronological order, with the active message expanded
-inside the reading pane. To list, open and act on every message on its own, turn
-off **Conversation view** in Settings → General → Reading.
+inside the reading pane. When a reply ends with the message it answers, and that
+message is in the conversation too, the repeated part folds behind a button with
+three dots. Click it, or press **Enter** on it, to show that part. Forwarded
+messages are left open on purpose, as you may not have seen what they carry, and
+so is a quote that holds a picture or that doesn't show the message as it was
+sent, with the same words, columns, list numbers, links, colors, markings and
+quotes within it. A message you had not read yet when you opened the
+conversation is never folded away that time. One that you marked as read without
+opening it, or that was read on another device, counts as one you know.
+A message that opens together with its list, as after switching folders or a
+search, shows whole that first time and folds from the next time you open it.
+
+To list, open and act on every message on its own, turn off
+**Conversation view** in Settings → General → Reading.
 
 With **Keep messages open** in Settings → General → Reading, a message you open
 stays open when you open another one, so you can read several at once. The one
@@ -144,6 +156,11 @@ On an iPhone, swipe in from the left edge of the screen to go back from a
 message, a contact, a file or an event's details, or up a folder in Files. In
 the mail list the swipe brings in the folders, and in Settings its sections.
 
+On a phone, tap the tab you are on to go back to the top of its list. A tap on
+the status bar of an iPhone or iPad does that on other pages too, such as an
+open message, a file or Settings. Where an iPad shows several lists beside each
+other, tap above the one you mean.
+
 Lists start with the newest mail. To read a mailbox from its oldest mail
 instead, choose **Oldest first** from the filter button next to the search
 field. Each mailbox, folder and label keeps the order you chose for it, and
@@ -215,9 +232,10 @@ Operators narrow a search, as in Gmail:
 - `is:unread`, `is:starred` and `has:attachment` keep those messages, and
   `filename:pdf` messages with an attachment whose name has that text.
 - `in:inbox`, `in:sent`, `in:drafts`, `in:archive`, `in:spam` and `in:trash`
-  search one kind of folder. Trash and Spam are left out unless a search names
-  them, and `in:anywhere` takes them in too. A search started in Trash or Spam
-  looks in that folder, and `in:anywhere` or another `in:` looks elsewhere.
+  search one kind of folder. Trash and Spam, with the folders inside them, are
+  left out unless a search names them, and `in:anywhere` takes them in too. A
+  search started in Trash or Spam looks in that folder, and `in:anywhere` or
+  another `in:` looks elsewhere.
 - `after:2026/01/31` and `before:2026/02/28` keep mail received from the start
   of that day, or before it, in your time zone. `newer_than:7d` and
   `older_than:1y` count back from now in days (`d`), months (`m`) or years
@@ -516,6 +534,11 @@ days, so they offer no **If not empty**. The Inbox always shows, and so does the
 mailbox you have open, below **More** when it's under it. A mailbox with folders
 in it keeps its row while it's empty.
 
+Starred, Sent and labels leave out mail in Trash and Spam, and in the folders
+inside them, such as one that was deleted as a whole. Such a folder still shows
+its mail when you open it. An archive or another mailbox inside Trash isn't left
+out, nor are the folders in it.
+
 With more than one account, the **Accounts** heading has a button beside **Add
 account** that collapses every account while any is expanded, and expands them
 all when every account is collapsed. Its tooltip reads **Collapse all accounts**
@@ -523,11 +546,12 @@ or **Expand all accounts**. Expanding brings back each account's previous labels
 and **More** rows; accounts still start expanded.
 
 A collapsed account shows the sum of its folders' unread counts, except for
-Starred and Drafts. To leave out Spam and Trash too, turn off **Include Spam
-and Trash in account unread counts** in Settings → General → Appearance →
-Sidebar. This also leaves out conversations whose only unread mail is in Spam
-or Trash. Each folder keeps its own count when you expand the account. The
-choice syncs across devices and is included in account backups.
+Starred and Drafts. To leave out Spam and Trash too, turn off **Include Spam and
+Trash in account unread counts** in Settings → General → Appearance → Sidebar.
+This also leaves out conversations whose only unread mail is in Spam or Trash.
+Folders inside Spam and Trash are left out with them. Each folder keeps its own
+count when you expand the account. The choice syncs across devices and is
+included in account backups.
 
 Mail dragged from the list to a mailbox, folder or label in the sidebar goes
 there. Held for a second over a closed row, such as **More**, an account, or a
@@ -1384,11 +1408,13 @@ colors and highlights. Its usual font, size and color give way to the message's,
 as do backgrounds that only belonged to the page. Copying and pasting within a
 message keeps its formatting exactly. Ctrl+Shift+V (Command-Shift-V on a Mac),
 or **Paste as plain text** in the editor menu, pastes the text alone, in the
-style of the text around it. On phones, text pastes as plain text.
+style of the text around it. On an iPhone or an Android phone the system's own
+menu at the text copies and pastes the same way, and has an entry to paste the
+text alone. On HarmonyOS, a message copies as plain text.
 
 **Image…** under **Insert** puts pictures in the text at the cursor, and
-pasting a screenshot or a picture copied from another app does the same on the
-desktop. Files dropped on a message go in too, pictures in the text and other
+pasting a screenshot or a picture copied from another app does the same. On a
+desktop, files dropped on a message go in too, pictures in the text and other
 files as attachments. Dropped on the window with no message open, they start a
 new one. The Flatpak gets dropped files through the desktop's file portal,
 which GNOME Files and Dolphin use under Wayland. Files from other apps, or
@@ -1811,6 +1837,10 @@ Loading an image from the web can tell a sender when you read their mail.
 Flectar Mail blocks these images by default. Choose **Load images** to see
 them just while that message stays open.
 
+Images that a message shows through its styles follow the same rules, such as
+a sharper logo for a high-resolution screen. Until one loads, or if it can't,
+you see what the message has in its place.
+
 **Always load…** adds the sender to your allowed senders across all your
 accounts, as the one address or as everyone at its exact domain. Allowing
 `shop.example` leaves `news.shop.example` blocked. At shared domains that
@@ -1922,8 +1952,8 @@ The card also shows updates, cancellations, and answers to your own
 invitations. A cancelled event in a calendar you can change offers **Remove
 from calendar**, which takes it out without telling anyone. An invitation that a
 newer version has replaced says so and is answered from the newer one.
-Invitations in Spam or Trash, and from blocked senders, stay out of your
-calendar, so their card has no answers.
+Invitations in Spam or Trash, or in a folder inside them, and from blocked
+senders, stay out of your calendar, so their card has no answers.
 
 An invitation to one occurrence of a repeating event, such as one meeting of a
 weekly series moved to another day, is answered for that occurrence alone.
@@ -2315,9 +2345,9 @@ messages, events, and contacts the full screen when they need it.
 
 Swipe a message in the list to the left to archive it, or to the right to mark
 it as read or unread. The row uncovers what the swipe does, in color once it
-has moved far enough. Let go then to do it, or move the row back first to leave
-the message as it is. [Undo](#undo) works as it does for the same action chosen
-from a menu.
+has moved far enough, which an iPhone or an Android phone also lets you feel.
+Let go then to do it, or move the row back first to leave the message as it is.
+[Undo](#undo) works as it does for the same action chosen from a menu.
 
 **Swipe left** and **Swipe right** in Settings → General → Reading choose what
 each does: archive, move to trash, mark as read or unread, star, move to a

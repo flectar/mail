@@ -2,6 +2,7 @@ import { AppTheme, LayoutMetrics, MailIconPalette, MailListMetrics, MotionSettin
 import { TypeScale } from "../typography.slint";
 import { Icons } from "../look.slint";
 import { SwipeSettings } from "../swipe-settings.slint";
+import { TouchFeedback } from "../touch-feedback.slint";
 
 // A message's row on a phone, which a finger moves aside to act on the
 // message. What the row uncovers says what letting go does: it is gray until
@@ -39,6 +40,9 @@ export component SwipeRow inherits SwipeGestureHandler {
     private property <string> action;
     private property <bool> to-left: false;
     private property <bool> armed: false;
+    // Whether the finger is on its way, and has felt that letting go acts.
+    private property <bool> begun: false;
+    private property <bool> felt: false;
     // The message that left the list with a swipe. Its row stays out until
     // the list drops it.
     private property <int> away-id: -1;
@@ -57,6 +61,10 @@ export component SwipeRow inherits SwipeGestureHandler {
         if !self.swiping {
             return;
         }
+        if !root.begun {
+            root.begun = true;
+            TouchFeedback.begun();
+        }
         let finger = self.current-position.x - self.pressed-position.x;
         // The system takes the finger away for a swipe of its own. It can be
         // late for a quick one, which has then ended here like any other.
@@ -69,6 +77,10 @@ export component SwipeRow inherits SwipeGestureHandler {
             root.action = root.to-left ? root.left-action : root.right-action;
         }
         root.armed = abs(root.travel) >= root.trigger;
+        if root.felt != root.armed {
+            root.felt = root.armed;
+            TouchFeedback.armed(root.armed);
+        }
     }
     swiped => {
         if root.armed {
@@ -78,10 +90,14 @@ export component SwipeRow inherits SwipeGestureHandler {
             }
         }
         root.travel = 0px;
+        root.begun = false;
+        root.felt = false;
     }
     cancelled => {
         root.armed = false;
         root.travel = 0px;
+        root.begun = false;
+        root.felt = false;
     }
 
     pure function icon(action: string) -> image {

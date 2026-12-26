@@ -921,6 +921,12 @@ msgid "Details"
 msgstr ""
 
 #: ui/app.slint
+#: ui/components/email-composer.slint
+#: ui/views/mail-reading-pane.slint
+msgid "Quoted text"
+msgstr ""
+
+#: ui/app.slint
 msgid "No conversation history"
 msgstr ""
 
@@ -1037,6 +1043,12 @@ msgstr ""
 
 #: ui/app.slint
 msgid "New mail without sound"
+msgstr ""
+
+#: ui/app.slint
+#: ui/components/sidebar.slint
+#: ui/views/mail-list-pane.slint
+msgid "New email"
 msgstr ""
 
 #: ui/app.slint
@@ -4733,6 +4745,7 @@ msgstr ""
 #: ui/components/agent-access-page.slint
 #: ui/components/email-composer.slint
 #: ui/components/selectable-text.slint
+#: ui/components/text-menu.slint
 #: ui/device-sync.slint
 #: ui/dialogs/oauth-setup-dialog.slint
 #: ui/menu-bar.slint
@@ -7515,11 +7528,13 @@ msgid "Alt text…"
 msgstr ""
 
 #: ui/components/email-composer.slint
+#: ui/components/text-menu.slint
 #: ui/menu-bar.slint
 msgid "Cut"
 msgstr ""
 
 #: ui/components/email-composer.slint
+#: ui/components/text-menu.slint
 #: ui/menu-bar.slint
 msgid "Paste"
 msgstr ""
@@ -7531,6 +7546,7 @@ msgstr ""
 
 #: ui/components/email-composer.slint
 #: ui/components/selectable-text.slint
+#: ui/components/text-menu.slint
 #: ui/menu-bar.slint
 #: ui/views/mail-list-pane.slint
 #: ui/views/mail-reading-pane.slint
@@ -7543,10 +7559,6 @@ msgstr ""
 
 #: ui/components/email-composer.slint
 msgid "No dictionaries installed"
-msgstr ""
-
-#: ui/components/email-composer.slint
-msgid "Quoted text"
 msgstr ""
 
 #: ui/components/email-composer.slint
@@ -9013,11 +9025,6 @@ msgstr ""
 
 #: ui/components/sidebar.slint
 msgid "Hide until the next version"
-msgstr ""
-
-#: ui/components/sidebar.slint
-#: ui/views/mail-list-pane.slint
-msgid "New email"
 msgstr ""
 
 #: ui/components/sidebar.slint

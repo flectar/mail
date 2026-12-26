@@ -1,6 +1,8 @@
 use crate::favicon::domain_from_address;
 use crate::mail_scope::{LabelKind, Scope, StandardMailbox};
 use crate::recipient_field::{parse_address, recipient_entries};
+pub(crate) use flectar_mail_core::mime::own_html;
+use flectar_mail_core::repeated_text::RepeatedEnd;
 use flectar_mail_core::{
     Core, DraftHold, ReminderChoice,
     config::Paths,
@@ -31,6 +33,10 @@ use std::pin::Pin;
 use std::slice;
 use std::sync::Arc;
 use std::time::Duration;
+
+/// How long an opened message may wait to know which of its end repeats an
+/// earlier one: less than two frames on the screen.
+pub(crate) const REPEATED_END_WAIT: Duration = Duration::from_millis(20);
 
 /// How long opening a reply or forward waits for the original's own images
 /// to download, so they go along with it; the thread's copy serves after.
@@ -116,6 +122,9 @@ pub struct MailMessage {
     /// Where Reply sends an answer, when the reader shows it under the
     /// sender (#1111). Loaded with the open message.
     pub reply_to_line: Option<flectar_mail_core::reply_to_line::ReplyToLine>,
+    /// How its body ends where it repeats an earlier message of the
+    /// conversation, which the reader folds away. Loaded with the open message.
+    pub repeated_end: RepeatedEnd,
     pub label: String,
     pub unread: bool,
     pub starred: bool,
@@ -217,6 +226,7 @@ impl MailMessage {
             cc_people: Vec::new(),
             reply_to_people: Vec::new(),
             reply_to_line: None,
+            repeated_end: Default::default(),
             label: email.label.to_owned(),
             unread: email.unread,
             starred: email.starred,
@@ -791,6 +801,7 @@ pub struct CoreMailSource {
     grouping: Arc<std::sync::Mutex<MailGrouping>>,
     /// The lists shown oldest first; every other list is newest first.
     oldest_first: Arc<std::sync::Mutex<std::collections::HashSet<Scope>>>,
+    pub(crate) repeated_ends: Arc<crate::repeated_ends::RepeatedEnds>,
 }
 
 /// Accounts changed outside the window, such as on another device through
@@ -1016,6 +1027,7 @@ impl CoreMailSource {
             profile_accounts: Arc::default(),
             grouping: Arc::default(),
             oldest_first: Arc::new(std::sync::Mutex::new(oldest_first)),
+            repeated_ends: Arc::default(),
         })
     }
 
@@ -1897,7 +1909,7 @@ impl CoreMailSource {
         row: &MailMessage,
         selected_message_id: Option<i64>,
     ) -> Result<MailConversation, String> {
-        self.conversation(row, selected_message_id, false, None)
+        self.conversation(row, selected_message_id, false, None, REPEATED_END_WAIT)
             .await?
             .ok_or_else(|| "message body is unavailable".to_owned())
     }
@@ -1927,7 +1939,13 @@ impl CoreMailSource {
             .await?
             .unwrap_or_else(|| row.clone());
         let conversation = self
-            .conversation(&row, selected_message_id, false, Some(sends))
+            .conversation(
+                &row,
+                selected_message_id,
+                false,
+                Some(sends),
+                REPEATED_END_WAIT,
+            )
             .await?
             .ok_or_else(|| "message body is unavailable".to_owned())?;
         Ok((row, conversation))
@@ -1972,12 +1990,14 @@ impl CoreMailSource {
     /// The conversation of a row about to be opened, as `load_conversation`
     /// loads it, but only from what is stored on this device: `None` when the
     /// body it would show isn't stored yet. Nothing is asked of the server
-    /// (#1066).
+    /// (#1066). `wait` is how long it may take to find which end of the message
+    /// repeats an earlier one, once all else is loaded.
     pub async fn load_stored_conversation(
         &self,
         row: &MailMessage,
+        wait: Duration,
     ) -> Result<Option<MailConversation>, String> {
-        self.conversation(row, None, true, None).await
+        self.conversation(row, None, true, None, wait).await
     }
 
     /// `sends` are the scheduled sends when they were read already.
@@ -1987,18 +2007,30 @@ impl CoreMailSource {
         selected_message_id: Option<i64>,
         stored_only: bool,
         sends: Option<&[ScheduledSend]>,
+        repeated_end_wait: Duration,
     ) -> Result<Option<MailConversation>, String> {
         // A row of a list without conversations opens only its message.
         if let Some(message_id) = row.message_id {
+            if !stored_only {
+                self.repeated_ends.open(message_id);
+            }
             let Some(message) = self.reader_body(message_id, stored_only).await? else {
                 return Ok(None);
             };
+            let search = self
+                .repeated_ends
+                .search(&self.core, &message, repeated_end_wait)
+                .await;
             let reply_list = self.reply_list(&message).await;
             let reply_to_line = self.reply_to_line(&message).await;
             let sends = self.sends_for(slice::from_ref(&message), sends).await?;
             let mut message = detail_to_conversation_message(row, &message, &sends, true)
                 .ok_or_else(|| "message id is out of range".to_owned())?;
             message.invitation = self.invitation_card(message_id).await;
+            message.repeated_end = self
+                .repeated_ends
+                .result(message_id, search, repeated_end_wait, !stored_only)
+                .await;
             message.reply_to_line = reply_to_line;
             message.reply_list = reply_list;
             let summary = self
@@ -2032,9 +2064,22 @@ impl CoreMailSource {
             .filter(|id| thread.messages.iter().any(|message| message.id == *id))
             .or_else(|| opening_message(row.listed_for(), &thread.messages, &sends))
             .ok_or_else(|| "thread has no messages".to_owned())?;
+        if !stored_only {
+            self.repeated_ends.open(selected_message_id);
+            let unread = thread
+                .messages
+                .iter()
+                .filter(|message| !message.is_read && !message.is_outgoing);
+            self.repeated_ends
+                .note_unread(thread_id, unread.map(|message| message.id));
+        }
         let Some(selected) = self.reader_body(selected_message_id, stored_only).await? else {
             return Ok(None);
         };
+        let search = self
+            .repeated_ends
+            .search(&self.core, &selected, repeated_end_wait)
+            .await;
         let reply_list = self.reply_list(&selected).await;
         let reply_to_line = self.reply_to_line(&selected).await;
         if let Some(message) = thread
@@ -2068,12 +2113,17 @@ impl CoreMailSource {
         // The open message's card comes with its body, so the message
         // doesn't move down when the card arrives.
         let card = self.invitation_card(selected_message_id).await;
+        let repeated_end = self
+            .repeated_ends
+            .result(selected_message_id, search, repeated_end_wait, !stored_only)
+            .await;
         if let Some(message) = messages
             .iter_mut()
             .find(|message| i64::from(message.id) == selected_message_id)
         {
             message.invitation = card;
             message.reply_to_line = reply_to_line;
+            message.repeated_end = repeated_end;
             message.reply_list = reply_list;
         }
         Ok(Some(MailConversation {
@@ -3720,8 +3770,19 @@ impl CoreMailSource {
     }
 
     /// Mark mail read that was opened. The user isn't told should the server
-    /// refuse it, as they didn't ask for it.
+    /// refuse it, as they didn't ask for it. Whether the end of a message
+    /// repeats an earlier one depends on what was unread until then, so that
+    /// is noted first. A row of one message opens nothing that another could
+    /// repeat.
     pub async fn mark_opened(&self, target: MailTarget) -> Result<Acted, String> {
+        if let MailTarget::Thread(thread_id) = target {
+            let unread = self
+                .core
+                .unread_in_thread(thread_id)
+                .await
+                .map_err(|error| error.to_string())?;
+            self.repeated_ends.note_unread(thread_id, unread);
+        }
         let params = ActionParams {
             automatic: true,
             ..Default::default()
@@ -5795,6 +5856,7 @@ fn summary_to_message(
         cc_people: Vec::new(),
         reply_to_people: Vec::new(),
         reply_to_line: None,
+        repeated_end: Default::default(),
         label: if thread.unread_count > 0 {
             "UNREAD".to_owned()
         } else {
@@ -5929,6 +5991,7 @@ fn message_summary_to_message(
         cc_people: Vec::new(),
         reply_to_people: Vec::new(),
         reply_to_line: None,
+        repeated_end: Default::default(),
         label: if message.is_draft {
             "DRAFT".to_owned()
         } else if !message.is_read {
@@ -6087,6 +6150,7 @@ fn detail_to_message(
         cc_people: message.cc.clone(),
         reply_to_people: message.reply_to.clone(),
         reply_to_line: None,
+        repeated_end: Default::default(),
         label: if message.is_draft {
             "DRAFT".to_owned()
         } else if message.is_outgoing {
@@ -6187,15 +6251,11 @@ fn detail_to_conversation_message(
     Some(projected)
 }
 
-/// The HTML a message has of its own: not empty, and not its text in a `<pre>`,
-/// which is how the Gmail sync stores a message that has only text, so that it
-/// shows as plain-text mail from other accounts does.
-pub(crate) fn own_html<'a>(html: Option<&'a str>, text: Option<&str>) -> Option<&'a str> {
-    html.filter(|value| !value.trim().is_empty())
-        .filter(|value| !text.is_some_and(|text| is_text_in_pre(value, text)))
-}
-
-fn readable_message_html(html: Option<&str>, text: Option<&str>, snippet: &str) -> String {
+pub(crate) fn readable_message_html(
+    html: Option<&str>,
+    text: Option<&str>,
+    snippet: &str,
+) -> String {
     own_html(html, text)
         .map(str::to_owned)
         .or_else(|| {
@@ -6206,21 +6266,6 @@ fn readable_message_html(html: Option<&str>, text: Option<&str>, snippet: &str) 
         // body row while its MIME sections are in flight. Its preview shows
         // meanwhile.
         .unwrap_or_else(|| text_to_html(display_preview(snippet)))
-}
-
-/// Whether `html` is `text` in a bare `<pre>`, escaped as the Gmail sync
-/// escapes it.
-fn is_text_in_pre(html: &str, text: &str) -> bool {
-    html.strip_prefix("<pre>")
-        .and_then(|html| html.strip_suffix("</pre>"))
-        .is_some_and(|inner| {
-            inner.len() >= text.len()
-                && inner
-                    == text
-                        .replace('&', "&amp;")
-                        .replace('<', "&lt;")
-                        .replace('>', "&gt;")
-        })
 }
 
 pub(crate) fn account_label(account: &Account) -> String {

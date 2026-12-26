@@ -1,0 +1,34 @@
+name: iPhone, the tests' types
+
+# Temporary, on a throwaway branch: builds the app for the simulator and uses it on two iPhones and an iPad, with real
+# touches. It needs no secret.
+on:
+  push:
+    branches: [tmp/probe-ios-check]
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: probe-ios-check
+  cancel-in-progress: true
+env:
+  CARGO_TERM_COLOR: always
+  IPHONEOS_DEPLOYMENT_TARGET: "17.0"
+  CARGO_PROFILE_RELEASE_LTO: "off"
+  CARGO_PROFILE_RELEASE_CODEGEN_UNITS: "16"
+  CARGO_PROFILE_RELEASE_OPT_LEVEL: "1"
+  CARGO_PROFILE_RELEASE_DEBUG: none
+jobs:
+  # A mistake in the tests shows here, before a Mac is asked for.
+  check:
+    name: Check the tests
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+      - run: |
+          cd .probe/follow
+          swiftc -swift-version 5 -emit-module -module-name UIKit -o "$RUNNER_TEMP/UIKit.swiftmodule" check/uikit.swift
+          swiftc -swift-version 5 -typecheck -I "$RUNNER_TEMP" check/xcui.swift Kit.swift Case.swift Follow.swift Top.swift Edit.swift Things.swift Keyboards.swift Compose.swift

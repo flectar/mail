@@ -1,3 +1,4 @@
+import { BackToTop } from "back-to-top.slint";
 import { ScrollFade } from "scroll-fade.slint";
 import { VerticalBox } from "std-widgets.slint";
 import { ListView } from "../scroll-view.slint";
@@ -262,6 +263,12 @@ export component MailSidebar inherits CollapsibleWorkspaceSidebar {
             width: parent.width;
             background: transparent;
 
+            BackToTop {
+                page: root.touch-mode ? "mail-folders" : "mail";
+                x: mailbox-scroll.x;
+                width: mailbox-scroll.width;
+                requested => { mailbox-scroll.ensure-row-visible(0, ScrollBehavior.smooth); }
+            }
             mailbox-scroll := ListView {
                 // Keep a direct ListView repeater; Slint does not
                 // virtualize through a wrapper or inherited ListView.

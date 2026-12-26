@@ -1,0 +1,38 @@
+name: Follow
+options:
+  bundleIdPrefix: test.window
+  createIntermediateGroups: true
+settings:
+  base:
+    SWIFT_VERSION: "5.0"
+    CODE_SIGN_IDENTITY: "-"
+    CODE_SIGNING_REQUIRED: NO
+    DEVELOPMENT_TEAM: ""
+targets:
+  # Xcode wants an app beside the tests, which start ours by its name.
+  Host:
+    type: application
+    platform: iOS
+    deploymentTarget: "17.4"
+    sources: [App.swift]
+    info:
+      path: Info.plist
+      properties:
+        UILaunchScreen: {}
+  FollowTests:
+    type: bundle.ui-testing
+    platform: iOS
+    deploymentTarget: "17.4"
+    sources: [Kit.swift, Case.swift, Follow.swift, Top.swift, Edit.swift, Things.swift, Keyboards.swift, Compose.swift]
+    dependencies:
+      - target: Host
+    settings:
+      base:
+        GENERATE_INFOPLIST_FILE: YES
+schemes:
+  Follow:
+    build:
+      targets: { Host: all, FollowTests: [test] }
+    test:
+      targets: [FollowTests]
+      gatherCoverageData: false

@@ -1,0 +1,3102 @@
+diff --git a/crates/i-slint-backend-winit/Cargo.toml b/crates/i-slint-backend-winit/Cargo.toml
+index d884a33d6..c72b9c20d 100644
+--- a/crates/i-slint-backend-winit/Cargo.toml
++++ b/crates/i-slint-backend-winit/Cargo.toml
+@@ -378,6 +378,11 @@ version = "0.3.2"
+ features = [
+     "std",
+     "block2",
++    "NSArray",
++    "NSAttributedString",
++    "NSDictionary",
++    "NSObjCRuntime",
++    "NSRange",
+     "NSString",
+     "NSNotification",
+     "NSOperation",
+@@ -417,6 +422,22 @@ features = [
+     "UITraitCollection",
+     "UIFont",
+     "UIFontDescriptor",
++    "UIColor",
++    "UICommand",
++    "UIEditMenuInteraction",
++    "UIEvent",
++    "UIImage",
++    "UIInteraction",
++    "UIMenu",
++    "UIMenuElement",
++    "NSText",
++    "UITextCursorView",
++    "UITextInput",
++    "UITextInputTraits",
++    "UITextLoupeSession",
++    "UITextSelectionDisplayInteraction",
++    "UITextSelectionHandleView",
++    "UITextSelectionHighlightView",
+     "objc2-core-foundation",
+     "objc2-quartz-core",
+     "block2",
+diff --git a/crates/i-slint-backend-winit/ios.rs b/crates/i-slint-backend-winit/ios.rs
+index 0df976acf..9b1f3446f 100644
+--- a/crates/i-slint-backend-winit/ios.rs
++++ b/crates/i-slint-backend-winit/ios.rs
+@@ -6,6 +6,7 @@ mod color_scheme;
+ mod font_size;
+ mod keyboard_animator;
+ mod scene;
++mod text_input;
+ mod trait_observer;
+ mod virtual_keyboard;
+ 
+@@ -16,6 +17,7 @@ pub(crate) use keyboard_animator::KeyboardCurveSampler;
+ pub(crate) use scene::{
+     SceneLifecycle, attach_window_to_scene, content_view, install_scene_lifecycle,
+ };
++pub(crate) use text_input::InputMethod;
+ pub(crate) use trait_observer::TraitChangeObserver;
+ pub(crate) use virtual_keyboard::{KeyboardNotifications, register_keyboard_notifications};
+ 
+diff --git a/crates/i-slint-backend-winit/ios/text_input.rs b/crates/i-slint-backend-winit/ios/text_input.rs
+new file mode 100644
+index 000000000..1eb76cff0
+--- /dev/null
++++ b/crates/i-slint-backend-winit/ios/text_input.rs
+@@ -0,0 +1,1797 @@
++// Copyright © SixtyFPS GmbH <info@slint.dev>
++// SPDX-License-Identifier: GPL-3.0-only OR LicenseRef-Slint-Royalty-free-2.0 OR LicenseRef-Slint-Software-3.0
++
++//! The view that iOS's keyboards write to.
++//!
++//! winit's own view adopts `UIKeyInput` alone. For such a view iOS offers "only a small subset of
++//! the available keyboards and languages", none that compose text, no corrections and no
++//! dictation, and always the same keyboard:
++//! <https://developer.apple.com/documentation/uikit/uikeyinput>
++//!
++//! This one adopts `UITextInput`. It lies over winit's view, draws nothing and leaves all touches
++//! to that. It is the first responder while a text input has the focus, tells UIKit what the text
++//! input shows and hands on what UIKit does to the text.
++
++mod edit_menu;
++mod handles;
++mod touches;
++
++use std::cell::{Cell, OnceCell, RefCell};
++use std::ops::Range;
++use std::pin::Pin;
++use std::rc::{Rc, Weak};
++use std::time::{Duration, Instant};
++
++use i_slint_common::unicode_utils::{
++    byte_offset_to_utf16_offset, utf16_offset_to_byte_offset_clamped,
++};
++use i_slint_core::animations::Instant as SlintInstant;
++use i_slint_core::input::{InternalKeyEvent, KeyEvent, KeyEventType, key_codes};
++use i_slint_core::item_tree::{ItemRc, ItemWeak, ParentItemTraversalMode};
++use i_slint_core::items::{
++    CapitalizationMode, InputMethodHints, InputType, TextCursorAffinity, TextInput,
++};
++use i_slint_core::lengths::{LogicalPoint, LogicalRect};
++use i_slint_core::timers::{Timer, TimerMode};
++use i_slint_core::window::{InputMethodRequest, WindowAdapter, WindowInner};
++use objc2::rc::{Retained, Weak as WeakId};
++use objc2::runtime::{AnyObject, NSObjectProtocol, ProtocolObject, Sel};
++use objc2::{
++    DefinedClass as _, MainThreadMarker, MainThreadOnly, Message as _, define_class, msg_send,
++};
++use objc2_foundation::{
++    NSArray, NSAttributedString, NSAttributedStringKey, NSComparisonResult, NSDictionary,
++    NSInteger, NSPoint, NSRange, NSRect, NSSize, NSString,
++};
++use objc2_ui_kit::{
++    NSWritingDirection, UIEditMenuConfiguration, UIEditMenuInteraction,
++    UIEditMenuInteractionAnimating, UIEditMenuInteractionDelegate, UIEvent, UIKeyInput,
++    UIKeyboardType, UIMenu, UIMenuElement, UIResponder, UIReturnKeyType,
++    UITextAutocapitalizationType, UITextAutocorrectionType, UITextDirection, UITextGranularity,
++    UITextInlinePredictionType, UITextInput, UITextInputDelegate, UITextInputStringTokenizer,
++    UITextInputTokenizer, UITextInputTraits, UITextLayoutDirection, UITextLoupeSession,
++    UITextPosition, UITextRange, UITextSelectionDisplayInteraction,
++    UITextSelectionDisplayInteractionDelegate, UITextSelectionRect, UITextSmartDashesType,
++    UITextSmartInsertDeleteType, UITextSmartQuotesType, UITextSpellCheckingType,
++    UITextStorageDirection, UIView, UIViewAutoresizing,
++};
++
++use winit::event::TouchPhase;
++
++use crate::winitwindowadapter::WinitWindowAdapter;
++use handles::{Ends, Grip};
++use touches::{AT_CURSOR, HOLD, Menu, Selected, Touches, drags_to, reaches_cursor};
++
++/// How long the bubble at a word that iOS corrects has to have faded. That took up to 350 ms on iOS
++/// 18.6, 26.5 and 27.2.
++const BUBBLE_FADES: Duration = Duration::from_millis(500);
++
++/// The thin spaces that iOS's Chinese keyboards show between the syllables of what is composed, the
++/// first one for Zhuyin and the other one for Pinyin.
++const BETWEEN_SYLLABLES: [char; 2] = ['\u{2004}', '\u{2006}'];
++
++#[derive(Default)]
++pub(crate) struct InputMethod {
++    /// The view for the text input that has the focus.
++    view: RefCell<Option<Retained<TextInputView>>>,
++    /// Those before it, until the keyboard has come to it.
++    last: RefCell<Vec<Retained<TextInputView>>>,
++    /// Whether a finger lifts, and what that does to the text isn't done yet.
++    finger_lifts: Cell<bool>,
++    /// Whether the keyboard has to come then.
++    keyboard_is_due: Cell<bool>,
++    touches: Rc<RefCell<Touches<ItemWeak>>>,
++    /// The finger that has the cursor or a handle of the selection.
++    grip: RefCell<Option<Grip>>,
++    /// Until the finger that is down near the cursor has that.
++    pick_up_due: Timer,
++    /// Until the finger that is down is held.
++    hold_due: Timer,
++}
++
++impl InputMethod {
++    fn view(&self) -> Option<Retained<TextInputView>> {
++        self.view.borrow().clone()
++    }
++
++    pub(crate) fn request(
++        &self,
++        window_adapter: &Weak<WinitWindowAdapter>,
++        winit_window: &winit::window::Window,
++        request: &InputMethodRequest,
++    ) {
++        match request {
++            InputMethodRequest::Enable(_) => {
++                let Some(adapter) = window_adapter.upgrade() else { return };
++                let client = WindowInner::from_pub(adapter.window()).focus_item.borrow().clone();
++                let current = self.view().filter(|view| view.ivars().client == client);
++                let view = current.unwrap_or_else(|| {
++                    // UIKit keeps what it knows of a text by its view, so each input has its own.
++                    let view = TextInputView::new(
++                        window_adapter.clone(),
++                        client,
++                        self.touches.clone(),
++                        &super::content_view(winit_window),
++                    );
++                    self.last.borrow_mut().extend(self.view.replace(Some(view.clone())));
++                    view
++                });
++                view.read_text_input();
++                match self.finger_lifts.get() {
++                    true => self.keyboard_is_due.set(true),
++                    false => self.bring_keyboard(),
++                }
++            }
++            InputMethodRequest::Update(_) => {
++                if let Some(view) = self.view() {
++                    view.read_text_input();
++                }
++            }
++            InputMethodRequest::Disable => {
++                self.keyboard_is_due.set(false);
++                let views = self.last.take();
++                for view in views.into_iter().chain(self.view.take()) {
++                    view.resignFirstResponder();
++                    view.leave();
++                }
++            }
++            _ => {}
++        }
++    }
++
++    /// Brings the keyboard to the text input that has the focus.
++    fn bring_keyboard(&self) {
++        if let Some(view) = self.view() {
++            view.becomeFirstResponder();
++        }
++        // Only now, as the keyboard stays when one view takes over from another.
++        for last in self.last.take() {
++            last.leave();
++        }
++    }
++
++    /// Takes a finger of the window, and hands it on to that unless it has the cursor or a handle of
++    /// the selection.
++    pub(crate) fn touch(
++        &self,
++        window_adapter: &Weak<WinitWindowAdapter>,
++        id: i32,
++        position: LogicalPoint,
++        phase: TouchPhase,
++    ) {
++        let now = Instant::now();
++        match phase {
++            TouchPhase::Started => {
++                // Two fingers do something else.
++                self.grip.borrow_mut().take_if(|grip| grip.in_window);
++                if self.grip.borrow().is_none()
++                    && !self.touches.borrow().taps_again((position.x, position.y), now)
++                    && let Some(grip) = self.view().and_then(|view| view.grip(id, position))
++                {
++                    self.grip.replace(Some(grip));
++                    return;
++                }
++            }
++            // The timers can be late.
++            TouchPhase::Moved => {
++                self.rest(window_adapter, now);
++                self.grip_held(id, now);
++            }
++            TouchPhase::Ended => self.rest(window_adapter, now),
++            TouchPhase::Cancelled => {}
++        }
++        let grip = self.grip.borrow_mut().take_if(|grip| grip.finger == id);
++        let Some(mut grip) = grip else {
++            return self.touch_text(window_adapter, id, position, phase, now);
++        };
++        let view = self.view();
++        if phase != TouchPhase::Cancelled && grip.goes_to(position) {
++            self.take_from_window(window_adapter, &mut grip);
++            if let Some(view) = &view {
++                view.drag(&mut grip, position);
++            }
++        }
++        match phase {
++            TouchPhase::Started | TouchPhase::Moved => {
++                self.grip.replace(Some(grip));
++            }
++            // A tap is one on the text, or on what else is under the handle.
++            TouchPhase::Ended if !grip.drags && now - grip.landed.1 < HOLD => {
++                let (at, landed) = grip.landed;
++                if !grip.in_window {
++                    self.touch_text(window_adapter, id, at, TouchPhase::Started, landed);
++                }
++                self.touch_text(window_adapter, id, position, TouchPhase::Ended, now);
++            }
++            TouchPhase::Ended | TouchPhase::Cancelled => {
++                self.take_from_window(window_adapter, &mut grip);
++                let Some(view) = view else { return };
++                view.hide_loupe();
++                if let Some(after) = view.menu_after(&grip)
++                    && (grip.drags || phase == TouchPhase::Ended)
++                {
++                    view.show_menu_in(after);
++                }
++            }
++        }
++    }
++
++    /// The cursor has come to a finger that is held, and goes along with that from there.
++    fn grip_held(&self, id: i32, now: Instant) {
++        let touches = self.touches.borrow();
++        let Some(held) = touches.held().filter(|finger| finger.id == id) else { return };
++        let (at, before) = (LogicalPoint::new(held.at.0, held.at.1), held.before.clone());
++        drop(touches);
++        if self.grip.borrow().is_none()
++            && let Some(view) = self.view().filter(|view| view.document().selection().is_empty())
++        {
++            // An iPad's keyboard may have been put away.
++            view.becomeFirstResponder();
++            let from = before.filter(|before| before.input == view.ivars().client);
++            let from = from.filter(|from| from.range.is_empty()).map(|from| from.range.start);
++            let mut grip = view.grip_cursor(id, (at, now), from);
++            // It can't be a tap any more.
++            grip.drags = true;
++            self.grip.replace(Some(grip));
++        }
++    }
++
++    /// The finger that has the cursor doesn't tap the text any more.
++    fn take_from_window(&self, window_adapter: &Weak<WinitWindowAdapter>, grip: &mut Grip) {
++        if std::mem::take(&mut grip.in_window) {
++            self.touches.borrow_mut().is_cancelled(grip.finger);
++            let (at, now) = (grip.landed.0, Instant::now());
++            self.hand_on(window_adapter, grip.finger, at, TouchPhase::Cancelled, now);
++        }
++    }
++
++    /// Has the window take a finger, which did that at a time.
++    fn hand_on(
++        &self,
++        window_adapter: &Weak<WinitWindowAdapter>,
++        id: i32,
++        position: LogicalPoint,
++        phase: TouchPhase,
++        time: Instant,
++    ) {
++        let Some(adapter) = window_adapter.upgrade() else { return };
++        // The keyboard may have written a correction since, which takes a moment.
++        let now = SlintInstant::now(WindowInner::from_pub(adapter.window()).context());
++        adapter.hand_on_touch(id, position, phase, Some(now - time.elapsed()));
++    }
++
++    /// Hands a finger on to the window, and does what it means to the menu and the loupe.
++    fn touch_text(
++        &self,
++        window_adapter: &Weak<WinitWindowAdapter>,
++        id: i32,
++        position: LogicalPoint,
++        phase: TouchPhase,
++        now: Instant,
++    ) {
++        let at = (position.x, position.y);
++        if phase == TouchPhase::Started {
++            let view = self.view();
++            let before = view.as_ref().map(|view| view.selected());
++            let at_cursor = self.grip.borrow().is_none()
++                && view.as_ref().is_some_and(|view| view.is_at_cursor(position));
++            let menu_was_due = view.is_some_and(|view| {
++                view.hide_loupe();
++                view.ivars().menu_due.running() && {
++                    view.ivars().menu_due.stop();
++                    true
++                }
++            });
++            self.touches.borrow_mut().lands(id, at, now, before, menu_was_due, at_cursor);
++            // Before the text has the finger: one that the application draws itself has a timer of
++            // its own for this, and UIKit has to hear of it first.
++            self.rest_until(&self.hold_due, window_adapter, now + HOLD);
++        }
++        let hand_on = || {
++            if phase == TouchPhase::Ended && self.touches.borrow().taps(id, now) {
++                self.begin();
++            }
++            let cursor = self.view().filter(|_| phase == TouchPhase::Ended).map(|view| {
++                let client = view.ivars().client.clone();
++                (client, view.document().cursor, view.cursor_rect())
++            });
++            // The finger may move the focus to another text input. The keyboard takes a word that it
++            // finds the cursor in for one that is typed just now, and ends it with a space there as
++            // the cursor goes on. So it comes once the cursor is where it stays.
++            self.finger_lifts.set(phase == TouchPhase::Ended);
++            self.hand_on(window_adapter, id, position, phase, now);
++            if phase == TouchPhase::Ended
++                && self.touches.borrow().taps_text(id, now)
++                && let Some(view) = self.view()
++            {
++                let stays = self.touches.borrow().taps_cursor(id, now);
++                match cursor.filter(|(client, ..)| stays && *client == view.ivars().client) {
++                    Some((_, offset, line)) => view.go_back(offset, line),
++                    None => view.go_beside_word(),
++                }
++            }
++            self.finger_lifts.set(false);
++            if self.keyboard_is_due.take() {
++                self.bring_keyboard();
++            }
++        };
++        let may_change = {
++            let touches = self.touches.borrow();
++            match phase {
++                TouchPhase::Started => touches.taps_twice(id),
++                TouchPhase::Moved => touches.selects_along(id),
++                TouchPhase::Ended => touches.taps(id, now),
++                TouchPhase::Cancelled => false,
++            }
++        };
++        match may_change {
++            true => self.change(hand_on),
++            false => hand_on(),
++        }
++
++        let view = self.view();
++        let menu = match phase {
++            TouchPhase::Started => return,
++            TouchPhase::Moved => self.touches.borrow_mut().moves(id, at),
++            TouchPhase::Ended => {
++                let after = view.as_ref().map(|view| view.selected());
++                self.touches.borrow_mut().lifts(id, now, after)
++            }
++            TouchPhase::Cancelled => {
++                self.touches.borrow_mut().is_cancelled(id);
++                Menu::Leave
++            }
++        };
++        let Some(view) = view else { return };
++        if phase != TouchPhase::Moved {
++            view.hide_loupe();
++        }
++        match menu {
++            Menu::Leave => {}
++            Menu::Hide => view.hide_menu(),
++            Menu::Show { after } => view.show_menu_in(after),
++        }
++    }
++
++    /// Has a finger do what may change the selection, or read the text as a button does.
++    fn change(&self, change: impl FnOnce()) {
++        match self.view() {
++            Some(view) => view.change(false, change),
++            None => change(),
++        }
++    }
++
++    /// The finger that is down now does something with the text.
++    fn begin(&self) {
++        let is_on_text = self.touches.borrow().is_on_text();
++        if is_on_text {
++            self.end_composition();
++        }
++        let selected = self.view().map(|view| view.selected());
++        self.touches.borrow_mut().begins_with(selected);
++    }
++
++    /// Ends what is being composed before a text puts the cursor elsewhere. A text that the
++    /// application draws would take the focus from its input for that and give it back, and the
++    /// keyboard would go and come again.
++    fn end_composition(&self) {
++        if let Some(view) = self.view().filter(|view| view.document().marked.is_some()) {
++            view.end_composition();
++        }
++    }
++
++    /// Comes back to the finger that is down with [`Self::rest`].
++    fn rest_until(&self, timer: &Timer, window_adapter: &Weak<WinitWindowAdapter>, then: Instant) {
++        let window_adapter = window_adapter.clone();
++        let wait = then.saturating_duration_since(Instant::now());
++        timer.start(TimerMode::SingleShot, wait, move || {
++            if let Some(adapter) = window_adapter.upgrade() {
++                // Slint counts in whole milliseconds.
++                adapter.input_method.rest(&window_adapter, Instant::now().max(then));
++            }
++        });
++    }
++
++    /// A finger near the cursor soon has that. One that is held elsewhere on the text moves the
++    /// cursor and brings the loupe.
++    fn rest(&self, window_adapter: &Weak<WinitWindowAdapter>, now: Instant) {
++        let picks_up = self.touches.borrow_mut().picks_up_cursor(now);
++        if let Some((id, (x, y), landed)) = picks_up
++            && let Some(view) = self.view()
++        {
++            let landed = (LogicalPoint::new(x, y), landed);
++            let from = Some(view.document().cursor);
++            self.grip.replace(Some(view.grip_cursor(id, landed, from)));
++        }
++        let held =
++            self.grip.borrow_mut().take_if(|grip| grip.in_window && now - grip.landed.1 >= HOLD);
++        if let Some(mut grip) = held {
++            self.take_from_window(window_adapter, &mut grip);
++            self.grip.replace(Some(grip));
++        }
++        if !self.touches.borrow_mut().begins_to_hold(now) {
++            return;
++        }
++        self.change(|| {
++            self.begin();
++            if let Some(adapter) = window_adapter.upgrade() {
++                WindowInner::from_pub(adapter.window()).finger_is_held();
++            }
++        });
++        if let Some(view) = self.view() {
++            view.follow_finger();
++        }
++    }
++
++    /// The finger that is down has pressed a text, which may only get the focus as it lifts.
++    pub(crate) fn text_pressed(&self, window_adapter: &Weak<WinitWindowAdapter>) {
++        self.touches.borrow_mut().presses_text();
++        // Something that scrolls has kept the press of a quick tap until now.
++        if self.finger_lifts.get() {
++            self.end_composition();
++        }
++        // Something that scrolls may have held the press back for longer than that.
++        let picks_up_at = self.touches.borrow().picks_up_at();
++        if let Some(then) = picks_up_at {
++            self.rest_until(&self.pick_up_due, window_adapter, then);
++        }
++    }
++
++    /// The focus is about to leave the text input. Once it has, what the keyboard still holds back
++    /// for the last word would come too late.
++    pub(crate) fn text_is_left(&self) {
++        if let Some(view) = self.view().filter(|view| view.isFirstResponder()) {
++            // The application may have changed the text just now.
++            view.read_text_input();
++            view.change(false, || self.end_composition());
++        }
++    }
++
++    /// After each frame, as the text may have moved in it.
++    pub(crate) fn follow_text(&self) {
++        if let Some(view) = self.view() {
++            view.follow_selection();
++            view.follow_menu();
++        }
++    }
++}
++
++/// What a text input shows. The text being composed, which UIKit calls marked, is in it. All
++/// places are in UTF-16, as UIKit counts.
++struct Document {
++    text: String,
++    string: Retained<NSString>,
++    cursor: usize,
++    anchor: usize,
++    marked: Option<Range<usize>>,
++}
++
++impl PartialEq for Document {
++    fn eq(&self, other: &Self) -> bool {
++        self.has_text_of(other) && self.selection() == other.selection()
++    }
++}
++
++impl Document {
++    /// From a text and places in it as Slint has them. `composing` is the text being composed at
++    /// the cursor, and what is selected in that.
++    fn new(text: &str, cursor: usize, anchor: usize, composing: (&str, Range<usize>)) -> Self {
++        let (marked, selected) = composing;
++        let text = [&text[..cursor], marked, &text[cursor..]].concat();
++        let (marked, anchor, cursor) = if marked.is_empty() {
++            (None, anchor, cursor)
++        } else {
++            let marked = cursor..cursor + marked.len();
++            (Some(marked), cursor + selected.start, cursor + selected.end)
++        };
++        let [cursor, anchor] = [cursor, anchor].map(|at| byte_offset_to_utf16_offset(&text, at));
++        let marked = marked.map(|marked| {
++            byte_offset_to_utf16_offset(&text, marked.start)
++                ..byte_offset_to_utf16_offset(&text, marked.end)
++        });
++        Self { string: NSString::from_str(&text), text, cursor, anchor, marked }
++    }
++
++    fn len(&self) -> usize {
++        self.string.length()
++    }
++
++    fn selection(&self) -> Range<usize> {
++        self.cursor.min(self.anchor)..self.cursor.max(self.anchor)
++    }
++
++    /// What is being composed, as it goes into the text.
++    fn composed(&self) -> Option<String> {
++        self.marked.as_ref().map(|marked| self.part(marked).replace(BETWEEN_SYLLABLES, ""))
++    }
++
++    /// Where a place is once the composition has ended.
++    fn after_composition(&self, offset: usize) -> usize {
++        let Some(marked) = &self.marked else { return offset };
++        let before = marked.start..offset.clamp(marked.start, marked.end);
++        offset - self.part(&before).matches(BETWEEN_SYLLABLES).count()
++    }
++
++    fn has_text_of(&self, other: &Self) -> bool {
++        self.text == other.text && self.marked == other.marked
++    }
++
++    fn byte_offset(&self, offset: usize) -> usize {
++        utf16_offset_to_byte_offset_clamped(&self.text, offset)
++    }
++
++    fn part(&self, range: &Range<usize>) -> &str {
++        &self.text[self.byte_offset(range.start)..self.byte_offset(range.end)]
++    }
++
++    fn text_before(&self, offset: usize) -> &str {
++        self.part(&(0..offset))
++    }
++
++    /// Like [`Self::part`] for UIKit, which asks so often that this doesn't count from the start.
++    fn string_in(&self, range: &Range<usize>) -> Retained<NSString> {
++        let [start, end] = [range.start, range.end].map(|at| at.min(self.len()));
++        self.string.substringWithRange(NSRange::new(start, end - start))
++    }
++
++    /// This one with something else in a range, and the cursor after that.
++    fn with(&self, range: &Range<usize>, text: &str) -> Self {
++        let (start, end) = (self.byte_offset(range.start), self.byte_offset(range.end));
++        let cursor = start + text.len();
++        let text = [&self.text[..start], text, &self.text[end..]].concat();
++        Self::new(&text, cursor, cursor, ("", 0..0))
++    }
++
++    /// The nearest place in a direction that isn't inside of a letter, such as an emoji.
++    fn between_letters(&self, offset: usize, forward: bool) -> usize {
++        if offset >= self.len() {
++            return self.len();
++        }
++        let letter = self.string.rangeOfComposedCharacterSequenceAtIndex(offset);
++        if forward && letter.location != offset {
++            letter.location + letter.length
++        } else {
++            letter.location
++        }
++    }
++
++    /// The place so many letters further on, or the end of the text before that.
++    fn letters_from(&self, offset: usize, count: NSInteger) -> usize {
++        let mut offset = offset.min(self.len());
++        for _ in 0..count.unsigned_abs() {
++            offset = match count > 0 {
++                true if offset < self.len() => self.between_letters(offset + 1, true),
++                false if offset > 0 => self.between_letters(offset - 1, false),
++                _ => break,
++            };
++        }
++        offset
++    }
++}
++
++fn middle(line: NSRect) -> f64 {
++    line.origin.y + line.size.height / 2.
++}
++
++/// Whether two places are in the same line, going by the cursor there. It can be higher at one.
++fn is_same_line(one: NSRect, other: NSRect) -> bool {
++    let has_middle_of = |line: NSRect, other: NSRect| {
++        (line.origin.y..line.origin.y + line.size.height).contains(&middle(other))
++    };
++    has_middle_of(one, other) || has_middle_of(other, one)
++}
++
++/// The text of a string. Half a surrogate pair, which UTF-8 doesn't have, is replaced.
++fn text_of(string: &NSString) -> String {
++    let units: Vec<u16> = (0..string.length()).map(|at| string.characterAtIndex(at)).collect();
++    String::from_utf16_lossy(&units)
++}
++
++define_class!(
++    #[unsafe(super = UITextPosition)]
++    #[thread_kind = MainThreadOnly]
++    #[name = "SlintTextPosition"]
++    #[ivars = usize]
++    struct TextPosition;
++);
++
++impl TextPosition {
++    fn at(offset: usize, mtm: MainThreadMarker) -> Retained<UITextPosition> {
++        let this = Self::alloc(mtm).set_ivars(offset);
++        let this: Retained<Self> = unsafe { msg_send![super(this), init] };
++        this.into_super()
++    }
++}
++
++/// The offset of a place in the text. UIKit has been seen to hand out plain ones of its own, as
++/// when a Japanese keyboard comes up.
++fn offset_of(position: &UITextPosition) -> Option<usize> {
++    position.downcast_ref::<TextPosition>().map(|position| *position.ivars())
++}
++
++define_class!(
++    #[unsafe(super = UITextRange)]
++    #[thread_kind = MainThreadOnly]
++    #[name = "SlintTextRange"]
++    #[ivars = Range<usize>]
++    struct TextRange;
++
++    impl TextRange {
++        #[unsafe(method_id(start))]
++        fn start(&self) -> Retained<UITextPosition> {
++            TextPosition::at(self.ivars().start, self.mtm())
++        }
++
++        #[unsafe(method_id(end))]
++        fn end(&self) -> Retained<UITextPosition> {
++            TextPosition::at(self.ivars().end, self.mtm())
++        }
++
++        #[unsafe(method(isEmpty))]
++        fn is_empty(&self) -> bool {
++            self.ivars().is_empty()
++        }
++    }
++);
++
++impl TextRange {
++    /// The range between two places, whichever comes first.
++    fn between(one: usize, other: usize, mtm: MainThreadMarker) -> Retained<UITextRange> {
++        let this = Self::alloc(mtm).set_ivars(one.min(other)..one.max(other));
++        let this: Retained<Self> = unsafe { msg_send![super(this), init] };
++        this.into_super()
++    }
++}
++
++fn offsets_of(range: &UITextRange) -> Option<Range<usize>> {
++    range.downcast_ref::<TextRange>().map(|range| range.ivars().clone())
++}
++
++define_class!(
++    /// UIKit's own finds words, sentences and paragraphs. Lines, left and right depend on how the
++    /// text is laid out, which a subclass has to answer for:
++    /// <https://developer.apple.com/documentation/uikit/uitextinputstringtokenizer>
++    #[unsafe(super = UITextInputStringTokenizer)]
++    #[thread_kind = MainThreadOnly]
++    #[name = "SlintTextInputTokenizer"]
++    #[ivars = WeakId<TextInputView>]
++    struct Tokenizer;
++
++    unsafe impl NSObjectProtocol for Tokenizer {}
++
++    unsafe impl UITextInputTokenizer for Tokenizer {
++        #[unsafe(method(isPosition:atBoundary:inDirection:))]
++        fn is_at_boundary(
++            &self,
++            position: &UITextPosition,
++            granularity: UITextGranularity,
++            direction: UITextDirection,
++        ) -> bool {
++            let direction = self.along_the_text(position, granularity, direction);
++            // Forward, that is the end of the line which the letter before is on.
++            match self.line(position, granularity, !is_forward(direction)) {
++                Some((at, line)) => at == if is_forward(direction) { line.end } else { line.start },
++                None => unsafe {
++                    msg_send![super(self), isPosition: position, atBoundary: granularity, inDirection: direction]
++                },
++            }
++        }
++
++        #[unsafe(method(isPosition:withinTextUnit:inDirection:))]
++        fn is_within(
++            &self,
++            position: &UITextPosition,
++            granularity: UITextGranularity,
++            direction: UITextDirection,
++        ) -> bool {
++            let direction = self.along_the_text(position, granularity, direction);
++            match self.line(position, granularity, is_forward(direction)) {
++                Some((at, line)) => goes_on(at, &line, direction),
++                None => unsafe {
++                    msg_send![super(self), isPosition: position, withinTextUnit: granularity, inDirection: direction]
++                },
++            }
++        }
++
++        #[unsafe(method_id(positionFromPosition:toBoundary:inDirection:))]
++        fn to_boundary(
++            &self,
++            position: &UITextPosition,
++            granularity: UITextGranularity,
++            direction: UITextDirection,
++        ) -> Option<Retained<UITextPosition>> {
++            let direction = self.along_the_text(position, granularity, direction);
++            // At the end of a line that is this place again, as in UIKit's own text views. Command
++            // and an arrow key stay in the line by it.
++            match self.line(position, granularity, is_forward(direction)) {
++                Some((_, line)) => {
++                    let to = if is_forward(direction) { line.end } else { line.start };
++                    Some(TextPosition::at(to, self.mtm()))
++                }
++                None => unsafe {
++                    msg_send![super(self), positionFromPosition: position, toBoundary: granularity, inDirection: direction]
++                },
++            }
++        }
++
++        #[unsafe(method_id(rangeEnclosingPosition:withGranularity:inDirection:))]
++        fn range_enclosing(
++            &self,
++            position: &UITextPosition,
++            granularity: UITextGranularity,
++            direction: UITextDirection,
++        ) -> Option<Retained<UITextRange>> {
++            let direction = self.along_the_text(position, granularity, direction);
++            match self.line(position, granularity, is_forward(direction)) {
++                Some((at, line)) => goes_on(at, &line, direction)
++                    .then(|| TextRange::between(line.start, line.end, self.mtm())),
++                None => unsafe {
++                    msg_send![super(self), rangeEnclosingPosition: position, withGranularity: granularity, inDirection: direction]
++                },
++            }
++        }
++    }
++);
++
++fn is_forward(direction: UITextDirection) -> bool {
++    direction == UITextStorageDirection::Forward.0
++}
++
++/// Whether a line goes on in a direction. At its end it doesn't, so UIKit finds no line there: it
++/// underlines a corrected word line by line until there is none, which froze iOS 18.
++/// <https://developer.apple.com/documentation/uikit/uitextinputtokenizer/rangeenclosingposition(_:with:indirection:)>
++fn goes_on(at: usize, line: &Range<usize>, direction: UITextDirection) -> bool {
++    if is_forward(direction) { at < line.end } else { at > line.start }
++}
++
++impl Tokenizer {
++    fn new(view: &TextInputView) -> Retained<Self> {
++        let this = Self::alloc(view.mtm()).set_ivars(WeakId::new(view));
++        let view: &UIResponder = view;
++        unsafe { msg_send![super(this), initWithTextInput: view] }
++    }
++
++    /// Whether left, right, up or down is forward or backward in the text. For a line that
++    /// depends on where it starts, not on the letter at the place.
++    fn along_the_text(
++        &self,
++        position: &UITextPosition,
++        granularity: UITextGranularity,
++        direction: UITextDirection,
++    ) -> UITextDirection {
++        let rtl = || {
++            let view = self.ivars().load();
++            view.zip(offset_of(position)).is_some_and(|(view, at)| {
++                match granularity == UITextGranularity::Line {
++                    true => view.starts_at_the_right(at),
++                    false => view.is_rtl_at(at),
++                }
++            })
++        };
++        let forward = match UITextLayoutDirection(direction) {
++            UITextLayoutDirection::Left => rtl(),
++            UITextLayoutDirection::Right => !rtl(),
++            UITextLayoutDirection::Up => false,
++            UITextLayoutDirection::Down => true,
++            _ => return direction,
++        };
++        match forward {
++            true => UITextStorageDirection::Forward.0,
++            false => UITextStorageDirection::Backward.0,
++        }
++    }
++
++    /// The offset of a place and the line with the letter after or before it, if UIKit asks for
++    /// lines.
++    fn line(
++        &self,
++        position: &UITextPosition,
++        granularity: UITextGranularity,
++        after: bool,
++    ) -> Option<(usize, Range<usize>)> {
++        if granularity != UITextGranularity::Line {
++            return None;
++        }
++        let at = offset_of(position)?;
++        let beside = if after {
++            TextCursorAffinity::NextCharacter
++        } else {
++            TextCursorAffinity::PreviousCharacter
++        };
++        Some((at, self.ivars().load()?.line_at(at, beside)?))
++    }
++}
++
++/// A change that UIKit hasn't heard of.
++struct Untold {
++    /// What it takes the text for.
++    known: Rc<Document>,
++    of_text: bool,
++}
++
++struct TextInputViewIvars {
++    window_adapter: Weak<WinitWindowAdapter>,
++    client: ItemWeak,
++    touches: Rc<RefCell<Touches<ItemWeak>>>,
++    document: RefCell<Rc<Document>>,
++    /// What is selected in the text being composed, in bytes. Slint keeps that to itself.
++    selected_in_marked: Cell<(usize, usize)>,
++    input_type: Cell<InputType>,
++    hints: RefCell<InputMethodHints>,
++    input_delegate: RefCell<WeakId<ProtocolObject<dyn UITextInputDelegate>>>,
++    tokenizer: OnceCell<Retained<Tokenizer>>,
++    /// While UIKit changes the text itself, or has been told that it changes.
++    edits: Cell<bool>,
++    /// A change that UIKit is still to be told of.
++    untold: RefCell<Option<Untold>>,
++    /// While UIKit hears of a change that is made already, and still sees the text before that.
++    is_past: Cell<bool>,
++    /// Whether the text input has another view now, or will get one with the focus.
++    is_left: Cell<bool>,
++    /// Runs until the bubble at a word that the keyboard has corrected has faded.
++    bubble_fades: Timer,
++    menu: OnceCell<Retained<UIEditMenuInteraction>>,
++    /// Runs until the menu is shown.
++    menu_due: Timer,
++    /// Where the menu points to, once it was asked for and until it goes.
++    menu_target: Cell<Option<NSRect>>,
++    handles: OnceCell<Retained<UITextSelectionDisplayInteraction>>,
++    /// Where the handles are.
++    ends: Cell<Option<Ends>>,
++    loupe: RefCell<Option<Retained<UITextLoupeSession>>>,
++}
++
++define_class!(
++    #[unsafe(super = UIView)]
++    #[thread_kind = MainThreadOnly]
++    #[name = "SlintTextInputView"]
++    #[ivars = TextInputViewIvars]
++    struct TextInputView;
++
++    impl TextInputView {
++        #[unsafe(method(canBecomeFirstResponder))]
++        fn can_become_first_responder(&self) -> bool {
++            self.with_text_input(|_, _, _| ()).is_some()
++        }
++
++        /// A view that is turned off as a whole wouldn't get what is typed either.
++        #[unsafe(method(pointInside:withEvent:))]
++        fn point_inside(&self, _point: NSPoint, _event: Option<&UIEvent>) -> bool {
++            false
++        }
++
++        /// Screen readers have the text input from AccessKit, and would find it twice.
++        #[unsafe(method(accessibilityElementsHidden))]
++        fn accessibility_elements_hidden(&self) -> bool {
++            true
++        }
++
++        #[unsafe(method(canPerformAction:withSender:))]
++        fn can_perform_action(&self, action: Sel, sender: Option<&AnyObject>) -> bool {
++            self.can_perform(action).unwrap_or_else(|| unsafe {
++                msg_send![super(self), canPerformAction: action, withSender: sender]
++            })
++        }
++
++        #[unsafe(method(cut:))]
++        fn cut(&self, _sender: Option<&AnyObject>) {
++            self.press_with_control("x", false);
++        }
++
++        #[unsafe(method(copy:))]
++        fn copy(&self, _sender: Option<&AnyObject>) {
++            self.press_with_control("c", false);
++        }
++
++        #[unsafe(method(paste:))]
++        fn paste(&self, _sender: Option<&AnyObject>) {
++            self.press_with_control("v", false);
++        }
++
++        #[unsafe(method(pasteAndMatchStyle:))]
++        fn paste_and_match_style(&self, _sender: Option<&AnyObject>) {
++            self.press_with_control("v", true);
++        }
++
++        #[unsafe(method(select:))]
++        fn select_at_cursor(&self, _sender: Option<&AnyObject>) {
++            self.select_word();
++        }
++
++        #[unsafe(method(selectAll:))]
++        fn select_all(&self, _sender: Option<&AnyObject>) {
++            self.select_everything();
++        }
++    }
++
++    unsafe impl NSObjectProtocol for TextInputView {}
++
++    unsafe impl UIEditMenuInteractionDelegate for TextInputView {
++        #[unsafe(method_id(editMenuInteraction:menuForConfiguration:suggestedActions:))]
++        fn menu_for(
++            &self,
++            _menu: &UIEditMenuInteraction,
++            _configuration: &UIEditMenuConfiguration,
++            suggested: &NSArray<UIMenuElement>,
++        ) -> Option<Retained<UIMenu>> {
++            self.menu_with_plain_paste(suggested)
++        }
++
++        #[unsafe(method(editMenuInteraction:targetRectForConfiguration:))]
++        fn menu_target_rect(
++            &self,
++            _menu: &UIEditMenuInteraction,
++            _configuration: &UIEditMenuConfiguration,
++        ) -> NSRect {
++            self.shown_menu_target()
++        }
++
++        #[unsafe(method(editMenuInteraction:willPresentMenuForConfiguration:animator:))]
++        fn will_present_menu(
++            &self,
++            _menu: &UIEditMenuInteraction,
++            _configuration: &UIEditMenuConfiguration,
++            _animator: &ProtocolObject<dyn UIEditMenuInteractionAnimating>,
++        ) {
++            self.menu_comes();
++        }
++
++        #[unsafe(method(editMenuInteraction:willDismissMenuForConfiguration:animator:))]
++        fn will_dismiss_menu(
++            &self,
++            _menu: &UIEditMenuInteraction,
++            _configuration: &UIEditMenuConfiguration,
++            _animator: &ProtocolObject<dyn UIEditMenuInteractionAnimating>,
++        ) {
++            self.menu_goes();
++        }
++    }
++
++    unsafe impl UITextSelectionDisplayInteractionDelegate for TextInputView {}
++
++    unsafe impl UITextInputTraits for TextInputView {
++        #[unsafe(method(autocapitalizationType))]
++        fn autocapitalization_type(&self) -> UITextAutocapitalizationType {
++            match self.ivars().hints.borrow().capitalization {
++                CapitalizationMode::Sentences => UITextAutocapitalizationType::Sentences,
++                CapitalizationMode::Words => UITextAutocapitalizationType::Words,
++                CapitalizationMode::Characters => UITextAutocapitalizationType::AllCharacters,
++                _ => UITextAutocapitalizationType::None,
++            }
++        }
++
++        #[unsafe(method(autocorrectionType))]
++        fn autocorrection_type(&self) -> UITextAutocorrectionType {
++            match self.corrects() {
++                true => UITextAutocorrectionType::Default,
++                false => UITextAutocorrectionType::No,
++            }
++        }
++
++        #[unsafe(method(spellCheckingType))]
++        fn spell_checking_type(&self) -> UITextSpellCheckingType {
++            match self.corrects() {
++                true => UITextSpellCheckingType::Default,
++                false => UITextSpellCheckingType::No,
++            }
++        }
++
++        #[unsafe(method(smartQuotesType))]
++        fn smart_quotes_type(&self) -> UITextSmartQuotesType {
++            match self.corrects() {
++                true => UITextSmartQuotesType::Default,
++                false => UITextSmartQuotesType::No,
++            }
++        }
++
++        #[unsafe(method(smartDashesType))]
++        fn smart_dashes_type(&self) -> UITextSmartDashesType {
++            match self.corrects() {
++                true => UITextSmartDashesType::Default,
++                false => UITextSmartDashesType::No,
++            }
++        }
++
++        #[unsafe(method(smartInsertDeleteType))]
++        fn smart_insert_delete_type(&self) -> UITextSmartInsertDeleteType {
++            match self.corrects() {
++                true => UITextSmartInsertDeleteType::Default,
++                false => UITextSmartInsertDeleteType::No,
++            }
++        }
++
++        /// UIKit marks what it predicts, which would look like a text being composed.
++        #[unsafe(method(inlinePredictionType))]
++        fn inline_prediction_type(&self) -> UITextInlinePredictionType {
++            UITextInlinePredictionType::No
++        }
++
++        #[unsafe(method(keyboardType))]
++        fn keyboard_type(&self) -> UIKeyboardType {
++            match self.ivars().input_type.get() {
++                InputType::Number => UIKeyboardType::ASCIICapableNumberPad,
++                // The pad for decimal numbers has no minus.
++                InputType::Decimal => UIKeyboardType::NumbersAndPunctuation,
++                _ => UIKeyboardType::Default,
++            }
++        }
++
++        #[unsafe(method(returnKeyType))]
++        fn return_key_type(&self) -> UIReturnKeyType {
++            match self.ivars().input_type.get() {
++                InputType::Search => UIReturnKeyType::Search,
++                _ => UIReturnKeyType::Default,
++            }
++        }
++
++        #[unsafe(method(isSecureTextEntry))]
++        fn is_secure_text_entry(&self) -> bool {
++            self.ivars().input_type.get() == InputType::Password
++        }
++    }
++
++    unsafe impl UIKeyInput for TextInputView {
++        #[unsafe(method(hasText))]
++        fn has_text(&self) -> bool {
++            self.document().len() > 0
++        }
++
++        #[unsafe(method(insertText:))]
++        fn insert_text(&self, text: &NSString) {
++            let text = text_of(text);
++            let document = self.document();
++            // The keyboard also inserts nothing after the cursor has moved. That deletes nothing.
++            if text.is_empty() && document.marked.is_none() {
++                return;
++            }
++            // The next letter takes the bubble at the word before away.
++            if text.contains(char::is_alphanumeric) {
++                self.ivars().bubble_fades.stop();
++            }
++            let replaced = document.marked.clone().unwrap_or_else(|| document.selection());
++            self.edit(Some(document.with(&replaced, &text)), || {
++                let is_key = text.chars().count() == 1;
++                // Return and Tab end a composition, while a letter takes its place.
++                if is_key && text.chars().all(char::is_control) {
++                    self.commit_marked(&document);
++                } else if !is_key || document.marked.is_some() {
++                    return self.commit(&text, None);
++                }
++                self.press(&text);
++            });
++        }
++
++        #[unsafe(method(deleteBackward))]
++        fn delete_backward(&self) {
++            // As in UIKit's own fields, what is being composed goes as a whole. The keyboard
++            // composes the rest again to take a single letter of it back.
++            if self.document().marked.is_some() {
++                return self.mark("", NSRange::new(0, 0));
++            }
++            self.ivars().bubble_fades.stop();
++            self.edit(None, || self.press(&key_codes::Backspace.to_string()));
++        }
++    }
++
++    unsafe impl UITextInput for TextInputView {
++        #[unsafe(method_id(textInRange:))]
++        fn text_in_range(&self, range: &UITextRange) -> Option<Retained<NSString>> {
++            offsets_of(range).map(|range| self.document().string_in(&range))
++        }
++
++        #[unsafe(method(replaceRange:withText:))]
++        fn replace_range(&self, range: &UITextRange, text: &NSString) {
++            let Some(range) = offsets_of(range) else { return };
++            let text = text_of(text);
++            let document = self.document();
++            if document.part(&range) != text {
++                self.ivars().touches.borrow_mut().word_is_corrected(Instant::now());
++                self.take_bubble_away();
++            } else if document.marked.is_none() {
++                // The keyboard also puts a right word in its own place, which would cost that its
++                // formatting.
++                return self.select(range.end..range.end);
++            }
++            self.edit(Some(document.with(&range, &text)), || {
++                self.commit_marked(&document);
++                let [start, end] =
++                    [range.start, range.end].map(|at| document.after_composition(at));
++                self.commit(&text, Some(start..end));
++            });
++        }
++
++        #[unsafe(method_id(selectedTextRange))]
++        fn selected_text_range(&self) -> Option<Retained<UITextRange>> {
++            let selection = self.document().selection();
++            Some(TextRange::between(selection.start, selection.end, self.mtm()))
++        }
++
++        #[unsafe(method(setSelectedTextRange:))]
++        fn set_selected_text_range(&self, range: Option<&UITextRange>) {
++            if let Some(range) = range.and_then(offsets_of) {
++                self.select(range);
++            }
++        }
++
++        #[unsafe(method_id(markedTextRange))]
++        fn marked_text_range(&self) -> Option<Retained<UITextRange>> {
++            let marked = self.document().marked.clone();
++            marked.map(|marked| TextRange::between(marked.start, marked.end, self.mtm()))
++        }
++
++        #[unsafe(method_id(markedTextStyle))]
++        fn marked_text_style(&self) -> Option<Retained<NSDictionary<NSAttributedStringKey, AnyObject>>> {
++            None
++        }
++
++        #[unsafe(method(setMarkedTextStyle:))]
++        fn set_marked_text_style(&self, _style: Option<&NSDictionary<NSAttributedStringKey, AnyObject>>) {}
++
++        #[unsafe(method(setMarkedText:selectedRange:))]
++        fn set_marked_text(&self, text: Option<&NSString>, selected: NSRange) {
++            self.mark(&text.map(text_of).unwrap_or_default(), selected);
++        }
++
++        #[unsafe(method(setAttributedMarkedText:selectedRange:))]
++        fn set_attributed_marked_text(&self, text: Option<&NSAttributedString>, selected: NSRange) {
++            self.mark(&text.map(|text| text_of(&text.string())).unwrap_or_default(), selected);
++        }
++
++        #[unsafe(method(unmarkText))]
++        fn unmark_text(&self) {
++            self.end_composition();
++        }
++
++        #[unsafe(method_id(beginningOfDocument))]
++        fn beginning_of_document(&self) -> Retained<UITextPosition> {
++            TextPosition::at(0, self.mtm())
++        }
++
++        #[unsafe(method_id(endOfDocument))]
++        fn end_of_document(&self) -> Retained<UITextPosition> {
++            TextPosition::at(self.document().len(), self.mtm())
++        }
++
++        // UIKit also asks this and the next one about no place at all, as Compose has found:
++        // <https://github.com/JetBrains/compose-multiplatform-core/blob/jb-main/compose/ui/ui/src/iosMain/kotlin/androidx/compose/ui/window/ComposeTextInputView.ios.kt>
++        #[unsafe(method_id(textRangeFromPosition:toPosition:))]
++        fn text_range(&self, from: Option<&UITextPosition>, to: Option<&UITextPosition>) -> Option<Retained<UITextRange>> {
++            from.and_then(offset_of)
++                .zip(to.and_then(offset_of))
++                .map(|(from, to)| TextRange::between(from, to, self.mtm()))
++        }
++
++        #[unsafe(method_id(positionFromPosition:offset:))]
++        fn position_from_offset(&self, position: Option<&UITextPosition>, offset: NSInteger) -> Option<Retained<UITextPosition>> {
++            position
++                .and_then(offset_of)
++                .and_then(|from| from.checked_add_signed(offset))
++                .filter(|to| *to <= self.document().len())
++                .map(|to| TextPosition::at(to, self.mtm()))
++        }
++
++        // Past the ends of the text that is the end, as in UIKit's own text views.
++        #[unsafe(method_id(positionFromPosition:inDirection:offset:))]
++        fn position_in_direction(
++            &self,
++            position: &UITextPosition,
++            direction: UITextLayoutDirection,
++            offset: NSInteger,
++        ) -> Option<Retained<UITextPosition>> {
++            let to = offset_of(position).and_then(|from| match direction {
++                UITextLayoutDirection::Left => Some(self.letters_to_the_right(from, -offset)),
++                UITextLayoutDirection::Right => Some(self.letters_to_the_right(from, offset)),
++                UITextLayoutDirection::Up => self.lines_down(from, -offset),
++                _ => self.lines_down(from, offset),
++            });
++            to.map(|to| TextPosition::at(to, self.mtm()))
++        }
++
++        #[unsafe(method(comparePosition:toPosition:))]
++        fn compare_position(&self, position: Option<&UITextPosition>, other: Option<&UITextPosition>) -> NSComparisonResult {
++            position.and_then(offset_of).cmp(&other.and_then(offset_of)).into()
++        }
++
++        #[unsafe(method(offsetFromPosition:toPosition:))]
++        fn offset_from_position(&self, from: &UITextPosition, to: &UITextPosition) -> NSInteger {
++            match (offset_of(from), offset_of(to)) {
++                (Some(from), Some(to)) => to as NSInteger - from as NSInteger,
++                _ => 0,
++            }
++        }
++
++        #[unsafe(method_id(inputDelegate))]
++        fn input_delegate(&self) -> Option<Retained<ProtocolObject<dyn UITextInputDelegate>>> {
++            self.ivars().input_delegate.borrow().load()
++        }
++
++        #[unsafe(method(setInputDelegate:))]
++        fn set_input_delegate(&self, delegate: Option<&ProtocolObject<dyn UITextInputDelegate>>) {
++            self.ivars().input_delegate.replace(delegate.map(WeakId::new).unwrap_or_default());
++        }
++
++        #[unsafe(method_id(tokenizer))]
++        fn tokenizer(&self) -> Retained<ProtocolObject<dyn UITextInputTokenizer>> {
++            let tokenizer = self.ivars().tokenizer.get_or_init(|| Tokenizer::new(self));
++            ProtocolObject::from_retained(tokenizer.clone())
++        }
++
++        #[unsafe(method_id(positionWithinRange:farthestInDirection:))]
++        fn farthest_position(&self, range: &UITextRange, direction: UITextLayoutDirection) -> Option<Retained<UITextPosition>> {
++            offsets_of(range).map(|range| {
++                let backward = self.is_backward(range.start, direction);
++                TextPosition::at(if backward { range.start } else { range.end }, self.mtm())
++            })
++        }
++
++        #[unsafe(method_id(characterRangeByExtendingPosition:inDirection:))]
++        fn extended_position(&self, position: &UITextPosition, direction: UITextLayoutDirection) -> Option<Retained<UITextRange>> {
++            offset_of(position).map(|from| {
++                let count = if self.is_backward(from, direction) { -1 } else { 1 };
++                TextRange::between(from, self.document().letters_from(from, count), self.mtm())
++            })
++        }
++
++        #[unsafe(method(baseWritingDirectionForPosition:inDirection:))]
++        fn base_writing_direction(&self, _position: &UITextPosition, _direction: UITextStorageDirection) -> NSWritingDirection {
++            NSWritingDirection::Natural
++        }
++
++        #[unsafe(method(setBaseWritingDirection:forRange:))]
++        fn set_base_writing_direction(&self, _direction: NSWritingDirection, _range: &UITextRange) {}
++
++        #[unsafe(method(firstRectForRange:))]
++        fn first_rect(&self, range: &UITextRange) -> NSRect {
++            let Some(range) = offsets_of(range) else { return NSRect::ZERO };
++            let start = self.caret(range.start, TextCursorAffinity::NextCharacter);
++            let end = self.caret(range.end, TextCursorAffinity::PreviousCharacter);
++            let width = if start.origin.y == end.origin.y { end.origin.x - start.origin.x } else { 0. };
++            // The candidates for a composition only show beside a rectangle that isn't empty.
++            NSRect::new(
++                NSPoint::new(start.origin.x + width.min(0.), start.origin.y),
++                NSSize::new(width.abs().max(1.), start.size.height),
++            )
++        }
++
++        #[unsafe(method(caretRectForPosition:))]
++        fn caret_rect(&self, position: &UITextPosition) -> NSRect {
++            offset_of(position)
++                .map_or(NSRect::ZERO, |at| self.caret(at, TextCursorAffinity::NextCharacter))
++        }
++
++        #[unsafe(method_id(selectionRectsForRange:))]
++        fn selection_rects_for_range(&self, range: &UITextRange) -> Retained<NSArray<UITextSelectionRect>> {
++            self.selection_rects(offsets_of(range).unwrap_or_default())
++        }
++
++        #[unsafe(method_id(closestPositionToPoint:))]
++        fn closest_position(&self, point: NSPoint) -> Option<Retained<UITextPosition>> {
++            self.offset_at(point).map(|at| TextPosition::at(at, self.mtm()))
++        }
++
++        #[unsafe(method_id(closestPositionToPoint:withinRange:))]
++        fn closest_position_in_range(&self, point: NSPoint, range: &UITextRange) -> Option<Retained<UITextPosition>> {
++            self.offset_at(point)
++                .zip(offsets_of(range))
++                .map(|(at, range)| TextPosition::at(at.clamp(range.start, range.end), self.mtm()))
++        }
++
++        #[unsafe(method_id(characterRangeAtPoint:))]
++        fn character_range(&self, point: NSPoint) -> Option<Retained<UITextRange>> {
++            self.letter_at(point)
++                .map(|letter| TextRange::between(letter.start, letter.end, self.mtm()))
++        }
++    }
++);
++
++impl TextInputView {
++    fn new(
++        window_adapter: Weak<WinitWindowAdapter>,
++        client: ItemWeak,
++        touches: Rc<RefCell<Touches<ItemWeak>>>,
++        content_view: &UIView,
++    ) -> Retained<Self> {
++        let this = Self::alloc(content_view.mtm()).set_ivars(TextInputViewIvars {
++            window_adapter,
++            client,
++            touches,
++            document: RefCell::new(Rc::new(Document::new("", 0, 0, ("", 0..0)))),
++            selected_in_marked: Default::default(),
++            input_type: Cell::new(InputType::Text),
++            hints: Default::default(),
++            input_delegate: Default::default(),
++            tokenizer: Default::default(),
++            edits: Default::default(),
++            untold: Default::default(),
++            is_past: Default::default(),
++            is_left: Default::default(),
++            bubble_fades: Default::default(),
++            menu: Default::default(),
++            menu_due: Default::default(),
++            menu_target: Default::default(),
++            handles: Default::default(),
++            ends: Default::default(),
++            loupe: Default::default(),
++        });
++        let this: Retained<Self> =
++            unsafe { msg_send![super(this), initWithFrame: content_view.bounds()] };
++        this.setAutoresizingMask(
++            UIViewAutoresizing::FlexibleWidth | UIViewAutoresizing::FlexibleHeight,
++        );
++        content_view.addSubview(&this);
++        this
++    }
++
++    /// The text input has lost the focus, or the view gives way to that of another one.
++    fn leave(&self) {
++        self.ivars().is_left.set(true);
++        // UIKit may not say any more that the menu of a view without a window went.
++        if self.ivars().menu_target.get().is_some() {
++            self.hide_menu();
++            self.menu_goes();
++        }
++        self.ivars().menu_due.stop();
++        self.hide_loupe();
++        self.removeFromSuperview();
++    }
++
++    fn document(&self) -> Rc<Document> {
++        self.ivars().document.borrow().clone()
++    }
++
++    /// Runs `f` with the text input of this view, while text can be written in it.
++    fn with_text_input<R>(
++        &self,
++        f: impl FnOnce(Pin<&TextInput>, &ItemRc, &Rc<dyn WindowAdapter>) -> R,
++    ) -> Option<R> {
++        if self.ivars().is_past.get() || self.ivars().is_left.get() {
++            return None;
++        }
++        let adapter = self.ivars().window_adapter.upgrade()?;
++        let item = self.ivars().client.upgrade()?;
++        let text_input = item.downcast::<TextInput>()?;
++        let text_input = text_input.as_pin_ref();
++        if !text_input.has_focus() || text_input.read_only() {
++            return None;
++        }
++        Some(f(text_input, &item, &WindowInner::from_pub(adapter.window()).window_adapter()))
++    }
++
++    /// Takes over what the text input shows, and tells UIKit if something else than UIKit has
++    /// changed that.
++    fn read_text_input(&self) {
++        let (start, end) = self.ivars().selected_in_marked.get();
++        let Some((document, input_type, hints)) = self.with_text_input(|input, _, _| {
++            let (text, composing) = (input.text(), input.preedit_text());
++            // They are places in what is composed next, which the text input may not have yet.
++            let selected = composing.floor_char_boundary(start)..composing.floor_char_boundary(end);
++            let (cursor, anchor) = (input.cursor_position(&text), input.anchor_position(&text));
++            let document = Document::new(&text, cursor, anchor, (&composing, selected));
++            let mut hints = input.input_method_hints();
++            // Letters that are hidden can't be corrected, and neither can digits.
++            if !matches!(input.input_type(), InputType::Text | InputType::Search) {
++                hints.capitalization = CapitalizationMode::None;
++                hints.auto_correct = false;
++            }
++            (document, input.input_type(), hints)
++        }) else {
++            return;
++        };
++
++        let last = self.ivars().document.replace(Rc::new(document));
++        let document = self.document();
++        if *document != *last {
++            self.hide_menu();
++            if !self.ivars().edits.get() && self.isFirstResponder() {
++                let of_text = !document.has_text_of(&last);
++                self.tell_later(last, of_text);
++            }
++        }
++
++        let other_type = self.ivars().input_type.replace(input_type) != input_type;
++        let other_hints = self.ivars().hints.replace(hints.clone()) != hints;
++        if (other_type || other_hints) && self.isFirstResponder() {
++            self.reloadInputViews();
++        }
++    }
++
++    /// Has something else than UIKit change the selection, or also the text, and tells UIKit. It has
++    /// to hear of that before, as the keyboard then does what it still holds back for the word at
++    /// the cursor, such as a correction.
++    fn change(&self, of_text: bool, change: impl FnOnce()) {
++        if self.ivars().edits.get() {
++            return change();
++        }
++        self.tell();
++        // The application may take the focus away and this view with it.
++        let this = self.retain();
++        this.tell_delegate(of_text, false);
++        let known = this.document();
++        this.ivars().edits.set(true);
++        change();
++        this.read_text_input();
++        this.ivars().edits.set(false);
++        this.tell_delegate(of_text, true);
++        // A tap can also end a composition, or press a button that changes the text.
++        if !of_text && !this.document().has_text_of(&known) {
++            this.tell_later(known, true);
++        }
++    }
++
++    fn tell_delegate(&self, of_text: bool, is_done: bool) {
++        let Some(delegate) = self.ivars().input_delegate.borrow().load() else { return };
++        let this: &ProtocolObject<dyn UITextInput> = ProtocolObject::from_ref(self);
++        if is_done {
++            delegate.selectionDidChange(Some(this));
++            if of_text {
++                delegate.textDidChange(Some(this));
++            }
++        } else {
++            if of_text {
++                delegate.textWillChange(Some(this));
++            }
++            delegate.selectionWillChange(Some(this));
++        }
++    }
++
++    /// Tells UIKit of a change that the application has made, once the window is done with that, as
++    /// UIKit asks for places in the text right away. Until then it takes the text for `known`.
++    fn tell_later(&self, known: Rc<Document>, of_text: bool) {
++        if let Some(untold) = &mut *self.ivars().untold.borrow_mut() {
++            untold.of_text |= of_text;
++            return;
++        }
++        let Some(adapter) = self.ivars().window_adapter.upgrade() else { return };
++        self.ivars().untold.replace(Some(Untold { known, of_text }));
++        let this = self.retain();
++        WindowInner::from_pub(adapter.window())
++            .context()
++            .single_shot(Default::default(), move || this.tell());
++    }
++
++    /// Tells UIKit of a change that is made already.
++    fn tell(&self) {
++        let Some(Untold { known, of_text }) = self.ivars().untold.take() else { return };
++        // What the keyboard holds back for the text as it was comes too late.
++        let document = self.ivars().document.replace(known);
++        self.ivars().is_past.set(true);
++        self.tell_delegate(of_text, false);
++        self.ivars().is_past.set(false);
++        self.ivars().document.replace(document);
++        self.tell_delegate(of_text, true);
++    }
++
++    /// Hands on a change that UIKit makes. If the text input made something else of it than
++    /// `expected`, as the application may have, UIKit is told.
++    fn edit(&self, expected: Option<Document>, change: impl FnOnce()) {
++        if self.with_text_input(|_, _, _| ()).is_none() {
++            return;
++        }
++        // The application may take the focus away and this view with it.
++        let this = self.retain();
++        let edits = this.ivars().edits.replace(true);
++        change();
++        this.read_text_input();
++        this.ivars().edits.set(edits);
++        if let Some(expected) = expected.filter(|expected| *expected != *this.document()) {
++            this.tell_later(Rc::new(expected), true);
++        }
++    }
++
++    fn dispatch(&self, event: InternalKeyEvent) {
++        if let Some(adapter) = self.ivars().window_adapter.upgrade() {
++            adapter.window().dispatch_event(i_slint_core::platform::WindowEvent::internal(event));
++        }
++    }
++
++    fn key(&self, text: &str, event_type: KeyEventType) {
++        let mut key_event = KeyEvent::default();
++        key_event.text = text.into();
++        self.dispatch(InternalKeyEvent { event_type, key_event, ..Default::default() });
++    }
++
++    /// Types a letter as a key does.
++    fn press(&self, text: &str) {
++        self.key(text, KeyEventType::KeyPressed);
++        self.key(text, KeyEventType::KeyReleased);
++    }
++
++    /// Puts a text in place of the composition or the selection, or else of a range.
++    fn commit(&self, text: &str, range: Option<Range<usize>>) {
++        let mut key_event = KeyEvent::default();
++        key_event.text = text.into();
++        self.dispatch(InternalKeyEvent {
++            event_type: KeyEventType::CommitComposition,
++            key_event,
++            replacement_range: range.and_then(|range| self.bytes_from_cursor(range)),
++            ..Default::default()
++        });
++    }
++
++    /// Ends a composition with the text as it is.
++    fn commit_marked(&self, document: &Document) {
++        if let Some(composed) = document.composed() {
++            self.commit(&composed, None);
++        }
++    }
++
++    /// Like [`Self::commit_marked`]. As in UIKit's own fields, the cursor stays where it was in what
++    /// was composed.
++    fn end_composition(&self) {
++        let document = self.document();
++        let cursor = document.selection().start;
++        self.edit(None, || {
++            self.commit_marked(&document);
++            if document.marked.as_ref().is_some_and(|marked| cursor < marked.end) {
++                self.read_text_input();
++                let cursor = document.after_composition(cursor);
++                self.select_between(cursor, cursor);
++            }
++        });
++    }
++
++    /// Composes a text, in place of the one so far or else of the selection.
++    fn mark(&self, text: &str, selected: NSRange) {
++        let document = self.document();
++        if text.is_empty() && document.marked.is_none() {
++            return;
++        }
++        self.ivars().bubble_fades.stop();
++        let [start, end] = [selected.location, selected.location.saturating_add(selected.length)]
++            .map(|offset| utf16_offset_to_byte_offset_clamped(text, offset));
++        // Slint itself would leave the selection until the composition is done.
++        let selection = Some(document.selection())
++            .filter(|selection| document.marked.is_none() && !selection.is_empty());
++        self.edit(None, || {
++            self.ivars().selected_in_marked.set((start, end));
++            self.dispatch(InternalKeyEvent {
++                event_type: KeyEventType::UpdateComposition,
++                preedit_text: text.into(),
++                preedit_selection: Some(start as i32..end as i32),
++                replacement_range: selection
++                    .and_then(|selection| self.bytes_from_cursor(selection)),
++                ..Default::default()
++            });
++        });
++    }
++
++    /// A range as Slint takes it, in bytes from the cursor.
++    fn bytes_from_cursor(&self, range: Range<usize>) -> Option<Range<i32>> {
++        self.with_text_input(|input, _, _| {
++            let text = input.text();
++            let cursor = input.cursor_position(&text) as i32;
++            let from_cursor = |at| utf16_offset_to_byte_offset_clamped(&text, at) as i32 - cursor;
++            from_cursor(range.start)..from_cursor(range.end)
++        })
++    }
++
++    fn select(&self, range: Range<usize>) {
++        let document = self.document();
++        if range == document.selection() {
++            return;
++        }
++        if let Some(marked) = &document.marked
++            && marked.start <= range.start
++            && range.end <= marked.end
++        {
++            let selected = NSRange::new(range.start - marked.start, range.end - range.start);
++            return self.mark(document.part(marked), selected);
++        }
++        // The end that stays is the one the selection began at.
++        match range.end == document.anchor {
++            true => self.select_between(range.end, range.start),
++            false => self.select_between(range.start, range.end),
++        }
++    }
++
++    fn select_between(&self, anchor: usize, cursor: usize) {
++        let document = self.document();
++        self.edit(None, || {
++            self.commit_marked(&document);
++            self.with_text_input(|input, item, window_adapter| {
++                let text = input.text();
++                let [anchor, cursor] = [anchor, cursor]
++                    .map(|offset| document.after_composition(offset))
++                    .map(|offset| utf16_offset_to_byte_offset_clamped(&text, offset) as i32);
++                input.set_selection_offsets(window_adapter, item, anchor, cursor);
++            });
++        });
++    }
++
++    /// Takes away the bubble that iOS shows at a word before it corrects that. Once it has faded, iOS
++    /// leaves it over the word, where nobody sees it and every finger lands on it, until UIKit hears
++    /// of another change.
++    fn take_bubble_away(&self) {
++        let this = WeakId::new(self);
++        self.ivars().bubble_fades.start(TimerMode::SingleShot, BUBBLE_FADES, move || {
++            let Some(this) = this.load() else { return };
++            // It may end a dictation.
++            let language = this.textInputMode().and_then(|mode| mode.primaryLanguage());
++            if language.is_none_or(|language| text_of(&language) != "dictation") {
++                this.change(true, || {});
++            }
++        });
++    }
++
++    fn corrects(&self) -> bool {
++        self.ivars().hints.borrow().auto_correct
++    }
++
++    /// How many of UIKit's points a logical pixel of the window has. The window's scale is that of
++    /// the view around this one. A view that draws nothing itself has a scale of 1.
++    fn points(&self, window_adapter: &Rc<dyn WindowAdapter>) -> f64 {
++        let scale = self.superview().map_or(1., |view| view.contentScaleFactor());
++        f64::from(window_adapter.window().scale_factor()) / scale
++    }
++
++    /// A place in the window as one in this view.
++    fn point(&self, position: LogicalPoint) -> NSPoint {
++        let points = self.with_text_input(|_, _, adapter| self.points(adapter)).unwrap_or(1.);
++        NSPoint::new(f64::from(position.x) * points, f64::from(position.y) * points)
++    }
++
++    /// The part of this view that the text shows in, unless something else is open over it.
++    fn visible_part(&self) -> Option<NSRect> {
++        self.with_text_input(|_, item, window_adapter| {
++            // Such as the suggestions for a word that isn't spelled right. A text can also be in
++            // what is open itself.
++            if let Some(open) =
++                WindowInner::from_pub(window_adapter.window()).active_popups().last()
++            {
++                let parent =
++                    |item: &ItemRc| item.parent_item(ParentItemTraversalMode::StopAtPopups);
++                let root = std::iter::successors(Some(item.clone()), parent).last()?;
++                if !root.is_root_item_of(&open.component) {
++                    return None;
++                }
++            }
++            // One that nothing clips has no end of its own.
++            let clip = item.clip_rect_in_native_window();
++            let (points, size) = (self.points(window_adapter), self.bounds().size);
++            let within = |at: f32, end: f64| (f64::from(at) * points).clamp(0., end.max(0.));
++            let (x, y) = (within(clip.min_x(), size.width), within(clip.min_y(), size.height));
++            Some(NSRect::new(
++                NSPoint::new(x, y),
++                NSSize::new(
++                    within(clip.max_x(), size.width) - x,
++                    within(clip.max_y(), size.height) - y,
++                ),
++            ))
++        })?
++    }
++
++    /// Where the cursor would show at a place in the text, beside the letter after or before it.
++    fn caret(&self, offset: usize, beside: TextCursorAffinity) -> NSRect {
++        self.caret_of(|input, item, window_adapter| {
++            let at = self.document().byte_offset(offset);
++            input.shown_cursor_rect(at, beside, window_adapter, item)
++        })
++    }
++
++    /// Where the cursor shows. Where a line goes on in the next one without a space, the same place
++    /// in the text is at the end of the one and at the start of the other.
++    fn cursor_rect(&self) -> NSRect {
++        let document = self.document();
++        if document.marked.is_some() {
++            return self.caret(document.cursor, TextCursorAffinity::NextCharacter);
++        }
++        self.caret_of(|input, item, window_adapter| {
++            input.shown_cursor_and_anchor(window_adapter, item).0
++        })
++    }
++
++    fn caret_of(
++        &self,
++        caret: impl FnOnce(Pin<&TextInput>, &ItemRc, &Rc<dyn WindowAdapter>) -> LogicalRect,
++    ) -> NSRect {
++        self.with_text_input(|input, item, window_adapter| {
++            let caret = caret(input, item, window_adapter);
++            let origin =
++                item.map_to_native_window(item.geometry().origin) + caret.origin.to_vector();
++            let points = self.points(window_adapter);
++            let [x, y, width, height] = [origin.x, origin.y, caret.width(), caret.height()]
++                .map(|length| f64::from(length) * points);
++            NSRect::new(NSPoint::new(x, y), NSSize::new(width, height))
++        })
++        .unwrap_or(NSRect::ZERO)
++    }
++
++    /// The place in the text that is closest to a point of this view.
++    fn offset_at(&self, point: NSPoint) -> Option<usize> {
++        self.with_text_input(|input, item, window_adapter| {
++            let points = self.points(window_adapter);
++            let [x, y] = [point.x, point.y].map(|length| (length / points) as f32);
++            let origin = item.map_to_native_window(item.geometry().origin);
++            let position = LogicalPoint::new(x, y) - origin.to_vector();
++            let (at, _) = input.byte_offset_for_shown_position(position, window_adapter, item);
++            // The text input may have a longer text by now.
++            let text = &self.document().text;
++            byte_offset_to_utf16_offset(text, text.floor_char_boundary(at))
++        })
++    }
++
++    /// The letter that a point is on, or else the nearest one.
++    fn letter_at(&self, point: NSPoint) -> Option<Range<usize>> {
++        let at = self.offset_at(point)?;
++        let document = self.document();
++        let after = at..document.letters_from(at, 1);
++        let before = document.letters_from(at, -1)..at;
++        let letters = || [&after, &before].into_iter().filter(|letter| !letter.is_empty());
++        let is_on = |letter: &&Range<usize>| {
++            let start = self.caret(letter.start, TextCursorAffinity::NextCharacter);
++            let end = self.caret(letter.end, TextCursorAffinity::PreviousCharacter);
++            let (x, to_x) = (start.origin.x, end.origin.x);
++            is_same_line(start, end) && (x.min(to_x)..x.max(to_x)).contains(&point.x)
++        };
++        letters().find(is_on).or_else(|| letters().next()).cloned()
++    }
++
++    /// The line with the letter after or before a place, as the text is laid out.
++    fn line_at(&self, offset: usize, beside: TextCursorAffinity) -> Option<Range<usize>> {
++        self.line_through(middle(self.caret(offset, beside)))
++    }
++
++    /// The line that the text has at some height of this view.
++    fn line_through(&self, y: f64) -> Option<Range<usize>> {
++        // A field with a single one can have more of it than the window is wide.
++        const FAR: f64 = 100_000.;
++        let left = self.offset_at(NSPoint::new(-FAR, y))?;
++        let right = self.offset_at(NSPoint::new(FAR, y))?;
++        Some(left.min(right)..left.max(right))
++    }
++
++    /// A place as it is, or the one before it if the cursor would show in the line after `line`
++    /// there. That is so where a line ends that goes on in the next one.
++    fn within_line(&self, offset: usize, line: NSRect) -> usize {
++        let before = self.caret(offset, TextCursorAffinity::PreviousCharacter);
++        let after = self.caret(offset, TextCursorAffinity::NextCharacter);
++        match !is_same_line(before, after) && is_same_line(before, line) {
++            true => self.document().letters_from(offset, -1),
++            false => offset,
++        }
++    }
++
++    /// The place so many lines further down, at the same distance from the side.
++    fn lines_down(&self, offset: usize, count: NSInteger) -> Option<usize> {
++        let caret = self.caret(offset, TextCursorAffinity::NextCharacter);
++        let y = caret.origin.y + caret.size.height * (count as f64 + 0.5);
++        self.offset_at(NSPoint::new(caret.origin.x, y))
++    }
++
++    fn letters_to_the_right(&self, offset: usize, count: NSInteger) -> usize {
++        let count = if self.is_rtl_at(offset) { -count } else { count };
++        self.document().letters_from(offset, count)
++    }
++
++    /// Whether the letter after a place, or else the one before it, runs from right to left.
++    fn is_rtl_at(&self, offset: usize) -> bool {
++        let document = self.document();
++        let after = offset..document.letters_from(offset, 1);
++        let before = document.letters_from(offset, -1)..offset;
++        [after, before].into_iter().find_map(|letter| {
++            let start = self.caret(letter.start, TextCursorAffinity::NextCharacter).origin;
++            let end = self.caret(letter.end, TextCursorAffinity::PreviousCharacter).origin;
++            // The end of a line isn't, and has the next line's start behind it.
++            let is_drawn = start.y == end.y && start.x != end.x;
++            is_drawn.then_some(end.x < start.x)
++        }) == Some(true)
++    }
++
++    /// Whether the line at a place starts at its right, as in Arabic and Hebrew, whatever the
++    /// letter there is.
++    fn starts_at_the_right(&self, offset: usize) -> bool {
++        self.line_at(offset, TextCursorAffinity::PreviousCharacter).is_some_and(|line| {
++            let start = self.caret(line.start, TextCursorAffinity::NextCharacter).origin;
++            let end = self.caret(line.end, TextCursorAffinity::PreviousCharacter).origin;
++            end.x < start.x
++        })
++    }
++
++    fn is_backward(&self, offset: usize, direction: UITextLayoutDirection) -> bool {
++        match direction {
++            UITextLayoutDirection::Left => !self.is_rtl_at(offset),
++            UITextLayoutDirection::Right => self.is_rtl_at(offset),
++            _ => direction == UITextLayoutDirection::Up,
++        }
++    }
++}
+diff --git a/crates/i-slint-backend-winit/ios/text_input/edit_menu.rs b/crates/i-slint-backend-winit/ios/text_input/edit_menu.rs
+new file mode 100644
+index 000000000..8b7198ba5
+--- /dev/null
++++ b/crates/i-slint-backend-winit/ios/text_input/edit_menu.rs
+@@ -0,0 +1,319 @@
++// Copyright © SixtyFPS GmbH <info@slint.dev>
++// SPDX-License-Identifier: GPL-3.0-only OR LicenseRef-Slint-Royalty-free-2.0 OR LicenseRef-Slint-Software-3.0
++
++//! The menu that iOS offers at a text, with Cut, Copy and Paste:
++//! <https://developer.apple.com/documentation/uikit/uieditmenuinteraction>
++//!
++//! UIKit asks the view of the text for what can be done, and does it through that. When the menu
++//! comes and goes is decided here, by the rules in [`super::touches`].
++
++use objc2::sel;
++use objc2_foundation::ns_string;
++use objc2_ui_kit::{UICommand, UIPasteboard};
++
++use super::*;
++
++/// How often to look whether a text that still moves has come to rest.
++const WHILE_IT_MOVES: Duration = Duration::from_millis(100);
++
++impl TextInputView {
++    pub(super) fn selected(&self) -> Selected<ItemWeak> {
++        self.read_text_input();
++        let range = self.document().selection();
++        Selected { input: self.ivars().client.clone(), range }
++    }
++
++    /// Moves the cursor from where a tap has put it to the edge of a word, as UIKit's own text
++    /// fields do. In a word that is the end, or the start right behind the first letter. Between
++    /// words it is the start of the next one. WebKit's `wordBoundaryForPositionWithoutCrossingLine`
++    /// goes by the same rule:
++    /// <https://github.com/WebKit/WebKit/blob/main/Source/WebCore/editing/VisibleUnits.cpp>
++    ///
++    /// Behind the last word of a line UIKit goes on to a line further down. This goes to the end of
++    /// the one that was tapped.
++    pub(super) fn go_beside_word(&self) {
++        self.read_text_input();
++        let document = self.document();
++        let at = document.cursor;
++        if document.anchor != at || document.marked.is_some() {
++            return;
++        }
++        // One word, whatever is in it.
++        if self.is_password() {
++            let to = if 2 * at > document.len() { document.len() } else { 0 };
++            return self.change(false, || self.select(to..to));
++        }
++        let cursor = self.cursor_rect();
++        let Some(line) = self.line_through(middle(cursor)).filter(|line| at < line.end) else {
++            return;
++        };
++        let around = self.word_at(at, UITextStorageDirection::Backward);
++        let to = match around.filter(|word| at < word.end) {
++            Some(word) if at <= document.letters_from(word.start, 1) => word.start,
++            Some(word) => word.end,
++            None => std::iter::successors(Some(at), |at| Some(document.letters_from(*at, 1)))
++                .take_while(|at| *at < line.end)
++                .find(|at| self.word_at(*at, UITextStorageDirection::Forward).is_some())
++                .unwrap_or_else(|| self.within_line(line.end, cursor)),
++        };
++        // Where a line goes on in the next one without a space, such a place is in both, and the
++        // cursor could show in the other one.
++        let is_here = |beside| is_same_line(self.caret(to, beside), cursor);
++        let after_space = document.text_before(to).ends_with(char::is_whitespace);
++        if is_here(TextCursorAffinity::NextCharacter)
++            && (after_space || is_here(TextCursorAffinity::PreviousCharacter))
++        {
++            self.change(false, || self.select(to..to));
++        }
++    }
++
++    /// Puts the cursor back where it was, in the line that it showed in.
++    pub(super) fn go_back(&self, offset: usize, line: NSRect) {
++        self.read_text_input();
++        if self.document().cursor != offset || !is_same_line(self.cursor_rect(), line) {
++            let to = self.within_line(offset, line);
++            self.change(false, || self.select(to..to));
++        }
++    }
++
++    /// The word that a place is in. One that ends there is backward, one that begins there forward.
++    fn word_at(&self, offset: usize, direction: UITextStorageDirection) -> Option<Range<usize>> {
++        let position = TextPosition::at(offset, self.mtm());
++        let tokenizer = self.ivars().tokenizer.get_or_init(|| Tokenizer::new(self));
++        let tokenizer: &ProtocolObject<dyn UITextInputTokenizer> =
++            ProtocolObject::from_ref(&**tokenizer);
++        let word = tokenizer.rangeEnclosingPosition_withGranularity_inDirection(
++            &position,
++            UITextGranularity::Word,
++            direction.0,
++        )?;
++        offsets_of(&word).filter(|word| !word.is_empty())
++    }
++
++    /// The part of the selection, or of the cursor, that shows.
++    fn menu_target(&self) -> Option<NSRect> {
++        let clip = self.visible_part()?;
++        let (left, top) = (clip.origin.x, clip.origin.y);
++        let (right, bottom) = (left + clip.size.width, top + clip.size.height);
++        let selection = self.document().selection();
++        let [start, end] = match selection.is_empty() {
++            true => [self.cursor_rect(); 2],
++            false => [
++                self.caret(selection.start, TextCursorAffinity::NextCharacter),
++                self.caret(selection.end, TextCursorAffinity::PreviousCharacter),
++            ],
++        };
++        // More than one line goes from side to side.
++        let is_line = start.origin.y == end.origin.y;
++        let (x, to_x) = match is_line {
++            true => (start.origin.x.min(end.origin.x), start.origin.x.max(end.origin.x)),
++            false => (left, right),
++        };
++        let (x, to_x) = (x.max(left), to_x.min(right));
++        let y = start.origin.y.max(top);
++        let to_y = (end.origin.y + end.size.height).min(bottom);
++        (x <= to_x && y < to_y)
++            .then(|| NSRect::new(NSPoint::new(x, y), NSSize::new((to_x - x).max(1.), to_y - y)))
++    }
++
++    /// Shows the menu after a while, or once the text rests that a finger or the keyboard moves.
++    pub(super) fn show_menu_in(&self, delay: Duration) {
++        let place = self.menu_target();
++        let this = WeakId::new(self);
++        self.ivars().menu_due.start(TimerMode::SingleShot, delay, move || {
++            let Some(this) = this.load() else { return };
++            match this.menu_target() {
++                None => {}
++                target if target == place => this.show_menu(),
++                _ => this.show_menu_in(WHILE_IT_MOVES),
++            }
++        });
++    }
++
++    fn show_menu(&self) {
++        let Some(target) = self.menu_target() else { return };
++        self.ivars().menu_target.set(Some(target));
++        let middle = NSPoint::new(
++            target.origin.x + target.size.width / 2.,
++            target.origin.y + target.size.height / 2.,
++        );
++        let configuration = unsafe {
++            UIEditMenuConfiguration::configurationWithIdentifier_sourcePoint(
++                None,
++                middle,
++                self.mtm(),
++            )
++        };
++        self.menu().presentEditMenuWithConfiguration(&configuration);
++    }
++
++    pub(super) fn hide_menu(&self) {
++        self.ivars().menu_due.stop();
++        if self.ivars().menu_target.take().is_some() {
++            self.menu().dismissMenu();
++        }
++    }
++
++    fn menu(&self) -> &UIEditMenuInteraction {
++        self.ivars().menu.get_or_init(|| {
++            let delegate = ProtocolObject::from_ref(self);
++            let menu = UIEditMenuInteraction::initWithDelegate(
++                UIEditMenuInteraction::alloc(self.mtm()),
++                Some(delegate),
++            );
++            self.addInteraction(ProtocolObject::from_ref(&*menu));
++            menu
++        })
++    }
++
++    /// UIKit's menu with an entry behind Paste that leaves the formatting out. UIKit has the
++    /// action for it and gives it a title, but offers it only in a menu that asks for it. None is
++    /// UIKit's menu as it is, for a text without formatting or while there is none to paste.
++    pub(super) fn menu_with_plain_paste(
++        &self,
++        suggested: &NSArray<UIMenuElement>,
++    ) -> Option<Retained<UIMenu>> {
++        let formatted = NSArray::from_slice(&[ns_string!("public.html")]);
++        if !self.pastes_formatting()
++            || !UIPasteboard::generalPasteboard().containsPasteboardTypes(&formatted)
++        {
++            return None;
++        }
++        let is_paste = |entry: &Retained<UIMenuElement>| {
++            let command = entry.downcast_ref::<UICommand>();
++            command.is_some_and(|command| unsafe { command.action() } == sel!(paste:))
++        };
++        let plain = unsafe {
++            UICommand::commandWithTitle_image_action_propertyList(
++                ns_string!("Paste and Match Style"),
++                None,
++                sel!(pasteAndMatchStyle:),
++                None,
++                self.mtm(),
++            )
++        };
++        let mut groups = suggested.to_vec();
++        groups.iter_mut().find_map(|group| {
++            let menu = group.downcast_ref::<UIMenu>()?;
++            let mut entries = menu.children().to_vec();
++            let paste = entries.iter().position(is_paste)?;
++            entries.insert(paste + 1, plain.clone().into_super());
++            let menu = menu.menuByReplacingChildren(&NSArray::from_retained_slice(&entries));
++            *group = menu.into_super();
++            Some(())
++        })?;
++        Some(UIMenu::menuWithChildren(&NSArray::from_retained_slice(&groups), self.mtm()))
++    }
++
++    /// Keeps the menu at the text.
++    pub(super) fn follow_menu(&self) {
++        let last = self.ivars().menu_target.get();
++        if last.is_none() {
++            return;
++        }
++        match self.menu_target() {
++            None => self.hide_menu(),
++            target if target != last => {
++                self.ivars().menu_target.set(target);
++                self.menu().updateVisibleMenuPositionAnimated(false);
++            }
++            _ => {}
++        }
++    }
++
++    /// Where the menu points to.
++    pub(super) fn shown_menu_target(&self) -> NSRect {
++        self.menu_target().or(self.ivars().menu_target.get()).unwrap_or(NSRect::ZERO)
++    }
++
++    pub(super) fn menu_comes(&self) {
++        self.ivars().menu_target.set(self.menu_target());
++        self.ivars().touches.borrow_mut().menu_came();
++    }
++
++    pub(super) fn menu_goes(&self) {
++        self.ivars().menu_target.set(None);
++        self.ivars().touches.borrow_mut().menu_goes(Instant::now());
++    }
++
++    fn is_password(&self) -> bool {
++        self.ivars().input_type.get() == InputType::Password
++    }
++
++    fn pastes_formatting(&self) -> bool {
++        self.with_text_input(|input, _, _| input.pastes_formatting()) == Some(true)
++    }
++
++    /// Whether the text input can do now what a menu or a hardware keyboard may ask for, if that
++    /// is one of its actions.
++    pub(super) fn can_perform(&self, action: Sel) -> Option<bool> {
++        let document = self.document();
++        let selection = document.selection();
++        let clipboard = UIPasteboard::generalPasteboard;
++        let can = if action == sel!(cut:) || action == sel!(copy:) {
++            !selection.is_empty() && !self.is_password()
++        } else if action == sel!(paste:) {
++            // These ask only what kind of content there is, which the user isn't told of.
++            unsafe {
++                clipboard().hasStrings() || (self.pastes_formatting() && clipboard().hasImages())
++            }
++        } else if action == sel!(pasteAndMatchStyle:) {
++            self.pastes_formatting() && unsafe { clipboard().hasStrings() }
++        } else if action == sel!(select:) {
++            selection.is_empty() && document.len() > 0 && !self.is_password()
++        } else if action == sel!(selectAll:) {
++            selection.len() < document.len()
++        } else {
++            return None;
++        };
++        Some(can && self.with_text_input(|_, _, _| ()).is_some())
++    }
++
++    /// Selects the word at the cursor, and offers what can be done with that.
++    pub(super) fn select_word(&self) {
++        let cursor = self.document().cursor;
++        let before = self.document().text_before(cursor).trim_end().encode_utf16().count();
++        let word = [
++            (cursor, UITextStorageDirection::Backward),
++            (cursor, UITextStorageDirection::Forward),
++            (before, UITextStorageDirection::Backward),
++        ]
++        .into_iter()
++        .find_map(|(at, direction)| self.word_at(at, direction));
++        if let Some(word) = word {
++            self.change(false, || self.select(word));
++            self.show_menu_in(Duration::ZERO);
++        }
++    }
++
++    pub(super) fn select_everything(&self) {
++        // The menu goes for this, while a hardware keyboard selects without one.
++        let with_menu = self.ivars().touches.borrow().menu_just_went(Instant::now());
++        self.press_with_control("a", false);
++        if with_menu {
++            self.show_menu_in(Duration::ZERO);
++        }
++    }
++
++    /// Presses a key together with Control, which stands for Command. The text input or the
++    /// application does with it what it does for a hardware keyboard. For Paste that is to read
++    /// the clipboard at once, which iOS leaves to an app without asking the user only while the
++    /// menu has it paste: <https://developer.apple.com/documentation/uikit/uipasteboard>
++    pub(super) fn press_with_control(&self, letter: &str, shift: bool) {
++        self.change(matches!(letter, "x" | "v"), || {
++            // Else the selection, or what is pasted, would replace a text being composed.
++            self.commit_marked(&self.document());
++            self.read_text_input();
++            let modifiers =
++                [Some(key_codes::Control), shift.then_some(key_codes::Shift)].into_iter().flatten();
++            let modifiers: Vec<String> = modifiers.map(|key| key.to_string()).collect();
++            for modifier in &modifiers {
++                self.key(modifier, KeyEventType::KeyPressed);
++            }
++            self.press(letter);
++            for modifier in modifiers.iter().rev() {
++                self.key(modifier, KeyEventType::KeyReleased);
++            }
++        });
++    }
++}
+diff --git a/crates/i-slint-backend-winit/ios/text_input/handles.rs b/crates/i-slint-backend-winit/ios/text_input/handles.rs
+new file mode 100644
+index 000000000..d687ffe48
+--- /dev/null
++++ b/crates/i-slint-backend-winit/ios/text_input/handles.rs
+@@ -0,0 +1,468 @@
++// Copyright © SixtyFPS GmbH <info@slint.dev>
++// SPDX-License-Identifier: GPL-3.0-only OR LicenseRef-Slint-Royalty-free-2.0 OR LicenseRef-Slint-Software-3.0
++
++//! The handles at the ends of a selection and the loupe over the text at a finger.
++//!
++//! UIKit draws both, and asks the view of the text where the selection is:
++//! <https://developer.apple.com/documentation/uikit/adopting-system-selection-ui-in-custom-text-views>
++//! Slint itself draws the cursor and the selection, and the window has the touches, so what a
++//! finger does to a handle or to the cursor is decided here.
++
++use std::cmp::Ordering;
++
++use objc2_ui_kit::{
++    UIColor, UICoordinateSpace, UITextCursorView, UITextLoupeSession,
++    UITextSelectionDisplayInteraction, UITextSelectionHighlightView,
++};
++
++use super::*;
++
++/// How far from a handle a finger still takes it, which makes that as large as Apple asks for:
++/// <https://developer.apple.com/design/human-interface-guidelines/accessibility>
++const REACH: f64 = 22.;
++/// From the line to the middle of the round end of a handle.
++const TO_KNOB: f64 = 6.;
++/// How long UIKit waits after a selection was dragged, as it was seen on iOS 26.5 and 27.2.
++const MENU_AFTER_DRAG: Duration = Duration::from_millis(230);
++
++struct SelectionRectIvars {
++    rect: NSRect,
++    is_rtl: bool,
++    has_start: bool,
++    has_end: bool,
++}
++
++define_class!(
++    #[unsafe(super = UITextSelectionRect)]
++    #[thread_kind = MainThreadOnly]
++    #[name = "SlintTextSelectionRect"]
++    #[ivars = SelectionRectIvars]
++    struct SelectionRect;
++
++    impl SelectionRect {
++        #[unsafe(method(rect))]
++        fn rect(&self) -> NSRect {
++            self.ivars().rect
++        }
++
++        #[unsafe(method(writingDirection))]
++        fn writing_direction(&self) -> NSWritingDirection {
++            match self.ivars().is_rtl {
++                true => NSWritingDirection::RightToLeft,
++                false => NSWritingDirection::LeftToRight,
++            }
++        }
++
++        #[unsafe(method(containsStart))]
++        fn contains_start(&self) -> bool {
++            self.ivars().has_start
++        }
++
++        #[unsafe(method(containsEnd))]
++        fn contains_end(&self) -> bool {
++            self.ivars().has_end
++        }
++
++        #[unsafe(method(isVertical))]
++        fn is_vertical(&self) -> bool {
++            false
++        }
++    }
++);
++
++define_class!(
++    /// In place of UIKit's own cursor and selection, as Slint draws them.
++    #[unsafe(super = UIView)]
++    #[thread_kind = MainThreadOnly]
++    #[name = "SlintTextUndrawnView"]
++    struct Undrawn;
++
++    unsafe impl UITextCursorView for Undrawn {
++        #[unsafe(method(isBlinking))]
++        fn is_blinking(&self) -> bool {
++            false
++        }
++
++        #[unsafe(method(setBlinking:))]
++        fn set_blinking(&self, _blinking: bool) {}
++
++        #[unsafe(method(resetBlinkAnimation))]
++        fn reset_blink_animation(&self) {}
++    }
++
++    unsafe impl UITextSelectionHighlightView for Undrawn {
++        #[unsafe(method_id(selectionRects))]
++        fn selection_rects(&self) -> Retained<NSArray<UITextSelectionRect>> {
++            NSArray::new()
++        }
++
++        #[unsafe(method(setSelectionRects:))]
++        fn set_selection_rects(&self, _rects: &NSArray<UITextSelectionRect>) {}
++    }
++);
++
++// As every view does.
++unsafe impl NSObjectProtocol for Undrawn {}
++unsafe impl UICoordinateSpace for Undrawn {}
++
++impl Undrawn {
++    fn view(mtm: MainThreadMarker) -> Retained<UIView> {
++        let this = Self::alloc(mtm).set_ivars(());
++        let this: Retained<Self> = unsafe { msg_send![super(this), initWithFrame: NSRect::ZERO] };
++        this.into_super()
++    }
++}
++
++/// The ends of a selection, each with the line it is in and whether that shows.
++#[derive(Clone, Copy, PartialEq)]
++pub(super) struct Ends {
++    start: (NSRect, bool),
++    end: (NSRect, bool),
++}
++
++/// A finger that has a handle or the cursor.
++pub(super) struct Grip {
++    pub(super) finger: i32,
++    pub(super) landed: (LogicalPoint, Instant),
++    of: Gripped,
++    /// From where the finger came down to the middle of the line.
++    to_line: (f64, f64),
++    /// How far down the finger has gone ahead since.
++    ahead: f64,
++    pub(super) drags: bool,
++    /// Whether the window has the finger as well, which may still tap the text at the cursor.
++    pub(super) in_window: bool,
++}
++
++enum Gripped {
++    Handle {
++        is_start: bool,
++        /// The end of the selection that stays where it is.
++        other_end: usize,
++    },
++    Cursor {
++        /// Where it was before the finger came down, if it was in this text.
++        from: Option<usize>,
++    },
++}
++
++impl Grip {
++    /// Whether the finger drags once it is at a place, rather than only trembles.
++    pub(super) fn goes_to(&mut self, at: LogicalPoint) -> bool {
++        let trembles = match self.of {
++            Gripped::Handle { .. } => 4.,
++            Gripped::Cursor { .. } => 7.,
++        };
++        self.drags |= (at - self.landed.0).length() > trembles;
++        self.drags
++    }
++}
++
++/// The way from a point to the middle of a line.
++fn way_to(line: NSRect, from: NSPoint) -> (f64, f64) {
++    (line.origin.x - from.x, middle(line) - from.y)
++}
++
++impl TextInputView {
++    /// What a range covers, line by line. All UIKit does with it is to place the handles.
++    pub(super) fn selection_rects(
++        &self,
++        range: Range<usize>,
++    ) -> Retained<NSArray<UITextSelectionRect>> {
++        if range.is_empty() {
++            return NSArray::new();
++        }
++        let start = self.caret(range.start, TextCursorAffinity::NextCharacter);
++        let end = self.caret(range.end, TextCursorAffinity::PreviousCharacter);
++        let rect = |x: f64, to_x: f64, y: f64, to_y: f64, is_rtl, has_start, has_end| {
++            let rect =
++                NSRect::new(NSPoint::new(x.min(to_x), y), NSSize::new((to_x - x).abs(), to_y - y));
++            let ivars = SelectionRectIvars { rect, is_rtl, has_start, has_end };
++            let this = SelectionRect::alloc(self.mtm()).set_ivars(ivars);
++            let this: Retained<SelectionRect> = unsafe { msg_send![super(this), init] };
++            this.into_super()
++        };
++        let bottom = |line: NSRect| line.origin.y + line.size.height;
++        if start.origin.y == end.origin.y {
++            let is_rtl = end.origin.x < start.origin.x;
++            return NSArray::from_retained_slice(&[rect(
++                start.origin.x,
++                end.origin.x,
++                start.origin.y,
++                bottom(start),
++                is_rtl,
++                true,
++                true,
++            )]);
++        }
++        let (left, right) = (0., self.bounds().size.width);
++        let last_letter = self.document().letters_from(range.end, -1);
++        let (start_rtl, end_rtl) = (self.is_rtl_at(range.start), self.is_rtl_at(last_letter));
++        let mut rects = vec![rect(
++            start.origin.x,
++            if start_rtl { left } else { right },
++            start.origin.y,
++            bottom(start),
++            start_rtl,
++            true,
++            false,
++        )];
++        if bottom(start) < end.origin.y {
++            rects.push(rect(left, right, bottom(start), end.origin.y, end_rtl, false, false));
++        }
++        rects.push(rect(
++            if end_rtl { right } else { left },
++            end.origin.x,
++            end.origin.y,
++            bottom(end),
++            end_rtl,
++            false,
++            true,
++        ));
++        NSArray::from_retained_slice(&rects)
++    }
++
++    fn handles(&self) -> &UITextSelectionDisplayInteraction {
++        self.ivars().handles.get_or_init(|| {
++            let handles = UITextSelectionDisplayInteraction::initWithTextInput_delegate(
++                UITextSelectionDisplayInteraction::alloc(self.mtm()),
++                ProtocolObject::from_ref(self),
++                ProtocolObject::from_ref(self),
++            );
++            self.addInteraction(ProtocolObject::from_ref(&*handles));
++            unsafe {
++                handles.setCursorView(&Undrawn::view(self.mtm()));
++                handles.setHighlightView(&Undrawn::view(self.mtm()));
++            }
++            handles.setActivated(true);
++            handles
++        })
++    }
++
++    /// Whether a line shows, rather than being scrolled away.
++    fn shows(&self, line: NSRect) -> bool {
++        self.visible_part().is_some_and(|clip| {
++            (clip.origin.y..=clip.origin.y + clip.size.height).contains(&middle(line))
++                && (clip.origin.x - 1.0..=clip.origin.x + clip.size.width + 1.0)
++                    .contains(&line.origin.x)
++        })
++    }
++
++    /// Keeps the handles and the loupe at the text.
++    pub(super) fn follow_selection(&self) {
++        let selection = self.document().selection();
++        let ends = (!selection.is_empty()).then(|| {
++            let end = |at, beside| {
++                let line = self.caret(at, beside);
++                (line, self.shows(line))
++            };
++            Ends {
++                start: end(selection.start, TextCursorAffinity::NextCharacter),
++                end: end(selection.end, TextCursorAffinity::PreviousCharacter),
++            }
++        });
++        let last = self.ivars().ends.replace(ends);
++        if ends != last {
++            if last.is_none() {
++                self.color_handles();
++            }
++            let handles = self.handles();
++            handles.setNeedsSelectionUpdate();
++            handles.layoutManagedSubviews();
++            if let Some(ends) = ends {
++                let handles = handles.handleViews().to_vec();
++                for (handle, shows) in handles.iter().zip([ends.start.1, ends.end.1]) {
++                    handle.setHidden(!shows);
++                }
++            }
++        }
++        self.follow_finger();
++    }
++
++    /// The handles have the color of the cursor.
++    fn color_handles(&self) {
++        let color = self.with_text_input(|input, _, _| input.selection_background_color());
++        if let Some(color) = color.map(|color| color.to_argb_u8()) {
++            let [red, green, blue] =
++                [color.red, color.green, color.blue].map(|part| f64::from(part) / 255.);
++            let color = UIColor::colorWithRed_green_blue_alpha(red, green, blue, 1.);
++            unsafe { self.setTintColor(Some(&color)) };
++        }
++    }
++
++    /// The handle that a finger came down on.
++    pub(super) fn grip(&self, finger: i32, at: LogicalPoint) -> Option<Grip> {
++        let ends = self.ivars().ends.get()?;
++        let NSPoint { x, y } = self.point(at);
++        let distance = |(line, shows): (NSRect, bool), is_start: bool| {
++            let (top, bottom) = match is_start {
++                true => (line.origin.y - TO_KNOB, middle(line)),
++                false => (middle(line), line.origin.y + line.size.height + TO_KNOB),
++            };
++            let distance = (line.origin.x - x).hypot(y.clamp(top, bottom) - y);
++            (shows && distance <= REACH).then_some(distance)
++        };
++        let (start, end) = (distance(ends.start, true), distance(ends.end, false));
++        let is_start = match (start, end) {
++            (None, None) => return None,
++            (Some(start), Some(end)) => start < end,
++            (start, _) => start.is_some(),
++        };
++        let line = if is_start { ends.start.0 } else { ends.end.0 };
++        let selection = self.document().selection();
++        let other_end = if is_start { selection.end } else { selection.start };
++        Some(Grip {
++            finger,
++            landed: (at, Instant::now()),
++            of: Gripped::Handle { is_start, other_end },
++            to_line: way_to(line, NSPoint { x, y }),
++            ahead: 0.,
++            drags: false,
++            in_window: false,
++        })
++    }
++
++    /// Whether a finger that comes down is near enough to the cursor to take that along.
++    pub(super) fn is_at_cursor(&self, finger: LogicalPoint) -> bool {
++        let document = self.document();
++        let cursor = self.cursor_rect();
++        document.selection().is_empty()
++            && document.marked.is_none()
++            && self.isFirstResponder()
++            && self.shows(cursor)
++            && reaches_cursor(way_to(cursor, self.point(finger)))
++    }
++
++    /// Has a finger at a place take the cursor along that was somewhere before, and shows that in the
++    /// loupe.
++    pub(super) fn grip_cursor(
++        &self,
++        finger: i32,
++        landed: (LogicalPoint, Instant),
++        from: Option<usize>,
++    ) -> Grip {
++        self.hide_menu();
++        let at = self.point(landed.0);
++        self.show_loupe(at, Some(&self.handles().cursorView()));
++        Grip {
++            finger,
++            landed,
++            of: Gripped::Cursor { from },
++            to_line: way_to(self.cursor_rect(), at),
++            ahead: 0.,
++            drags: false,
++            in_window: true,
++        }
++    }
++
++    /// How long the menu waits after a finger with a handle or the cursor has lifted. It only comes
++    /// for the cursor if that is back in its place.
++    pub(super) fn menu_after(&self, grip: &Grip) -> Option<Duration> {
++        match grip.of {
++            Gripped::Handle { .. } => Some(MENU_AFTER_DRAG),
++            Gripped::Cursor { from } => {
++                from.filter(|&from| self.document().selection() == (from..from)).map(|_| AT_CURSOR)
++            }
++        }
++    }
++
++    /// The line of what a finger has.
++    fn line_of(&self, grip: &Grip) -> NSRect {
++        let selection = self.document().selection();
++        match grip.of {
++            Gripped::Cursor { .. } => self.cursor_rect(),
++            Gripped::Handle { other_end, .. } if selection.start == other_end => {
++                self.caret(selection.end, TextCursorAffinity::PreviousCharacter)
++            }
++            Gripped::Handle { .. } => {
++                self.caret(selection.start, TextCursorAffinity::NextCharacter)
++            }
++        }
++    }
++
++    /// Takes the end of the selection or the cursor along with the finger that has it.
++    pub(super) fn drag(&self, grip: &mut Grip, finger: LogicalPoint) {
++        self.hide_menu();
++        let finger = self.point(finger);
++        let line = self.line_of(grip);
++        // The next line begins at the edge itself.
++        let edge = line.origin.y + line.size.height - 1.;
++        let (right, down) = grip.to_line;
++        let mut at =
++            NSPoint::new(finger.x + right, drags_to(finger.y + down, &mut grip.ahead, edge));
++        let mut within = |top: f64, bottom: f64| at.y = at.y.max(top).min(bottom.max(top));
++        // One line beyond what shows has the text scroll by that.
++        if let Some(clip) = self.visible_part() {
++            within(clip.origin.y - 1., clip.origin.y + clip.size.height + 1.);
++        }
++        // Above the first line it stays in that, and so it does below the last one.
++        let first = self.caret(0, TextCursorAffinity::NextCharacter);
++        let last = self.caret(self.document().len(), TextCursorAffinity::PreviousCharacter);
++        within(middle(first), middle(last));
++        match grip.of {
++            Gripped::Handle { is_start, other_end } => {
++                let Some(to) = self.offset_at(at) else { return };
++                if to != other_end {
++                    self.change(false, || self.select_between(other_end, to));
++                }
++                let handles = self.handles().handleViews().to_vec();
++                let handle = handles.get(if is_start { 0 } else { 1 });
++                self.show_loupe(finger, handle.map(|handle| &**handle));
++            }
++            Gripped::Cursor { .. } => {
++                let line = NSRect::new(at, NSSize::ZERO);
++                let to = || self.offset_at(at).map(|to| self.within_line(to, line));
++                if to().is_some_and(|to| self.document().selection() != (to..to)) {
++                    // The keyboard may correct the word at the cursor first.
++                    self.change(false, || {
++                        if let Some(to) = to() {
++                            self.select_between(to, to);
++                        }
++                    });
++                }
++                self.show_loupe(finger, Some(&self.handles().cursorView()));
++            }
++        }
++    }
++
++    /// Shows the loupe while a held finger moves the cursor.
++    pub(super) fn follow_finger(&self) {
++        let held = self.ivars().touches.borrow().held().map(|finger| finger.at);
++        if let Some((x, y)) = held
++            && self.document().selection().is_empty()
++        {
++            let cursor = self.handles().cursorView();
++            self.show_loupe(self.point(LogicalPoint::new(x, y)), Some(&cursor));
++        }
++    }
++
++    /// Shows the loupe or moves it, with the line of the cursor in it.
++    fn show_loupe(&self, finger: NSPoint, from: Option<&UIView>) {
++        let document = self.document();
++        if document.len() == 0 {
++            return;
++        }
++        let cursor = match document.cursor.cmp(&document.anchor) {
++            Ordering::Less => self.caret(document.cursor, TextCursorAffinity::NextCharacter),
++            Ordering::Equal => self.cursor_rect(),
++            Ordering::Greater => self.caret(document.cursor, TextCursorAffinity::PreviousCharacter),
++        };
++        let shown = self.ivars().loupe.borrow().clone();
++        let loupe = shown.or_else(|| {
++            let loupe = UITextLoupeSession::beginLoupeSessionAtPoint_fromSelectionWidgetView_inView(
++                finger, from, self,
++            );
++            self.ivars().loupe.replace(loupe.clone());
++            loupe
++        });
++        if let Some(loupe) = loupe {
++            loupe.moveToPoint_withCaretRect_trackingCaret(finger, cursor, true);
++        }
++    }
++
++    pub(super) fn hide_loupe(&self) {
++        if let Some(loupe) = self.ivars().loupe.take() {
++            loupe.invalidate();
++        }
++    }
++}
+diff --git a/crates/i-slint-backend-winit/ios/text_input/touches.rs b/crates/i-slint-backend-winit/ios/text_input/touches.rs
+new file mode 100644
+index 000000000..740cbc4ca
+--- /dev/null
++++ b/crates/i-slint-backend-winit/ios/text_input/touches.rs
+@@ -0,0 +1,310 @@
++// Copyright © SixtyFPS GmbH <info@slint.dev>
++// SPDX-License-Identifier: GPL-3.0-only OR LicenseRef-Slint-Royalty-free-2.0 OR LicenseRef-Slint-Software-3.0
++
++//! What a finger on a text means to the edit menu of iOS. The text itself places the cursor and
++//! selects.
++//!
++//! The rules are those of `UITextField` and `UITextView`, as they were seen on iOS 18.6, 26.5 and
++//! 27.2. The menu comes with a double tap, after a selection is dragged, and with a tap that leaves
++//! the cursor or the selection as it was, which also puts the menu away again. A tap at another
++//! place, a finger that is held there or on the selection, and one that scrolls put it away. It also
++//! stays away where a finger has the keyboard correct the word that was typed last, as iOS then
++//! offers that word again below the text.
++//!
++//! A finger near the cursor soon has that, and takes it along as it goes on. To one that is held
++//! elsewhere the cursor comes first. The menu comes if the cursor is back in its place as the finger
++//! lifts.
++
++use std::ops::Range;
++use std::time::{Duration, Instant};
++
++/// A finger that goes on for more logical pixels than this, to a side or up or down, scrolls or
++/// drags, as Slint has it.
++const SLACK: f32 = 10.;
++/// How long a finger rests until it is held.
++pub(crate) const HOLD: Duration = Duration::from_millis(500);
++/// How long it takes until a finger near the cursor has that.
++const PICK_UP: Duration = Duration::from_millis(75);
++/// How long a text waits for the second tap of a double tap.
++const SECOND_TAP: Duration = Duration::from_millis(450);
++/// UIKit can act on a finger before that is known here. It puts the menu away when one lands beside
++/// it.
++const JUST_BEFORE: Duration = Duration::from_millis(100);
++/// How long the menu waits after a finger at the cursor. Another tap could follow, and select the
++/// word.
++pub(crate) const AT_CURSOR: Duration = Duration::from_millis(250);
++
++/// How far down a finger goes ahead of what it drags, so that the line of that shows above it.
++const AHEAD: f64 = 40.;
++
++/// Whether a finger is near enough to the cursor to take that along. The way from the finger to the
++/// middle of the cursor is in UIKit's points.
++pub(crate) fn reaches_cursor((right, down): (f64, f64)) -> bool {
++    right.hypot(down) <= 38. && (-30. ..=22.).contains(&down)
++}
++
++/// How far down a finger drags something. `down` is where that would be if it went along with the
++/// finger all the way. It stays at the lower `edge` of its line first, until the finger is [`AHEAD`]
++/// of it, and from then on both go down and up together. Android's handles do so too:
++/// <https://android.googlesource.com/platform/frameworks/base/+/refs/heads/main/core/java/android/widget/Editor.java>
++pub(crate) fn drags_to(down: f64, ahead: &mut f64, edge: f64) -> f64 {
++    *ahead = ahead.max((down - edge).min(AHEAD));
++    down - *ahead
++}
++
++/// What is selected in the text input that has the focus. `T` tells the inputs apart.
++#[derive(Clone, Debug, PartialEq)]
++pub(crate) struct Selected<T> {
++    pub(crate) input: T,
++    pub(crate) range: Range<usize>,
++}
++
++/// What a finger does to the menu.
++#[derive(Clone, Copy, Debug, PartialEq)]
++pub(crate) enum Menu {
++    Leave,
++    Hide,
++    Show { after: Duration },
++}
++
++pub(crate) struct Finger<T> {
++    pub(crate) id: i32,
++    landed: Instant,
++    start: (f32, f32),
++    pub(crate) at: (f32, f32),
++    /// What was selected when it came down.
++    pub(crate) before: Option<Selected<T>>,
++    menu_was_open: bool,
++    /// Whether the menu was still to come.
++    menu_was_due: bool,
++    is_second_tap: bool,
++    /// Whether it came down near the cursor.
++    at_cursor: bool,
++    /// Whether it got that.
++    picked_up: bool,
++    on_text: bool,
++    has_moved: bool,
++    /// Whether the text knows that it is held.
++    holds: bool,
++    /// Whether the text has brought the cursor to it then.
++    has_brought: bool,
++}
++
++impl<T> Finger<T> {
++    fn is_held(&self, now: Instant) -> bool {
++        !self.has_moved && now - self.landed >= HOLD
++    }
++
++    fn has_cursor(&self, now: Instant) -> bool {
++        self.at_cursor && self.on_text && now - self.landed >= PICK_UP
++    }
++}
++
++/// The finger that is down, if it is the only one.
++pub(crate) struct Touches<T> {
++    finger: Option<Finger<T>>,
++    last_tap: Option<(Instant, (f32, f32))>,
++    menu_open: bool,
++    menu_went: Option<Instant>,
++    /// When the keyboard corrected a word.
++    corrected: Option<Instant>,
++}
++
++impl<T> Default for Touches<T> {
++    fn default() -> Self {
++        Self { finger: None, last_tap: None, menu_open: false, menu_went: None, corrected: None }
++    }
++}
++
++fn near((x, y): (f32, f32), (other_x, other_y): (f32, f32)) -> bool {
++    (x - other_x).abs() <= SLACK && (y - other_y).abs() <= SLACK
++}
++
++impl<T: PartialEq> Touches<T> {
++    pub(crate) fn menu_came(&mut self) {
++        self.menu_open = true;
++    }
++
++    pub(crate) fn menu_goes(&mut self, now: Instant) {
++        self.menu_open = false;
++        self.menu_went = Some(now);
++    }
++
++    /// Whether the menu is open, or has just gone for what is done now.
++    pub(crate) fn menu_just_went(&self, now: Instant) -> bool {
++        self.menu_open || self.menu_went.is_some_and(|went| now - went < JUST_BEFORE)
++    }
++
++    pub(crate) fn word_is_corrected(&mut self, now: Instant) {
++        self.corrected = Some(now);
++    }
++
++    /// Whether a finger that comes down now goes on with the tap before.
++    pub(crate) fn taps_again(&self, at: (f32, f32), now: Instant) -> bool {
++        self.last_tap.is_some_and(|(lifted, place)| now - lifted < SECOND_TAP && near(at, place))
++    }
++
++    pub(crate) fn lands(
++        &mut self,
++        id: i32,
++        at: (f32, f32),
++        now: Instant,
++        before: Option<Selected<T>>,
++        menu_was_due: bool,
++        at_cursor: bool,
++    ) {
++        let is_second_tap = self.taps_again(at, now);
++        self.last_tap = None;
++        // Two fingers do something else.
++        if self.finger.take().is_some() {
++            return;
++        }
++        self.finger = Some(Finger {
++            id,
++            landed: now,
++            start: at,
++            at,
++            before,
++            menu_was_open: self.menu_just_went(now),
++            menu_was_due,
++            is_second_tap,
++            at_cursor: at_cursor && !is_second_tap,
++            picked_up: false,
++            on_text: false,
++            has_moved: false,
++            holds: false,
++            has_brought: false,
++        });
++    }
++
++    /// The finger has pressed the text, rather than scrolled it or pressed something else. The text
++    /// says so again once it has brought the cursor to a finger that is held.
++    pub(crate) fn presses_text(&mut self) {
++        if let Some(finger) = &mut self.finger {
++            finger.on_text = true;
++            finger.has_brought = finger.holds;
++        }
++    }
++
++    /// Whether the finger that is down has pressed the text.
++    pub(crate) fn is_on_text(&self) -> bool {
++        self.finger.as_ref().is_some_and(|finger| finger.on_text)
++    }
++
++    /// When the finger that is down has the cursor, if it came down there.
++    pub(crate) fn picks_up_at(&self) -> Option<Instant> {
++        let finger = self.finger.as_ref()?;
++        (finger.at_cursor && finger.on_text && !finger.picked_up).then_some(finger.landed + PICK_UP)
++    }
++
++    /// The finger that has the cursor now, with the place and time that it came down. Says so once.
++    pub(crate) fn picks_up_cursor(&mut self, now: Instant) -> Option<(i32, (f32, f32), Instant)> {
++        let finger = self.finger.as_mut()?;
++        if !finger.has_cursor(now) || std::mem::replace(&mut finger.picked_up, true) {
++            return None;
++        }
++        Some((finger.id, finger.start, finger.landed))
++    }
++
++    pub(crate) fn moves(&mut self, id: i32, at: (f32, f32)) -> Menu {
++        let Some(finger) = self.finger.as_mut().filter(|finger| finger.id == id) else {
++            return Menu::Leave;
++        };
++        finger.at = at;
++        if finger.has_moved || near(at, finger.start) {
++            return Menu::Leave;
++        }
++        finger.has_moved = true;
++        Menu::Hide
++    }
++
++    /// Whether the finger that is down has now rested for so long that it is held. Says so once.
++    pub(crate) fn begins_to_hold(&mut self, now: Instant) -> bool {
++        self.finger.as_mut().is_some_and(|finger| {
++            finger.is_held(now) && !std::mem::replace(&mut finger.holds, true)
++        })
++    }
++
++    /// What is selected as the finger is about to do something with the text. That can be another
++    /// place than when it came down, as the keyboard first corrects the word that was typed last. A
++    /// second tap has done something already.
++    pub(crate) fn begins_with(&mut self, before: Option<Selected<T>>) {
++        if let Some(finger) = self.finger.as_mut().filter(|finger| !finger.is_second_tap) {
++            finger.before = before;
++        }
++    }
++
++    /// The finger that is held on the text, once the cursor has come to it.
++    pub(crate) fn held(&self) -> Option<&Finger<T>> {
++        self.finger.as_ref().filter(|finger| finger.has_brought)
++    }
++
++    fn finger(&self, id: i32) -> Option<&Finger<T>> {
++        self.finger.as_ref().filter(|finger| finger.id == id)
++    }
++
++    /// Whether a finger that has just come down goes on with the tap before.
++    pub(crate) fn taps_twice(&self, id: i32) -> bool {
++        self.finger(id).is_some_and(|finger| finger.is_second_tap)
++    }
++
++    /// Whether the selection goes along with a finger that moves.
++    pub(crate) fn selects_along(&self, id: i32) -> bool {
++        self.finger(id).is_some_and(|finger| finger.on_text && finger.is_second_tap)
++    }
++
++    /// Whether a finger that lifts now has tapped, on the text or on something else.
++    pub(crate) fn taps(&self, id: i32, now: Instant) -> bool {
++        self.finger(id).is_some_and(|finger| !finger.has_moved && !finger.is_held(now))
++    }
++
++    /// Whether the finger that lifts now has tapped the text.
++    pub(crate) fn taps_text(&self, id: i32, now: Instant) -> bool {
++        self.taps(id, now) && self.finger(id).is_some_and(|finger| finger.on_text)
++    }
++
++    /// Whether the finger that lifts now has tapped the text at the cursor, which stays there.
++    pub(crate) fn taps_cursor(&self, id: i32, now: Instant) -> bool {
++        self.taps(id, now) && self.finger(id).is_some_and(|finger| finger.has_cursor(now))
++    }
++
++    /// The finger lifts, and the text has done with it what it does.
++    pub(crate) fn lifts(&mut self, id: i32, now: Instant, after: Option<Selected<T>>) -> Menu {
++        let Some(finger) = self.finger.take_if(|finger| finger.id == id) else {
++            return Menu::Leave;
++        };
++        let is_held = finger.is_held(now);
++        let at_cursor = is_held || finger.has_cursor(now);
++        let corrects = self.corrected.is_some_and(|then| then + JUST_BEFORE > finger.landed);
++        if !finger.has_moved && !is_held {
++            self.last_tap = Some((now, finger.start));
++        }
++        let is_same = finger.before.is_some() && finger.before == after;
++        let Some(range) = after.map(|after| after.range) else {
++            return Menu::Leave;
++        };
++        let selects = finger.on_text && !range.is_empty() && (!is_same || finger.is_second_tap);
++        if selects {
++            return Menu::Show { after: Duration::ZERO };
++        }
++        if finger.has_moved {
++            // A text that was scrolled gets the menu of its selection back.
++            let had_menu = finger.menu_was_open || finger.menu_was_due;
++            return match had_menu && is_same && !range.is_empty() {
++                true => Menu::Show { after: Duration::from_millis(100) },
++                false => Menu::Hide,
++            };
++        }
++        match finger.on_text && is_same && !corrects {
++            false => Menu::Hide,
++            true if finger.menu_was_open && !(range.is_empty() && at_cursor) => Menu::Hide,
++            true if range.is_empty() => Menu::Show { after: AT_CURSOR },
++            true => Menu::Show { after: Duration::ZERO },
++        }
++    }
++
++    /// The system takes the touch for something else.
++    pub(crate) fn is_cancelled(&mut self, id: i32) {
++        self.finger.take_if(|finger| finger.id == id);
++    }
++}
+diff --git a/crates/i-slint-backend-winit/winitwindowadapter.rs b/crates/i-slint-backend-winit/winitwindowadapter.rs
+index a0d499585..39cc31287 100644
+--- a/crates/i-slint-backend-winit/winitwindowadapter.rs
++++ b/crates/i-slint-backend-winit/winitwindowadapter.rs
+@@ -686,6 +686,8 @@ pub struct WinitWindowAdapter {
+     transparent: Cell<bool>,
+     #[cfg(target_os = "macos")]
+     input_method: crate::macos_ime::InputMethod,
++    #[cfg(target_os = "ios")]
++    pub(crate) input_method: crate::ios::InputMethod,
+     /// The text input that the input method is enabled for.
+     #[cfg(not(any(target_arch = "wasm32", target_os = "ios")))]
+     ime_client: RefCell<Option<corelib::item_tree::ItemWeak>>,
+@@ -793,7 +795,7 @@ impl WinitWindowAdapter {
+             fullscreen: Cell::default(),
+             #[cfg(target_os = "macos")]
+             transparent: Cell::default(),
+-            #[cfg(target_os = "macos")]
++            #[cfg(any(target_os = "macos", target_os = "ios"))]
+             input_method: Default::default(),
+             #[cfg(not(any(target_arch = "wasm32", target_os = "ios")))]
+             ime_client: Default::default(),
+@@ -1316,6 +1318,8 @@ impl WinitWindowAdapter {
+         }
+         if matches!(outcome?, DrawOutcome::Success) {
+             self.has_presentable_frame.set(true);
++            #[cfg(target_os = "ios")]
++            self.input_method.follow_text();
+         } else {
+             // Frame was skipped (e.g. surface occluded). pending_redraw was already
+             // cleared above, so re-arm it so we try again.
+@@ -1755,6 +1759,23 @@ impl WinitWindowAdapter {
+         self.window().dispatch_event(WindowEvent::internal(event));
+     }
+ 
++    /// Hands a finger on to the window.
++    pub(crate) fn hand_on_touch(
++        &self,
++        id: i32,
++        position: corelib::lengths::LogicalPoint,
++        phase: winit::event::TouchPhase,
++        event_time: Option<corelib::animations::Instant>,
++    ) {
++        self.dispatch_internal_event(corelib::platform::InternalEvent::Touch {
++            id,
++            position,
++            phase: winit_touch_phase(phase),
++            event_time,
++            history: Default::default(),
++        });
++    }
++
+     /// How far steps of the mouse wheel scroll, in logical pixels.
+     fn wheel_distance(&self, x: f32, y: f32) -> (f32, f32) {
+         core::cfg_select! {
+@@ -2128,13 +2149,10 @@ impl WinitWindowAdapter {
+                     }
+                 };
+                 if let Some(finger_id) = finger_id {
+-                    self.dispatch_internal_event(corelib::platform::InternalEvent::Touch {
+-                        id: finger_id,
+-                        position,
+-                        phase: winit_touch_phase(touch.phase),
+-                        event_time: None,
+-                        history: Default::default(),
+-                    });
++                    #[cfg(target_os = "ios")]
++                    self.input_method.touch(&self.self_weak, finger_id, position, touch.phase);
++                    #[cfg(not(target_os = "ios"))]
++                    self.hand_on_touch(finger_id, position, touch.phase, None);
+                 }
+             }
+             WinitWindowEvent::ScaleFactorChanged { scale_factor, inner_size_writer } => {
+@@ -2785,30 +2803,39 @@ impl WindowAdapterInternal for WinitWindowAdapter {
+         MouseCursorHandling::Platform
+     }
+ 
++    #[cfg(target_os = "ios")]
++    fn text_pressed(&self) {
++        self.input_method.text_pressed(&self.self_weak);
++    }
++
++    #[cfg(target_os = "ios")]
++    fn focus_is_left(&self) {
++        self.input_method.text_is_left();
++    }
++
+     fn input_method_request(&self, request: corelib::window::InputMethodRequest) {
+-        #[cfg(not(target_arch = "wasm32"))]
++        #[cfg(target_os = "ios")]
++        if let Some(winit_window) = self.winit_window() {
++            self.input_method.request(&self.self_weak, &winit_window, &request);
++        }
++
++        #[cfg(not(any(target_arch = "wasm32", target_os = "ios")))]
+         if let Some(winit_window) = self.winit_window_or_none.borrow().as_window() {
+             #[cfg(target_os = "macos")]
+             let request = self.input_method.filter(request);
+             let props = match &request {
+                 corelib::window::InputMethodRequest::Enable(props) => {
+                     // Ends what the input method had going on, in the last text input or in this
+-                    // one, which has put its composition into the text already. On iOS this would
+-                    // put the keyboard away and bring it back.
+-                    #[cfg(not(target_os = "ios"))]
+-                    {
+-                        let client =
+-                            WindowInner::from_pub(self.window()).focus_item.borrow().clone();
+-                        let last = self.ime_client.replace(Some(client.clone()));
+-                        if self.ime_composing.take() || last.is_some_and(|last| last != client) {
+-                            winit_window.set_ime_allowed(false);
+-                        }
++                    // one, which has put its composition into the text already.
++                    let client = WindowInner::from_pub(self.window()).focus_item.borrow().clone();
++                    let last = self.ime_client.replace(Some(client.clone()));
++                    if self.ime_composing.take() || last.is_some_and(|last| last != client) {
++                        winit_window.set_ime_allowed(false);
+                     }
+                     winit_window.set_ime_allowed(true);
+                     props
+                 }
+                 corelib::window::InputMethodRequest::Disable => {
+-                    #[cfg(not(target_os = "ios"))]
+                     self.ime_client.take();
+                     self.ime_composing.set(false);
+                     return winit_window.set_ime_allowed(false);

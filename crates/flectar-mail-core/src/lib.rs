@@ -71,6 +71,7 @@ mod prefetch;
 pub mod queue;
 mod read_receipts;
 pub mod remote_images;
+pub mod repeated_text;
 pub mod reply_to_line;
 pub mod route;
 pub mod rules;
@@ -1575,6 +1576,9 @@ pub struct Core {
     /// Held while an account's mail worker is stopped or started, so its
     /// body claims are released only while no worker of it runs.
     worker_swap_lock: Arc<tokio::sync::Mutex<()>>,
+    /// The account whose removal runs now, which gets no mail worker. The
+    /// removal holds `file_work_lock`, so there is one at most.
+    removing_account: Arc<std::sync::Mutex<Option<i64>>>,
     /// Wakes the loop that copies and moves mail to other accounts.
     transfers: Arc<tokio::sync::Notify>,
     /// Wakes the loop that downloads attachments ahead of time (#253).
@@ -1645,6 +1649,30 @@ fn without_a_damaged_side_store(step: Result<()>) -> Result<()> {
             Ok(())
         }
         step => step,
+    }
+}
+
+fn lock_removing(
+    removing: &std::sync::Mutex<Option<i64>>,
+) -> std::sync::MutexGuard<'_, Option<i64>> {
+    removing
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+/// Marks `Core::removing_account` until dropped, however the removal ends.
+struct RemovingAccount<'a>(&'a std::sync::Mutex<Option<i64>>);
+
+impl<'a> RemovingAccount<'a> {
+    fn mark(removing: &'a std::sync::Mutex<Option<i64>>, account_id: i64) -> Self {
+        *lock_removing(removing) = Some(account_id);
+        Self(removing)
+    }
+}
+
+impl Drop for RemovingAccount<'_> {
+    fn drop(&mut self) {
+        *lock_removing(self.0) = None;
     }
 }
 
@@ -1861,6 +1889,7 @@ impl Core {
             ui_ready: Arc::new(tokio::sync::Notify::new()),
             ai_router_lock: Arc::new(tokio::sync::Mutex::new(())),
             worker_swap_lock: Arc::new(tokio::sync::Mutex::new(())),
+            removing_account: Arc::default(),
             transfers: Arc::new(tokio::sync::Notify::new()),
             prefetch: Arc::new(tokio::sync::Notify::new()),
             metered,
@@ -2262,6 +2291,8 @@ impl Core {
     }
 
     /// Start the account's mail worker, in place of the one running, if any.
+    /// Starts none for an account that is gone or being removed, as the
+    /// caller may have read its settings before.
     async fn spawn_actor(&self, cfg: AccountConfig) {
         // One replacement at a time. Two at once could both find no worker
         // to stop, and the second would then put its worker over the first
@@ -2269,6 +2300,9 @@ impl Core {
         let _swap = self.worker_swap_lock.lock().await;
         self.stop_actor_locked(cfg.id).await;
         let account_id = cfg.id;
+        if !self.may_run_worker(account_id).await {
+            return;
+        }
         self.recover_sends(account_id).await;
         events::sync_diagnostic("spawn_worker", Some(account_id), "starting");
         let handle = spawn_account(self.sync_ctx(), cfg);
@@ -2277,6 +2311,28 @@ impl Core {
             previous.abort();
         }
         self.announce_asked(account_id).await;
+    }
+
+    /// Whether the account exists and isn't being removed, for a start that
+    /// holds `worker_swap_lock`. A removal marks the account before it stops
+    /// the worker under that lock, so either the start sees the mark or the
+    /// removal stops the worker it started.
+    async fn may_run_worker(&self, account_id: i64) -> bool {
+        if *lock_removing(&self.removing_account) == Some(account_id) {
+            return false;
+        }
+        match self
+            .db
+            .read(move |conn| repo::accounts::protocol(conn, account_id))
+            .await
+        {
+            Ok(protocol) => protocol.is_some(),
+            Err(error) => {
+                // Better a worker too many than an account that never syncs.
+                tracing::warn!(account_id, %error, "could not check a worker's account");
+                true
+            }
+        }
     }
 
     /// Let the account's new worker send what the one before it was sending,
@@ -2379,10 +2435,14 @@ impl Core {
 
     /// Starts the account's worker unless it runs already, as for an account
     /// that was added before the start. A second worker would replace the
-    /// first one while it works, and stop its download of older mail.
+    /// first one while it works, and stop its download of older mail. Starts
+    /// none for an account removed since the start listed it.
     async fn spawn_actor_unless_running(&self, cfg: AccountConfig) {
         let _swap = self.worker_swap_lock.lock().await;
         let account_id = cfg.id;
+        if !self.may_run_worker(account_id).await {
+            return;
+        }
         {
             let mut handles = self.handles.write().await;
             let std::collections::hash_map::Entry::Vacant(entry) = handles.entry(account_id) else {
@@ -2394,9 +2454,13 @@ impl Core {
         self.announce_asked(account_id).await;
     }
 
-    /// Starts local mail's worker unless it runs already.
+    /// Starts local mail's worker unless it runs already, or local mail is
+    /// gone or being removed.
     async fn spawn_local_actor(&self, account_id: i64) {
         let _swap = self.worker_swap_lock.lock().await;
+        if !self.may_run_worker(account_id).await {
+            return;
+        }
         {
             let mut handles = self.handles.write().await;
             let std::collections::hash_map::Entry::Vacant(entry) = handles.entry(account_id) else {
@@ -5093,9 +5157,11 @@ impl Core {
 
     async fn complete_account_removal(&self, account_id: i64) -> Result<()> {
         let _files_guard = self.file_work_lock.lock().await;
-        if let Some(h) = self.handles.write().await.remove(&account_id) {
-            h.abort();
-        }
+        // No worker starts from here on (see `may_run_worker`), so the lock
+        // isn't held for the rest, which can be slow. A removal that fails
+        // leaves the account, and it may sync again.
+        let _removing = RemovingAccount::mark(&self.removing_account, account_id);
+        self.stop_actor(account_id).await;
         // Its messages go, and what is remembered of them with them.
         self.body_failures.forget_account(account_id);
         self.pace.forget(account_id);
@@ -20768,6 +20834,160 @@ mod replaced_worker_tests {
         assert_eq!(body_state(&core, message_id).await, "cached");
     }
 
+    async fn config(core: &Core) -> AccountConfig {
+        core.db
+            .read(|conn| repo::accounts::get_config(conn, 1))
+            .await
+            .unwrap()
+            .unwrap()
+    }
+
+    #[tokio::test]
+    async fn no_worker_starts_for_a_removed_account() {
+        let (_tmp, core, _, _) = core_with_message().await;
+        let config = config(&core).await;
+        core.spawn_actor(config.clone()).await;
+        assert!(core.handles.read().await.contains_key(&1));
+
+        core.remove_account(1).await.unwrap();
+        core.spawn_actor(config).await;
+        core.spawn_local_actor(1).await;
+        assert!(core.handles.read().await.is_empty());
+    }
+
+    /// The app's start lists the accounts and then starts their workers one
+    /// after the other, so an account can go in between.
+    #[tokio::test]
+    async fn the_start_runs_no_worker_for_an_account_removed_meanwhile() {
+        let (_tmp, core, _, _) = core_with_message().await;
+        let listed = config(&core).await;
+        core.remove_account(1).await.unwrap();
+        core.spawn_actor_unless_running(listed).await;
+        assert!(core.handles.read().await.is_empty());
+    }
+
+    #[tokio::test]
+    async fn removing_an_account_stops_a_worker_that_was_starting() {
+        let (_tmp, core, _, _) = core_with_message().await;
+        // A start holds the lock until its worker is in the map.
+        let starting = core.worker_swap_lock.lock().await;
+        let removal = tokio::spawn({
+            let core = core.clone();
+            async move { core.remove_account(1).await }
+        });
+        // Marked before it waits, so a start that comes next sees it.
+        tokio::time::timeout(std::time::Duration::from_secs(60), async {
+            while *lock_removing(&core.removing_account) != Some(1) {
+                tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .expect("the removal marks the account");
+        assert!(!removal.is_finished(), "the removal waits for the start");
+        worker(&core, |_| async {}).await;
+        drop(starting);
+
+        removal.await.unwrap().unwrap();
+        assert!(core.handles.read().await.is_empty());
+        assert_eq!(*lock_removing(&core.removing_account), None);
+    }
+
+    #[tokio::test]
+    async fn a_start_that_waited_sees_a_removal_that_began_meanwhile() {
+        let (_tmp, core, _, _) = core_with_message().await;
+        let config = config(&core).await;
+        let swap = core.worker_swap_lock.lock().await;
+        let mut starts: [futures::future::BoxFuture<'_, ()>; 3] = [
+            Box::pin(core.spawn_actor(config.clone())),
+            Box::pin(core.spawn_actor_unless_running(config)),
+            Box::pin(core.spawn_local_actor(1)),
+        ];
+        // Each runs until it has to wait, which is for the lock.
+        for start in &mut starts {
+            assert!(futures::poll!(start).is_pending());
+        }
+        let _removing = RemovingAccount::mark(&core.removing_account, 1);
+        drop(swap);
+        for start in starts {
+            start.await;
+        }
+        assert!(core.handles.read().await.is_empty());
+    }
+
+    /// A keyring that, asked to delete an account's secrets, waits and then
+    /// says it is locked.
+    struct LockedKeyring {
+        inner: credentials::DevelopmentFileCredentialStore,
+        asked: tokio::sync::Notify,
+        answer: std::sync::Mutex<std::sync::mpsc::Receiver<()>>,
+    }
+
+    impl credentials::CredentialStore for LockedKeyring {
+        fn store(&self, account_id: i64, slot: credentials::Slot, secret: &str) -> Result<()> {
+            self.inner.store(account_id, slot, secret)
+        }
+
+        fn load(&self, account_id: i64, slot: credentials::Slot) -> Result<String> {
+            self.inner.load(account_id, slot)
+        }
+
+        fn delete(&self, account_id: i64, slot: credentials::Slot) -> Result<()> {
+            self.inner.delete(account_id, slot)
+        }
+
+        fn delete_all(&self, _: i64) -> Result<()> {
+            self.asked.notify_one();
+            let _ = self.answer.lock().unwrap().recv();
+            Err(CoreError::CredentialStoreUnavailable("locked".into()))
+        }
+    }
+
+    #[tokio::test]
+    async fn an_account_whose_removal_fails_can_sync_again() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (answer, answered) = std::sync::mpsc::channel();
+        let keyring = Arc::new(LockedKeyring {
+            inner: credentials::DevelopmentFileCredentialStore::new(
+                tmp.path().join("credentials.json"),
+            ),
+            asked: Default::default(),
+            answer: std::sync::Mutex::new(answered),
+        });
+        let core =
+            Core::start_mail_ui_with_credentials(Paths::for_tests(tmp.path()), keyring.clone())
+                .await
+                .unwrap();
+        core.db
+            .write(|conn| {
+                db::testutil::seed_account(conn);
+                Ok(())
+            })
+            .await
+            .unwrap();
+        let config = config(&core).await;
+        let removal = tokio::spawn({
+            let core = core.clone();
+            async move { core.remove_account(1).await }
+        });
+        keyring.asked.notified().await;
+
+        // While the removal waits for the keyring, no worker of the account
+        // starts, and nothing else waits for the removal.
+        tokio::time::timeout(
+            std::time::Duration::from_secs(10),
+            core.spawn_actor(config.clone()),
+        )
+        .await
+        .expect("the removal doesn't hold the lock meanwhile");
+        assert!(core.handles.read().await.is_empty());
+
+        answer.send(()).unwrap();
+        removal.await.unwrap().unwrap_err();
+        core.spawn_actor(config).await;
+        assert!(core.handles.read().await.contains_key(&1));
+        core.stop_actor(1).await;
+    }
+
     #[tokio::test]
     async fn no_claim_without_a_worker() {
         let (_tmp, core, _, message_id) = core_with_message().await;
@@ -28919,6 +29139,64 @@ mod invitation_tests {
         core.delete_event(event.id, true).await.unwrap();
         assert_eq!(december(&core).await.len(), 1);
         assert_eq!(drafts(&core).await, 0, "nobody is told");
+    }
+
+    /// Outlook's own copy is where a recurring meeting it holds shows. The
+    /// copy its invitation left stays hidden also once that is deleted for
+    /// good, whether Outlook's came before or after that.
+    #[tokio::test]
+    async fn a_series_outlook_holds_shows_once_without_its_invitation() {
+        const DATES: [i64; 2] = [1_796_151_600_000, 1_796_756_400_000];
+        let series = bookings("desk@school.example")
+            .replace("METHOD:PUBLISH", "METHOD:REQUEST")
+            .replace(
+                "SUMMARY:Booking 1",
+                "SUMMARY:Booking 1\r\nRRULE:FREQ=WEEKLY;COUNT=2",
+            );
+        let uid = calendar::parse_ics(&series).remove(0).uid;
+        for outlook_first in [true, false] {
+            let (core, _temp, _) = invited().await;
+            let calendar = connect_calendar(&core, CalendarConnectionKind::Microsoft).await;
+            let id = arriving(&core, "desk@school.example", &series, true).await;
+            let outlook_syncs = async || {
+                let uid = uid.clone();
+                let synced = core.calendar_db.write(move |conn| {
+                    for (href, starts_at_ms) in ["date-1", "date-2"].into_iter().zip(DATES) {
+                        let date = calendar::IcsEvent {
+                            uid: href.into(),
+                            summary: Some("Booking 1".into()),
+                            starts_at_ms,
+                            ends_at_ms: Some(starts_at_ms + 3_600_000),
+                            ..Default::default()
+                        };
+                        repo::calendar::upsert_remote(conn, 1, calendar, href, "", "", &date)?;
+                        repo::calendar::set_series_master(conn, calendar, href, "series", &uid)?;
+                    }
+                    Ok(())
+                });
+                synced.await.unwrap();
+            };
+            let shown = async || {
+                let events = december(&core).await.into_iter();
+                let dates = events.filter(|event| event.summary.as_deref() == Some("Booking 1"));
+                dates.map(|event| event.calendar_id).collect::<Vec<_>>()
+            };
+            if outlook_first {
+                outlook_syncs().await;
+                assert_eq!(shown().await, [Some(calendar); 2]);
+            }
+            let deleted = core
+                .db
+                .write(move |conn| Ok(conn.execute("DELETE FROM messages WHERE id = ?1", [id])?));
+            assert_eq!(deleted.await.unwrap(), 1);
+            // As the next start does.
+            assert!(core.detach_orphaned_calendar_message_links().await.unwrap() > 0);
+            if !outlook_first {
+                assert_eq!(shown().await, [None; 2], "it is known from mail alone");
+                outlook_syncs().await;
+            }
+            assert_eq!(shown().await, [Some(calendar); 2], "{outlook_first}");
+        }
     }
 
     #[tokio::test]

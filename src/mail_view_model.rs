@@ -160,6 +160,7 @@ pub(super) fn carry_selected_detail(
     summary.cc_people = std::mem::take(&mut selected_detail.cc_people);
     summary.reply_to_people = std::mem::take(&mut selected_detail.reply_to_people);
     summary.reply_to_line = selected_detail.reply_to_line.take();
+    summary.repeated_end = std::mem::take(&mut selected_detail.repeated_end);
     summary.reply_list = selected_detail.reply_list.take();
     summary.attachments = std::mem::take(&mut selected_detail.attachments);
     summary.body_pending = false;
@@ -780,6 +781,21 @@ pub(super) fn render_current(
         state.conversation_messages.clear();
         state.conversation_selected_index = 0;
         state.kept.clear();
+        if let Some(core) = &state.core
+            && let Some(row) = state
+                .messages
+                .iter()
+                .find(|row| Some(row.id) == selected_id)
+            && let Some(thread_id) = row.thread_id
+        {
+            #[cfg(desktop)]
+            let windows = crate::reader_window::open_threads();
+            #[cfg(not(desktop))]
+            let windows = Vec::new();
+            let colors = crate::message_appearance::EmailAppearance::from_app(app);
+            core.repeated_ends
+                .show(thread_id, row.message_id, &windows, colors);
+        }
         // A conversation read ahead opens with its body now
         // instead of a frame after the snippet. It is loaded again when it
         // shows, as an uncached row would be, in case it changed. A new list
@@ -787,10 +803,25 @@ pub(super) fn render_current(
         if let Some(id) = selected_id
             && state.restore_thread_message.is_none()
             && let Some(row) = state.messages.iter().find(|row| row.id == id).cloned()
-            && let Some(conversation) = crate::body_prefetch::take(&row)
+            && let Some(mut conversation) = crate::body_prefetch::take(&row)
             && !conversation.messages.is_empty()
             && !(new_list && mail_work::opens_long(&conversation))
         {
+            // What it repeats can have been found after it was read.
+            let opening_index = conversation.opening_index();
+            if let Some(core) = &state.core
+                && let (earlier, [message, ..]) = conversation.messages.split_at_mut(opening_index)
+                && let Some(end) = core.repeated_ends.found(i64::from(message.id))
+                && end.messages.iter().all(|quoted| {
+                    !core.repeated_ends.was_unread(quoted.id)
+                        && earlier.iter().any(|message| {
+                            i64::from(message.id) == quoted.id
+                                && (!message.unread || message.is_outgoing)
+                        })
+                })
+            {
+                message.repeated_end = end;
+            }
             let any_body_pending =
                 conversation.messages.iter().any(|message| message.body_pending);
             state.conversation_selected_index = conversation.opening_index();
@@ -1277,6 +1308,7 @@ fn show_selected(
             state.kept.open.images_loaded(display_email.id),
         )
     };
+    let shown_id = i64::from(display_email.id);
     let applied = apply_email(
         &ReaderRef::main(app),
         display_email,
@@ -1287,6 +1319,12 @@ fn show_selected(
     crate::reader_host::shown_again(state, &ReaderRef::main(app));
     // Messages kept open show their messages as they are now.
     let mut state = state.borrow_mut();
+    if applied.is_ok()
+        && let Some(core) = &state.core
+    {
+        let end = &email_renderer.borrow().repeated_end;
+        core.repeated_ends.shown(shown_id, end.as_ref());
+    }
     if kept_messages::paint(app, &mut state) {
         refresh_thread_rows(app, &state);
     }
@@ -3086,6 +3124,7 @@ mod tests {
             cc_people: Vec::new(),
             reply_to_people: Vec::new(),
             reply_to_line: None,
+            repeated_end: Default::default(),
             label: String::new(),
             unread: false,
             starred: false,

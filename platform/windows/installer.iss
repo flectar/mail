@@ -95,6 +95,35 @@ Name: "{userprograms}\Flectar Mail"; Filename: "{app}\flectar-mail.exe"; AppUser
 Filename: "{app}\flectar-mail.exe"; Description: "Open Flectar Mail"; Flags: nowait postinstall skipifsilent
 
 [Code]
+type
+  // Declared up to the one method that is called here.
+  ICustomDestinationList = interface(IUnknown)
+    '{6332DEBF-87B5-4670-90C0-5E57B408A49E}'
+    procedure SetAppID;
+    procedure BeginList;
+    procedure AppendCategory;
+    procedure AppendKnownCategory;
+    procedure AddUserTasks;
+    procedure CommitList;
+    procedure GetRemovedDestinations;
+    function DeleteList(AppID: String): HResult;
+  end;
+
+// The app offers a new email in the menu of its taskbar button
+// (src/jump_list.rs), which Windows keeps and has uninstallers remove
+// (https://learn.microsoft.com/windows/win32/api/shobjidl_core/nf-shobjidl_core-icustomdestinationlist-deletelist).
+procedure RemoveJumpList;
+var
+  List: ICustomDestinationList;
+begin
+  try
+    List := ICustomDestinationList(CreateComObject(StringToGuid('{77F10CF0-3DB5-4966-B520-B7C54FD35ED6}')));
+    List.DeleteList('Flectar.FlectarMail');
+  except
+    Log('The jump list stays: ' + GetExceptionMessage);
+  end;
+end;
+
 // The app registers its own per-user sign-in entry; remove it with the app so
 // Windows does not keep a startup item that points at a deleted executable.
 procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
@@ -103,5 +132,6 @@ begin
   begin
     RegDeleteValue(HKCU, 'Software\Microsoft\Windows\CurrentVersion\Run', 'Flectar Mail');
     RegDeleteValue(HKCU, 'Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run', 'Flectar Mail');
+    RemoveJumpList;
   end;
 end;

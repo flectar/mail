@@ -30,7 +30,7 @@ pub(crate) fn finish_word(window: &slint::Window) -> bool {
 
 /// Say that a press has moved the cursor in a text that the app draws itself,
 /// as a text field does. Android's long press selects the word at the cursor
-/// once it hears this.
+/// once it hears this. iOS hears it as soon as a finger lands there.
 #[cfg_attr(desktop, allow(dead_code))]
 pub(crate) fn text_pressed(window: &slint::Window) {
     let adapter = WindowInner::from_pub(window).window_adapter();

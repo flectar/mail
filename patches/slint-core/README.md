@@ -104,12 +104,42 @@ message it covered Send.
 On iOS every scroll view gives as it is pulled past its edge. A list of Slint
 1.19 doesn't at its top, unless the application binds its `content-y`.
 
+What a finger holds should answer after the phone's own time. A `Flickable` that
+can scroll keeps a press to itself for 100 ms, and one inside another does so
+again. Slint 1.19 doesn't tell what is pressed how long the finger has been down
+by then, nor the backend that a text input without the focus is held.
+
+Slint 1.19 never counts two quick taps of a finger as a double click. It starts
+a new count when another item is pressed than the one under the last event, and
+there is none any more once a finger has lifted. Two taps on a word in a text
+input moved the cursor there twice.
+
+Slint also counts by when the application gets to a press. A slow phone gets to
+quick clicks late, so three of them could count as one (Mail #1544).
+
+A double click in Slint 1.19 goes by the place of the cursor, which is between
+two characters. Where two words touch, as in Chinese and Japanese, the left half
+of one took the word before it. Between two words it took both of them. In a
+password it took a part, which tells where that has a space or a sign.
+
+Backspace takes back one code point in Slint 1.19. Most emoji have several, so a
+flag lost one of its two letters and a family one of its members, and something
+else showed in their place.
+
+A finger that drags the cursor along a line soon gets a little above the text.
+The cursor then went to the start of that.
+
+On an iPhone Slint 1.19 moves the cursor as soon as a finger comes down on a
+text input, also for one that goes on to scroll, and then selects what the
+finger goes past. iOS's own text fields wait until it lifts or has been held.
+
 ## Sources and adaptation
 
 `crates/i-slint-core` is the published 1.19.1 archive, revision
-`5d235f5fbf237c74d18c1c6af4dd1821fe46acd0`, plus thirty-one patches. The
-ninth, the eleventh, the twelfth, the sixteenth, the eighteenth and the
-twenty-second bring Slint's own changes, the others are ours.
+`5d235f5fbf237c74d18c1c6af4dd1821fe46acd0`, plus the patches below. The ninth,
+the eleventh, the twelfth, the sixteenth, the eighteenth, the twenty-second, the
+thirty-third and the thirty-fifth bring Slint's own changes, the others are
+ours.
 
 `0001-keep-flings-with-reduced-motion.patch` lets a release fling as
 usual while motion is reduced. What stays reduced is the decoration around it.
@@ -360,6 +390,57 @@ drag back from what was pressed in it only in the first half second, and it
 counted that by the application's clock. One that was busy in between got to the
 swipe too late, and the content stayed where it was.
 
+`0032-what-a-finger-holds.patch` tells the application how long ago a press
+reached the window, and the backend which text input is pressed. On Android an
+input gets the focus only as a finger lifts from it. A word held in it is
+selected before that, and not selected any more if the touch is taken away. The
+Android backend's `0016-a-held-word-without-the-focus.patch` goes together with
+it.
+
+`0033-two-taps-of-a-finger.patch` counts by the item that held the last press.
+This is [Slint #14830](https://github.com/slint-ui/slint/pull/14830), which
+Slint 1.20 has, without its test cases. The presses that our own patches pass on
+count in the same way.
+
+`0034-when-a-press-was-made.patch` counts by the time that the backend tells
+with a press, as Android's own
+[`GestureDetector`](https://developer.android.com/reference/android/view/GestureDetector)
+does. A touch has had one in Slint 1.19 already. How a backend tells that of a
+mouse is from [Slint #15678](https://github.com/slint-ui/slint/pull/15678),
+which Slint 1.20 has, without its part for wheels.
+
+`0035-the-word-under-the-pointer.patch` goes by the character that was hit. This
+is [Slint #15497](https://github.com/slint-ui/slint/pull/15497), which Slint
+1.20 has, without its test cases and without its part for renderers that lay out
+no text of their own. The rest is ours. Spaces or a sign between two words are
+selected by themselves, as in the text fields of macOS and GTK, and a finger,
+which isn't as exact, takes the word beside them. A password is one word, as in
+the fields of phones and computers. On Windows Slint 1.20 also takes the spaces
+after a word ([Slint #15512](https://github.com/slint-ui/slint/pull/15512)),
+which isn't here.
+
+`0036-backspace-takes-a-whole-emoji.patch` takes back what was typed last. An
+emoji, a flag and a keycap go as a whole, and so does a line end of two
+characters. An accent that was typed after its letter or digit still goes alone.
+Android's own text fields do the same
+([`BaseKeyListener`](https://android.googlesource.com/platform/frameworks/base/+/refs/heads/main/core/java/android/text/method/BaseKeyListener.java)).
+
+`0037-a-finger-above-the-text.patch` keeps it in the first line, as the text
+fields of iOS and Android do
+([`TextView.getLineAtCoordinate`](https://android.googlesource.com/platform/frameworks/base/+/refs/heads/main/core/java/android/widget/TextView.java)).
+A mouse above the text still goes to its start.
+
+`0038-text-input-on-ios.patch` is the core's part of the winit backend's
+`0028-ios-text-input.patch`. A finger moves the cursor of a text input as it
+lifts, or takes it along once the backend says that it has been held. One that
+goes on before that, or that came down on the selection, leaves the text as it
+is. What an input method composes stays open until the cursor moves. The backend
+hears that an item is about to lose the focus, as iOS's keyboard may still have
+the last word there to correct. It can ask where the cursor would be at any
+place of a text. An application that draws the text itself answers that too, as
+with the thirtieth patch, and can say that it keeps the formatting of what is
+pasted, so that a menu at the text leaves pasting to the application.
+
 `Cargo.toml.orig` is kept unchanged for provenance. The standalone lockfile is
 omitted, and the application lockfiles resolve the patched crate.
 
@@ -375,23 +456,27 @@ checks that the root, Android and OpenHarmony workspaces patch the crate and
 that their lockfiles resolve it locally for Slint 1.19.1.
 
 Slint 1.20 has the changes of the eleventh, the twelfth, the sixteenth, the
-eighteenth and the twenty-second patch. The thirteenth and the fourteenth only
-save memory and time, and don't have to outlive the others. When a Slint release
-keeps flings with reduced motion, scrolls a `Flickable` for a drag near its
-edge, reports a reliable layer texture limit, places the Android text menu of
-read-only text, shows an image the application draws at the size it takes, lets
-the application choose its own motion preference, stops blinking the text cursor
-after a while, doesn't repaint an input of which nothing shows, gives a list's
-rows the swipes across them and a list the quick drags over its scroll bar,
-keeps a touch when the mouse pointer leaves, lets the application ask for the
-keyboard, clicks nothing with two fingers, gives the hover to what is under the
-mouse after scrolling, keeps a step of the wheel in view, keeps the cursor's
-line of a tall text input in view, tells the backend when an input is pressed
-and which part of it shows, lets a list on iOS give at its top, taps nothing
-with a finger that stops a list, takes a swipe by the finger's own times, asks
-the application where the text is that it draws itself and places each end of a
-selection beside its own letter, remove the vendored crate, this directory, the
-three manifest patches, the root workspace exclusion, the `.gitattributes`
-entry, the verifier, its CI step, and its paragraph in
-`THIRD_PARTY_NOTICES.md`. Then update the three lockfiles and
-`packaging/flatpak/cargo-sources.json`.
+eighteenth, the twenty-second and the thirty-third patch, and of the
+thirty-fifth all but our own rules. The thirteenth and the fourteenth only save
+memory and time, and don't have to outlive the others. When a Slint release
+keeps flings with reduced motion, scrolls a `Flickable` for a
+drag near its edge, reports a reliable layer texture limit, places the Android
+text menu of read-only text, shows an image the application draws at the size it
+takes, lets the application choose its own motion preference, stops blinking the
+text cursor after a while, doesn't repaint an input of which nothing shows,
+gives a list's rows the swipes across them and a list the quick drags over its
+scroll bar, keeps a touch when the mouse pointer leaves, lets the application
+ask for the keyboard, clicks nothing with two fingers, gives the hover to what
+is under the mouse after scrolling, keeps a step of the wheel in view, keeps the
+cursor's line of a tall text input in view, tells the backend when an input is
+pressed and which part of it shows, lets a list on iOS give at its top, taps
+nothing with a finger that stops a list, takes a swipe by the finger's own
+times, tells how long ago a press was and which input it is on, asks the
+application where the text is that it draws itself, places each end of a
+selection beside its own letter, counts clicks by when they were made, selects
+what is between two words by itself, takes back a whole emoji with Backspace,
+keeps a finger above a text in its first line and moves the cursor on iOS as a
+finger lifts, remove the vendored crate, this directory, the three manifest
+patches, the root workspace exclusion, the `.gitattributes` entry, the verifier,
+its CI step, and its paragraph in `THIRD_PARTY_NOTICES.md`. Then update the
+three lockfiles and `packaging/flatpak/cargo-sources.json`.
