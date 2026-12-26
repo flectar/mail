@@ -1,0 +1,41 @@
+name: Symbols
+# Temporary, on a throwaway branch: asks Apple's systems how they draw their own symbols from right to left. It needs no secret.
+on:
+  push:
+    branches: [tmp/probe-symbols]
+permissions:
+  contents: read
+jobs:
+  ask:
+    name: Ask ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-26, macos-15]
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+      - name: macOS
+        run: |
+          mkdir out; sw_vers; swiftc -o mac probe/mac.swift
+          ./mac probe/names.txt > out/mac-ltr.txt 2>out/mac-ltr.err || true
+          ./mac probe/names.txt -AppleTextDirection YES -NSForceRightToLeftWritingDirection YES > out/mac-rtl.txt 2>out/mac-rtl.err || true
+          head -3 out/*.txt; tail -3 out/*.err
+      - name: iOS
+        if: always()
+        run: |
+          swiftc -o ios -sdk "$(xcrun --sdk iphonesimulator --show-sdk-path)" -target arm64-apple-ios17.0-simulator probe/ios.swift
+          id=$(xcrun simctl list devices available -j | python3 -c 'import json,sys; d=json.load(sys.stdin)["devices"]; print([x["udid"] for k in sorted(d) if "iOS" in k for x in d[k] if "iPhone" in x["name"]][-1])')
+          xcrun simctl boot "$id"; xcrun simctl bootstatus "$id" -b > /dev/null
+          xcrun simctl spawn "$id" "$PWD/ios" "$PWD/probe/names.txt" > out/ios-ltr.txt 2>out/ios-ltr.err || true
+          xcrun simctl spawn "$id" "$PWD/ios" "$PWD/probe/names.txt" -AppleTextDirection YES -NSForceRightToLeftWritingDirection YES > out/ios-rtl.txt 2>out/ios-rtl.err || true
+          head -3 out/ios*.txt; tail -3 out/ios*.err
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: always()
+        with:
+          name: symbols-${{ matrix.os }}
+          path: out
+          retention-days: 4
