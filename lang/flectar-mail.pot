@@ -5087,16 +5087,8 @@ msgstr ""
 
 #: ui/app.slint
 msgid ""
-"The message's pictures and files don't come along: a template keeps only "
-"text."
-msgstr ""
-
-#: ui/app.slint
-msgid "The message's pictures don't come along: a template keeps only text."
-msgstr ""
-
-#: ui/app.slint
-msgid "The message's files don't come along: a template keeps only text."
+"A template keeps only text. The message's formatting, pictures and files "
+"aren't included."
 msgstr ""
 
 #: ui/app.slint
