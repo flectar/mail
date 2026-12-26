@@ -489,7 +489,7 @@ impl Undo {
         self.pending.borrow_mut().push(Pending {
             action_id,
             draft_id,
-            _files: gives_back.then(|| core.file_core().hold_draft(draft_id)),
+            _files: gives_back.then(|| core.file_core().hold_draft_files(draft_id)),
             own,
             undone: false,
             needs_permission: None,

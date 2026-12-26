@@ -4813,7 +4813,7 @@ impl ComposeSession {
                 // main window can take the message back until it leaves.
                 Ok((queued, true)) => {
                     // The files of the draft as it was stay until Undo holds them.
-                    let _files = core.file_core().hold_draft(queued.draft_id);
+                    let _files = core.file_core().hold_draft_files(queued.draft_id);
                     self.dispose();
                     crate::undo::sending(&app, queued, own);
                     mailto_links::open_pending_soon(&app);
