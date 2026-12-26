@@ -14,6 +14,8 @@ use tokio::sync::oneshot;
 pub(crate) enum ReplyStep {
     Send,
     AskWhen,
+    /// It waited to be sent, and goes to others now than the field said.
+    ShowOthers,
 }
 
 /// A reply while it's written under the message it answers.
@@ -164,7 +166,10 @@ pub(crate) fn answer_all(message: i64, all: bool) {
 pub(crate) fn answer(message: i64, step: ReplyStep) {
     with_composers(|composers| {
         if let Some(session) = composers.under(message) {
-            session.reply_step.set(Some(step));
+            // It may have been left before, and waits anew.
+            if session.reply_step.replace(Some(step)).is_none() {
+                session.original_limit.stop();
+            }
             session.take_reply_step();
         }
     });
@@ -369,8 +374,10 @@ impl ComposeSession {
             let weak = self.this.clone();
             self.original_limit
                 .start(slint::TimerMode::SingleShot, ORIGINAL_WAIT, move || {
+                    // One whose message is back on the screen has time again.
                     if let Some(session) = weak.upgrade()
                         && !session.disposed.get()
+                        && session.is_to_leave()
                     {
                         session.original_waited.set(true);
                         session.take_reply_step();
@@ -381,9 +388,20 @@ impl ComposeSession {
         true
     }
 
+    /// Whether the reply waits in Send, or its message is left.
+    fn is_to_leave(&self) -> bool {
+        let answers = self.under.borrow().as_ref().map(|under| under.answers);
+        self.reply_step.get().is_some() || answers.is_some_and(crate::quick_reply::is_left)
+    }
+
     /// The whole of what the reply quotes goes into it once it's fetched. One
     /// that must leave now waits here, unless it has waited before.
     pub(super) fn take_original(&self) {
+        self.take_original_until(std::time::Instant::now() + ORIGINAL_WAIT);
+    }
+
+    /// As [`Self::take_original`], waiting no longer than `until`.
+    pub(super) fn take_original_until(&self, until: std::time::Instant) {
         let (Some(coming), Some(composers)) = (self.original_coming.take(), self.composers())
         else {
             return;
@@ -391,7 +409,7 @@ impl ComposeSession {
         let wait = if self.original_waited.get() {
             std::time::Duration::ZERO
         } else {
-            ORIGINAL_WAIT
+            until.saturating_duration_since(std::time::Instant::now())
         };
         let whole = composers
             .runtime
@@ -407,6 +425,9 @@ impl ComposeSession {
         let quote = prepare_message_compose(&whole, "reply", "", |message| {
             translated(&app, &message).into()
         });
+        if preview && whole.html_body.is_some() {
+            self.original_is_formatted();
+        }
         if let Ok(Some(quote)) = quote.map(|prepared| prepared.quote) {
             self.quote_whole(quote, preview);
         }
@@ -462,9 +483,18 @@ impl ComposeSession {
         let to = before
             .and_then(|before| reply_addresses(&before, mode == "reply_all").ok())
             .map(|addresses| join_addresses(addresses.to));
-        let chosen = self.host().map(|host| host.ui().get_to());
-        if to.as_deref() == chosen.as_deref() {
-            self.address_as(&mode);
+        let Some(host) = self.host() else {
+            return;
+        };
+        let ui = host.ui();
+        let said = (ui.get_to(), ui.get_cc());
+        if to.as_deref() != Some(said.0.as_str()) {
+            return;
+        }
+        self.address_as(&mode);
+        // Nobody has seen yet that it goes to others.
+        if self.reply_step.get() == Some(ReplyStep::Send) && (ui.get_to(), ui.get_cc()) != said {
+            self.reply_step.set(Some(ReplyStep::ShowOthers));
         }
     }
 
@@ -664,9 +694,9 @@ impl ComposeSession {
     /// Goes on with a reply from the reader once its account's settings came, or
     /// can't be read, and the whole of what it quotes is here too.
     pub(super) fn take_reply_step(self: &Rc<Self>) {
-        let Some(step) = self.reply_step.get() else {
+        if self.reply_step.get().is_none() {
             return;
-        };
+        }
         let Some(host) = self.host() else {
             return;
         };
@@ -675,8 +705,8 @@ impl ComposeSession {
             return;
         }
         self.take_original();
-        self.reply_step.set(None);
-        if ready && step == ReplyStep::Send {
+        let step = self.reply_step.take();
+        if ready && step == Some(ReplyStep::Send) {
             self.send_reply(&host);
             // Keys may be waiting, so the field shows it now.
             crate::quick_reply::show_replies();
@@ -684,7 +714,7 @@ impl ComposeSession {
         // The composer shows what keeps the reply from going out, or asks when to.
         if !self.disposed.get() && self.send_action.get().is_none() {
             self.show_whole(None);
-            if ready && step == ReplyStep::AskWhen {
+            if ready && step == Some(ReplyStep::AskWhen) {
                 self.ask_time(TimeFor::Send);
             }
         }
