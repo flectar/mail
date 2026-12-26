@@ -576,7 +576,7 @@ async fn a_color_changed_on_the_server_is_taken_over() {
     }
     // One chosen here that the server couldn't keep stays.
     device
-        .run("UPDATE calendars SET color = '#112233', color_here = 1 WHERE display_name = 'work'")
+        .run("UPDATE calendars SET own_color = '#112233' WHERE display_name = 'work'")
         .await;
     server.answer_instead(HOME, 207, &colored(server.list(), "#26a269"));
     device.check(&server).await;

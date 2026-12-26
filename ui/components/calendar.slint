@@ -677,6 +677,7 @@ export component FunctionalCalendarView inherits Rectangle {
             + (source.is-default ? " · " + @tr("Default calendar") : "");
         CalendarColorChoice.calendar-id = source.id;
         CalendarColorChoice.color = source.color;
+        CalendarColorChoice.here = source.color-here;
         root.detail-rsvp = "";
         root.detail-recurrence = "";
         root.detail-attendees = "";

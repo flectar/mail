@@ -12,8 +12,8 @@ use flectar_mail_core::{
     models::{
         Account, AccountConfig, ActionKind, ActionParams, ActionResult, ActionTarget,
         AddExchangeOAuthArgs, AddPasswordAccountArgs, Address, AddressBookChange, Archivable,
-        ArchiveFrom, BlockOffer, BlockResult, CalendarChange, CalendarConnection, CalendarEvent,
-        CancelledSend, CardDavConnection, ConnectCaldavArgs, ConnectCardDavArgs,
+        ArchiveFrom, BlockOffer, BlockResult, Calendar, CalendarChange, CalendarConnection,
+        CalendarEvent, CancelledSend, CardDavConnection, ConnectCaldavArgs, ConnectCardDavArgs,
         ContactRecordCursor, ContactRecordPage, CreateEventArgs, CustomTheme, DraftAttachmentIn,
         FolderInfo, ForwardedMessage, Importance, InTrash, InvitationCard, JmapAddressBooks,
         JmapCalendars, JmapContacts, KeptForSending, Label, ListOrder, ListOwner, MailGrouping,
@@ -4969,11 +4969,18 @@ impl CoreMailSource {
         Ok(())
     }
 
-    pub async fn set_calendar_color(&self, calendar_id: i64, color: &str) -> Result<(), String> {
-        self.core
-            .set_calendar_color(calendar_id, color)
-            .await
-            .map_err(|error| error.to_string())
+    /// Gives a calendar `color`, or without one the server's instead of the
+    /// one this device alone has.
+    pub async fn set_calendar_color(
+        &self,
+        calendar_id: i64,
+        color: Option<&str>,
+    ) -> Result<Calendar, String> {
+        match color {
+            Some(color) => self.core.set_calendar_color(calendar_id, color).await,
+            None => self.core.drop_own_calendar_color(calendar_id).await,
+        }
+        .map_err(|error| error.to_string())
     }
 
     pub fn cancel_oauth(&self) {

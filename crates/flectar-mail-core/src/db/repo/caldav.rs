@@ -23,7 +23,8 @@ macro_rules! calendar_select {
     ($tail:literal) => {
         concat!(
             "SELECT c.id, c.account_id, c.connection_id, k.kind, c.url, ",
-            "c.display_name, c.color, c.read_only, c.shared_in, c.enabled, c.is_default, ",
+            "c.display_name, COALESCE(c.own_color, c.color) AS color, ",
+            "c.own_color IS NOT NULL AS color_here, c.read_only, c.shared_in, c.enabled, c.is_default, ",
             "c.last_synced_at, c.shared_in AND EXISTS (SELECT 1 FROM jmap_calendars j ",
             "WHERE j.connection_id = c.connection_id AND j.remote_id = c.url ",
             "AND json_extract(j.object, '$.myRights.mayWriteOwn') = 1 ",
@@ -73,6 +74,7 @@ fn calendar_row(row: &Row) -> rusqlite::Result<Calendar> {
         url: row.get("url")?,
         display_name: row.get("display_name")?,
         color: row.get("color")?,
+        color_here: row.get("color_here")?,
         read_only: row.get::<_, i64>("read_only")? != 0,
         shared_in: row.get::<_, i64>("shared_in")? != 0,
         plain_events_only: row.get("plain_events_only")?,
@@ -960,7 +962,8 @@ pub fn show_calendars_in_view(conn: &Connection) -> Result<()> {
 }
 
 /// Give a calendar a color. `here_alone` says that the user chose it and the
-/// calendar's server doesn't have it.
+/// calendar's server doesn't have it: it then shows instead of the server's
+/// until [`drop_own_color`].
 pub fn set_calendar_color(
     conn: &Connection,
     calendar_id: i64,
@@ -968,24 +971,42 @@ pub fn set_calendar_color(
     here_alone: bool,
 ) -> Result<()> {
     conn.execute(
-        "UPDATE calendars SET color = ?2, color_here = ?3 WHERE id = ?1",
-        params![calendar_id, color, here_alone],
+        if here_alone {
+            "UPDATE calendars SET own_color = ?2 WHERE id = ?1"
+        } else {
+            "UPDATE calendars SET color = ?2, own_color = NULL WHERE id = ?1"
+        },
+        params![calendar_id, color],
     )?;
     Ok(())
 }
 
-/// Take over the color a calendar has on its server, unless the user chose
-/// one that this device alone has. A server that names none leaves the
-/// calendar as it is. Whether that changed anything.
+/// Show a calendar in its server's color again instead of the one that this
+/// device alone has.
+pub fn drop_own_color(conn: &Connection, calendar_id: i64) -> Result<()> {
+    conn.execute(
+        "UPDATE calendars SET own_color = NULL WHERE id = ?1",
+        params![calendar_id],
+    )?;
+    Ok(())
+}
+
+/// Take over the color a calendar has on its server, which one that this
+/// device alone has still hides. A server that names none leaves the calendar
+/// as it is. Whether the calendar shows in another color now.
 pub fn take_server_color(conn: &Connection, calendar_id: i64, color: Option<&str>) -> Result<bool> {
     let Some(color) = color.and_then(super::jmap_calendars::color) else {
         return Ok(false);
     };
-    let changed = conn.execute(
-        "UPDATE calendars SET color = ?2 WHERE id = ?1 AND color_here = 0 AND color IS NOT ?2",
-        params![calendar_id, color],
-    )?;
-    Ok(changed > 0)
+    let shows = conn
+        .query_row(
+            "UPDATE calendars SET color = ?2 WHERE id = ?1 AND color IS NOT ?2
+             RETURNING own_color IS NULL",
+            params![calendar_id, color],
+            |row| row.get(0),
+        )
+        .optional()?;
+    Ok(shows.unwrap_or(false))
 }
 
 /// Give each calendar without a color one that no calendar of any account
@@ -1296,6 +1317,15 @@ pub(crate) mod tests {
                 Some(color)
             );
         }
+        // It followed the server's meanwhile, and goes back to that.
+        assert!(!take_server_color(&c, a, Some("#abcdef")).unwrap());
+        let shown = |c: &Connection| {
+            let calendar = get_calendar(c, a).unwrap().unwrap();
+            (calendar.color.unwrap(), calendar.color_here)
+        };
+        assert_eq!(shown(&c), ("#dc2626".to_owned(), true));
+        drop_own_color(&c, a).unwrap();
+        assert_eq!(shown(&c), ("#abcdef".to_owned(), false));
 
         set_default_calendar(&c, 1, b).unwrap();
         assert_eq!(default_calendar(&c, 1).unwrap().unwrap().id, b);

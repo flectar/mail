@@ -276,13 +276,7 @@ pub fn carry(conn: &Connection, account_id: i64, calendars: &[Calendar]) -> Resu
         }
         carried.push(Carried {
             name: name.to_owned(),
-            color: conn
-                .query_row(
-                    "SELECT color FROM calendars WHERE id = ?1 AND color_here = 1",
-                    [calendar.id],
-                    |row| row.get(0),
-                )
-                .optional()?,
+            color: calendar.color.clone().filter(|_| calendar.color_here),
             shows: calendar.enabled,
             default: calendar.is_default,
         });

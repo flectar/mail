@@ -58,7 +58,8 @@ the one `primaryAccounts` names for `urn:ietf:params:jmap:calendars`
   says, follow when they change there, and otherwise stay as the user chose
   here. So does the calendar new events go to, when the account has none or
   the server's default moves. A color the server refused stays on this device
-  and doesn't follow (`calendars.color_here`).
+  (`calendars.own_color`) and hides the server's, which `calendars.color`
+  follows meanwhile.
 - An event that takes the default alerts of its calendars
   (`useDefaultAlerts`) gets them from the calendars' `defaultAlertsWithTime`
   or `defaultAlertsWithoutTime`, as Cyrus sends no alerts for such events,

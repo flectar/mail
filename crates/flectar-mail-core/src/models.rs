@@ -5638,6 +5638,9 @@ pub struct Calendar {
     pub url: String,
     pub display_name: Option<String>,
     pub color: Option<String>,
+    /// The user chose the color here, and the calendar's server doesn't have
+    /// it.
+    pub color_here: bool,
     pub read_only: bool,
     /// Another's calendar, shared with the user, as its CalDAV server says
     /// (see [`crate::caldav::discovery::Rights`]), or one of a shared

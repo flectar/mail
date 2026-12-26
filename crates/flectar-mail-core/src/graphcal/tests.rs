@@ -2414,7 +2414,8 @@ async fn calendars_take_outlooks_colors_but_for_those_chosen_here() {
     let unused = crate::calendar_colors::PALETTE[0];
     assert_eq!(colors().await, [unused, "#123456"]);
     let mut events = core.bus.subscribe();
-    core.set_calendar_color(2, "#D50000").await.unwrap();
+    let chosen = core.set_calendar_color(2, "#D50000").await.unwrap();
+    assert!(chosen.color_here);
     assert!(matches!(
         events.try_recv(),
         Ok(crate::events::CoreEvent::CalendarUpdated { account_id: 1 })
@@ -2439,6 +2440,17 @@ async fn calendars_take_outlooks_colors_but_for_those_chosen_here() {
         assert_eq!(colors().await, [first, "#d50000"]);
     }
     mock.finish().await;
+    // It goes back to the color it has in Outlook now.
+    let mut events = core.bus.subscribe();
+    let dropped = core.drop_own_calendar_color(2).await.unwrap();
+    assert_eq!(dropped.color.as_deref(), Some("#0078d4"));
+    assert!(!dropped.color_here);
+    assert!(matches!(
+        events.try_recv(),
+        Ok(crate::events::CoreEvent::CalendarUpdated { account_id: 1 })
+    ));
+    assert_eq!(colors().await, ["#a6d1f5", "#0078d4"]);
+    assert!(core.drop_own_calendar_color(99).await.is_err());
 }
 
 /// A color goes to the server first, so one that can't be reached or signed

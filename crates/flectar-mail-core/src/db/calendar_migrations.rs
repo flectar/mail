@@ -1566,12 +1566,12 @@ mod tests {
 
         upgrade_to(&mut conn, 26).unwrap();
 
-        let stored: (String, bool) = conn
-            .query_row("SELECT color, color_here FROM calendars", [], |row| {
+        let stored: (String, Option<String>) = conn
+            .query_row("SELECT color, own_color FROM calendars", [], |row| {
                 Ok((row.get(0)?, row.get(1)?))
             })
             .unwrap();
-        assert_eq!(stored, ("#3B87E0FF".to_owned(), false));
+        assert_eq!(stored, ("#3B87E0FF".to_owned(), None));
     }
 
     #[test]

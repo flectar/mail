@@ -198,6 +198,17 @@ component ColorField inherits VerticalLayout {
         enabled: !CalendarColorChoice.busy;
         chosen(color) => { CalendarColorChoice.choose(color); }
     }
+    // Back to the server's color, which this device's own one hides.
+    if CalendarColorChoice.here : HorizontalLayout {
+        alignment: start;
+        Button {
+            height: root.compact ? LayoutMetrics.touch-target : LayoutMetrics.medium-control-height;
+            width: max(64px, self.content-width);
+            text: @tr("Reset");
+            enabled: !CalendarColorChoice.busy;
+            clicked => { CalendarColorChoice.reset(); }
+        }
+    }
 }
 
 // The email the event was made from, which "Create event…" in its menu

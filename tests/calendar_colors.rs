@@ -13,7 +13,11 @@ use slint::platform::{
     software_renderer::{MinimalSoftwareWindow, RepaintBufferType},
 };
 use slint::{Color, Model, ModelRc, Rgb8Pixel, VecModel};
-use std::{cell::RefCell, ops::ControlFlow, rc::Rc};
+use std::{
+    cell::{Cell, RefCell},
+    ops::ControlFlow,
+    rc::Rc,
+};
 
 /// The window of `calendar_colors.slint` in one look.
 macro_rules! look {
@@ -351,6 +355,7 @@ fn a_calendars_details_offer_every_color() {
         id: 7,
         name: "Work".into(),
         color: first.value,
+        color_here: true,
         enabled: true,
         ..Default::default()
     }]));
@@ -382,4 +387,49 @@ fn a_calendars_details_offer_every_color() {
     choice.set_busy(true);
     choose();
     assert_eq!(chosen.borrow().len(), 1);
+    choice.set_busy(false);
+
+    // From a color the arrow keys go to the others, row by row, and the
+    // space bar chooses. Tab stops at the picker once.
+    let press = |text: slint::SharedString| {
+        ui.window()
+            .dispatch_event(slint::platform::WindowEvent::KeyPressed { text: text.clone() });
+        ui.window()
+            .dispatch_event(slint::platform::WindowEvent::KeyReleased { text });
+        draw(ui.window(), &adapter);
+    };
+    let (swatch, _) = radio(&first.name).unwrap();
+    let at = swatch.map_to_window(swatch.geometry().center());
+    let position = slint::LogicalPosition::new(at.x, at.y);
+    let button = slint::platform::PointerEventButton::Left;
+    ui.window()
+        .dispatch_event(slint::platform::WindowEvent::PointerPressed { position, button });
+    ui.window()
+        .dispatch_event(slint::platform::WindowEvent::PointerReleased { position, button });
+    draw(ui.window(), &adapter);
+    assert_eq!(chosen.borrow().last(), Some(&first.value));
+    use slint::platform::Key;
+    press(Key::LeftArrow.into());
+    press(Key::RightArrow.into());
+    press(Key::DownArrow.into());
+    press(" ".into());
+    let thirteenth = palette.row_data(13).unwrap().value;
+    assert_eq!(chosen.borrow().last(), Some(&thirteenth));
+    press(Key::End.into());
+    press(" ".into());
+    assert_eq!(chosen.borrow().last(), Some(&last.value));
+
+    // This device alone has the color, so there is a way back to the
+    // server's, which is the next stop for Tab.
+    let resets = Rc::new(Cell::new(0));
+    let result = resets.clone();
+    choice.on_reset(move || result.set(result.get() + 1));
+    press(Key::Tab.into());
+    press(" ".into());
+    assert_eq!(resets.get(), 1);
+    let reset = || labelled(ui.window(), AccessibleRole::Button, "Reset");
+    assert!(reset().is_some());
+    choice.set_here(false);
+    draw(ui.window(), &adapter);
+    assert!(reset().is_none(), "the color is the server's");
 }

@@ -27,41 +27,69 @@ pub(super) fn install(
     state: &Rc<RefCell<InboxState>>,
     runtime: &tokio::runtime::Handle,
 ) {
-    let (app_weak, state, runtime) = (app.as_weak(), Rc::clone(state), runtime.clone());
-    app.global::<CalendarColorChoice>().on_choose(move |color| {
-        let Some(app) = app_weak.upgrade() else {
-            return;
-        };
-        let Some(core) = state.borrow().core.clone() else {
-            return;
-        };
-        let ui = app.global::<CalendarColorChoice>();
-        if ui.get_busy() {
-            return;
-        }
-        let calendar_id = ui.get_calendar_id();
-        let before = ui.get_color();
+    let change = {
+        let (app, state, runtime) = (app.as_weak(), Rc::clone(state), runtime.clone());
+        Rc::new(move |color| {
+            if let Some(app) = app.upgrade() {
+                change(&app, &state, &runtime, color);
+            }
+        })
+    };
+    let ui = app.global::<CalendarColorChoice>();
+    let choose = Rc::clone(&change);
+    ui.on_choose(move |color| choose(Some(color)));
+    ui.on_reset(move || change(None));
+}
+
+/// Gives the calendar whose details are open `color`, or its server's again.
+fn change(
+    app: &AppWindow,
+    state: &Rc<RefCell<InboxState>>,
+    runtime: &tokio::runtime::Handle,
+    color: Option<Color>,
+) {
+    let Some(core) = state.borrow().core.clone() else {
+        return;
+    };
+    let ui = app.global::<CalendarColorChoice>();
+    if ui.get_busy() {
+        return;
+    }
+    let calendar_id = ui.get_calendar_id();
+    let before = ui.get_color();
+    if let Some(color) = color {
         ui.set_color(color);
-        ui.set_busy(true);
-        let app = app.as_weak();
-        runtime.spawn(async move {
-            let saved = core
-                .set_calendar_color(i64::from(calendar_id), &color_to_hex(color))
-                .await;
-            let _ = app.upgrade_in_event_loop(move |app| {
-                let ui = app.global::<CalendarColorChoice>();
-                ui.set_busy(false);
-                let Err(error) = saved else {
-                    return;
-                };
-                if ui.get_calendar_id() == calendar_id {
-                    ui.set_color(before);
+    }
+    ui.set_busy(true);
+    let app = app.as_weak();
+    runtime.spawn(async move {
+        let color = color.map(color_to_hex);
+        let saved = core
+            .set_calendar_color(i64::from(calendar_id), color.as_deref())
+            .await;
+        let _ = app.upgrade_in_event_loop(move |app| {
+            let ui = app.global::<CalendarColorChoice>();
+            ui.set_busy(false);
+            let open = ui.get_calendar_id() == calendar_id;
+            match saved {
+                Ok(calendar) if open => {
+                    ui.set_color(shown(
+                        calendar.color.as_deref().unwrap_or_default(),
+                        calendar.id,
+                    ));
+                    ui.set_here(calendar.color_here);
                 }
-                undo::warn(
-                    &app,
-                    UiMessage::detail("Could not change the calendar's color: {}", error),
-                );
-            });
+                Ok(_) => {}
+                Err(error) => {
+                    if open {
+                        ui.set_color(before);
+                    }
+                    undo::warn(
+                        &app,
+                        UiMessage::detail("Could not change the calendar's color: {}", error),
+                    );
+                }
+            }
         });
     });
 }
