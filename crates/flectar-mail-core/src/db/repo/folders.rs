@@ -943,6 +943,22 @@ pub fn reopen_backfill(conn: &Connection, id: i64) -> Result<()> {
     Ok(())
 }
 
+/// Takes `folder` out of those that `unsynced` leaves out, for this device to
+/// sync it again (#253). Returns whether it was one of them. JMAP reads the
+/// changes of the account, not of a folder, so there the folder is noted for
+/// the worker to list, or the mail it missed would stay away.
+pub fn sync_again(
+    conn: &Connection,
+    folder: &Folder,
+    unsynced: &mut BTreeSet<String>,
+) -> Result<bool> {
+    let left_out = unsynced.remove(&folder.path);
+    if left_out && super::accounts::protocol(conn, folder.account_id)? == Some(MailProtocol::Jmap) {
+        reopen_backfill(conn, folder.id)?;
+    }
+    Ok(left_out)
+}
+
 /// Re-open historical work after an account's download window changes. Keep
 /// the cursor so widening to All can continue below the oldest known UID.
 pub fn reopen_backfill_for_account(conn: &Connection, account_id: i64) -> Result<()> {

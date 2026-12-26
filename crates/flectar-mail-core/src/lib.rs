@@ -3047,13 +3047,7 @@ impl Core {
                 // Leaving a folder out drops what the server said of it, as
                 // the app stops checking it on its own (#979).
                 let unmarked = if synced {
-                    // JMAP reads the changes of the account, not of a folder,
-                    // so the worker must list this one to find what it missed.
-                    if config.settings.unsynced_folders.remove(&folder.path)
-                        && config.mail_protocol == MailProtocol::Jmap
-                    {
-                        repo::folders::reopen_backfill(&tx, folder_id)?;
-                    }
+                    repo::folders::sync_again(&tx, &folder, &mut config.settings.unsynced_folders)?;
                     false
                 } else {
                     config.settings.unsynced_folders.insert(folder.path);
