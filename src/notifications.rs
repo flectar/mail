@@ -67,6 +67,9 @@ mod platform {
     }
 }
 
+#[cfg(linux_desktop)]
+pub(crate) use platform::session_bus;
+
 /// The platform's notification service, if this system offers one the app
 /// can use. Called once, before the window is created.
 #[cfg(any(desktop, user_notifications))]
