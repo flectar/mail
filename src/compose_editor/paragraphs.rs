@@ -21,6 +21,8 @@ pub(super) fn text_direction(direction: ParagraphDirection) -> Direction {
 pub(super) struct Paragraphs {
     pub(super) text: String,
     pub(super) preedit: Range<usize>,
+    /// Where the cursor is in that, if not at its end.
+    pub(super) cursor_in_preedit: Option<usize>,
     ranges: Vec<Range<usize>>,
     // A vertical move through a short or empty line retains the original x.
     column: Option<(Cursor, f32)>,
@@ -143,14 +145,17 @@ impl Paragraphs {
                 .min(self.preedit.len())
     }
 
-    pub(super) fn document_offset(&self, cursor: Cursor) -> i32 {
-        let visual = self
-            .ranges
+    /// Where a cursor is in the text that shows, with what is being composed.
+    pub(super) fn shown_offset(&self, cursor: Cursor) -> usize {
+        self.ranges
             .get(cursor.line)
             .map_or(self.text.len(), |range| {
                 range.start + cursor.index.min(range.len())
-            });
-        i32::try_from(self.document_byte(visual)).unwrap_or(i32::MAX)
+            })
+    }
+
+    pub(super) fn document_offset(&self, cursor: Cursor) -> i32 {
+        i32::try_from(self.document_byte(self.shown_offset(cursor))).unwrap_or(i32::MAX)
     }
 
     /// Hit testing can see several glyphs for one emoji, especially across
@@ -267,7 +272,11 @@ impl Paragraphs {
         let (mut anchor, mut cursor) = if self.preedit.is_empty() {
             (self.cursor(start), self.cursor(end))
         } else {
-            let caret = self.cursor(i32::try_from(self.preedit.end).unwrap_or(i32::MAX));
+            let at = self
+                .cursor_in_preedit
+                .map_or(self.preedit.end, |at| self.preedit.start + at)
+                .min(self.preedit.end);
+            let caret = self.cursor(i32::try_from(at).unwrap_or(i32::MAX));
             (caret, caret)
         };
         let collapsed = anchor == cursor;

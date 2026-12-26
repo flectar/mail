@@ -4,10 +4,11 @@
 //! on a phone held sideways too.
 
 use flectar_mail::{
-    AccountImport, AccountRow, AppWindow, CalendarEventRow, CompanyDirectory, ComposerUi,
-    ContactRow, DirectoryRow, DirectoryStatus, EmailRow, FileRow, FilesUi, ImportAccountRow,
-    MailLabelRow, MailListEntry, MailboxRow, MotionSettings, MovePickerUi, MoveTargetRow, ReaderUi,
-    SavedSearchUi, SidebarRow, SidebarRowKind, WindowChrome,
+    AccountImport, AccountRow, AppWindow, AutoReplies, CalendarEventRow, CompanyDirectory,
+    ComposerUi, ContactRow, ContactValueRow, DirectoryRow, DirectoryStatus, EmailRow, FileRow,
+    FilesUi, ImportAccountRow, MailAttachment, MailAttachments, MailLabelRow, MailListEntry,
+    MailboxRow, MotionSettings, MovePickerUi, MoveTargetRow, ReaderUi, SavedSearchUi, SidebarRow,
+    SidebarRowKind, TabRow, TabsUi, WindowChrome,
 };
 use i_slint_core::InternalToken;
 use i_slint_core::accessibility::{AccessibilityAction, AccessibleStringProperty};
@@ -22,7 +23,8 @@ use slint::platform::{
     software_renderer::{MinimalSoftwareWindow, RepaintBufferType},
 };
 use slint::{
-    ComponentHandle, LogicalPosition, LogicalSize, ModelRc, Rgb8Pixel, SharedString, VecModel,
+    ComponentHandle, Image, LogicalPosition, LogicalSize, ModelRc, Rgb8Pixel, SharedPixelBuffer,
+    SharedString, VecModel,
 };
 use std::{
     cell::Cell,
@@ -112,6 +114,11 @@ impl Phone {
             LogicalSize::new(self.width as f32, height as f32),
             InternalToken,
         );
+        self.settle();
+    }
+
+    /// Draws until nothing on the page moves by itself any more.
+    fn settle(&self) {
         for _ in 0..100 {
             self.picture();
             if !self.app.window().has_active_animations() {
@@ -175,11 +182,20 @@ impl Phone {
     }
 
     /// The first element that shows and whose accessible label is `wanted`.
-    fn item_with(&self, mut wanted: impl FnMut(&str) -> bool) -> Option<ItemRc> {
+    fn item_with(&self, wanted: impl FnMut(&str) -> bool) -> Option<ItemRc> {
+        self.shown(AccessibleStringProperty::Label, wanted)
+    }
+
+    /// The first element that shows and whose accessible `property` is `wanted`.
+    fn shown(
+        &self,
+        property: AccessibleStringProperty,
+        mut wanted: impl FnMut(&str) -> bool,
+    ) -> Option<ItemRc> {
         let inner = WindowInner::from_pub(self.app.window());
         ItemRc::new_root(inner.component()).visit_descendants(|item| {
-            let label = item.accessible_string_property(AccessibleStringProperty::Label);
-            if item.is_visible() && label.is_some_and(|label| wanted(&label)) {
+            let value = item.accessible_string_property(property);
+            if item.is_visible() && value.is_some_and(|value| wanted(&value)) {
                 ControlFlow::Break(item.clone())
             } else {
                 ControlFlow::Continue(())
@@ -256,6 +272,49 @@ impl Phone {
         );
     }
 
+    /// The scroll view that `label` is in and that has more than shows.
+    fn scrolling_with(&self, label: &str) -> ItemRc {
+        self.settle();
+        scrolling_around(&self.item(label))
+            .unwrap_or_else(|| panic!("all of the page with {label:?} shows"))
+    }
+
+    /// The scroll view in what is called `label` that has more than shows.
+    fn scrolling_in(&self, label: &str) -> ItemRc {
+        self.settle();
+        self.item(label)
+            .visit_descendants(|item| match item.is_visible() && has_more(item) {
+                true => ControlFlow::Break(item.clone()),
+                false => ControlFlow::Continue(()),
+            })
+            .unwrap_or_else(|| panic!("all of {label:?} shows"))
+    }
+
+    /// Scrolls that view so far down from its top.
+    fn scroll_to(&self, view: &ItemRc, down: f32) {
+        let to = LogicalPosition::new(0.0, down);
+        let scroll = view.downcast::<Flickable>().unwrap();
+        scroll
+            .as_pin_ref()
+            .scroll_to(view, to, ScrollBehavior::Instant);
+        self.settle();
+    }
+
+    fn scroll_away(&self, view: &ItemRc) {
+        self.scroll_to(view, 150.0);
+        let away = scrolled(view);
+        assert!(away < -40.0, "a page scrolls to {away}");
+    }
+
+    /// Scrolls what `label` is in away from its top, and where it is after `asked`.
+    fn scrolled_after(&self, label: &str, asked: impl FnOnce()) -> f32 {
+        let view = self.scrolling_with(label);
+        self.scroll_away(&view);
+        asked();
+        self.settle();
+        scrolled(&view)
+    }
+
     /// From where to where the element with this accessible label goes.
     fn place_of(&self, label: &str) -> Range<f32> {
         place(&self.item(label))
@@ -288,6 +347,31 @@ fn scroll_view_of(item: &ItemRc) -> Option<LogicalRect> {
         item = around.parent_item(ParentItemTraversalMode::StopAtPopups);
     }
     place
+}
+
+/// Whether an element is a scroll view that has more than shows.
+fn has_more(item: &ItemRc) -> bool {
+    item.downcast::<Flickable>().is_some_and(|view| {
+        view.as_pin_ref().content_height().get() > item.geometry().height() + 1.0
+    })
+}
+
+/// The innermost scroll view around an element that has more than shows.
+fn scrolling_around(item: &ItemRc) -> Option<ItemRc> {
+    let mut item = Some(item.clone());
+    while let Some(around) = item {
+        if has_more(&around) {
+            return Some(around);
+        }
+        item = around.parent_item(ParentItemTraversalMode::StopAtPopups);
+    }
+    None
+}
+
+/// Where a scroll view has its content, from 0 at its top.
+fn scrolled(view: &ItemRc) -> f32 {
+    let view = view.downcast::<Flickable>().unwrap();
+    view.as_pin_ref().content_y().get()
 }
 
 struct Picture(Vec<Rgb8Pixel>);
@@ -840,6 +924,308 @@ fn a_page_scrolls_from_the_screens_very_side() {
     import.set_open(true);
     assert_eq!(from_the_side("Import ann@example.com"), ACROSS.end);
     phone.app.hide().unwrap();
+}
+
+/// A tap on the tab that is open takes its page back to its top, and so does one
+/// on an iPhone's status bar. That one also does it for a page that lies over the tabs.
+#[test]
+fn a_tap_takes_a_page_back_to_its_top() {
+    let phone = Phone::new();
+    let app = &phone.app;
+    let status_bar = || app.invoke_status_bar_tapped(22.0);
+    let goes_up = |label: &str| {
+        let place = phone.scrolled_after(label, status_bar);
+        assert_eq!(place, 0.0, "the page with {label:?} after a tap at the top");
+    };
+    let tab = |name: &str, label: &str| {
+        let place = phone.scrolled_after(label, || {
+            let tab = phone.shown(AccessibleStringProperty::Id, |id| id == name);
+            let tab = tab.unwrap_or_else(|| panic!("no tab called {name}"));
+            tab.accessible_action(&AccessibilityAction::Default);
+        });
+        assert_eq!(place, 0.0, "the page with {label:?} after a tap on {name}");
+        goes_up(label);
+    };
+
+    phone.show_messages(40);
+    tab("mobile-nav-mail", "Sender 0, Subject");
+
+    app.set_active_view("files".into());
+    let files = (0..40).map(|id| FileRow {
+        name: format!("Plan {id}.pdf").into(),
+        detail: "Ann".into(),
+        attachment: true,
+        ..Default::default()
+    });
+    app.global::<FilesUi>()
+        .set_rows(ModelRc::new(VecModel::from_iter(files)));
+    tab("mobile-nav-files", "Plan 0.pdf, Ann");
+
+    app.set_active_view("contacts".into());
+    let people = (0..40).map(|id| ContactRow {
+        id: id + 1,
+        name: format!("Ann {id}").into(),
+        ..Default::default()
+    });
+    app.set_contacts(ModelRc::new(VecModel::from_iter(people)));
+    tab("mobile-nav-contacts", "Open Ann 0");
+    let addresses = vec![ContactValueRow::default(); 10];
+    app.set_contact_emails(ModelRc::new(VecModel::from(addresses)));
+    app.set_contact_has_selection(true);
+    app.invoke_show_contact_editor();
+    goes_up("FIRST NAME");
+
+    let lunch = |id: i32| CalendarEventRow {
+        id: id + 1,
+        title: format!("Lunch {id}").into(),
+        account: "person@example.com".into(),
+        description: "Bring a map.\n".repeat(80).into(),
+        ..Default::default()
+    };
+    app.set_active_view("calendar".into());
+    app.set_calendar_view_mode("month".into());
+    let day = VecModel::from_iter((0..20).map(lunch));
+    app.set_calendar_selected_day_events(ModelRc::new(day));
+    tab("mobile-nav-calendar", "View details for Lunch 0");
+    app.set_calendar_reveal_event(lunch(0));
+    app.set_calendar_reveal_request(1);
+    goes_up("ACCOUNT");
+    phone.type_key(&SharedString::from(Key::Escape));
+    app.set_calendar_editor_open(true);
+    phone.keyboard(301);
+    goes_up("LOCATION");
+    phone.keyboard(0);
+    app.set_calendar_editor_open(false);
+
+    app.invoke_open_settings();
+    let settings = "Manage appearance, privacy, and synchronization.";
+    goes_up(settings);
+    // A question lies over the page, which stays as it is until it is answered.
+    app.global::<AutoReplies>().set_question_open(true);
+    let place = phone.scrolled_after(settings, status_bar);
+    assert!(place < -40.0, "the page under a question went to {place}");
+    app.global::<AutoReplies>().set_question_open(false);
+    // Its other pages that don't show stay where they are.
+    app.set_settings_tab("Accounts".into());
+    let accounts = phone.scrolling_with(
+        "Manage connected mailboxes and add providers. Drag an account to change its order everywhere.",
+    );
+    phone.scroll_away(&accounts);
+    app.set_settings_tab("General".into());
+    goes_up(settings);
+    assert!(scrolled(&accounts) < -40.0, "a page that doesn't show");
+
+    app.set_active_view("mail".into());
+    phone.settle();
+    let tabs = app.global::<TabsUi>();
+    tabs.set_rows(ModelRc::new(VecModel::from_iter((0..20).map(|id| {
+        TabRow {
+            id,
+            workspace: "mail".into(),
+            title: format!("Trip {id}").into(),
+            ..Default::default()
+        }
+    }))));
+    tabs.set_enabled(true);
+    tabs.set_compact(true);
+    tabs.set_overview_open(true);
+    goes_up("Trip 0");
+    tabs.set_overview_open(false);
+    tabs.set_enabled(false);
+    let folders = app.global::<MovePickerUi>();
+    folders.set_rows(ModelRc::new(VecModel::from_iter((0..40).map(|key| {
+        MoveTargetRow {
+            key,
+            kind: "folder".into(),
+            label: format!("Receipts {key}").into(),
+            ..Default::default()
+        }
+    }))));
+    folders.set_open(true);
+    goes_up("Receipts 0");
+    folders.set_open(false);
+    phone.settle();
+
+    app.global::<ReaderUi>().set_text_mode(true);
+    phone
+        .item("Sender 0, Subject")
+        .accessible_action(&AccessibilityAction::Default);
+    let attached = (0..30).map(|id| MailAttachment {
+        id: id.to_string().into(),
+        name: format!("File {id}.pdf").into(),
+        detail: "PDF".into(),
+        kind: "pdf".into(),
+        ..Default::default()
+    });
+    let attachments = app.global::<MailAttachments>();
+    attachments.set_rows(ModelRc::new(VecModel::from_iter(attached)));
+    goes_up("File 0.pdf");
+
+    // A preview lies over the message, which stays as it is.
+    let message = phone.scrolling_with("File 0.pdf");
+    phone.scroll_away(&message);
+    let text = "Bring a map.\n".repeat(80);
+    attachments.set_name("Map".into());
+    attachments.set_text(text.clone().into());
+    attachments.set_open(true);
+    goes_up(&text);
+    let page = SharedPixelBuffer::<Rgb8Pixel>::new(100, 600);
+    attachments.set_image(Image::from_rgb8(page));
+    attachments.set_pages(1);
+    attachments.set_is_image(true);
+    let document = phone.scrolling_in("Map");
+    phone.scroll_away(&document);
+    status_bar();
+    phone.settle();
+    assert_eq!(scrolled(&document), 0.0, "the page of a document");
+    attachments.set_open(false);
+    assert!(scrolled(&message) < -40.0, "the message under a preview");
+
+    let composer = phone.reply();
+    composer.set_editor_content_height(2000.0);
+    let written = "Write your message…";
+    goes_up(written);
+    composer.set_send_check("subject".into());
+    composer.set_send_check_open(true);
+    let place = phone.scrolled_after(written, status_bar);
+    assert!(
+        place < -40.0,
+        "the message under a question went to {place}"
+    );
+    app.hide().unwrap();
+}
+
+/// An iPad shows a list beside what is open from it, and a tap on its status bar means
+/// the one below it. A message being written lies over all of them.
+#[test]
+fn a_tap_on_an_ipads_status_bar_means_what_is_below_it() {
+    let pad = Phone::of_size(1376, 1032, LogicalEdges::new(32.0, 20.0, 0.0, 0.0));
+    let app = &pad.app;
+    // Taps above each of them, and only that one goes to its top.
+    let each_alone = |labels: &[&str]| {
+        let views: Vec<_> = labels
+            .iter()
+            .map(|label| pad.scrolling_with(label))
+            .collect();
+        for (below, wanted) in views.iter().zip(labels) {
+            for view in &views {
+                pad.scroll_away(view);
+            }
+            let left = below.map_to_window(below.geometry().origin).x;
+            let middle = left + below.geometry().width() / 2.0;
+            app.invoke_status_bar_tapped(middle);
+            pad.settle();
+            for (view, label) in views.iter().zip(labels) {
+                let place = scrolled(view);
+                assert_eq!(
+                    place == 0.0,
+                    label == wanted,
+                    "{label:?} is at {place} after a tap above {wanted:?}, at {middle}"
+                );
+            }
+        }
+        for view in &views {
+            pad.scroll_to(view, 0.0);
+        }
+    };
+
+    app.set_sidebar_rows(ModelRc::new(VecModel::from_iter((0..60).map(|id| {
+        SidebarRow {
+            kind: SidebarRowKind::Folder,
+            mailbox: MailboxRow {
+                label: format!("Trip {id}").into(),
+                is_selectable: true,
+                ..Default::default()
+            },
+            show_row: true,
+            ..Default::default()
+        }
+    }))));
+    pad.show_messages(40);
+    each_alone(&["Trip 0", "Sender 0, Subject"]);
+    app.global::<ReaderUi>().set_text_mode(true);
+    app.set_has_selected(true);
+    let attached = (0..60).map(|id| MailAttachment {
+        id: id.to_string().into(),
+        name: format!("File {id}.pdf").into(),
+        detail: "PDF".into(),
+        kind: "pdf".into(),
+        ..Default::default()
+    });
+    app.global::<MailAttachments>()
+        .set_rows(ModelRc::new(VecModel::from_iter(attached)));
+    let mail = ["Trip 0", "Sender 0, Subject", "File 0.pdf"];
+    each_alone(&mail);
+
+    let covered = mail.map(|label| pad.scrolling_with(label));
+    let composer = pad.reply();
+    composer.set_editor_content_height(2000.0);
+    let written = pad.scrolling_with("Write your message…");
+    for view in covered.iter().chain([&written]) {
+        pad.scroll_away(view);
+    }
+    app.invoke_status_bar_tapped(22.0);
+    pad.settle();
+    assert_eq!(scrolled(&written), 0.0, "the message being written");
+    for (view, label) in covered.iter().zip(mail) {
+        assert!(scrolled(view) < -40.0, "{label:?} is behind it");
+        pad.scroll_to(view, 0.0);
+    }
+    composer.set_open(false);
+
+    // Here a message takes the place of its list, which stays where it was scrolled to.
+    app.set_workspace_layout("minimal".into());
+    app.set_has_selected(false);
+    each_alone(&["Trip 0", "Sender 0, Subject"]);
+    let list = pad.scrolling_with("Sender 0, Subject");
+    pad.item("Sender 0, Subject")
+        .accessible_action(&AccessibilityAction::Default);
+    app.set_has_selected(true);
+    pad.scroll_away(&list);
+    each_alone(&["Trip 0", "File 0.pdf"]);
+    assert!(scrolled(&list) < -40.0, "the list behind the message");
+    app.set_workspace_layout("default".into());
+
+    app.set_active_view("contacts".into());
+    let people = (0..40).map(|id| ContactRow {
+        id: id + 1,
+        name: format!("Ann {id}").into(),
+        ..Default::default()
+    });
+    app.set_contacts(ModelRc::new(VecModel::from_iter(people)));
+    let addresses = vec![ContactValueRow::default(); 20];
+    app.set_contact_emails(ModelRc::new(VecModel::from(addresses)));
+    app.set_contact_has_selection(true);
+    app.invoke_show_contact_editor();
+    each_alone(&["Open Ann 0", "FIRST NAME"]);
+
+    app.set_active_view("files".into());
+    let accounts = (0..60).map(|id| AccountRow {
+        id,
+        name: format!("Work {id}").into(),
+        email: "person@example.com".into(),
+        ..Default::default()
+    });
+    app.set_connected_accounts(ModelRc::new(VecModel::from_iter(accounts)));
+    let files = app.global::<FilesUi>();
+    files.set_rows(ModelRc::new(VecModel::from_iter((0..40).map(|id| {
+        FileRow {
+            name: format!("Plan {id}.txt").into(),
+            detail: "Ann".into(),
+            attachment: true,
+            ..Default::default()
+        }
+    }))));
+    let text = "Bring a map.\n".repeat(80);
+    files.set_preview_text(text.clone().into());
+    files.set_preview_open(true);
+    each_alone(&["Work 0", "Plan 0.txt, Ann", text.as_str()]);
+
+    // A week starts in the morning, and goes to its first hour.
+    app.set_active_view("calendar".into());
+    app.set_calendar_view_mode("week".into());
+    each_alone(&["09:00"]);
+    app.hide().unwrap();
 }
 
 /// Beside the open message, as on a tablet, the list has no navigation below

@@ -198,6 +198,7 @@ export component LargeFilesCard inherits Rectangle {
             LineEdit {
                 height: LayoutMetrics.medium-control-height;
                 text <=> root.server;
+                text-kind: verbatim;
                 changed composing => { root.composing-field = self.composing ? "server" : ""; }
                 input-label: @tr("Server address");
                 placeholder-text: @tr("Server address, such as cloud.example.com");
@@ -206,6 +207,7 @@ export component LargeFilesCard inherits Rectangle {
             if root.with-password : LineEdit {
                 height: LayoutMetrics.medium-control-height;
                 text <=> root.login-name;
+                text-kind: verbatim;
                 changed composing => { root.composing-field = self.composing ? "name" : ""; }
                 input-label: @tr("Name you sign in with");
                 placeholder-text: @tr("Name you sign in with");

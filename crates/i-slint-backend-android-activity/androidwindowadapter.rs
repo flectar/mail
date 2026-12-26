@@ -14,10 +14,12 @@ use i_slint_core::animations::Instant;
 use i_slint_core::api::{
     LogicalPosition, LogicalSize, PhysicalPosition, PhysicalSize, PlatformError, Window,
 };
-use i_slint_core::input::{InternalKeyEvent, KeyEvent, KeyEventType, TouchHistory, TouchPhase};
+use i_slint_core::input::{
+    BackendMouseEvent, InternalKeyEvent, KeyEvent, KeyEventType, TouchHistory, TouchPhase,
+};
 use i_slint_core::item_tree::ItemRc;
 use i_slint_core::items::PopupClosePolicy;
-use i_slint_core::lengths::{LogicalPoint, PhysicalEdges};
+use i_slint_core::lengths::{LogicalPoint, PhysicalEdges, logical_point_from_api};
 use i_slint_core::platform::{
     InternalEvent, Key, PointerEventButton, WindowAdapter, WindowEvent, WindowEventDispatchResult,
     WindowProperties,
@@ -533,9 +535,7 @@ impl AndroidWindowAdapter {
                     let offset = self.offset.get();
                     let scale = self.window.scale_factor();
                     let touch_pos = |x: f32, y: f32| {
-                        i_slint_core::lengths::logical_point_from_api(pointer_logical_position(
-                            x, y, offset, scale,
-                        ))
+                        logical_point_from_api(pointer_logical_position(x, y, offset, scale))
                     };
                     let touch_pos_pointer =
                         |p: &android_activity::input::Pointer<'_>| touch_pos(p.x(), p.y());
@@ -646,7 +646,7 @@ impl AndroidWindowAdapter {
                                     ));
                                 }
                             }
-                            // A held text input without the focus has only got it now.
+                            // A held press that the text has only got now.
                             if self
                                 .long_press
                                 .borrow()
@@ -781,9 +781,11 @@ impl AndroidWindowAdapter {
                         }
                         MotionAction::HoverMove | MotionAction::Move => {
                             let position = position_for_event(motion_event, offset, scale);
-                            let window_event = WindowEvent::PointerMoved { position };
-                            result =
-                                self.window.dispatch_event_with_result(window_event).map(|_| ());
+                            let event = BackendMouseEvent::Moved {
+                                position: logical_point_from_api(position),
+                                touch_finger_id: 0,
+                            };
+                            result = self.dispatch_mouse_event(motion_event, event);
                             InputStatus::Handled
                         }
                         MotionAction::Cancel if from_pressed_mouse => {
@@ -991,20 +993,26 @@ impl AndroidWindowAdapter {
 fn long_press_timeout() {
     let Some(adaptor) = CURRENT_WINDOW.with_borrow(|x| x.upgrade()) else { return };
     let Some(press) = adaptor.long_press.take() else { return };
-    // The word to select is the one at the cursor, which the press moves there.
-    if !press.reached_text.get() {
-        press.waits_for_text.set(true);
-        adaptor.long_press.replace(Some(press));
-        return;
-    }
-    let focus_item = WindowInner::from_pub(&adaptor.window).focus_item.borrow().upgrade();
-    let Some(focus_item) = focus_item else { return };
-    let Some(text_input) = focus_item.downcast::<i_slint_core::items::TextInput>() else { return };
+    let window = WindowInner::from_pub(&adaptor.window);
+    // The word to select is the one at the cursor, which the press moves there, also in a text
+    // input that only gets the focus as the finger lifts.
+    let item = if press.reached_text.get() {
+        window.focus_item.borrow().upgrade()
+    } else {
+        let pressed = window.pressed_text_input();
+        if pressed.is_none() {
+            press.waits_for_text.set(true);
+            adaptor.long_press.replace(Some(press));
+        }
+        pressed
+    };
+    let Some(item) = item else { return };
+    let Some(text_input) = item.downcast::<i_slint_core::items::TextInput>() else { return };
     let text_input = text_input.as_pin_ref();
     // The handles show for a selection made by touch, even if the input method moved the
     // cursor and hid them since the finger went down.
     adaptor.show_cursor_handles.set(true);
-    text_input.select_word_on_long_press(&(adaptor.clone() as Rc<dyn WindowAdapter>), &focus_item);
+    text_input.select_word_on_long_press(&(adaptor.clone() as Rc<dyn WindowAdapter>), &item);
     // Like in native text fields, the menu shows once the finger lifts.
     adaptor.show_menu_on_release.set(true);
     adaptor.java_helper.defer_action_menu(true).unwrap_or_else(|e| print_jni_error(&adaptor.app, e))
@@ -1135,13 +1143,26 @@ impl AndroidWindowAdapter {
         let Some(button) = button_for_event(motion_event, &self.last_pressed_state) else {
             return Ok(());
         };
+        let position = logical_point_from_api(position);
+        let (click_count, touch_finger_id) = (0, 0);
         let event = match motion_event.action() {
             MotionAction::Down | MotionAction::ButtonPress => {
-                WindowEvent::PointerPressed { position, button }
+                BackendMouseEvent::Pressed { position, button, click_count, touch_finger_id }
             }
-            _ => WindowEvent::PointerReleased { position, button },
+            _ => BackendMouseEvent::Released { position, button, click_count, touch_finger_id },
         };
-        self.window.dispatch_event_with_result(event).map(|_| ())
+        self.dispatch_mouse_event(motion_event, event)
+    }
+
+    /// Passes on what a mouse did and when, as a busy application gets to it later.
+    fn dispatch_mouse_event(
+        &self,
+        motion_event: &MotionEvent,
+        event: BackendMouseEvent,
+    ) -> Result<(), PlatformError> {
+        let event_time = self.java_helper.input_timestamp(motion_event.event_time(), &self.window);
+        let event = InternalEvent::Mouse { event, event_time: Some(event_time) };
+        self.window.dispatch_event_with_result(WindowEvent::internal(event)).map(|_| ())
     }
 
     /// Whether a press at `position` closes the popup on top, as a tap outside

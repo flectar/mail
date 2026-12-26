@@ -1906,6 +1906,7 @@ export component LayoutHtmlEditor inherits Rectangle {
                 width: parent.width - 40px;
                 height: html-answers.y - self.y - html-answers.above;
                 text <=> root.html;
+                text-kind: verbatim;
                 input-label: html-heading.text;
                 font-size: TypeScale.secondary;
             }
@@ -1991,6 +1992,7 @@ export component LinkEditor inherits Rectangle {
             height: LayoutMetrics.medium-control-height;
             link-input := LineEdit {
                 text <=> root.url;
+                text-kind: verbatim;
                 placeholder-text: @tr("https://example.com");
                 input-label: @tr("Link address");
                 accepted(value) => { if value != "" { root.apply(value); } }

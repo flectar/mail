@@ -1,6 +1,6 @@
 import { DialogBack } from "../dialog-back.slint";
 import { FormSurface } from "../components/form-surface.slint";
-import { ScrollView } from "../scroll-view.slint";
+import { PageScroll } from "../components/back-to-top.slint";
 import { ConfirmationDialog } from "../components/confirmation-dialog.slint";
 import { DiscardQuestion } from "discard-question.slint";
 import { UnsavedChanges, UnsavedForm } from "../unsaved-changes.slint";
@@ -435,7 +435,8 @@ export component CalendarEventDialog inherits Rectangle {
                     wrap: word-wrap;
                     accessible-live-region: polite;
                 }
-                fields-scroll := ScrollView {
+                fields-scroll := PageScroll {
+                    page: "calendar-editor";
                     // From side to side, as a finger beside the fields scrolls
                     // them too.
                     x: 0px;
@@ -471,6 +472,7 @@ export component CalendarEventDialog inherits Rectangle {
                             LineEdit {
                                 height: root.compact ? LayoutMetrics.touch-target : LayoutMetrics.medium-control-height;
                                 text <=> root.calendar_event_location;
+                                text-kind: name;
                                 placeholder-text: @tr("Add a location");
                                 input-label: @tr("Location");
                             }
