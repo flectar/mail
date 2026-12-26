@@ -116,7 +116,7 @@ pub(super) fn project(reader: &ReaderRef, email: &MailMessage) {
     // The policy is the user's, in the main window's Settings.
     let policy = ReadReceiptPolicy::parse(&reader.app().global::<ReadReceipts>().get_policy())
         .unwrap_or_default();
-    let ask = email.receipt.as_ref().filter(|ask| {
+    let ask = email.receipt.as_deref().filter(|ask| {
         policy != ReadReceiptPolicy::Never
             && !ANSWERED.with_borrow(|answered| answered.contains(&ask.message_id))
     });

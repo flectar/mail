@@ -87,7 +87,7 @@ pub(super) fn project(reader: &ReaderRef, email: &MailMessage) {
     let message_id = i64::from(email.id);
     match &email.invitation {
         Some(card) => {
-            SHOWN.with(|shown| shown.set(reader.key(), (message_id, card.clone())));
+            SHOWN.with(|shown| shown.set(reader.key(), (message_id, (**card).clone())));
             apply(reader, card);
         }
         None => clear(reader),
@@ -285,7 +285,7 @@ impl Controller {
                         .iter_mut()
                         .find(|message| i64::from(message.id) == message_id)
                     {
-                        message.invitation = card.clone();
+                        message.invitation = card.clone().map(Box::new);
                     }
                 });
                 // The reader may show another message by now.
