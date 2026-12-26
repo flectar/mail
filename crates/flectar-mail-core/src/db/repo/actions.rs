@@ -357,7 +357,8 @@ pub(crate) fn being_sent(conn: &Connection, account_id: i64) -> Result<HashSet<i
 /// Claim a send that can go out during a Gmail upload, or beside the other
 /// work of a JMAP account. A send must wait for changes already under way or
 /// ahead of it on the same draft. On JMAP a mark ahead of it can come after
-/// it, as it finds the message by its id here, whatever Email that is by then.
+/// it, as it finds the message by its id here, whatever Email that is by then,
+/// and a send can name no message (see [`unsend_held_again`]).
 pub(crate) fn claim_independent_send(
     conn: &Connection,
     account_id: i64,
@@ -369,7 +370,7 @@ pub(crate) fn claim_independent_send(
          FROM pending_actions AS send
          WHERE account_id = ?1 AND state = 'pending' AND kind = 'send'
            AND (not_before IS NULL OR not_before <= ?2)
-           AND message_id IS NOT NULL
+           AND (message_id IS NOT NULL OR account_id IN {JMAP_ACCOUNTS})
            AND NOT EXISTS (
                SELECT 1 FROM pending_actions AS other
                WHERE other.message_id = send.message_id
