@@ -513,6 +513,7 @@ impl CosmicComposeEditor {
         rendered
     }
 
+    /// Follows a press at `x`, `y`, by a finger when `touch`, and returns what it selects.
     #[allow(clippy::too_many_arguments)]
     pub fn handle_pointer(
         &mut self,
@@ -526,6 +527,7 @@ impl CosmicComposeEditor {
         y: f32,
         kind: &str,
         shift: bool,
+        touch: bool,
     ) -> Option<ComposeSelection> {
         let scale_factor = scale_factor.max(1.0);
         self.ensure_layout(
@@ -568,8 +570,8 @@ impl CosmicComposeEditor {
                             Some(PressedSelection::of(SelectBy::Characters, line, image))
                         }
                         (1, None) => None,
-                        (2, None) => Some(self.span_at_cursor(SelectBy::Words)),
-                        _ => Some(self.span_at_cursor(SelectBy::Paragraphs)),
+                        (2, None) => Some(self.span_at_cursor(SelectBy::Words, touch)),
+                        _ => Some(self.span_at_cursor(SelectBy::Paragraphs, touch)),
                     };
                     if let Some(pressed) = self.pressed {
                         self.select(pressed.start, pressed.end);
@@ -592,7 +594,8 @@ impl CosmicComposeEditor {
                 self.paragraphs
                     .pointer(&mut self.editor, &mut self.font_system, drag);
                 if let Some(pressed) = self.pressed {
-                    let (anchor, cursor) = pressed.dragged_to(self.span_at_cursor(pressed.by));
+                    let (anchor, cursor) =
+                        pressed.dragged_to(self.span_at_cursor(pressed.by, touch));
                     self.select(anchor, cursor);
                 }
             }
@@ -850,14 +853,14 @@ impl CosmicComposeEditor {
         }
     }
 
-    /// The word or the paragraph with the cursor, or only the cursor by characters.
-    fn span_at_cursor(&self, by: SelectBy) -> PressedSelection {
+    /// What a double click takes at the cursor, or its paragraph, or only the cursor by characters.
+    fn span_at_cursor(&self, by: SelectBy, touch: bool) -> PressedSelection {
         let cursor = self.editor.cursor();
         let range = self.editor.with_buffer(|buffer| {
             let paragraph = buffer.lines.get(cursor.line).map_or("", BufferLine::text);
             match by {
                 SelectBy::Characters => cursor.index..cursor.index,
-                SelectBy::Words => word_at(paragraph, cursor.index, cursor.affinity),
+                SelectBy::Words => word_at(paragraph, cursor.index, cursor.affinity, touch),
                 SelectBy::Paragraphs => 0..paragraph.len(),
             }
         });
@@ -1609,24 +1612,36 @@ fn place(cursor: Cursor) -> (usize, usize) {
     (cursor.line, cursor.index)
 }
 
-/// The word that `offset` is in or at an end of, else the stretch from the word before it to the
-/// one after it, as in the app's other text fields. Between two words without a space, as in
-/// Chinese, `affinity` tells which of them was pressed.
-fn word_at(paragraph: &str, offset: usize, affinity: Affinity) -> Range<usize> {
-    let mut before = 0;
-    let mut words = paragraph.unicode_word_indices().peekable();
-    while let Some((start, word)) = words.next() {
-        let end = start + word.len();
-        if offset < start {
-            return before..end;
-        }
-        let next = affinity.after() && words.peek().is_some_and(|(next, _)| *next == offset);
-        if offset <= end && !next {
-            return start..end;
-        }
-        before = start;
+/// What a double click takes at `offset`: the word, the spaces or the mark that was pressed, by the
+/// word boundaries of Unicode (UAX #29). Where two of them meet, `affinity` tells which one it was.
+/// A finger isn't as exact as a mouse, so with `touch` a word that `offset` is at an end of comes
+/// before the spaces or the mark beside it.
+fn word_at(paragraph: &str, offset: usize, affinity: Affinity, touch: bool) -> Range<usize> {
+    let mut segments = paragraph
+        .split_word_bound_indices()
+        .map(|(start, segment)| start..start + segment.len())
+        .filter(|segment| (segment.start..=segment.end).contains(&offset));
+    let (pressed, beside) = match (segments.next(), segments.next()) {
+        (Some(before), Some(after)) if affinity.after() => (after, Some(before)),
+        (Some(pressed), beside) => (pressed, beside),
+        (None, _) => return offset..offset,
+    };
+    let is_word =
+        |segment: &Range<usize>| paragraph[segment.clone()].contains(char::is_alphanumeric);
+    // A narrow no-break space can be part of a word, as in "10 000".
+    if is_word(&pressed) {
+        return pressed;
     }
-    before..paragraph.len()
+    if touch && let Some(word) = beside.filter(is_word) {
+        return word;
+    }
+    if !paragraph[pressed.clone()].contains(char::is_whitespace) {
+        return pressed;
+    }
+    // Unicode parts a tab or a no-break space from the spaces beside it.
+    let start = paragraph[..pressed.start].trim_end().len();
+    let end = paragraph.len() - paragraph[pressed.end..].trim_start().len();
+    start..end
 }
 
 fn cosmic_color(color: Color) -> CosmicColor {
@@ -2168,6 +2183,7 @@ mod tests {
                 y,
                 "down",
                 false,
+                false,
             )
             .unwrap();
         let next = document.text().find("next").unwrap() as i32;
@@ -2184,13 +2200,19 @@ mod tests {
     struct PressedText {
         editor: CosmicComposeEditor,
         document: RichComposeDocument,
+        /// A finger presses it, not a mouse.
+        touch: bool,
     }
 
     impl PressedText {
         fn new(document: RichComposeDocument) -> Self {
             let mut editor = CosmicComposeEditor::default();
             painted(&mut editor, &document, 320.0, 1.0, spelling_style());
-            Self { editor, document }
+            Self {
+                editor,
+                document,
+                touch: false,
+            }
         }
 
         fn with(text: &str) -> Self {
@@ -2231,6 +2253,7 @@ mod tests {
                     y,
                     kind,
                     false,
+                    self.touch,
                 )
                 .unwrap();
             self.document
@@ -2261,15 +2284,59 @@ mod tests {
             text.point("down", offset, along);
             assert_eq!(text.point("down", offset, along), (7, 13), "{offset}");
         }
-        // Between words it takes both, as in the other text fields.
-        let mut text = PressedText::with("Ask   today");
-        text.point("down", 4, 0.5);
-        assert_eq!(text.point("down", 4, 0.5), (0, 11));
         // Chinese has no spaces between them.
         for along in [0.2, 0.8] {
             let mut text = PressedText::with("世界地图");
             text.point("down", 3, along);
             assert_eq!(text.point("down", 3, along), (3, 6), "{along}");
+        }
+    }
+
+    /// Double-clicking takes the word, the spaces or the mark the pointer is on, at either half
+    /// of a letter, and never the word beside it (#1523).
+    #[test]
+    fn a_double_click_selects_only_what_is_under_the_pointer() {
+        for (content, offset, along, expected) in [
+            ("alpha beta", 0, 0.25, "alpha"),
+            ("alpha beta", 2, 0.75, "alpha"),
+            ("alpha beta", 4, 0.75, "alpha"),
+            ("alpha beta", 5, 0.25, " "),
+            ("alpha beta", 5, 0.75, " "),
+            ("alpha beta", 6, 0.25, "beta"),
+            ("alpha beta", 9, 0.75, "beta"),
+            ("alpha, beta", 5, 0.25, ","),
+            ("alpha, beta", 5, 0.75, ","),
+            ("alpha  beta", 5, 0.25, "  "),
+            ("alpha  beta", 6, 0.75, "  "),
+            // From right to left, the left half of a letter is its end.
+            ("שאל מפה", 4, 0.25, "שאל"),
+            ("שאל מפה", 6, 0.25, " "),
+            ("שאל מפה", 6, 0.75, " "),
+            ("שאל מפה", 7, 0.75, "מפה"),
+        ] {
+            let mut text = PressedText::with(content);
+            text.point("down", offset, along);
+            let (start, end) = text.point("down", offset, along);
+            let taken = &content[start as usize..end as usize];
+            assert_eq!(taken, expected, "{along} of byte {offset} of {content:?}");
+        }
+    }
+
+    /// A finger covers more than a letter, so a word that it touches comes before a space.
+    #[test]
+    fn a_double_tap_beside_a_word_takes_the_word() {
+        for (content, offset, along, expected) in [
+            ("alpha beta", 5, 0.25, (0, 5)),
+            ("alpha beta", 5, 0.75, (6, 10)),
+            ("alpha, beta", 5, 0.25, (0, 5)),
+            ("alpha, beta", 5, 0.75, (5, 6)),
+            ("alpha   beta", 6, 0.25, (5, 8)),
+        ] {
+            let mut text = PressedText::with(content);
+            text.touch = true;
+            text.point("down", offset, along);
+            let taken = text.point("down", offset, along);
+            assert_eq!(taken, expected, "{along} of byte {offset} of {content:?}");
         }
     }
 
@@ -2283,11 +2350,20 @@ mod tests {
         assert_eq!(text.point("move", 13, 0.5), (4, 17));
         assert_eq!(text.point("move", 1, 0.5), (11, 0));
         assert_eq!(text.point("move", 6, 0.5), (4, 11));
+        // A space is a step of its own, and a pressed one stays too.
+        assert_eq!(text.point("move", 11, 0.5), (4, 12));
+        let mut text = PressedText::with("alpha beta");
+        text.point("down", 5, 0.25);
+        assert_eq!(text.point("down", 5, 0.25), (5, 6));
+        assert_eq!(text.point("move", 5, 0.75), (5, 6));
+        assert_eq!(text.point("move", 7, 0.5), (5, 10));
+        assert_eq!(text.point("move", 2, 0.5), (6, 0));
     }
 
     #[test]
     fn a_drag_after_androids_long_press_goes_by_words() {
         let mut text = PressedText::with("Ask Roadmap today");
+        text.touch = true;
         assert_eq!(text.point("down", 7, 0.2), (7, 7));
         // The backend selects the word at the cursor while the finger rests.
         text.document.update_selection(4, 11);
@@ -2439,25 +2515,41 @@ mod tests {
     }
 
     #[test]
-    fn words_are_found_as_in_the_other_text_fields() {
-        for (text, offset, word) in [
-            ("foo bar", 1, 0..3),
-            ("foo bar", 3, 0..3),
-            ("foo bar", 4, 4..7),
-            ("foo   bar", 5, 0..9),
-            ("foo ", 4, 0..4),
-            ("  foo", 1, 0..5),
-            ("", 0, 0..0),
-            ("...", 1, 0..3),
+    fn a_double_click_goes_by_the_word_boundaries_of_unicode() {
+        // What it takes before and after the place with the bar.
+        for (text, before, after) in [
+            ("fo|o bar", "foo", "foo"),
+            ("foo| bar", "foo", " "),
+            ("foo |bar", " ", "bar"),
+            ("foo | bar", "  ", "  "),
+            ("foo \u{a0}|\t bar", " \u{a0}\t ", " \u{a0}\t "),
+            ("foo |", " ", " "),
+            ("| foo", " ", " "),
+            ("|", "", ""),
+            (".|..", ".", "."),
+            ("don|'t", "don't", "don't"),
+            ("1,|234.5 kg", "1,234.5", "1,234.5"),
+            ("a mo|t\u{202f}! b", "mot\u{202f}", "mot\u{202f}"),
+            ("a 10\u{202f}|000 b", "10\u{202f}000", "10\u{202f}000"),
+            ("ana|@example.org", "ana", "@"),
+            ("ana@exam|ple.org", "example.org", "example.org"),
+            ("well|-known", "well", "-"),
+            // A family, a skin tone and a flag, each of several characters.
+            ("a 👨\u{200d}👩\u{200d}👧| b", "👨\u{200d}👩\u{200d}👧", " "),
+            ("👍🏽|👍", "👍🏽", "👍"),
+            ("🇧🇪|🇳🇱", "🇧🇪", "🇳🇱"),
+            // Each ideograph is a word. Thai words need a dictionary, which these rules don't
+            // have, so a letter goes with its marks.
+            ("世|界", "世", "界"),
+            ("ที่|นี่", "ที่", "นี่"),
         ] {
-            for affinity in [Affinity::Before, Affinity::After] {
-                let found = word_at(text, offset, affinity);
-                assert_eq!(found, word, "{text:?} at {offset}, {affinity:?}");
+            let offset = text.find('|').unwrap();
+            let text = text.replace('|', "");
+            for (affinity, expected) in [(Affinity::Before, before), (Affinity::After, after)] {
+                let found = &text[word_at(&text, offset, affinity, false)];
+                assert_eq!(found, expected, "{text:?} at {offset}, {affinity:?}");
             }
         }
-        // Each ideograph is a word.
-        assert_eq!(word_at("世界", 3, Affinity::Before), 0..3);
-        assert_eq!(word_at("世界", 3, Affinity::After), 3..6);
     }
 
     #[test]
@@ -4180,6 +4272,7 @@ mod tests {
                 (left / 2.0) + 10.0,
                 10.0,
                 "down",
+                false,
                 false,
             )
             .unwrap();
