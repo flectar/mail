@@ -505,6 +505,8 @@ async fn a_translation_that_stalls_shows_what_there_is() {
     let (core, message_id) = core_with_message(&directory, Some(&text), None).await;
     let works = Arc::new(std::sync::atomic::AtomicBool::new(false));
     let works_now = Arc::clone(&works);
+    let ours: Arc<std::sync::OnceLock<String>> = Arc::default();
+    let ours_now = Arc::clone(&ours);
     let (url, requests) = server(move |n, request| {
         let asked = asked_for(request);
         let mut texts: Vec<Value> = asked
@@ -516,13 +518,18 @@ async fn a_translation_that_stalls_shows_what_there_is() {
             texts.truncate(usize::from(n == 0));
         }
         if n > 0 {
-            for (_, progress) in unfinished().iter() {
-                progress.wait_out();
+            // Other tests translate in the same process.
+            let url = ours_now.get().unwrap();
+            for ((_, _, id), progress) in unfinished().iter() {
+                if id.contains(url) {
+                    progress.wait_out();
+                }
             }
         }
         ok(json!({ "choices": [{ "message": { "content": json!({ "texts": texts }).to_string() } }] }))
     })
     .await;
+    ours.set(url.clone()).unwrap();
     use_model(&core, &url).await;
     let translation = core
         .translate_message(message_id, english_reader())
