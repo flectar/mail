@@ -57,7 +57,10 @@ impl Sends {
     }
 
     /// A send of the message ended, however it went. It has to be noted before
-    /// its action is, so that one of the two always tells of it.
+    /// its action is, so that one of the two always tells of it. A send that
+    /// the server or this device now holds until its time is noted as waiting
+    /// first, and waiting keeps its message by itself (see
+    /// [`repo::actions::has_pending_remote_creation`]).
     pub(super) fn ended(&self, message_id: i64) {
         let mut ended = self.lock();
         ended.count += 1;
@@ -183,7 +186,10 @@ pub(super) async fn beside<T>(
         (work.await, go_out(ctx, config, c, wake, over).await)
     };
     match (done, went) {
-        // The account waits as a whole then, for as long as the server said.
+        // The account waits as a whole from here on, for as long as the server
+        // said. The work isn't dropped before, as nobody would carry out the
+        // changes that it has claimed. It ends when it is refused itself, or
+        // is done.
         (_, Err(error @ CoreError::RateLimited { .. })) => Err(error),
         (Err(error), _) | (Ok(_), Err(error)) => Err(error),
         (Ok(done), Ok(went)) => Ok((done, went)),
