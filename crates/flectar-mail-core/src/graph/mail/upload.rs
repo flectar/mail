@@ -154,7 +154,10 @@ impl Mail {
             let next = start + chunk.len();
             let response = http
                 .put(url.clone())
-                .timeout(timeouts::scaled(timeouts::STANDARD))
+                .timeout(timeouts::for_size(
+                    timeouts::scaled(self.wait),
+                    chunk.len() as u64,
+                ))
                 .header("Content-Type", "application/octet-stream")
                 .header(
                     "Content-Range",
