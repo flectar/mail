@@ -432,6 +432,12 @@ control with the focus, such as typed text and the cursor in it, also while the
 window moves. Until a program asks for the tree, no change starts anything. The
 same code runs on Windows, macOS, Linux and iOS.
 
+`0032-new-accessibility-ids-for-new-parts.patch` takes over
+[Slint #14852](https://github.com/slint-ui/slint/pull/14852), which no release
+has yet. The number of a part that is gone, such as a row scrolled away, isn't
+given to the next new one, so a screen reader that still holds the old row
+doesn't reach another one.
+
 `Cargo.toml.orig` is kept unchanged for provenance. The standalone lockfile is
 omitted, and the application lockfiles resolve the patched manifest.
 
@@ -513,4 +519,5 @@ the number of lines on Windows would count twice. Its tests are
 `tests/wheel_step.rs` and one in `tests/kde_settings.rs`. Patch 0031 stays until
 a Slint release no longer builds the tree in every frame. Its tests in
 `tests/accesskit_pace.rs` use the patched module directly.
+Patch 0032 goes with the first Slint release that has #14852.
 Remove the vendored crate when none is left.
