@@ -1582,12 +1582,17 @@ export component MailReadingPane inherits FocusScope {
     private property <bool> label-editor-open: false;
     // The rendering info and the label editor cover this pane.
     out property <bool> dialog-open: root.rendering_info_open || root.label-editor-open;
-    // The message shows as it opens, with nothing over it, marked in it or
-    // open beside it that goes when this pane does.
+    // The message shows as it opens, with nothing over it, marked in it,
+    // changed or open beside it that goes when this pane does.
     out property <bool> at-rest: !root.dialog-open && !root.alternate-body-active && !root.has_selection
-        && !EmailReader.find-open && !EmailReader.caret-mode && !EmailReader.reader-mode && EmailReader.auto-fit
-        && Translation.state != "translating" && Translation.state != "failed" && !MessageColors.original && AiSummary.state == "" && AiSummary.replies-state == ""
+        && !EmailReader.find-open && !EmailReader.caret-mode && !EmailReader.reader-mode && !EmailReader.opens-in-reader-mode
+        && EmailReader.auto-fit && !EmailReader.sections-changed && email-scroll.content-x == 0px && root.translation-at-rest
+        && ReadReceipts.returned.length <= 3 && !Invitation.working && !MessageColors.original && AiSummary.state == "" && AiSummary.replies-state == ""
         && root.kept-open-total <= 0px;
+    // A translation is asked for again when the message opens in a language
+    // that is always translated, even after the user went back to the original.
+    private property <bool> translation-at-rest: Translation.state != "translating" && Translation.state != "failed"
+        && !(Translation.state == "offer" && Translation.always);
     // The keys go to the message.
     out property <bool> message-focused: email-focus.has-focus;
     private property <int> back-presses: DialogBack.view-presses;

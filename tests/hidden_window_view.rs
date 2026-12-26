@@ -95,6 +95,17 @@ fn a_hidden_window_drops_its_mail_view_and_brings_it_back() {
     reader.set_find_open(false);
     render();
     assert!(app.get_view_releasable());
+    // A section opened in the message, and one that opens in reader mode.
+    reader.set_sections_changed(true);
+    render();
+    assert!(!app.get_view_releasable());
+    reader.set_sections_changed(false);
+    reader.set_opens_in_reader_mode(true);
+    render();
+    assert!(!app.get_view_releasable());
+    reader.set_opens_in_reader_mode(false);
+    render();
+    assert!(app.get_view_releasable());
     let shown = app.global::<ReaderUi>();
     shown.set_remote_images_shown(true);
     assert!(!app.get_view_releasable());
@@ -111,6 +122,14 @@ fn a_hidden_window_drops_its_mail_view_and_brings_it_back() {
     render();
     assert!(app.get_view_releasable());
     assert_eq!(at_rest.get(), 1);
+    // Back to the original of a language that is always translated.
+    translation.set_always(true);
+    translation.set_state("offer".into());
+    render();
+    assert!(!app.get_view_releasable());
+    translation.set_state("".into());
+    render();
+    assert!(app.get_view_releasable());
     app.global::<Notice>().set_shown(true);
     assert!(!app.get_view_releasable());
     app.global::<Notice>().set_shown(false);

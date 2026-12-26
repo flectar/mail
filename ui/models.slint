@@ -920,6 +920,10 @@ export global EmailReader {
         }
     }
     in-out property <bool> reader-mode: false;
+    // The message is one that opens in reader mode, as set in Settings.
+    in-out property <bool> opens-in-reader-mode: false;
+    // A section of the message was opened or closed since it opened.
+    in-out property <bool> sections-changed: false;
     in-out property <bool> caret-mode: false;
     in-out property <[ReaderItem]> items;
     in-out property <string> authored-text;

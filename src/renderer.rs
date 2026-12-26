@@ -167,6 +167,8 @@ pub struct PreparedEmail {
     pub notice: Option<String>,
     abort: Option<blitz_traits::net::AbortController>,
     resolved_size: (u32, u32, u32, u32, u32),
+    /// A section was opened or closed since the message was prepared.
+    sections_changed: bool,
 }
 
 impl Drop for PreparedEmail {
@@ -2806,6 +2808,7 @@ fn prepare_email_html_at_with_font_ctx(
         notice,
         abort: abort.0.take(),
         resolved_size: size,
+        sections_changed: false,
     })
 }
 

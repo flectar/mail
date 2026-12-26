@@ -358,6 +358,7 @@ impl GpuEmailRenderer {
         });
         let target = by_id.or(by_name)?;
         if details::reveal(&mut email.document, target) {
+            email.sections_changed = true;
             self.relayout_now();
         }
         let email = self.email.as_ref()?;

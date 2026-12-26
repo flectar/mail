@@ -213,6 +213,13 @@ impl GpuEmailRenderer {
         self.toggle_section_node(section);
         true
     }
+    /// Whether the user, or a link followed, opened or closed a section. The
+    /// message prepared again has them as it was sent.
+    pub(crate) fn sections_changed(&self) -> bool {
+        self.email
+            .as_ref()
+            .is_some_and(|email| email.sections_changed)
+    }
     fn toggle_section_node(&mut self, section: NodeId) {
         let Some(email) = self.email.as_mut() else {
             return;
@@ -225,6 +232,7 @@ impl GpuEmailRenderer {
         self.long_press_origin = None;
         self.handle_drags_anchor = None;
         details::toggle(&mut email.document, section);
+        email.sections_changed = true;
         self.relayout_now();
     }
     pub fn take_activation(&mut self) -> Option<String> {
