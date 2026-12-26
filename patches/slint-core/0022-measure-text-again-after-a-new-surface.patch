@@ -1,0 +1,63 @@
+diff --git a/crates/i-slint-core/item_rendering.rs b/crates/i-slint-core/item_rendering.rs
+index 2f316aa..aa39c7a 100644
+--- a/crates/i-slint-core/item_rendering.rs
++++ b/crates/i-slint-core/item_rendering.rs
+@@ -136,9 +136,19 @@ impl<T> ItemCache<T> {
+         }
+     }
+ 
+-    /// free the whole cache
++    /// Removes every entry, and marks dirty whatever read one,
++    /// so that it reads the cache again.
+     pub fn clear_all(&self) {
+-        self.map.borrow_mut().clear();
++        let map = core::mem::take(&mut *self.map.borrow_mut());
++        map.values()
++            .flat_map(|per_component| per_component.values())
++            .for_each(Self::mark_readers_dirty);
++    }
++
++    fn mark_readers_dirty(entry: &crate::graphics::CachedGraphicsData<T>) {
++        if let Some(tracker) = &entry.dependency_tracker {
++            tracker.mark_dependents_dirty();
++        }
+     }
+ 
+     /// Function that must be called when a component is destroyed.
+diff --git a/crates/i-slint-core/properties.rs b/crates/i-slint-core/properties.rs
+index 1d3e1f6..03d6ddb 100644
+--- a/crates/i-slint-core/properties.rs
++++ b/crates/i-slint-core/properties.rs
+@@ -1507,6 +1507,11 @@ impl<const NEEDS_SET_DIRTY: bool, DirtyHandler: PropertyDirtyHandler>
+         self.holder.dirty.get()
+     }
+ 
++    /// Marks dirty the bindings and trackers that depend on this tracker.
++    pub fn mark_dependents_dirty(&self) {
++        unsafe { mark_dependencies_dirty(self.holder.dependencies.as_ptr() as *mut _) };
++    }
++
+     /// Evaluate the function, and record dependencies of properties accessed within this function.
+     /// If this is called during the evaluation of another property binding or property tracker, then
+     /// any changes to accessed properties will also mark the other binding/tracker dirty.
+@@ -1870,6 +1875,20 @@ fn test_nested_property_tracker_dirty() {
+     assert!(outer_tracker.is_dirty());
+ }
+ 
++#[test]
++fn test_property_tracker_mark_dependents_dirty() {
++    let outer_tracker = Box::pin(<PropertyTracker>::default());
++    let inner_tracker = Box::pin(<PropertyTracker>::default());
++    let prop = Box::pin(Property::new(42));
++
++    outer_tracker.as_ref().evaluate(|| inner_tracker.as_ref().evaluate(|| prop.as_ref().get()));
++    assert!(!outer_tracker.is_dirty());
++
++    inner_tracker.mark_dependents_dirty();
++    assert!(outer_tracker.is_dirty());
++    assert!(!inner_tracker.is_dirty());
++}
++
+ #[test]
+ #[allow(clippy::redundant_closure)]
+ fn test_nested_property_tracker_evaluate_if_dirty() {

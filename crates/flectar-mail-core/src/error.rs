@@ -1,0 +1,237 @@
+use thiserror::Error;
+
+#[derive(Debug, Error)]
+pub enum CoreError {
+    #[error("database error: {0}")]
+    Db(#[from] rusqlite::Error),
+    /// SQLite called a store's file damaged: its structure is broken, or it
+    /// is no database. No retry gets past it, and every statement of the
+    /// store that runs into the damage ends with this.
+    #[error("the {store} database on this device is damaged: {}", crate::db::sqlite_words(.source))]
+    StoreDamaged {
+        store: crate::db::StoreKind,
+        source: rusqlite::Error,
+    },
+    #[error("io error: {0}")]
+    Io(#[from] std::io::Error),
+    #[error("network error: {0}")]
+    Network(String),
+    /// A response body exceeded the size the caller accepts. Classified like
+    /// other network errors, but distinguishable so a caller can request less.
+    #[error("network error: {context} exceeded the {max_bytes}-byte response limit")]
+    ResponseTooLarge {
+        context: &'static str,
+        max_bytes: usize,
+    },
+    #[error("imap error: {0}")]
+    Imap(String),
+    /// The server answered the command with a tagged NO or BAD, as in
+    /// `NO [NONEXISTENT] Unknown Mailbox`. Only the command failed: the
+    /// connection stays in step and serves the next one (RFC 9051 7.1).
+    #[error("imap error: {0}")]
+    ImapRefused(String),
+    /// A selective FETCH response could not be parsed. Its session must be
+    /// discarded; explicit opens may retry using the complete message.
+    #[error("imap response parse error: {0}")]
+    ImapParse(String),
+    #[error("jmap error: {0}")]
+    Jmap(String),
+    /// The server doesn't let this account make the change, or can't take it
+    /// as it is (RFC 8620 section 5.3, such as `forbidden` and `overQuota`).
+    /// Asking again mostly gets the same answer, though Stalwart also gives
+    /// it to a change that meets another one.
+    #[error("jmap error: {0}")]
+    JmapRefused(String),
+    #[error("pop3 error: {0}")]
+    Pop3(String),
+    /// Exchange Web Services turned a request down or answered in a way
+    /// the app can't use.
+    #[error("exchange error: {0}")]
+    Exchange(String),
+    /// Exchange turned down a change to one item or folder, as for an item
+    /// over the size the server takes: only that change failed, and asking
+    /// again gets the same answer.
+    #[error("exchange error: {0}")]
+    ExchangeRefused(String),
+    /// Only an explicit rejection of AUTH, before MAIL FROM, is eligible.
+    #[error("smtp error: {detail}")]
+    SmtpAuthPolicy { detail: String, refresh: bool },
+    #[error("Microsoft needs permission to {0}")]
+    NeedsSendPermission(crate::SendPermission),
+    #[error("send status uncertain: {0}")]
+    SendUncertain(String),
+    #[error("smtp error: {0}")]
+    Smtp(String),
+    #[error("tls error: {0}")]
+    Tls(String),
+    /// A server's certificate passed every check but the name: it is issued
+    /// for other names, and the account holds no exception that accepts it
+    /// for this server. Its owner may accept it (#891).
+    #[error("tls error: {0}")]
+    CertificateNameMismatch(Box<crate::net::tls::CertificateMismatch>),
+    /// A server and the app agreed on no key exchange, or the server offers
+    /// only DHE, which the app uses only for servers the user allows (#721).
+    #[error("tls error: {0}")]
+    KeyExchange(Box<crate::net::tls::KeyExchangeMismatch>),
+    #[error("auth failed: {0}")]
+    Auth(String),
+    #[error("account needs re-authentication")]
+    NeedsReauth,
+    #[error("secure credential storage is unavailable: {0}")]
+    CredentialStoreUnavailable(String),
+    #[error("keyring error: {0}")]
+    Keyring(String),
+    #[error("mime error: {0}")]
+    Mime(String),
+    #[error("caldav error: {0}")]
+    CalDav(String),
+    #[error("carddav error: {0}")]
+    CardDav(String),
+    #[error("not found: {0}")]
+    NotFound(String),
+    /// The folders the mail is in, or was to go to, don't allow the action
+    /// (see [`crate::repo::rights`]). Nothing changed.
+    #[error("{}", .0.not_allowed())]
+    NotAllowed(crate::models::ActionKind),
+    #[error("offline")]
+    Offline,
+    /// No connection to the server came about, through a proxy or without
+    /// one, so it saw nothing of the request. Reads like the error inside.
+    #[error("{0}")]
+    NotConnected(Box<CoreError>),
+    /// The server asked to slow down or wait: a rate limit or quota for now,
+    /// too many open connections, or a delay between sign-ins. Sync waits
+    /// before it asks again, as long as the server said if it said.
+    #[error("{service} asked to wait: {detail}")]
+    RateLimited {
+        /// Who asked, such as the server's host name or "Gmail".
+        service: String,
+        kind: LimitKind,
+        /// The wait the server named, if it named one.
+        retry_after: Option<std::time::Duration>,
+        /// The server's own words.
+        detail: String,
+    },
+    #[error("AI is not configured")]
+    AiNotConfigured,
+    #[error("{0}")]
+    Translation(crate::translate::TranslationError),
+    #[error("{0}")]
+    Other(String),
+}
+
+impl CoreError {
+    /// Stable, language-agnostic token identifying the error variant. A UI may
+    /// map this to localized copy; the human-readable display string remains a
+    /// fallback.
+    pub fn code(&self) -> &'static str {
+        match self {
+            CoreError::Db(_) => "db",
+            CoreError::StoreDamaged { .. } => "store_damaged",
+            CoreError::Io(_) => "io",
+            CoreError::Network(_) | CoreError::ResponseTooLarge { .. } => "network",
+            CoreError::Imap(_) | CoreError::ImapRefused(_) | CoreError::ImapParse(_) => "imap",
+            CoreError::Jmap(_) | CoreError::JmapRefused(_) => "jmap",
+            CoreError::Pop3(_) => "pop3",
+            CoreError::Exchange(_) | CoreError::ExchangeRefused(_) => "exchange",
+            CoreError::NeedsSendPermission(_) => "needs_send_permission",
+            CoreError::SendUncertain(_) => "send_uncertain",
+            CoreError::Smtp(_) | CoreError::SmtpAuthPolicy { .. } => "smtp",
+            CoreError::Tls(_)
+            | CoreError::CertificateNameMismatch(_)
+            | CoreError::KeyExchange(_) => "tls",
+            CoreError::Auth(_) => "auth",
+            CoreError::NeedsReauth => "needs_reauth",
+            CoreError::CredentialStoreUnavailable(_) => "credential_store_unavailable",
+            CoreError::Keyring(_) => "keyring",
+            CoreError::Mime(_) => "mime",
+            CoreError::CalDav(_) => "caldav",
+            CoreError::CardDav(_) => "carddav",
+            CoreError::NotFound(_) => "not_found",
+            CoreError::NotAllowed(_) => "not_allowed",
+            CoreError::Offline => "offline",
+            CoreError::NotConnected(error) => error.code(),
+            CoreError::RateLimited { .. } => "rate_limited",
+            CoreError::AiNotConfigured => "ai_not_configured",
+            CoreError::Translation(_) => "translation",
+            CoreError::Other(_) => "other",
+        }
+    }
+
+    /// The store this error calls damaged, if it is SQLite's word of that.
+    pub fn damaged_store(&self) -> Option<crate::db::StoreKind> {
+        match self {
+            CoreError::StoreDamaged { store, .. } => Some(*store),
+            _ => None,
+        }
+    }
+
+    /// Whether the server was never reached. A connection that opened and then
+    /// failed, or a server that turned the app down, is another matter.
+    pub(crate) fn never_connected(&self) -> bool {
+        matches!(self, CoreError::NotConnected(_) | CoreError::Offline)
+    }
+
+    /// Serialize the stable code and fallback message for a UI-facing result.
+    pub fn to_client_json(&self) -> String {
+        serde_json::json!({ "code": self.code(), "message": self.to_string() }).to_string()
+    }
+}
+
+/// What a server's request to wait was about.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LimitKind {
+    /// Too many requests, or too much data, for now: a rate limit or a
+    /// quota that refills.
+    Requests,
+    /// Too many connections open at once.
+    Connections,
+    /// Signed in too recently: POP3's LOGIN-DELAY (RFC 2449).
+    LoginDelay,
+    /// Something else holds the mailbox for now, as with RFC 5530's INUSE
+    /// and POP3's IN-USE.
+    Busy,
+}
+
+impl LimitKind {
+    /// Whether a mail server's words ask to slow down, and about what.
+    /// Servers say it in their own words: Gmail's "Too many simultaneous
+    /// connections" and "Account exceeded command or bandwidth limits",
+    /// Dovecot's "Maximum number of connections from user+IP exceeded",
+    /// Yahoo's "Rate limit hit" and Exchange Online's "Request is throttled".
+    pub(crate) fn in_text(text: &str) -> Option<Self> {
+        let text = text.to_ascii_lowercase();
+        let says = |words: &[&str]| words.iter().any(|word| text.contains(word));
+        if says(&[
+            "too many simultaneous connections",
+            "too many connections",
+            "maximum number of connections",
+        ]) {
+            Some(Self::Connections)
+        } else if says(&[
+            "rate limit",
+            "throttled",
+            "exceeded command or bandwidth",
+            "bandwidth limit",
+            "too many requests",
+        ]) {
+            Some(Self::Requests)
+        } else {
+            None
+        }
+    }
+}
+
+impl From<anyhow::Error> for CoreError {
+    fn from(e: anyhow::Error) -> Self {
+        CoreError::Other(e.to_string())
+    }
+}
+
+impl From<serde_json::Error> for CoreError {
+    fn from(e: serde_json::Error) -> Self {
+        CoreError::Other(format!("json: {e}"))
+    }
+}
+
+pub type Result<T> = std::result::Result<T, CoreError>;

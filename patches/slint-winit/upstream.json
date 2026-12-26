@@ -1,0 +1,6 @@
+{
+  "version": "1.19.1",
+  "revision": "5d235f5fbf237c74d18c1c6af4dd1821fe46acd0",
+  "sha256": "2d170c0918bd38f3afd3dcced2056f8741b8652867ab2554d58a47ad870eab09",
+  "smithay_clipboard": "0.7.2"
+}

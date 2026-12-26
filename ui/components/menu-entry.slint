@@ -1,0 +1,72 @@
+import { AccountRow } from "../models.slint";
+
+// One entry of a menu (docs/design-system.md, Menus).
+export struct PopupMenuEntry {
+    // What `activated` reports.
+    id: string,
+    title: string,
+    // A 16 px icon in the leading column.
+    icon: image,
+    // A dot of the entry's own color where an icon would be, such as a
+    // label's or a profile's. Transparent for none.
+    dot: color,
+    // A few words at the end that say more about the entry, such as how many
+    // accounts a profile has. A phone's menu shows them too.
+    detail: string,
+    // A key or chord shown at the end, such as Ctrl+R.
+    shortcut: string,
+    // Entries come in groups, in order, and a line separates two groups.
+    group: int,
+    // Leaves the entry out, for one that only applies sometimes.
+    hidden: bool,
+    disabled: bool,
+    destructive: bool,
+    // A check mark in the leading column while `checked`.
+    checkable: bool,
+    checked: bool,
+    // Opens the page of the entries whose `parent` is this, in place of the
+    // menu's first page, as phone menus show a submenu.
+    submenu: string,
+    // The page the entry is on: the `submenu` of the entry that opens it,
+    // or empty for the first page.
+    parent: string,
+}
+
+// Where a menu opens: under or over its button, at a point such as where a
+// right click landed, or on top of its button with the chosen entry over the
+// button's own text, as a Mac's pop-up button has it.
+export enum MenuPlace { below, above, at, over }
+
+// All that a system needs to show a menu itself (SystemMenu in ui/look.slint).
+export struct MenuRequest {
+    // The menu's lists, in the order they show in, as PopupMenu has them.
+    entries: [PopupMenuEntry],
+    model: [PopupMenuEntry],
+    model-titles: [string],
+    trailing: [PopupMenuEntry],
+    model-page: string,
+    model-titles-page: string,
+    model-disabled: bool,
+    model-titles-disabled: bool,
+    // Accounts to choose from, in a group before the titles and counted with
+    // them, and the one that is chosen now.
+    accounts: [AccountRow],
+    account: int,
+    // What the first title says, where the list has a word of the app's there.
+    first-title: string,
+    // What the menu is for, over its entries.
+    header: string,
+    // What screen readers call it.
+    label: string,
+    place: MenuPlace,
+    // Its button in the window, or the point where it opens `at`. The text of a
+    // button it opens `over` starts 12 px in.
+    x: length,
+    y: length,
+    width: length,
+    height: length,
+    // It ends where its button ends.
+    align-end: bool,
+    // The title that is chosen now, for a menu that opens `over` its button.
+    current: int,
+}

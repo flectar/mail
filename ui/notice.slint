@@ -1,0 +1,24 @@
+import { LocalizedMessage } from "models.slint";
+
+// A short notice at the foot of the main window: what was just done, often
+// with a way to take it back, such as a message on its way out and how its
+// sending ended (src/undo.rs).
+export global Notice {
+    in property <bool> shown;
+    in property <LocalizedMessage> message;
+    // A second line under that, or one without a key for none.
+    in property <LocalizedMessage> note-message;
+    // What its button does: "undo", "open-draft", "allow-send" to let the app
+    // send for an account, "cancel-allow" to stop that, or "" for no button.
+    in property <string> action;
+    // It tells of something that went wrong.
+    in property <bool> error;
+    // Ctrl+Z (Command-Z on a Mac) takes back what it tells of.
+    out property <bool> can-undo: shown && !covered && action == "undo";
+    // A narrow window's composer hides it, minimized too.
+    in property <bool> covered;
+    // Counts the times the mail view takes the keys, as nothing had them.
+    in-out property <int> keys-back;
+    callback act();
+    callback dismiss();
+}

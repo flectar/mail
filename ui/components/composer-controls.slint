@@ -1,0 +1,501 @@
+import { RecipientChip, RecipientChips } from "../models.slint";
+import { PopupMenu } from "popup-menu.slint";
+import { TypeScale } from "../typography.slint";
+import { AppTheme, ControlMetrics, LayoutMetrics, ThemeUtilities } from "../design-system.slint";
+import { Icons } from "../look.slint";
+
+// One address in a recipient row. Clicking it asks the row for its menu, and
+// its × removes it.
+component RecipientChipView inherits Rectangle {
+    in property <string> label;
+    in property <string> shown;
+    in property <bool> invalid: false;
+    // Chosen from the keyboard, for Backspace, Delete or Return.
+    in property <bool> selected: false;
+    // The row's menu is open for this chip.
+    in property <bool> menu-open: false;
+    in property <color> text-color;
+    in property <color> muted-color;
+    in property <color> focus-color;
+    in property <color> chip-bg;
+    in property <color> chip-border;
+    callback menu();
+    callback remove();
+
+    // The × takes the chip's end at its full height, to be easy to hit.
+    private property <length> remove-width: 26px;
+    // Chosen, or with its menu open, a chip takes the accent, or the
+    // destructive color when it isn't an address, under text that keeps 4.5:1.
+    private property <bool> lit: root.selected || root.menu-open;
+    private property <color> lit-fill: root.invalid ? AppTheme.destructive : root.focus-color;
+    private property <color> lit-ink: root.invalid ? ThemeUtilities.contrasting-foreground(AppTheme.destructive) : AppTheme.on-accent;
+
+    // As wide as its name, up to 20 times the text size.
+    preferred-width: min(20rem, chip-text.preferred-width + 10px + root.remove-width);
+    max-width: 20rem;
+    border-radius: LayoutMetrics.corner-radius;
+    border-width: 1px;
+    border-color: root.lit ? root.lit-fill
+        : root.invalid ? AppTheme.destructive
+        : root.chip-border;
+    background: root.lit ? root.lit-fill
+        : root.invalid ? AppTheme.destructive.transparentize(0.88)
+        : root.chip-bg;
+
+    TouchArea {
+        accessible-role: button;
+        accessible-label: root.shown;
+        accessible-description: root.invalid ? @tr("“{}” is not an email address.", root.shown) : "";
+        accessible-item-selected: root.selected;
+        accessible-action-default => {
+            root.menu();
+        }
+        clicked => {
+            root.menu();
+        }
+        mouse-cursor: ControlMetrics.press-cursor;
+    }
+
+    chip-text := Text {
+        x: 10px;
+        width: max(0px, parent.width - self.x - root.remove-width);
+        height: parent.height;
+        text: root.label;
+        color: root.lit ? root.lit-ink
+            : root.invalid ? AppTheme.destructive-text
+            : root.text-color;
+        font-size: TypeScale.secondary;
+        font-weight: 500;
+        overflow: elide;
+        vertical-alignment: center;
+    }
+
+    Rectangle {
+        x: parent.width - root.remove-width;
+        width: root.remove-width;
+        height: parent.height;
+
+        Rectangle {
+            x: parent.width - self.width - 4px;
+            y: (parent.height - self.height) / 2;
+            width: 18px;
+            height: 18px;
+            border-radius: LayoutMetrics.small-radius;
+            background: remove-hit.pressed
+                ? (root.lit ? root.lit-ink.transparentize(0.75) : AppTheme.control-on)
+                : remove-hit.has-hover
+                    ? (root.lit ? root.lit-ink.transparentize(0.84) : AppTheme.muted-control-bg)
+                    : transparent;
+
+            Image {
+                x: 3px;
+                y: 3px;
+                width: 12px;
+                height: 12px;
+                source: Icons.x;
+                colorize: root.lit ? root.lit-ink
+                    : root.invalid ? AppTheme.destructive-text
+                    : root.muted-color;
+                image-fit: contain;
+                accessible-role: none;
+            }
+        }
+
+        remove-hit := TouchArea {
+            accessible-role: button;
+            accessible-label: @tr("Remove {}", root.label);
+            accessible-action-default => {
+                root.remove();
+            }
+            clicked => {
+                root.remove();
+            }
+            mouse-cursor: ControlMetrics.press-cursor;
+        }
+    }
+}
+
+// A To, Cc or Bcc row. Each address is a chip, and what's typed after them
+// becomes one when a comma, a semicolon, a line break or Return ends it, or
+// when the row loses the focus. The row's text stays the list of addresses
+// sending reads, joined with commas.
+export component RecipientRow inherits Rectangle {
+    in-out property <string> text;
+    in property <string> label;
+    in property <string> placeholder-text;
+    in property <length> right-padding: 12px;
+    in property <color> background-color;
+    in property <color> label-color;
+    in property <color> text-color;
+    in property <color> placeholder-color;
+    in property <color> focus-color;
+    in property <color> chip-bg: AppTheme.control-bg;
+    in property <color> chip-border: AppTheme.border;
+    in property <bool> suggestions-open: false;
+    out property <bool> has-focus: field.has-focus;
+    callback edited(string);
+    callback move-suggestion(int);
+    callback accept-suggestion();
+    callback dismiss-suggestions();
+    // Return with nothing typed, which goes on to the next field.
+    callback finished();
+
+    // The text, split into the chips' entries and the one being typed.
+    private property <string> committed-text: "";
+    private property <string> draft: "";
+    private property <string> last-synced: "";
+    // The chip chosen from the keyboard, or -1.
+    private property <int> selected-chip: -1;
+    // The chip the menu is open for, its entry, and the entry as it shows.
+    private property <int> menu-chip: -1;
+    private property <string> menu-raw;
+    private property <string> menu-shown;
+    private property <[RecipientChip]> chips: RecipientChips.parse(root.committed-text);
+    // Chips and the input share a line, which grows with the text size, and
+    // the row shows five lines before it scrolls.
+    private property <length> line-height: max(28px, body-line.preferred-height + 4px);
+    private property <length> line-gap: 6px;
+    private property <length> max-content-height: 5 * root.line-height + 4 * root.line-gap;
+
+    forward-focus: field;
+
+    function scroll-to-input() {
+        scroller.content-y = min(0px, scroller.height - flow.preferred-height);
+    }
+
+    // Scrolls a chip chosen from the keyboard into view.
+    function reveal(top: length, height: length) {
+        if (top + scroller.content-y < 0px) {
+            scroller.content-y = -top;
+        } else if (top + height + scroller.content-y > scroller.height) {
+            scroller.content-y = scroller.height - top - height;
+        }
+    }
+
+    function sync-from-text() {
+        root.last-synced = root.text;
+        root.committed-text = root.text;
+        root.draft = "";
+        root.selected-chip = -1;
+    }
+
+    function notify-edited() {
+        root.last-synced = RecipientChips.join(root.committed-text, root.draft);
+        root.text = root.last-synced;
+        root.scroll-to-input();
+        if (root.draft == "") {
+            root.edited("");
+        } else if (root.committed-text == "") {
+            root.edited(root.draft);
+        } else {
+            root.edited(root.committed-text + ", " + root.draft);
+        }
+    }
+
+    function commit-draft() {
+        if (root.draft == "") {
+            return;
+        }
+        root.committed-text = RecipientChips.commit(root.committed-text, root.draft);
+        root.draft = "";
+        root.selected-chip = -1;
+        root.notify-edited();
+    }
+
+    function remove-chip(index: int) {
+        root.committed-text = RecipientChips.remove(root.committed-text, index);
+        root.selected-chip = -1;
+        root.notify-edited();
+        field.focus();
+    }
+
+    // The menu belongs to the row, as a chip is built again whenever the
+    // chips change, such as when losing the focus to the menu makes a chip
+    // of what was typed.
+    function open-chip-menu(index: int, raw: string, shown: string, x: length, y: length, width: length, height: length) {
+        root.menu-chip = index;
+        root.menu-raw = raw;
+        root.menu-shown = shown;
+        root.selected-chip = -1;
+        chip-menu.open-below(x, y, width, height, false);
+    }
+
+    function edit-chip(index: int, raw: string) {
+        if (root.draft != "") {
+            root.committed-text = RecipientChips.commit(root.committed-text, root.draft);
+        }
+        root.committed-text = RecipientChips.remove(root.committed-text, index);
+        root.draft = raw;
+        root.selected-chip = -1;
+        root.notify-edited();
+        field.focus();
+        root.move-caret-to-end();
+    }
+
+    init => {
+        root.sync-from-text();
+    }
+    changed text => {
+        if (root.text != root.last-synced) {
+            root.sync-from-text();
+        }
+    }
+
+    // Typing goes on after text the row was given, such as the address a
+    // suggestion completed (#476).
+    public function move-caret-to-end() {
+        // Offsets past the end of the text land at its end.
+        field.set-selection-offsets(2147483647, 2147483647);
+    }
+
+    height: root.visible ? max(40px, min(flow.preferred-height, root.max-content-height) + 12px) : 0px;
+    background: root.background-color;
+
+    body-line := Text {
+        visible: false;
+        text: "Ag";
+        font-size: TypeScale.body;
+    }
+
+    chip-menu := PopupMenu {
+        label: root.menu-shown;
+        header: root.menu-shown;
+        entries: [
+            { id: "edit", title: @tr("Edit address") },
+            { id: "remove", title: @tr("Remove"), destructive: true },
+        ];
+        activated(id, index) => {
+            if (id == "edit") {
+                root.edit-chip(root.menu-chip, root.menu-raw);
+            } else if (id == "remove") {
+                root.remove-chip(root.menu-chip);
+            }
+        }
+    }
+
+    row-label := Text {
+        x: 12px;
+        y: 0px;
+        width: max(34px, self.preferred-width);
+        // Centered on the first line of chips.
+        height: max(40px, root.line-height + 12px);
+        text: root.label;
+        color: field.has-focus ? root.focus-color : root.label-color;
+        font-size: TypeScale.secondary;
+        font-weight: 600;
+        vertical-alignment: center;
+    }
+
+    scroller := Flickable {
+        x: row-label.x + row-label.width + 4px;
+        y: 6px;
+        width: max(0px, parent.width - self.x - root.right-padding);
+        height: max(root.line-height, parent.height - 12px);
+        content-height: flow.preferred-height;
+
+        TouchArea {
+            width: parent.width;
+            height: max(parent.height, flow.preferred-height);
+            mouse-cursor: MouseCursor.text;
+            clicked => {
+                root.selected-chip = -1;
+                field.focus();
+            }
+        }
+
+        flow := FlexboxLayout {
+            width: scroller.width;
+            height: self.preferred-height;
+            spacing: root.line-gap;
+
+            for chip[index] in root.chips : RecipientChipView {
+                height: root.line-height;
+                label: chip.label;
+                shown: chip.shown;
+                invalid: chip.invalid;
+                selected: root.selected-chip == index;
+                menu-open: chip-menu.is-open && root.menu-chip == index;
+                text-color: root.text-color;
+                muted-color: root.label-color;
+                focus-color: root.focus-color;
+                chip-bg: root.chip-bg;
+                chip-border: root.chip-border;
+                changed selected => {
+                    if (self.selected) {
+                        root.reveal(self.y, self.height);
+                    }
+                }
+                menu => {
+                    root.open-chip-menu(index, chip.raw, chip.shown, self.absolute-position.x, self.absolute-position.y, self.width, self.height);
+                }
+                remove => {
+                    root.remove-chip(index);
+                }
+            }
+
+            Rectangle {
+                min-width: root.chips.length == 0 ? scroller.width : 96px;
+                preferred-width: root.chips.length == 0 ? scroller.width : max(96px, field.preferred-width + 12px);
+                horizontal-stretch: 1;
+                height: root.line-height;
+                // A long address scrolls sideways under the caret.
+                clip: true;
+
+                Text {
+                    width: parent.width;
+                    height: parent.height;
+                    visible: root.chips.length == 0 && root.draft == "" && field.preedit-text == "";
+                    text: root.placeholder-text;
+                    color: root.placeholder-color;
+                    font-size: TypeScale.body;
+                    vertical-alignment: center;
+                    overflow: elide;
+                }
+
+                field := TextInput {
+                    // How far a long address has scrolled to keep the caret in view.
+                    property <length> scroll-x: 0px;
+
+                    x: min(0px, max(parent.width - self.width, self.scroll-x));
+                    width: max(parent.width, self.preferred-width + 2px);
+                    height: parent.height;
+                    text <=> root.draft;
+                    accessible-label: root.label;
+                    color: root.text-color;
+                    selection-background-color: AppTheme.text-selection;
+                    selection-foreground-color: AppTheme.on-text-selection;
+                    font-size: TypeScale.body;
+                    // A list pasted one address per line keeps its line breaks,
+                    // which make chips, while Return never starts a line.
+                    single-line: false;
+                    vertical-alignment: center;
+                    cursor-position-changed(position) => {
+                        if (position.x + self.scroll-x < 0px) {
+                            self.scroll-x = -position.x;
+                        } else if (position.x + self.scroll-x > parent.width - 2px) {
+                            self.scroll-x = parent.width - 2px - position.x;
+                        }
+                    }
+                    changed has-focus => {
+                        if (!self.has-focus) {
+                            root.selected-chip = -1;
+                            root.commit-draft();
+                        }
+                    }
+                    edited => {
+                        root.selected-chip = -1;
+                        // A comma, a semicolon or a line break, typed or
+                        // pasted, makes chips of the entries before it.
+                        let typed = RecipientChips.trailing(self.text);
+                        if (typed != self.text) {
+                            let finished = RecipientChips.committed(self.text);
+                            if (finished != "") {
+                                root.committed-text = RecipientChips.commit(root.committed-text, finished);
+                            }
+                            root.draft = typed;
+                            root.move-caret-to-end();
+                        }
+                        root.notify-edited();
+                    }
+                    key-pressed(event) => {
+                        if (root.suggestions-open && event.text == Key.DownArrow) {
+                            root.move-suggestion(1);
+                            return accept;
+                        }
+                        if (root.suggestions-open && event.text == Key.UpArrow) {
+                            root.move-suggestion(-1);
+                            return accept;
+                        }
+                        if (root.suggestions-open && (event.text == Key.Return || event.text == Key.Tab)) {
+                            root.accept-suggestion();
+                            return accept;
+                        }
+                        if (root.suggestions-open && event.text == Key.Escape) {
+                            root.dismiss-suggestions();
+                            return accept;
+                        }
+                        // With nothing typed, Left and Right move through the
+                        // chips. Backspace chooses the last chip, and removes a
+                        // chosen one as Delete does, and Return edits it.
+                        if (root.draft == "" && root.chips.length > 0) {
+                            if (event.text == Key.LeftArrow) {
+                                root.selected-chip = root.selected-chip < 0 ? root.chips.length - 1
+                                    : root.selected-chip > 0 ? root.selected-chip - 1 : 0;
+                                return accept;
+                            }
+                            if (event.text == Key.RightArrow && root.selected-chip >= 0) {
+                                root.selected-chip = root.selected-chip + 1 < root.chips.length ? root.selected-chip + 1 : -1;
+                                return accept;
+                            }
+                            if (event.text == Key.Backspace) {
+                                if (root.selected-chip >= 0) {
+                                    root.remove-chip(root.selected-chip);
+                                } else {
+                                    root.selected-chip = root.chips.length - 1;
+                                }
+                                return accept;
+                            }
+                            if (event.text == Key.Delete && root.selected-chip >= 0) {
+                                root.remove-chip(root.selected-chip);
+                                return accept;
+                            }
+                            if (event.text == Key.Return && root.selected-chip >= 0) {
+                                root.edit-chip(root.selected-chip, root.chips[root.selected-chip].raw);
+                                return accept;
+                            }
+                        }
+                        if (event.text == Key.Escape && root.selected-chip >= 0) {
+                            root.selected-chip = -1;
+                            return accept;
+                        }
+                        // Return makes a chip of what's typed, and Tab moves on
+                        // once losing the focus has made one.
+                        if (event.text == Key.Return) {
+                            if (root.draft == "") {
+                                root.finished();
+                            } else {
+                                root.commit-draft();
+                            }
+                            return accept;
+                        }
+                        reject
+                    }
+                }
+            }
+        }
+    }
+}
+
+export component ModeButton inherits Rectangle {
+    in property <string> text;
+    in property <bool> selected;
+    in property <color> text-color;
+    in property <color> selected-text-color;
+    in property <color> hover-color;
+    in property <color> selected-background;
+    out property <length> label-width: mode-label.preferred-width;
+    callback clicked;
+
+    width: 58px;
+    height: 26px;
+    border-radius: LayoutMetrics.corner-base * 0.5;
+    background: root.selected ? root.selected-background : hit.has-hover ? root.hover-color : transparent;
+
+    mode-label := Text {
+        text: root.text;
+        color: root.selected ? root.selected-text-color : root.text-color;
+        font-size: TypeScale.caption;
+        font-weight: root.selected ? 700 : 500;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+    }
+
+    hit := TouchArea {
+        accessible-role: button;
+        accessible-label: root.text;
+        accessible-checked: root.selected;
+        accessible-action-default => { root.clicked(); }
+        clicked => { root.clicked(); }
+        mouse-cursor: ControlMetrics.press-cursor;
+    }
+}

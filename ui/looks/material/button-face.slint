@@ -1,0 +1,137 @@
+import { HorizontalBox } from "std-widgets.slint";
+import { LayoutMetrics, MotionSettings } from "../../design-system.slint";
+import { TypeScale } from "../../typography.slint";
+import { FocusRing } from "focus-ring.slint";
+import { M3 } from "m3.slint";
+import { Ripple } from "ripple.slint";
+
+// What a Button looks like in the Material look (docs/design-system.md,
+// Looks): Material 3's button, a pill 40 px tall (ButtonSmallTokens). The main
+// action is the filled button, a destructive one the filled button in the
+// error colors, a toggle that's on the tonal button, and every other the
+// outlined button. A question's answers are text buttons (TextButtonTokens),
+// and one that destroys something has its label in the error color. They take
+// a finger 4 px above and below what is drawn
+// (minimumInteractiveComponentSize in Compose).
+export component ButtonFace inherits Rectangle {
+    // The content.
+    in property <string> text;
+    in property <image> icon;
+    in property <length> trailing-space;
+    in property <bool> has-icon;
+    in property <bool> colorize-icon;
+    in property <length> icon-size;
+    in property <TextOverflow> label-overflow;
+    in property <bool> wrap-label;
+    // The variant.
+    in property <bool> primary;
+    in property <bool> destructive;
+    // It stands in a toolbar. This look draws it as any other.
+    in property <bool> toolbar;
+    // It answers a question, as a text button.
+    in property <bool> dialog-answer;
+    // The state.
+    in property <bool> selected;
+    in property <bool> chosen;
+    in property <bool> enabled;
+    in property <bool> hovered;
+    in property <bool> pressed;
+    // Where the pointer last went down.
+    in property <length> press-x;
+    in property <length> press-y;
+    in property <bool> focus-visible;
+    // The width that shows the whole label, and the height the label needs at
+    // the face's width.
+    public pure function content-width() -> length { label-row.preferred-width }
+    public pure function label-height() -> length { label-row.preferred-height }
+
+    private property <bool> filled: !root.dialog-answer && (root.primary || root.destructive);
+    private property <bool> tonal: !root.dialog-answer && (root.selected || root.chosen);
+    private property <bool> contained: root.filled || root.tonal;
+    // FilledButtonTokens, FilledTonalButtonTokens and OutlinedButtonTokens:
+    // the container, and the label and icon on it.
+    private property <color> container: root.dialog-answer ? transparent
+        : root.destructive ? M3.error
+        : root.primary ? M3.primary
+        : root.tonal ? M3.secondary-container : transparent;
+    private property <color> content: root.dialog-answer ? (root.destructive ? M3.error : M3.primary)
+        : root.destructive ? M3.on-error
+        : root.primary ? M3.on-primary
+        : root.tonal ? M3.on-secondary-container : M3.on-surface-variant;
+
+    private property <length> reach: root.dialog-answer && root.height >= LayoutMetrics.touch-target ? 4px : 0px;
+
+    // The button hands its own corners to this box, which draws nothing: a
+    // Material button's shape is the pill in it. Filling the control by
+    // percentage is what makes Slint build the face into its control.
+    width: 100%;
+    height: 100%;
+
+    Rectangle {
+        y: root.reach;
+        height: parent.height - 2 * root.reach;
+        // ContainerShapeRound: CornerFull.
+        border-radius: min(self.height, LayoutMetrics.touch-target) / 2;
+        background: !root.enabled ? (root.contained ? M3.disabled-container : transparent)
+            : root.contained ? M3.with-layer(root.container, root.content, root.hovered, root.focus-visible)
+            : M3.layer(root.content, root.hovered, root.focus-visible);
+        // OutlinedOutlineWidth and OutlineColor.
+        border-width: root.contained || root.dialog-answer ? 0px : 1px;
+        border-color: M3.outline-variant;
+        // HoveredContainerElevation: a filled button lifts to level 1 under
+        // the pointer.
+        drop-shadow-blur: 3px;
+        drop-shadow-offset-y: 1px;
+        drop-shadow-color: root.filled && root.enabled && root.hovered && !root.pressed ? M3.shadow-1 : transparent;
+        animate background, drop-shadow-color { duration: 100ms; enabled: MotionSettings.enabled; }
+
+        Ripple {
+            border-radius: parent.border-radius;
+            ink: root.content;
+            pressed: root.pressed;
+            press-x: root.press-x;
+            press-y: root.press-y - root.reach;
+        }
+
+        // The focus indicator follows the pill.
+        if root.focus-visible : FocusRing {
+            radius: parent.border-radius;
+            around-width: parent.width;
+            around-height: parent.height;
+        }
+    }
+
+    label-row := HorizontalBox {
+        // LeadingSpace, TrailingSpace and IconLabelSpace. A text button's
+        // sides are narrower (TextButtonContentPadding).
+        padding-left: root.dialog-answer ? 12px : LayoutMetrics.button-padding;
+        padding-right: root.dialog-answer ? 12px : LayoutMetrics.button-padding + root.trailing-space;
+        spacing: 8px;
+        alignment: root.trailing-space > 0px ? start : center;
+        cross-axis-alignment: center;
+
+        if root.has-icon : Image {
+            // IconSize: 20 px at the most.
+            width: min(root.icon-size, 20px);
+            height: self.width;
+            source: root.icon;
+            colorize: !root.colorize-icon ? transparent : root.enabled ? root.content : M3.disabled-content;
+            opacity: root.enabled || root.colorize-icon ? 1 : 0.38;
+            image-fit: contain;
+            accessible-role: none;
+        }
+
+        Text {
+            text: root.text;
+            color: root.enabled ? root.content : M3.on-surface-variant.with-alpha(0.38);
+            // LabelText: label large, 14 px medium.
+            font-size: TypeScale.body;
+            font-weight: 500;
+            letter-spacing: 0.1px;
+            horizontal-alignment: root.trailing-space > 0px ? left : center;
+            vertical-alignment: center;
+            overflow: root.label-overflow;
+            wrap: root.wrap-label ? word-wrap : no-wrap;
+        }
+    }
+}

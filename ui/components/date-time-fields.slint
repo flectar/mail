@@ -1,0 +1,93 @@
+// What the date and time fields need from the app (src/date_fields_ui.rs):
+// the UI language's way of writing dates and times, today, the first day of
+// the week, and the days a picker shows. Dates are ISO 8601 text, such as
+// "2026-10-22", and a month is one number, its year times 12 plus its month
+// counted from 0, so a picker steps through months by adding one.
+//
+// The callbacks are pure. Those whose text depends on the language take
+// `revision`, which the app changes with the language or the clock, so that
+// what the fields show follows.
+
+// The moves of a picker's keys, as the WAI-ARIA date picker pattern has
+// them: Left and Right, Up and Down, Home and End, Page Up and Page Down,
+// and Shift with Page Up and Page Down.
+export enum DateStep {
+    previous-day,
+    next-day,
+    previous-week,
+    next-week,
+    week-start,
+    week-end,
+    previous-month,
+    next-month,
+    previous-year,
+    next-year,
+}
+
+// One day in a picker's six weeks.
+export struct DateGridDay {
+    // ISO 8601.
+    iso: string,
+    // The day of the month as the picker shows it.
+    day: string,
+    // The whole date for screen readers, such as "Thu, Oct 22, 2026".
+    label: string,
+    // In the month before or after the one shown.
+    outside: bool,
+    today: bool,
+    // Outside the dates the field takes.
+    disabled: bool,
+}
+
+export global DateTimeFields {
+    in property <int> revision;
+    // ISO 8601.
+    in property <string> today;
+    // The day weeks start on, from Monday (0) to Sunday (6).
+    in property <int> first-weekday: 0;
+
+    // The date as a field shows it, with its weekday, or "" for text that
+    // isn't an ISO 8601 date.
+    pure callback format-date(iso: string, revision: int) -> string;
+    // A typed date as ISO 8601, or "" when the text isn't a date. A date
+    // typed without its year is the one nearest `reference`.
+    pure callback parse-date(text: string, reference: string, revision: int) -> string;
+    // Whether `iso` is between `earliest` and `latest`, both included. An
+    // empty end is open.
+    pure callback date-in-range(iso: string, earliest: string, latest: string) -> bool;
+    // The month `iso` is in, or -1.
+    pure callback month-of(iso: string) -> int;
+    // A month's heading, such as "October 2026".
+    pure callback month-title(month: int, revision: int) -> string;
+    // A month's short name, such as "Oct", counting from 0 for January.
+    pure callback month-name(month-of-year: int, revision: int) -> string;
+    // Where `iso` is among the days `month-days` gives for `month`, or -1.
+    pure callback day-index(iso: string, month: int, first-weekday: int) -> int;
+    // The six weeks a picker shows for `month`.
+    pure callback month-days(month: int, first-weekday: int, today: string, earliest: string, latest: string, revision: int) -> [DateGridDay];
+    // The day a picker's key moves to from `iso`.
+    pure callback step-date(iso: string, step: DateStep, first-weekday: int) -> string;
+    // The same day in `month`, or that month's last day when it is shorter.
+    pure callback in-month(iso: string, month: int) -> string;
+    // A time of day, in minutes after midnight, on the user's clock.
+    pure callback format-time(minutes: int, revision: int) -> string;
+    // A typed time in minutes after midnight, or -1 when the text isn't one.
+    pure callback parse-time(text: string, revision: int) -> int;
+    // The times a time field lists, `step` minutes apart from midnight.
+    pure callback time-choices(step: int, revision: int) -> [string];
+
+    // Without the app's side, as in slint-viewer and the design gallery, the
+    // fields show dates as ISO 8601 and times on a 24-hour clock. Their
+    // pickers stay empty, and typed text isn't read.
+    format-date(iso, revision) => { return iso; }
+    month-title(month, revision) => {
+        let number = mod(month, 12) + 1;
+        return "\{floor(month / 12)}-\{number < 10 ? "0" : ""}\{number}";
+    }
+    month-name(month-of-year, revision) => { return "\{month-of-year + 1}"; }
+    format-time(minutes, revision) => {
+        let hour = floor(minutes / 60);
+        let minute = mod(minutes, 60);
+        return "\{hour < 10 ? "0" : ""}\{hour}:\{minute < 10 ? "0" : ""}\{minute}";
+    }
+}

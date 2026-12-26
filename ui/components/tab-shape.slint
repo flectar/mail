@@ -1,0 +1,76 @@
+import { LayoutMetrics, TabStripMetrics } from "../design-system.slint";
+
+// Tabs share the strip's height below a small top margin.
+export global TabMetrics {
+    out property <length> top: TabStripMetrics.top;
+    // The active tab's top corner radius.
+    out property <length> radius: LayoutMetrics.corner-radius * TabStripMetrics.corner-scale;
+    // How far the active tab's foot curves out on each side to meet the
+    // content below.
+    out property <length> foot: TabStripMetrics.foot;
+
+    // The line tab labels, the profile pill and "+" are centred on: a touch
+    // above the tab's middle, as its foot is open, and in line with the
+    // window controls.
+    public pure function middle(height: length) -> length {
+        return (height + root.top) / 2 - TabStripMetrics.middle-lift;
+    }
+}
+
+// The active tab: rounded top corners, and a foot that curves out on both
+// sides into the strip's bottom border. Its border rises out of that line,
+// runs round the tab and drops back into it; the open bottom joins the
+// content below. The border's centre line runs half a pixel inside the edge,
+// so the 1px line covers whole pixels at 1x and 2x.
+export component ActiveTabShape inherits Rectangle {
+    in property <brush> fill;
+    in property <brush> stroke;
+
+    private property <float> w: self.width / 1px;
+    private property <float> h: self.height / 1px;
+    private property <float> r: TabMetrics.radius / 1px;
+    private property <float> f: TabMetrics.foot / 1px;
+    // The border's centre line, half its width in from the edge.
+    private property <float> s: 0.5;
+
+    // Both paths are drawn in place, as fitting would shrink the outline
+    // inside its stroke. The fill reaches down through the strip's border,
+    // hiding it under the tab.
+    Path {
+        width: parent.width;
+        height: parent.height;
+        fit: preserve;
+        fill: root.fill;
+        accessible-role: none;
+
+        MoveTo { x: root.s; y: root.h; }
+        LineTo { x: root.s; y: root.h - root.s; }
+        ArcTo { x: root.f + root.s; y: root.h - root.s - root.f; radius-x: root.f; radius-y: root.f; sweep: false; }
+        LineTo { x: root.f + root.s; y: root.r + root.s; }
+        ArcTo { x: root.f + root.s + root.r; y: root.s; radius-x: root.r; radius-y: root.r; sweep: true; }
+        LineTo { x: root.w - root.f - root.s - root.r; y: root.s; }
+        ArcTo { x: root.w - root.f - root.s; y: root.r + root.s; radius-x: root.r; radius-y: root.r; sweep: true; }
+        LineTo { x: root.w - root.f - root.s; y: root.h - root.s - root.f; }
+        ArcTo { x: root.w - root.s; y: root.h - root.s; radius-x: root.f; radius-y: root.f; sweep: false; }
+        LineTo { x: root.w - root.s; y: root.h; }
+        Close {}
+    }
+    // The border is open at the bottom, where the tab meets the content.
+    Path {
+        width: parent.width;
+        height: parent.height;
+        fit: preserve;
+        stroke: root.stroke;
+        stroke-width: 1px;
+        accessible-role: none;
+
+        MoveTo { x: root.s; y: root.h - root.s; }
+        ArcTo { x: root.f + root.s; y: root.h - root.s - root.f; radius-x: root.f; radius-y: root.f; sweep: false; }
+        LineTo { x: root.f + root.s; y: root.r + root.s; }
+        ArcTo { x: root.f + root.s + root.r; y: root.s; radius-x: root.r; radius-y: root.r; sweep: true; }
+        LineTo { x: root.w - root.f - root.s - root.r; y: root.s; }
+        ArcTo { x: root.w - root.f - root.s; y: root.r + root.s; radius-x: root.r; radius-y: root.r; sweep: true; }
+        LineTo { x: root.w - root.f - root.s; y: root.h - root.s - root.f; }
+        ArcTo { x: root.w - root.s; y: root.h - root.s; radius-x: root.f; radius-y: root.f; sweep: false; }
+    }
+}

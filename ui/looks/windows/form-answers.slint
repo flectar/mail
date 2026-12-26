@@ -1,0 +1,147 @@
+import { Button } from "../../components/button.slint";
+import { StackedAnswers } from "../../components/stacked-answers.slint";
+import { LayoutMetrics } from "../../design-system.slint";
+import { TypeScale } from "../../typography.slint";
+
+// The two buttons themselves. Slint copies a component into each use that puts
+// children in, so FormAnswers is only what is around them.
+component FormButtons inherits VerticalLayout {
+    in property <string> confirm-label;
+    in property <string> cancel-label;
+    in property <bool> can-confirm;
+    in property <bool> can-cancel;
+    in property <bool> has-others;
+    in property <length> row-height;
+    // How wide the form's row is.
+    in property <length> room;
+    out property <bool> by-pointer;
+    callback confirmed();
+    callback cancelled();
+
+    private property <bool> both: root.confirm-label != "" && root.cancel-label != "";
+    private property <length> least: root.has-others ? 96px : 64px;
+    private property <length> confirm-least: max(root.least, confirm.width + 2 * LayoutMetrics.button-padding);
+    private property <length> cancel-least: max(root.least, cancel.width + 2 * LayoutMetrics.button-padding);
+    private property <length> needed: root.both ? root.confirm-least + 8px + root.cancel-least : root.confirm-label != "" ? root.confirm-least : root.cancel-least;
+    private property <bool> stacked: !root.has-others && root.room < root.needed;
+
+    horizontal-stretch: root.has-others ? 0 : 1;
+    min-width: root.has-others ? root.needed : 0px;
+    preferred-width: root.both ? 2 * max(root.confirm-least, root.cancel-least) + 8px : root.needed;
+
+    Rectangle {
+        visible: false;
+        min-width: 0px;
+        height: 0px;
+        confirm := Text { text: root.confirm-label; font-size: TypeScale.body; }
+        cancel := Text { text: root.cancel-label; font-size: TypeScale.body; }
+    }
+    if !root.stacked : pair := Rectangle {
+        // Halves, unless a label needs more than one.
+        private property <length> half: (self.width - 8px) / 2;
+        private property <length> confirm-width: root.both ? max(root.confirm-least, min(self.half, self.width - 8px - root.cancel-least)) : max(root.confirm-least, self.half);
+        private property <length> cancel-width: root.both ? self.width - 8px - self.confirm-width : max(root.cancel-least, self.half);
+
+        height: root.row-height;
+
+        if root.confirm-label != "" : Button {
+            x: root.both ? 0px : pair.width - self.width;
+            width: pair.confirm-width;
+            height: pair.height;
+            text: root.confirm-label;
+            primary: true;
+            enabled: root.can-confirm;
+            clicked => {
+                root.by-pointer = !self.focus-visible;
+                root.confirmed();
+            }
+        }
+        if root.cancel-label != "" : Button {
+            x: pair.width - self.width;
+            width: pair.cancel-width;
+            height: pair.height;
+            text: root.cancel-label;
+            enabled: root.can-cancel;
+            clicked => { root.cancelled(); }
+        }
+    }
+    if root.stacked : StackedAnswers {
+        button-height: root.row-height;
+        confirm-label: root.confirm-label;
+        can-confirm: root.can-confirm;
+        cancel-label: root.cancel-label;
+        can-cancel: root.can-cancel;
+        answered(answer, by-pointer) => {
+            if answer == 2 {
+                root.by-pointer = by-pointer;
+                root.confirmed();
+            } else {
+                root.cancelled();
+            }
+        }
+    }
+}
+
+// The buttons a form ends with in the Windows look (docs/design-system.md,
+// Looks): a ContentDialog's, the one that confirms first and Cancel last, on
+// the strip the card draws under a line (DialogSurface). They share the row,
+// and one alone has its second half (ContentDialog_themeresources.xaml). Next
+// to buttons a ContentDialog has no place for, they stand at the end. A row too
+// narrow for their labels, which a ContentDialog cuts off, becomes a stack.
+export component FormAnswers inherits HorizontalLayout {
+    // The one that confirms, and the one that leaves the form as it was. A form
+    // with only one of them gives no label for the other.
+    in property <string> confirm-label;
+    in property <string> cancel-label;
+    in property <bool> can-confirm: true;
+    in property <bool> can-cancel: true;
+    // The form has other buttons, put in as children. They start the row, or
+    // stand right before these.
+    in property <bool> has-others;
+    in property <bool> others-beside;
+    // The default look's own.
+    in property <length> cancel-room;
+    in property <length> confirm-room;
+    in property <bool> grows;
+    in property <bool> fills;
+    in property <bool> even;
+    // This look's own, or taller for a finger.
+    in property <length> button-height: LayoutMetrics.medium-control-height;
+    // The room the form leaves above them, what they add to it in other looks,
+    // and the room left below them. Here it is 24 px on both sides of the line
+    // and 24 px at the card's end (ContentDialogPadding).
+    in property <length> above;
+    in property <length> lead;
+    in property <length> below;
+    // How tall they are, for the other buttons in their row.
+    out property <length> row-height: root.button-height >= LayoutMetrics.touch-target ? root.button-height : LayoutMetrics.medium-control-height;
+    // How much of the card's end is a strip of their own (DialogSurface): from
+    // 24 px over them down.
+    out property <length> foot: root.height + root.above + root.below - 24px;
+    // A pointer pressed the one that confirms, not the keyboard.
+    out property <bool> by-pointer: answers.by-pointer;
+    callback confirmed();
+    callback cancelled();
+
+    padding-top: 48px - root.above;
+    padding-bottom: max(0px, 24px - root.below);
+
+    HorizontalLayout {
+        horizontal-stretch: root.has-others ? 1 : 0;
+        alignment: start;
+        padding-right: root.has-others ? 8px : 0px;
+        spacing: 8px;
+        @children
+    }
+    answers := FormButtons {
+        confirm-label: root.confirm-label;
+        cancel-label: root.cancel-label;
+        can-confirm: root.can-confirm;
+        can-cancel: root.can-cancel;
+        has-others: root.has-others;
+        row-height: root.row-height;
+        room: root.width;
+        confirmed => { root.confirmed(); }
+        cancelled => { root.cancelled(); }
+    }
+}

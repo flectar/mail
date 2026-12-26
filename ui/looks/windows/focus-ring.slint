@@ -1,0 +1,35 @@
+import { AppTheme, LayoutMetrics } from "../../design-system.slint";
+import { Win } from "win.slint";
+
+// What keyboard focus looks like in the Windows look (docs/design-system.md,
+// Looks): WinUI's focus rectangle, a solid line around the control and a
+// fainter one in the other shade inside it, so the pair shows on any
+// background. Place it in the control, with the control's size and corner
+// radius.
+export component FocusRing inherits Rectangle {
+    in property <length> radius;
+    in property <length> around-width;
+    in property <length> around-height;
+    // Around a text field, which shows its focus with the accent line under
+    // it (field-face.slint), so the rectangle stays away.
+    in property <bool> field;
+    x: -LayoutMetrics.focus-ring-width - 1px;
+    y: -LayoutMetrics.focus-ring-width - 1px;
+    width: root.around-width + 2 * LayoutMetrics.focus-ring-width + 2px;
+    height: root.around-height + 2 * LayoutMetrics.focus-ring-width + 2px;
+    border-radius: root.radius + LayoutMetrics.focus-ring-width + 1px;
+    border-width: root.field ? 0px : LayoutMetrics.focus-ring-width;
+    border-color: AppTheme.focus-halo;
+    accessible-role: none;
+
+    // FocusStrokeColorInner, 1 px (FocusVisualSecondaryThickness).
+    Rectangle {
+        x: LayoutMetrics.focus-ring-width;
+        y: LayoutMetrics.focus-ring-width;
+        width: parent.width - 2 * LayoutMetrics.focus-ring-width;
+        height: parent.height - 2 * LayoutMetrics.focus-ring-width;
+        border-radius: root.radius + 1px;
+        border-width: root.field ? 0px : 1px;
+        border-color: Win.contrast ? AppTheme.page-bg : AppTheme.dark ? #000000b3 : #ffffffb3;
+    }
+}

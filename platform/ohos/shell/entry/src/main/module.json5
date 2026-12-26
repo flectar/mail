@@ -1,0 +1,69 @@
+{
+  module: {
+    name: 'entry',
+    type: 'entry',
+    description: '$string:module_desc',
+    mainElement: 'EntryAbility',
+    // Keep 'default' for hvigor (its SyscapTransform rejects the
+    // phone/tablet/2in1 intersection without a syscap.json). The final
+    // deviceTypes are written into the staged module.json by build-hap.sh.
+    deviceTypes: ['default'],
+    deliveryWithInstall: true,
+    installationFree: false,
+    pages: '$profile:main_pages',
+    abilities: [
+      {
+        name: 'EntryAbility',
+        srcEntry: './ets/entryability/EntryAbility.ets',
+        description: '$string:EntryAbility_desc',
+        icon: '$media:app_icon',
+        label: '$string:EntryAbility_label',
+        startWindowIcon: '$media:app_icon',
+        startWindowBackground: '$color:start_window_background',
+        exported: true,
+        // Keep one instance so a browser sign-in returns to the flow that
+        // started it.
+        launchType: 'singleton',
+        skills: [
+          { entities: ['entity.system.home'], actions: ['ohos.want.action.home'] },
+          {
+            entities: ['entity.system.browsable'],
+            actions: ['ohos.want.action.viewData', 'ohos.want.action.sendToData'],
+            uris: [{ scheme: 'mailto' }],
+          },
+          // Microsoft sign-in returns to the app registration's iOS redirect.
+          // The broker checks the state before accepting the code.
+          {
+            entities: ['entity.system.browsable'],
+            actions: ['ohos.want.action.viewData'],
+            uris: [{ scheme: 'msauth.com.flectar.mail', host: 'auth' }],
+          },
+        ],
+      },
+    ],
+    // The periodic new-mail check the host schedules while the app is not
+    // running. Only the system starts it.
+    extensionAbilities: [
+      {
+        name: 'WorkSchedulerAbility',
+        srcEntry: './ets/workscheduler/WorkSchedulerAbility.ets',
+        type: 'workScheduler',
+        exported: false,
+      },
+    ],
+    // Socket access for IMAP/SMTP/OAuth, whether the network is metered,
+    // plus the ACL permission that lets the app read the clipboard for paste.
+    // The packaging step in scripts/build-hap.sh re-asserts this list
+    // (deduped).
+    requestPermissions: [
+      { name: 'ohos.permission.INTERNET' },
+      // A normal permission the system grants at install, without asking.
+      { name: 'ohos.permission.GET_NETWORK_INFO' },
+      {
+        name: 'ohos.permission.READ_PASTEBOARD',
+        reason: '$string:pasteboard_permission_reason',
+        usedScene: { abilities: ['EntryAbility'], when: 'inuse' },
+      },
+    ],
+  },
+}

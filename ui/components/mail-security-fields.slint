@@ -1,0 +1,362 @@
+import { VerticalBox, HorizontalBox } from "std-widgets.slint";
+import { Select } from "select.slint";
+import { Button } from "button.slint";
+import { Switch, TextEdit } from "controls.slint";
+import { FocusVisibleScope } from "focus-visible-scope.slint";
+import { FormField } from "settings-components.slint";
+import { AppTheme, ControlMetrics, LayoutMetrics } from "../design-system.slint";
+import { TypeScale } from "../typography.slint";
+import { Icons } from "../look.slint";
+
+// Standard server ports. A port follows the chosen protocol or security only
+// while it still holds a standard port, so a custom port is never overwritten.
+export global MailPorts {
+    public pure function incoming(protocol: string, security: string) -> string {
+        if protocol == "pop3" {
+            return security == "tls" ? "995" : "110";
+        }
+        return security == "tls" ? "993" : "143";
+    }
+
+    public pure function smtp(security: string) -> string {
+        return security == "tls" ? "465" : "587";
+    }
+
+    public pure function is-standard-incoming(port: string) -> bool {
+        return port == "993" || port == "143" || port == "995" || port == "110";
+    }
+}
+
+// A certificate an account's servers are trusted with, besides those the
+// system trusts, such as one a mail bridge or an organization signs its own
+// servers' certificates with.
+export component TrustedCertificateFields inherits VerticalBox {
+    in-out property <string> certificate-pem;
+    in-out property <bool> expanded: false;
+    in property <bool> enabled: true;
+    // Where the certificate comes from, above the import button.
+    in property <string> help;
+    callback import-certificate();
+    spacing: 8px;
+    padding: 0px;
+    vertical-stretch: 0;
+
+    Button {
+        height: LayoutMetrics.medium-control-height;
+        text: root.certificate-pem != "" ? @tr("Manage trusted certificate") : @tr("Custom server certificate…");
+        label-overflow: elide;
+        enabled: root.enabled;
+        clicked => { root.expanded = !root.expanded; }
+    }
+    if root.expanded : VerticalBox {
+        padding: 0px;
+        spacing: 8px;
+        Text {
+            text: root.help;
+            color: AppTheme.secondary; font-size: TypeScale.caption; wrap: word-wrap; height: self.preferred-height;
+        }
+        Button { height: LayoutMetrics.medium-control-height; text: @tr("Import certificate file"); label-overflow: elide; enabled: root.enabled; clicked => { root.import-certificate(); } }
+        TextEdit { height: 90px; enabled: root.enabled; input-label: @tr("PEM certificate only. Do not paste a private key."); text <=> root.certificate-pem; }
+        Text { text: @tr("PEM certificate only. Do not paste a private key."); color: AppTheme.secondary; font-size: TypeScale.caption; wrap: word-wrap; height: self.preferred-height; }
+        if root.certificate-pem != "" : Button { height: LayoutMetrics.medium-control-height; text: @tr("Remove certificate"); label-overflow: elide; enabled: root.enabled; clicked => { root.certificate-pem = ""; } }
+    }
+    if root.certificate-pem != "" && !root.expanded : Text {
+        text: @tr("Custom certificate added for this account."); color: AppTheme.secondary; font-size: TypeScale.caption; wrap: word-wrap; height: self.preferred-height;
+    }
+}
+
+// The same account-scoped transport settings are used during setup and edits.
+export component MailSecurityFields inherits VerticalBox {
+    // "imap" or "pop3".
+    in property <string> incoming-protocol: "imap";
+    in-out property <string> incoming-security: "tls";
+    in-out property <string> smtp-security: "tls";
+    in-out property <string> incoming-port: "993";
+    in-out property <string> smtp-port: "465";
+    in-out property <string> certificate-pem;
+    in property <bool> enabled: true;
+    // An account that only receives mail has no SMTP server to secure.
+    in property <bool> sends-mail: true;
+    callback import-certificate();
+    // Kept here, so the certificate's settings stay open while the
+    // connections change between encrypted and not.
+    private property <bool> certificate-expanded: false;
+    private property <bool> uses-tls: root.incoming-security != "none" || (root.sends-mail && root.smtp-security != "none");
+    spacing: 8px;
+    padding: 0px;
+    vertical-stretch: 0;
+
+    pure function security-index(security: string) -> int {
+        return security == "starttls" ? 1 : security == "none" ? 2 : 0;
+    }
+
+    pure function security-at(index: int) -> string {
+        return index == 1 ? "starttls" : index == 2 ? "none" : "tls";
+    }
+
+    function choose-incoming-security(security: string) {
+        if (root.incoming-port == MailPorts.incoming(root.incoming-protocol, root.incoming-security)) {
+            root.incoming-port = MailPorts.incoming(root.incoming-protocol, security);
+        }
+        root.incoming-security = security;
+    }
+
+    function choose-smtp-security(security: string) {
+        if (root.smtp-port == MailPorts.smtp(root.smtp-security)) {
+            root.smtp-port = MailPorts.smtp(security);
+        }
+        root.smtp-security = security;
+    }
+
+    // Choosing an item replaces a selector's binding. These keep both showing
+    // values set later, such as a reset form or a suggested server.
+    changed incoming-security => {
+        incoming-encryption.current-index = root.security-index(root.incoming-security);
+    }
+    changed smtp-security => {
+        smtp-encryption.current-index = root.security-index(root.smtp-security);
+    }
+
+    Text { text: @tr("Connection security"); color: AppTheme.heading; font-size: TypeScale.secondary; font-weight: 600; }
+    HorizontalBox {
+        height: LayoutMetrics.medium-control-height + 22px;
+        min-width: 0px;
+        padding: 0px;
+        spacing: 8px;
+        // Equal columns whatever each selection's label length.
+        VerticalBox {
+            min-width: 0px;
+            preferred-width: 0px;
+            horizontal-stretch: 1;
+            padding: 0px;
+            spacing: 4px;
+            Text { text: root.incoming-protocol == "pop3" ? @tr("POP3 encryption") : @tr("IMAP encryption"); color: AppTheme.secondary; font-size: TypeScale.caption; }
+            incoming-encryption := Select {
+                height: LayoutMetrics.medium-control-height;
+                min-width: 0px;
+                enabled: root.enabled;
+                accessible-label: root.incoming-protocol == "pop3" ? @tr("POP3 encryption") : @tr("IMAP encryption");
+                model: ["SSL/TLS", "STARTTLS", @tr("None (unencrypted)")];
+                current-index: root.security-index(root.incoming-security);
+                selected(value) => { root.choose-incoming-security(root.security-at(self.current-index)); }
+            }
+        }
+        VerticalBox {
+            min-width: 0px;
+            preferred-width: 0px;
+            horizontal-stretch: 1;
+            padding: 0px;
+            spacing: 4px;
+            // Kept in the layout, so the IMAP selector stays half wide.
+            visible: root.sends-mail;
+            Text { text: @tr("SMTP encryption"); color: AppTheme.secondary; font-size: TypeScale.caption; }
+            smtp-encryption := Select {
+                height: LayoutMetrics.medium-control-height;
+                min-width: 0px;
+                enabled: root.enabled;
+                accessible-label: @tr("SMTP encryption");
+                model: ["SSL/TLS", "STARTTLS", @tr("None (unencrypted)")];
+                current-index: root.security-index(root.smtp-security);
+                selected(value) => { root.choose-smtp-security(root.security-at(self.current-index)); }
+            }
+        }
+    }
+    if root.incoming-security == "none" || (root.sends-mail && root.smtp-security == "none") : Text {
+        text: @tr("Without encryption, anyone on the network can read your password and mail. Use this only with a server on a network you trust.");
+        color: AppTheme.destructive-text; font-size: TypeScale.caption; wrap: word-wrap; height: self.preferred-height;
+    }
+    if root.uses-tls : TrustedCertificateFields {
+        certificate-pem <=> root.certificate-pem;
+        expanded <=> root.certificate-expanded;
+        enabled: root.enabled;
+        help: @tr("For Proton Bridge, export its certificate from Bridge settings and import it here. Only trust certificates from your server administrator. Server names and expiry dates are still checked.");
+        import-certificate => { root.import-certificate(); }
+    }
+}
+
+// The account form's advanced settings (#252), during setup and edits. They
+// say whether the account sends mail, how it signs in to its servers, and
+// the SMTP server's own username and password.
+export component MailAdvancedFields inherits VerticalBox {
+    // "imap" or "pop3".
+    in property <string> incoming-protocol: "imap";
+    in-out property <bool> expanded: false;
+    in-out property <bool> sends-mail: true;
+    // "automatic", "plain" or "login", and for SMTP also "none".
+    in-out property <string> incoming-login: "automatic";
+    in-out property <string> smtp-login: "automatic";
+    in-out property <string> smtp-username;
+    in-out property <string> smtp-password;
+    // An edit of an account whose SMTP server has a username of its own. An
+    // empty password then keeps the one it signs in with.
+    in property <bool> keeps-smtp-password: false;
+    in property <bool> enabled: true;
+    // The selectors' positions, kept apart from the values the form sets so
+    // a reset form shows its values again after a choice.
+    private property <int> incoming-index: root.login-index(root.incoming-login);
+    private property <int> smtp-index: root.login-index(root.smtp-login);
+    private property <bool> smtp-signs-in: root.sends-mail && root.smtp-login != "none";
+    spacing: 8px;
+    padding: 0px;
+    vertical-stretch: 0;
+
+    pure function login-index(login: string) -> int {
+        return login == "plain" ? 1 : login == "login" ? 2 : login == "none" ? 3 : 0;
+    }
+
+    pure function login-at(index: int) -> string {
+        return index == 1 ? "plain" : index == 2 ? "login" : index == 3 ? "none" : "automatic";
+    }
+
+    changed incoming-login => { root.incoming-index = root.login-index(root.incoming-login); }
+    changed smtp-login => { root.smtp-index = root.login-index(root.smtp-login); }
+
+    advanced-header := Rectangle {
+        height: 36px;
+        border-radius: LayoutMetrics.small-radius;
+        border-width: header-focus.focus-visible ? 2px : 1px;
+        border-color: header-focus.focus-visible ? AppTheme.accent : AppTheme.control-border;
+        background: header-hit.pressed ? AppTheme.muted-control-bg
+            : header-hit.has-hover ? AppTheme.control-bg.brighter(AppTheme.dark ? 8% : 2%)
+            : AppTheme.surface;
+        opacity: root.enabled ? 1 : 0.5;
+
+        Image {
+            x: 11px;
+            y: (parent.height - self.height) / 2;
+            width: 14px;
+            height: 14px;
+            source: root.expanded
+                ? Icons.chevron-down
+                : Icons.chevron-right;
+            colorize: AppTheme.secondary;
+            image-fit: contain;
+            accessible-role: none;
+        }
+        Text {
+            x: 34px;
+            width: parent.width - self.x - 12px;
+            height: parent.height;
+            text: @tr("Advanced settings");
+            color: AppTheme.heading;
+            font-size: TypeScale.secondary;
+            font-weight: 500;
+            vertical-alignment: center;
+            overflow: elide;
+        }
+        header-focus := FocusVisibleScope {
+            enabled: root.enabled;
+            accessible-role: button;
+            accessible-label: @tr("Advanced settings");
+            accessible-expandable: true;
+            accessible-expanded: root.expanded;
+            accessible-action-default => { root.expanded = !root.expanded; }
+            key-pressed(event) => {
+                if event.text == Key.Return || event.text == Key.Space {
+                    root.expanded = !root.expanded;
+                    return accept;
+                }
+                reject
+            }
+        }
+        header-hit := TouchArea {
+            enabled: root.enabled;
+            mouse-cursor: ControlMetrics.press-cursor;
+            clicked => { header-focus.focus(); header-focus.pointer-activated(); root.expanded = !root.expanded; }
+        }
+    }
+
+    if root.expanded : VerticalBox {
+        padding: 0px;
+        spacing: 10px;
+        HorizontalLayout {
+            spacing: 16px;
+            VerticalLayout {
+                horizontal-stretch: 1;
+                min-width: 0px;
+                spacing: 2px;
+                Text {
+                    text: @tr("Send mail");
+                    color: AppTheme.heading;
+                    font-size: TypeScale.secondary;
+                    font-weight: 600;
+                    wrap: word-wrap;
+                }
+                Text {
+                    text: @tr("Turn off for an account that only receives mail. It then needs no SMTP server.");
+                    color: AppTheme.secondary;
+                    font-size: TypeScale.caption;
+                    wrap: word-wrap;
+                }
+            }
+            VerticalLayout {
+                alignment: start;
+                Switch {
+                    checked <=> root.sends-mail;
+                    enabled: root.enabled;
+                    control-label: @tr("Send mail");
+                }
+            }
+        }
+        HorizontalBox {
+            height: LayoutMetrics.medium-control-height + 22px;
+            min-width: 0px;
+            padding: 0px;
+            spacing: 8px;
+            VerticalBox {
+                min-width: 0px;
+                preferred-width: 0px;
+                horizontal-stretch: 1;
+                padding: 0px;
+                spacing: 4px;
+                Text { text: root.incoming-protocol == "pop3" ? @tr("POP3 sign-in") : @tr("IMAP sign-in"); color: AppTheme.secondary; font-size: TypeScale.caption; }
+                Select {
+                    height: LayoutMetrics.medium-control-height;
+                    min-width: 0px;
+                    enabled: root.enabled;
+                    accessible-label: root.incoming-protocol == "pop3" ? @tr("POP3 sign-in") : @tr("IMAP sign-in");
+                    model: root.incoming-protocol == "pop3"
+                        ? [@tr("Automatic"), "PLAIN", "USER/PASS"]
+                        : [@tr("Automatic"), "PLAIN", "LOGIN"];
+                    current-index <=> root.incoming-index;
+                    selected(value) => { root.incoming-login = root.login-at(root.incoming-index); }
+                }
+            }
+            VerticalBox {
+                min-width: 0px;
+                preferred-width: 0px;
+                horizontal-stretch: 1;
+                padding: 0px;
+                spacing: 4px;
+                visible: root.sends-mail;
+                Text { text: @tr("SMTP sign-in"); color: AppTheme.secondary; font-size: TypeScale.caption; }
+                Select {
+                    height: LayoutMetrics.medium-control-height;
+                    min-width: 0px;
+                    enabled: root.enabled;
+                    accessible-label: @tr("SMTP sign-in");
+                    model: [@tr("Automatic"), "PLAIN", "LOGIN", @tr("No sign-in")];
+                    current-index <=> root.smtp-index;
+                    selected(value) => { root.smtp-login = root.login-at(root.smtp-index); }
+                }
+            }
+        }
+        if root.smtp-signs-in : FormField {
+            enabled: root.enabled;
+            label: @tr("SMTP username");
+            value <=> root.smtp-username;
+            placeholder: @tr("Same as the account's");
+            label-color: AppTheme.secondary;
+        }
+        if root.smtp-signs-in : FormField {
+            enabled: root.enabled && root.smtp-username != "";
+            label: @tr("SMTP password");
+            value <=> root.smtp-password;
+            placeholder: root.smtp-username == "" ? @tr("Same as the account's")
+                : root.keeps-smtp-password ? @tr("Leave blank to keep the current one")
+                : @tr("Leave blank to use the account's");
+            input-type: password;
+            label-color: AppTheme.secondary;
+        }
+    }
+}

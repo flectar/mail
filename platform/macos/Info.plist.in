@@ -1,0 +1,70 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>CFBundleDevelopmentRegion</key>
+  <string>en</string>
+  <key>CFBundleDisplayName</key>
+  <string>Flectar Mail</string>
+  <key>CFBundleExecutable</key>
+  <string>flectar-mail</string>
+  <key>CFBundleIdentifier</key>
+  <string>com.flectar.mail</string>
+  <key>CFBundleIconFile</key>
+  <string>FlectarMail</string>
+  <key>CFBundleInfoDictionaryVersion</key>
+  <string>6.0</string>
+  <!-- The languages of src/ui_language.rs, so AppKit shows its own words in
+       them and System Settings offers them for the app. -->
+  <key>CFBundleLocalizations</key>
+  <array>
+    <string>en</string>
+    <string>cs</string>
+    <string>da</string>
+    <string>de</string>
+    <string>es</string>
+    <string>fr</string>
+    <string>it</string>
+    <string>ja</string>
+    <string>ko</string>
+    <string>nl</string>
+    <string>pt-BR</string>
+    <string>ru</string>
+    <string>tr</string>
+    <string>zh-Hans</string>
+  </array>
+  <key>CFBundleName</key>
+  <string>Flectar Mail</string>
+  <key>CFBundlePackageType</key>
+  <string>APPL</string>
+  <!-- Offered as the default email reader. macOS delivers each link as an
+       Apple Event; src/mailto_links/macos.rs receives it. -->
+  <key>CFBundleURLTypes</key>
+  <array>
+    <dict>
+      <key>CFBundleURLName</key>
+      <string>com.flectar.mail.mailto</string>
+      <key>CFBundleURLSchemes</key>
+      <array>
+        <string>mailto</string>
+      </array>
+    </dict>
+  </array>
+  <key>CFBundleShortVersionString</key>
+  <string>@VERSION@</string>
+  <key>CFBundleVersion</key>
+  <string>@VERSION@</string>
+  <!-- macOS quarantines every file the app creates, so Gatekeeper checks
+       saved attachments before they run (src/documents.rs marks them on
+       Windows). Launch Services applies it when AppKit starts, and processes
+       the app starts inherit it, so a helper can't load code it unpacks. -->
+  <key>LSFileQuarantineEnabled</key>
+  <true/>
+  <key>LSMinimumSystemVersion</key>
+  <string>14.0</string>
+  <key>NSHighResolutionCapable</key>
+  <true/>
+  <key>NSLocalNetworkUsageDescription</key>
+  <string>Flectar Mail connects to mail servers on your local network.</string>
+</dict>
+</plist>

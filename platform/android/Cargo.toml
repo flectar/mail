@@ -1,0 +1,119 @@
+[workspace]
+
+[patch.crates-io]
+blitz-dom = { path = "../../crates/blitz-dom" }
+blitz-paint = { path = "../../crates/blitz-paint" }
+# Shape mixed-direction drafts one paragraph at a time. See patches/cosmic-text/README.md.
+cosmic-text = { path = "../../crates/cosmic-text" }
+i-slint-backend-winit = { path = "../../crates/i-slint-backend-winit" }
+# winit 0.30 on macOS keeps the accent menu of a held key closed; see
+# patches/winit/README.md.
+winit = { path = "../../crates/winit" }
+smithay-clipboard = { path = "../../crates/smithay-clipboard" }
+# Slint 1.19's software renderer cuts the edges of scaled pictures; see
+# patches/slint-renderer-software/README.md.
+i-slint-renderer-software = { path = "../../crates/i-slint-renderer-software" }
+# Slint 1.19 stops a fling when the system asks for less motion, so lists
+# stop dead where the finger lifts; see patches/slint-core/README.md.
+i-slint-core = { path = "../../crates/i-slint-core" }
+# The code Slint 1.19 generates carries 1.8 MiB of pointers that each start
+# relocates into private memory; see patches/slint-compiler/README.md.
+i-slint-compiler = { path = "../../crates/i-slint-compiler" }
+slint = { path = "../../crates/slint" }
+vtable = { path = "../../crates/vtable" }
+# Fontique 0.12 slants italics from a font's `slnt` axis the wrong way, so
+# variable fonts without an italic face, such as the bundled Google Sans Flex,
+# stay upright; see patches/fontique/README.md.
+fontique = { path = "../../crates/fontique" }
+# Slint finishes the activity on a Back that no element takes, while the app
+# steps back through its screens; see patches/slint-android-activity/README.md.
+i-slint-backend-android-activity = { path = "../../crates/i-slint-backend-android-activity" }
+# jmap-client makes its own HTTP clients, which can't take the app's proxy and
+# TLS settings; see patches/jmap-client/README.md.
+jmap-client = { path = "../../crates/jmap-client" }
+web_atoms = { path = "../../crates/web_atoms" }
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1
+panic = "unwind"
+strip = "symbols"
+
+[package]
+name = "flectar-mail-android"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.97"
+license = "AGPL-3.0-only"
+repository = "https://github.com/flectar/mail"
+homepage = "https://flectar.com"
+publish = false
+
+[lib]
+crate-type = ["cdylib"]
+
+[features]
+# The app in the Material look. The package holds it as a second library
+# beside the app in Flectar Mail's own look
+# (scripts/build-android-libraries.sh).
+look-material = ["flectar-mail/look-material"]
+
+[dependencies]
+flectar-mail = { path = "../..", default-features = false, features = ["remote-content"] }
+async-trait = "0.1"
+base64 = "0.23"
+jni = "0.21"
+serde_json = "1"
+slint = { version = "1.19.1", default-features = false, features = [
+    "std",
+    "backend-android-activity-06",
+    "renderer-skia",
+] }
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", default-features = false, features = ["fmt"] }
+tokio = { version = "1", features = ["sync", "time"] }
+url = "2"
+
+[package.metadata.android]
+package = "com.flectar.mail"
+apk_name = "flectar-mail"
+# Keep third-party notices inspectable in the APK alongside the embedded font.
+assets = "assets"
+# Release CI selects arm64 explicitly. Keeping x86_64 here as well lets Intel
+# and AMD development machines produce an emulator APK without editing this
+# manifest or risking a different source configuration.
+build_targets = ["aarch64-linux-android", "x86_64-linux-android"]
+
+[package.metadata.android.sdk]
+min_sdk_version = 26
+target_sdk_version = 36
+
+[[package.metadata.android.uses_permission]]
+name = "android.permission.INTERNET"
+
+[[package.metadata.android.uses_permission]]
+name = "android.permission.ACCESS_NETWORK_STATE"
+
+[[package.metadata.android.uses_permission]]
+name = "android.permission.POST_NOTIFICATIONS"
+
+[package.metadata.android.application]
+label = "Flectar Mail"
+theme = "@android:style/Theme.Material.Light.NoActionBar"
+# Provider traffic is TLS-only. Local development exceptions must use adb
+# reverse-port forwarding instead of weakening every endpoint in the APK.
+uses_cleartext_traffic = false
+
+[package.metadata.android.application.activity]
+exported = true
+launch_mode = "singleTask"
+orientation = "unspecified"
+
+[[package.metadata.android.application.activity.intent_filter]]
+actions = ["android.intent.action.VIEW"]
+categories = ["android.intent.category.DEFAULT", "android.intent.category.BROWSABLE"]
+
+[[package.metadata.android.application.activity.intent_filter.data]]
+scheme = "msauth"
+host = "com.flectar.mail"

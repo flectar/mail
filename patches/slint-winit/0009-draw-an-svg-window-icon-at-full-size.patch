@@ -1,0 +1,42 @@
+diff --git a/crates/i-slint-backend-winit/winitwindowadapter.rs b/crates/i-slint-backend-winit/winitwindowadapter.rs
+index bc901daf..33cea396 100644
+--- a/crates/i-slint-backend-winit/winitwindowadapter.rs
++++ b/crates/i-slint-backend-winit/winitwindowadapter.rs
+@@ -467,6 +467,14 @@ fn icon_to_winit(
+     winit::window::Icon::from_rgba(pixels.as_bytes().to_vec(), pixels.width(), pixels.height()).ok()
+ }
+ 
++/// The size an SVG window icon is drawn at. X11 window switchers show the icon at up to 256
++/// pixels, so it is drawn at least that large, the size of a full-size raster icon. Its pixels
++/// are only kept until winit has them. A raster icon keeps its own size.
++fn window_icon_size(scale_factor: f32) -> euclid::Size2D<Coord, PhysicalPx> {
++    (i_slint_core::lengths::LogicalSize::new(64., 64.) * ScaleFactor::new(scale_factor))
++        .max(euclid::size2(256., 256.))
++}
++
+ /// Images without a cache key, such as ones made from a pixel buffer, compare by identity (#13609).
+ fn is_same_icon(previous: &Image, next: &Image) -> bool {
+     let (previous, next): (&ImageInner, &ImageInner) = (previous.into(), next.into());
+@@ -903,8 +911,7 @@ impl WinitWindowAdapter {
+             && let Some(window_item) = WindowInner::from_pub(self.window()).window_item()
+             && let Some(icon) = icon_to_winit(
+                 window_item.as_pin_ref().icon(),
+-                i_slint_core::lengths::LogicalSize::new(64., 64.)
+-                    * ScaleFactor::new(self.window().scale_factor()),
++                window_icon_size(self.window().scale_factor()),
+             )
+         {
+             window_attributes.window_icon = Some(icon);
+@@ -2401,10 +2408,8 @@ impl WindowAdapter for WinitWindowAdapter {
+             let icon_image = window_item.icon();
+             if !is_same_icon(&self.window_icon.borrow(), &icon_image) {
+                 *self.window_icon.borrow_mut() = icon_image.clone();
+-                winit_window_or_none.set_window_icon(icon_to_winit(
+-                    icon_image,
+-                    i_slint_core::lengths::LogicalSize::new(64., 64.) * ScaleFactor::new(sf),
+-                ));
++                winit_window_or_none
++                    .set_window_icon(icon_to_winit(icon_image, window_icon_size(sf)));
+             }
+         }
+         winit_window_or_none.set_title(&properties.title());

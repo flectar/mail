@@ -1,0 +1,11 @@
+-- A label's keyword marks mail with the label on the server, and some never
+-- got there. A label named with letters beyond ASCII, such as 仕事 or Déjà,
+-- kept them in its keyword, which servers refuse, as a keyword is an atom of
+-- ASCII (RFC 3501 section 9, RFC 8621 section 4.1.1). On JMAP, a label named
+-- with / or ~, as labels in a tree are, kept those, which went into the JSON
+-- Pointer of the change unescaped (RFC 8620 section 5.3), and Cyrus refuses /
+-- in keywords too. Looking at the server again then took the label off mail
+-- that had it here. The conversion after this step gives each such label the
+-- keyword a new label of its name gets, puts that keyword in its queued
+-- changes, and queues the label again for the mail its server has that has
+-- the label here.

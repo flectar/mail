@@ -1,0 +1,83 @@
+// The calendar the open message carries (src/invitation.rs): an invitation,
+// its update or cancellation, or an answer to one.
+export global Invitation {
+    // The open message carries one.
+    in property <bool> available;
+    // What it asks: "request", "cancel", "reply", "counter",
+    // "declinecounter", "publish" or "refresh".
+    in property <string> kind;
+    in property <string> title;
+    // When it takes place, as the user reads dates, and the date on its
+    // tile.
+    in property <string> when;
+    in property <string> tile-month;
+    in property <string> tile-day;
+    in property <string> location;
+    in property <string> join-url;
+    // Who organizes it, by name where the invitation gives one.
+    in property <string> organizer;
+    // For an answer: who answered, and how (a PARTSTAT).
+    in property <string> answered-by;
+    in property <string> their-answer;
+    // The other guests, the first few by name and how many more there are,
+    // and how many of all the guests accepted.
+    in property <string> guest-names;
+    in property <int> more-guests;
+    in property <int> accepted;
+    // The first of the other events that keep whoever is invited busy at the
+    // same time, and how many more there are.
+    in property <string> conflict;
+    in property <int> more-conflicts;
+    // How many other events the message's calendar holds, such as the
+    // other tickets of an order. Adding the event adds them too.
+    in property <int> more-events;
+    // The user's answer: "ACCEPTED", "TENTATIVE", "DECLINED" or "".
+    in property <string> my-answer;
+    // For an invitation to a shared mailbox, its owner's name: it is they who
+    // are invited, organize the event or gave the answer. Empty for the
+    // user's own.
+    in property <string> owner;
+    // Only they can answer it.
+    in property <bool> owners-alone;
+    // The user organizes the event.
+    in property <bool> organized;
+    // The user is on its guest list.
+    in property <bool> invited;
+    // The calendar has a later version of the event than this message.
+    in property <bool> out-of-date;
+    // The message changes or cancels the event in the organizer's name, but
+    // its sender couldn't be confirmed, so the calendar keeps its version
+    // until the user trusts it.
+    in property <bool> unconfirmed;
+    in property <bool> cancelled;
+    // The message is in Spam or Trash, or from a blocked sender.
+    in property <bool> kept-out;
+    // The event is in the user's calendar.
+    in property <bool> in-calendar;
+    in property <bool> repeats;
+    // The message is about one occurrence of a repeating event.
+    in property <bool> occurrence;
+    // The user can answer it here: an invitation to them, up to date,
+    // that they don't organize.
+    in property <bool> answerable;
+    // A cancelled event still in the calendar, which the card can take
+    // out of it.
+    in property <bool> removable;
+    // An invitation not in the calendar yet, which answering adds.
+    in property <bool> held;
+    // An event only shared with the user, not in their calendar yet, or
+    // events of a calendar file such as a ticket.
+    in property <bool> addable;
+    // An answer or a removal is on its way.
+    in property <bool> working;
+    // Answer: "accepted", "tentative" or "declined".
+    callback answer(string);
+    // Take the cancelled event out of the calendar.
+    callback remove();
+    // Add the shared event to the calendar.
+    callback add();
+    // Change the calendar's event as the unconfirmed message says.
+    callback trust();
+    callback open-link(string);
+    callback show-in-calendar();
+}

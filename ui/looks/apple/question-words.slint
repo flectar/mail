@@ -1,0 +1,53 @@
+import { TypeScale } from "../../typography.slint";
+import { AppTheme } from "../../design-system.slint";
+
+// What a question says in the Apple-style look (docs/design-system.md, Looks):
+// an alert's title and its text under it. They start on the left. macOS 27
+// centers them when each takes one line. An iPhone's text is in gray. The
+// question (components/confirmation-dialog.slint) owns the card and the
+// answers.
+export component QuestionWords inherits Rectangle {
+    in property <string> title;
+    // Who or what it is about.
+    in property <string> subject;
+    in property <string> description;
+    in property <string> detail;
+    // The detail says what went wrong. An alert's texts are all in one color.
+    in property <bool> detail-is-error;
+    in property <image> icon;
+    // The icon's color, by what the answer does.
+    in property <color> tone;
+    in property <color> title-color;
+    in property <color> body-color;
+    in property <color> muted-color;
+    // How wide the answers are in a row, which can be more than the words.
+    in property <length> answers-width;
+    // The card is narrower than a phone's usual one.
+    in property <bool> narrow;
+    // How wide the card wants to be, and from which width on its answers fit
+    // beside each other.
+    out property <length> card-width: root.phone ? 320px : 260px;
+
+    private property <bool> phone: Platform.os == OperatingSystemType.ios;
+    // The words stand further in than the answers do.
+    private property <length> inset: root.phone ? 14px : 4px;
+    private property <relative-font-size> message-size: root.phone ? TypeScale.caption : TypeScale.body;
+    private property <int> title-weight: root.phone ? 600 : 700;
+    // An alert has one text, so each of these is a paragraph of it.
+    private property <string> first: root.subject + (root.subject != "" && root.description != "" ? "\n\n" : "") + root.description;
+    private property <string> message: root.first + (root.first != "" && root.detail != "" ? "\n\n" : "") + root.detail;
+    private property <bool> centered: !root.phone && (root.subject == "" || root.description == "") && (root.first == "" || root.detail == "")
+        && max(title-line.preferred-width, message-line.preferred-width) <= root.width - 2 * root.inset;
+
+    // How wide they are on a line each.
+    title-line := Text { visible: false; text: root.title; font-size: TypeScale.body; font-weight: root.title-weight; }
+    message-line := Text { visible: false; text: root.message; font-size: root.message-size; }
+
+    VerticalLayout {
+        padding-left: root.inset;
+        padding-right: root.inset;
+        spacing: root.phone ? 8px : 10px;
+        Text { text: root.title; color: root.title-color; font-size: TypeScale.body; font-weight: root.title-weight; horizontal-alignment: root.centered ? center : start; wrap: word-wrap; }
+        if root.message != "" : Text { text: root.message; color: root.phone ? AppTheme.secondary : root.title-color; font-size: root.message-size; horizontal-alignment: root.centered ? center : start; wrap: word-wrap; }
+    }
+}

@@ -1,0 +1,19 @@
+import { Button } from "button.slint";
+
+// One of a question's answers (QuestionAnswers in ui/look-parts.slint). The
+// question itself has the keyboard focus. It says which answer Return presses,
+// the `chosen` one, and whether Tab moved there. That shows the focus on it
+// and asks for it to be in view.
+export component AnswerButton inherits Button {
+    in property <bool> tabbed;
+    callback reveal(top: length, height: length);
+
+    dialog-answer: true;
+    label-overflow: elide;
+    shows-focus: root.chosen && root.tabbed;
+    changed shows-focus => {
+        if root.shows-focus {
+            root.reveal(root.absolute-position.y, root.height);
+        }
+    }
+}

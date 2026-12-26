@@ -1,0 +1,31 @@
+{
+  app: {
+    products: [
+      {
+        // HarmonyOS is the primary target: Scan Kit needs the HarmonyOS SDK
+        // and the HMS kits under sdk/default/hms. OpenHarmony uses
+        // build-profile.openharmony.json5, which build-hap.sh swaps in.
+        // No compileSdkVersion: hvigor then builds with the installed
+        // tools' own SDK, and a set one has to match it exactly.
+        name: 'default',
+        compatibleSdkVersion: '6.1.0(23)',
+        targetSdkVersion: '6.1.0(23)',
+        runtimeOS: 'HarmonyOS',
+        buildOption: {
+          strictMode: {
+            caseSensitiveCheck: true,
+            useNormalizedOHMUrl: false,
+          },
+        },
+      },
+    ],
+    buildModeSet: [{ name: 'debug' }, { name: 'release' }],
+  },
+  modules: [
+    {
+      name: 'entry',
+      srcPath: './entry',
+      targets: [{ name: 'default', applyToProducts: ['default'] }],
+    },
+  ],
+}

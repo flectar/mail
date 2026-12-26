@@ -1,0 +1,25 @@
+import { M3 } from "m3.slint";
+import { Ripple } from "ripple.slint";
+
+// A row that draws its own fill and shows where it is pressed, in the
+// Material look (docs/design-system.md, Looks): the ripple goes over the row
+// and all that stands on it, in the color of its text. Whoever uses it draws
+// the fill, puts the row in and says where its touch area is pressed.
+export component PressSurface inherits Rectangle {
+    in property <bool> pressed;
+    // Where the pointer last went down.
+    in property <length> press-x;
+    in property <length> press-y;
+
+    @children
+
+    Ripple {
+        width: parent.width;
+        height: parent.height;
+        border-radius: root.border-radius;
+        ink: M3.on-surface;
+        pressed: root.pressed;
+        press-x: root.press-x;
+        press-y: root.press-y;
+    }
+}

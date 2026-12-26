@@ -1,0 +1,1924 @@
+import { AccountMailPreferences } from "account-mail-preferences.slint";
+import { SenderPicker } from "search-picker.slint";
+import { FontPicker, InstalledFonts } from "font-picker.slint";
+import { ScrollView } from "../scroll-view.slint";
+import { AccountRow, ComposeAttachment, ComposeLink, ComposeContact, ComposeEditorTile, EmailTemplateRow } from "../models.slint";
+import { ComposerContactMenu } from "composer-contact-menu.slint";
+import { ComposerFromRow, ComposerHeader, ComposerRecipients, ComposerSubject } from "composer-fields.slint";
+import { ComposerAttachments, ComposerLimits, ComposerFooter, ComposerNotice, ComposerPhotos, ComposerToolbar, ImageAltEditor, ImageBar, ImageResizeFrame, LayoutBar, LayoutHtmlEditor, LinkEditor, TranslateEditor } from "composer-actions.slint";
+import { EmailTemplates } from "email-templates.slint";
+import { TemplateExit, TemplateForm } from "../template-form.slint";
+import { DiscardQuestion } from "../dialogs/discard-question.slint";
+import { UnsavedChanges, UnsavedForm } from "../unsaved-changes.slint";
+import { TypeScale } from "../typography.slint";
+import { MenuCommands } from "../shortcuts.slint";
+import { ConfirmationDialog } from "confirmation-dialog.slint";
+import { IconButton } from "controls.slint";
+import { AppTheme, ControlMetrics, LayoutMetrics, MotionSettings } from "../design-system.slint";
+import { PopupMenu, PopupMenuEntry, PopupMenuSpace } from "popup-menu.slint";
+import { TextPressArea } from "text-press-area.slint";
+import { Icons } from "../look.slint";
+
+
+// cosmic-text owns visible layout, selection, hit-testing, and caret geometry.
+// The transparent TextInput only preserves Slint's native IME and clipboard
+// integration; it never supplies coordinates for anything the user can see.
+export component EmailComposer inherits Rectangle {
+    in property <bool> compact: false;
+    // The height of a phone's page, which the keyboard makes shorter.
+    in property <length> compact-height: 480px;
+    // In its own window: no frame of its own, and the window's title bar
+    // replaces the heading and its close button.
+    in property <bool> windowed: false;
+    in property <bool> attachment-picker-supported: true;
+    in property <bool> open: false;
+    // Goes up as each message opens, even one that replaces another
+    // without `open` changing.
+    in property <int> openings: 0;
+    in property <string> mode: "new";
+    in-out property <string> to;
+    in-out property <string> cc;
+    in-out property <string> bcc;
+    in-out property <string> subject;
+    in-out property <string> body;
+    in property <bool> sending: false;
+    in property <bool> drop-hint: false;
+    // An AI agent asked to send this draft: the note says who, above the
+    // message the user checks before sending.
+    in property <string> review-note: "";
+    // For a signature: whether its text or formatting changed since it opened, and the name
+    // it was saved with.
+    in property <bool> signature-edited: false;
+    in property <string> signature-saved-name: "";
+    in property <[AccountRow]> accounts: [];
+    in-out property <int> selected-account-id: -1;
+    in property <[ComposeContact]> contact-suggestions: [];
+    in property <[ComposeAttachment]> attachments: [];
+    in property <[ComposeLink]> links: [];
+    in property <bool> link-sharing: false;
+    in property <[EmailTemplateRow]> templates: [];
+    // How many files are attached, and their size in all.
+    in property <int> attachment-count: 0;
+    in property <string> attachment-size: "";
+    // JPEG photos large enough to go out shrunk, in the text and attached: how many, their
+    // size as they go out and at full size, whether they go out shrunk, and whether they're
+    // being shrunk.
+    in property <int> photo-count: 0;
+    in property <string> photo-size: "";
+    in property <string> photo-full-size: "";
+    in-out property <bool> shrink-photos: false;
+    in-out property <bool> request-receipt: false;
+    in-out property <int> importance: 0;
+    in property <bool> shrinking-photos: false;
+    // A forward's files are still on their way, which sending and saving wait for.
+    in property <bool> attaching-files: false;
+    // The message goes out as plain text only.
+    in property <bool> plain-text: false;
+    in-out property <string> from-label: @tr("No connected account");
+    in property <string> notice: "";
+    in property <bool> notice-is-error: false;
+    in property <int> selection-start: 0;
+    in property <int> selection-end: 0;
+    in property <[ComposeEditorTile]> editor-tiles: [];
+    in property <float> editor-content-height: 18;
+    in property <float> editor-caret-x: 0;
+    in property <float> editor-caret-y: 0;
+    in property <float> editor-caret-height: 18;
+    in property <bool> editor-object-shown: false;
+    in property <float> editor-object-x: 0;
+    in property <float> editor-object-y: 0;
+    in property <float> editor-object-width: 0;
+    in property <float> editor-object-height: 0;
+    in property <bool> bold-active: false;
+    in property <bool> italic-active: false;
+    in property <bool> underline-active: false;
+    in property <bool> strike-active: false;
+    in property <bool> code-active: false;
+    in property <string> active-link-url: "";
+    in property <string> active-color: "none";
+    in property <string> active-highlight: "none";
+    in property <string> active-size: "normal";
+    in property <string> active-family: "default";
+    in property <string> active-align: "auto";
+    in property <string> active-direction: "auto";
+    in property <bool> auto-align-right;
+    // Whether the caret is in a list item, how far its paragraph is indented,
+    // and its heading level (0 for body text).
+    in property <bool> active-list: false;
+    in property <int> active-indent: 0;
+    in property <int> active-heading: 0;
+    in property <string> active-image-size: "";
+    in property <string> active-image-alt: "";
+    in property <int> active-image-width: 0;
+    in property <int> active-image-shown-width: 0;
+    // Whether the selection is one layout block, kept in the layout it was pasted with.
+    in property <bool> active-layout: false;
+    in property <bool> can-pop-out: false;
+    // In the main window on the desktop: minimize and maximize.
+    in property <bool> can-resize: false;
+    in property <bool> maximized: false;
+    // When the message reminds the user unless someone replies, as shown,
+    // or empty.
+    in property <string> remind-time: "";
+    // "reply" or "forward" when the original goes below the editor.
+    in property <string> quote: "";
+    in property <string> quote-left-out: "";
+    in property <string> quote-text: "";
+    in-out property <bool> quote-expanded: false;
+    in property <[ComposeEditorTile]> quote-tiles: [];
+    in property <float> quote-height: 0;
+    in property <bool> spelling-available: false;
+    in property <bool> spelling-enabled: false;
+    in property <[PopupMenuEntry]> spelling-languages: [];
+    in property <bool> spelling-languages-automatic: false;
+    in property <string> spelling-word: "";
+    in property <[string]> spelling-suggestions: [];
+    in property <int> editor-menu-serial: 0;
+    // The menu is for a tapped word: only spelling, below the word's line.
+    in property <bool> editor-menu-touch: false;
+    in property <length> editor-menu-word-bottom: 0px;
+
+    in property <color> background-color;
+    in property <color> raised-color;
+    in property <color> control-color;
+    in property <color> control-hover-color;
+    in property <color> frame-border-color;
+    in property <color> subtle-border-color;
+    in property <color> title-color;
+    in property <color> body-color;
+    in property <color> secondary-color;
+    in property <color> muted-color;
+    in property <color> accent-color;
+    in property <color> accent-background;
+
+    out property <length> editor-width: max(1px, body-scroll.visible-width - 36px);
+    out property <length> editor-viewport-height: max(1px, body-scroll.visible-height - 28px);
+    out property <length> editor-scroll-y: max(0px, -body-scroll.content-y);
+    out property <string> editor-preedit-text: body-input.preedit-text;
+    // Where the original starts below the editor, for the Rust layout.
+    out property <length> quote-top: 14px + root.editor-area-height + 48px;
+    // A message carrying the original, or able to put it back, keeps a few
+    // lines for the reply above it rather than the whole viewport.
+    private property <length> editor-area-height: root.quote == "" && root.quote-left-out == ""
+        ? max(root.editor-viewport-height, root.editor-content-height * 1px)
+        : max(96px, root.editor-content-height * 1px + 8px);
+
+    callback close;
+    callback pop-out;
+    callback minimize;
+    callback toggle-maximize;
+    callback back-requested;
+    callback submit(bool);
+    // What sending asks first: "subject", or "attachment" with the keyword
+    // the message mentions. Answered "send", "attach" or "cancel".
+    in-out property <bool> send-check-open: false;
+    in property <string> send-check;
+    in property <string> send-check-keyword;
+    callback answer-send-check(string);
+    callback save-signature();
+    callback pick-attachments;
+    // Pick when the message goes out, or reminds the user.
+    callback schedule-send;
+    callback remind;
+    callback insert-images;
+    callback remove-attachment(int);
+    callback remove-link(int);
+    callback share-by-link();
+    callback shrink-photos-toggled(bool);
+    callback plain-text-chosen(bool);
+    callback format-requested(string, string, int, int);
+    callback paste-requested(string, int, int) -> bool;
+    // The selected layout block's HTML, to edit by hand.
+    callback layout-html-requested() -> string;
+    callback copy-requested(bool, string, int, int) -> bool;
+    callback link-requested(string, string, int, int);
+    // Translating the message (#240): a service is set up, the languages to
+    // translate into and the one chosen, and how the translation goes. The
+    // app closes the dialog once the translation is in.
+    in property <bool> translate-shown: false;
+    in property <[string]> translate-choices: [];
+    in-out property <int> translate-index: 0;
+    in-out property <bool> translate-open: false;
+    in property <bool> translating: false;
+    in property <string> translate-failure: "";
+    in property <string> translate-detail: "";
+    callback translate-opened();
+    // Improve writing (#241): Proofread (-1) or one of the user's prompts,
+    // with the body and the selection's offsets.
+    in property <bool> improve-shown: false;
+    in property <[string]> ai-prompts: [];
+    in property <bool> improving: false;
+    callback improve-requested(int, string, int, int);
+    callback edit-prompts();
+    // The language chosen, the body, and the selection's offsets.
+    callback translate-requested(int, string, int, int);
+    callback body-edited(string, int, int, string);
+    callback selection-changed(string, int, int);
+    callback history-requested(string);
+    callback editor-pointer-event(float, float, string, bool, bool, bool, bool, bool, float, float);
+    callback editor-key-event(string, bool, bool, bool, bool) -> bool;
+    callback editor-layout-changed;
+    callback search-contacts(string, int, bool);
+    callback select-contact(int, string) -> string;
+    callback refresh-templates;
+    callback use-template(int) -> bool;
+    callback save-template(int, string, string, string, string) -> bool;
+    callback delete-template(int) -> bool;
+    pure callback splice-text(string, int, int, string) -> string;
+    callback edit-quote();
+    callback remove-quote();
+    callback restore-quote();
+    callback editor-menu-requested(float, float);
+    callback editor-caret-menu-requested();
+    callback editor-tapped(float, float);
+    callback spelling-correct(int);
+    callback spelling-ignore();
+    callback spelling-learn();
+    callback spelling-toggle();
+    callback spelling-toggle-language(int);
+
+    private property <bool> confirm-discard: false;
+    // The cursor was in a field when that question came up. A button that asks
+    // it takes the cursor on a click.
+    private property <bool> cursor-stays: false;
+    // Escape was the last key pressed in the text, so Tab or Shift+Tab next moves the focus
+    // out of it, even in a list item, where they indent.
+    private property <bool> tab-leaves-text: false;
+    private property <bool> link-editor-open: false;
+    private property <int> translate-selection-start: 0;
+    private property <int> translate-selection-end: 0;
+    private property <bool> templates-open: false;
+    private property <string> link-url: "";
+    private property <int> link-selection-start: 0;
+    private property <int> link-selection-end: 0;
+    private property <bool> image-alt-open: false;
+    private property <bool> layout-html-open: false;
+    private property <string> layout-html: "";
+    private property <int> layout-selection-start: 0;
+    private property <int> layout-selection-end: 0;
+    private property <string> image-alt: "";
+    private property <int> image-selection-start: 0;
+    private property <int> image-selection-end: 0;
+    // The installed font picker, and the text it sets the font of.
+    private property <bool> font-picker-open: false;
+    private property <int> font-selection-start: 0;
+    private property <int> font-selection-end: 0;
+    private property <bool> caret-visible: true;
+    // As with Slint's text cursor, the caret shows while the user types, then
+    // blinks for ten seconds and stays. It never blinks for people who have
+    // turned that off in their system.
+    private property <duration> caret-blink-time;
+    private property <int> caret-blinks-left;
+    private property <string> pending-key-text: "";
+    private property <bool> ime-edit-pending: false;
+    private property <length> input-caret-x: 0px;
+    private property <length> input-caret-y: 0px;
+    // Where the editor menu opens, and the state its spelling switch shows: a menu toggles
+    // its own copy, which would otherwise stop following the setting.
+    private property <Point> editor-menu-position;
+    // The editor menu was asked for from the keyboard, so it highlights its
+    // first entry.
+    private property <bool> editor-menu-keys;
+    private property <bool> spelling-switch-shown;
+
+    // The application answers a request for the editor menu once the corrections for the
+    // word under the pointer are ready. A tapped word's menu opens below its line, so the
+    // word stays in sight, as phones show corrections.
+    changed editor-menu-serial => {
+        root.spelling-switch-shown = root.spelling-enabled;
+        if (root.editor-menu-touch) {
+            root.editor-menu-position = {
+                x: root.editor-menu-position.x,
+                y: root.editor-menu-word-bottom,
+            };
+        }
+        editor-menu.open-at(
+            editor-menu-area.absolute-position.x + root.editor-menu-position.x,
+            editor-menu-area.absolute-position.y + root.editor-menu-position.y,
+            root.editor-menu-keys);
+        // A menu takes the focus, which puts a phone's keyboard away. Taps choose from it
+        // without focus, so the message keeps it and the keyboard stays, as phones keep it.
+        if (root.editor-menu-touch) {
+            body-input.focus();
+        }
+    }
+    // A signature being written, in place of a message: "signature" mode.
+    private property <bool> signature-mode: root.mode == "signature";
+    private property <bool> has-content: root.signature-mode
+        ? root.signature-edited || root.subject != root.signature-saved-name
+        : root.to != "" || root.cc != "" || root.bcc != ""
+            || root.subject != "" || root.body != "" || root.attachments.length > 0 || root.quote != "";
+    private property <bool> has-selection: root.selection-start != root.selection-end;
+    // Copied for the footer and the toolbar rather than bound, as a binding to
+    // the text or its selection would repaint them with every letter.
+    private property <bool> footer-has-content;
+    private property <bool> toolbar-has-selection;
+    changed has-content => { root.footer-has-content = root.has-content; }
+    changed has-selection => { root.toolbar-has-selection = root.has-selection; }
+    // Photos going out shrunk are sent once they are. A message needs someone to go to, not
+    // text: a file or a subject alone is a message too, and sending asks about a missing subject.
+    private property <bool> can-send: !root.sending && !root.shrinking-photos && !root.attaching-files && root.selected-account-id > 0
+        && (root.to != "" || root.cc != "" || root.bcc != "") && AccountMailPreferences.composer-preferences-ready;
+
+    // Pastes what the clipboard holds with its formatting, or as plain text in the message's
+    // style when it holds none.
+    function paste-formatted() {
+        if (root.paste-requested(root.body, body-input.anchor-position-byte-offset, body-input.cursor-position_byte_offset)) {
+            body-input.set-selection-offsets(root.selection-start, root.selection-end);
+        } else {
+            body-input.paste();
+        }
+    }
+
+    private property <bool> contact-menu-open: false;
+    private property <int> recipient-field: 0;
+    function complete-recipient(index: int) {
+        if root.recipient-field == 1 {
+            root.cc = root.select-contact(index, root.cc);
+        } else if root.recipient-field == 2 {
+            root.bcc = root.select-contact(index, root.bcc);
+        } else {
+            root.to = root.select-contact(index, root.to);
+        }
+    }
+    // Whether the active field's suggestions are on screen.
+    private property <bool> contact-menu-shown: !root.signature-mode && root.contact-menu-open
+        && root.contact-suggestions.length > 0;
+    private property <int> contact-highlighted: 0;
+    private property <bool> contact-suggestions-dismissed: false;
+    private property <int> contact-accept-revision: 0;
+    private property <length> contact-menu-y: 0px;
+    private property <length> contact-suggestion-pitch: 46px;
+
+    // Copies or cuts the selection with its formatting, or as plain text where the clipboard
+    // takes only that.
+    function copy-formatted(cut: bool) {
+        if (root.copy-requested(cut, root.body, body-input.anchor-position-byte-offset, body-input.cursor-position_byte_offset)) {
+            body-input.set-selection-offsets(root.selection-start, root.selection-end);
+        } else if (cut) {
+            body-input.cut();
+        } else {
+            body-input.copy();
+        }
+    }
+
+    function apply-format(kind: string) {
+        // Toolbar buttons and menus take the focus first, and a TextInput that loses it drops
+        // its selection, so they act on the selection the message last reported. Shortcuts
+        // come while the message still has the focus and read its selection there.
+        let anchor = body-input.has-focus ? body-input.anchor-position-byte-offset : root.selection-start;
+        let cursor = body-input.has-focus ? body-input.cursor-position-byte-offset : root.selection-end;
+        if (kind == "link") {
+            // A layout block keeps the links it was written with.
+            if (anchor == cursor || root.active-layout) {
+                return;
+            }
+            root.link-selection-start = anchor;
+            root.link-selection-end = cursor;
+            root.link-url = root.active-link-url;
+            root.link-editor-open = true;
+            return;
+        }
+        root.format-requested(kind, root.body, anchor, cursor);
+        body-input.set-selection-offsets(root.selection-start, root.selection-end);
+        body-input.focus();
+    }
+
+    // One of the forms and pickers over the message is open, or a question.
+    // `step-back` closes each.
+    out property <bool> form-open: (root.templates-open && !root.compact) || root.link-editor-open
+        || root.translate-open || root.image-alt-open || root.layout-html-open
+        || root.font-picker-open || AccountMailPreferences.composer-sender-picker-open;
+    // The templates, which fill a phone's page, and with nothing over them.
+    out property <bool> templates-page: root.compact && root.templates-open;
+    out property <bool> page-open: root.templates-page && !templates-dialog.asks;
+    out property <bool> asks: root.form-open || root.templates-page || root.confirm-discard || root.send-check-open;
+    changed asks => { MenuCommands.composer-asks = root.asks; }
+    private property <int> menu-asked: MenuCommands.asked;
+    changed menu-asked => {
+        if MenuCommands.command == "format" {
+            root.apply-format(MenuCommands.argument);
+        } else if MenuCommands.command == "fonts" {
+            root.open-font-picker();
+        } else if MenuCommands.command == "send" && root.can-send {
+            root.submit(true);
+        }
+    }
+
+    // Asks for the selected image's alt text.
+    function edit-layout-html() {
+        root.layout-selection-start = root.selection-start;
+        root.layout-selection-end = root.selection-end;
+        root.layout-html = root.layout-html-requested();
+        root.layout-html-open = true;
+    }
+
+    function edit-image-alt() {
+        root.image-selection-start = root.selection-start;
+        root.image-selection-end = root.selection-end;
+        root.image-alt = root.active-image-alt;
+        root.image-alt-open = true;
+    }
+
+    // Back from the bottom of the window, the cursor returns to the text.
+    public function focus-body() {
+        body-input.focus();
+    }
+
+    function request-close() {
+        if (root.sending) {
+            return;
+        }
+        // A window's own close button works over the templates too.
+        if (TemplateForm.unsaved()) {
+            TemplateForm.ask(TemplateExit.composer);
+            return;
+        }
+        if (root.has-content) {
+            // An end of the app that waited for an answer about it is off.
+            root.signature-answered(false);
+            root.cursor-stays = TextInputInterface.text-input-focused;
+            root.confirm-discard = true;
+        } else {
+            root.close();
+        }
+    }
+
+    back-requested => { root.request-close(); }
+
+    // The app asks about a signature with unsaved changes before it ends.
+    in property <int> discard-asks;
+    changed discard-asks => { root.confirm-discard = root.signature-mode; }
+
+    function signature-answered(discarded: bool) {
+        if root.signature-mode {
+            UnsavedChanges.answered(UnsavedForm.signature, discarded);
+        }
+    }
+
+    // The app's Back while the composer fills a phone or a narrowed window,
+    // from Android's back, a mouse's back button or the window's close
+    // button. What is open over the message closes first, the topmost first,
+    // as its Escape or Cancel closes it, and then Back asks about the message
+    // as closing it does. Back on that question keeps the message.
+    public function step-back() {
+        if root.confirm-discard {
+            root.confirm-discard = false;
+            root.signature-answered(false);
+        } else if root.templates-open {
+            templates-dialog.step-back();
+        } else if root.link-editor-open {
+            link-editor.cancel();
+        } else if root.translate-open {
+            translate-editor.cancel();
+        } else if root.image-alt-open {
+            image-alt-editor.cancel();
+        } else if root.layout-html-open {
+            layout-html-editor.cancel();
+        } else if root.font-picker-open {
+            root.close-font-picker();
+        } else if AccountMailPreferences.composer-sender-picker-open {
+            AccountMailPreferences.composer-sender-picker-open = false;
+        } else if root.send-check-open {
+            root.send-check-open = false;
+            send-check-dialog.cancelled();
+        } else if root.contact-menu-shown {
+            root.contact-suggestions-dismissed = true;
+            root.contact-menu-open = false;
+        } else {
+            root.request-close();
+        }
+    }
+
+    function open-font-picker() {
+        root.font-selection-start = root.selection-start;
+        root.font-selection-end = root.selection-end;
+        InstalledFonts.query = "";
+        InstalledFonts.current = root.active-family;
+        InstalledFonts.search("");
+        root.font-picker-open = true;
+    }
+
+    // Leaves the font picker without a font, back at the text it was for.
+    function close-font-picker() {
+        root.font-picker-open = false;
+        body-input.set-selection-offsets(root.font-selection-start, root.font-selection-end);
+        body-input.focus();
+    }
+
+    // Brings the cursor's line into view with the page's margin around it, as far as there
+    // is room. A line higher than the view, as one with a picture in it can be, shows from
+    // its top. Without `keep-margin`, a line that is whole in view stays where it is, under
+    // the pointer that chose it. `ensure-visible` wouldn't scroll while a hardware keyboard
+    // makes Android report the whole window as the place of the one on the screen.
+    function reveal-editor-caret(keep-margin: bool) {
+        let view = body-scroll.visible-height;
+        let margin = clamp((view - caret.height) / 2, 0px, 14px);
+        let edge = keep-margin ? margin : 0px;
+        let top = caret.y + body-scroll.content-y;
+        if top < edge || top + caret.height > view - edge {
+            body-scroll.content-y = clamp(
+                top < edge || caret.height > view
+                    ? margin - caret.y
+                    : view - margin - caret.height - caret.y,
+                view - body-scroll.content-height,
+                0px,
+            );
+        }
+    }
+
+    function take-opening-focus() {
+        // The recipients' row takes focus only while it is empty. A signature has none.
+        if root.to != "" || root.signature-mode {
+            body-input.focus();
+        }
+    }
+
+    // The main window's composer is created open, as `if` makes it, and
+    // `changed` is not called for a starting value. BoundComposer publishes
+    // its first layout once it has one.
+    init => {
+        MenuCommands.composer-asks = root.asks;
+        root.footer-has-content = root.has-content;
+        root.toolbar-has-selection = root.has-selection;
+        if root.open {
+            body-input.set-selection-offsets(root.selection-start, root.selection-end);
+            root.take-opening-focus();
+        }
+    }
+    changed open => {
+        if (!root.open) {
+            root.confirm-discard = false;
+            root.templates-open = false;
+        }
+    }
+    // Each message that opens, also one opened in place of another with
+    // `open` true all along. A question about that one is over.
+    changed openings => {
+        root.confirm-discard = false;
+        root.templates-open = false;
+        if root.open {
+            // The typing proxy starts where the visible caret is.
+            body-input.set-selection-offsets(root.selection-start, root.selection-end);
+            root.editor-layout-changed();
+            root.take-opening-focus();
+        }
+    }
+    changed editor-width => { root.editor-layout-changed(); }
+    // How high the view was before it changed, or 0px when it hasn't yet.
+    private property <length> last-view-height;
+    changed editor-viewport-height => {
+        root.editor-layout-changed();
+        // A phone's keyboard opens over the end of the text the user tapped. It leaves the
+        // text alone while the cursor's line is scrolled out of view, so that one can close
+        // it to read.
+        let top = caret.y + body-scroll.content-y;
+        if PopupMenuSpace.touch && body-input.has-focus
+            && (root.last-view-height == 0px
+                || (top < root.last-view-height && top + caret.height > 0px)) {
+            root.reveal-editor-caret(true);
+        }
+        root.last-view-height = body-scroll.visible-height;
+    }
+    changed editor-scroll-y => { root.editor-layout-changed(); }
+    changed quote-expanded => { root.editor-layout-changed(); }
+    changed quote-top => { root.editor-layout-changed(); }
+    changed quote => { root.editor-layout-changed(); }
+    changed editor-preedit-text => {
+        if (root.editor-preedit-text != "") {
+            root.ime-edit-pending = true;
+            root.pending-key-text = "";
+        }
+        root.editor-layout-changed();
+        // Re-submit the unchanged selection so Slint refreshes the native
+        // candidate rectangle after cosmic-text advances the preedit caret.
+        body-input.set-selection-offsets(
+            body-input.anchor-position-byte-offset,
+            body-input.cursor-position_byte-offset,
+        );
+    }
+    changed body-color => { root.editor-layout-changed(); }
+    changed accent-color => { root.editor-layout-changed(); }
+    changed editor-caret-y => { root.reveal-editor-caret(false); }
+    changed editor-caret-height => { root.reveal-editor-caret(false); }
+
+    caret-timer := Timer {
+        interval: root.caret-blink-time;
+        running: root.open && body-input.has-focus && root.caret-blinks-left > 0;
+        triggered => {
+            root.caret-blinks-left -= 1;
+            root.caret-visible = root.caret-blinks-left == 0 || !root.caret-visible;
+        }
+    }
+
+    function show-caret() {
+        root.caret-visible = true;
+        root.caret-blink-time = MotionSettings.cursor-blink-time();
+        root.caret-blinks-left = root.caret-blink-time > 0ms ? 2 * floor(5s / root.caret-blink-time) : 0;
+        // A restart would also start a timer that isn't to run.
+        if (caret-timer.running) {
+            caret-timer.restart();
+        }
+    }
+
+    private property <bool> framed: !root.compact && !root.windowed;
+    // A phone held sideways with its keyboard open: only what is needed to write shows.
+    private property <bool> short: root.compact && root.compact-height < 240px;
+    private property <length> toolbar-height: root.short ? 1px : 44px;
+    // What a phone's page leaves the rows and the text, with Send right above the keyboard.
+    // On one too low for a row and a line, the text has the room to itself while the cursor
+    // is in there. While it is in a row, that row comes first, and the bar with Send goes
+    // where it would leave less than 24 px of the text to tap (WCAG 2.5.8).
+    private property <length> writing-room: max(0px, root.compact-height - root.toolbar-height - notes.preferred-height - footer.bar-height);
+    private property <bool> crowded: root.compact && root.writing-room < 42px + 36px;
+    private property <bool> text-alone: root.crowded && body-input.has-focus;
+    private property <bool> bar-away: root.crowded && root.writing-room < 42px + 24px
+        && TextInputInterface.text-input-focused && !body-input.has-focus;
+    // As the rows or the room for them change, the one with the cursor stays in view,
+    // and the last one beside the text while the cursor is in there.
+    function scroll-rows(y: length) {
+        // An assignment to `content-y` would let a movement that is already running go on.
+        rows.scroll-to({ x: 0px, y: y }, ScrollBehavior.instant);
+    }
+
+    background: root.background-color;
+    border-radius: root.framed ? LayoutMetrics.corner-base * 1.2 : 0px;
+    border-width: root.framed ? ControlMetrics.dialog-line-width : 0px;
+    border-color: root.frame-border-color;
+    drop-shadow-blur: root.framed ? 24px : 0px;
+    drop-shadow-offset-y: root.framed ? 6px : 0px;
+    drop-shadow-color: root.framed ? #00000035 : transparent;
+    clip: true;
+
+    VerticalLayout {
+        spacing: 0px;
+
+        // A phone's keyboard can leave too little room for all of these, above all on
+        // one held sideways. They scroll then, and the text and the bar with Send stay.
+        rows := Flickable {
+            content-height: upper.preferred-height;
+            min-height: root.text-alone ? 0px
+                : root.compact ? min(root.crowded ? root.writing-room : 42px, 42px, upper.preferred-height)
+                : upper.preferred-height;
+            preferred-height: root.text-alone ? 0px : upper.preferred-height;
+            max-height: self.preferred-height;
+            interactive: root.compact;
+            property <length> furthest: self.content-height - self.height;
+            changed furthest => {
+                root.scroll-rows(subject-row.has-cursor || body-input.has-focus ? self.furthest : -self.content-y);
+            }
+
+            upper := VerticalLayout {
+                if !root.windowed : ComposerHeader {
+                    compact: root.compact;
+                    mode: root.mode;
+                    can-pop-out: root.can-pop-out && !root.sending;
+                    pop-out => { root.pop-out(); }
+                    can-resize: root.can-resize;
+                    maximized: root.maximized;
+                    minimize => { root.minimize(); }
+                    toggle-maximize => { root.toggle-maximize(); }
+                    control-hover-color: root.control-hover-color;
+                    muted-color: root.muted-color;
+                    raised-color: root.raised-color;
+                    secondary-color: root.secondary-color;
+                    subtle-border-color: root.subtle-border-color;
+                    title-color: root.title-color;
+                    request-close => { root.request-close(); }
+                }
+
+                if root.review-note != "" : Rectangle {
+                    background: root.accent-background;
+                    height: review-row.preferred-height;
+                    accessible-role: text;
+                    accessible-label: root.review-note;
+                    review-row := HorizontalLayout {
+                        padding-left: 16px;
+                        padding-right: 16px;
+                        padding-top: 10px;
+                        padding-bottom: 10px;
+                        spacing: 10px;
+                        Image {
+                            y: (parent.height - self.height) / 2;
+                            width: 18px;
+                            height: 18px;
+                            source: Icons.bot-filled;
+                            colorize: root.accent-color;
+                        }
+                        Text {
+                            horizontal-stretch: 1;
+                            text: root.review-note;
+                            color: root.title-color;
+                            font-size: TypeScale.secondary;
+                            vertical-alignment: center;
+                            wrap: word-wrap;
+                        }
+                    }
+                }
+
+                if !root.signature-mode : ComposerFromRow {
+                    compact: root.compact;
+                    accounts: root.accounts;
+                    selected-account-id <=> root.selected-account-id;
+                    from-label <=> root.from-label;
+                    sender-names: AccountMailPreferences.composer-sender-names;
+                    sender-index: AccountMailPreferences.composer-sender-index;
+                    signature-names: AccountMailPreferences.composer-signature-names;
+                    signature-index: AccountMailPreferences.composer-signature-index;
+                    security: AccountMailPreferences.composer-security;
+                    background-color: root.background-color;
+                    frame-border-color: root.subtle-border-color;
+                    hover-color: root.control-hover-color;
+                    muted-color: root.muted-color;
+                    secondary-color: root.secondary-color;
+                    selected-background: root.accent-background;
+                    title-color: root.title-color;
+                    changed(account-id) => {
+                        AccountMailPreferences.composer-sender-email = "";
+                        // Changing From must never send an existing draft to another tenant.
+                        let value = root.recipient-field == 1 ? root.cc : root.recipient-field == 2 ? root.bcc : root.to;
+                        root.search-contacts(value, account-id, false);
+                        AccountMailPreferences.composer-account-changed(account-id);
+                    }
+                    sender-chosen(index) => {
+                        if AccountMailPreferences.composer-preferences-ready {
+                            AccountMailPreferences.composer-sender(index);
+                        }
+                    }
+                    more-senders => {
+                        AccountMailPreferences.composer-sender-query = "";
+                        AccountMailPreferences.composer-sender-search("");
+                        AccountMailPreferences.composer-sender-picker-open = true;
+                    }
+                    signature-chosen(index) => {
+                        if AccountMailPreferences.composer-preferences-ready {
+                            AccountMailPreferences.composer-signature(index);
+                        }
+                    }
+                }
+                if !root.signature-mode : Rectangle {
+                    height: 1px;
+                    background: root.subtle-border-color;
+                }
+                if !root.signature-mode : ComposerRecipients {
+                    // A window switches to a signature as it opens, and these rows are
+                    // still there until it redraws. They would take the focus the
+                    // signature's text took.
+                    open: root.open && !root.signature-mode;
+                    openings: root.openings;
+                    to <=> root.to;
+                    cc <=> root.cc;
+                    bcc <=> root.bcc;
+                    contacts: root.contact-suggestions;
+                    active-recipient <=> root.recipient-field;
+                    highlighted-contact <=> root.contact-highlighted;
+                    suggestions-dismissed <=> root.contact-suggestions-dismissed;
+                    accept-revision: root.contact-accept-revision;
+                    accent-background: root.accent-background;
+                    accent-color: root.accent-color;
+                    background-color: root.background-color;
+                    body-color: root.body-color;
+                    control-hover-color: root.control-hover-color;
+                    muted-color: root.muted-color;
+                    raised-color: root.raised-color;
+                    subtle-border-color: root.subtle-border-color;
+                    title-color: root.title-color;
+                    // The menu is drawn outside this `if` from copies of these. A new
+                    // row starts the copy of its open state, and the menu reads its
+                    // place and row height again whenever it opens, since suggestions
+                    // found for a new From account can open it without a search from To.
+                    init => { root.contact-menu-open = self.contact-menu-open; }
+                    changed contact-menu-open => {
+                        root.contact-menu-open = self.contact-menu-open;
+                        root.contact-menu-y = self.menu-y;
+                        root.contact-suggestion-pitch = self.suggestion-pitch;
+                    }
+                    changed menu-y => { root.contact-menu-y = self.menu-y; }
+                    // The row with the cursor scrolls into view from in here. Outside this
+                    // `if`, `changed` doesn't hear that a new message starts in To.
+                    property <length> cursor-row-end: self.cursor-row-y + self.cursor-row-height + 1px;
+                    changed cursor-row-end => {
+                        // A row that is in view stays under the finger that chose it.
+                        if self.cursor-row-height > 0px {
+                            root.scroll-rows(max(self.cursor-row-end - self.room, min(self.cursor-row-y, -rows.content-y)));
+                        }
+                    }
+                    property <length> room: rows.height;
+                    changed room => {
+                        // What is above the row comes back as there is room for it again.
+                        if self.cursor-row-height > 0px {
+                            root.scroll-rows(self.cursor-row-end - self.room);
+                        }
+                    }
+                    changed suggestion-pitch => { root.contact-suggestion-pitch = self.suggestion-pitch; }
+                    search-contacts(value) => {
+                        root.search-contacts(value, root.selected-account-id, true);
+                        root.contact-menu-open = self.contact-menu-open;
+                        root.contact-menu-y = self.menu-y;
+                        root.contact-suggestion-pitch = self.suggestion-pitch;
+                    }
+                    contact-selected(index) => {
+                        root.complete-recipient(index);
+                    }
+                    finished => { subject-row.focus-subject(); }
+                }
+
+                if !root.signature-mode : Rectangle {
+                    height: 1px;
+                    background: root.subtle-border-color;
+                }
+
+                subject-row := ComposerSubject {
+                    subject <=> root.subject;
+                    naming-signature: root.signature-mode;
+                    accent-color: root.accent-color;
+                    background-color: root.background-color;
+                    muted-color: root.muted-color;
+                    title-color: root.title-color;
+                    finished => { root.focus-body(); }
+                }
+            }
+        }
+
+        if root.short : Rectangle {
+            height: root.toolbar-height;
+            background: root.subtle-border-color;
+        }
+        if !root.short : ComposerToolbar {
+            height: root.toolbar-height;
+            compact: root.compact;
+            templates-shown: !root.signature-mode;
+            plain-text: root.plain-text;
+            format-switch-shown: !root.signature-mode;
+            plain-text-chosen(plain) => { root.plain-text-chosen(plain); }
+            accent-background: root.accent-background;
+            accent-color: root.accent-color;
+            control-hover-color: root.control-hover-color;
+            muted-color: root.muted-color;
+            raised-color: root.raised-color;
+            secondary-color: root.secondary-color;
+            subtle-border-color: root.subtle-border-color;
+            body-color: root.body-color;
+            bold-active: root.bold-active;
+            italic-active: root.italic-active;
+            underline-active: root.underline-active;
+            strike-active: root.strike-active;
+            code-active: root.code-active;
+            active-color: root.active-color;
+            active-highlight: root.active-highlight;
+            active-size: root.active-size;
+            active-family: root.active-family;
+            active-align: root.active-align;
+            active-direction: root.active-direction;
+            auto-align-right: root.auto-align-right;
+            active-indent: root.active-indent;
+            active-heading: root.active-heading;
+            link-active: root.active-link-url != "";
+            can-link: root.toolbar-has-selection && !root.active-layout;
+            apply-format(kind) => { root.apply-format(kind); }
+            insert-image => { root.insert-images(); }
+            open-templates => { root.templates-open = true; }
+            choose-installed-font => { root.open-font-picker(); }
+            translate-shown: root.translate-shown && !root.signature-mode;
+            improve-shown: root.improve-shown && !root.signature-mode;
+            ai-prompts: root.ai-prompts;
+            improving: root.improving;
+            improve(index) => { root.improve-requested(index, root.body, root.selection-start, root.selection-end); }
+            edit-prompts => { root.edit-prompts(); }
+            open-translate => {
+                root.translate-selection-start = root.selection-start;
+                root.translate-selection-end = root.selection-end;
+                root.translate-open = true;
+                root.translate-opened();
+            }
+            undo => {
+                root.history-requested("undo");
+                body-input.set-selection-offsets(root.selection-start, root.selection-end);
+                body-input.focus();
+            }
+            redo => {
+                root.history-requested("redo");
+                body-input.set-selection-offsets(root.selection-start, root.selection-end);
+                body-input.focus();
+            }
+        }
+
+        editor-surface := Rectangle {
+            vertical-stretch: 1;
+            // Beside a phone's keyboard a few lines have to do, or one on a small phone
+            // held sideways, so that the bar with Send stays above it.
+            min-height: root.bar-away ? 24px
+                : root.crowded ? max(0px, root.writing-room - rows.min-height)
+                : root.compact ? min(96px, root.writing-room - 42px)
+                : 110px;
+            background: root.background-color;
+            clip: true;
+
+            // The rows go as the text gets the cursor, and the text moves up. Only a
+            // finished tap does that, as one still going on would drag a selection.
+            if root.crowded && !body-input.has-focus : TouchArea {
+                z: 1;
+                mouse-cursor: text;
+                clicked => { body-input.focus(); }
+            }
+
+            body-scroll := ScrollView {
+                x: 0px;
+                y: 0px;
+                width: parent.width;
+                height: parent.height;
+                content-width: self.visible-width;
+                content-height: root.quote == "" && root.quote-left-out == ""
+                    ? max(self.visible-height, root.editor-content-height * 1px + 32px)
+                    : max(self.visible-height, root.quote-top + (root.quote-expanded ? root.quote-height * 1px + 16px : 0px));
+                horizontal-scrollbar-policy: always-off;
+                mouse-drag-pan-enabled: root.compact;
+
+                property <string> body-hint: @tr("Write your message…");
+                // Also the name of the text for screen readers, which would
+                // read it twice. A condition rather than `visible`, which
+                // would repaint the hint's place with every letter.
+                if root.body == "" && root.editor-preedit-text == "" : Text {
+                    accessible-role: none;
+                    x: 18px;
+                    y: max(0px, min(16px, body-scroll.visible-height - self.height));
+                    width: body-scroll.visible-width - 36px;
+                    text: body-scroll.body-hint;
+                    horizontal-alignment: root.active-align == "center" ? center
+                        : root.active-align == "right" || root.auto-align-right ? right : left;
+                    color: root.muted-color;
+                    font-size: TypeScale.body-large;
+                    wrap: word-wrap;
+                }
+
+                for tile in root.editor-tiles : Image {
+                    x: 18px;
+                    y: 14px + tile.y * 1px;
+                    width: root.editor-width;
+                    height: tile.height * 1px;
+                    source: tile.image;
+                    // Rows out of view aren't drawn, and would hold on to the
+                    // pixels of the tile before.
+                    changed source => { }
+                    image-fit: fill;
+                    image-rendering: smooth;
+                    // The transparent TextInput below exposes the editable
+                    // body; these raster tiles are its visual presentation.
+                    accessible-role: none;
+                }
+
+                body-input := TextInput {
+                    // Keep Slint's native IME candidate rectangle aligned with
+                    // the caret from cosmic-text, despite the proxy's plain layout.
+                    x: 18px + root.editor-caret-x * 1px - root.input-caret-x;
+                    y: 14px + root.editor-caret-y * 1px - root.input-caret-y;
+                    width: root.editor-width;
+                    height: root.editor-area-height;
+                    text <=> root.body;
+                    accessible-label: body-scroll.body-hint;
+                    color: transparent;
+                    // Unseen, but Android's cursor handles take its color.
+                    selection-background-color: AppTheme.text-selection.with-alpha(0);
+                    selection-foreground-color: transparent;
+                    font-size: TypeScale.body-large;
+                    text-cursor-width: 0px;
+                    single-line: false;
+                    enabled: !root.sending;
+                    wrap: word-wrap;
+                    page-height: body-scroll.visible-height;
+                    changed has-focus => { root.show-caret(); }
+                    edited => {
+                        root.body = self.text;
+                        root.body-edited(
+                            self.text,
+                            self.anchor-position-byte-offset,
+                            self.cursor-position_byte_offset,
+                            root.ime-edit-pending ? "" : root.pending-key-text,
+                        );
+                        root.pending-key-text = "";
+                        root.ime-edit-pending = false;
+                        self.set-selection-offsets(root.selection-start, root.selection-end);
+                    }
+                    key-pressed(event) => {
+                        root.pending-key-text = "";
+                        // Let the input method finish composing before acting on the draft.
+                        if self.preedit-text != "" { return reject; }
+                        if (event.text == Key.Escape) {
+                            root.tab-leaves-text = true;
+                            return reject;
+                        }
+                        if (event.text == Key.Tab || event.text == Key.Backtab) {
+                            if (root.tab-leaves-text) {
+                                root.tab-leaves-text = false;
+                                return reject;
+                            }
+                        } else if (event.text != Key.Shift && event.text != Key.ShiftR) {
+                            root.tab-leaves-text = false;
+                        }
+                        // The menu key and Shift+F10 open the editor menu at the caret.
+                        if (event.text == Key.Menu || (event.modifiers.shift && event.text == Key.F10)) {
+                            root.editor-menu-keys = true;
+                            root.editor-menu-position = {
+                                x: root.editor-caret-x * 1px,
+                                y: (root.editor-caret-y + root.editor-caret-height) * 1px,
+                            };
+                            root.editor-caret-menu-requested();
+                            return accept;
+                        }
+                        if ((event.modifiers.control || event.modifiers.meta) && event.text.to-lowercase() == "b") {
+                            root.apply-format("bold");
+                            return accept;
+                        }
+                        if ((event.modifiers.control || event.modifiers.meta) && event.text.to-lowercase() == "i") {
+                            root.apply-format("italic");
+                            return accept;
+                        }
+                        if ((event.modifiers.control || event.modifiers.meta) && event.text.to-lowercase() == "u") {
+                            root.apply-format("underline");
+                            return accept;
+                        }
+                        if ((event.modifiers.control || event.modifiers.meta) && event.modifiers.shift && event.text.to-lowercase() == "x") {
+                            root.apply-format("strike");
+                            return accept;
+                        }
+                        // Paragraph alignment and removing formatting, with the keys webmail uses.
+                        if ((event.modifiers.control || event.modifiers.meta) && event.modifiers.shift && event.text.to-lowercase() == "l") {
+                            root.apply-format("align:left");
+                            return accept;
+                        }
+                        if ((event.modifiers.control || event.modifiers.meta) && event.modifiers.shift && event.text.to-lowercase() == "e") {
+                            root.apply-format("align:center");
+                            return accept;
+                        }
+                        if ((event.modifiers.control || event.modifiers.meta) && event.modifiers.shift && event.text.to-lowercase() == "r") {
+                            root.apply-format("align:right");
+                            return accept;
+                        }
+                        if ((event.modifiers.control || event.modifiers.meta) && event.text == "\\") {
+                            root.apply-format("clear");
+                            return accept;
+                        }
+                        // Pasting keeps the clipboard's formatting, and with Shift as well pastes
+                        // plain text, as browsers and other mail apps do.
+                        if (((event.modifiers.control || event.modifiers.meta) && event.text.to-lowercase() == "v")
+                            || (event.modifiers.shift && event.text == Key.Insert)) {
+                            if (event.modifiers.shift && event.text != Key.Insert) {
+                                self.paste();
+                            } else {
+                                root.paste-formatted();
+                            }
+                            return accept;
+                        }
+                        if ((event.modifiers.control || event.modifiers.meta) && !event.modifiers.shift
+                            && (event.text.to-lowercase() == "c" || event.text.to-lowercase() == "x")) {
+                            root.copy-formatted(event.text.to-lowercase() == "x");
+                            return accept;
+                        }
+                        if ((event.modifiers.control || event.modifiers.meta) && event.text.to-lowercase() == "z") {
+                            root.history-requested(event.modifiers.shift ? "redo" : "undo");
+                            self.set-selection-offsets(root.selection-start, root.selection-end);
+                            return accept;
+                        }
+                        if ((event.modifiers.control || event.modifiers.meta) && event.text == Key.Return && root.signature-mode) {
+                            root.save-signature();
+                            return accept;
+                        }
+                        if ((event.modifiers.control || event.modifiers.meta) && event.text == Key.Return && root.can-send) {
+                            root.submit(true);
+                            return accept;
+                        }
+                        // Tab and Shift+Tab move a list item in and out, as in
+                        // other composers; elsewhere, where they would change nothing, and after
+                        // Escape, they move the focus. Ctrl+] and Ctrl+[ move any paragraph, as
+                        // in Gmail.
+                        if (root.active-list && !event.modifiers.control && !event.modifiers.alt && !event.modifiers.meta
+                            && (event.text == Key.Tab || event.text == Key.Backtab)) {
+                            if (event.text == Key.Backtab || event.modifiers.shift) {
+                                if (root.plain-text || root.active-indent == 0) {
+                                    return reject;
+                                }
+                                root.apply-format("outdent");
+                            } else {
+                                if (root.plain-text || root.active-indent >= ComposerLimits.max-indent) {
+                                    return reject;
+                                }
+                                root.apply-format("indent");
+                            }
+                            return accept;
+                        }
+                        // Headings with the keys Google Docs uses.
+                        if ((event.modifiers.control || event.modifiers.meta) && event.modifiers.alt
+                            && (event.text == "0" || event.text == "1" || event.text == "2" || event.text == "3")) {
+                            root.apply-format("heading:" + event.text);
+                            return accept;
+                        }
+                        if ((event.modifiers.control || event.modifiers.meta) && (event.text == "]" || event.text == "[")) {
+                            root.apply-format(event.text == "]" ? "indent" : "outdent");
+                            return accept;
+                        }
+                        if (root.editor-key-event(
+                            event.text,
+                            event.modifiers.control,
+                            event.modifiers.shift,
+                            event.modifiers.alt,
+                            event.modifiers.meta,
+                        )) {
+                            self.set-selection-offsets(root.selection-start, root.selection-end);
+                            return accept;
+                        }
+                        if (!event.modifiers.control && !event.modifiers.alt && !event.modifiers.meta
+                            && root.editor-preedit-text == "" && !root.ime-edit-pending) {
+                            root.pending-key-text = event.text;
+                        }
+                        reject
+                    }
+                    cursor-position-changed(position) => {
+                        root.input-caret-x = position.x;
+                        root.input-caret-y = position.y;
+                        root.show-caret();
+                        // Only a focused proxy moves the caret for the user.
+                        // Unfocused it follows the document, and a new window's
+                        // would report the start as where the user is typing.
+                        if (self.has-focus) {
+                            root.selection-changed(
+                                self.text,
+                                self.anchor-position-byte-offset,
+                                self.cursor-position_byte_offset,
+                            );
+                        }
+                        root.reveal-editor-caret(false);
+                    }
+                }
+
+                // Corrections for a misspelled word, editing, and spelling languages. The
+                // editor's pointer area sits inside it and asks for it on a right press, so
+                // presses reach the editor first, as on Android, where Slint holds every
+                // press on a menu's own area to time a long press.
+                editor-menu-area := Rectangle {
+                    x: 18px;
+                    y: 14px;
+                    width: root.editor-width;
+                    height: root.editor-area-height;
+
+                    editor-menu := PopupMenu {
+                        compact: root.editor-menu-touch;
+                        entries: [
+                            // The Spelling page starts with its switch, then the dictionaries.
+                            {
+                                id: "spelling-check",
+                                title: @tr("Check spelling"),
+                                group: root.spelling-languages-automatic ? 0 : -1,
+                                checkable: true,
+                                checked: root.spelling-switch-shown,
+                                parent: "spelling",
+                            },
+                            // The Image size page.
+                            {
+                                id: "image-size:small",
+                                title: @tr("image size" => "Small"),
+                                checkable: true,
+                                checked: root.active-image-size == "small",
+                                disabled: root.active-image-width <= 160,
+                                parent: "image-size",
+                            },
+                            {
+                                id: "image-size:medium",
+                                title: @tr("image size" => "Medium"),
+                                checkable: true,
+                                checked: root.active-image-size == "medium",
+                                disabled: root.active-image-width <= 320,
+                                parent: "image-size",
+                            },
+                            {
+                                id: "image-size:large",
+                                title: @tr("image size" => "Large"),
+                                checkable: true,
+                                checked: root.active-image-size == "large",
+                                disabled: root.active-image-width <= 640,
+                                parent: "image-size",
+                            },
+                            {
+                                id: "image-size:original",
+                                title: @tr("image size" => "Original size"),
+                                checkable: true,
+                                checked: root.active-image-size == "original",
+                                parent: "image-size",
+                            },
+                        ];
+                        model: root.spelling-languages;
+                        model-page: "spelling";
+                        model-disabled: !root.spelling-enabled;
+                        // The corrections for the word under the pointer come first.
+                        model-titles: root.spelling-suggestions;
+                        trailing: [
+                            { title: @tr("No suggestions"), hidden: root.spelling-word == "" || root.spelling-suggestions.length > 0, disabled: true },
+                            { id: "spelling-learn", title: @tr("Add to dictionary"), hidden: root.spelling-word == "" },
+                            { id: "spelling-ignore", title: @tr("Ignore"), hidden: root.spelling-word == "" },
+                            // A selected image's size and alt text, as its bar offers them. A
+                            // tapped word's menu holds only spelling, as phones offer.
+                            { title: @tr("Image size"), group: 1, hidden: root.active-image-size == "" || root.editor-menu-touch, submenu: "image-size" },
+                            { id: "image-alt", title: @tr("Alt text…"), group: 1, hidden: root.active-image-size == "" || root.editor-menu-touch, disabled: root.sending },
+                            {
+                                id: "cut",
+                                title: @tr("Cut"),
+                                group: 2,
+                                hidden: root.editor-menu-touch,
+                                disabled: root.sending || root.selection-start == root.selection-end,
+                            },
+                            { id: "copy", title: @tr("Copy"), group: 2, hidden: root.editor-menu-touch, disabled: root.selection-start == root.selection-end },
+                            { id: "paste", title: @tr("Paste"), group: 2, hidden: root.editor-menu-touch, disabled: root.sending },
+                            { id: "paste-plain", title: @tr("Paste as plain text"), group: 2, hidden: root.editor-menu-touch, disabled: root.sending },
+                            { id: "select-all", title: @tr("Select all"), group: 2, hidden: root.editor-menu-touch, disabled: root.body == "" },
+                            { title: @tr("Spelling"), group: 3, hidden: !root.spelling-available, submenu: "spelling" },
+                            {
+                                title: @tr("No dictionaries installed"),
+                                hidden: root.spelling-languages-automatic || root.spelling-languages.length > 0,
+                                disabled: true,
+                                parent: "spelling",
+                            },
+                        ];
+                        activated(id, index) => {
+                            if index >= 0 && index < root.spelling-languages.length {
+                                root.spelling-toggle-language(index);
+                            } else if index >= 0 {
+                                root.spelling-correct(index - root.spelling-languages.length);
+                                body-input.set-selection-offsets(root.selection-start, root.selection-end);
+                            } else if id == "spelling-check" {
+                                root.spelling-toggle();
+                            } else if id == "spelling-learn" {
+                                root.spelling-learn();
+                            } else if id == "spelling-ignore" {
+                                root.spelling-ignore();
+                            } else if id == "image-alt" {
+                                root.edit-image-alt();
+                            } else if id == "cut" || id == "copy" {
+                                root.copy-formatted(id == "cut");
+                            } else if id == "paste" {
+                                root.paste-formatted();
+                            } else if id == "paste-plain" {
+                                body-input.paste();
+                            } else if id == "select-all" {
+                                body-input.select-all();
+                            } else {
+                                root.apply-format(id);
+                            }
+                        }
+                    }
+
+                    editor-hit := TextPressArea {
+                        width: parent.width;
+                        height: parent.height;
+                        preedit-text: root.editor-preedit-text;
+
+                        commit-preedit => {
+                            body-input.clear-focus();
+                            root.editor-layout-changed();
+                            body-input.focus();
+                        }
+                        take-focus => { body-input.focus(); }
+                        menu-requested(at) => {
+                            root.editor-menu-keys = false;
+                            root.editor-menu-position = at;
+                            root.editor-menu-requested(at.x / 1px, at.y / 1px);
+                            // A right click on an image selects it.
+                            body-input.set-selection-offsets(root.selection-start, root.selection-end);
+                        }
+                        pointed(kind, at, event) => {
+                            root.editor-pointer-event(
+                                at.x / 1px,
+                                at.y / 1px,
+                                kind,
+                                event.modifiers.control,
+                                event.modifiers.shift,
+                                event.modifiers.alt,
+                                event.modifiers.meta,
+                                event.touch-finger-id != 0,
+                                (self.absolute-position.x + at.x) / 1px,
+                                (self.absolute-position.y + at.y) / 1px,
+                            );
+                            // Placing the cursor would scroll back to it.
+                            if kind != "cancel" {
+                                body-input.set-selection-offsets(root.selection-start, root.selection-end);
+                            }
+                        }
+                        // The tap may be on a misspelled word.
+                        tapped(at) => {
+                            root.editor-menu-keys = false;
+                            root.editor-menu-position = at;
+                            root.editor-tapped(at.x / 1px, at.y / 1px);
+                        }
+                    }
+                }
+
+                if root.quote != "" : Rectangle {
+                    x: 18px;
+                    y: root.quote-top - 40px;
+                    width: root.editor-width;
+                    height: 32px;
+
+                    quote-toggle := TouchArea {
+                        width: parent.width - 80px;
+                        mouse-cursor: ControlMetrics.press-cursor;
+                        clicked => { root.quote-expanded = !root.quote-expanded; }
+                    }
+
+                    Image {
+                        x: 0px;
+                        y: (parent.height - 16px) / 2;
+                        width: 16px;
+                        height: 16px;
+                        source: root.quote-expanded
+                            ? Icons.chevron-down
+                            : Icons.chevron-right;
+                        colorize: root.secondary-color;
+                    }
+
+                    Text {
+                        x: 22px;
+                        width: parent.width - 102px;
+                        height: parent.height;
+                        text: root.quote == "forward" ? @tr("Forwarded message") : @tr("Quoted text");
+                        color: quote-toggle.has-hover ? root.body-color : root.secondary-color;
+                        font-size: TypeScale.body;
+                        vertical-alignment: center;
+                        overflow: elide;
+                        accessible-role: button;
+                        accessible-label: root.quote-expanded ? @tr("Hide the quoted message") : @tr("Show the quoted message");
+                        accessible-action-default => { root.quote-expanded = !root.quote-expanded; }
+                    }
+
+                    IconButton {
+                        x: parent.width - 72px;
+                        width: LayoutMetrics.small-control-height;
+                        height: LayoutMetrics.small-control-height;
+                        icon: Icons.pencil;
+                        icon-color: root.secondary-color;
+                        hover-background: root.control-hover-color;
+                        tooltip-text: @tr("Edit the quoted message as text");
+                        clicked => { root.edit-quote(); }
+                    }
+
+                    IconButton {
+                        x: parent.width - 36px;
+                        width: LayoutMetrics.small-control-height;
+                        height: LayoutMetrics.small-control-height;
+                        icon: Icons.x;
+                        icon-color: root.secondary-color;
+                        hover-background: root.control-hover-color;
+                        tooltip-text: root.quote == "forward" ? @tr("Remove the forwarded message") : @tr("Remove the quoted message");
+                        clicked => { root.remove-quote(); }
+                    }
+                }
+
+                // A left-out original can come back until the message closes.
+                if root.quote == "" && root.quote-left-out != "" : Rectangle {
+                    x: 18px;
+                    y: root.quote-top - 40px;
+                    width: root.editor-width;
+                    height: 32px;
+
+                    restore-touch := TouchArea {
+                        width: parent.width;
+                        mouse-cursor: ControlMetrics.press-cursor;
+                        clicked => { root.restore-quote(); }
+                    }
+
+                    Image {
+                        x: 0px;
+                        y: (parent.height - 16px) / 2;
+                        width: 16px;
+                        height: 16px;
+                        source: Icons.undo;
+                        colorize: restore-touch.has-hover ? root.body-color : root.secondary-color;
+                    }
+
+                    Text {
+                        x: 22px;
+                        width: parent.width - 22px;
+                        height: parent.height;
+                        text: root.quote-left-out == "forward" ? @tr("Add the forwarded message back") : @tr("Add the quoted text back");
+                        color: restore-touch.has-hover ? root.body-color : root.secondary-color;
+                        font-size: TypeScale.body;
+                        vertical-alignment: center;
+                        overflow: elide;
+                        accessible-role: button;
+                        accessible-label: self.text;
+                        accessible-action-default => { root.restore-quote(); }
+                    }
+                }
+
+                for tile in root.quote-tiles : Image {
+                    x: 18px;
+                    y: root.quote-top + tile.y * 1px;
+                    width: root.editor-width;
+                    height: tile.height * 1px;
+                    source: tile.image;
+                    // Lets go of the last tile's pixels while out of view, too.
+                    changed source => { }
+                    image-fit: fill;
+                    image-rendering: smooth;
+                    visible: root.quote-expanded;
+                    accessible-role: none;
+                }
+
+                // The drawn original reads out as its text, as the reader's
+                // message does.
+                if root.quote != "" && root.quote-expanded : Rectangle {
+                    x: 18px;
+                    y: root.quote-top;
+                    width: root.editor-width;
+                    height: root.quote-height * 1px;
+                    accessible-role: text;
+                    accessible-label: root.quote-text;
+                }
+
+                caret := Rectangle {
+                    x: 18px + root.editor-caret-x * 1px;
+                    y: 14px + root.editor-caret-y * 1px;
+                    width: 1px;
+                    height: root.editor-caret-height * 1px;
+                    visible: body-input.has-focus
+                        && body-input.anchor-position-byte-offset == body-input.cursor-position_byte_offset
+                        && root.caret-visible;
+                    background: root.body-color;
+                }
+
+                // Corner handles where a pointer drags them. Phones scroll the message by
+                // dragging, so there a selected image's size menu sizes it.
+                if root.editor-object-shown && root.active-image-size != "" && !root.sending && !root.compact : ImageResizeFrame {
+                    x: 18px + root.editor-object-x * 1px;
+                    y: 14px + root.editor-object-y * 1px;
+                    image-width: root.editor-object-width * 1px;
+                    image-height: root.editor-object-height * 1px;
+                    shown-css-width: root.active-image-shown-width;
+                    natural-width: root.active-image-width;
+                    room: root.editor-width - root.editor-object-x * 1px;
+                    accent-color: root.accent-color;
+                    handle-color: root.background-color;
+                    resized(width) => { root.apply-format("image-width:" + width); }
+                }
+
+                // Over a selected image's lower left corner, or under an image too small to
+                // hold it, and moved up to stay in view.
+                if root.editor-object-shown && root.active-image-size != "" && !root.sending : ImageBar {
+                    private property <bool> inside: root.editor-object-width * 1px >= self.width + 16px
+                        && root.editor-object-height * 1px >= self.height + 16px;
+                    x: self.inside ? 18px + root.editor-object-x * 1px + 8px
+                        : max(18px, min(18px + root.editor-object-x * 1px, 18px + root.editor-width - self.width));
+                    y: max(
+                        14px + root.editor-object-y * 1px + (self.inside ? 8px : 0px),
+                        min(
+                            14px + (root.editor-object-y + root.editor-object-height) * 1px
+                                + (self.inside ? -self.height - 8px : 6px),
+                            body-scroll.visible-height - body-scroll.content-y - self.height - 8px,
+                            body-scroll.content-height - self.height - 4px,
+                        ),
+                    );
+                    active-size: root.active-image-size;
+                    image-width: root.active-image-width;
+                    body-color: root.body-color;
+                    control-hover-color: root.control-hover-color;
+                    raised-color: root.raised-color;
+                    secondary-color: root.secondary-color;
+                    subtle-border-color: root.subtle-border-color;
+                    apply-format(kind) => { root.apply-format(kind); }
+                    edit-alt => { root.edit-image-alt(); }
+                }
+
+                // A selected layout block's outline, and its controls under its lower left corner,
+                // moved up to stay in view.
+                if root.editor-object-shown && root.active-layout && !root.sending : Rectangle {
+                    x: 18px + root.editor-object-x * 1px - 2px;
+                    y: 14px + root.editor-object-y * 1px - 2px;
+                    width: root.editor-object-width * 1px + 4px;
+                    height: root.editor-object-height * 1px + 4px;
+                    border-radius: LayoutMetrics.small-radius;
+                    border-width: 2px;
+                    border-color: root.accent-color;
+                }
+                if root.editor-object-shown && root.active-layout && !root.sending : LayoutBar {
+                    x: 18px + root.editor-object-x * 1px;
+                    y: max(
+                        14px + root.editor-object-y * 1px,
+                        min(
+                            14px + (root.editor-object-y + root.editor-object-height) * 1px + 6px,
+                            body-scroll.visible-height - body-scroll.content-y - self.height - 8px,
+                            body-scroll.content-height - self.height - 4px,
+                        ),
+                    );
+                    body-color: root.body-color;
+                    control-hover-color: root.control-hover-color;
+                    raised-color: root.raised-color;
+                    secondary-color: root.secondary-color;
+                    subtle-border-color: root.subtle-border-color;
+                    apply-format(kind) => { root.apply-format(kind); }
+                    edit-html => { root.edit-layout-html(); }
+                }
+            }
+        }
+
+        notes := VerticalLayout {
+            if !root.signature-mode && !root.short : ComposerAttachments {
+                compact: root.compact;
+                attachments: root.attachments;
+                links: root.links;
+                accent-color: root.accent-color;
+                background-color: root.background-color;
+                body-color: root.body-color;
+                control-hover-color: root.control-hover-color;
+                muted-color: root.muted-color;
+                raised-color: root.raised-color;
+                subtle-border-color: root.subtle-border-color;
+                remove-attachment(index) => { root.remove-attachment(index); }
+                remove-link(index) => { root.remove-link(index); }
+            }
+
+            if !root.signature-mode && !root.short : ComposerPhotos {
+                compact: root.compact;
+                count: root.photo-count;
+                size: root.photo-size;
+                full-size: root.photo-full-size;
+                shrink <=> root.shrink-photos;
+                working: root.shrinking-photos;
+                body-color: root.body-color;
+                muted-color: root.muted-color;
+                raised-color: root.raised-color;
+                subtle-border-color: root.subtle-border-color;
+                toggled(on) => { root.shrink-photos-toggled(on); }
+            }
+
+            ComposerNotice {
+                notice: root.notice;
+                notice-is-error: root.notice-is-error;
+                accent-background: root.accent-background;
+                accent-color: root.accent-color;
+            }
+        }
+
+        footer := ComposerFooter {
+            visible: !root.bar-away;
+            height: self.visible ? self.bar-height : 0px;
+            compact: root.compact;
+            short: root.short;
+            attachment-picker-supported: root.attachment-picker-supported;
+            attachment-count: root.attachment-count;
+            attachment-size: root.attachment-size;
+            can-send: root.can-send;
+            has-content: root.footer-has-content;
+            sending: root.sending;
+            shrinking-photos: root.shrinking-photos;
+            attaching-files: root.attaching-files;
+            accent-background: root.accent-background;
+            accent-color: root.accent-color;
+            control-hover-color: root.control-hover-color;
+            muted-color: root.muted-color;
+            raised-color: root.raised-color;
+            secondary-color: root.secondary-color;
+            subtle-border-color: root.subtle-border-color;
+            signature: root.signature-mode;
+            submit(send-now) => { root.submit(send-now); }
+            schedule-send => { root.schedule-send(); }
+            remind-time: root.remind-time;
+            remind => { root.remind(); }
+            save-signature => { root.save-signature(); }
+            pick-attachments => { root.pick-attachments(); }
+            link-sharing: root.link-sharing;
+            share-by-link => { root.share-by-link(); }
+            request-receipt <=> root.request-receipt;
+            importance <=> root.importance;
+            request-close => { root.request-close(); }
+        }
+    }
+
+    // What sending asks first (#236): to send without a subject, or without
+    // the file the message mentions.
+    send-check-dialog := ConfirmationDialog {
+        z: 1000;
+        x: 0px;
+        y: 0px;
+        width: parent.width;
+        height: parent.height;
+        open <=> root.send-check-open;
+        title: root.send-check == "subject" ? @tr("Send without a subject?") : @tr("Did you mean to attach a file?");
+        description: root.send-check == "subject"
+            ? @tr("People see the subject first, in their list of mail.")
+            : @tr("The message mentions “{}”, but has no file attached.", root.send-check-keyword);
+        detail: "";
+        confirm-label: root.send-check == "subject" ? @tr("Send without subject") : @tr("Send anyway");
+        cancel-label: root.send-check == "subject" ? @tr("Add a subject") : @tr("Cancel");
+        action-label: root.send-check == "attachment" ? @tr("Attach files…") : "";
+        destructive: false;
+        safe-default: true;
+        icon: root.send-check == "subject"
+            ? Icons.alert-circle
+            : Icons.paperclip;
+        dialog-border-color: root.frame-border-color;
+        title-color: root.title-color;
+        body-color: root.body-color;
+        muted-color: root.muted-color;
+        confirmed => { root.answer-send-check("send"); }
+        cancelled => {
+            if root.send-check == "subject" {
+                subject-row.focus-subject();
+            }
+            root.answer-send-check("cancel");
+        }
+        action => {
+            root.send-check-open = false;
+            root.answer-send-check("attach");
+        }
+    }
+
+    // Above the link editor and the templates, which a window's own close
+    // button can leave open.
+    if root.confirm-discard && !root.signature-mode : ConfirmationDialog {
+        z: 8000;
+        x: 0px;
+        y: 0px;
+        width: parent.width;
+        height: parent.height;
+        open <=> root.confirm-discard;
+        title: @tr("Discard this draft?");
+        description: @tr("The message and its attachments will be removed from this composer.");
+        detail: "";
+        confirm-label: @tr("Discard");
+        cancel-label: @tr("Keep");
+        icon: Icons.trash;
+        dialog-border-color: root.frame-border-color;
+        title-color: root.title-color;
+        body-color: root.body-color;
+        muted-color: root.muted-color;
+        confirmed => { root.close(); }
+        // An alert of the system leaves the cursor in its field.
+        cancelled => { if !self.system-alerts || !root.cursor-stays { body-input.focus(); } }
+    }
+    if root.confirm-discard && root.signature-mode : DiscardQuestion {
+        z: 8000;
+        x: 0px;
+        y: 0px;
+        width: parent.width;
+        height: parent.height;
+        open <=> root.confirm-discard;
+        form: UnsavedForm.signature;
+        confirmed => {
+            root.signature-answered(true);
+            root.close();
+        }
+        cancelled => {
+            root.signature-answered(false);
+            if !self.system-alerts || !root.cursor-stays { body-input.focus(); }
+        }
+    }
+
+    if AccountMailPreferences.composer-sender-picker-open : SenderPicker {
+        x: 0px;
+        y: 0px;
+        width: parent.width;
+        height: parent.height;
+        z: 4000;
+        compact: root.compact;
+        title: @tr("Send from");
+        rows: AccountMailPreferences.composer-sender-matches;
+        matches: AccountMailPreferences.composer-sender-match-count;
+        query <=> AccountMailPreferences.composer-sender-query;
+        search(value) => { AccountMailPreferences.composer-sender-search(value); }
+        choose(index) => {
+            AccountMailPreferences.composer-sender-picker-open = false;
+            if AccountMailPreferences.composer-preferences-ready {
+                AccountMailPreferences.composer-sender(index);
+            }
+        }
+        close => { AccountMailPreferences.composer-sender-picker-open = false; }
+    }
+
+    if root.font-picker-open : FontPicker {
+        x: 0px;
+        y: 0px;
+        width: parent.width;
+        height: parent.height;
+        z: 4000;
+        compact: root.compact;
+        choose(index) => {
+            root.font-picker-open = false;
+            root.format-requested("family:" + InstalledFonts.families[index], root.body, root.font-selection-start, root.font-selection-end);
+            body-input.set-selection-offsets(root.selection-start, root.selection-end);
+            body-input.focus();
+        }
+        close => { root.close-font-picker(); }
+    }
+
+    // Where files dragged from elsewhere go: pictures in the text, other files attached.
+    if root.drop-hint : Rectangle {
+        x: 8px;
+        y: 8px;
+        width: parent.width - 16px;
+        height: parent.height - 16px;
+        z: 5000;
+        border-radius: LayoutMetrics.corner-base * 1.2;
+        border-width: 2px;
+        border-color: root.accent-color;
+        background: root.background-color.with-alpha(0.92);
+
+        VerticalLayout {
+            alignment: center;
+            spacing: 8px;
+            padding: 24px;
+
+            Image {
+                height: 32px;
+                source: Icons.paperclip;
+                colorize: root.accent-color;
+                image-fit: contain;
+                accessible-role: none;
+            }
+            Text {
+                text: @tr("Drop to add to your message");
+                color: root.title-color;
+                font-size: TypeScale.heading-small;
+                font-weight: 700;
+                horizontal-alignment: center;
+                wrap: word-wrap;
+            }
+            Text {
+                text: @tr("Pictures go in the text, and other files are attached.");
+                color: root.muted-color;
+                font-size: TypeScale.secondary;
+                horizontal-alignment: center;
+                wrap: word-wrap;
+            }
+        }
+    }
+
+    layout-html-editor := LayoutHtmlEditor {
+        x: 0px;
+        y: 0px;
+        width: parent.width;
+        height: parent.height;
+        compact: root.compact;
+        open: root.layout-html-open;
+        html <=> root.layout-html;
+        body-color: root.body-color;
+        frame-border-color: root.frame-border-color;
+        muted-color: root.muted-color;
+        title-color: root.title-color;
+        cancel => {
+            root.layout-html-open = false;
+            root.layout-html = "";
+            body-input.set-selection-offsets(root.layout-selection-start, root.layout-selection-end);
+            body-input.focus();
+        }
+        apply(html) => {
+            root.layout-html-open = false;
+            root.format-requested("layout-html:" + html, root.body, root.layout-selection-start, root.layout-selection-end);
+            root.layout-html = "";
+            body-input.set-selection-offsets(root.selection-start, root.selection-end);
+            body-input.focus();
+        }
+    }
+
+    // Drawn as an inline overlay instead of a PopupWindow so showing or
+    // updating contact suggestions never steals focus from the To field or
+    // dismisses the virtual keyboard on Android.
+    if root.contact-menu-shown : ComposerContactMenu {
+        x: 44px;
+        y: root.contact-menu-y + rows.content-y;
+        width: min(430px, parent.width - 56px);
+        height: min(max(0px, parent.height - self.y - 4px),
+            min(6, root.contact-suggestions.length) * root.contact-suggestion-pitch + 8px);
+        row-pitch: root.contact-suggestion-pitch;
+        contacts: root.contact-suggestions;
+        highlighted-contact: root.contact-highlighted;
+        accent-background: root.accent-background;
+        accent-color: root.accent-color;
+        background-color: root.background-color;
+        frame-border-color: root.subtle-border-color;
+        hover-color: root.raised-color;
+        muted-color: root.muted-color;
+        title-color: root.title-color;
+        selected(index) => {
+            root.complete-recipient(index);
+            root.contact-suggestions-dismissed = true;
+            root.contact-menu-open = false;
+            root.contact-accept-revision += 1;
+        }
+    }
+
+    image-alt-editor := ImageAltEditor {
+        x: 0px;
+        y: 0px;
+        width: parent.width;
+        height: parent.height;
+        compact: root.compact;
+        open: root.image-alt-open;
+        alt <=> root.image-alt;
+        frame-border-color: root.frame-border-color;
+        muted-color: root.muted-color;
+        title-color: root.title-color;
+        cancel => {
+            root.image-alt-open = false;
+            body-input.set-selection-offsets(root.image-selection-start, root.image-selection-end);
+            body-input.focus();
+        }
+        apply(alt) => {
+            root.image-alt-open = false;
+            root.format-requested("image-alt:" + alt, root.body, root.image-selection-start, root.image-selection-end);
+            body-input.set-selection-offsets(root.selection-start, root.selection-end);
+            body-input.focus();
+        }
+    }
+
+    translate-editor := TranslateEditor {
+        x: 0px;
+        y: 0px;
+        width: parent.width;
+        height: parent.height;
+        compact: root.compact;
+        open: root.translate-open;
+        selection: root.translate-selection-start != root.translate-selection-end;
+        choices: root.translate-choices;
+        choice-index <=> root.translate-index;
+        busy: root.translating;
+        failure: root.translate-failure;
+        detail: root.translate-detail;
+        body-color: root.body-color;
+        frame-border-color: root.frame-border-color;
+        muted-color: root.muted-color;
+        title-color: root.title-color;
+        cancel => {
+            root.translate-open = false;
+            body-input.set-selection-offsets(root.translate-selection-start, root.translate-selection-end);
+            body-input.focus();
+        }
+        apply(index) => {
+            root.translate-requested(index, root.body, root.translate-selection-start, root.translate-selection-end);
+        }
+    }
+
+    link-editor := LinkEditor {
+        x: 0px;
+        y: 0px;
+        width: parent.width;
+        height: parent.height;
+        compact: root.compact;
+        open: root.link-editor-open;
+        url <=> root.link-url;
+        has-existing-link: root.active-link-url != "";
+        frame-border-color: root.frame-border-color;
+        muted-color: root.muted-color;
+        title-color: root.title-color;
+        cancel => {
+            root.link-editor-open = false;
+            body-input.set-selection-offsets(root.link-selection-start, root.link-selection-end);
+            body-input.focus();
+        }
+        apply(url) => {
+            root.link-editor-open = false;
+            root.link-requested(url, root.body, root.link-selection-start, root.link-selection-end);
+            body-input.set-selection-offsets(root.selection-start, root.selection-end);
+            body-input.focus();
+        }
+        remove => {
+            root.link-editor-open = false;
+            root.link-requested("", root.body, root.link-selection-start, root.link-selection-end);
+            body-input.set-selection-offsets(root.selection-start, root.selection-end);
+            body-input.focus();
+        }
+    }
+
+    templates-dialog := EmailTemplates {
+        x: 0px;
+        y: 0px;
+        width: parent.width;
+        height: parent.height;
+        open <=> root.templates-open;
+        compact: root.compact;
+        templates: root.templates;
+        draft-subject: root.subject;
+        draft-body: root.body;
+        notice: root.notice;
+        notice-is-error: root.notice-is-error;
+        raised-color: root.raised-color;
+        ui-border-color: root.frame-border-color;
+        hover-color: root.control-hover-color;
+        title-color: root.title-color;
+        body-color: root.body-color;
+        muted-color: root.muted-color;
+        accent-color: root.accent-color;
+        close-composer => { root.request-close(); }
+        refresh => { root.refresh-templates(); }
+        use-template(id) => root.use-template(id);
+        save-template(id, name, shortcut, subject, body) => root.save-template(id, name, shortcut, subject, body);
+        delete-template(id) => root.delete-template(id);
+        splice-text(text, start, end, insert) => root.splice-text(text, start, end, insert);
+    }
+
+    // Freeze the exact draft snapshot being submitted. If delivery fails the
+    // overlay disappears and the same fields become editable again.
+    if root.sending : TouchArea {
+        x: 0px;
+        y: 0px;
+        width: parent.width;
+        height: parent.height;
+        mouse-cursor: wait;
+    }
+}

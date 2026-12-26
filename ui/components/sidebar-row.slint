@@ -1,0 +1,74 @@
+import { TypeScale } from "../typography.slint";
+import { AppTheme, LayoutMetrics, SidebarMetrics } from "../design-system.slint";
+import { SidebarRowFace } from "../look.slint";
+
+// One set of measures for every sidebar: Mail, Calendar, Files, Contacts and
+// Settings (docs/design-system.md). Labels share the body type scale so OS
+// text preferences apply.
+export global SidebarStyle {
+    out property <relative-font-size> label-size: TypeScale.body;
+    out property <length> icon-size: LayoutMetrics.icon-size;
+    // The gutter before the icon holds a folder's disclosure arrow.
+    out property <length> icon-left: SidebarMetrics.icon-left;
+    out property <length> label-offset: SidebarMetrics.label-offset;
+    out property <length> branch-indent: 16px;
+    out property <int> normal-weight: SidebarMetrics.label-weight;
+    out property <int> selected-weight: 600;
+    out property <length> row-height: SidebarMetrics.row-height;
+    // The space between rows, and above a group's label.
+    out property <length> row-gap: SidebarMetrics.row-gap;
+    out property <length> group-gap: SidebarMetrics.group-gap;
+    out property <length> group-label-height: SidebarMetrics.group-label-height;
+    // Under the label's line, before its first row.
+    out property <length> group-label-below: 4px;
+    // How long mail is held over a closed row before the row opens, as in
+    // Thunderbird, so the rows mail passes over on its way stay closed.
+    out property <duration> open-on-drag-delay: 1s;
+    // Settings' "Monochrome sidebar icons", for every sidebar (app.slint).
+    in-out property <bool> monochrome-icons: false;
+
+    // An icon's color: its own, or in monochrome the accent while its row is
+    // selected and muted otherwise.
+    public pure function icon-color(own: color, selected: bool) -> color {
+        return root.monochrome-icons ? (selected ? AppTheme.accent : AppTheme.muted) : own;
+    }
+}
+
+// Shared row surface for every sidebar row: mail folders, contact scopes,
+// file sources, calendars and Settings pages. Hover is neutral and the
+// selected row takes the soft accent.
+export component SidebarRowSurface inherits Rectangle {
+    in property <color> idle-background: transparent;
+    in property <color> hover-background: AppTheme.muted-control-bg;
+    in property <color> active-background: hover-background;
+    in property <bool> hovered: false;
+    in property <bool> active: false;
+    in property <bool> pressed: false;
+    // Where the pointer last went down.
+    in property <length> press-x;
+    in property <length> press-y;
+    // The chosen row is the accent's, in a look that fills it so. The row
+    // then draws its icon and label in that look's ink.
+    in property <bool> on-accent: false;
+    in property <length> face-border-width: 0px;
+    in property <color> face-border-color: transparent;
+
+    height: SidebarStyle.row-height;
+
+    // The look's face draws the row and the root stays plain. An animated
+    // root makes Slint copy the whole row into each of its uses.
+    face := SidebarRowFace {
+        width: parent.width;
+        height: parent.height;
+        fill: root.active ? root.active-background
+            : root.hovered ? root.hover-background : root.idle-background;
+        hovered: root.hovered;
+        active: root.active;
+        pressed: root.pressed;
+        press-x: root.press-x;
+        press-y: root.press-y;
+        on-accent: root.on-accent;
+        border-width: root.face-border-width;
+        border-color: root.face-border-color;
+    }
+}

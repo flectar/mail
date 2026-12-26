@@ -1,0 +1,92 @@
+import { TypeScale } from "../typography.slint";
+import { AppTheme, AvatarTones, ControlMetrics } from "../design-system.slint";
+
+// A single avatar primitive for people, accounts, and sender brands. The
+// caller owns the image data; this component owns circular clipping, fallback
+// initials, sizing, and consistent image sampling across the application.
+export component Avatar inherits Rectangle {
+    in property <image> source;
+    in property <bool> has-source: false;
+    in property <string> fallback: "?";
+    in property <length> size: 40px;
+    in property <color> background-color: #f1f1ef;
+    in property <color> foreground-color: #4b4c49;
+    // The palette slot, 0 to 5, of a person or account without a photo,
+    // from their address (src/avatar_tone.rs), so they keep one color in
+    // every view. -1 draws `background-color` instead.
+    in property <int> color-tone: -1;
+    in property <color> avatar-border-color: transparent;
+    in property <length> avatar-border-width: 0px;
+    in property <ImageFit> image-fit: cover;
+    // The look's six tones and the ink on them (`AvatarTones`).
+    private property <brush> tone-background: root.color-tone == 0 ? AvatarTones.fill-0
+        : root.color-tone == 1 ? AvatarTones.fill-1
+        : root.color-tone == 2 ? AvatarTones.fill-2
+        : root.color-tone == 3 ? AvatarTones.fill-3
+        : root.color-tone == 4 ? AvatarTones.fill-4
+        : AvatarTones.fill-5;
+    private property <color> tone-foreground: !AvatarTones.ink-per-tone ? AvatarTones.ink-0
+        : root.color-tone == 0 ? AvatarTones.ink-0
+        : root.color-tone == 1 ? AvatarTones.ink-1
+        : root.color-tone == 2 ? AvatarTones.ink-2
+        : root.color-tone == 3 ? AvatarTones.ink-3
+        : root.color-tone == 4 ? AvatarTones.ink-4
+        : AvatarTones.ink-5;
+    // Initials keep at least the caption size, but shrink to fit the circle
+    // where the platform font makes them wider than a small avatar.
+    private property <length> initials-size: max(TypeScale.caption, root.size * 0.29);
+
+    width: root.size;
+    height: root.size;
+    border-radius: root.size / 2;
+    // Downloaded rasters carry their own antialiased circular alpha mask.
+    // Keeping the source surface transparent prevents opaque square corners
+    // from showing through on software-rendered views.
+    background: root.has-source ? transparent
+        : root.color-tone >= 0 ? root.tone-background
+        : root.background-color;
+    clip: true;
+
+    if root.has-source : Image {
+        width: parent.width;
+        height: parent.height;
+        source: root.source;
+        image-fit: root.image-fit;
+        image-rendering: smooth;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+        accessible-role: none;
+    }
+
+    if !root.has-source : Rectangle {
+        initials-measure := Text {
+            visible: false;
+            text: root.fallback;
+            font-size: root.initials-size;
+            font-weight: AvatarTones.initials-weight;
+        }
+        Text {
+            width: parent.width;
+            height: parent.height;
+            text: root.fallback;
+            color: root.color-tone >= 0 ? root.tone-foreground : root.foreground-color;
+            font-size: root.initials-size * min(1, (root.size - 1px) / max(1px, initials-measure.preferred-width));
+            font-weight: AvatarTones.initials-weight;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+            overflow: elide;
+        }
+    }
+
+    // Draw the outline after the image so full-bleed photos cannot cover it.
+    // In a contrast theme initials stand on the window's own color, and the
+    // outline is what shows the circle.
+    Rectangle {
+        width: parent.width;
+        height: parent.height;
+        border-radius: root.size / 2;
+        border-width: ControlMetrics.contrast && !root.has-source ? 1px : root.avatar-border-width;
+        border-color: ControlMetrics.contrast && !root.has-source ? AppTheme.title : root.avatar-border-color;
+        background: transparent;
+    }
+}

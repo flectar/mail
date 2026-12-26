@@ -1,0 +1,1159 @@
+diff --git a/crates/i-slint-backend-android-activity/androidwindowadapter.rs b/crates/i-slint-backend-android-activity/androidwindowadapter.rs
+index c2bd150db7..c46eaf7938 100644
+--- a/crates/i-slint-backend-android-activity/androidwindowadapter.rs
++++ b/crates/i-slint-backend-android-activity/androidwindowadapter.rs
+@@ -76,6 +76,14 @@ pub struct AndroidWindowAdapter {
+     /// Pending dead-key accent from `KeyMapChar::CombiningAccent`, composed with
+     /// the next Unicode key.
+     pending_dead_key: Cell<Option<char>>,
++
++    /// The focused text input and whether it only supplies a selection for the text menu.
++    #[cfg(feature = "native-activity")]
++    ime_client: RefCell<Option<(i_slint_core::item_tree::ItemWeak, bool)>>,
++    /// The latest input method update, sent once the current events are processed so the input
++    /// method never sees the intermediate states of an edit.
++    #[cfg(feature = "native-activity")]
++    pending_ime_update: RefCell<Option<i_slint_core::window::InputMethodProperties>>,
+ }
+
+ impl WindowAdapter for AndroidWindowAdapter {
+@@ -129,42 +137,57 @@ impl WindowAdapter for AndroidWindowAdapter {
+ impl i_slint_core::window::WindowAdapterInternal for AndroidWindowAdapter {
+     #[cfg(feature = "native-activity")]
+     fn input_method_request(&self, request: InputMethodRequest) {
++        let set_client = |props: &i_slint_core::window::InputMethodProperties| {
++            self.pending_ime_update.take();
++            let focus_item = WindowInner::from_pub(&self.window).focus_item.borrow().clone();
++            let client = Some((focus_item, props.read_only));
++            let new_client = self.ime_client.replace(client.clone()) != client;
++            self.java_helper
++                .set_imm_data(
++                    props,
++                    self.window.scale_factor(),
++                    self.show_cursor_handles.get(),
++                    new_client,
++                )
++                .unwrap_or_else(|e| print_jni_error(&self.app, e));
++        };
+         match request {
+             InputMethodRequest::Enable(props) => {
+-                self.java_helper
+-                    .set_imm_data(
+-                        &props,
+-                        self.window.scale_factor(),
+-                        self.show_cursor_handles.get(),
+-                    )
+-                    .unwrap_or_else(|e| print_jni_error(&self.app, e));
++                self.read_only_idle.set(false);
++                set_client(&props);
+                 self.java_helper
+                     .show_or_hide_soft_input(true)
+                     .unwrap_or_else(|e| print_jni_error(&self.app, e));
+                 self.set_focus_handle_color();
+             }
+-            InputMethodRequest::Update(props) => {
++            InputMethodRequest::Update(props) if props.read_only => {
+                 // Read-only text sends updates but never an Enable. Without a selection it has
+                 // nothing to place, and a scrolled text sends an update for every move, so only
+                 // the first of these goes through.
+-                let idle = props.read_only && props.anchor_position.is_none();
++                let idle = props.anchor_position.is_none();
+                 if idle && self.read_only_idle.get() {
+                     return;
+                 }
+                 self.read_only_idle.set(idle);
+-                if props.read_only {
+-                    self.set_focus_handle_color();
++                self.set_focus_handle_color();
++                set_client(&props);
++            }
++            InputMethodRequest::Update(props) => {
++                if self.pending_ime_update.replace(Some(props)).is_none() {
++                    let _ = i_slint_core::api::invoke_from_event_loop(|| {
++                        if let Some(adaptor) = CURRENT_WINDOW.with_borrow(|x| x.upgrade()) {
++                            adaptor.flush_ime_update();
++                        }
++                    });
+                 }
+-                self.java_helper
+-                    .set_imm_data(
+-                        &props,
+-                        self.window.scale_factor(),
+-                        self.show_cursor_handles.get(),
+-                    )
+-                    .unwrap_or_else(|e| print_jni_error(&self.app, e));
+             }
+             InputMethodRequest::Disable => {
+                 self.read_only_idle.set(false);
++                self.pending_ime_update.take();
++                self.ime_client.take();
++                self.java_helper
++                    .clear_text_input_client()
++                    .unwrap_or_else(|e| print_jni_error(&self.app, e));
+                 self.java_helper
+                     .show_or_hide_soft_input(false)
+                     .unwrap_or_else(|e| print_jni_error(&self.app, e));
+@@ -243,6 +266,20 @@ impl AndroidWindowAdapter {
+         }
+     }
+
++    #[cfg(feature = "native-activity")]
++    fn flush_ime_update(&self) {
++        if let Some(props) = self.pending_ime_update.take() {
++            self.java_helper
++                .set_imm_data(
++                    &props,
++                    self.window.scale_factor(),
++                    self.show_cursor_handles.get(),
++                    false,
++                )
++                .unwrap_or_else(|e| print_jni_error(&self.app, e));
++        }
++    }
++
+     pub fn new(app: AndroidApp) -> Rc<Self> {
+         // GameActivity only reports the axes that are enabled, which by default are X and Y.
+         app.enable_motion_axis(Axis::Vscroll);
+@@ -274,6 +311,10 @@ impl AndroidWindowAdapter {
+             last_pressed_state: Cell::new(ButtonState(0)),
+             held_touch: Cell::new(None),
+             pending_dead_key: Cell::new(None),
++            #[cfg(feature = "native-activity")]
++            ime_client: Default::default(),
++            #[cfg(feature = "native-activity")]
++            pending_ime_update: Default::default(),
+         })
+     }
+
+diff --git a/crates/i-slint-backend-android-activity/ime.rs b/crates/i-slint-backend-android-activity/ime.rs
+new file mode 100644
+index 0000000000..aafc07dd15
+--- /dev/null
++++ b/crates/i-slint-backend-android-activity/ime.rs
+@@ -0,0 +1,135 @@
++// Copyright © SixtyFPS GmbH <info@slint.dev>
++// SPDX-License-Identifier: GPL-3.0-only OR LicenseRef-Slint-Royalty-free-2.0 OR LicenseRef-Slint-Software-3.0
++
++use i_slint_common::unicode_utils::utf16_offset_to_byte_offset_clamped;
++use i_slint_core::SharedString;
++use i_slint_core::api::Window;
++use i_slint_core::input::{InternalKeyEvent, KeyEvent, KeyEventType};
++use i_slint_core::items::TextInput;
++use i_slint_core::platform::WindowEvent;
++use i_slint_core::window::WindowInner;
++
++/// Text, selection and composing region in UTF-16 offsets, as the Java side's editable holds them.
++#[derive(Clone, PartialEq, Eq)]
++pub(crate) struct ImeEditState {
++    pub(crate) text: String,
++    pub(crate) cursor: i32,
++    pub(crate) anchor: i32,
++    /// `(-1, -1)` without a composing region
++    pub(crate) composing: (i32, i32),
++}
++
++impl ImeEditState {
++    pub(crate) fn new(
++        text: String,
++        cursor: i32,
++        anchor: i32,
++        composing_start: i32,
++        composing_end: i32,
++    ) -> Self {
++        let composing = if composing_start >= 0 && composing_start < composing_end {
++            (composing_start, composing_end)
++        } else {
++            (-1, -1)
++        };
++        Self {
++            text,
++            cursor,
++            anchor,
++            composing,
++        }
++    }
++
++    /// Android composes a range of the editable text, independently of the selection.
++    /// Keep that text in the field so a key sees the same cursor as the input method.
++    pub(crate) fn apply(&self, window: &Window, text_changed: bool) {
++        let cursor = utf16_offset_to_byte_offset_clamped(&self.text, self.cursor as usize);
++        let anchor = utf16_offset_to_byte_offset_clamped(&self.text, self.anchor as usize);
++        let selection = Some((cursor, anchor));
++        let edit = |text: SharedString, replacement_range, selection: Option<(usize, usize)>| {
++            let mut key_event = KeyEvent::default();
++            key_event.text = text;
++            let event = InternalKeyEvent {
++                event_type: KeyEventType::CommitComposition,
++                replacement_range,
++                cursor_position: selection.map(|(cursor, _)| cursor as i32),
++                anchor_position: selection.map(|(_, anchor)| anchor as i32),
++                key_event,
++                ..Default::default()
++            };
++            window.dispatch_event(WindowEvent::internal(event));
++        };
++
++        let inner = WindowInner::from_pub(window);
++        let Some(item) = inner.focus_item.borrow().upgrade() else {
++            return;
++        };
++        let Some(input) = item.downcast::<TextInput>() else {
++            if text_changed {
++                edit(
++                    self.text.as_str().into(),
++                    Some(i32::MIN..i32::MAX),
++                    selection,
++                );
++            }
++            return;
++        };
++        let input = input.as_pin_ref();
++        if input.read_only() {
++            return;
++        }
++        let current = input.text();
++        if current == self.text.as_str() {
++            // Moving the selection or finishing composition alone mustn't report an edit.
++            input.set_selection_offsets(
++                &inner.window_adapter(),
++                &item,
++                anchor as i32,
++                cursor as i32,
++            );
++            return;
++        }
++
++        // A key can reach Slint before the IME finishes composing. If Android only
++        // moved a range, its older copy of the text mustn't undo the key.
++        if !text_changed {
++            return;
++        }
++
++        let (start, current_end, new_end) = changed_range(&current, &self.text);
++        let old_cursor = input.cursor_position(&current);
++        let relative = |pos: usize| (pos as i64 - old_cursor as i64) as i32;
++        let range = Some(relative(start)..relative(current_end));
++        if start == new_end {
++            // A deletion only reports `edited` when it places the cursor itself.
++            edit(SharedString::default(), range, None);
++            if (cursor, anchor) != (start, start) {
++                edit(SharedString::default(), None, selection);
++            }
++        } else {
++            edit(self.text[start..new_end].into(), range, selection);
++        }
++    }
++}
++
++fn changed_range(old: &str, new: &str) -> (usize, usize, usize) {
++    let mut start = old
++        .bytes()
++        .zip(new.bytes())
++        .take_while(|(a, b)| a == b)
++        .count();
++    while !old.is_char_boundary(start) || !new.is_char_boundary(start) {
++        start -= 1;
++    }
++    let mut suffix = old
++        .bytes()
++        .rev()
++        .zip(new.bytes().rev())
++        .take(old.len().min(new.len()) - start)
++        .take_while(|(a, b)| a == b)
++        .count();
++    while !old.is_char_boundary(old.len() - suffix) || !new.is_char_boundary(new.len() - suffix) {
++        suffix -= 1;
++    }
++    (start, old.len() - suffix, new.len() - suffix)
++}
+diff --git a/crates/i-slint-backend-android-activity/java/SlintAndroidJavaHelper.java b/crates/i-slint-backend-android-activity/java/SlintAndroidJavaHelper.java
+index fcb4b77039..11e852300a 100644
+--- a/crates/i-slint-backend-android-activity/java/SlintAndroidJavaHelper.java
++++ b/crates/i-slint-backend-android-activity/java/SlintAndroidJavaHelper.java
+@@ -34,6 +34,9 @@ import android.view.WindowInsetsAnimation;
+ import android.view.WindowInsetsController;
+ import android.view.WindowMetrics;
+ import android.view.inputmethod.BaseInputConnection;
++import android.view.inputmethod.CursorAnchorInfo;
++import android.view.inputmethod.ExtractedText;
++import android.view.inputmethod.ExtractedTextRequest;
+ import android.view.inputmethod.EditorInfo;
+ import android.view.inputmethod.InputConnection;
+ import android.view.inputmethod.InputMethodManager;
+@@ -135,14 +138,13 @@ class InputHandle extends ImageView {
+ }
+
+ class SlintInputView extends View {
+-    private String mText = "";
+-    private int mCursorPosition = 0;
+-    private int mAnchorPosition = 0;
+     private int mInputType = EditorInfo.TYPE_CLASS_TEXT;
+-    private int mInBatch = 0;
+-    private boolean mPending = false;
+-    private boolean mHasPreedit = false;
+     private SlintEditable mEditable;
++    private SlintInputConnection mInputConnection;
++    private EditState mLastKnownSlintState;
++    private boolean mRestartInputPending = false;
++    // Whether a Slint text input is connected to the input method.
++    private boolean mHasClient = false;
+
+     private InputHandle mCursorHandle;
+     private InputHandle mLeftHandle;
+@@ -158,55 +160,337 @@ class SlintInputView extends View {
+     private static final int MENU_PASTE = 2;
+     private static final int MENU_SELECT_ALL = 3;
+
++    static final class EditState {
++        final String text;
++        final int selectionStart;
++        final int selectionEnd;
++        final int composingStart;
++        final int composingEnd;
++
++        EditState(String text, int selectionStart, int selectionEnd, int composingStart, int composingEnd) {
++            this.text = text;
++            this.selectionStart = selectionStart;
++            this.selectionEnd = selectionEnd;
++            boolean hasComposing = composingStart >= 0 && composingStart < composingEnd;
++            this.composingStart = hasComposing ? composingStart : -1;
++            this.composingEnd = hasComposing ? composingEnd : -1;
++        }
++
++        boolean hasComposing() {
++            return composingStart >= 0;
++        }
++
++        boolean matchesRanges(SlintEditable e) {
++            return e.getSelectionStart() == selectionStart
++                    && e.getSelectionEnd() == selectionEnd && e.getComposingStart() == composingStart
++                    && e.getComposingEnd() == composingEnd;
++        }
++    }
++
+     private class SlintEditable extends SpannableStringBuilder {
+-        public SlintEditable() {
+-            super(mText);
++        private int mBatchEditNestDepth = 0;
++        private String mTextWhenBeginBatchEdit;
++        private int mSelectionStartWhenBeginBatchEdit;
++        private int mSelectionEndWhenBeginBatchEdit;
++        private int mComposingStartWhenBeginBatchEdit;
++        private int mComposingEndWhenBeginBatchEdit;
++        // Only used for setComposingRegion, which sets the span BaseInputConnection looks for.
++        private final BaseInputConnection mDummyConnection;
++
++        SlintEditable() {
++            super();
++            Editable self = this;
++            mDummyConnection = new BaseInputConnection(SlintInputView.this, true) {
++                @Override
++                public Editable getEditable() {
++                    return self;
++                }
++            };
++        }
++
++        void beginBatchEdit() {
++            mBatchEditNestDepth++;
++            if (mBatchEditNestDepth == 1) {
++                mTextWhenBeginBatchEdit = toString();
++                mSelectionStartWhenBeginBatchEdit = getSelectionStart();
++                mSelectionEndWhenBeginBatchEdit = getSelectionEnd();
++                mComposingStartWhenBeginBatchEdit = getComposingStart();
++                mComposingEndWhenBeginBatchEdit = getComposingEnd();
++            }
++        }
++
++        void endBatchEdit() {
++            if (mBatchEditNestDepth == 0) {
++                Log.e("slint", "endBatchEdit called without a matching beginBatchEdit");
++                return;
++            }
++            if (mBatchEditNestDepth == 1) {
++                boolean textChanged = !toString().equals(mTextWhenBeginBatchEdit);
++                boolean selectionChanged = mSelectionStartWhenBeginBatchEdit != getSelectionStart()
++                        || mSelectionEndWhenBeginBatchEdit != getSelectionEnd();
++                boolean composingChanged = mComposingStartWhenBeginBatchEdit != getComposingStart()
++                        || mComposingEndWhenBeginBatchEdit != getComposingEnd();
++                notifyIfNeeded(textChanged, selectionChanged, composingChanged);
++            }
++            mBatchEditNestDepth--;
++        }
++
++        void setComposingRange(int start, int end) {
++            if (start < 0 || start >= end) {
++                BaseInputConnection.removeComposingSpans(this);
++            } else {
++                mDummyConnection.setComposingRegion(start, end);
++            }
++        }
++
++        void setEditingState(EditState state) {
++            beginBatchEdit();
++            replace(0, length(), state.text);
++            Selection.setSelection(this, state.selectionStart, state.selectionEnd);
++            setComposingRange(state.composingStart, state.composingEnd);
++            endBatchEdit();
+         }
+
+         @Override
+         public SpannableStringBuilder replace(int start, int end, CharSequence tb, int tbstart, int tbend) {
++            boolean textChanged = end - start != tbend - tbstart;
++            for (int i = 0; i < end - start && !textChanged; i++) {
++                textChanged |= charAt(start + i) != tb.charAt(tbstart + i);
++            }
++            int selectionStart = getSelectionStart();
++            int selectionEnd = getSelectionEnd();
++            int composingStart = getComposingStart();
++            int composingEnd = getComposingEnd();
++
+             super.replace(start, end, tb, tbstart, tbend);
+-            hideCursor();
+-            if (mInBatch == 0) {
+-                update();
+-            } else {
+-                mPending = true;
++            if (textChanged) {
++                hideCursor();
++            }
++
++            if (mBatchEditNestDepth > 0) {
++                return this;
+             }
++            boolean selectionChanged = getSelectionStart() != selectionStart || getSelectionEnd() != selectionEnd;
++            boolean composingChanged = getComposingStart() != composingStart || getComposingEnd() != composingEnd;
++            notifyIfNeeded(textChanged, selectionChanged, composingChanged);
+             return this;
+         }
+
+-        public void update() {
+-            mPending = false;
+-            mText = toString();
+-            mCursorPosition = Selection.getSelectionStart(this);
+-            mAnchorPosition = Selection.getSelectionEnd(this);
+-            int composingStart = BaseInputConnection.getComposingSpanStart(this);
+-            int composingEnd = BaseInputConnection.getComposingSpanEnd(this);
+-            mHasPreedit = composingStart != composingEnd;
+-            SlintAndroidJavaHelper.updateText(mText, mCursorPosition, mAnchorPosition, composingStart, composingEnd);
+-        }
+-
+-        public void updateSelection() {
+-            int cursorPosition = Selection.getSelectionStart(this);
+-            int anchorPosition = Selection.getSelectionEnd(this);
+-            int composingStart = BaseInputConnection.getComposingSpanStart(this);
+-            int composingEnd = BaseInputConnection.getComposingSpanEnd(this);
+-            boolean hasPreedit = composingStart != composingEnd;
+-            if (cursorPosition == mCursorPosition && anchorPosition == mAnchorPosition
+-                    && hasPreedit == mHasPreedit) {
+-                return;
++        private void notifyIfNeeded(boolean textChanged, boolean selectionChanged, boolean composingChanged) {
++            if (textChanged || selectionChanged || composingChanged) {
++                didChangeEditingState(this);
++            }
++        }
++
++        int getSelectionStart() {
++            return Selection.getSelectionStart(this);
++        }
++
++        int getSelectionEnd() {
++            return Selection.getSelectionEnd(this);
++        }
++
++        int getComposingStart() {
++            return BaseInputConnection.getComposingSpanStart(this);
++        }
++
++        int getComposingEnd() {
++            return BaseInputConnection.getComposingSpanEnd(this);
++        }
++    }
++
++    private class SlintInputConnection extends BaseInputConnection {
++        private final SlintEditable mConnectionEditable;
++        private final InputMethodManager mImm;
++        private ExtractedTextRequest mExtractRequest;
++        private boolean mMonitorCursorUpdate = false;
++        private CursorAnchorInfo.Builder mCursorAnchorInfoBuilder;
++        private final ExtractedText mExtractedText = new ExtractedText();
++        private int mBatchEditNestDepth = 0;
++        private boolean mClosed = false;
++
++        SlintInputConnection() {
++            super(SlintInputView.this, true);
++            mConnectionEditable = mEditable;
++            mImm = getContext().getSystemService(InputMethodManager.class);
++        }
++
++        // A restart can replace the connection even when the field and its text stay the same, and
++        // Android closes the old one then. After it has bound a keyboard, it also asks for one that
++        // it drops, so the newest isn't always in use.
++        private boolean isCurrent() {
++            if (!mHasClient || mClosed || mConnectionEditable != mEditable) {
++                return false;
++            }
++            // The keyboard calls the one in use, which has to report to it.
++            mInputConnection = this;
++            return true;
++        }
++
++        private ExtractedText getExtractedText(ExtractedTextRequest request) {
++            mExtractedText.startOffset = 0;
++            mExtractedText.partialStartOffset = -1;
++            mExtractedText.partialEndOffset = -1;
++            mExtractedText.selectionStart = mConnectionEditable.getSelectionStart();
++            mExtractedText.selectionEnd = mConnectionEditable.getSelectionEnd();
++            mExtractedText.text = request == null || (request.flags & GET_TEXT_WITH_STYLES) == 0
++                    ? mConnectionEditable.toString()
++                    : mConnectionEditable;
++            return mExtractedText;
++        }
++
++        private CursorAnchorInfo getCursorAnchorInfo() {
++            if (mCursorAnchorInfoBuilder == null) {
++                mCursorAnchorInfoBuilder = new CursorAnchorInfo.Builder();
++            } else {
++                mCursorAnchorInfoBuilder.reset();
+             }
+-            // finishComposingText() drops the composing span without a replace(), so the preedit
+-            // that Slint still shows is only cleared by a full update.
+-            if (mHasPreedit || hasPreedit) {
+-                update();
++            mCursorAnchorInfoBuilder.setSelectionRange(mConnectionEditable.getSelectionStart(),
++                    mConnectionEditable.getSelectionEnd());
++            int composingStart = mConnectionEditable.getComposingStart();
++            int composingEnd = mConnectionEditable.getComposingEnd();
++            if (composingStart >= 0 && composingEnd > composingStart) {
++                mCursorAnchorInfoBuilder.setComposingText(composingStart,
++                        mConnectionEditable.toString().subSequence(composingStart, composingEnd));
+             } else {
+-                mCursorPosition = cursorPosition;
+-                mAnchorPosition = anchorPosition;
+-                SlintAndroidJavaHelper.updateSelection(cursorPosition, anchorPosition);
++                mCursorAnchorInfoBuilder.setComposingText(-1, "");
++            }
++            return mCursorAnchorInfoBuilder.build();
++        }
++
++        @Override
++        public Editable getEditable() {
++            return isCurrent() ? mConnectionEditable : null;
++        }
++
++        @Override
++        public boolean beginBatchEdit() {
++            if (!isCurrent()) {
++                return false;
++            }
++            mConnectionEditable.beginBatchEdit();
++            mBatchEditNestDepth += 1;
++            return true;
++        }
++
++        @Override
++        public boolean endBatchEdit() {
++            if (mBatchEditNestDepth == 0) {
++                return false;
++            }
++            mBatchEditNestDepth -= 1;
++            mConnectionEditable.endBatchEdit();
++            return mBatchEditNestDepth > 0;
++        }
++
++        @Override
++        public boolean deleteSurroundingText(int beforeLength, int afterLength) {
++            if (mConnectionEditable.getSelectionStart() == -1) {
++                return true;
++            }
++            return super.deleteSurroundingText(beforeLength, afterLength);
++        }
++
++        @Override
++        public boolean setComposingText(CharSequence text, int newCursorPosition) {
++            if (!beginBatchEdit()) {
++                return false;
++            }
++            try {
++                return text.length() == 0
++                        ? super.commitText(text, newCursorPosition)
++                        : super.setComposingText(text, newCursorPosition);
++            } finally {
++                endBatchEdit();
++            }
++        }
++
++        // Returning null, as BaseInputConnection does, tells the input method that the editor can't
++        // provide its text, and some then turn off suggestions and gesture typing.
++        @Override
++        public ExtractedText getExtractedText(ExtractedTextRequest request, int flags) {
++            if (!isCurrent()) {
++                return null;
++            }
++            boolean textMonitor = (flags & GET_EXTRACTED_TEXT_MONITOR) != 0;
++            mExtractRequest = textMonitor ? request : null;
++            return getExtractedText(request);
++        }
++
++        @Override
++        public boolean requestCursorUpdates(int cursorUpdateMode) {
++            if (!isCurrent()) {
++                return false;
++            }
++            if ((cursorUpdateMode & CURSOR_UPDATE_IMMEDIATE) != 0) {
++                mImm.updateCursorAnchorInfo(SlintInputView.this, getCursorAnchorInfo());
++            }
++            mMonitorCursorUpdate = (cursorUpdateMode & CURSOR_UPDATE_MONITOR) != 0;
++            return true;
++        }
++
++        @Override
++        public void closeConnection() {
++            SlintInputConnection latest = mInputConnection;
++            // Ends the composition, like a call of the keyboard.
++            super.closeConnection();
++            for (; mBatchEditNestDepth > 0; mBatchEditNestDepth--) {
++                mConnectionEditable.endBatchEdit();
++            }
++            mClosed = true;
++            mInputConnection = latest == this ? null : latest;
++        }
++
++        @Override
++        public boolean setSelection(int start, int end) {
++            if (!beginBatchEdit()) {
++                return false;
++            }
++            try {
++                return super.setSelection(start, end);
++            } finally {
++                endBatchEdit();
++            }
++        }
++
++        // Through TextInput, like the floating menu, so that it applies its rules, such as not
++        // copying passwords.
++        @Override
++        public boolean performContextMenuAction(int id) {
++            if (!isCurrent()) {
++                return false;
++            }
++            int action;
++            if (id == android.R.id.cut) {
++                action = MENU_CUT;
++            } else if (id == android.R.id.copy) {
++                action = MENU_COPY;
++            } else if (id == android.R.id.paste) {
++                action = MENU_PASTE;
++            } else if (id == android.R.id.selectAll) {
++                action = MENU_SELECT_ALL;
++            } else {
++                return false;
++            }
++            SlintAndroidJavaHelper.popupMenuAction(action);
++            return true;
++        }
++
++        // InputMethodManager.updateSelection skips the update if nothing changed since the last call.
++        void didChangeEditingState() {
++            // A key can flush edits to Slint mid-batch. The keyboard must only see the final state.
++            if (mBatchEditNestDepth > 0) {
++                return;
++            }
++            mImm.updateSelection(SlintInputView.this, mConnectionEditable.getSelectionStart(),
++                    mConnectionEditable.getSelectionEnd(), mConnectionEditable.getComposingStart(),
++                    mConnectionEditable.getComposingEnd());
++            if (mExtractRequest != null) {
++                mImm.updateExtractedText(SlintInputView.this, mExtractRequest.token, getExtractedText(mExtractRequest));
++            }
++            if (mMonitorCursorUpdate) {
++                mImm.updateCursorAnchorInfo(SlintInputView.this, getCursorAnchorInfo());
+             }
+-            getContext().getSystemService(InputMethodManager.class).updateSelection(SlintInputView.this,
+-                    cursorPosition, anchorPosition, composingStart, composingEnd);
+         }
+     }
+
+@@ -224,79 +508,86 @@ class SlintInputView extends View {
+
+     @Override
+     public InputConnection onCreateInputConnection(EditorInfo outAttrs) {
++        if (!mHasClient) {
++            mInputConnection = null;
++            return null;
++        }
+         outAttrs.inputType = mInputType;
+         outAttrs.imeOptions = EditorInfo.IME_FLAG_NO_EXTRACT_UI;
+-        outAttrs.initialSelStart = mCursorPosition;
+-        outAttrs.initialSelEnd = mAnchorPosition;
+-        return new BaseInputConnection(this, true) {
+-            @Override
+-            public Editable getEditable() {
+-                return mEditable;
+-            }
+-
+-            @Override
+-            public boolean beginBatchEdit() {
+-                mInBatch += 1;
+-                return super.beginBatchEdit();
+-            }
++        mInputConnection = new SlintInputConnection();
++        outAttrs.initialSelStart = mEditable.getSelectionStart();
++        outAttrs.initialSelEnd = mEditable.getSelectionEnd();
++        return mInputConnection;
++    }
+
+-            @Override
+-            public boolean endBatchEdit() {
+-                mInBatch -= 1;
+-                if (mInBatch == 0) {
+-                    if (mPending) {
+-                        mEditable.update();
+-                    } else {
+-                        mEditable.updateSelection();
+-                    }
+-                }
+-                return super.endBatchEdit();
+-            }
++    void sendTextToSlint(EditState state, boolean textChanged) {
++        SlintAndroidJavaHelper.updateText(state.text, state.selectionEnd, state.selectionStart,
++                state.composingStart, state.composingEnd, textChanged);
++    }
+
+-            @Override
+-            public boolean setSelection(int start, int end) {
+-                boolean result = super.setSelection(start, end);
+-                if (mInBatch == 0) {
+-                    mEditable.updateSelection();
+-                }
+-                return result;
++    private void didChangeEditingState(SlintEditable editable) {
++        if (editable != mEditable || !mHasClient) {
++            return;
++        }
++        if (mLastKnownSlintState != null) {
++            String text = editable.toString();
++            boolean textChanged = !mLastKnownSlintState.text.equals(text);
++            if (textChanged || !mLastKnownSlintState.matchesRanges(editable)) {
++                mLastKnownSlintState = new EditState(text, editable.getSelectionStart(),
++                        editable.getSelectionEnd(), editable.getComposingStart(), editable.getComposingEnd());
++                sendTextToSlint(mLastKnownSlintState, textChanged);
+             }
+-        };
++        }
++        if (mInputConnection != null && mInputConnection.mConnectionEditable == editable) {
++            mInputConnection.didChangeEditingState();
++        }
+     }
+
+-    public void setText(String text, int cursorPosition, int anchorPosition, int preeditStart, int preeditEnd,
+-            int inputType) {
+-        boolean typeChanged = mInputType != inputType;
+-        boolean textChanged = !mText.equals(text);
+-        boolean selectionChanged = mCursorPosition != cursorPosition || mAnchorPosition != anchorPosition;
++    public void clearTextInputClient() {
++        mHasClient = false;
++        mLastKnownSlintState = null;
++        // Some keyboards cache the old state, so restart unless the keyboard is still showing.
++        WindowInsets insets = getRootWindowInsets();
++        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R || insets == null
++                || !insets.isVisible(WindowInsets.Type.ime())) {
++            getContext().getSystemService(InputMethodManager.class).restartInput(this);
++        }
++    }
+
+-        mText = text;
+-        mCursorPosition = cursorPosition;
+-        mAnchorPosition = anchorPosition;
+-        mHasPreedit = preeditStart != preeditEnd;
++    public void setTextInputClient(int inputType) {
+         mInputType = inputType;
++        // A read-only selection supplies the text menu, but never opens an input connection.
++        mHasClient = inputType != EditorInfo.TYPE_NULL;
++        mEditable = new SlintEditable();
++        mLastKnownSlintState = null;
++        mRestartInputPending = mHasClient;
++    }
+
+-        if (typeChanged) {
+-            mEditable = new SlintEditable();
+-            Selection.setSelection(mEditable, cursorPosition, anchorPosition);
++    public void setTextInputEditingState(EditState state) {
++        if (!mRestartInputPending && mLastKnownSlintState != null && mLastKnownSlintState.hasComposing()) {
++            // Input methods don't expect the editor to change the composition, and only reset their
++            // state on a restart.
++            mRestartInputPending = composingChanged(mLastKnownSlintState, state);
++        }
++        mLastKnownSlintState = state;
++        mEditable.setEditingState(state);
++        if (mRestartInputPending) {
+             getContext().getSystemService(InputMethodManager.class).restartInput(this);
+-        } else if (textChanged || selectionChanged) {
+-            mInBatch += 1;
+-            try {
+-                if (textChanged) {
+-                    mEditable.replace(0, mEditable.length(), text);
+-                }
+-                if (Selection.getSelectionStart(mEditable) != cursorPosition
+-                        || Selection.getSelectionEnd(mEditable) != anchorPosition) {
+-                    Selection.setSelection(mEditable, cursorPosition, anchorPosition);
+-                }
+-            } finally {
+-                mInBatch -= 1;
+-                mPending = false;
++            mRestartInputPending = false;
++        }
++    }
++
++    private static boolean composingChanged(EditState before, EditState after) {
++        int composingLength = before.composingEnd - before.composingStart;
++        if (composingLength != after.composingEnd - after.composingStart) {
++            return true;
++        }
++        for (int i = 0; i < composingLength; i++) {
++            if (before.text.charAt(i + before.composingStart) != after.text.charAt(i + after.composingStart)) {
++                return true;
+             }
+-            getContext().getSystemService(InputMethodManager.class)
+-                    .updateSelection(this, cursorPosition, anchorPosition, preeditStart, preeditEnd);
+         }
++        return false;
+     }
+
+     @Override
+@@ -604,9 +895,7 @@ public class SlintAndroidJavaHelper {
+     }
+
+     public static native void updateText(String text, int cursorPosition, int anchorPosition, int preeditStart,
+-            int preeditEnd);
+-
+-    public static native void updateSelection(int cursorPosition, int anchorPosition);
++            int preeditEnd, boolean textChanged);
+
+     public static native void setNightMode(int nightMode);
+
+@@ -624,11 +913,16 @@ public class SlintAndroidJavaHelper {
+
+     public void set_imm_data(String text, int cursorPosition, int anchorPosition, int preeditStart, int preeditEnd,
+             int curX, int curY, int anchorX, int anchorY, int cursorHeight, int inputType,
+-            boolean showCursorHandles) {
++            boolean showCursorHandles, boolean newClient, boolean updateEditingState) {
+         mActivity.runOnUiThread(() -> {
+-            int selStart = Math.min(cursorPosition, anchorPosition);
+-            int selEnd = Math.max(cursorPosition, anchorPosition);
+-            mInputView.setText(text, selStart, selEnd, preeditStart, preeditEnd, inputType);
++            if (newClient) {
++                mInputView.setTextInputClient(inputType);
++            }
++            if (updateEditingState) {
++                // Android's selection start is the anchor, and its end is the cursor.
++                mInputView.setTextInputEditingState(
++                        new SlintInputView.EditState(text, anchorPosition, cursorPosition, preeditStart, preeditEnd));
++            }
+             int numHandles = 0;
+             if (showCursorHandles) {
+                 numHandles = cursorPosition == anchorPosition ? 1 : 2;
+@@ -734,6 +1028,10 @@ public class SlintAndroidJavaHelper {
+         mActivity.runOnUiThread(mInputView::finishActionMenu);
+     }
+
++    public void clear_text_input_client() {
++        mActivity.runOnUiThread(mInputView::clearTextInputClient);
++    }
++
+     public String get_clipboard() {
+         FutureTask<String> future = new FutureTask<>(() -> {
+             ClipData clip = mActivity.getSystemService(ClipboardManager.class).getPrimaryClip();
+diff --git a/crates/i-slint-backend-android-activity/javahelper.rs b/crates/i-slint-backend-android-activity/javahelper.rs
+index 685f02d5df..a783d23e03 100644
+--- a/crates/i-slint-backend-android-activity/javahelper.rs
++++ b/crates/i-slint-backend-android-activity/javahelper.rs
+@@ -8,15 +8,13 @@
+ )]
+
+ use super::*;
+-use i_slint_common::unicode_utils::{
+-    byte_offset_to_utf16_offset, utf16_offset_to_byte_offset_clamped,
+-};
++use crate::ime::ImeEditState;
++use i_slint_common::unicode_utils::byte_offset_to_utf16_offset;
+ use i_slint_core::MotionPreference;
+ use i_slint_core::SharedString;
+ use i_slint_core::animations::Instant;
+ use i_slint_core::api::{PhysicalPosition, PhysicalSize};
+ use i_slint_core::graphics::{Color, euclid};
+-use i_slint_core::input::{InternalKeyEvent, KeyEvent, KeyEventType};
+ use i_slint_core::item_rendering::HasFont;
+ use i_slint_core::items::{CapitalizationMode, ColorScheme, InputType};
+ use i_slint_core::lengths::{LogicalLength, PhysicalEdges};
+@@ -111,7 +109,9 @@ bind_java_type! {
+                 anchor_y: jint,
+                 cursor_height: jint,
+                 input_type: jint,
+-                show_cursor_handles: jboolean
++                show_cursor_handles: jboolean,
++                new_client: jboolean,
++                update_editing_state: jboolean
+             ),
+         },
+         fn set_light_system_bars {
+@@ -122,6 +122,10 @@ bind_java_type! {
+             name = "show_action_menu",
+             sig = (),
+         },
++        fn clear_text_input_client {
++            name = "clear_text_input_client",
++            sig = (),
++        },
+         fn hide_action_menu {
+             name = "hide_action_menu",
+             sig = (),
+@@ -180,14 +184,11 @@ bind_java_type! {
+                     cursor_position: jint,
+                     anchor_position: jint,
+                     preedit_start: jint,
+-                    preedit_end: jint
++                    preedit_end: jint,
++                    text_changed: jboolean
+             ) -> (),
+             fn = callback_update_text,
+         },
+-        pub static fn update_selection {
+-            sig = (cursor_position: jint, anchor_position: jint) -> (),
+-            fn = callback_update_selection,
+-        },
+     },
+ }
+
+@@ -337,6 +338,8 @@ pub struct JavaHelper(
+     jni::refs::Global<SlintAndroidJavaHelper<'static>>,
+     AndroidApp,
+     std::cell::OnceCell<i64>,
++    /// The editing state as last sent to or received from the Java side.
++    std::cell::RefCell<Option<ImeEditState>>,
+ );
+
+ fn get_helper_class_loader(
+@@ -434,7 +437,7 @@ impl JavaHelper {
+         Duration::from_nanos(event_nanos.saturating_add(*offset).max(0) as u64).into()
+     }
+     pub fn new(app: &AndroidApp) -> Result<Self, jni::errors::Error> {
+-        Ok(Self(load_java_helper(app)?, app.clone(), Default::default()))
++        Ok(Self(load_java_helper(app)?, app.clone(), Default::default(), Default::default()))
+     }
+
+     fn with_jni_env<R>(
+@@ -462,6 +465,7 @@ impl JavaHelper {
+         data: &i_slint_core::window::InputMethodProperties,
+         scale_factor: f32,
+         show_cursor_handles: bool,
++        new_client: bool,
+     ) -> Result<(), jni::errors::Error> {
+         self.with_jni_env(|env, helper| {
+             let mut text = data.text.to_string();
+@@ -478,7 +482,33 @@ impl JavaHelper {
+                 }
+             }
+
+-            let to_utf16 = |x| byte_offset_to_utf16_offset(&text, x as usize);
++            let to_utf16 = |x| byte_offset_to_utf16_offset(&text, x as usize) as i32;
++            let mut last_known = self.3.borrow_mut();
++            // Slint doesn't track the composition, which input methods keep in the text, so their
++            // composing region is kept until the text changes.
++            let composing = if !data.preedit_text.is_empty() {
++                (
++                    to_utf16(data.preedit_offset),
++                    to_utf16(data.preedit_offset + data.preedit_text.len()),
++                )
++            } else {
++                last_known
++                    .as_ref()
++                    .filter(|known| !new_client && known.text == text)
++                    .map_or((-1, -1), |known| known.composing)
++            };
++            let state = ImeEditState::new(
++                text.clone(),
++                to_utf16(cursor_position),
++                to_utf16(anchor_position),
++                composing.0,
++                composing.1,
++            );
++            let update_editing_state = new_client || last_known.as_ref() != Some(&state);
++            if update_editing_state {
++                *last_known = Some(state.clone());
++            }
++            drop(last_known);
+             let text = JString::new(env, text.as_str())?;
+
+             let input_type = match data.input_type {
+@@ -571,10 +601,10 @@ impl JavaHelper {
+             helper.set_imm_data(
+                 env,
+                 &text,
+-                to_utf16(cursor_position) as i32,
+-                to_utf16(anchor_position) as i32,
+-                to_utf16(data.preedit_offset) as i32,
+-                to_utf16(data.preedit_offset + data.preedit_text.len()) as i32,
++                state.cursor,
++                state.anchor,
++                state.composing.0,
++                state.composing.1,
+                 cur_x,
+                 cur_y,
+                 anchor_x,
+@@ -582,6 +612,8 @@ impl JavaHelper {
+                 cursor_height,
+                 input_type,
+                 show_cursor_handles,
++                new_client,
++                update_editing_state,
+             )?;
+
+             Ok(())
+@@ -679,6 +711,12 @@ impl JavaHelper {
+         self.with_jni_env(|env, helper| helper.defer_action_menu(env, deferred))
+     }
+
++    /// Disconnects the input method from the text input that lost focus.
++    pub fn clear_text_input_client(&self) -> Result<(), jni::errors::Error> {
++        self.3.take();
++        self.with_jni_env(|env, helper| helper.clear_text_input_client(env))
++    }
++
+     pub fn set_clipboard(&self, text: &str) -> Result<(), jni::errors::Error> {
+         self.with_jni_env(|env, helper| {
+             let text = JString::new(env, text)?;
+@@ -710,89 +748,29 @@ fn callback_update_text<'local>(
+     anchor_position: jint,
+     preedit_start: jint,
+     preedit_end: jint,
++    text_changed: bool,
+ ) -> Result<(), jni::errors::Error> {
+-    let java_str = text.to_string();
+-    let decoded: std::borrow::Cow<str> = (&java_str).into();
+-    let text = SharedString::from(decoded.as_ref());
+-
+-    let cursor_position = utf16_offset_to_byte_offset_clamped(&text, cursor_position as usize);
+-    let anchor_position = utf16_offset_to_byte_offset_clamped(&text, anchor_position as usize);
+-    let preedit_start = utf16_offset_to_byte_offset_clamped(&text, preedit_start as usize);
+-    let preedit_end = utf16_offset_to_byte_offset_clamped(&text, preedit_end as usize);
++    let remote_state = ImeEditState::new(
++        text.to_string(),
++        cursor_position,
++        anchor_position,
++        preedit_start,
++        preedit_end,
++    );
+
+     i_slint_core::api::invoke_from_event_loop(move || {
+         if let Some(adaptor) = CURRENT_WINDOW.with_borrow(|x| x.upgrade()) {
+-            adaptor.show_cursor_handles.set(false);
+-            let event = if preedit_start != preedit_end {
+-                let adjust = |pos| {
+-                    if pos <= preedit_start {
+-                        pos
+-                    } else if pos >= preedit_end {
+-                        preedit_start + (pos - preedit_end)
+-                    } else {
+-                        preedit_start
+-                    }
+-                } as i32;
+-                let mut key_event = KeyEvent::default();
+-                key_event.text =
+-                    i_slint_core::format!("{}{}", &text[..preedit_start], &text[preedit_end..]);
+-
+-                InternalKeyEvent {
+-                    event_type: KeyEventType::UpdateComposition,
+-                    preedit_text: text[preedit_start..preedit_end].into(),
+-                    preedit_selection: Some(0..(preedit_end - preedit_start) as i32),
+-                    replacement_range: Some(i32::MIN..i32::MAX),
+-                    cursor_position: Some(adjust(cursor_position)),
+-                    anchor_position: Some(adjust(anchor_position)),
+-                    key_event,
+-                    ..Default::default()
+-                }
+-            } else {
+-                let mut key_event = KeyEvent::default();
+-                key_event.text = text;
+-
+-                InternalKeyEvent {
+-                    event_type: KeyEventType::CommitComposition,
+-                    replacement_range: Some(i32::MIN..i32::MAX),
+-                    cursor_position: Some(cursor_position as _),
+-                    anchor_position: Some(anchor_position as _),
+-                    key_event,
+-                    ..Default::default()
+-                }
+-            };
+-            adaptor.window.dispatch_event(i_slint_core::platform::WindowEvent::internal(event));
+-        }
+-    })
+-    .unwrap();
+-    Ok(())
+-}
+-
+-fn callback_update_selection<'local>(
+-    _env: &mut Env<'local>,
+-    _class: JClass<'local>,
+-    cursor_position: jint,
+-    anchor_position: jint,
+-) -> Result<(), jni::errors::Error> {
+-    i_slint_core::api::invoke_from_event_loop(move || {
+-        if let Some(adaptor) = CURRENT_WINDOW.with_borrow(|x| x.upgrade()) {
+-            adaptor.show_cursor_handles.set(false);
+-            if let Some(focus_item) = i_slint_core::window::WindowInner::from_pub(&adaptor.window)
+-                .focus_item
+-                .borrow()
+-                .upgrade()
+-                && let Some(text_input) = focus_item.downcast::<i_slint_core::items::TextInput>()
+-            {
+-                let text_input = text_input.as_pin_ref();
+-                let text = text_input.text();
+-                let to_byte_offset =
+-                    |pos: jint| utf16_offset_to_byte_offset_clamped(&text, pos as usize) as i32;
+-                text_input.set_selection_offsets(
+-                    &(adaptor.clone() as Rc<dyn WindowAdapter>),
+-                    &focus_item,
+-                    to_byte_offset(anchor_position),
+-                    to_byte_offset(cursor_position),
+-                );
++            // Input methods also move the composing region when the user taps or selects, which
++            // mustn't hide the handles.
++            let previous = adaptor.java_helper.3.replace(Some(remote_state.clone()));
++            if previous.is_none_or(|previous| {
++                (&previous.text, previous.cursor, previous.anchor)
++                    != (&remote_state.text, remote_state.cursor, remote_state.anchor)
++            }) {
++                adaptor.show_cursor_handles.set(false);
+             }
++
++            remote_state.apply(&adaptor.window, text_changed);
+         }
+     })
+     .unwrap();
+@@ -922,9 +900,9 @@ fn callback_popup_menu_action<'local>(
+                     let text_input = text_input.as_pin_ref();
+                     let adaptor = adaptor.clone() as Rc<dyn WindowAdapter>;
+                     match id {
+-                        0 => text_input.cut(&adaptor, &focus_item),
++                        0 if !text_input.read_only() => text_input.cut(&adaptor, &focus_item),
+                         1 => text_input.copy(&adaptor),
+-                        2 => text_input.paste(&adaptor, &focus_item),
++                        2 if !text_input.read_only() => text_input.paste(&adaptor, &focus_item),
+                         3 => text_input.select_all(&adaptor, &focus_item),
+                         _ => (),
+                     }
+diff --git a/crates/i-slint-backend-android-activity/lib.rs b/crates/i-slint-backend-android-activity/lib.rs
+index 06df1f3628..78e1ae49db 100644
+--- a/crates/i-slint-backend-android-activity/lib.rs
++++ b/crates/i-slint-backend-android-activity/lib.rs
+@@ -9,8 +9,9 @@
+ #![cfg_attr(slint_nightly_test, feature(non_exhaustive_omitted_patterns_lint))]
+ #![cfg_attr(slint_nightly_test, warn(non_exhaustive_omitted_patterns))]
+
+ mod androidwindowadapter;
++mod ime;
+ mod javahelper;
+ mod vsync;
+
+ #[cfg(all(not(feature = "aa-06"), feature = "aa-05"))]

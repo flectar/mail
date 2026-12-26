@@ -1,0 +1,8 @@
+// A message and the calendar (src/event_from_message.rs): "Create event…"
+// in the open message's menu opens the calendar's editor in the main window
+// with what the message says, and an event made so opens the message again.
+export global MessageEvent {
+    callback create();
+    // Show the email an event's mid: address (RFC 2392) names.
+    callback open(string);
+}

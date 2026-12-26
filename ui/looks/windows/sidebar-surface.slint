@@ -1,0 +1,11 @@
+// What a sidebar's pane looks like in the Windows look (docs/design-system.md,
+// Looks): a flat ground from the window's top to its bottom, in the
+// `background` the workspace gives it. Whoever uses it puts the sidebar in.
+export component SidebarSurface inherits Rectangle {
+    // A phone's drawer is flat in every look.
+    in property <bool> flat;
+    // The pane is a workspace's own sidebar, which folds away.
+    in property <bool> foldable;
+
+    @children
+}

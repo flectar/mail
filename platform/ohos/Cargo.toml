@@ -1,0 +1,66 @@
+# OpenHarmony platform workspace.
+#
+# This mirrors the layout of `platform/android`: a separate cargo workspace that
+# builds the OHOS shell artifacts (a cdylib loaded by the ArkTS hap) on top of
+# the shared `flectar-mail` library. It is NOT part of the root workspace.
+[workspace]
+members = ["backend", "demo", "mail"]
+resolver = "3"
+
+[workspace.dependencies]
+slint = { version = "=1.19.1", default-features = false, features = [
+    "std",
+    "renderer-software",
+    # Slint requires a matching forward-compatibility feature at compile time.
+    "compat-1-18",
+    # The backend registers system fonts into Slint's shared fontique
+    # collection (the OHOS font fallback for CJK text).
+    "unstable-fontique-012",
+    # Experimental GPU path: the femtovg renderer on wgpu 30 (EGL/GLES on
+    # OHOS). Attempted by default at runtime with an automatic fallback to the
+    # software renderer (disable the attempt with FLECTAR_OHOS_SOFTWARE=1).
+    "renderer-femtovg-wgpu",
+    "unstable-wgpu-30",
+] }
+
+# OpenHarmony is `target_os = "linux"` without Fontconfig. fontique's published
+# `fontconfig-dlopen` feature tolerates the missing library and leaves the
+# system backend empty; the backend registers `/system/fonts` explicitly.
+#
+# The patches mirror the root workspace: the application code depends on APIs
+# from the patched copies, which the crates.io releases do not carry. Patches
+# are workspace-local, so the nested workspace must repeat them.
+[patch.crates-io]
+blitz-dom = { path = "../../crates/blitz-dom" }
+blitz-paint = { path = "../../crates/blitz-paint" }
+# Shape mixed-direction drafts one paragraph at a time. See patches/cosmic-text/README.md.
+cosmic-text = { path = "../../crates/cosmic-text" }
+# winit 0.30 doesn't report files dropped on a Wayland window, so they come
+# through the clipboard's data device, as patches/slint-winit/README.md and
+# patches/smithay-clipboard/README.md explain.
+i-slint-backend-winit = { path = "../../crates/i-slint-backend-winit" }
+# winit 0.30 on macOS keeps the accent menu of a held key closed; see
+# patches/winit/README.md.
+winit = { path = "../../crates/winit" }
+smithay-clipboard = { path = "../../crates/smithay-clipboard" }
+# Slint 1.19's software renderer cuts the edges of scaled pictures; see
+# patches/slint-renderer-software/README.md.
+i-slint-renderer-software = { path = "../../crates/i-slint-renderer-software" }
+# Slint 1.19 stops a fling when the system asks for less motion, so lists
+# stop dead where the finger lifts; see patches/slint-core/README.md.
+i-slint-core = { path = "../../crates/i-slint-core" }
+# The code Slint 1.19 generates carries 1.8 MiB of pointers that each start
+# relocates into private memory; see patches/slint-compiler/README.md.
+i-slint-compiler = { path = "../../crates/i-slint-compiler" }
+slint = { path = "../../crates/slint" }
+vtable = { path = "../../crates/vtable" }
+# Fontique 0.12 slants italics from a font's `slnt` axis the wrong way, so
+# variable fonts without an italic face, such as the bundled Google Sans Flex,
+# stay upright; see patches/fontique/README.md.
+fontique = { path = "../../crates/fontique" }
+# Vello drops Calibri's letters on the GPU; see patches/vello/README.md.
+vello = { path = "../../crates/vello" }
+# jmap-client makes its own HTTP clients, which can't take the app's proxy and
+# TLS settings; see patches/jmap-client/README.md.
+jmap-client = { path = "../../crates/jmap-client" }
+web_atoms = { path = "../../crates/web_atoms" }

@@ -1,0 +1,46 @@
+name: Emoji on Linux
+on:
+  push:
+    branches: [ci/color-emoji-linux]
+permissions:
+  contents: read
+jobs:
+  linux:
+    name: Emoji on Linux
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with: {persist-credentials: false}
+      - run: |
+          sudo rm -f /etc/apt/sources.list.d/microsoft-prod.list; sudo apt-get update -q
+          sudo apt-get install -qy build-essential libdbus-1-dev libfontconfig1-dev libx11-dev libx11-xcb-dev libxcb-shape0-dev libxcb-xfixes0-dev libxcursor-dev libxkbcommon-dev libxkbcommon-x11-dev pkg-config xvfb openbox xdotool x11-xserver-utils imagemagick dbus-x11 gnome-keyring libsecret-tools fonts-dejavu fonts-noto-color-emoji python3-pil
+      - uses: dtolnay/rust-toolchain@4360b52568e2003a75bf9bc1d59f33a8e3fc893c # stable
+        with: {toolchain: stable}
+      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2
+        with: {key: native-linux-x64, save-if: false}
+      - run: ./scripts/ci-swap.sh on
+      - run: ./scripts/ci-build-scope.sh cargo rustc --locked --release --no-default-features --features remote-content,gpu-renderer --bin flectar-mail -- -C linker=scripts/link-in-order.py
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: always()
+        with: {name: apps, path: target/release/flectar-mail, retention-days: 5}
+      - name: Photograph
+        shell: bash
+        timeout-minutes: 15
+        env: {GH_TOKEN: '${{ github.token }}'}
+        run: |
+          mkdir -p results beta; gh release download v0.1.0-beta.2 --repo "$GITHUB_REPOSITORY" --pattern '*-linux-x64.deb' --pattern SHA256SUMS --dir beta
+          (cd beta; grep 'linux-x64.deb' SHA256SUMS | sha256sum -c -; dpkg -x ./*.deb root)
+          before=$(find beta/root -type f -name flectar-mail -perm -u+x | head -1)
+          fc-match -s sans-serif | head -5 | tee results/fonts.txt
+          cat > session.sh <<S
+          set -eu
+          echo -n demo | gnome-keyring-daemon --unlock --components=secrets >/dev/null
+          openbox & sleep 2
+          export WINIT_X11_SCALE_FACTOR=2
+          /usr/bin/python3 -u .probe/shoot.py results linux "before=$before" "after=target/release/flectar-mail"
+          S
+          xvfb-run -a -s "-screen 0 2880x1920x24" dbus-run-session -- bash session.sh 2>&1 | tee results/log.txt; exit ${PIPESTATUS[0]}
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: always()
+        with: {name: emoji-linux, path: results, retention-days: 5}

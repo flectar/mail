@@ -1,0 +1,15 @@
+diff --git a/crates/winit/Cargo.toml b/crates/winit/Cargo.toml
+index 4bfded8a..d7021b0a 100644
+--- a/crates/winit/Cargo.toml
++++ b/crates/winit/Cargo.toml
+@@ -67,6 +67,10 @@ rustdoc-args = [
+     "docsrs",
+ ]
+ 
++# Declared upstream but imported only by the build script (cfg_aliases) or not at all.
++[package.metadata.cargo-machete]
++ignored = ["cfg_aliases", "ndk", "wayland-backend", "wayland-protocols"]
++
+ [features]
+ android-game-activity = ["android-activity/game-activity"]
+ android-native-activity = ["android-activity/native-activity"]

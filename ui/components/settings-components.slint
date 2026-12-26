@@ -1,0 +1,974 @@
+import { HorizontalBox, StyleMetrics, VerticalBox } from "std-widgets.slint";
+import { AppTheme, ControlMetrics, LayoutMetrics, MailIconPalette, SettingsMetrics, SidebarMetrics } from "../design-system.slint";
+import { MailboxWords } from "../mailbox-words.slint";
+import { MailboxRole, SidebarViewChoice, SidebarVisibility } from "../models.slint";
+import { SidebarViewsUi } from "../sidebar-views.slint";
+import { Select } from "select.slint";
+import { IconButton, LineEdit } from "controls.slint";
+import { FocusVisibleScope } from "focus-visible-scope.slint";
+import { TypeScale } from "../typography.slint";
+import { SidebarRowSurface, SidebarStyle } from "sidebar-row.slint";
+import { KbdShortcut, KeyboardKeys } from "kbd.slint";
+import { CardSurface, Icons, PressSurface } from "../look.slint";
+import { SettingsSwitch } from "../look-parts.slint";
+import { Shortcut, Shortcuts } from "../shortcuts.slint";
+
+// A Settings page in the Settings sidebar: a sidebar row with SidebarItem's
+// measures, colors and states, without a mail folder's menu and drop target.
+export component SettingsNavItem inherits SidebarRowSurface {
+    in property <string> text;
+    in property <image> icon;
+    in property <bool> selected: false;
+    in property <color> accent;
+    in property <color> accent-soft;
+    in property <color> body-text;
+    in property <color> muted-text;
+    in property <color> icon-color: root.selected ? root.accent : root.muted-text;
+    // A phone's drawer gets rows a finger can hit.
+    in property <bool> touch: false;
+    callback clicked;
+
+    height: root.touch ? LayoutMetrics.touch-target : SidebarStyle.row-height;
+    active-background: root.accent-soft;
+    hovered: nav-hit.has-hover;
+    pressed: nav-hit.pressed;
+    press-x: nav-hit.pressed-x;
+    press-y: nav-hit.pressed-y;
+    active: root.selected;
+    on-accent: SettingsMetrics.accent-selection;
+
+    Image {
+        x: SidebarStyle.icon-left;
+        y: (parent.height - self.height) / 2;
+        width: SidebarStyle.icon-size;
+        height: SidebarStyle.icon-size;
+        source: root.icon;
+        colorize: SettingsMetrics.accent-selection && root.selected ? SettingsMetrics.selected-ink
+            : SidebarMetrics.icons-tinted ? SidebarMetrics.icon-tint : root.icon-color;
+        image-fit: contain;
+        accessible-role: none;
+    }
+    Text {
+        x: SidebarStyle.icon-left + SidebarStyle.label-offset;
+        width: max(0px, parent.width - self.x - 6px);
+        height: parent.height;
+        text: root.text;
+        color: SettingsMetrics.accent-selection && root.selected ? SettingsMetrics.selected-ink : root.body-text;
+        font-size: SidebarStyle.label-size;
+        font-weight: root.selected ? SidebarMetrics.selected-label-weight : SidebarStyle.normal-weight;
+        vertical-alignment: center;
+        overflow: elide;
+    }
+    nav-hit := TouchArea {
+        accessible-role: button;
+        accessible-label: root.text;
+        accessible-checked: root.selected;
+        accessible-action-default => { root.clicked(); }
+        clicked => { root.clicked(); }
+        mouse-cursor: ControlMetrics.press-cursor;
+    }
+}
+
+export component SettingsCard inherits CardSurface {
+    in property <string> title;
+    in property <string> description;
+    in property <color> surface;
+    in property <color> card-border-color;
+    in property <color> heading;
+    in property <color> secondary-text;
+    // Where content placed below the header starts. Larger platform fonts
+    // make the header taller than its 58px design, so callers offset from it.
+    out property <length> content-y: description-text.y + description-text.height;
+
+    fill: root.surface;
+    edge: root.card-border-color;
+    border-radius: LayoutMetrics.container-radius;
+
+    title-text := Text {
+        x: 20px;
+        y: 17px;
+        width: parent.width - 40px;
+        height: max(20px, self.preferred-height);
+        text: root.title;
+        color: SettingsMetrics.accent-headings ? AppTheme.accent-text : root.heading;
+        font-size: TypeScale.subtitle;
+        font-weight: SettingsMetrics.card-title-weight;
+        letter-spacing: SettingsMetrics.card-title-tracking;
+        vertical-alignment: center;
+        overflow: elide;
+    }
+    description-text := Text {
+        x: 20px;
+        y: title-text.y + title-text.height + 4px;
+        width: parent.width - 40px;
+        height: max(17px, self.preferred-height);
+        text: root.description;
+        color: root.secondary-text;
+        font-size: TypeScale.caption;
+        vertical-alignment: center;
+        overflow: elide;
+    }
+}
+
+// Shared preference row for boolean appearance and behavior settings. Keeping
+// the label, description, touch target, and spacing here prevents individual
+// settings cards from slowly drifting apart.
+export component SettingsSwitchRow inherits Rectangle {
+    in property <bool> compact: false;
+    in property <length> compact-title-height: 17px;
+    in property <length> compact-description-height: 34px;
+    in property <length> desktop-height: 48px;
+    in property <string> title;
+    in property <string> description;
+    // Bound with `<=>`, the switch keeps showing the value when it changes elsewhere, such as
+    // when another account's settings load.
+    in-out property <bool> checked: false;
+    in property <bool> enabled: true;
+    in property <color> title-color;
+    in property <color> description-color;
+    // Lowers the switch, as onto the title's line where select rows put
+    // their selects.
+    in property <length> control-shift: 0px;
+    callback toggled(bool);
+
+    // Both texts grow past their designed heights with larger platform fonts.
+    height: root.compact
+        ? 27px + title-text.height + description-text.height
+        : root.desktop-height + title-text.height + description-text.height - 34px;
+    opacity: root.enabled ? 1 : 0.5;
+
+    HorizontalBox {
+        // Where a look lines the rows up with their card's heading, the
+        // card's own padding is the room at their sides.
+        padding-left: SettingsMetrics.flush-rows && !root.compact ? 0px : StyleMetrics.layout-padding;
+        padding-right: SettingsMetrics.flush-rows && !root.compact ? 0px : StyleMetrics.layout-padding;
+        spacing: 16px;
+        VerticalBox {
+            horizontal-stretch: 1;
+            min-width: 0px;
+            padding-left: SettingsMetrics.flush-rows && !root.compact ? 0px : StyleMetrics.layout-padding;
+            spacing: 2px;
+            title-text := Text {
+                height: max(root.compact ? root.compact-title-height : 17px, self.preferred-height);
+                text: root.title;
+                color: root.title-color;
+                font-size: SettingsMetrics.large-row-titles ? TypeScale.body-large : TypeScale.body;
+                font-weight: SettingsMetrics.row-title-weight;
+                wrap: root.compact ? word-wrap : no-wrap;
+                overflow: root.compact ? clip : elide;
+            }
+            description-text := Text {
+                height: max(root.compact ? root.compact-description-height : 17px, self.preferred-height);
+                text: root.description;
+                color: root.description-color;
+                font-size: TypeScale.caption;
+                wrap: word-wrap;
+            }
+        }
+        VerticalLayout {
+            // A look may lower the switch, unless the row already does or
+            // is a phone's.
+            padding-top: SettingsMetrics.switch-drop > 0px && !root.compact && root.control-shift == 0px
+                ? SettingsMetrics.switch-drop : root.control-shift;
+            alignment: start;
+            SettingsSwitch {
+                checked <=> root.checked;
+                enabled: root.enabled;
+                control-label: root.title;
+                toggled => { root.toggled(self.checked); }
+            }
+        }
+    }
+}
+
+// The settings rows' select, with their choices and the chosen one's index.
+export component SettingsSelect inherits Select {
+    in property <[string]> choices;
+    in-out property <int> selected-index: 0;
+    callback selection-changed(int, string);
+
+    model: root.choices;
+    current-index <=> root.selected-index;
+    min-width: 180px;
+
+    selected(value) => {
+        root.selection-changed(root.selected-index, value);
+    }
+}
+
+// A built-in mailbox in the Sidebar card (#665): its icon and name, and
+// when the sidebar shows it.
+export component SettingsSidebarViewRow inherits Rectangle {
+    in property <SidebarViewChoice> view;
+    in property <bool> compact: false;
+    // Mailbox icons in one neutral color, as the sidebar shows them.
+    in property <bool> monochrome: false;
+    in property <color> title-color;
+    in property <color> neutral-icon-color;
+
+    pure function index-of(view: SidebarViewChoice) -> int {
+        return view.visibility == SidebarVisibility.always ? 0
+            : view.visibility == SidebarVisibility.if-not-empty ? 1
+            : view.offers_if_not_empty ? 2 : 1;
+    }
+
+    // The select follows the choice made in a row's menu, or on another
+    // device, while Settings shows it.
+    changed view => { select.selected-index = root.index-of(root.view); }
+
+    height: LayoutMetrics.touch-target + 4px;
+    vertical-stretch: 0;
+
+    // In line with the other cards' rows, whose titles sit in two boxes
+    // and selects in one, or in one box on a phone.
+    HorizontalLayout {
+        padding-left: SettingsMetrics.flush-rows && !root.compact ? 0px : (root.compact ? 1 : 2) * StyleMetrics.layout-padding;
+        padding-right: SettingsMetrics.flush-rows && !root.compact ? 0px : StyleMetrics.layout-padding;
+        spacing: 12px;
+        Image {
+            width: 18px;
+            source: root.view.role == MailboxRole.starred ? (SidebarMetrics.plain-icons ? Icons.star : Icons.star-filled)
+                : root.view.role == MailboxRole.snoozed ? Icons.alarm-clock-filled
+                : root.view.role == MailboxRole.sent ? Icons.paper-airplane-filled
+                : root.view.role == MailboxRole.scheduled ? Icons.clock-filled
+                : root.view.role == MailboxRole.archive ? Icons.archive-filled
+                : root.view.role == MailboxRole.spam ? Icons.alert-filled
+                : root.view.role == MailboxRole.trash ? Icons.trash-filled
+                : Icons.draft-filled;
+            colorize: SidebarMetrics.plain-icons ? root.title-color
+                : root.monochrome ? root.neutral-icon-color
+                : root.view.role == MailboxRole.starred ? MailIconPalette.starred
+                : root.view.role == MailboxRole.snoozed ? MailIconPalette.snoozed
+                : root.view.role == MailboxRole.sent ? MailIconPalette.sent
+                : root.view.role == MailboxRole.scheduled ? MailIconPalette.scheduled
+                : root.view.role == MailboxRole.archive ? MailIconPalette.archive
+                : root.view.role == MailboxRole.spam ? MailIconPalette.spam
+                : root.view.role == MailboxRole.trash ? MailIconPalette.trash
+                : MailIconPalette.drafts;
+            image-fit: contain;
+            accessible-role: none;
+        }
+        Text {
+            horizontal-stretch: 1;
+            min-width: 0px;
+            text: MailboxWords.name(root.view.role);
+            color: root.title-color;
+            font-size: TypeScale.body;
+            vertical-alignment: center;
+            overflow: elide;
+            accessible-role: none;
+        }
+        VerticalLayout {
+            alignment: center;
+            select := SettingsSelect {
+                // Room for the name beside it on a phone.
+                min-width: root.compact ? 150px : 210px;
+                max-width: self.min-width;
+                compact: root.compact;
+                accessible-label: MailboxWords.name(root.view.role);
+                choices: root.view.offers_if_not_empty
+                    ? [@tr("Always"), @tr("If not empty"), @tr("Under More")]
+                    : [@tr("Always"), @tr("Under More")];
+                selected-index: root.index-of(root.view);
+                selection-changed(index, value) => {
+                    SidebarViewsUi.choose(
+                        root.view.role,
+                        index == 0 ? SidebarVisibility.always
+                            : index == 1 && root.view.offers_if_not_empty ? SidebarVisibility.if-not-empty
+                            : SidebarVisibility.under-more,
+                    );
+                }
+            }
+        }
+    }
+}
+
+export component SettingsSelectRow inherits Rectangle {
+    in property <bool> compact: false;
+    in property <length> compact-description-height: 34px;
+    in property <string> title;
+    in property <string> description;
+    in property <[string]> choices;
+    in-out property <int> selected-index: 0;
+    in property <color> title-color;
+    in property <color> description-color;
+    callback selected(int, string);
+
+    // Desktop: the texts overhang the box padding by design. Compact: two 8px
+    // insets, two 7px gaps and the 36px selector around the stacked texts.
+    // Both layouts stay instantiated so the row can measure its texts.
+    height: root.compact
+        ? 66px + compact-title.height + compact-description.height
+        : 23px + desktop-title.height + desktop-description.height;
+    vertical-stretch: 0;
+
+    HorizontalBox {
+        visible: !root.compact;
+        padding-left: SettingsMetrics.flush-rows ? 0px : StyleMetrics.layout-padding;
+        padding-right: SettingsMetrics.flush-rows ? 0px : StyleMetrics.layout-padding;
+        spacing: 20px;
+        // A description longer than the room beside the selector wraps, as
+        // switch rows' do, rather than losing its end; translations run long.
+        VerticalBox {
+            horizontal-stretch: 1;
+            min-width: 0px;
+            padding-left: SettingsMetrics.flush-rows ? 0px : StyleMetrics.layout-padding;
+            spacing: 2px;
+            desktop-title := Text {
+                height: max(18px, self.preferred-height);
+                text: root.title;
+                color: root.title-color;
+                font-size: SettingsMetrics.large-row-titles ? TypeScale.body-large : TypeScale.body;
+                font-weight: SettingsMetrics.row-title-weight;
+                overflow: elide;
+            }
+            desktop-description := Text {
+                height: max(17px, self.preferred-height);
+                text: root.description;
+                color: root.description-color;
+                font-size: TypeScale.caption;
+                wrap: word-wrap;
+            }
+        }
+        SettingsSelect {
+            width: 210px;
+            accessible-label: root.title;
+            choices: root.choices;
+            selected-index <=> root.selected-index;
+            selection-changed(index, value) => { root.selected(index, value); }
+        }
+    }
+
+    VerticalBox {
+        visible: root.compact;
+        padding: 8px;
+        spacing: 7px;
+        compact-title := Text {
+            height: max(20px, self.preferred-height);
+            text: root.title;
+            color: root.title-color;
+            font-size: SettingsMetrics.large-row-titles ? TypeScale.body-large : TypeScale.body;
+            font-weight: SettingsMetrics.row-title-weight;
+            wrap: word-wrap;
+        }
+        compact-description := Text {
+            height: max(root.compact-description-height, self.preferred-height);
+            text: root.description;
+            color: root.description-color;
+            font-size: TypeScale.caption;
+            wrap: word-wrap;
+        }
+        SettingsSelect {
+            horizontal-stretch: 1;
+            accessible-label: root.title;
+            choices: root.choices;
+            selected-index <=> root.selected-index;
+            selection-changed(index, value) => { root.selected(index, value); }
+        }
+    }
+}
+
+// The value chosen among many, which looks like a select and opens the
+// picker that searches them on a click, Return, Space or the down arrow.
+component PickerField inherits FocusVisibleScope {
+    in property <string> text;
+    // Shown while there's no `text`.
+    in property <string> placeholder;
+    in property <string> name;
+    callback clicked();
+
+    height: 36px;
+    accessible-role: combobox;
+    accessible-label: root.name;
+    accessible-value: root.text != "" ? root.text : root.placeholder;
+    accessible-action-default => { root.clicked(); }
+    key-pressed(event) => {
+        if event.text == Key.Return || event.text == " " || event.text == Key.DownArrow {
+            root.clicked();
+            return accept;
+        }
+        reject
+    }
+
+    Rectangle {
+        border-radius: LayoutMetrics.corner-radius - 2px;
+        border-width: root.focus-visible ? 2px : 1px;
+        border-color: root.focus-visible ? AppTheme.accent : AppTheme.control-border;
+        background: area.has-hover ? AppTheme.control-bg : AppTheme.surface;
+
+        Text {
+            x: 11px;
+            width: parent.width - 44px;
+            text: root.text != "" ? root.text : root.placeholder;
+            color: root.text != "" ? AppTheme.heading : AppTheme.placeholder;
+            font-size: TypeScale.body;
+            vertical-alignment: center;
+            overflow: elide;
+            accessible-role: none;
+        }
+        Image {
+            x: parent.width - 28px;
+            width: 16px;
+            height: 16px;
+            source: Icons.chevron-down;
+            colorize: AppTheme.secondary;
+            accessible-role: none;
+        }
+        area := TouchArea {
+            mouse-cursor: ControlMetrics.press-cursor;
+            clicked => {
+                root.focus();
+                root.pointer-activated();
+                root.clicked();
+            }
+        }
+    }
+}
+
+// A choice among more values than a list shows, such as an account's
+// sender addresses (#252): what it is, and the value chosen, which opens a
+// picker to search them.
+export component SettingsPickerRow inherits Rectangle {
+    in property <bool> compact: false;
+    in property <string> title;
+    in property <string> description;
+    in property <string> value;
+    // Shown while there's no `value`.
+    in property <string> placeholder;
+    in property <color> title-color;
+    in property <color> description-color;
+    callback clicked();
+
+    height: root.compact ? 66px + compact-title.height + compact-description.height
+        : 23px + desktop-title.height + desktop-description.height;
+    vertical-stretch: 0;
+
+    HorizontalBox {
+        visible: !root.compact;
+        padding-left: SettingsMetrics.flush-rows ? 0px : StyleMetrics.layout-padding;
+        padding-right: SettingsMetrics.flush-rows ? 0px : StyleMetrics.layout-padding;
+        spacing: 20px;
+        VerticalBox {
+            horizontal-stretch: 1;
+            min-width: 0px;
+            padding-left: SettingsMetrics.flush-rows ? 0px : StyleMetrics.layout-padding;
+            spacing: 2px;
+            desktop-title := Text { height: max(18px, self.preferred-height); text: root.title; color: root.title-color; font-size: SettingsMetrics.large-row-titles ? TypeScale.body-large : TypeScale.body; font-weight: SettingsMetrics.row-title-weight; overflow: elide; }
+            desktop-description := Text { height: max(17px, self.preferred-height); text: root.description; color: root.description-color; font-size: TypeScale.caption; wrap: word-wrap; }
+        }
+        PickerField {
+            width: 210px;
+            text: root.value;
+            placeholder: root.placeholder;
+            name: root.title;
+            clicked => { root.clicked(); }
+        }
+    }
+    VerticalBox {
+        visible: root.compact;
+        padding: 8px;
+        spacing: 7px;
+        compact-title := Text { height: max(20px, self.preferred-height); text: root.title; color: root.title-color; font-size: SettingsMetrics.large-row-titles ? TypeScale.body-large : TypeScale.body; font-weight: SettingsMetrics.row-title-weight; wrap: word-wrap; }
+        compact-description := Text { height: max(34px, self.preferred-height); text: root.description; color: root.description-color; font-size: TypeScale.caption; wrap: word-wrap; }
+        PickerField {
+            text: root.value;
+            placeholder: root.placeholder;
+            name: root.title;
+            clicked => { root.clicked(); }
+        }
+    }
+}
+
+export component SettingsLinkRow inherits Rectangle {
+    in property <string> text;
+    in property <string> description;
+    in property <image> icon;
+    in property <bool> colorize-icon: true;
+    in property <color> accent;
+    in property <color> body-text;
+    in property <color> muted-text;
+    in property <color> hover-background;
+    out property <bool> focus-visible: keyboard.focus-visible;
+    callback clicked;
+
+    height: 18px + link-title.height + link-description.height;
+    border-radius: LayoutMetrics.corner-radius;
+    forward-focus: keyboard;
+    border-width: keyboard.focus-visible ? 2px : 0px;
+    border-color: root.accent;
+    background: link-hit.has-hover ? root.hover-background : transparent;
+    accessible-role: button;
+    accessible-label: root.text;
+    accessible-description: root.description;
+    accessible-action-default => { root.clicked(); }
+
+    Image {
+        x: 10px;
+        y: (parent.height - self.height) / 2;
+        width: 18px;
+        height: 18px;
+        source: root.icon;
+        colorize: root.colorize-icon ? root.accent : transparent;
+        image-fit: contain;
+        accessible-role: none;
+    }
+    VerticalBox {
+        x: 40px;
+        y: 7px;
+        width: parent.width - 80px;
+        height: parent.height - 14px;
+        spacing: 1px;
+        link-title := Text { height: max(18px, self.preferred-height); text: root.text; color: root.body-text; font-size: TypeScale.body; font-weight: 600; overflow: elide; }
+        link-description := Text { height: max(16px, self.preferred-height); text: root.description; color: root.muted-text; font-size: TypeScale.caption; overflow: elide; }
+    }
+    Image {
+        x: parent.width - 27px;
+        y: (parent.height - self.height) / 2;
+        width: 16px;
+        height: 16px;
+        source: Icons.external-link;
+        colorize: root.accent;
+        image-fit: contain;
+        accessible-role: none;
+    }
+    keyboard := FocusVisibleScope {
+        accessible-role: none;
+        key-pressed(event) => {
+            if event.text == Key.Return || event.text == Key.Space { root.clicked(); return accept; }
+            reject
+        }
+    }
+    link-hit := TouchArea {
+        clicked => { keyboard.focus(); keyboard.pointer-activated(); root.clicked(); }
+        mouse-cursor: pointer;
+    }
+}
+
+// A card of shortcut rows under a small heading. The rows draw their own
+// room on each side, for the color they take under the pointer.
+export component ShortcutSection inherits Rectangle {
+    in property <string> title;
+    in property <color> surface;
+    in property <color> card-border-color;
+    in property <color> heading;
+
+    background: root.surface;
+    border-radius: LayoutMetrics.corner-radius;
+    border-width: 1px;
+    border-color: root.card-border-color;
+    VerticalBox {
+        padding-top: 12px;
+        padding-right: 10px;
+        padding-bottom: 12px;
+        padding-left: 10px;
+        spacing: 0px;
+        HorizontalLayout {
+            padding-left: 8px;
+            Text {
+                height: max(20px, self.preferred-height);
+                text: root.title;
+                color: root.heading;
+                font-size: TypeScale.caption;
+                font-weight: SettingsMetrics.heading-weight;
+                vertical-alignment: center;
+            }
+        }
+        @children
+    }
+}
+
+// Keys as caps, with a word between them. Keys that type a character show
+// faint while the Single-key switch is off, as they do nothing then.
+component ShortcutKeys inherits HorizontalLayout {
+    in property <[Shortcut]> shortcuts;
+    in property <string> separator: @tr("or");
+    in property <color> separator-color;
+
+    spacing: 6px;
+    alignment: end;
+    cross-axis-alignment: center;
+    for shortcut[index] in root.shortcuts : HorizontalLayout {
+        spacing: 6px;
+        cross-axis-alignment: center;
+        if index > 0 : Text {
+            text: root.separator;
+            color: root.separator-color;
+            font-size: TypeScale.caption;
+            vertical-alignment: center;
+            accessible-role: none;
+        }
+        KbdShortcut {
+            keys: shortcut.keys;
+            dimmed: !Shortcuts.on(shortcut);
+        }
+    }
+}
+
+// Keys one to a line, for a row too narrow to show them side by side.
+component ShortcutKeyLines inherits VerticalLayout {
+    in property <[Shortcut]> shortcuts;
+
+    spacing: 4px;
+    alignment: center;
+    for shortcut in root.shortcuts : HorizontalLayout {
+        alignment: end;
+        KbdShortcut {
+            keys: shortcut.keys;
+            dimmed: !Shortcuts.on(shortcut);
+        }
+    }
+}
+
+// An action with its keys. Choosing the row opens the editor that changes
+// them; a row whose keys differ from the defaults offers to put them back.
+export component ShortcutRow inherits PressSurface {
+    in property <string> action;
+    // Phones get rows and buttons as tall as a fingertip.
+    in property <bool> compact;
+    in property <color> title-color;
+    in property <color> separator-color;
+    in property <color> accent;
+    in property <color> hover-background;
+    // Set as the editor this row opened closes, so the keyboard comes back
+    // here; `quiet-focus` when it closed by pointer, with no focus ring.
+    in property <bool> refocus;
+    in property <bool> quiet-focus;
+    // `pointer` when a pointer chose the row rather than the keyboard.
+    callback clicked(pointer: bool);
+
+    changed refocus => {
+        if root.refocus {
+            keyboard.focus();
+            if root.quiet-focus { keyboard.pointer-activated(); }
+        }
+    }
+
+    private property <[Shortcut]> shortcuts: Shortcuts.keys-of(root.action);
+    private property <string> title: Shortcuts.title(root.action);
+    private property <bool> changed: Shortcuts.changed(root.action, Shortcuts.revision);
+    // Kept on every row for the reset button, so the keys line up.
+    private property <length> reset-width: root.compact ? LayoutMetrics.touch-target : LayoutMetrics.small-control-height;
+    // The width the title and the keys share, past the padding and the gaps.
+    private property <length> room: root.width - 12px - root.reset-width - 24px;
+    // Keys side by side that would leave the title too little of the row
+    // go one to a line, as four of them can be wider than a phone.
+    private property <bool> stacked: root.shortcuts.length > 1
+        && inline-keys.preferred-width > root.room - min(title.preferred-width, root.room * 0.4);
+
+    // The keys that work now as one line, for screen readers. An action
+    // has `Shortcuts.most-keys` (four) keys at most.
+    pure function spoken-keys() -> string {
+        let separator = " " + @tr("or") + " ";
+        let first = root.shortcuts.length > 0 && Shortcuts.on(root.shortcuts[0]) ? KeyboardKeys.text(root.shortcuts[0].keys) : "";
+        let second = root.shortcuts.length > 1 && Shortcuts.on(root.shortcuts[1]) ? KeyboardKeys.text(root.shortcuts[1].keys) : "";
+        let third = root.shortcuts.length > 2 && Shortcuts.on(root.shortcuts[2]) ? KeyboardKeys.text(root.shortcuts[2].keys) : "";
+        let fourth = root.shortcuts.length > 3 && Shortcuts.on(root.shortcuts[3]) ? KeyboardKeys.text(root.shortcuts[3].keys) : "";
+        let two = first != "" && second != "" ? first + separator + second : first + second;
+        let three = two != "" && third != "" ? two + separator + third : two + third;
+        return three != "" && fourth != "" ? three + separator + fourth : three + fourth;
+    }
+
+    height: max(root.compact ? LayoutMetrics.touch-target : 40px, layout.preferred-height);
+    border-radius: LayoutMetrics.small-radius;
+    pressed: row-hit.pressed;
+    press-x: row-hit.pressed-x;
+    press-y: row-hit.pressed-y;
+    background: row-hit.has-hover ? root.hover-background : transparent;
+    border-width: keyboard.focus-visible ? 2px : 0px;
+    border-color: root.accent;
+    forward-focus: keyboard;
+    accessible-role: button;
+    accessible-label: root.spoken-keys() == "" ? @tr("{0}, no shortcut", root.title)
+        : @tr("{}, {}", root.title, root.spoken-keys());
+    accessible-description: @tr("Change shortcut");
+    accessible-action-default => { root.clicked(false); }
+
+    keyboard := FocusVisibleScope {
+        accessible-role: none;
+        key-pressed(event) => {
+            if event.text == Key.Return || event.text == Key.Space { root.clicked(false); return accept; }
+            reject
+        }
+    }
+    row-hit := TouchArea {
+        mouse-cursor: ControlMetrics.press-cursor;
+        clicked => { keyboard.focus(); keyboard.pointer-activated(); root.clicked(true); }
+    }
+    layout := HorizontalLayout {
+        padding-top: 6px;
+        padding-bottom: 6px;
+        padding-left: 8px;
+        padding-right: 4px;
+        spacing: 12px;
+        title := Text {
+            horizontal-stretch: 1;
+            text: root.title;
+            color: root.title-color;
+            font-size: TypeScale.body;
+            vertical-alignment: center;
+            wrap: word-wrap;
+            accessible-role: none;
+        }
+        // The keys side by side or one to a line. The side-by-side ones are
+        // always built, as their width decides which.
+        Rectangle {
+            width: root.shortcuts.length == 0 ? no-keys.preferred-width
+                : root.stacked ? key-lines.preferred-width : inline-keys.preferred-width;
+            min-height: root.shortcuts.length == 0 ? no-keys.preferred-height
+                : root.stacked ? key-lines.preferred-height : inline-keys.preferred-height;
+            preferred-height: self.min-height;
+            no-keys := Text {
+                width: parent.width;
+                height: parent.height;
+                visible: root.shortcuts.length == 0;
+                text: @tr("No shortcut");
+                color: root.separator-color;
+                font-size: TypeScale.caption;
+                vertical-alignment: center;
+                accessible-role: none;
+            }
+            inline-keys := ShortcutKeys {
+                width: parent.width;
+                height: parent.height;
+                visible: !root.stacked;
+                shortcuts: root.shortcuts;
+                separator-color: root.separator-color;
+            }
+            key-lines := ShortcutKeyLines {
+                width: parent.width;
+                height: parent.height;
+                shortcuts: root.stacked ? root.shortcuts : [];
+            }
+        }
+        Rectangle {
+            width: root.reset-width;
+            if root.changed : IconButton {
+                y: (parent.height - self.height) / 2;
+                width: parent.width;
+                height: parent.width;
+                icon: Icons.undo;
+                icon-size: LayoutMetrics.small-icon-size;
+                icon-color: AppTheme.secondary;
+                ghost: true;
+                hover-background: AppTheme.fill-hover;
+                tooltip-text: @tr("Reset to default");
+                accessible-label: @tr("Reset {} to default", root.title);
+                // The button goes once the keys are back, so the row
+                // keeps the keyboard.
+                clicked => {
+                    let pointer = !self.focus-visible;
+                    keyboard.focus();
+                    if pointer { keyboard.pointer-activated(); }
+                    Shortcuts.reset(root.action);
+                }
+            }
+        }
+    }
+}
+
+// Keys that can't change, such as those for a tab by its place.
+export component FixedShortcutRow inherits Rectangle {
+    in property <string> title;
+    in property <bool> compact;
+    in property <[keys]> keys;
+    in property <string> separator: @tr("or");
+    in property <color> title-color;
+    in property <color> separator-color;
+
+    // As tall as a title that wraps, like the rows whose keys can change.
+    height: max(root.compact ? LayoutMetrics.touch-target : 40px, layout.preferred-height);
+    accessible-role: text;
+    accessible-label: @tr("{}, {}", root.title, root.keys.length > 1
+        ? KeyboardKeys.text(root.keys[0]) + " " + root.separator + " " + KeyboardKeys.text(root.keys[1])
+        : KeyboardKeys.text(root.keys[0]));
+
+    layout := HorizontalLayout {
+        padding-top: 6px;
+        padding-bottom: 6px;
+        padding-left: 8px;
+        padding-right: 4px + (root.compact ? LayoutMetrics.touch-target : LayoutMetrics.small-control-height) + 12px;
+        spacing: 12px;
+        Text {
+            horizontal-stretch: 1;
+            text: root.title;
+            color: root.title-color;
+            font-size: TypeScale.body;
+            vertical-alignment: center;
+            wrap: word-wrap;
+            accessible-role: none;
+        }
+        keys-row := HorizontalLayout {
+            spacing: 6px;
+            alignment: end;
+            cross-axis-alignment: center;
+            for binding[index] in root.keys : HorizontalLayout {
+                spacing: 6px;
+                cross-axis-alignment: center;
+                if index > 0 : Text {
+                    text: root.separator;
+                    color: root.separator-color;
+                    font-size: TypeScale.caption;
+                    vertical-alignment: center;
+                    accessible-role: none;
+                }
+                KbdShortcut { keys: binding; }
+            }
+        }
+    }
+}
+
+// A setting typed as one line of text, laid out like SettingsSelectRow so the
+// two line up in a card. What is typed is committed with Enter or when the
+// field loses focus, and only when it changed.
+export component SettingsTextRow inherits Rectangle {
+    in property <bool> compact: false;
+    in property <length> compact-description-height: 34px;
+    in property <string> title;
+    in property <string> description;
+    // The saved text. The field follows it while it isn't being edited.
+    in property <string> value;
+    in property <string> placeholder;
+    in property <bool> enabled: true;
+    in property <color> title-color;
+    in property <color> description-color;
+    callback committed(string);
+
+    function commit(text: string) {
+        if text != root.value {
+            root.committed(text);
+        }
+    }
+
+    changed value => {
+        if !desktop-field.has-focus && !compact-field.has-focus {
+            desktop-field.text = root.value;
+            compact-field.text = root.value;
+        }
+    }
+
+    height: root.compact
+        ? 66px + compact-title.height + compact-description.height
+        : 23px + desktop-title.height + desktop-description.height;
+    vertical-stretch: 0;
+
+    HorizontalBox {
+        visible: !root.compact;
+        padding-left: SettingsMetrics.flush-rows ? 0px : StyleMetrics.layout-padding;
+        padding-right: SettingsMetrics.flush-rows ? 0px : StyleMetrics.layout-padding;
+        spacing: 20px;
+        VerticalBox {
+            horizontal-stretch: 1;
+            min-width: 0px;
+            padding-left: SettingsMetrics.flush-rows ? 0px : StyleMetrics.layout-padding;
+            spacing: 2px;
+            desktop-title := Text {
+                height: max(18px, self.preferred-height);
+                text: root.title;
+                color: root.title-color;
+                font-size: SettingsMetrics.large-row-titles ? TypeScale.body-large : TypeScale.body;
+                font-weight: SettingsMetrics.row-title-weight;
+                overflow: elide;
+            }
+            desktop-description := Text {
+                height: max(17px, self.preferred-height);
+                text: root.description;
+                color: root.description-color;
+                font-size: TypeScale.caption;
+                wrap: word-wrap;
+            }
+        }
+        desktop-field := LineEdit {
+            width: 210px;
+            enabled: root.enabled;
+            text: root.value;
+            placeholder-text: root.placeholder;
+            input-label: root.title;
+            accepted(text) => { root.commit(text); }
+            changed has-focus => {
+                if !self.has-focus {
+                    root.commit(self.text);
+                }
+            }
+        }
+    }
+
+    VerticalBox {
+        visible: root.compact;
+        padding: 8px;
+        spacing: 7px;
+        compact-title := Text {
+            height: max(20px, self.preferred-height);
+            text: root.title;
+            color: root.title-color;
+            font-size: SettingsMetrics.large-row-titles ? TypeScale.body-large : TypeScale.body;
+            font-weight: SettingsMetrics.row-title-weight;
+            wrap: word-wrap;
+        }
+        compact-description := Text {
+            height: max(root.compact-description-height, self.preferred-height);
+            text: root.description;
+            color: root.description-color;
+            font-size: TypeScale.caption;
+            wrap: word-wrap;
+        }
+        compact-field := LineEdit {
+            horizontal-stretch: 1;
+            enabled: root.enabled;
+            text: root.value;
+            placeholder-text: root.placeholder;
+            input-label: root.title;
+            accepted(text) => { root.commit(text); }
+            changed has-focus => {
+                if !self.has-focus {
+                    root.commit(self.text);
+                }
+            }
+        }
+    }
+}
+
+export component FormField inherits VerticalBox {
+    in property <bool> enabled: true;
+    in property <string> label;
+    // Bind with `<=>`: typing replaces a one-way binding, after which the
+    // field would keep showing its old text when the form is reset or filled.
+    in-out property <string> value;
+    in property <string> placeholder;
+    in property <InputType> input-type: InputType.text;
+    in property <color> label-color;
+    // What is wrong with the text, shown under the field, or "".
+    in property <string> error;
+    callback edited(string);
+    forward-focus: field;
+
+    padding: 0px;
+    spacing: 5px;
+    // Long translated labels wrap on narrow screens instead of overflowing.
+    Text {
+        height: max(16px, self.preferred-height);
+        text: root.label;
+        color: root.label-color;
+        font-size: TypeScale.caption;
+        font-weight: 600;
+        vertical-alignment: center;
+        wrap: word-wrap;
+    }
+    field := LineEdit {
+        enabled: root.enabled;
+        height: LayoutMetrics.medium-control-height;
+        text <=> root.value;
+        placeholder-text: root.placeholder;
+        input-label: root.label;
+        input-type: root.input-type;
+        invalid: root.error != "";
+        input-description: root.error;
+        edited(value) => { root.edited(value); }
+    }
+    if root.error != "" : Text {
+        text: root.error;
+        color: AppTheme.destructive-text;
+        font-size: TypeScale.caption;
+        wrap: word-wrap;
+        accessible-live-region: polite;
+    }
+}
