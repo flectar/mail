@@ -7415,23 +7415,27 @@ mod sent_identity_tests {
     /// which then never comes. The draft is the copy by then.
     #[tokio::test]
     async fn a_copy_that_came_before_its_send_ended_ends_it_too() {
-        let mail = MayBeOut::sending(None).await;
-        mail.copy_arrives().await;
-        assert_eq!(mail.stored().await, [(1, Some(99), true)]);
-        assert!(mail.end_sends().await.is_empty());
-        mail.stopped().await;
-        assert_eq!(mail.end_sends().await, [mail.send]);
-        mail.assert_sent().await;
-        let draft = mail.draft;
-        let sent = mail
-            .core
-            .db
-            .read(move |c| {
-                let sql = "SELECT is_outgoing FROM messages WHERE id = ?1";
-                Ok(c.query_row(sql, [draft], |row| row.get::<_, bool>(0))?)
-            })
-            .await;
-        assert!(sent.unwrap());
+        for undo_waits in [false, true] {
+            let mail = MayBeOut::sending(None).await;
+            // As Undo does while the message can be taken back.
+            let _files = undo_waits.then(|| mail.core.hold_draft_files(mail.draft));
+            mail.copy_arrives().await;
+            assert_eq!(mail.stored().await, [(1, Some(99), true)]);
+            assert!(mail.end_sends().await.is_empty());
+            mail.stopped().await;
+            assert_eq!(mail.end_sends().await, [mail.send]);
+            mail.assert_sent().await;
+            let draft = mail.draft;
+            let sent = mail
+                .core
+                .db
+                .read(move |c| {
+                    let sql = "SELECT is_outgoing FROM messages WHERE id = ?1";
+                    Ok(c.query_row(sql, [draft], |row| row.get::<_, bool>(0))?)
+                })
+                .await;
+            assert!(sent.unwrap());
+        }
     }
 
     /// The server's own draft goes too, whether its row took the place of the

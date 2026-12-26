@@ -114,7 +114,7 @@ fn replace_draft(
     };
     repo::contacts::record_sent_recipients(conn, account_id, draft_id, send.ended_at)?;
     // The server's own copy of the draft, as after any send.
-    if let Some(server_draft) = &send.server_draft {
+    if let Some(server_draft) = &send.server_draft.id {
         repo::actions::enqueue(
             conn,
             account_id,
@@ -123,8 +123,8 @@ fn replace_draft(
             None,
             &serde_json::json!({
                 "ewsId": server_draft,
-                "version": send.draft_version,
-                "size": draft.size,
+                "version": send.server_draft.version,
+                "size": send.server_draft.size,
             }),
             None,
         )?;
@@ -195,7 +195,7 @@ async fn file_draft(
         raw,
         raw_path,
         appends_copy: !in_sent,
-        server_draft: send.server_draft,
+        server_draft: send.server_draft.id,
         imap_draft: send.imap_draft,
         uploaded: None,
         transport: "sync",

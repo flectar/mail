@@ -2,7 +2,8 @@
 //! `draft` as it was, the Message-ID (`id`) it goes out under, whether it was
 //! `handed` over under that one, whether an earlier send of it may be out
 //! already (`before`), whether a copy of it `arrived` meanwhile, and the
-//! server's own copy of the draft (`serverDraft` on Exchange, `imapDraft`).
+//! server's own copy of the draft (`serverDraft` on Exchange, with its version
+//! and size there, and `imapDraft`).
 //!
 //! A Message-ID belongs to one version of a message (RFC 5322 section 3.6.4).
 //! After a send that may be out, a copy with its Message-ID shows that this
@@ -146,11 +147,55 @@ pub fn note_imap_draft(
     Ok(Some(draft))
 }
 
-/// The Exchange server's own copy of the draft, which an earlier try of the
-/// same message noted as the draft took the place of the one in Sent Items.
-pub fn server_draft(conn: &Connection, action_id: i64) -> Result<Option<String>> {
-    let sent = noted(conn, action_id)?;
-    Ok(sent.and_then(|sent| Some(sent["serverDraft"].as_str()?.to_owned())))
+/// The Exchange server's own copy of a draft, as it was last read here.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ServerDraft {
+    /// None for a draft that the server never had.
+    pub id: Option<String>,
+    pub version: Option<String>,
+    pub size: Option<i64>,
+}
+
+/// The id a draft has on the server. One that stands in Sent has that of the
+/// copy there.
+const DRAFT_ID: &str = "CASE WHEN EXISTS (SELECT 1 FROM folders f
+                                          WHERE f.id = m.folder_id AND f.role = 'sent')
+                             THEN NULL ELSE m.ews_id END";
+
+/// SQL over the draft as `m` and its send as `pa`: what the send noted as `key`
+/// when a copy of its message arrived, as the draft has that one's id since, or
+/// else `now`. The note counts also where it is null.
+fn on_server(key: &str, now: &str) -> String {
+    format!(
+        "CASE WHEN json_type(pa.payload, '$.sent.serverDraft') IS NULL THEN {now}
+              ELSE json_extract(pa.payload, '$.sent.{key}') END"
+    )
+}
+
+/// SQL for the id, version and size of a [`ServerDraft`].
+fn server_draft_columns() -> String {
+    [
+        on_server("serverDraft", DRAFT_ID),
+        on_server("serverVersion", "m.graph_draft_key"),
+        on_server("serverSize", "m.size"),
+    ]
+    .join(", ")
+}
+
+/// The Exchange server's own copy of the draft that the send takes, also after
+/// a copy of the message took its place here.
+pub fn server_draft(conn: &Connection, action_id: i64, draft_id: i64) -> Result<ServerDraft> {
+    let sql = format!(
+        "SELECT {} FROM messages m LEFT JOIN pending_actions pa ON pa.id = ?1 WHERE m.id = ?2",
+        server_draft_columns()
+    );
+    Ok(conn.query_row(&sql, params![action_id, draft_id], |row| {
+        Ok(ServerDraft {
+            id: row.get(0)?,
+            version: row.get(1)?,
+            size: row.get(2)?,
+        })
+    })?)
 }
 
 /// Whether a try of the send handed its message over under `message_id`, or a
@@ -164,13 +209,16 @@ pub fn was_handed(conn: &Connection, action_id: i64, message_id: &str) -> Result
 
 /// Note that a copy of the message arrived from the server while the draft is
 /// being sent, which proves that it went out. On Exchange the draft then takes
-/// the copy's id, so that of the server's own draft is kept with it.
+/// the copy's id, so the server's own draft is noted with it, once for all
+/// tries of the same message.
 pub fn note_arrived(conn: &Connection, draft_id: i64) -> Result<()> {
     conn.prepare_cached(
         "UPDATE pending_actions
-         SET payload = json_set(payload, '$.sent.arrived', json('true'), '$.sent.serverDraft',
-                                COALESCE(json_extract(payload, '$.sent.serverDraft'),
-                                         (SELECT ews_id FROM messages WHERE id = ?1)))
+         SET payload = json_insert(
+                 json_set(payload, '$.sent.arrived', json('true')),
+                 '$.sent.serverDraft', (SELECT ews_id FROM messages WHERE id = ?1),
+                 '$.sent.serverVersion', (SELECT graph_draft_key FROM messages WHERE id = ?1),
+                 '$.sent.serverSize', (SELECT size FROM messages WHERE id = ?1))
          WHERE message_id = ?1 AND kind = 'send' AND state = 'inflight'
            AND json_extract(payload, '$.sent.arrived') IS NOT 1",
     )?
@@ -185,11 +233,8 @@ pub struct Arrived {
     pub draft_id: i64,
     /// When the send ended.
     pub ended_at: i64,
-    /// The Exchange server's own copy of the draft. One that is linked to
-    /// the copy that came during the send has that one's id now.
-    pub server_draft: Option<String>,
-    /// Its version there, when it was last read here.
-    pub draft_version: Option<String>,
+    /// The Exchange server's own copy of the draft.
+    pub server_draft: ServerDraft,
     /// Where the IMAP server has the draft.
     pub imap_draft: Option<serde_json::Value>,
     /// The copy in Sent is a message of its own, besides the draft.
@@ -210,11 +255,8 @@ pub fn arrived(conn: &Connection, account_id: i64) -> Result<Vec<Arrived>> {
     };
     let mut statement = conn.prepare_cached(&format!(
         "SELECT pa.id, m.id, COALESCE(pa.finished_at, m.date),
-                CASE WHEN json_extract(pa.payload, '$.sent.arrived') IS 1
-                     THEN NULLIF(json_extract(pa.payload, '$.sent.serverDraft'), m.ews_id)
-                     ELSE m.ews_id END, {},
-                json_extract(pa.payload, '$.sent.draft'), m.graph_draft_key,
-                json_extract(pa.payload, '$.sent.imapDraft')
+                {}, json_extract(pa.payload, '$.sent.draft'),
+                json_extract(pa.payload, '$.sent.imapDraft'), {}
          FROM pending_actions pa JOIN messages m ON m.id = pa.message_id
          WHERE pa.account_id = ?1 AND {} AND m.is_draft = 1 AND NOT {}
            AND (json_extract(pa.payload, '$.sent.arrived') IS 1 OR {})
@@ -224,6 +266,7 @@ pub fn arrived(conn: &Connection, account_id: i64) -> Result<Vec<Arrived>> {
                              AND o.state IN ('pending', 'inflight'))
          ORDER BY pa.id",
         copy("'sent'"),
+        server_draft_columns(),
         actions::MAY_BE_OUT,
         actions::IN_TRASH,
         copy("'sent', 'inbox'"),
@@ -231,18 +274,21 @@ pub fn arrived(conn: &Connection, account_id: i64) -> Result<Vec<Arrived>> {
     ))?;
     let found = statement
         .query_map(params![account_id], |row| {
-            let imap_draft: Option<String> = row.get(7)?;
+            let imap_draft: Option<String> = row.get(5)?;
             Ok((
                 Arrived {
                     action_id: row.get(0)?,
                     draft_id: row.get(1)?,
                     ended_at: row.get(2)?,
-                    server_draft: row.get(3)?,
-                    draft_version: row.get(6)?,
+                    server_draft: ServerDraft {
+                        id: row.get(6)?,
+                        version: row.get(7)?,
+                        size: row.get(8)?,
+                    },
                     imap_draft: imap_draft.and_then(|draft| serde_json::from_str(&draft).ok()),
-                    filed: row.get(4)?,
+                    filed: row.get(3)?,
                 },
-                row.get::<_, Option<String>>(5)?,
+                row.get::<_, Option<String>>(4)?,
             ))
         })?
         .collect::<rusqlite::Result<Vec<_>>>()?;
@@ -403,7 +449,41 @@ mod tests {
         note_arrived(&conn, draft).unwrap();
         actions::fail_uncertain(&conn, send, "no reply").unwrap();
         let found = arrived(&conn, 1).unwrap();
-        assert_eq!(found[0].server_draft.as_deref(), Some("draft"));
+        assert_eq!(found[0].server_draft.id.as_deref(), Some("draft"));
+    }
+
+    /// Sent again, the draft still has the id of the copy that came during the
+    /// first try. That one is none of the server's drafts.
+    #[test]
+    fn the_servers_draft_is_known_to_the_next_try() {
+        for had in [Some("draft"), None] {
+            let (conn, draft, send) = sending();
+            let linked_to = |id: Option<&str>, version: Option<&str>, size: i64| {
+                let sql = "UPDATE messages SET ews_id = ?2, graph_draft_key = ?3, size = ?4,
+                                  raw_path = '/original' WHERE id = ?1";
+                conn.execute(sql, params![draft, id, version, size])
+                    .unwrap();
+            };
+            let noted = ServerDraft {
+                id: had.map(str::to_owned),
+                version: had.map(|_| "v1".to_owned()),
+                size: Some(7),
+            };
+            linked_to(had, noted.version.as_deref(), 7);
+            assert_eq!(server_draft(&conn, send, draft).unwrap(), noted);
+            for copy in ["copy", "second copy"] {
+                note_arrived(&conn, draft).unwrap();
+                linked_to(Some(copy), None, 9);
+                assert_eq!(server_draft(&conn, send, draft).unwrap(), noted);
+                actions::fail_uncertain(&conn, send, "no reply").unwrap();
+                let found = arrived(&conn, 1).unwrap();
+                assert_eq!(found[0].server_draft, noted, "{copy}");
+                let payload = serde_json::json!({ "draftId": draft });
+                actions::queue_send_again(&conn, send, 0, &payload).unwrap();
+                assert!(actions::try_claim(&conn, send).unwrap());
+                assert_eq!(server_draft(&conn, send, draft).unwrap(), noted);
+            }
+        }
     }
 
     const SUBJECT: &str = "UPDATE messages SET subject = 'New plans' WHERE id = ?1";

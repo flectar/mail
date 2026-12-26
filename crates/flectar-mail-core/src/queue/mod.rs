@@ -2005,21 +2005,12 @@ async fn send_action(
         MailProtocol::Exchange | MailProtocol::Graph
     );
     // A draft the Exchange server has, as one written in Outlook, is a
-    // message of its own there, which goes once this one is sent. One that
-    // stands for its copy in Sent since an earlier try is none.
+    // message of its own there, which goes once this one is sent.
     let server_draft = if exchange {
         ctx.db
-            .read(move |conn| {
-                if repo::messages::is_in_sent(conn, draft_id)? {
-                    return repo::sent_drafts::server_draft(conn, action_id);
-                }
-                Ok(conn.query_row(
-                    "SELECT ews_id FROM messages WHERE id = ?1",
-                    rusqlite::params![draft_id],
-                    |row| row.get::<_, Option<String>>(0),
-                )?)
-            })
+            .read(move |conn| repo::sent_drafts::server_draft(conn, action_id, draft_id))
             .await?
+            .id
     } else {
         None
     };
@@ -2282,11 +2273,7 @@ async fn file_taken(ctx: &SyncCtx, account_id: i64, taken: Taken) -> Result<()> 
                 | MailProtocol::Graph => false,
             };
 
-            let (draft_version, draft_size): (Option<String>, Option<i64>) = tx.query_row(
-                "SELECT graph_draft_key, size FROM messages WHERE id = ?1",
-                rusqlite::params![draft_id],
-                |row| Ok((row.get(0)?, row.get(1)?)),
-            )?;
+            let on_server = repo::sent_drafts::server_draft(&tx, send_action_id, draft_id)?;
             tx.execute(
                 "UPDATE messages SET is_draft = 0, graph_draft_key = NULL, is_outgoing = 1, is_read = 1,
                         message_id = ?2, raw_path = ?3,
@@ -2377,8 +2364,8 @@ async fn file_taken(ctx: &SyncCtx, account_id: i64, taken: Taken) -> Result<()> 
                     None,
                     &serde_json::json!({
                         "ewsId": server_draft,
-                        "version": draft_version,
-                        "size": draft_size,
+                        "version": on_server.version,
+                        "size": on_server.size,
                     }),
                     None,
                 )?;

@@ -346,16 +346,14 @@ async fn a_copy_in_sent_items_ends_a_send_that_may_be_out() {
     assert!(mailbox.items_in("f-drafts").is_empty());
 }
 
-/// The copy came while the draft was still being sent, which then stands for
-/// it. Outlook's own draft goes all the same.
-#[tokio::test]
-async fn a_copy_that_comes_during_the_send_takes_outlooks_draft_along() {
-    let mailbox = Mailbox::new();
+/// A draft of Outlook's whose copy came while it was being sent, and stands
+/// for it since. The send ended without an answer.
+async fn draft_that_stands_for_its_copy(mailbox: &Mailbox) -> (Fixture, i64, i64) {
     mailbox.add_item(Mail {
         is_draft: true,
         ..Mail::message("d-1", "f-drafts", "Plans", &ago(1))
     });
-    let mut fixture = fixture(&mailbox).await;
+    let mut fixture = fixture(mailbox).await;
     fixture.pass().await;
     let draft = fixture.message_id("d-1").await.unwrap();
     let account_id = fixture.config.id;
@@ -369,14 +367,17 @@ async fn a_copy_that_comes_during_the_send_takes_outlooks_draft_along() {
         "outgoing MIME snapshot",
     );
     let original = original.await.unwrap().to_string_lossy().into_owned();
+    fixture.send_draft(draft).await;
     let sending = fixture.ctx.db.write(move |conn| {
         conn.execute(
             "UPDATE messages SET message_id = ?2, raw_path = ?3 WHERE id = ?1",
             rusqlite::params![draft, copy.message_id.trim_matches(['<', '>']), original],
         )?;
-        let payload = serde_json::json!({ "draftId": draft });
-        let send =
-            repo::actions::enqueue(conn, account_id, "send", Some(draft), None, &payload, None)?;
+        let send = conn.query_row(
+            "SELECT id FROM pending_actions WHERE message_id = ?1 AND kind = 'send'",
+            [draft],
+            |row| row.get(0),
+        )?;
         assert!(repo::actions::try_claim(conn, send)?);
         Ok(send)
     });
@@ -388,11 +389,42 @@ async fn a_copy_that_comes_during_the_send_takes_outlooks_draft_along() {
         .db
         .write(move |conn| repo::actions::fail_uncertain(conn, send, "no reply"));
     unanswered.await.unwrap();
-    let ended = crate::queue::arrived::end_sends(&fixture.ctx, account_id).await;
+    (fixture, draft, send)
+}
+
+/// The copy came while the draft was still being sent, which then stands for
+/// it. Outlook's own draft goes all the same.
+#[tokio::test]
+async fn a_copy_that_comes_during_the_send_takes_outlooks_draft_along() {
+    let mailbox = Mailbox::new();
+    let (fixture, _, send) = draft_that_stands_for_its_copy(&mailbox).await;
+    let ended = crate::queue::arrived::end_sends(&fixture.ctx, fixture.config.id).await;
     assert_eq!(ended, [send]);
     fixture.actions().await;
     assert!(mailbox.items_in("f-drafts").is_empty());
     assert_eq!(mailbox.items_in("f-sent").len(), 1);
+}
+
+/// The same, but the draft is open then, and is sent again as it was.
+/// Outlook's draft still goes, and both messages stay in Sent Items.
+#[tokio::test]
+async fn a_draft_sent_again_after_its_copy_came_takes_outlooks_along() {
+    let mailbox = Mailbox::new();
+    let (fixture, draft, send) = draft_that_stands_for_its_copy(&mailbox).await;
+    let staging = fixture.ctx.paths.draft_attachments_dir();
+    let open = fixture.ctx.open_drafts.hold(draft, staging);
+    let ended = crate::queue::arrived::end_sends(&fixture.ctx, fixture.config.id).await;
+    assert!(ended.is_empty());
+    let again = fixture.ctx.db.write(move |conn| {
+        let payload = serde_json::json!({ "draftId": draft });
+        repo::actions::queue_send_again(conn, send, 0, &payload)
+    });
+    again.await.unwrap();
+    drop(open);
+    assert_eq!(fixture.sends().await, 1);
+    fixture.actions().await;
+    assert!(mailbox.items_in("f-drafts").is_empty());
+    assert_eq!(mailbox.items_in("f-sent").len(), 2);
 }
 
 #[tokio::test]
