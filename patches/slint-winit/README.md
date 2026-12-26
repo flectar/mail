@@ -174,6 +174,15 @@ takes each pixel apart and puts it together again, which the compiler vectorizes
 only with many extra steps. That took a fifth of the UI thread's time while
 switching between mail and Settings in CPU mode.
 
+## Less work while accessibility is on
+
+Once a program on Windows has asked for the accessibility tree, the backend
+built the whole tree again in every frame that made or dropped an element, as
+scrolling the message list does
+([Slint #3867](https://github.com/slint-ui/slint/issues/3867)). At 1920 by 1080
+pixels a frame of that scroll took 15 to 17 ms of processor time instead of 2 to
+4 ms. The list kept its 64 frames a second there.
+
 ## Sources and adaptation
 
 `crates/i-slint-backend-winit` is the published 1.19.1 archive, revision
@@ -416,6 +425,19 @@ software renderer's `0006-background-of-the-frame-drawn.patch`. The parts of the
 window that a frame creates can change its background, so the IOSurface
 presenter asks whether the frame keeps its alpha once it is drawn.
 
+`0031-accessibility-tree-of-a-moving-window.patch` leaves at least 150 ms
+between two updates of the tree. The first change after a pause is sent at once.
+So are a change of focus, coming back to the window, and what changes in the
+control with the focus, such as typed text and the cursor in it, also while the
+window moves. Until a program asks for the tree, no change starts anything. The
+same code runs on Windows, macOS, Linux and iOS.
+
+`0032-new-accessibility-ids-for-new-parts.patch` takes over
+[Slint #14852](https://github.com/slint-ui/slint/pull/14852), which no release
+has yet. The number of a part that is gone, such as a row scrolled away, isn't
+given to the next new one, so a screen reader that still holds the old row
+doesn't reach another one.
+
 `Cargo.toml.orig` is kept unchanged for provenance. The standalone lockfile is
 omitted, and the application lockfiles resolve the patched manifest.
 
@@ -464,6 +486,7 @@ cargo test --locked --test accent_keys
 cargo test --locked --test kde_settings
 cargo test --locked --test wheel_step
 cargo test --locked --test surrounding_deletion
+cargo test --locked --test accesskit_pace
 ```
 
 The verifier downloads the checksum-pinned archive, checks its revision,
@@ -517,4 +540,8 @@ KDE's setting. Patch 0026 stays until one reads both settings. With winit 0.31
 the number of lines on Windows would count twice. Its tests are
 `tests/wheel_step.rs` and one in `tests/kde_settings.rs`.
 Patch 0029 stays until a Slint release replaces the text in one edit.
+Patch 0031 stays until
+a Slint release no longer builds the tree in every frame. Its tests in
+`tests/accesskit_pace.rs` use the patched module directly.
+Patch 0032 goes with the first Slint release that has #14852.
 Remove the vendored crate when none is left.
