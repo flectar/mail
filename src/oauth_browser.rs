@@ -19,9 +19,10 @@ pub(super) fn begin(
 }
 
 /// The `message` for a sign-in that `error` ended, and the same one where the
-/// person looks for the account, until the next sign-in starts. The status
-/// line is at the top of the page and soon says something else. One that the
-/// person cancelled needs no more than that line.
+/// person looks for the account, while it still says why the account isn't
+/// there or doesn't work. The status line is at the top of the page and soon
+/// says something else. It is enough for a sign-in that the person cancelled,
+/// and for an account that works all the same.
 pub(super) fn failed(
     app: &slint::Weak<AppWindow>,
     account_id: Option<i32>,
@@ -36,9 +37,66 @@ pub(super) fn failed(
     let message = message(reason);
     if !error.ends_with("sign-in cancelled") && !error.ends_with("sign-in was cancelled") {
         let shown = message.clone();
-        let _ = app.upgrade_in_event_loop(move |app| app.set_sign_in_failed(account_id, shown));
+        let _ = app.upgrade_in_event_loop(move |app| show_failure(&app, account_id, shown));
     }
     message
+}
+
+fn show_failure(app: &AppWindow, account_id: Option<i32>, message: UiMessage) {
+    let needs_sign_in = |id| {
+        connected_account_rows(app)
+            .iter()
+            .any(|account| account.id == id && account.status == "needs_reauth")
+    };
+    if account_id.is_none_or(needs_sign_in) {
+        app.set_sign_in_failed(account_id, message);
+    }
+}
+
+/// The accounts changed from `before` to what the window has now. A failed
+/// sign-in is no news once its account works again, says something newer or
+/// is gone, and the next account may get the number of the one that went.
+pub(super) fn accounts_changed(app: &AppWindow, before: &[AccountRow]) {
+    if app.get_sign_in_failure().key.is_empty() {
+        return;
+    }
+    let failed = app.get_sign_in_failure_account();
+    let now = connected_account_rows(app);
+    let stands = if failed < 0 {
+        // The calendar of a new account may be what failed.
+        before
+            .iter()
+            .all(|account| now.iter().any(|other| other.id == account.id))
+    } else {
+        now.iter()
+            .find(|account| account.id == failed)
+            .is_some_and(|account| {
+                // Each check tries the old sign-in once more.
+                matches!(account.status.as_str(), "needs_reauth" | "syncing")
+                    && (account.sync_error.is_empty()
+                        || before.iter().any(|earlier| {
+                            earlier.id == failed && earlier.sync_error == account.sync_error
+                        }))
+            })
+    };
+    if !stands {
+        forget_failure(app);
+    }
+}
+
+/// An account was added without the browser, maybe the one whose sign-in
+/// failed there.
+pub(super) fn account_added(app: &AppWindow) {
+    if app.get_sign_in_failure_account() < 0 {
+        forget_failure(app);
+    }
+}
+
+fn forget_failure(app: &AppWindow) {
+    if app.get_sync_message() == app.get_sign_in_failure() {
+        app.set_sync_status(UiMessage::EMPTY);
+    }
+    app.set_sign_in_failed(None, UiMessage::EMPTY);
 }
 
 fn launch(app: slint::Weak<AppWindow>, url: String, opener: ExternalUrlOpener) {
@@ -110,6 +168,80 @@ mod tests {
             *self.1.borrow_mut() = text.to_owned();
         }
     }
+    fn account(id: i32, status: &str, sync_error: &str) -> AccountRow {
+        AccountRow {
+            id,
+            email: format!("account-{id}@example.test").into(),
+            status: status.into(),
+            sync_error: sync_error.into(),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn a_failed_sign_in_goes_away_with_its_reason() {
+        let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
+        slint::platform::set_platform(Box::new(Headless(window, Rc::default()))).unwrap();
+        let app = AppWindow::new().unwrap();
+        let fail = |account_id| {
+            let message = UiMessage::detail("Reconnection failed: {}", "no answer");
+            app.set_sync_status(message.clone());
+            show_failure(&app, account_id, message);
+        };
+        let shown = || !app.get_sign_in_failure().key.is_empty();
+        let refused = || account(1, "needs_reauth", "");
+        let accounts = |rows| apply_connected_account_rows(&app, rows);
+
+        // An account added by password afterwards.
+        accounts(vec![refused()]);
+        fail(None);
+        accounts(vec![refused()]);
+        assert!(shown());
+        account_added(&app);
+        assert!(!shown());
+        assert!(app.get_sync_message().key.is_empty());
+
+        // The account goes, and the next one gets its number.
+        fail(Some(1));
+        account_added(&app);
+        assert!(shown(), "another account's line stays");
+        accounts(vec![]);
+        accounts(vec![refused()]);
+        assert!(!shown());
+        fail(None);
+        accounts(vec![]);
+        assert!(!shown());
+
+        // It works again, or the server says something newer.
+        accounts(vec![refused()]);
+        for later in [
+            account(1, "idle", ""),
+            account(1, "offline", "no route"),
+            account(1, "needs_reauth", "no longer shared"),
+        ] {
+            accounts(vec![refused()]);
+            fail(Some(1));
+            accounts(vec![account(1, "syncing", "")]);
+            accounts(vec![refused()]);
+            assert!(shown(), "a check that changed nothing");
+            accounts(vec![later]);
+            assert!(!shown());
+        }
+
+        // What it said before the sign-in failed is older.
+        let shared = || account(1, "needs_reauth", "no longer shared");
+        accounts(vec![shared()]);
+        fail(Some(1));
+        accounts(vec![shared()]);
+        assert!(shown());
+
+        // An account that works has nothing wrong to show in its card.
+        accounts(vec![account(1, "idle", "")]);
+        fail(Some(1));
+        assert!(!shown());
+        assert!(!app.get_sync_message().key.is_empty());
+    }
+
     #[test]
     fn onboarding_copies_and_retries_active_link_and_ignores_finished_sign_in() {
         let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);

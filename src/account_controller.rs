@@ -854,7 +854,9 @@ pub(super) fn apply_connected_account_rows(app: &AppWindow, rows: Vec<AccountRow
     } else {
         set_compose_account(app, selected);
     }
+    let before = connected_account_rows(app);
     app.set_connected_accounts(ModelRc::new(VecModel::from(rows)));
+    oauth_browser::accounts_changed(app, &before);
     crate::company_directory::accounts_changed(app);
     show_new_mail_accounts(app);
     composer::accounts_changed(app);

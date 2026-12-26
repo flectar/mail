@@ -6651,6 +6651,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
                 refresh_connected_accounts(&app, &ui_task_state);
             }
             if update.clear_account_form {
+                oauth_browser::account_added(&app);
                 app.set_account_form_open(false);
                 app.set_incoming_security("tls".into());
                 app.set_smtp_security("tls".into());
