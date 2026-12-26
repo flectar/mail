@@ -226,6 +226,8 @@ mod windows {
         if !LISTENER.get().is_null() {
             return;
         }
+        // Released installers look for this name (platform/windows/installer.iss),
+        // so it can't change.
         let class: Vec<u16> = "FlectarMailSession\0".encode_utf16().collect();
         // SAFETY: the class name is NUL-terminated and outlives both calls;
         // the window procedure lives for the whole process.
