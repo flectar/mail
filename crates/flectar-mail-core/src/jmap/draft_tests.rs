@@ -1478,18 +1478,21 @@ async fn a_draft_beside_its_scheduled_version_asks_before_it_goes_out() {
 }
 
 /// Another device sent the draft before the send here, while that uploads its
-/// own version, or after an upload whose answer was lost. As the server had it,
-/// the draft counts as sent. A text that was changed here since isn't out: the
-/// send asks, the draft stays with its text, and goes out when it's sent again.
+/// own version, or after an upload whose answer was lost. A sync may read that
+/// while the send waits. As the server had it, the draft counts as sent. A text
+/// that was changed here since isn't out: the send asks, the draft stays with
+/// its text beside the sent message, and goes out when it's sent again.
 #[tokio::test]
 async fn a_changed_draft_that_another_device_sent_asks_first() {
     let sent = json!({"mailboxIds": {"sent-remote": true}, "keywords": {"$seen": true}});
-    for when in ["before", "meanwhile", "after a lost answer"] {
+    for when in ["before", "synced", "meanwhile", "after a lost answer"] {
         for changed in [false, true] {
             let case = format!("{when}, changed: {changed}");
             let lost = when == "after a lost answer";
+            let change = json!({"created": [], "updated": ["E1"], "destroyed": []});
             let (_dir, ctx, config, mock, draft) = with_draft(MockJmap {
                 emails: vec![plans_draft("E1")],
+                changes: Some(change),
                 places: draft_e1(),
                 imported: Some(Arc::default()),
                 no_header_search: true,
@@ -1501,10 +1504,13 @@ async fn a_changed_draft_that_another_device_sent_asks_first() {
             if changed {
                 written_since(&ctx, draft).await;
             }
-            if when == "before" {
+            let first = send_of(&ctx, draft, json!({})).await;
+            if when == "before" || when == "synced" {
                 put(&mock, "E1", sent.clone());
             }
-            let first = send_of(&ctx, draft, json!({})).await;
+            if when == "synced" {
+                sync_again(&ctx, &config, &mock).await;
+            }
             run_due(&ctx, &config, &mock).await;
             if lost {
                 assert_eq!(action(&ctx, first).await.0, "pending", "{case}");
@@ -1525,7 +1531,10 @@ async fn a_changed_draft_that_another_device_sent_asks_first() {
                 ("failed", &json!(true)),
                 "{case}"
             );
-            assert_eq!(here(&ctx).await, [None], "{case}");
+            assert_eq!(here(&ctx).await, [None, Some("E1".to_owned())], "{case}");
+            let theirs = shown(&ctx).await.0[1].0;
+            let role = folder_role_of(&ctx, theirs).await;
+            assert_eq!(role.as_deref(), Some(roles::SENT), "{case}");
             assert!(is_draft(&ctx, draft).await, "{case}");
             assert_eq!(shown(&ctx).await.0[0].2, "Newer plans", "{case}");
             let again = send_of(&ctx, draft, json!({})).await;
@@ -1536,6 +1545,73 @@ async fn a_changed_draft_that_another_device_sent_asks_first() {
             mock.task.abort();
         }
     }
+}
+
+/// Another device sent the draft while a save of a newer text waits here. The
+/// draft goes on as a new version, and the sent message shows in Sent, so a
+/// send of the draft asks first.
+#[tokio::test]
+async fn a_draft_saved_after_another_device_sent_it_asks_before_it_goes_out() {
+    for synced in [true, false] {
+        let change = json!({"created": [], "updated": ["E1"], "destroyed": []});
+        let (_dir, ctx, config, mock, draft) = with_draft(MockJmap {
+            emails: vec![plans_draft("E1")],
+            changes: Some(change),
+            places: draft_e1(),
+            imported: Some(Arc::default()),
+            no_header_search: true,
+            sent_meanwhile: (!synced).then_some("E1"),
+            ..MockJmap::default()
+        })
+        .await;
+        written_since(&ctx, draft).await;
+        let saved = save(&ctx, draft).await;
+        if synced {
+            let sent = json!({"mailboxIds": {"sent-remote": true}, "keywords": {"$seen": true}});
+            put(&mock, "E1", sent);
+            sync_again(&ctx, &config, &mock).await;
+        }
+        run_due(&ctx, &config, &mock).await;
+        assert_eq!(action(&ctx, saved).await.0, "done", "synced: {synced}");
+        assert_eq!(here(&ctx).await, emails(&["E-uploaded-1", "E1"]));
+        let theirs = shown(&ctx).await.0[1].0;
+        let role = folder_role_of(&ctx, theirs).await;
+        assert_eq!(role.as_deref(), Some(roles::SENT), "synced: {synced}");
+
+        let first = send_of(&ctx, draft, json!({})).await;
+        run_due(&ctx, &config, &mock).await;
+        let (state, _, payload) = action(&ctx, first).await;
+        assert_eq!(
+            (state.as_str(), &payload["uncertain"]),
+            ("failed", &json!(true)),
+            "synced: {synced}"
+        );
+        assert!(submitted(&mock).is_empty(), "synced: {synced}");
+        let again = send_of(&ctx, draft, json!({})).await;
+        run_due(&ctx, &config, &mock).await;
+        assert_eq!(action(&ctx, again).await.0, "done", "synced: {synced}");
+        assert_eq!(submitted(&mock), ["E-uploaded-2"], "synced: {synced}");
+        mock.task.abort();
+    }
+}
+
+/// The draft is deleted here after another device sent it, which no sync has
+/// told of yet. The sent message shows here.
+#[tokio::test]
+async fn a_draft_deleted_after_another_device_sent_it_shows_as_sent() {
+    let (_dir, ctx, config, mock, draft) = with_draft(MockJmap {
+        emails: vec![plans_draft("E1")],
+        places: draft_e1(),
+        ..MockJmap::default()
+    })
+    .await;
+    let sent = json!({"mailboxIds": {"sent-remote": true}, "keywords": {"$seen": true}});
+    put(&mock, "E1", sent);
+    delete_here(&ctx, draft).await;
+    run_due(&ctx, &config, &mock).await;
+    assert_eq!(there(&mock), ["E1"]);
+    assert_eq!(here(&ctx).await, emails(&["E1"]));
+    mock.task.abort();
 }
 
 /// Have the draft hold a text that was changed since its version on the server.
@@ -1629,6 +1705,60 @@ async fn a_draft_scheduled_in_another_app_is_not_sent_as_well() {
     assert_eq!(action(&ctx, send).await.0, "done");
     assert_eq!(submitted(&mock).len(), 2);
     mock.task.abort();
+}
+
+/// The draft that another app scheduled went out, and the server still has it
+/// in Scheduled. It counts as sent: a send here submits nothing, and asks when
+/// the text changed since. A save leaves it there.
+#[tokio::test]
+async fn a_draft_that_went_out_from_scheduled_counts_as_sent() {
+    let marked = json!({"mailboxIds": {"scheduled-remote": true}, "keywords": {"$draft": true}});
+    for (status, at) in [
+        ("final", "2099-01-01T08:00:00Z"),
+        ("pending", "2020-01-01T08:00:00Z"),
+    ] {
+        for (sends, changed) in [(true, false), (true, true), (false, true)] {
+            let case = format!("{status}, sends: {sends}, changed: {changed}");
+            let (_dir, ctx, config, mock, draft) = with_draft(MockJmap {
+                emails: vec![plans_draft("E1")],
+                places: draft_e1(),
+                imported: Some(Arc::default()),
+                ..MockJmap::default()
+            })
+            .await;
+            if changed {
+                written_since(&ctx, draft).await;
+            }
+            put(&mock, "E1", marked.clone());
+            mock.submissions.lock().unwrap().push(json!({
+                "id": "S1", "emailId": "E1", "identityId": "I1", "undoStatus": status,
+                "sendAt": at
+            }));
+            let queued = queue(&ctx, sends, draft).await;
+            run_due(&ctx, &config, &mock).await;
+            let (state, _, payload) = action(&ctx, queued).await;
+            assert_eq!(submitted(&mock), ["E1"], "{case}");
+            if sends && changed {
+                assert_eq!(
+                    (state.as_str(), &payload["uncertain"]),
+                    ("failed", &json!(true)),
+                    "{case}"
+                );
+                assert_eq!(there(&mock), ["E1"], "{case}");
+                assert_eq!(here(&ctx).await, [None, Some("E1".to_owned())], "{case}");
+            } else {
+                assert_eq!(state, "done", "{case}");
+                let left: &[&str] = if sends {
+                    &["E1"]
+                } else {
+                    &["E-uploaded-1", "E1"]
+                };
+                assert_eq!(there(&mock), left, "{case}");
+                assert_eq!(here(&ctx).await, emails(left), "{case}");
+            }
+            mock.task.abort();
+        }
+    }
 }
 
 /// A copy that differs only in its Bcc, or in how many files it has, stays

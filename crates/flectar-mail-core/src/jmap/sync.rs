@@ -4131,7 +4131,7 @@ async fn execute_action(
             gone_or_retry(&remote_id)
         }
         "save_draft" => save_draft_action(ctx, config, c, action).await,
-        "delete_draft" => drafts::delete(ctx, config.id, c, action).await,
+        "delete_draft" => drafts::delete(ctx, config, c, action).await,
         "snooze" | "unsnooze" | "show_in" => Ok(()),
         other => Err(CoreError::Jmap(format!(
             "unsupported queued JMAP action: {other}"
@@ -4963,8 +4963,8 @@ async fn save_draft_action(
             for left in &unknown {
                 destroy_email_if_present(c, left).await?;
             }
-            if changed {
-                return Err(second_send(ctx, draft_id, true).await?);
+            if let Some(existing) = existing_remote.as_deref().filter(|_| changed) {
+                return Err(changed_since_sent(ctx, config, c, draft_id, existing).await?);
             }
             ctx.db
                 .write(move |conn| repo::draft_versions::forget_import(conn, draft_id))
@@ -5029,10 +5029,12 @@ async fn save_draft_action(
         // devices: it stays as the message that was sent, never replaced. A
         // send of this draft then finds it sent, but asks about a text that
         // changed here since, and a save keeps the draft as a new Email.
-        Standing::Sent if !saving && changed => {
-            return Err(second_send(ctx, draft_id, true).await?);
+        Standing::Sent if !saving => {
+            return match existing_remote.filter(|_| changed) {
+                Some(sent) => Err(changed_since_sent(ctx, config, c, draft_id, &sent).await?),
+                None => Ok(()),
+            };
         }
-        Standing::Sent if !saving => return Ok(()),
         // Another app scheduled the draft, whose message the server sends.
         // One left in Scheduled that nothing sends any more gives way.
         Standing::Scheduled if waits => return Err(CoreError::ScheduledElsewhere),
@@ -5075,8 +5077,10 @@ async fn save_draft_action(
         destroy_email_if_present(c, &remote).await?;
         return Ok(());
     }
-    let before =
-        drafts::replace_version(ctx, config.id, c, draft_id, new, copies, &draft_mailbox).await?;
+    // A send counts the draft as the version that went out, and an agent's
+    // draft gives way to it.
+    let place = (draft_mailbox.as_str(), saving && agents.is_none());
+    let before = drafts::replace_version(ctx, config, c, draft_id, new, copies, place).await?;
     let changed_elsewhere = match before {
         Ok(Some(drafts::Before::Sent)) => !saving || agents.is_some(),
         Ok(Some(drafts::Before::Gone)) => agents.is_some(),
@@ -5093,11 +5097,11 @@ async fn save_draft_action(
     if changed_elsewhere
         && let Some(existing) = existing_remote.filter(|_| standing != Standing::Sent)
     {
-        drafts::take_back(ctx, c, draft_id, &remote, existing).await?;
+        drafts::take_back(ctx, c, draft_id, &remote, existing.clone()).await?;
         if saving {
             drafts::take_users(ctx, config, c, draft_id, None).await?;
         } else if changed {
-            return Err(second_send(ctx, draft_id, true).await?);
+            return Err(changed_since_sent(ctx, config, c, draft_id, &existing).await?);
         }
     }
     Ok(())
@@ -5360,6 +5364,27 @@ async fn second_send(ctx: &SyncCtx, draft_id: i64, went_out: bool) -> Result<Cor
     Ok(CoreError::SendUncertain(
         "a copy of this message went out already; check Sent before you send it again".into(),
     ))
+}
+
+/// What a send ends with when Email `sent` of the draft went out from another
+/// device and the text changed here since: the question of [`second_send`],
+/// which sends the user to Sent. A sync that came by while the send waited left
+/// the Email to the draft, and no later one would read it again. So it is read
+/// before the draft lets go of it, as a failure then leaves all for the next
+/// try. One after that must not lead to another try, which wouldn't ask.
+async fn changed_since_sent(
+    ctx: &SyncCtx,
+    config: &AccountConfig,
+    c: &ConnectedClient,
+    draft_id: i64,
+    sent: &str,
+) -> Result<CoreError> {
+    let emails = drafts::read_sent(c, sent).await?;
+    let question = second_send(ctx, draft_id, true).await?;
+    if let Err(error) = drafts::store_sent(ctx, config, emails).await {
+        tracing::warn!(account_id = config.id, %error, "a draft's sent version doesn't show here yet");
+    }
+    Ok(question)
 }
 
 /// The server's Email of a draft whose send checks first, when it holds the
