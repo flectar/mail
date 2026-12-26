@@ -7131,9 +7131,12 @@ mod sent_identity_tests {
         let sent = mail
             .core
             .db
-            .read(move |c| repo::messages::get_row(c, draft))
+            .read(move |c| {
+                let sql = "SELECT is_outgoing FROM messages WHERE id = ?1";
+                Ok(c.query_row(sql, [draft], |row| row.get::<_, bool>(0))?)
+            })
             .await;
-        assert!(sent.unwrap().unwrap().is_outgoing);
+        assert!(sent.unwrap());
     }
 
     #[tokio::test]

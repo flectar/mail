@@ -3,9 +3,10 @@
 //! that is open, stays.
 
 use super::{Taken, file_taken};
-use crate::db::{now_ms, repo};
+use crate::db::repo;
 use crate::error::{CoreError, Result};
 use crate::events::CoreEvent;
+use crate::models::now_ms;
 use crate::sync::engine::SyncCtx;
 
 /// What goes with the drafts that a copy in Sent replaces.
