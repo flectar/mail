@@ -15,7 +15,7 @@ use crate::{
     error::{CoreError, Result},
     models::{
         AppIcon, BackgroundSettings, MailGrouping, StartupPresentation, normalized_window_frame,
-        normalized_workspace_list_pane_width,
+        normalized_workspace_list_pane_width, normalized_workspace_sidebar_width,
     },
 };
 use rusqlite::config::DbConfig;
@@ -638,6 +638,10 @@ pub(crate) fn startup_presentation(path: &Path) -> StartupPresentation {
             .get("workspaceListPaneWidth")
             .and_then(serde_json::Value::as_i64)
             .map(normalized_workspace_list_pane_width),
+        workspace_sidebar_width: value
+            .get("workspaceSidebarWidth")
+            .and_then(serde_json::Value::as_i64)
+            .map(normalized_workspace_sidebar_width),
         window_frame: value
             .get("windowFrame")
             .and_then(serde_json::Value::as_str)
@@ -1993,7 +1997,7 @@ mod damage_tests {
 #[cfg(test)]
 mod startup_preference_tests {
     use super::startup_presentation;
-    use crate::models::{AppIcon, MIN_WORKSPACE_LIST_PANE_WIDTH};
+    use crate::models::{AppIcon, MAX_WORKSPACE_SIDEBAR_WIDTH, MIN_WORKSPACE_LIST_PANE_WIDTH};
     use rusqlite::Connection;
 
     #[test]
@@ -2013,6 +2017,36 @@ mod startup_preference_tests {
             startup_presentation(&path).workspace_list_pane_width,
             Some(672)
         );
+    }
+
+    #[test]
+    fn startup_has_the_sidebar_width_somebody_chose() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("mail.db");
+        let conn = Connection::open(&path).unwrap();
+        conn.execute_batch(
+            "CREATE TABLE app_settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);",
+        )
+        .unwrap();
+        for (chosen, starts_with) in [
+            (None, None),
+            (Some(344), Some(344)),
+            (Some(9000), Some(MAX_WORKSPACE_SIDEBAR_WIDTH)),
+        ] {
+            let settings = crate::models::Settings {
+                workspace_sidebar_width: chosen,
+                ..Default::default()
+            };
+            conn.execute(
+                "INSERT OR REPLACE INTO app_settings (key, value) VALUES ('settings', ?1)",
+                [serde_json::to_string(&settings).unwrap()],
+            )
+            .unwrap();
+            assert_eq!(
+                startup_presentation(&path).workspace_sidebar_width,
+                starts_with
+            );
+        }
     }
 
     #[test]

@@ -11,7 +11,7 @@ import { HorizontalBox, VerticalBox } from "std-widgets.slint";
 import { ListView, ScrollView } from "../scroll-view.slint";
 import { TypeScale } from "../typography.slint";
 import { AppTheme, ControlMetrics, LayoutMetrics, RailMetrics, SidebarMetrics, TabStripMetrics, ToolbarMetrics } from "../design-system.slint";
-import { CollapsibleWorkspaceSidebar, CompactPageHeader } from "workspace-layout.slint";
+import { CollapsibleWorkspaceSidebar, CompactPageHeader, SidebarResizeHandle } from "workspace-layout.slint";
 import { CalendarAgenda, CalendarAgendaFilter } from "calendar-agenda.slint";
 import { CalendarAgendaRow, CalendarAgendaFilterRow } from "../models.slint";
 import { ScrollFade } from "scroll-fade.slint";
@@ -1523,6 +1523,8 @@ export component FunctionalCalendarView inherits Rectangle {
             }
         }
     }
+
+    if !root.compact && !root.sidebar-collapsed : SidebarResizeHandle { }
 
     // New event floats in the corner, as New email and New contact do: on
     // phones, and while the calendars' sidebar is hidden. Dialogs open over it.

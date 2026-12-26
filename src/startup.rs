@@ -23,7 +23,7 @@ use flectar_mail_core::{
     models::{
         Account, AccountConfig, Archivable, CalendarConnection, CardDavConnection, InTrash,
         JmapContacts, ListOrder, MailGrouping, MailRights, MessageCursor, RowRights, Settings,
-        ThreadCursor, normalized_workspace_list_pane_width,
+        ThreadCursor, normalized_workspace_list_pane_width, normalized_workspace_sidebar_width,
     },
 };
 use serde::{Deserialize, Serialize};
@@ -1456,6 +1456,11 @@ fn apply_device_settings(app: &AppWindow, settings: &Settings) {
     app.set_workspace_list_pane_width(normalized_workspace_list_pane_width(
         settings.workspace_list_pane_width,
     ) as f32);
+    app.global::<crate::SidebarPane>().set_chosen(
+        settings
+            .workspace_sidebar_width
+            .map_or(0, normalized_workspace_sidebar_width) as f32,
+    );
 }
 
 /// The light or dark mode, palette and custom colors.

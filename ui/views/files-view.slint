@@ -16,7 +16,7 @@ import { AccountRow } from "../models.slint";
 import { DialogArea } from "../components/window-backdrop.slint";
 import { DrawerSettingsItem, SidebarGroupLabel, SidebarItem, SidebarSectionHeader } from "../components/sidebar-controls.slint";
 import { SidebarStyle } from "../components/sidebar-row.slint";
-import { CollapsibleWorkspaceSidebar, DrawerMetrics, WorkspaceMiniHeading, WorkspacePaneResizeHandle, WorkspaceTitleRow, WorkspaceSearchToolbar } from "../components/workspace-layout.slint";
+import { CollapsibleWorkspaceSidebar, SidebarResizeHandle, DrawerMetrics, WorkspaceMiniHeading, WorkspacePaneResizeHandle, WorkspaceTitleRow, WorkspaceSearchToolbar } from "../components/workspace-layout.slint";
 import { PopupMenu, PopupMenuEntry } from "../components/popup-menu.slint";
 import { WorkspaceListLoadingRow } from "../components/workspace-list.slint";
 import { CheckBox, FloatingActionButton, LineEdit, ToolbarIconButton } from "../components/controls.slint";
@@ -927,6 +927,7 @@ export component FilesView inherits Rectangle {
             }
         }
     }
+    if !root.compact && !root.sidebar-collapsed : SidebarResizeHandle { }
     if root.compact : Rectangle {
         background: transparent;
         Rectangle {

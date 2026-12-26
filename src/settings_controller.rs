@@ -1526,6 +1526,25 @@ pub(super) fn register_settings_preference_callbacks(
         }
     });
 
+    let app_weak = app.as_weak();
+    let state_for_sidebar_width = Rc::clone(state);
+    let runtime_for_sidebar_width = runtime.clone();
+    app.global::<crate::SidebarPane>().on_save(move |width| {
+        let Some(app) = app_weak.upgrade() else {
+            return;
+        };
+        // The interface says 0 for the look's own width.
+        let width = (width > 0.0).then_some(width.round() as i64);
+        let Some(core) = state_for_sidebar_width.borrow().core.clone() else {
+            return;
+        };
+        if let Err(error) =
+            runtime_for_sidebar_width.block_on(core.set_workspace_sidebar_width(width))
+        {
+            app.set_sync_status(UiMessage::detail("Could not save the sidebar: {}", error));
+        }
+    });
+
     register_event_reminder_callbacks(app, state, runtime);
 }
 

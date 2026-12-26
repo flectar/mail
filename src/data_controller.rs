@@ -10,6 +10,7 @@ use chrono::Utc;
 use flectar_mail_core::accounts::{backup as account_backup, mailbox_key};
 use flectar_mail_core::models::{
     MailExport, PortableAccountConfig, Settings, normalized_workspace_list_pane_width,
+    normalized_workspace_sidebar_width,
 };
 use serde::{Deserialize, Serialize};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -448,6 +449,10 @@ fn restore_preferences(
         .and_then(|value| value.as_i64())
     {
         settings.workspace_list_pane_width = normalized_workspace_list_pane_width(width);
+    }
+    if let Some(width) = preferences.get("workspaceSidebarWidth") {
+        // Null is the look's own width.
+        settings.workspace_sidebar_width = width.as_i64().map(normalized_workspace_sidebar_width);
     }
     if let Some(language) = preferences.get("language").and_then(|value| value.as_str())
         && language.len() <= 32
@@ -1411,6 +1416,7 @@ pub(super) fn register_data_management_callbacks(
                     "keepMessagesOpen": settings.keep_messages_open,
                     "workspaceLayout": settings.workspace_layout,
                     "workspaceListPaneWidth": settings.workspace_list_pane_width,
+                    "workspaceSidebarWidth": settings.workspace_sidebar_width,
                     "monochromeSidebarIcons": settings.monochrome_sidebar_icons,
                     "sidebarViews": settings.sidebar_views,
                     "appIcon": settings.app_icon,
@@ -1830,7 +1836,7 @@ mod tests {
 
     #[test]
     fn a_backup_never_weakens_privacy() {
-        use flectar_mail_core::models::{ReadReceiptPolicy, Settings};
+        use flectar_mail_core::models::{MIN_WORKSPACE_SIDEBAR_WIDTH, ReadReceiptPolicy, Settings};
         use flectar_mail_core::remote_images::RemoteImageRule;
         let mut settings = Settings {
             read_receipts: ReadReceiptPolicy::Ask,
@@ -1881,6 +1887,18 @@ mod tests {
             settings.theme, "dark",
             "harmless preferences still come back"
         );
+
+        for (saved, restored) in [
+            (serde_json::json!(320), Some(320)),
+            (serde_json::json!(5), Some(MIN_WORKSPACE_SIDEBAR_WIDTH)),
+            (serde_json::Value::Null, None),
+        ] {
+            restore_preferences(
+                &mut settings,
+                &serde_json::json!({ "workspaceSidebarWidth": saved }),
+            );
+            assert_eq!(settings.workspace_sidebar_width, restored);
+        }
 
         // What keeps mail more private comes back, as do settings for the
         // server already set up.
