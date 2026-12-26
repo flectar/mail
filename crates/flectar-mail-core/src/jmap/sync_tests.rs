@@ -4901,6 +4901,94 @@ async fn a_send_the_server_filed_in_sent_is_sent() {
     assert_eq!(reader.delivery_status, SenderDeliveryStatus::Confirmed);
 }
 
+/// The upload of a large message can outlast this device's claim on a
+/// shared send. It doesn't go out then, as another device may send it
+/// (#1701).
+#[tokio::test]
+async fn issue_1701_a_send_whose_claim_ran_out_during_its_upload_stays() {
+    for held in [true, false] {
+        let (_dir, ctx, config, mock, draft) = with_draft(MockJmap::default()).await;
+        reader_identity(&ctx, &config).await;
+        let send = send_of(&ctx, draft, json!({"jmapPreparedEmailId": "E1"})).await;
+        ctx.db
+            .write(move |conn| {
+                let claimed = Some(now_ms() + 600_000);
+                let shared =
+                    repo::synced_sends::create(conn, 1, "plans@mail.example", 1, "aa", send, 1)?;
+                repo::synced_sends::set_may_send_until(conn, &shared, claimed)?;
+                if !held {
+                    // The claim ends once the send is under way.
+                    conn.execute_batch(
+                        "CREATE TEMP TRIGGER claim_ends AFTER UPDATE OF state ON pending_actions
+                         WHEN NEW.state = 'inflight'
+                         BEGIN UPDATE synced_sends SET may_send_until = 1; END",
+                    )?;
+                }
+                Ok(())
+            })
+            .await
+            .unwrap();
+        execute_actions(&ctx, &config, &mock.connected)
+            .await
+            .unwrap();
+        let sent = mock.calls("EmailSubmission/set").len();
+        assert_eq!(sent, usize::from(held));
+        let (state, ..) = action(&ctx, send).await;
+        assert_eq!(state, if held { "done" } else { "pending" });
+        mock.task.abort();
+    }
+}
+
+/// An attachment nobody waits for anymore doesn't hold up what is opened
+/// next (#1701).
+#[tokio::test]
+async fn issue_1701_an_attachment_nobody_waits_for_makes_way() {
+    use crate::sync::body_failures::testing;
+    let mut fixture = testing::refused("jmap", true).await;
+    // A server that takes the connection and never answers.
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    fixture.config.jmap_url = format!("http://{}/", listener.local_addr().unwrap());
+    let silent = tokio::spawn(async move {
+        let mut held = Vec::new();
+        while let Ok((stream, _)) = listener.accept().await {
+            held.push(stream);
+        }
+    });
+    fixture
+        .ctx
+        .db
+        .write(|conn| {
+            conn.execute(
+                "INSERT INTO attachments (id, message_id, jmap_blob_id) VALUES (7, ?1, 'B7')",
+                [testing::MESSAGE],
+            )?;
+            Ok(())
+        })
+        .await
+        .unwrap();
+    let (tx, requests) = tokio::sync::mpsc::channel(1);
+    let (complete, waiting) = tokio::sync::oneshot::channel();
+    tx.try_send(PriorityFetchCmd::Attachment {
+        attachment_id: 7,
+        complete,
+    })
+    .unwrap();
+    drop(tx);
+    let worker = tokio::spawn(body_actor(
+        fixture.ctx.clone(),
+        fixture.config.clone(),
+        requests,
+    ));
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert!(!worker.is_finished());
+    drop(waiting);
+    tokio::time::timeout(Duration::from_secs(10), worker)
+        .await
+        .expect("the worker waits for an attachment nobody wants")
+        .unwrap();
+    silent.abort();
+}
+
 /// A message sent leaves Drafts for Sent and is no longer a draft, on the
 /// server and here after the next sync, where the server takes a keyword
 /// off only with null (RFC 8620 section 5.3), as Cyrus does (#876).
