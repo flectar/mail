@@ -111,6 +111,31 @@ fn text_that_names_no_encoding_reads_in_its_own() {
     }
 }
 
+/// Both encodings Polish mail is written in, in a short text and in one with
+/// few letters that show which it is.
+#[test]
+fn polish_text_reads_whoever_sent_it() {
+    for written in [
+        "Cześć, już jadę!",
+        "Witam, dokument jest gotowy. Termin mija w piątek, proszę zadzwonić i zapytać o \
+         godziny pracy biura. Pozdrawiam, Kuźma",
+    ] {
+        for encoding in ["iso-8859-2", "windows-1250"] {
+            let bytes = encoded(encoding, written);
+            let fields = [b"Subject: ".as_slice(), &bytes, b"\r\n"].concat();
+            for country in ["pl", "com"] {
+                let body = read(&message(country, &fields, &bytes));
+                assert_eq!(text(&body), written, "{encoding} {country}");
+                assert_eq!(subject(&body), written, "{encoding} {country}");
+            }
+            // The sender's country speaks for other letters here.
+            let body = read(&message("de", b"", &bytes));
+            let repaired = body.repaired.as_deref().expect(encoding);
+            assert_eq!(text(repaired), written, "{encoding} de");
+        }
+    }
+}
+
 #[test]
 fn a_repair_reads_text_that_names_the_wrong_encoding() {
     for sample in &SAMPLES {
@@ -172,6 +197,33 @@ fn issue_883_a_raw_subject_and_sender_read_in_the_encoding_of_the_text() {
 }
 
 /// Another encoding is for the names beside them.
+/// Two letters of each subject have the byte of an `@`.
+#[test]
+fn a_raw_subject_may_have_any_letters() {
+    for (encoding, written) in [
+        ("shift_jis", "会議の件　日程　変更"),
+        ("iso-2022-jp", "先生の誕生日"),
+        ("big5", "一月一日放假"),
+    ] {
+        let word = encoded(encoding, written);
+        assert!(word.iter().filter(|byte| **byte == b'@').count() > 1);
+        let sample = SAMPLES
+            .iter()
+            .find(|sample| sample.encoding == encoding)
+            .unwrap();
+        let fields = |name: &str| {
+            let content_type = format!("\r\nContent-Type: text/plain; charset={name}\r\n");
+            [b"Subject: ".as_slice(), &word, content_type.as_bytes()].concat()
+        };
+        let bytes = encoded(encoding, sample.text);
+        let named = read(&message(sample.country, &fields(encoding), &bytes));
+        assert_eq!(subject(&named), written);
+        let misnamed = read(&message(sample.country, &fields("iso-8859-1"), &bytes));
+        let repaired = misnamed.repaired.as_deref().expect(encoding);
+        assert_eq!(subject(repaired), written);
+    }
+}
+
 #[test]
 fn addresses_stay_as_they_came() {
     let japanese = encoded("iso-2022-jp", "請求書");
