@@ -4254,11 +4254,8 @@ export component AppWindow inherits Window {
         compact: root.compact-layout;
         open <=> TemplateForm.from-message;
         from-message: true;
-        left-out: MessageTemplate.pictures && MessageTemplate.files
-            ? @tr("The message's pictures and files don't come along: a template keeps only text.")
-            : MessageTemplate.pictures ? @tr("The message's pictures don't come along: a template keeps only text.")
-            : MessageTemplate.files ? @tr("The message's files don't come along: a template keeps only text.")
-            : "";
+        left-out: MessageTemplate.leaves-out
+            ? @tr("A template keeps only text. The message's formatting, pictures and files aren't included.") : "";
         notice: I18n.ui-message(MessageTemplate.error.key, MessageTemplate.error.argument, MessageTemplate.error.second_argument, MessageTemplate.error.third_argument);
         notice-is-error: true;
         raised-color: root.surface-raised;

@@ -9252,7 +9252,7 @@ mod tests {
             ..
         } = setup();
         on_screen(&app);
-        app.global::<MessageTemplate>().set_files(true);
+        app.global::<MessageTemplate>().set_leaves_out(true);
         let template = app.global::<TemplateForm>();
         let open = || {
             template.invoke_start(
@@ -9266,7 +9266,7 @@ mod tests {
             settle(app.window());
         };
         open();
-        let left_out = "The message's files don't come along: a template keeps only text.";
+        let left_out = "A template keeps only text. The message's formatting, pictures and files aren't included.";
         assert!(labelled(app.window(), left_out).is_some());
         press(app.window(), "Cancel");
         assert!(!template.get_from_message() && !template.get_editing());

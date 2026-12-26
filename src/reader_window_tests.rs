@@ -3452,7 +3452,7 @@ fn a_windows_message_opens_in_the_template_editor() {
     assert_eq!(form.get_name(), "Quarterly plan");
     assert_eq!(form.get_subject(), "Quarterly plan");
     assert_eq!(form.get_body(), "Here is the plan.");
-    assert!(made.get_pictures() && made.get_files());
+    assert!(made.get_leaves_out());
     assert_eq!(kept(), 0);
 
     form.set_name("Plan".into());

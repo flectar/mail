@@ -52,7 +52,7 @@ fn detected(words: &str) -> Option<&'static str> {
 /// the quote header and signature with `moz-cite-prefix` and `moz-signature`,
 /// and Outlook puts the reply header in `divRplyFwdMsg` with the quote
 /// after it.
-fn is_quote(element: &Element) -> bool {
+pub(crate) fn is_quote(element: &Element) -> bool {
     let class = |name| {
         element
             .attrs
@@ -74,7 +74,7 @@ fn is_quote(element: &Element) -> bool {
 
 /// Outlook's reply header and what it wraps the quote in: everything from
 /// here on is quoted.
-fn starts_quote(element: &Element) -> bool {
+pub(crate) fn starts_quote(element: &Element) -> bool {
     element.attrs.iter().any(|(key, value)| {
         key == "id"
             && matches!(
@@ -191,7 +191,7 @@ const WROTE: &[&str] = &[
     "كتب",
 ];
 
-fn is_reply_header(line: &str) -> bool {
+pub(crate) fn is_reply_header(line: &str) -> bool {
     let line = line.trim();
     if !(line.ends_with(':') || line.ends_with('：')) {
         return false;
@@ -311,28 +311,6 @@ pub(crate) fn own_text(text: Option<&str>, html: Option<&str>) -> String {
         kept.pop();
     }
     kept.join("\n")
-}
-
-/// Whether an HTML body shows a picture of the sender's own, outside the
-/// quotes and signatures that [`own_text`] leaves out.
-pub(crate) fn shows_own_picture(html: &str) -> bool {
-    /// `Some` once it's known: at a picture, or where a quote begins.
-    fn look(element: &Element) -> Option<bool> {
-        if starts_quote(element) {
-            return Some(false);
-        }
-        if is_quote(element) {
-            return None;
-        }
-        if element.name == "img" {
-            return Some(true);
-        }
-        element.children.iter().find_map(|child| match child {
-            Node::Element(inner) => look(inner),
-            Node::Text(_) => None,
-        })
-    }
-    parse(html).as_ref().and_then(look).unwrap_or(false)
 }
 
 /// What whatlang reads: nothing under [`SHORTEST`], and the start, middle

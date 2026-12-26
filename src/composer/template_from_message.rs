@@ -1,7 +1,7 @@
 //! "Save as template…" in a message's menu (#1668). The template editor opens
 //! over the main window with the message's subject and what its sender wrote,
-//! and tells of pictures and files, which a template can't keep. Nothing is
-//! kept until the user saves it there.
+//! and tells when it had formatting, pictures or files, which a template can't
+//! keep. Nothing is kept until the user saves it there.
 
 use super::*;
 use flectar_mail_core::models::TemplateFromMessage;
@@ -84,8 +84,7 @@ fn open(reader: &ReaderRef, made: Result<Option<TemplateFromMessage>, String>) {
         }
         Ok(Some(made)) => {
             let ui = app.global::<MessageTemplate>();
-            ui.set_pictures(made.has_pictures);
-            ui.set_files(made.has_files);
+            ui.set_leaves_out(made.leaves_out);
             ui.set_reason(UiMessage::EMPTY);
             let subject = SharedString::from(made.subject);
             form.invoke_start(

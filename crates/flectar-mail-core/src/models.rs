@@ -5758,10 +5758,9 @@ pub struct TemplateFromMessage {
     pub subject: String,
     /// What its sender wrote, without quotes and the signature.
     pub body: String,
-    /// What its sender wrote shows a picture, which a template can't keep.
-    pub has_pictures: bool,
-    /// Files came with it, which a template can't keep.
-    pub has_files: bool,
+    /// The message has formatting, pictures or files, which a template, being
+    /// text, can't keep.
+    pub leaves_out: bool,
 }
 
 /// The stored message a `mid:` link names.
