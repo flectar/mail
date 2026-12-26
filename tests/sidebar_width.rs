@@ -265,8 +265,13 @@ fn the_list_and_the_message_keep_their_room() {
             "the message is squeezed at {window}"
         );
         // A click in a small window doesn't give the wide one its width.
+        // Neither does a key that can't go any further.
         harness.click_edge();
-        assert!(harness.saved().is_empty());
+        harness.key(Key::RightArrow);
+        harness.key(Key::End);
+        let edge = harness.find(EDGE).unwrap();
+        edge.accessible_action(&AccessibilityAction::Increment);
+        assert!(harness.saved().is_empty(), "saved at {window}");
     }
     harness.resize(1400);
     assert_eq!(harness.width(), widest);

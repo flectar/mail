@@ -162,18 +162,37 @@ export component WorkspacePaneResizeHandle inherits Rectangle {
     private property <length> drag-start-pointer-x: 0px;
     private property <length> last-requested-width: root.leading-width;
     private property <bool> dragging: false;
-    // A press that doesn't move chooses no width.
-    private property <bool> moved: false;
+    // The width has changed since the pointer or the key went down. A click, or
+    // a key at the limit of a small window, leaves the kept width alone.
+    private property <bool> changed-width: false;
 
     function request-width(value: length) {
         let bounded = value.clamp(root.minimum-leading-width, root.effective-maximum);
         root.last-requested-width = bounded;
-        root.resizing(bounded);
+        if bounded != root.leading-width {
+            root.changed-width = true;
+            root.resizing(bounded);
+        }
+    }
+
+    function finish() {
+        if root.changed-width {
+            root.changed-width = false;
+            root.resize-finished(root.last-requested-width);
+        }
     }
 
     function commit-width(value: length) {
         root.request-width(value);
-        root.resize-finished(root.last-requested-width);
+        root.finish();
+    }
+
+    // Also where a small window shows the usual width in place of a wider one.
+    function reset-width() {
+        root.changed-width = false;
+        root.last-requested-width = root.usual-leading-width;
+        root.resizing(root.usual-leading-width);
+        root.resize-finished(root.usual-leading-width);
     }
 
     private property <color> line-color: resize-hit.pressed || resize-hit.has-hover || resize-focus.focus-visible
@@ -232,7 +251,7 @@ export component WorkspacePaneResizeHandle inherits Rectangle {
         key-released(event) => {
             if event.text == Key.LeftArrow || event.text == Key.RightArrow
                     || event.text == Key.Home || event.text == Key.End {
-                root.resize-finished(root.last-requested-width);
+                root.finish();
                 return accept;
             }
             return reject;
@@ -245,21 +264,20 @@ export component WorkspacePaneResizeHandle inherits Rectangle {
                     resize-focus.focus();
                     resize-focus.pointer-activated();
                     root.dragging = true;
-                    root.moved = false;
+                    root.changed-width = false;
                     root.drag-start-width = root.leading-width;
                     root.last-requested-width = root.leading-width;
                     root.drag-start-pointer-x = self.absolute-position.x + self.mouse-x;
                 } else if event.kind == PointerEventKind.move && root.dragging {
                     let pointer-x = self.absolute-position.x + self.mouse-x;
-                    root.moved = root.moved || pointer-x != root.drag-start-pointer-x;
                     root.request-width(root.drag-start-width + pointer-x - root.drag-start-pointer-x);
                 } else if (event.kind == PointerEventKind.up || event.kind == PointerEventKind.cancel)
                         && root.dragging {
                     root.dragging = false;
-                    if root.moved { root.resize-finished(root.last-requested-width); }
+                    root.finish();
                 }
             }
-            double-clicked => { root.commit-width(root.usual-leading-width); }
+            double-clicked => { root.reset-width(); }
         }
     }
 }
