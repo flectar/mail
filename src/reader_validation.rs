@@ -990,14 +990,26 @@ fn mailto_links_open_without_losing_the_draft(
         });
     };
     record_saves();
+    assert_eq!(mailto_links::unopened(), [""; 0]);
+    // While a GPU start has shown no window yet, a link waits, and a process
+    // that replaces this one gets it.
+    let guard = tempfile::tempdir().unwrap();
+    let gpu_start = gpu_start::guard(gpu_start::guard_path(guard.path()));
+    gpu_start::calling();
+    gpu_start::returned();
     // The reader's link handler was replaced by a recorder above; open the
     // link the way it does.
-    mailto_links::open(
-        app,
-        "message",
-        ["mailto:second@example.com?attach=/etc/passwd"],
-    );
+    let second = "mailto:second@example.com?attach=/etc/passwd";
+    mailto_links::open(app, "message", [second]);
     frame();
+    assert_eq!(ui.get_to(), "person+list@example.com");
+    assert_eq!(mailto_links::unopened(), [second]);
+    // The window closes to the background before that frame, which ends the
+    // start as well.
+    window_controller::prepare_for_tray(app);
+    drop(gpu_start);
+    frame();
+    assert_eq!(mailto_links::unopened(), [""; 0]);
     assert_eq!(
         *saved.borrow(),
         [(

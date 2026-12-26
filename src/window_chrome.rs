@@ -569,6 +569,15 @@ pub(crate) fn launched_again(token: Option<String>) {
     let _ = token;
 }
 
+/// The window is on screen. A token it used is of no use to a process that
+/// replaces this one later.
+#[cfg(desktop)]
+#[cfg_attr(not(any(linux_desktop, feature = "gpu-renderer")), allow(dead_code))]
+pub(crate) fn launch_shown() {
+    #[cfg(linux_desktop)]
+    activation::shown();
+}
+
 /// The token of the last launch as an environment variable, so a process that
 /// replaces this one can still use it.
 #[cfg(desktop)]
@@ -596,10 +605,17 @@ pub(crate) fn focus(
             return;
         };
         #[cfg(linux_desktop)]
-        if let Some(token) = activation_token.as_deref()
-            && activation::activate(&window, token)
-        {
-            return;
+        if let Some(token) = activation_token.as_deref() {
+            let activated = activation::activate(&window, token);
+            activation::used(token);
+            // A start that ends in the graphics driver leaves no window, and
+            // the process that takes over opens one for the same launch.
+            if !crate::gpu_start::under_way() {
+                launch_shown();
+            }
+            if activated {
+                return;
+            }
         }
         #[cfg(not(linux_desktop))]
         let _ = activation_token;

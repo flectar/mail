@@ -15,7 +15,7 @@
 use slint::winit_030::winit;
 use std::{
     error::Error,
-    sync::{Mutex, PoisonError},
+    sync::{Mutex, MutexGuard, PoisonError},
 };
 use winit::raw_window_handle::{
     HasDisplayHandle, HasWindowHandle, RawDisplayHandle, RawWindowHandle,
@@ -24,9 +24,17 @@ use winit::raw_window_handle::{
 /// Where launchers put the token: Wayland, then X11 startup notification.
 const TOKEN_VARIABLES: [&str; 2] = ["XDG_ACTIVATION_TOKEN", "DESKTOP_STARTUP_ID"];
 
-/// The token of the last launch, this process's own or one it was handed, and
-/// the variable it came in.
-static LAUNCH_TOKEN: Mutex<Option<(&'static str, String)>> = Mutex::new(None);
+/// The token of a launch, and the variable it came in.
+struct LaunchToken {
+    variable: &'static str,
+    token: String,
+    /// A window used it.
+    used: bool,
+}
+
+/// The token of the last launch, this process's own or one it was handed,
+/// until its window is on screen.
+static LAUNCH_TOKEN: Mutex<Option<LaunchToken>> = Mutex::new(None);
 
 /// Keep the launcher's token and remove it from the environment, as the
 /// xdg-activation and startup-notification specifications ask: a browser or
@@ -51,7 +59,29 @@ pub(crate) unsafe fn take_launch_token() {
 }
 
 fn keep(token: Option<(&'static str, String)>) {
-    *LAUNCH_TOKEN.lock().unwrap_or_else(PoisonError::into_inner) = token;
+    *lock() = token.map(|(variable, token)| LaunchToken {
+        variable,
+        token,
+        used: false,
+    });
+}
+
+fn lock() -> MutexGuard<'static, Option<LaunchToken>> {
+    LAUNCH_TOKEN.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// A window used `token`. A later launch may have brought another since.
+pub(super) fn used(token: &str) {
+    if let Some(launch) = lock().as_mut()
+        && launch.token == token
+    {
+        launch.used = true;
+    }
+}
+
+/// The window is on screen, which ends the launch whose token it used.
+pub(super) fn shown() {
+    lock().take_if(|launch| launch.used);
 }
 
 /// A later launch was handed to this process with `token`. Its start is the
@@ -69,10 +99,9 @@ pub(crate) fn launch_token() -> Option<String> {
 /// The launch token as an environment variable, for a process that replaces
 /// this one.
 pub(crate) fn launch_token_variable() -> Option<(&'static str, String)> {
-    LAUNCH_TOKEN
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
-        .clone()
+    lock()
+        .as_ref()
+        .map(|launch| (launch.variable, launch.token.clone()))
 }
 
 /// Use `token` for the window. Returns true when the compositor was asked to
@@ -256,5 +285,21 @@ mod tests {
         );
         launched_again(None);
         assert_eq!(launch_token_variable(), None);
+
+        // Nor does it get the token of a launch whose window was on screen.
+        keep(Some(("DESKTOP_STARTUP_ID", "first".into())));
+        used("first");
+        assert!(launch_token_variable().is_some(), "no window yet");
+        shown();
+        assert_eq!(launch_token_variable(), None);
+
+        // A launch that came in meanwhile still waits.
+        launched_again(Some("second".into()));
+        used("first");
+        shown();
+        assert_eq!(
+            launch_token_variable(),
+            Some(("XDG_ACTIVATION_TOKEN", "second".into()))
+        );
     }
 }
