@@ -2700,8 +2700,8 @@ async fn finish_email_sync(
 
 /// Whether the message is a draft that was changed here since its last version
 /// on the server, as its save failed or couldn't be queued.
-fn changed_here(tx: &rusqlite::Transaction<'_>, id: i64) -> Result<bool> {
-    Ok(tx
+fn changed_here(conn: &rusqlite::Connection, id: i64) -> Result<bool> {
+    Ok(conn
         .prepare_cached(
             "SELECT is_draft = 1 AND body_state = 'cached' AND internal_date IS NOT date
              FROM messages WHERE id = ?1",
@@ -4548,11 +4548,13 @@ async fn save_draft_action(
         .or(action.message_id)
         .ok_or_else(|| CoreError::Jmap("draft save has no draftId".into()))?;
     // Read before the message is made, so that a change after it counts as one.
-    let made_from: i64 = ctx
+    // `changed` is whether the server lacks the text as it is by now.
+    let (made_from, changed): (i64, bool) = ctx
         .db
         .read(move |conn| {
             let sql = "SELECT date FROM messages WHERE id=?1";
-            Ok(conn.query_row(sql, params![draft_id], |row| row.get(0))?)
+            let date = conn.query_row(sql, params![draft_id], |row| row.get(0))?;
+            Ok((date, changed_here(conn, draft_id)?))
         })
         .await?;
     let (message_id, raw) = build_draft_message(ctx, config, c, draft_id).await?;
@@ -4624,6 +4626,9 @@ async fn save_draft_action(
             for left in &unknown {
                 destroy_email_if_present(c, left).await?;
             }
+            if changed {
+                return Err(second_send(ctx, draft_id, true).await?);
+            }
             ctx.db
                 .write(move |conn| repo::draft_versions::forget_import(conn, draft_id))
                 .await?;
@@ -4685,12 +4690,15 @@ async fn save_draft_action(
     match standing {
         // An Email that left Drafts went out, from another of the user's
         // devices: it stays as the message that was sent, never replaced. A
-        // send of this draft then finds it sent, and a save keeps the draft
-        // as a new Email.
+        // send of this draft then finds it sent, but asks about a text that
+        // changed here since, and a save keeps the draft as a new Email.
+        Standing::Sent if !saving && changed => {
+            return Err(second_send(ctx, draft_id, true).await?);
+        }
         Standing::Sent if !saving => return Ok(()),
         // Another app scheduled the draft, whose message the server sends.
         // One left in Scheduled that nothing sends any more gives way.
-        Standing::Scheduled if waits => return Err(second_send(ctx, draft_id).await?),
+        Standing::Scheduled if waits => return Err(second_send(ctx, draft_id, false).await?),
         // The user sent or discarded the agent's draft in another app.
         Standing::Gone if agents.is_some() => {
             drafts::take_users(ctx, config, c, draft_id, None).await?;
@@ -4751,6 +4759,8 @@ async fn save_draft_action(
         drafts::take_back(ctx, c, draft_id, &remote, existing).await?;
         if saving {
             drafts::take_users(ctx, config, c, draft_id, None).await?;
+        } else if changed {
+            return Err(second_send(ctx, draft_id, true).await?);
         }
     }
     Ok(())
@@ -4988,21 +4998,25 @@ async fn refuse_second_send(ctx: &SyncCtx, c: &ConnectedClient, draft_id: i64) -
         };
     }
     if sent {
-        return Err(second_send(ctx, draft_id).await?);
+        return Err(second_send(ctx, draft_id, false).await?);
     }
     Ok(())
 }
 
 /// What a send of the draft ends with when a copy of it went out already. The
 /// draft becomes a message of its own, so that the user, who may have written
-/// something else in it, can send it all the same.
-async fn second_send(ctx: &SyncCtx, draft_id: i64) -> Result<CoreError> {
+/// something else in it, can send it all the same. It lets go of its Email if
+/// that is the copy that `went_out`.
+async fn second_send(ctx: &SyncCtx, draft_id: i64, went_out: bool) -> Result<CoreError> {
     ctx.db
         .write(move |conn| {
             conn.execute(
                 "UPDATE messages SET message_id = NULL WHERE id = ?1 AND is_draft = 1",
                 params![draft_id],
             )?;
+            if went_out {
+                repo::messages::forget_jmap_remote(conn, draft_id)?;
+            }
             repo::draft_versions::forget_import(conn, draft_id)
         })
         .await?;

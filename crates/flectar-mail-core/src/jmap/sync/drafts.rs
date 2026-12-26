@@ -224,7 +224,7 @@ pub(super) async fn same_drafts(
         }
         if let Some(email) = &copy.email {
             match super::super::held::standing(ctx, config.id, c, email, drafts).await? {
-                Standing::Sent if !saving => return Err(second_send(ctx, draft_id).await?),
+                Standing::Sent if !saving => return Err(second_send(ctx, draft_id, false).await?),
                 Standing::Sent | Standing::Scheduled => continue,
                 Standing::Draft | Standing::Gone => {}
             }

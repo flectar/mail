@@ -1477,6 +1477,67 @@ async fn a_draft_beside_its_scheduled_version_asks_before_it_goes_out() {
     }
 }
 
+/// Another device sent the draft before the send here, while that uploads its
+/// own version, or after an upload whose answer was lost. As the server had it,
+/// the draft counts as sent. A text that was changed here since isn't out: the
+/// send asks, the draft stays with its text, and goes out when it's sent again.
+#[tokio::test]
+async fn a_changed_draft_that_another_device_sent_asks_first() {
+    let sent = json!({"mailboxIds": {"sent-remote": true}, "keywords": {"$seen": true}});
+    for when in ["before", "meanwhile", "after a lost answer"] {
+        for changed in [false, true] {
+            let case = format!("{when}, changed: {changed}");
+            let lost = when == "after a lost answer";
+            let (_dir, ctx, config, mock, draft) = with_draft(MockJmap {
+                emails: vec![plans_draft("E1")],
+                places: draft_e1(),
+                imported: Some(Arc::default()),
+                no_header_search: true,
+                sent_meanwhile: (when == "meanwhile").then_some("E1"),
+                lose_import: Arc::new(AtomicBool::new(lost)),
+                ..MockJmap::default()
+            })
+            .await;
+            if changed {
+                written_since(&ctx, draft).await;
+            }
+            if when == "before" {
+                put(&mock, "E1", sent.clone());
+            }
+            let first = send_of(&ctx, draft, json!({})).await;
+            run_due(&ctx, &config, &mock).await;
+            if lost {
+                assert_eq!(action(&ctx, first).await.0, "pending", "{case}");
+                put(&mock, "E1", sent.clone());
+                try_all_again(&ctx, &config, &mock).await;
+            }
+            let (state, _, payload) = action(&ctx, first).await;
+            assert!(submitted(&mock).is_empty(), "{case}");
+            assert_eq!(there(&mock), ["E1"], "{case}");
+            if !changed {
+                assert_eq!(state, "done", "{case}");
+                assert_eq!(here(&ctx).await, emails(&["E1"]), "{case}");
+                mock.task.abort();
+                continue;
+            }
+            assert_eq!(
+                (state.as_str(), &payload["uncertain"]),
+                ("failed", &json!(true)),
+                "{case}"
+            );
+            assert_eq!(here(&ctx).await, [None], "{case}");
+            assert!(is_draft(&ctx, draft).await, "{case}");
+            assert_eq!(shown(&ctx).await.0[0].2, "Newer plans", "{case}");
+            let again = send_of(&ctx, draft, json!({})).await;
+            run_due(&ctx, &config, &mock).await;
+            assert_eq!(action(&ctx, again).await.0, "done", "{case}");
+            assert_eq!(submitted(&mock), ["E-uploaded-2"], "{case}");
+            assert_eq!(there(&mock), ["E-uploaded-2", "E1"], "{case}");
+            mock.task.abort();
+        }
+    }
+}
+
 /// Have the draft hold a text that was changed since its version on the server.
 async fn written_since(ctx: &SyncCtx, draft: i64) {
     let written = ctx.db.write(move |conn| {
