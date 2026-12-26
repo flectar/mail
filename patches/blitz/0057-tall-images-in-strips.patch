@@ -25,8 +25,37 @@ index a7146d92e..19d2dabda 100644
  usvg = { workspace = true, optional = true }
  svgtypes = { workspace = true, optional = true }
  wuff = { workspace = true, optional = true }
+diff --git a/crates/blitz-dom/src/layout/damage.rs b/crates/blitz-dom/src/layout/damage.rs
+index 462f0137d..a7c835f9e 100644
+--- a/crates/blitz-dom/src/layout/damage.rs
++++ b/crates/blitz-dom/src/layout/damage.rs
+@@ -636,7 +636,8 @@ impl BaseDocument {
+                                 None, // Don't pass node_id, we'll handle via pending_images
+                                 self.shell_provider.clone(),
+                                 ImageHandler::new(kind.image_type(idx))
+-                                    .with_limits(self.image_decode_limits),
++                                    .with_limits(self.image_decode_limits)
++                                    .with_signal(self.abort_signal.as_ref()),
+                             ),
+                         );
+ 
+diff --git a/crates/blitz-dom/src/mutator.rs b/crates/blitz-dom/src/mutator.rs
+index ab4b13594..7ffe079cb 100644
+--- a/crates/blitz-dom/src/mutator.rs
++++ b/crates/blitz-dom/src/mutator.rs
+@@ -1205,7 +1205,9 @@ impl<'doc> DocumentMutator<'doc> {
+                 self.doc.id(),
+                 None, // Don't pass node_id, we'll handle it via pending_images
+                 self.doc.shell_provider.clone(),
+-                ImageHandler::new(ImageType::Image).with_limits(self.doc.image_decode_limits),
++                ImageHandler::new(ImageType::Image)
++                    .with_limits(self.doc.image_decode_limits)
++                    .with_signal(self.doc.abort_signal.as_ref()),
+             ),
+         );
+     }
 diff --git a/crates/blitz-dom/src/net.rs b/crates/blitz-dom/src/net.rs
-index b5bb523b7..8590c8685 100644
+index b5bb523b7..bb5b56e36 100644
 --- a/crates/blitz-dom/src/net.rs
 +++ b/crates/blitz-dom/src/net.rs
 @@ -25,7 +25,7 @@ use blitz_traits::shell::ShellProvider;
@@ -38,11 +67,49 @@ index b5bb523b7..8590c8685 100644
  
  use crate::{document::DocumentEvent, util::ImageType};
  
+@@ -563,15 +563,25 @@ impl NetHandler for ResourceHandler<DocumentSrcHandler> {
+ pub struct ImageHandler {
+     kind: ImageType,
+     limits: Option<ImageDecodeLimits>,
++    signal: Option<AbortSignal>,
+ }
+ impl ImageHandler {
+     pub fn new(kind: ImageType) -> Self {
+-        Self { kind, limits: None }
++        Self {
++            kind,
++            limits: None,
++            signal: None,
++        }
+     }
+     pub fn with_limits(mut self, limits: Option<ImageDecodeLimits>) -> Self {
+         self.limits = limits;
+         self
+     }
++    /// The signal of the document's requests, which stops a long decode too.
++    pub fn with_signal(mut self, signal: Option<&AbortSignal>) -> Self {
++        self.signal = signal.cloned();
++        self
++    }
+ }
+ 
+ impl NetHandler for ResourceHandler<ImageHandler> {
+@@ -589,7 +599,9 @@ impl ImageHandler {
+             match image::guess_format(&bytes) {
+                 Ok(_) => {
+                     return limits
+-                        .decode(&bytes)
++                        .decode_unless(&bytes, || {
++                            self.signal.as_ref().is_some_and(AbortSignal::aborted)
++                        })
+                         .map(|image| Resource::Raster(self.kind, image));
+                 }
+                 Err(e) => e.to_string(),
 diff --git a/crates/blitz-dom/src/net/image_decode.rs b/crates/blitz-dom/src/net/image_decode.rs
-index 0f90e35d4..fb740687c 100644
+index 0f90e35d4..a10be3ff8 100644
 --- a/crates/blitz-dom/src/net/image_decode.rs
 +++ b/crates/blitz-dom/src/net/image_decode.rs
-@@ -1,44 +1,55 @@
+@@ -1,44 +1,65 @@
  use crate::node::RasterImageData;
  use image::metadata::Orientation;
  use image::{DynamicImage, ImageDecoder, ImageFormat, ImageReader};
@@ -94,6 +161,16 @@ index 0f90e35d4..fb740687c 100644
      /// CSS default, so the intrinsic size is that of the upright image.
      pub fn decode(self, bytes: &[u8]) -> Result<RasterImageData, String> {
 -        let reader = ImageReader::new(Cursor::new(bytes))
++        self.decode_unless(bytes, || false)
++    }
++
++    /// `decode`, which gives up on a PNG it reads row by row, the slowest it
++    /// takes, soon after `stopped` says so.
++    pub fn decode_unless(
++        self,
++        bytes: &[u8],
++        stopped: impl Fn() -> bool,
++    ) -> Result<RasterImageData, String> {
 +        let mut reader = ImageReader::new(Cursor::new(bytes))
              .with_guessed_format()
              .map_err(|e| e.to_string())?;
@@ -114,7 +191,7 @@ index 0f90e35d4..fb740687c 100644
          } else {
              (self.max_source_dimension, self.max_source_pixels)
          };
-@@ -55,54 +66,109 @@ impl ImageDecodeLimits {
+@@ -55,54 +76,113 @@ impl ImageDecodeLimits {
          // Malformed metadata must not lose an otherwise valid image.
          let orientation = decoder.orientation().unwrap_or(Orientation::NoTransforms);
  
@@ -126,7 +203,7 @@ index 0f90e35d4..fb740687c 100644
 +        let decoded = if in_rows && target != source {
 +            // Its colour profile is not kept while the rows are read.
 +            drop(decoder);
-+            self.decode_png_rows(bytes, source, target)?
++            self.decode_png_rows(bytes, source, target, stopped)?
          } else {
 -            None
 -        };
@@ -210,6 +287,7 @@ index 0f90e35d4..fb740687c 100644
 +        bytes: &[u8],
 +        source: (u32, u32),
 +        target: (u32, u32),
++        stopped: impl Fn() -> bool,
 +    ) -> Result<DynamicImage, String> {
 +        if u64::from(target.0) * u64::from(target.1) * 4 > self.max_alloc {
 +            return Err("PNG exceeds the document decoder's allocation limit".into());
@@ -225,7 +303,10 @@ index 0f90e35d4..fb740687c 100644
 +        let (color, depth) = reader.output_color_type();
 +        let channels = color.samples();
 +        let mut reducer = RowReducer::new(source, target);
-+        for _ in 0..source.1 {
++        for y in 0..source.1 {
++            if y % ROWS_BETWEEN_STOPS == 0 && stopped() {
++                return Err("The image is no longer wanted".into());
++            }
 +            let row = reader
 +                .next_row()
 +                .map_err(|e| e.to_string())?
@@ -261,10 +342,13 @@ index 0f90e35d4..fb740687c 100644
              .min((self.target_pixels as f64 / (w * h)).sqrt())
              .min(1.0);
          if scale >= 1.0 {
-@@ -179,6 +245,123 @@ impl ImageDecodeLimits {
+@@ -179,6 +259,126 @@ impl ImageDecodeLimits {
      }
  }
  
++/// How many rows of a PNG are read before asking again whether to stop.
++const ROWS_BETWEEN_STOPS: u32 = 64;
++
 +/// Whether `bytes` are a PNG whose rows are stored from top to bottom, so that
 +/// it can be made smaller without holding it whole. The rows of an interlaced
 +/// one are spread over the file.
@@ -385,13 +469,14 @@ index 0f90e35d4..fb740687c 100644
  /// Convert the decoder's CMYK output to RGB, as `image` did while it decoded
  /// JPEGs with jpeg-decoder.
  fn cmyk_to_rgb(cmyk: &[u8]) -> Vec<u8> {
-@@ -225,7 +408,113 @@ fn downscale(image: DynamicImage, (target_width, target_height): (u32, u32)) ->
+@@ -225,7 +425,114 @@ fn downscale(image: DynamicImage, (target_width, target_height): (u32, u32)) ->
  
  #[cfg(test)]
  mod tests {
 -    use super::cmyk_to_rgb;
 +    use super::{ImageDecodeLimits, cmyk_to_rgb};
 +    use png::{BitDepth, ColorType};
++    use std::cell::Cell;
 +
 +    const LIMITS: ImageDecodeLimits = ImageDecodeLimits {
 +        max_source_dimension: 4096,
@@ -500,7 +585,7 @@ index 0f90e35d4..fb740687c 100644
  
      #[test]
      fn cmyk_ink_converts_to_rgb() {
-@@ -233,4 +522,235 @@ mod tests {
+@@ -233,4 +540,251 @@ mod tests {
          let cmyk = [0, 0, 0, 0, 255, 0, 0, 0, 0, 0, 0, 255];
          assert_eq!(cmyk_to_rgb(&cmyk), [255, 255, 255, 0, 255, 255, 0, 0, 0]);
      }
@@ -734,6 +819,22 @@ index 0f90e35d4..fb740687c 100644
 +            .decode(&with_chunk(&bytes, b"tEXt", &text))
 +            .unwrap_err();
 +        assert!(!error.contains("allocation limit"), "{error}");
++    }
++
++    #[test]
++    fn a_png_no_longer_wanted_is_not_read_on() {
++        let reduced = ImageDecodeLimits {
++            target_pixels: 10_000,
++            ..LIMITS
++        };
++        let asked = Cell::new(0);
++        let stopped = || {
++            asked.set(asked.get() + 1);
++            asked.get() == 3
++        };
++        let error = reduced.decode_unless(&gray(64, 5000), stopped).unwrap_err();
++        assert!(error.contains("no longer wanted"), "{error}");
++        assert_eq!(asked.get(), 3);
 +    }
  }
 diff --git a/crates/blitz-dom/src/node/element.rs b/crates/blitz-dom/src/node/element.rs

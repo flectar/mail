@@ -35,6 +35,16 @@ impl ImageDecodeLimits {
     /// EXIF orientation is applied, as `image-orientation: from-image` is the
     /// CSS default, so the intrinsic size is that of the upright image.
     pub fn decode(self, bytes: &[u8]) -> Result<RasterImageData, String> {
+        self.decode_unless(bytes, || false)
+    }
+
+    /// `decode`, which gives up on a PNG it reads row by row, the slowest it
+    /// takes, soon after `stopped` says so.
+    pub fn decode_unless(
+        self,
+        bytes: &[u8],
+        stopped: impl Fn() -> bool,
+    ) -> Result<RasterImageData, String> {
         let mut reader = ImageReader::new(Cursor::new(bytes))
             .with_guessed_format()
             .map_err(|e| e.to_string())?;
@@ -71,7 +81,7 @@ impl ImageDecodeLimits {
         let decoded = if in_rows && target != source {
             // Its colour profile is not kept while the rows are read.
             drop(decoder);
-            self.decode_png_rows(bytes, source, target)?
+            self.decode_png_rows(bytes, source, target, stopped)?
         } else {
             let scaled_jpeg = if is_jpeg && target != source {
                 self.decode_scaled_jpeg(bytes, width, height, target)?
@@ -122,6 +132,7 @@ impl ImageDecodeLimits {
         bytes: &[u8],
         source: (u32, u32),
         target: (u32, u32),
+        stopped: impl Fn() -> bool,
     ) -> Result<DynamicImage, String> {
         if u64::from(target.0) * u64::from(target.1) * 4 > self.max_alloc {
             return Err("PNG exceeds the document decoder's allocation limit".into());
@@ -137,7 +148,10 @@ impl ImageDecodeLimits {
         let (color, depth) = reader.output_color_type();
         let channels = color.samples();
         let mut reducer = RowReducer::new(source, target);
-        for _ in 0..source.1 {
+        for y in 0..source.1 {
+            if y % ROWS_BETWEEN_STOPS == 0 && stopped() {
+                return Err("The image is no longer wanted".into());
+            }
             let row = reader
                 .next_row()
                 .map_err(|e| e.to_string())?
@@ -244,6 +258,9 @@ impl ImageDecodeLimits {
         })
     }
 }
+
+/// How many rows of a PNG are read before asking again whether to stop.
+const ROWS_BETWEEN_STOPS: u32 = 64;
 
 /// Whether `bytes` are a PNG whose rows are stored from top to bottom, so that
 /// it can be made smaller without holding it whole. The rows of an interlaced
@@ -410,6 +427,7 @@ fn downscale(image: DynamicImage, (target_width, target_height): (u32, u32)) -> 
 mod tests {
     use super::{ImageDecodeLimits, cmyk_to_rgb};
     use png::{BitDepth, ColorType};
+    use std::cell::Cell;
 
     const LIMITS: ImageDecodeLimits = ImageDecodeLimits {
         max_source_dimension: 4096,
@@ -752,5 +770,21 @@ mod tests {
             .decode(&with_chunk(&bytes, b"tEXt", &text))
             .unwrap_err();
         assert!(!error.contains("allocation limit"), "{error}");
+    }
+
+    #[test]
+    fn a_png_no_longer_wanted_is_not_read_on() {
+        let reduced = ImageDecodeLimits {
+            target_pixels: 10_000,
+            ..LIMITS
+        };
+        let asked = Cell::new(0);
+        let stopped = || {
+            asked.set(asked.get() + 1);
+            asked.get() == 3
+        };
+        let error = reduced.decode_unless(&gray(64, 5000), stopped).unwrap_err();
+        assert!(error.contains("no longer wanted"), "{error}");
+        assert_eq!(asked.get(), 3);
     }
 }
