@@ -166,6 +166,16 @@ impl InlineImageLimits {
     };
 }
 
+/// A message to reply to, as this device has it stored.
+pub struct StoredForCompose {
+    /// Its body is as it was written.
+    pub detail: MessageDetail,
+    /// The reader shows messages it carries below that.
+    pub shows_messages: bool,
+    /// Its HTML still refers to images by their Content-ID.
+    pub lacks_images: bool,
+}
+
 /// An attachment's row, as fetching it reads it.
 struct StoredAttachment {
     message_id: i64,
@@ -6902,6 +6912,39 @@ impl Core {
             .await?;
         self.fill_reply_addresses(&mut detail).await?;
         Ok(detail)
+    }
+
+    /// As [`Self::get_body_for_compose`], read only from what this device has
+    /// stored: it asks the server for nothing, and says when images are left
+    /// out for it.
+    pub async fn get_stored_body_for_compose(&self, message_id: i64) -> Result<StoredForCompose> {
+        let (mut detail, shows_messages) = self
+            .db
+            .read(move |conn| {
+                let mut detail = repo::messages::detail(conn, message_id)?;
+                let written = repo::messages::written_body(conn, message_id)?;
+                let shows_messages = written.is_some();
+                if let Some(written) = written {
+                    detail.text_body = written.text;
+                    detail.html_body = written.html;
+                }
+                Ok((detail, shows_messages))
+            })
+            .await?;
+        self.fill_reply_addresses(&mut detail).await?;
+        let mut lacks_images = false;
+        if let Some(html) = detail.html_body.take() {
+            let drawn = self
+                .draw_cid_images(message_id, html, InlineImageLimits::QUOTE, false)
+                .await;
+            lacks_images = !crate::mime::referenced_cids(&drawn.html).is_empty();
+            detail.html_body = Some(drawn.html);
+        }
+        Ok(StoredForCompose {
+            detail,
+            shows_messages,
+            lacks_images,
+        })
     }
 
     /// Fill in the Reply-To and the mailing list's address of a message whose
