@@ -21,8 +21,8 @@ use crate::text::DrawTextContext;
 use crate::{ACTIVE_MATCH_COLOR, CustomWidgetSceneMap, MATCH_COLOR, SELECTION_COLOR};
 use anyrender::{PaintScene, Scene};
 use blitz_dom::node::{
-    ListItemLayout, ListItemLayoutPosition, Marker, NodeData, RasterImageData, SpecialElementData,
-    TextInputData, TextNodeData,
+    ListItemLayout, ListItemLayoutPosition, Marker, NodeData, RasterImageData, RasterImageStrip,
+    SpecialElementData, TextInputData, TextNodeData,
 };
 use blitz_dom::{BaseDocument, ElementData, Node, NodeId, local_name};
 use blitz_traits::devtools::DevtoolSettings;
@@ -715,21 +715,142 @@ fn svg_viewport_affine(svg: &blitz_dom::node::SvgImageData, width: f32, height: 
 /// shows up as a one pixel line of the far edge's colour along each side.
 /// Pad interpolates with the edge itself, as browsers do for `<img>`.
 /// (Backport of upstream #1201.)
-fn to_peniko_image(image: &RasterImageData, quality: peniko::ImageQuality) -> peniko::ImageBrush {
+fn to_peniko_strip(
+    pixel_width: u32,
+    strip: &RasterImageStrip,
+    quality: peniko::ImageQuality,
+    x_extend: peniko::Extend,
+) -> peniko::ImageBrush {
     peniko::ImageBrush {
         image: ImageData {
-            data: image.data.clone(),
+            data: strip.data.clone(),
             format: peniko::ImageFormat::Rgba8,
-            width: image.pixel_width,
-            height: image.pixel_height,
+            width: pixel_width,
+            height: strip.height,
             alpha_type: peniko::ImageAlphaType::Alpha,
         },
         sampler: ImageSampler {
-            x_extend: peniko::Extend::Pad,
+            x_extend,
             y_extend: peniko::Extend::Pad,
             quality,
             alpha: 1.0,
         },
+    }
+}
+
+#[derive(Clone, Copy)]
+pub(super) struct StripPaint {
+    pub(super) quality: peniko::ImageQuality,
+    pub(super) x_extend: peniko::Extend,
+    pub(super) snap_top: bool,
+    pub(super) snap_bottom: bool,
+}
+
+/// Paint `area` (in `0..pixel_width` by `0..pixel_height` image pixel space)
+/// across `image`'s horizontal strips without a visible seam.
+///
+/// When `pixel_to_scene` is axis-aligned, internal strip boundaries (and shared
+/// background repeat edges) snap to whole device pixels so adjacent
+/// anti-aliased fills neither leak the backdrop between them nor
+/// double-composite translucent rows, while each strip's 1-row neighbour halo
+/// preserves bilinear filtering across the cut.
+fn paint_image_strips(
+    scene: &mut impl PaintScene,
+    image: &RasterImageData,
+    style: StripPaint,
+    pixel_to_scene: Affine,
+    area: Rect,
+) {
+    if area.width() <= 0.0 || area.height() <= 0.0 {
+        return;
+    }
+    if let [strip] = &*image.strips
+        && !style.snap_top
+        && !style.snap_bottom
+    {
+        let brush = to_peniko_strip(image.pixel_width, strip, style.quality, style.x_extend);
+        let full_area = Rect::new(
+            0.0,
+            0.0,
+            f64::from(image.pixel_width),
+            f64::from(strip.height),
+        );
+        if style.x_extend == peniko::Extend::Pad && area == full_area {
+            scene.draw_image(brush.as_ref(), pixel_to_scene);
+        } else {
+            scene.fill(Fill::NonZero, pixel_to_scene, brush.as_ref(), None, &area);
+        }
+        return;
+    }
+
+    let [a, b, c, d, e, f] = pixel_to_scene.as_coeffs();
+    let axis_aligned = b == 0.0
+        && c == 0.0
+        && a != 0.0
+        && d != 0.0
+        && [a, d, e, f].into_iter().all(f64::is_finite);
+
+    if axis_aligned {
+        let x0 = (a * area.x0 + e).min(a * area.x1 + e);
+        let x1 = (a * area.x0 + e).max(a * area.x1 + e);
+        if x1 <= x0 {
+            return;
+        }
+        let y_at = |v: f64| d * v + f;
+        let y_min = y_at(area.y0).min(y_at(area.y1));
+        let y_max = y_at(area.y0).max(y_at(area.y1));
+        for strip in &*image.strips {
+            let v0 = f64::from(strip.y).max(area.y0);
+            let v1 = f64::from(strip.y + strip.paint_height).min(area.y1);
+            if v1 <= v0 {
+                continue;
+            }
+            let dy0 = if v0 > area.y0 {
+                y_at(v0).round().clamp(y_min, y_max)
+            } else if style.snap_top {
+                y_at(area.y0).round()
+            } else {
+                y_at(area.y0)
+            };
+            let dy1 = if v1 < area.y1 {
+                y_at(v1).round().clamp(y_min, y_max)
+            } else if style.snap_bottom {
+                y_at(area.y1).round()
+            } else {
+                y_at(area.y1)
+            };
+            let (top, bottom) = (dy0.min(dy1), dy0.max(dy1));
+            if bottom <= top {
+                continue;
+            }
+            let brush = to_peniko_strip(image.pixel_width, strip, style.quality, style.x_extend);
+            let brush_transform =
+                pixel_to_scene * Affine::translate((0.0, f64::from(strip.sample_y)));
+            scene.fill(
+                Fill::NonZero,
+                Affine::IDENTITY,
+                brush.as_ref(),
+                Some(brush_transform),
+                &Rect::new(x0, top, x1, bottom),
+            );
+        }
+        return;
+    }
+
+    for strip in &*image.strips {
+        let v0 = f64::from(strip.y).max(area.y0);
+        let v1 = f64::from(strip.y + strip.paint_height).min(area.y1);
+        if v1 <= v0 {
+            continue;
+        }
+        let brush = to_peniko_strip(image.pixel_width, strip, style.quality, style.x_extend);
+        scene.fill(
+            Fill::NonZero,
+            pixel_to_scene,
+            brush.as_ref(),
+            Some(Affine::translate((0.0, f64::from(strip.sample_y)))),
+            &Rect::new(area.x0, v0, area.x1, v1),
+        );
     }
 }
 
@@ -1496,7 +1617,19 @@ impl ElementCx<'_, '_> {
                 x_offset.px(),
                 y_offset.px(),
                 |scene| {
-                    scene.draw_image(to_peniko_image(image, quality).as_ref(), transform);
+                    let area = Rect::new(
+                        0.0,
+                        0.0,
+                        f64::from(image.pixel_width),
+                        f64::from(image.pixel_height),
+                    );
+                    let style = StripPaint {
+                        quality,
+                        x_extend: peniko::Extend::Pad,
+                        snap_top: false,
+                        snap_bottom: false,
+                    };
+                    paint_image_strips(scene, image, style, transform, area);
                 },
             );
         }

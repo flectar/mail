@@ -158,6 +158,10 @@ default-features = false
 [dependencies.percent-encoding]
 version = "2.3.1"
 
+[dependencies.png]
+version = "0.18.1"
+default-features = false
+
 [dependencies.rayon]
 version = "1"
 

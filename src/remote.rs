@@ -5,7 +5,7 @@
 //! capability with strict byte/pixel budgets and public-address pinning.
 
 use blitz_traits::net::{Bytes, NetHandler, NetProvider, NetWaker, Request};
-use image::{ImageReader, Limits};
+use image::{ImageDecoder, ImageFormat, ImageReader, Limits, metadata::Orientation};
 #[cfg(feature = "remote-content")]
 use reqwest::redirect::Policy;
 use std::{
@@ -29,14 +29,15 @@ const MAX_REMOTE_RESOURCE_BYTES: usize = 5 * 1024 * 1024;
 const MAX_EMBEDDED_RESOURCE_BYTES: usize = 8 * 1024 * 1024;
 const MAX_IMAGE_DIMENSION: u32 = 4_096;
 const MAX_IMAGE_PIXELS: u64 = 8 * 1024 * 1024;
-// Modern phone JPEGs commonly exceed the generic raster limits. JPEG IDCT
-// scaling reduces these before allocating pixels, so larger sources remain
-// safe while PNG/GIF/WebP keep the stricter limits above.
+// Modern phone JPEGs and tall vertical PNG infographics commonly exceed the
+// generic raster limits. JPEG IDCT scaling and sequential PNG row-by-row
+// downsampling reduce these before retaining pixels, so larger sources remain
+// safe while GIF/WebP/interlaced PNG keep the stricter limits above.
 const MAX_JPEG_SOURCE_DIMENSION: u32 = 16_384;
 const MAX_JPEG_SOURCE_PIXELS: u64 = 64 * 1024 * 1024;
 // Decoded images keep at most this many pixels, the memory of a 2048 x 2048
-// image, so tall and wide images keep their detail. Their longer side stays
-// within the GPU renderer's image atlas.
+// image, stored as horizontal strips whose width and height stay within the
+// GPU renderer's image atlas.
 const MAX_DECODED_DIMENSION: u32 = 4096;
 const MAX_DECODED_PIXELS: u64 = 2048 * 2048;
 const MAX_DOCUMENT_BYTES: u64 = 20 * 1024 * 1024;
@@ -523,12 +524,20 @@ struct ImageWorkEstimate {
     estimated_bytes: u64,
 }
 
+fn is_sequential_png(bytes: &[u8]) -> bool {
+    // PNG begins with an 8-byte signature followed by the 13-byte IHDR chunk,
+    // whose interlace byte at offset 28 is 0 for sequential row-by-row scans.
+    bytes.starts_with(b"\x89PNG\r\n\x1a\n\x00\x00\x00\x0dIHDR") && bytes.get(28) == Some(&0)
+}
+
 fn validated_image_work(bytes: &[u8]) -> Option<ImageWorkEstimate> {
     let mut reader = ImageReader::new(Cursor::new(bytes))
         .with_guessed_format()
         .ok()?;
     let format = reader.format();
-    let (max_dimension, max_pixels) = if format == Some(image::ImageFormat::Jpeg) {
+    let streams_before_retaining = format == Some(ImageFormat::Jpeg)
+        || (format == Some(ImageFormat::Png) && is_sequential_png(bytes));
+    let (max_dimension, max_pixels) = if streams_before_retaining {
         (MAX_JPEG_SOURCE_DIMENSION, MAX_JPEG_SOURCE_PIXELS)
     } else {
         (MAX_IMAGE_DIMENSION, MAX_IMAGE_PIXELS)
@@ -538,7 +547,9 @@ fn validated_image_work(bytes: &[u8]) -> Option<ImageWorkEstimate> {
     limits.max_image_height = Some(max_dimension);
     limits.max_alloc = Some(MAX_IMAGE_PIXELS * 4);
     reader.limits(limits);
-    let (width, height) = reader.into_dimensions().ok()?;
+    let mut decoder = reader.into_decoder().ok()?;
+    let (width, height) = decoder.dimensions();
+    let orientation = decoder.orientation().unwrap_or(Orientation::NoTransforms);
     let pixels = u64::from(width).checked_mul(u64::from(height))?;
     (width > 0
         && height > 0
@@ -548,16 +559,17 @@ fn validated_image_work(bytes: &[u8]) -> Option<ImageWorkEstimate> {
         .then(|| {
             // Charge the retained decoded pixels, rather than the source
             // pixels discarded by downsampling.
-            let (width, height) = image_decode_limits().target_size(width, height);
+            let (width, height) =
+                image_decode_limits().target_size_oriented(width, height, orientation);
             u64::from(width) * u64::from(height)
         })
         .and_then(|retained_pixels| {
             // The decoder may hold its source buffer, a resize intermediate,
             // and RGBA output at once. Charge two RGBA buffers at both source
-            // and target sizes, plus the compressed input. For large JPEGs,
-            // native scaling bounds the decoded source allocation; the
-            // generic raster cap also covers the decoder's fallback limit.
-            let source_pixels = if format == Some(image::ImageFormat::Jpeg) {
+            // and target sizes, plus the compressed input. For large JPEGs and
+            // sequential PNGs, IDCT scaling or row-by-row streaming bounds the
+            // working allocation; the generic raster cap also covers fallbacks.
+            let source_pixels = if streams_before_retaining {
                 pixels.min(MAX_IMAGE_PIXELS)
             } else {
                 pixels
@@ -870,12 +882,61 @@ mod tests {
     }
 
     #[test]
+    fn tall_png_and_jpeg_are_admitted_and_split_into_strips() {
+        for format in [image::ImageFormat::Png, image::ImageFormat::Jpeg] {
+            let mut bytes = Cursor::new(Vec::new());
+            image::GrayImage::from_pixel(1047, 13_968, image::Luma([160]))
+                .write_to(&mut bytes, format)
+                .unwrap();
+
+            let work = validated_image_work(bytes.get_ref())
+                .expect("tall sequential PNG and baseline JPEG should fit limits");
+            assert!(work.pixels <= MAX_DECODED_PIXELS);
+            assert!(work.estimated_bytes <= 128 * 1024 * 1024);
+
+            let decoded = image_decode_limits().decode(bytes.get_ref()).unwrap();
+            assert_eq!((decoded.width, decoded.height), (1047, 13_968));
+            assert!(
+                decoded.pixel_width > 500,
+                "{format:?} width {} should beat the old 307px clamp",
+                decoded.pixel_width
+            );
+            assert!(decoded.pixel_width <= MAX_DECODED_DIMENSION);
+            assert_eq!(decoded.strips.len(), 2);
+            assert!(
+                decoded
+                    .strips
+                    .iter()
+                    .all(|strip| strip.height <= MAX_DECODED_DIMENSION)
+            );
+            let retained = u64::from(decoded.pixel_width) * u64::from(decoded.pixel_height);
+            assert!(retained <= MAX_DECODED_PIXELS);
+            assert!(work.pixels >= retained);
+        }
+    }
+
+    #[test]
     fn raster_limits_reject_oversized_dimensions_and_non_images() {
-        let mut bytes = Cursor::new(Vec::new());
+        let mut gif = Cursor::new(Vec::new());
         image::RgbaImage::new(1, MAX_IMAGE_DIMENSION + 1)
-            .write_to(&mut bytes, image::ImageFormat::Png)
+            .write_to(&mut gif, image::ImageFormat::Gif)
             .unwrap();
-        assert!(validated_pixel_count(bytes.get_ref()).is_none());
+        assert!(validated_pixel_count(gif.get_ref()).is_none());
+
+        let mut huge_png = Cursor::new(Vec::new());
+        image::GrayImage::new(1, MAX_JPEG_SOURCE_DIMENSION + 1)
+            .write_to(&mut huge_png, image::ImageFormat::Png)
+            .unwrap();
+        assert!(validated_pixel_count(huge_png.get_ref()).is_none());
+
+        let mut interlaced_png = Cursor::new(Vec::new());
+        image::GrayImage::new(1, MAX_IMAGE_DIMENSION + 1)
+            .write_to(&mut interlaced_png, image::ImageFormat::Png)
+            .unwrap();
+        let mut interlaced = interlaced_png.into_inner();
+        interlaced[28] = 1;
+        assert!(validated_pixel_count(&interlaced).is_none());
+
         assert!(validated_pixel_count(b"<html>error</html>").is_none());
         assert_eq!(
             validated_pixel_count(&load_data_image(PIXEL).unwrap()),

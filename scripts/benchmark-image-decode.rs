@@ -125,10 +125,8 @@ fn main() {
     let peak = PEAK.load(Ordering::Relaxed) - baseline;
     let settled = LIVE.load(Ordering::Relaxed) - baseline;
     assert_eq!((decoded.width, decoded.height), (width, height));
-    assert_eq!(
-        decoded.data.len(),
-        (decoded.pixel_width * decoded.pixel_height * 4) as usize
-    );
+    assert!(decoded.retained_bytes() >= (decoded.pixel_width * decoded.pixel_height * 4) as usize);
+    assert!(decoded.strips.iter().all(|strip| strip.height <= target));
     let retained_width = decoded.pixel_width;
     let retained_height = decoded.pixel_height;
     drop(decoded);
@@ -170,6 +168,6 @@ mod tests {
         .unwrap();
         assert_eq!((decoded.width, decoded.height), (2, 1));
         assert_eq!((decoded.pixel_width, decoded.pixel_height), (2, 1));
-        assert_eq!(decoded.data.as_ref(), &pixels);
+        assert_eq!(decoded.strips[0].data.as_ref(), &pixels);
     }
 }

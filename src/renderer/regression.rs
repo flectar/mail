@@ -1101,7 +1101,7 @@ fn downsampled_images_keep_intrinsic_layout_and_background_scale() {
         assert!(decoded.pixel_width < decoded.width);
         assert!(u64::from(decoded.pixel_width) * u64::from(decoded.pixel_height) <= 2048 * 2048);
         assert_eq!(
-            decoded.data.len(),
+            decoded.retained_bytes(),
             (decoded.pixel_width * decoded.pixel_height * 4) as usize
         );
         // The reader's UA stylesheet fits this auto-sized image to available width.
@@ -2942,5 +2942,80 @@ fn a_root_with_overflow_does_not_leave_the_body_cut_off() {
     for overflow in ["overflow-x:hidden", "overflow:auto", "overflow:hidden"] {
         let painted = red_rows_below(&body_with_red(overflow, overflow), 1000);
         assert!(painted >= 1600, "{overflow}: only {painted} red rows");
+    }
+}
+
+#[test]
+fn tall_infographic_images_keep_readable_width_and_paint_seamlessly() {
+    for format in [image::ImageFormat::Png, image::ImageFormat::Jpeg] {
+        let provider = Arc::new(DeferredImages::default());
+        let html = "<body style='margin:0;background:#fff'>\
+                    <img id='tall' src='https://cdn.example/infographic' \
+                    style='display:block'></body>";
+        let mut r = GpuEmailRenderer::default();
+        r.set_email(prepare_email_html_with_provider(html, Some(provider.clone())).unwrap());
+
+        // 5.4 MP vertical infographic exceeds the 4.19 MP budget and decodes
+        // to ~528x7932 across two <=4096-row strips.
+        let mut bytes = std::io::Cursor::new(Vec::new());
+        image::RgbImage::from_pixel(600, 9000, image::Rgb([15, 30, 210]))
+            .write_to(&mut bytes, format)
+            .unwrap();
+        provider.deliver("infographic", bytes.into_inner());
+        r.render_cpu_if_needed(557, 700, 1.0).unwrap().unwrap();
+
+        let (pixel_w, pixel_h, seam_row, layout_size) = {
+            let doc = &r.email.as_ref().unwrap().document;
+            let node = doc
+                .get_node(doc.get_element_by_id("tall").unwrap())
+                .unwrap();
+            let decoded = node.element_data().unwrap().raster_image_data().unwrap();
+            assert_eq!((decoded.width, decoded.height), (600, 9000));
+            assert!(
+                decoded.pixel_width >= 300,
+                "{format:?}: narrow pixel_width {}",
+                decoded.pixel_width
+            );
+            assert_eq!(decoded.strips.len(), 2);
+            assert!(decoded.strips.iter().all(|s| s.height <= 4096));
+            (
+                decoded.pixel_width,
+                decoded.pixel_height,
+                decoded.strips[1].y,
+                node.final_layout().size,
+            )
+        };
+        assert_eq!(layout_size.width, 557.0);
+        let expected_h = 557.0 * 15.0;
+        assert!((layout_size.height - expected_h).abs() <= 2.0);
+        assert!(u64::from(pixel_w) * u64::from(pixel_h) <= 2048 * 2048);
+
+        // Scroll across the strip seam at a fractional layout scale (557 / 600)
+        // and verify no white backdrop bleeds between the two strips.
+        let seam_y = (seam_row as f32 / pixel_h as f32) * layout_size.height;
+        r.set_visible_region(seam_y - 120.0, 240.0);
+        r.render_cpu_if_needed(557, 700, 1.0).unwrap();
+
+        let start_row = (seam_y - 24.0).floor() as i32;
+        let end_row = (seam_y + 24.0).ceil() as i32;
+        let mut checked = 0;
+        for tile in r.tiles.values() {
+            let tile_top = (tile.y * r.layout_width).round() as i32;
+            let rgba = tile.image.to_rgba8().unwrap();
+            let (tw, th) = (rgba.width() as i32, rgba.height() as i32);
+            for doc_y in start_row.max(tile_top)..end_row.min(tile_top + th) {
+                let local_y = (doc_y - tile_top) as usize;
+                let pixel = rgba.as_slice()[local_y * (tw as usize) + 200];
+                assert!(
+                    pixel.b > 170 && pixel.r < 30 && pixel.g < 45,
+                    "{format:?}: seam bleed at y={doc_y} (seam={seam_y}): {pixel:?}"
+                );
+                checked += 1;
+            }
+        }
+        assert!(
+            checked >= 40,
+            "{format:?}: seam rows not covered ({checked})"
+        );
     }
 }
