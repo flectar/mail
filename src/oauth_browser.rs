@@ -18,6 +18,75 @@ pub(super) fn begin(
     Ok(())
 }
 
+/// The `message` for a sign-in that `error` ended, and the same one where the
+/// person looks for the account, until it is no news any more. The status
+/// line is at the top of the page and soon says something else. It is enough
+/// for a sign-in that the person cancelled.
+pub(super) fn failed(
+    app: &slint::Weak<AppWindow>,
+    account_id: Option<i32>,
+    error: &str,
+    message: impl FnOnce(&str) -> UiMessage,
+) -> UiMessage {
+    // `message` says that much already.
+    let reason = ["auth failed: ", "caldav error: "]
+        .into_iter()
+        .find_map(|kind| error.strip_prefix(kind))
+        .unwrap_or(error);
+    let message = message(reason);
+    if !error.ends_with("sign-in cancelled") && !error.ends_with("sign-in was cancelled") {
+        let shown = message.clone();
+        let _ = app.upgrade_in_event_loop(move |app| app.set_sign_in_failed(account_id, shown));
+    }
+    message
+}
+
+/// The accounts changed from `before` to what the window has now. A failed
+/// sign-in is no news once its account was checked and works, says something
+/// newer or is gone, and the next account may get the number of the one that
+/// went.
+pub(super) fn accounts_changed(app: &AppWindow, before: &[AccountRow]) {
+    if app.get_sign_in_failure().key.is_empty() {
+        return;
+    }
+    let failed = app.get_sign_in_failure_account();
+    let now = connected_account_rows(app);
+    let stands = if failed < 0 {
+        // The calendar of a new account may be what failed.
+        before
+            .iter()
+            .all(|account| now.iter().any(|other| other.id == account.id))
+    } else {
+        let of_failed = |account: &&AccountRow| account.id == failed;
+        let earlier = before.iter().find(of_failed);
+        now.iter().find(of_failed).is_some_and(|account| {
+            // Each check tries the old sign-in once more.
+            (matches!(account.status.as_str(), "needs_reauth" | "syncing")
+                || earlier.is_some_and(|earlier| earlier.status == account.status))
+                && (account.sync_error.is_empty()
+                    || earlier.is_some_and(|earlier| earlier.sync_error == account.sync_error))
+        })
+    };
+    if !stands {
+        forget_failure(app);
+    }
+}
+
+/// An account was added without the browser, maybe the one whose sign-in
+/// failed there.
+pub(super) fn account_added(app: &AppWindow) {
+    if app.get_sign_in_failure_account() < 0 {
+        forget_failure(app);
+    }
+}
+
+fn forget_failure(app: &AppWindow) {
+    if app.get_sync_message() == app.get_sign_in_failure() {
+        app.set_sync_status(UiMessage::EMPTY);
+    }
+    app.set_sign_in_failed(None, UiMessage::EMPTY);
+}
+
 fn launch(app: slint::Weak<AppWindow>, url: String, opener: ExternalUrlOpener) {
     std::thread::spawn(move || {
         let failed = opener.open_authorization(&url).is_err();
@@ -87,6 +156,85 @@ mod tests {
             *self.1.borrow_mut() = text.to_owned();
         }
     }
+    fn account(id: i32, status: &str, sync_error: &str) -> AccountRow {
+        AccountRow {
+            id,
+            email: format!("account-{id}@example.test").into(),
+            status: status.into(),
+            sync_error: sync_error.into(),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn a_failed_sign_in_goes_away_with_its_reason() {
+        let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
+        slint::platform::set_platform(Box::new(Headless(window, Rc::default()))).unwrap();
+        let app = AppWindow::new().unwrap();
+        let fail = |account_id| {
+            let message = UiMessage::detail("Reconnection failed: {}", "no answer");
+            app.set_sync_status(message.clone());
+            app.set_sign_in_failed(account_id, message);
+        };
+        let shown = || !app.get_sign_in_failure().key.is_empty();
+        let refused = || account(1, "needs_reauth", "");
+        let accounts = |rows| apply_connected_account_rows(&app, rows);
+
+        // An account added by password afterwards.
+        accounts(vec![refused()]);
+        fail(None);
+        accounts(vec![refused()]);
+        assert!(shown());
+        account_added(&app);
+        assert!(!shown());
+        assert!(app.get_sync_message().key.is_empty());
+
+        // The account goes, and the next one gets its number.
+        fail(Some(1));
+        account_added(&app);
+        assert!(shown(), "another account's line stays");
+        accounts(vec![]);
+        accounts(vec![refused()]);
+        assert!(!shown());
+        fail(None);
+        accounts(vec![]);
+        assert!(!shown());
+
+        // It works again, or the server says something newer.
+        accounts(vec![refused()]);
+        for later in [
+            account(1, "idle", ""),
+            account(1, "offline", "no route"),
+            account(1, "needs_reauth", "no longer shared"),
+        ] {
+            accounts(vec![refused()]);
+            fail(Some(1));
+            accounts(vec![account(1, "syncing", "")]);
+            accounts(vec![refused()]);
+            assert!(shown(), "a check that changed nothing");
+            accounts(vec![later]);
+            assert!(!shown());
+        }
+
+        // What it said before the sign-in failed is older.
+        let shared = || account(1, "needs_reauth", "no longer shared");
+        accounts(vec![shared()]);
+        fail(Some(1));
+        accounts(vec![shared()]);
+        assert!(shown());
+
+        // An account that works says it until its next check ends well.
+        let works = || account(1, "idle", "");
+        accounts(vec![works()]);
+        fail(Some(1));
+        accounts(vec![works()]);
+        assert!(shown());
+        accounts(vec![account(1, "syncing", "")]);
+        assert!(shown());
+        accounts(vec![works()]);
+        assert!(!shown());
+    }
+
     #[test]
     fn onboarding_copies_and_retries_active_link_and_ignores_finished_sign_in() {
         let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
