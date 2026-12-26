@@ -5221,6 +5221,7 @@ impl Core {
         // been connected since, and an earlier version of the app didn't
         // note what the keyring holds.
         self.note_removals(vec![account_id]).await?;
+        self.forget_in_keyring(account_id).await?;
         self.purge_calendar_account(account_id).await?;
         self.files_db
             .write(move |conn| {
@@ -5663,7 +5664,6 @@ impl Core {
         for account_id in calendar_accounts {
             if !valid_accounts.contains(&account_id) {
                 tracing::warn!(account_id, "removing orphaned calendar account data");
-                self.note_calendar_passwords(account_id).await?;
                 self.purge_calendar_account(account_id).await?;
                 self.files_db
                     .write(move |conn| {
@@ -5834,7 +5834,6 @@ impl Core {
             .map(|mailbox| mailbox.id)
             .collect();
         going.push(account_id);
-        self.note_removals(going.clone()).await?;
         for &account_id in &going {
             self.remove_from_stores(account_id).await?;
         }

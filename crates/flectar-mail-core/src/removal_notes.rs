@@ -101,7 +101,6 @@ fn note(conn: &Connection, account_id: i64, calendar_connections: BTreeSet<i64>)
     let protocol = repo::accounts::protocol(conn, account_id)?;
     let mut held = match InKeyring::noted(conn, account_id)? {
         Some(noted) => noted,
-        None if protocol == Some(MailProtocol::Local) => InKeyring::NOTHING,
         None => InKeyring::UNKNOWN,
     };
     // What was noted may be of an earlier account with the number.
@@ -299,6 +298,7 @@ impl Core {
 
     /// Note the passwords of the calendars that a number no account has left
     /// in the calendar store, before they go from there.
+    #[allow(dead_code)]
     pub(crate) async fn note_calendar_passwords(&self, account_id: i64) -> Result<()> {
         let connections = self
             .calendar_db
@@ -343,7 +343,7 @@ impl Core {
     pub(crate) async fn finish_removal_without_keyring(&self, account_id: i64) -> Result<()> {
         if let Err(error) = self.remove_account_files(account_id).await {
             tracing::warn!(account_id, %error, "files of a removed account stay for now");
-            return Ok(());
+            return Err(error);
         }
         self.db
             .write(move |conn| {
@@ -371,7 +371,7 @@ impl Core {
 
     /// Delete what the keyring holds of a removed account, and note that it
     /// holds nothing any more, so that it isn't asked again.
-    async fn forget_in_keyring(&self, account_id: i64) -> Result<()> {
+    pub(crate) async fn forget_in_keyring(&self, account_id: i64) -> Result<()> {
         let held = self
             .db
             .write(move |conn| to_delete(conn, account_id))
