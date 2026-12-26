@@ -401,13 +401,19 @@ impl Controller {
         }
         if !shown {
             let note = if rule.id == 0 {
-                "{} wrote this rule. Check it, and save it only if it's right."
+                UiMessage::detail(
+                    "{} wrote this rule. Check it, and save it only if it's right.",
+                    agent,
+                )
             } else {
-                "{} wrote changes to this rule. Check it, and save it only if it's right."
+                UiMessage::detail(
+                    "{} wrote changes to this rule. Check it, and save it only if it's right.",
+                    agent,
+                )
             };
             self.show(app, choices, Some(rule.clone()));
             self.editor.borrow_mut().reviewing = Some(rule);
-            ui.set_review_note(translated(app, &UiMessage::detail(note, agent)));
+            ui.set_review_note(translated(app, &note));
         }
         if !in_settings {
             app.set_settings_tab("Rules".into());
