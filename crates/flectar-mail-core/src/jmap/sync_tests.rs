@@ -8874,7 +8874,7 @@ async fn a_jmap_account_is_back_soon_after_its_server() {
         },
     ));
     server
-        .passes(|| commands.try_send(SyncCmd::RunActions).unwrap())
+        .passes(&ctx.db, || commands.try_send(SyncCmd::RunActions).unwrap())
         .await;
     worker.abort();
 }
@@ -8908,7 +8908,9 @@ async fn a_jmap_account_tries_once_the_network_is_back() {
         },
     ));
     server
-        .is_tried_once_the_network_is_back(|| commands.try_send(SyncCmd::NetworkBack).unwrap())
+        .is_tried_once_the_network_is_back(&ctx.db, || {
+            commands.try_send(SyncCmd::NetworkBack).unwrap()
+        })
         .await;
     worker.abort();
 }
@@ -10196,6 +10198,54 @@ async fn jmap_deletions_go_unless_the_event_changed_there() {
     assert_eq!(
         events_here(&ctx).await,
         [("Team lunch".to_owned(), true, false)]
+    );
+    mock.task.abort();
+}
+
+/// An import whose undo is on its way, as the file is imported again.
+#[tokio::test]
+async fn jmap_events_brought_back_while_they_are_deleted_go_up_anew() {
+    static CALENDAR: std::sync::OnceLock<std::path::PathBuf> = std::sync::OnceLock::new();
+    let (dir, ctx, _config) = fixture().await;
+    CALENDAR.set(dir.path().join("calendar.db")).unwrap();
+    let (server, calendars) = calendars_server(
+        vec![writable_calendar("work", "Work", 1)],
+        vec![calendar_event("e1", &["work"], "Standup")],
+    );
+    let mock = server.start().await;
+    let connection = calendars_offered(&ctx, &mock).await;
+    calendar_sync(&ctx, &mock, connection).await;
+    let id = event_id(&ctx, "Standup").await;
+    ctx.calendar_db
+        .write(move |conn| {
+            // An imported event is the user's own.
+            conn.execute(
+                "UPDATE calendar_events SET is_local = 1 WHERE id = ?1",
+                [id],
+            )?;
+            repo::calendar::mark_deleted(conn, id)
+        })
+        .await
+        .unwrap();
+    calendars.lock().unwrap().before_set = Some(|_| {
+        rusqlite::Connection::open(CALENDAR.get().unwrap())
+            .unwrap()
+            .execute(
+                "UPDATE calendar_events SET deleted = 0, dirty = 1, status = NULL",
+                [],
+            )
+            .unwrap();
+    });
+    calendar_upload(&ctx, &mock, connection).await;
+    assert!(waits_to_go_up(&ctx, id).await);
+    calendar_upload(&ctx, &mock, connection).await;
+    let sets = mock.calls("CalendarEvent/set");
+    assert_eq!(sets.len(), 2);
+    assert_eq!(sets[0]["destroy"], json!(["e1"]));
+    assert_eq!(sets[1]["create"][format!("n{id}")]["title"], "Standup");
+    assert_eq!(
+        events_here(&ctx).await,
+        [("Standup".to_owned(), true, false)]
     );
     mock.task.abort();
 }
@@ -12093,4 +12143,43 @@ async fn text_the_server_could_not_decode_is_read_from_its_own_bytes() {
         .unwrap();
     assert_eq!(waiting, [false, true]);
     mock.task.abort();
+}
+
+/// A draft goes back into Drafts as itself: only its mailboxes change, so it
+/// keeps `$draft` (RFC 8621 section 4.1.1).
+#[tokio::test]
+async fn a_draft_goes_back_into_drafts_as_itself() {
+    let (_dir, ctx, config, mock, draft) = with_draft(MockJmap::default()).await;
+    ctx.db
+        .write(move |conn| {
+            let tx = conn.transaction()?;
+            let inbox = repo::folders::by_jmap_role(&tx, 1, roles::INBOX)?.unwrap();
+            let drafts = repo::folders::by_jmap_role(&tx, 1, roles::DRAFTS)?.unwrap();
+            repo::gmail::set_message_folders(&tx, draft, &[inbox.id])?;
+            repo::messages::set_uid_and_folder(&tx, draft, inbox.id, None)?;
+            let params = ActionParams {
+                target_folder_id: Some(drafts.id),
+                source_folder_id: Some(inbox.id),
+                ..Default::default()
+            };
+            let only = [draft];
+            crate::apply_thread_action_in(&tx, 40, Some(&only), ActionKind::Move, Some(&params))?;
+            tx.commit()?;
+            Ok(())
+        })
+        .await
+        .unwrap();
+    execute_actions(&ctx, &config, &mock.connected)
+        .await
+        .unwrap();
+    assert!(mock.calls("Email/import").is_empty());
+    assert!(destroyed(&mock).is_empty());
+    assert_eq!(
+        mock.calls("Email/set")[0]["update"]["E1"],
+        json!({"mailboxIds/drafts-remote": true, "mailboxIds/inbox-remote": null})
+    );
+    assert_eq!(
+        folder_role_of(&ctx, draft).await.as_deref(),
+        Some(roles::DRAFTS)
+    );
 }

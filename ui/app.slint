@@ -17,6 +17,7 @@ export { FolderRoles, FolderRoleRow } from "folder-roles.slint";
 export { SharedMailboxes } from "shared-mailboxes.slint";
 import { SharedMailboxes } from "shared-mailboxes.slint";
 export { MessageSource } from "message-source.slint";
+export { MessageFiles } from "message-files.slint";
 export { FolderVisibility, FolderShownRow } from "folder-visibility.slint";
 export { ArchiveByDate } from "archive-by-date.slint";
 export { AddressBooksUi, AddressBookRow } from "address-books.slint";
@@ -60,6 +61,7 @@ import { ProfileEditor } from "profile-editor.slint";
 export { ProfileEditor }
 export { TemplateForm } from "template-form.slint";
 export { ContactImport } from "contact-import.slint";
+export { CalendarFiles } from "calendar-files.slint";
 export { CompanyDirectory, DirectoryStatus, DirectoryRow } from "company-directory.slint";
 import { CompanyDirectory } from "company-directory.slint";
 import { CompanyDirectoryDialog } from "dialogs/company-directory-dialog.slint";
@@ -108,10 +110,12 @@ export { KeyboardKeys, KeyChord } from "components/kbd.slint";
 import { FunctionalCalendarView } from "components/calendar.slint";
 import { CompactProductNav, ProductRail, WindowTopBar } from "components/workspace-navigation.slint";
 export { TabsUi, TabRow } from "components/workspace-navigation.slint";
+export { SidebarPane } from "components/sidebar-pane.slint";
 export { ProfileMenu } from "components/profile-switcher.slint";
 import { TabsUi } from "components/workspace-navigation.slint";
 import { TabOverview } from "components/tab-overview.slint";
 import { DrawerBehindBars, DrawerMetrics, WorkspaceFrame } from "components/workspace-layout.slint";
+import { SidebarRoom } from "components/sidebar-pane.slint";
 import { SidebarStyle } from "components/sidebar-row.slint";
 import { CalendarEventDialog } from "dialogs/calendar-event-dialog.slint";
 import { ComposeDialog } from "dialogs/compose-dialog.slint";
@@ -125,6 +129,8 @@ import { BlockSenderDialog } from "dialogs/block-sender-dialog.slint";
 import { DiscardQuestion } from "dialogs/discard-question.slint";
 import { ContactImportDialog } from "dialogs/contact-import-dialog.slint";
 import { ContactImport } from "contact-import.slint";
+import { CalendarFilesDialog } from "dialogs/calendar-files-dialog.slint";
+import { CalendarFiles } from "calendar-files.slint";
 import { BlockSender } from "block-sender.slint";
 import { RemoteImages, RemoteImageDialog } from "remote-images.slint";
 import { BoundComposer, ComposerUi } from "components/composer-ui.slint";
@@ -759,6 +765,10 @@ export global I18n {
         if (key == "Copied the message source") { return @tr("Copied the message source"); }
         if (key == "Could not read the message source: {}") { return @tr("Could not read the message source: {}", argument); }
         if (key == "Could not save the message: {}") { return @tr("Could not save the message: {}", argument); }
+        if (key == "Saving…") { return @tr("Saving…"); }
+        if (key == "{} messages saved.") { return @tr("{0} message saved." | "{0} messages saved." % round(argument.to-float()), Numbers.count(round(argument.to-float()))); }
+        if (key == "{} messages could not be fetched: {}") { return @tr("{0} message could not be fetched: {1}" | "{0} messages could not be fetched: {1}" % round(argument.to-float()), Numbers.count(round(argument.to-float())), second-argument); }
+        if (key == "Could not save the rest: {}") { return @tr("Could not save the rest: {}", argument); }
         // A sender name past what the app saves, under its field (#1520).
         if (key == "This name is too long. Use up to {} characters.") { return @tr("This name is too long. Use up to {} characters.", argument); }
         // Automatic Cc and Bcc (#252).
@@ -833,6 +843,19 @@ export global I18n {
 
     ui-message-calendar(key, argument, second-argument, third-argument) => {
         if (key == "Local calendar") { return @tr("Local calendar"); }
+        if (key == "Import events") { return @tr("Import events"); }
+        if (key == "Export a calendar") { return @tr("Export a calendar"); }
+        if (key == "Calendar files") { return @tr("Calendar files"); }
+        if (key == "No new events to import.") { return @tr("No new events to import."); }
+        if (key == "Imported {} events.") { return @tr("Imported one event." | "Imported {0} events." % round(argument.to-float()), argument); }
+        if (key == "{} events can't be read and are left out") { return @tr("{n} event can't be read and is left out" | "{n} events can't be read and are left out" % round(argument.to-float())); }
+        if (key == "No events found in this file.") { return @tr("No events found in this file."); }
+        if (key == "This file is larger than {} MB.") { return @tr("This file is larger than {} MB.", argument); }
+        if (key == "Could not read the calendar file: {}") { return @tr("Could not read the calendar file: {}", argument); }
+        if (key == "This calendar has no events.") { return @tr("This calendar has no events."); }
+        if (key == "Calendar exported.") { return @tr("Calendar exported."); }
+        if (key == "Could not import events: {}") { return @tr("Could not import events: {}", argument); }
+        if (key == "Could not export the calendar: {}") { return @tr("Could not export the calendar: {}", argument); }
         if (key == "Calendar") { return @tr("Calendar"); }
         if (key == "Choose a calendar before saving.") { return @tr("Choose a calendar before saving."); }
         if (key == "“{}” is not an email address.") { return @tr("“{}” is not an email address.", argument); }
@@ -1829,6 +1852,10 @@ export component AppWindow inherits Window {
     in property <LocalizedMessage> render-message;
     property <string> render_status: I18n.ui-message(root.render-message.key, root.render-message.argument, root.render-message.second_argument, root.render-message.third_argument);
     in property <LocalizedMessage> sync-message;
+    // What stopped the last browser sign-in, for the account that signed in
+    // again, or -1 for one that was to be added.
+    in property <LocalizedMessage> sign-in-failure;
+    in property <int> sign-in-failure-account: -1;
     property <string> sync_status: I18n.ui-message(root.sync-message.key, root.sync-message.argument, root.sync-message.second_argument, root.sync-message.third_argument);
     in property <bool> sync_in_progress: false;
     // Rust: an account's sidebar heading shows a problem.
@@ -2285,6 +2312,7 @@ export component AppWindow inherits Window {
     private property <bool> form-open: Unsubscribe.stage != ""
         || CompanyDirectory.account-id > 0
         || ContactImport.stage != ""
+        || CalendarFiles.stage != ""
         || AccountImport.open
         || MovePickerUi.open
         || WhenUi.open
@@ -2880,6 +2908,10 @@ export component AppWindow inherits Window {
             select-view(view) => { root.active_view = view; }
         }
 
+        SidebarRoom {
+            room: parent.width - (RailMetrics.in-switcher ? 0px : LayoutMetrics.product-rail-width);
+        }
+
         // The look's place for the destinations, where a look shows them itself
         // (ui/look-parts.slint): around the workspaces, so that it can stand
         // them over a sidebar's head. It is told what the rail is told, the
@@ -3376,6 +3408,8 @@ export component AppWindow inherits Window {
             oauth_in_progress: root.oauth_in_progress;
             oauth_settings_saving: root.oauth_settings_saving;
             sync_status: root.sync_status;
+            sign-in-failure: I18n.ui-message(root.sign-in-failure.key, root.sign-in-failure.argument, root.sign-in-failure.second_argument, root.sign-in-failure.third_argument);
+            sign-in-failure-account: root.sign-in-failure-account;
             app-version: root.app-version;
             privacy-policy-url: root.privacy-policy-url;
             storage_loading: root.storage_loading;
@@ -3880,6 +3914,14 @@ export component AppWindow inherits Window {
     }
 
     if ContactImport.stage != "" : ContactImportDialog {
+        x: root.content-x;
+        y: root.content-y;
+        width: root.content-width;
+        height: root.content-height;
+        z: 16000;
+    }
+
+    if CalendarFiles.stage != "" : CalendarFilesDialog {
         x: root.content-x;
         y: root.content-y;
         width: root.content-width;

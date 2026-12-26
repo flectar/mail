@@ -51,7 +51,8 @@ impl ComposeSession {
             let mut made = None;
             self.edit(|document| {
                 let plain_signature = signature.as_deref().and_then(|block| {
-                    let start = document.text().find(block)?;
+                    let start =
+                        account_mail_preferences::managed_signature(document.text(), block)?;
                     Some(document.plain_text_in(start..start + block.len()))
                 });
                 let Some(selection) = document.make_plain() else {

@@ -515,7 +515,7 @@ fn credentials_never_show_the_password() {
 
 #[tokio::test]
 async fn a_failure_tells_whether_a_connection_was_made() {
-    let (closed, _port_in_use) = crate::net::closed_loopback_port().await;
+    let (closed, _port_in_use) = crate::net::closed_loopback_port();
     let url = format!("https://127.0.0.1:{closed}/EWS/Exchange.asmx");
     let client = Client::new(&endpoint(&url), credentials()).unwrap();
     let error = client.check_sign_in().await.unwrap_err();

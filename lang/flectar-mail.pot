@@ -2371,6 +2371,29 @@ msgid "Could not save the message: {}"
 msgstr ""
 
 #: ui/app.slint
+#: ui/components/account-mail-preferences.slint
+#: ui/dialogs/oauth-setup-dialog.slint
+#: ui/network.slint
+msgid "Saving…"
+msgstr ""
+
+#: ui/app.slint
+msgid "{0} message saved."
+msgid_plural "{0} messages saved."
+msgstr[0] ""
+msgstr[1] ""
+
+#: ui/app.slint
+msgid "{0} message could not be fetched: {1}"
+msgid_plural "{0} messages could not be fetched: {1}"
+msgstr[0] ""
+msgstr[1] ""
+
+#: ui/app.slint
+msgid "Could not save the rest: {}"
+msgstr ""
+
+#: ui/app.slint
 msgid "This name is too long. Use up to {} characters."
 msgstr ""
 
@@ -2603,10 +2626,70 @@ msgid "Local calendar"
 msgstr ""
 
 #: ui/app.slint
+#: ui/dialogs/calendar-files-dialog.slint
+msgid "Import events"
+msgstr ""
+
+#: ui/app.slint
+#: ui/dialogs/calendar-files-dialog.slint
+msgid "Export a calendar"
+msgstr ""
+
+#: ui/app.slint
+msgid "Calendar files"
+msgstr ""
+
+#: ui/app.slint
+msgid "No new events to import."
+msgstr ""
+
+#: ui/app.slint
+msgid "Imported one event."
+msgid_plural "Imported {0} events."
+msgstr[0] ""
+msgstr[1] ""
+
+#: ui/app.slint
+#: ui/dialogs/calendar-files-dialog.slint
+msgid "{n} event can't be read and is left out"
+msgid_plural "{n} events can't be read and are left out"
+msgstr[0] ""
+msgstr[1] ""
+
+#: ui/app.slint
+msgid "No events found in this file."
+msgstr ""
+
+#: ui/app.slint
+msgid "This file is larger than {} MB."
+msgstr ""
+
+#: ui/app.slint
+msgid "Could not read the calendar file: {}"
+msgstr ""
+
+#: ui/app.slint
+msgid "This calendar has no events."
+msgstr ""
+
+#: ui/app.slint
+msgid "Calendar exported."
+msgstr ""
+
+#: ui/app.slint
+msgid "Could not import events: {}"
+msgstr ""
+
+#: ui/app.slint
+msgid "Could not export the calendar: {}"
+msgstr ""
+
+#: ui/app.slint
 #: ui/components/calendar.slint
 #: ui/components/tab-overview.slint
 #: ui/components/workspace-navigation.slint
 #: ui/dialogs/calendar-event-dialog.slint
+#: ui/dialogs/calendar-files-dialog.slint
 #: ui/dialogs/settings-dialog.slint
 #: ui/menu-bar.slint
 msgid "Calendar"
@@ -5121,6 +5204,7 @@ msgstr ""
 #: ui/device-sync.slint
 #: ui/dialogs/calendar-details-dialog.slint
 #: ui/dialogs/calendar-event-dialog.slint
+#: ui/dialogs/calendar-files-dialog.slint
 #: ui/dialogs/company-directory-dialog.slint
 #: ui/dialogs/contact-import-dialog.slint
 #: ui/dialogs/folder-dialog.slint
@@ -5766,12 +5850,6 @@ msgid "Senders from other domains get no reply."
 msgstr ""
 
 #: ui/components/account-mail-preferences.slint
-#: ui/dialogs/oauth-setup-dialog.slint
-#: ui/network.slint
-msgid "Saving…"
-msgstr ""
-
-#: ui/components/account-mail-preferences.slint
 msgid ""
 "OpenPGP protects message bodies and attachments. Digital signatures let "
 "recipients check who signed a message."
@@ -6187,6 +6265,7 @@ msgstr ""
 
 #: ui/components/calendar-agenda.slint
 #: ui/components/calendar.slint
+#: ui/dialogs/calendar-files-dialog.slint
 msgid "{n} event"
 msgid_plural "{n} events"
 msgstr[0] ""
@@ -6784,6 +6863,10 @@ msgid "Agenda"
 msgstr ""
 
 #: ui/components/calendar.slint
+msgid "More calendar actions"
+msgstr ""
+
+#: ui/components/calendar.slint
 msgid "Local time · {}"
 msgstr ""
 
@@ -6793,6 +6876,14 @@ msgstr ""
 
 #: ui/components/calendar.slint
 msgid "No events for this date"
+msgstr ""
+
+#: ui/components/calendar.slint
+msgid "Import events…"
+msgstr ""
+
+#: ui/components/calendar.slint
+msgid "Export a calendar…"
 msgstr ""
 
 #. One event of a repeating series goes alone, or with all the others.
@@ -9493,6 +9584,10 @@ msgid "Enter a time such as {}"
 msgstr ""
 
 #: ui/components/workspace-layout.slint
+msgid "Sidebar width"
+msgstr ""
+
+#: ui/components/workspace-layout.slint
 msgid "Newest first"
 msgstr ""
 
@@ -9544,9 +9639,21 @@ msgstr ""
 msgid "Fit to width"
 msgstr ""
 
-#. The words on a scanner the app draws itself, as on iOS.
+#. The words on a scanner or a scan menu the app shows itself.
 #: ui/device-sync.slint
 msgid "Scan the QR code your other device shows."
+msgstr ""
+
+#: ui/device-sync.slint
+msgid "Scan QR code"
+msgstr ""
+
+#: ui/device-sync.slint
+msgid "Take a photo"
+msgstr ""
+
+#: ui/device-sync.slint
+msgid "Choose a picture"
 msgstr ""
 
 #: ui/device-sync.slint
@@ -9750,10 +9857,6 @@ msgstr ""
 
 #: ui/device-sync.slint
 msgid "Enter code"
-msgstr ""
-
-#: ui/device-sync.slint
-msgid "Scan QR code"
 msgstr ""
 
 #: ui/device-sync.slint
@@ -9979,6 +10082,11 @@ msgstr ""
 
 #: ui/device-sync.slint
 msgid "The QR code scanner didn't start. Try again, or use a code instead."
+msgstr ""
+
+#: ui/device-sync.slint
+msgid ""
+"There's no QR code in that picture. Try again with the whole code in view."
 msgstr ""
 
 #: ui/device-sync.slint
@@ -10511,6 +10619,52 @@ msgstr ""
 msgid "Events changed on their own keep those changes."
 msgstr ""
 
+#: ui/dialogs/calendar-files-dialog.slint
+#: ui/dialogs/contact-import-dialog.slint
+msgid "Importing…"
+msgstr ""
+
+#: ui/dialogs/calendar-files-dialog.slint
+#: ui/dialogs/contact-import-dialog.slint
+#: ui/dialogs/import-dialog.slint
+#: ui/dialogs/settings-dialog.slint
+msgid "Import"
+msgstr ""
+
+#: ui/dialogs/calendar-files-dialog.slint
+msgid "Exporting…"
+msgstr ""
+
+#: ui/dialogs/calendar-files-dialog.slint
+#: ui/dialogs/settings-dialog.slint
+msgid "Export"
+msgstr ""
+
+#: ui/dialogs/calendar-files-dialog.slint
+msgid "{n} event can't go to Outlook and stays on this device"
+msgid_plural "{n} events can't go to Outlook and stay on this device"
+msgstr[0] ""
+msgstr[1] ""
+
+#: ui/dialogs/calendar-files-dialog.slint
+msgid ""
+"Events the calendar already has stay as they are. Guests aren't imported, so "
+"nobody gets an email."
+msgstr ""
+
+#: ui/dialogs/calendar-files-dialog.slint
+msgid ""
+"This device has an Outlook calendar's events from about 3 months before you "
+"added it to about a year ahead. These are saved to an ICS file, with their "
+"guests and notes."
+msgstr ""
+
+#: ui/dialogs/calendar-files-dialog.slint
+msgid ""
+"The events of this calendar are saved to an ICS file, with their guests and "
+"notes."
+msgstr ""
+
 #: ui/dialogs/company-directory-dialog.slint
 msgid "Copy the sign-in link and open it in your browser."
 msgstr ""
@@ -10655,16 +10809,6 @@ msgstr ""
 
 #: ui/dialogs/contact-import-dialog.slint
 msgid "New contacts are saved on this device."
-msgstr ""
-
-#: ui/dialogs/contact-import-dialog.slint
-msgid "Importing…"
-msgstr ""
-
-#: ui/dialogs/contact-import-dialog.slint
-#: ui/dialogs/import-dialog.slint
-#: ui/dialogs/settings-dialog.slint
-msgid "Import"
 msgstr ""
 
 #: ui/dialogs/delete-question.slint
@@ -11607,6 +11751,12 @@ msgstr ""
 msgid ""
 "In Microsoft Entra, register a desktop app for Flectar Mail with http://"
 "localhost as its redirect URI. Leave the client secret blank."
+msgstr ""
+
+#: ui/dialogs/oauth-setup-dialog.slint
+msgid ""
+"To connect your calendar, enable the Google Calendar API and the CalDAV API "
+"too."
 msgstr ""
 
 #: ui/dialogs/oauth-setup-dialog.slint
@@ -13344,6 +13494,10 @@ msgid "Cancel sign-in"
 msgstr ""
 
 #: ui/dialogs/settings-dialog.slint
+msgid "Mail synchronization error: {}"
+msgstr ""
+
+#: ui/dialogs/settings-dialog.slint
 msgid "Couldn't check mail · Retrying automatically"
 msgstr ""
 
@@ -13414,10 +13568,6 @@ msgstr ""
 
 #: ui/dialogs/settings-dialog.slint
 msgid "Show account settings"
-msgstr ""
-
-#: ui/dialogs/settings-dialog.slint
-msgid "Mail synchronization error: {}"
 msgstr ""
 
 #: ui/dialogs/settings-dialog.slint
@@ -13799,10 +13949,6 @@ msgstr[1] ""
 msgid ""
 "Passwords and OAuth tokens stay in the system keyring. A restored device "
 "asks you to sign in securely."
-msgstr ""
-
-#: ui/dialogs/settings-dialog.slint
-msgid "Export"
 msgstr ""
 
 #: ui/dialogs/settings-dialog.slint
@@ -15587,6 +15733,12 @@ msgstr ""
 
 #: ui/menu-bar.slint
 msgid "Close window"
+msgstr ""
+
+#: ui/menu-bar.slint
+#: ui/views/mail-list-pane.slint
+#: ui/views/mail-reading-pane.slint
+msgid "Save as .eml…"
 msgstr ""
 
 #: ui/menu-bar.slint

@@ -2092,7 +2092,7 @@ pub(crate) mod tests {
         // Nothing listens on this port. Windows retries a refused connection
         // for about two seconds before reporting it, longer than the client's
         // 200 ms timeout, so this request overrides it.
-        let (port, _port_in_use) = crate::net::closed_loopback_port().await;
+        let (port, _port_in_use) = crate::net::closed_loopback_port();
         let closed_url = format!("http://127.0.0.1:{port}/jmap/");
         let error = http
             .post(&closed_url)

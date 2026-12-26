@@ -40,6 +40,7 @@ use crate::exchange::mail::{
 };
 use crate::exchange::{Client, Credentials, Endpoint, Problem, Tokens};
 use crate::graph::mail::{BATCH_MOST, Mail, only_this_failed};
+use crate::mime::{ParsedAttachment, ParsedBody};
 use crate::models::{AccountConfig, AuthKind, DownloadPolicy, MailProtocol, now_ms, roles};
 use crate::oauth::tokens::TokenProvider;
 use crate::sync::body_failures::{self, BodyFailure};
@@ -118,6 +119,7 @@ pub(crate) fn spawn(
     body_rx: mpsc::Receiver<PriorityFetchCmd>,
     settings_rx: watch::Receiver<crate::models::AccountSettings>,
     folder_checks: FolderChecks,
+    sends: mpsc::WeakSender<()>,
 ) -> Vec<tokio::task::JoinHandle<()>> {
     debug_assert!(matches!(
         config.mail_protocol,
@@ -144,6 +146,7 @@ pub(crate) fn spawn(
         signed_in: signed_in_tx,
         woken: woken_rx,
         pushed,
+        sends,
     };
     tasks.push(crate::net::timeouts::spawn(actor(
         ctx.clone(),
@@ -169,6 +172,9 @@ struct Signal {
     /// `pushed` holds.
     woken: mpsc::Receiver<()>,
     pushed: push::Shared,
+    /// Wakes the submission worker, whose sends can wait for a change to their
+    /// drafts.
+    sends: mpsc::WeakSender<()>,
 }
 
 /// The two Exchange transports share the offline store, scheduling and
@@ -483,7 +489,7 @@ async fn actor(
             }
             // Changes made here reach the server before its changes are
             // read, so the pass reads what they made.
-            if make_changes(&ctx, &config, &mut session).await? {
+            if make_changes(&ctx, &config, &mut session, &signal.sends).await? {
                 this = Scope::Everything;
             }
             let read = sync_mail(
@@ -502,7 +508,7 @@ async fn actor(
             crate::sync::engine::settle_waiting_rules(&ctx, config.id).await;
             // Those that rules queued on mail the pass brought, and those
             // made meanwhile.
-            pass.misplaced = make_changes(&ctx, &config, &mut session).await?;
+            pass.misplaced = make_changes(&ctx, &config, &mut session, &signal.sends).await?;
             Ok::<_, CoreError>((session, pass))
         })
         .await;
@@ -691,7 +697,7 @@ async fn actor(
                 // which starts with them.
                 Wake::Actions => match &mut connected {
                     Some(session) => {
-                        let actions = make_changes(&ctx, &config, session);
+                        let actions = make_changes(&ctx, &config, session, &signal.sends);
                         let made = large_step(actions).await;
                         match made {
                             // One got no answer. A pass asks the server for
@@ -739,6 +745,7 @@ async fn make_changes(
     ctx: &SyncCtx,
     config: &AccountConfig,
     session: &mut Session,
+    sends: &mpsc::WeakSender<()>,
 ) -> Result<bool> {
     // Only until a change goes out: ending one halfway would leave open
     // whether the server made it, and each request has a limit of its own.
@@ -748,7 +755,12 @@ async fn make_changes(
     })
     .await?;
     let mut misplaced = false;
-    match run_actions(ctx, config, &session.client, &mut misplaced).await {
+    let ran = run_actions(ctx, config, &session.client, &mut misplaced).await;
+    // One wake that waits stands for every newer one.
+    if let Some(sends) = sends.upgrade() {
+        let _ = sends.try_send(());
+    }
+    match ran {
         Err(error @ CoreError::Network(_)) => {
             tracing::warn!(account_id = config.id, %error, "Exchange changes got no answer");
             session.folders = None;
@@ -1446,7 +1458,7 @@ async fn sync_items(
             }
             resolve_graph_moves(ctx, config.id, graph, folder.id, &mut page).await?;
         }
-        apply_page(
+        let applied = apply_page(
             ctx,
             config,
             client,
@@ -1456,8 +1468,11 @@ async fn sync_items(
             Feed::Changes,
             cutoff,
             live_since,
-        )
-        .await?;
+        );
+        if !applied.await? {
+            read.more = true;
+            return Ok(read);
+        }
         progress::moved();
         if !page.left_out.is_empty() {
             (round.settled, round.asked) = (false, 0);
@@ -1477,10 +1492,23 @@ async fn sync_items(
             read.newest |= lists && !page.changes.is_empty();
             if page.last {
                 if folder.listing {
-                    let folder_id = folder.id;
-                    ctx.db
-                        .write(move |conn| repo::ews::end_listing(conn, folder_id))
+                    let ended = folder.clone();
+                    let goes_on = ctx
+                        .db
+                        .write(move |conn| {
+                            let tx = conn.transaction()?;
+                            let goes_on = repo::ews::goes_on(&tx, &ended)?;
+                            if goes_on {
+                                repo::ews::end_listing(&tx, ended.id)?;
+                                tx.commit()?;
+                            }
+                            Ok(goes_on)
+                        })
                         .await?;
+                    if !goes_on {
+                        read.more = true;
+                        return Ok(read);
+                    }
                     folder.listing = false;
                 }
                 round.end();
@@ -1518,11 +1546,10 @@ async fn sync_items(
         }
         if page.last {
             if folder.listing {
-                let folder_id = folder.id;
-                let removed = ctx
-                    .db
-                    .write(move |conn| repo::ews::finish_listing(conn, folder_id))
-                    .await?;
+                let Some(removed) = finish_listing(ctx, folder).await? else {
+                    read.more = true;
+                    return Ok(read);
+                };
                 read.changed |= !removed.thread_ids.is_empty();
                 publish(ctx, removed.thread_ids, removed.paths).await;
             }
@@ -1667,7 +1694,7 @@ async fn read_newest(
             items,
             left_out: Vec::new(),
         };
-        apply_page(
+        let applied = apply_page(
             ctx,
             config,
             client,
@@ -1677,8 +1704,13 @@ async fn read_newest(
             Feed::Newest,
             cutoff,
             live_since,
-        )
-        .await?;
+        );
+        if !applied.await? {
+            return match failed {
+                Some(error) => Err(error),
+                None => Ok(false),
+            };
+        }
     }
     match failed {
         Some(error) => Err(error),
@@ -1810,7 +1842,7 @@ async fn settle(
         items,
         left_out: Vec::new(),
     };
-    apply_page(
+    let applied = apply_page(
         ctx,
         config,
         client,
@@ -1820,24 +1852,40 @@ async fn settle(
         Feed::Recheck,
         cutoff,
         live_since,
-    )
-    .await?;
+    );
+    if !applied.await? {
+        read.more = true;
+        return match failed {
+            Some(error) => Err(error),
+            None => Ok(()),
+        };
+    }
     // One answer is enough, whatever became of each.
     let (account_id, learned) = (config.id, !ids.is_empty());
-    ctx.db
+    let asked = folder.clone();
+    let goes_on = ctx
+        .db
         .write(move |conn| {
             let tx = conn.transaction()?;
+            // A listing that started over marked them anew.
+            if !repo::ews::goes_on(&tx, &asked)? {
+                return Ok(false);
+            }
             for id in ids {
                 if let Some(kept) = repo::ews::message(&tx, account_id, &id)? {
                     repo::ews::set_unlisted(&tx, kept.id, false)?;
                 }
             }
             tx.commit()?;
-            Ok(())
+            Ok(true)
         })
         .await?;
     if let Some(error) = failed {
         return Err(error);
+    }
+    if !goes_on {
+        read.more = true;
+        return Ok(());
     }
     (round.asked, round.settled) = (last, all);
     read.changed |= learned;
@@ -1920,6 +1968,22 @@ async fn begin_listing(
     Ok(())
 }
 
+/// Ends the listing of `folder`, whose last page is stored. None if it started
+/// over since.
+async fn finish_listing(ctx: &SyncCtx, folder: SyncedFolder) -> Result<Option<Removed>> {
+    ctx.db
+        .write(move |conn| {
+            let tx = conn.transaction()?;
+            if !repo::ews::goes_on(&tx, &folder)? {
+                return Ok(None);
+            }
+            let removed = repo::ews::finish_listing(&tx, folder.id)?;
+            tx.commit()?;
+            Ok(Some(removed))
+        })
+        .await
+}
+
 /// Where the messages of a page come from.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Feed {
@@ -1932,7 +1996,8 @@ enum Feed {
 }
 
 /// Applies a page of changes to `folder`'s mail and keeps the page's state
-/// with them, if it has one.
+/// with them, if it has one. False, with nothing kept, if the folder's listing started over
+/// since `folder` was read: another worker does that while a sync runs.
 #[allow(clippy::too_many_arguments)]
 async fn apply_page(
     ctx: &SyncCtx,
@@ -1944,7 +2009,7 @@ async fn apply_page(
     feed: Feed,
     cutoff: Option<i64>,
     live_since: i64,
-) -> Result<()> {
+) -> Result<bool> {
     let account_id = config.id;
     let page = &data.page;
     let ids = page
@@ -2010,10 +2075,13 @@ async fn apply_page(
     let proves = places
         .get(&folder.ews_id)
         .is_some_and(|(_, role)| matches!(role.as_deref(), Some(roles::SENT | roles::INBOX)));
-    let (thread_ids, notified, paths, waiting) = ctx
+    let applied = ctx
         .db
         .write(move |conn| {
             let tx = conn.transaction()?;
+            if !repo::ews::goes_on(&tx, &folder)? {
+                return Ok(None);
+            }
             let mut importer = Importer::new(&tx, account_id)?;
             // Rules sort mail that arrives (#238), as changes report it; a
             // listing finds history.
@@ -2058,9 +2126,8 @@ async fn apply_page(
                             // A message changed on the server, as a draft
                             // edited on another device, comes again whole,
                             // unless work queued on it waits.
-                            if !content_changed(&kept, item)
-                                || repo::actions::has_pending_for_message(&tx, kept.id)?
-                            {
+                            let changed = content_changed(&kept, item);
+                            if !changed || repo::actions::has_pending_for_message(&tx, kept.id)? {
                                 // One that moved in is for this folder's
                                 // changes to name too.
                                 let waits = feed == Feed::Newest
@@ -2075,6 +2142,14 @@ async fn apply_page(
                                 )?;
                                 if waits {
                                     repo::ews::set_unlisted(&tx, kept.id, true)?;
+                                }
+                                // One that an earlier version of the app kept.
+                                if !changed
+                                    && kept.is_draft
+                                    && kept.graph_draft_key.is_none()
+                                    && let Some(version) = &item.graph_draft_key
+                                {
+                                    repo::ews::set_draft_version(&tx, kept.id, version)?;
                                 }
                                 // Another device sent or declined the read
                                 // receipt.
@@ -2254,9 +2329,12 @@ async fn apply_page(
                 repo::ews::set_item_state(&tx, folder.id, &state)?;
             }
             tx.commit()?;
-            Ok((thread_ids, notified, removed.paths, waiting))
+            Ok(Some((thread_ids, notified, removed.paths, waiting)))
         })
         .await?;
+    let Some((thread_ids, notified, paths, waiting)) = applied else {
+        return Ok(false);
+    };
     publish(ctx, thread_ids, paths).await;
     // A copy of what may have gone out proves that it did.
     if proves {
@@ -2268,7 +2346,8 @@ async fn apply_page(
             thread_ids: notified,
         });
     }
-    fetch_waiting_bodies(ctx, config, client, waiting).await
+    fetch_waiting_bodies(ctx, config, client, waiting).await?;
+    Ok(true)
 }
 
 /// Fetches, now, the bodies that new mail's rules wait for (#238). Storing
@@ -2299,9 +2378,10 @@ async fn fetch_waiting_bodies(
     Ok(())
 }
 
-/// Outlook changes the version of a draft on every edit. Only compare
-/// versions in this case, since the user can edit the local subject too.
-fn content_changed(kept: &KeptMessage, item: &crate::exchange::mail::Item) -> bool {
+/// The server gives a draft a new version on every edit. Only versions are
+/// compared then, since the user can edit the local subject too. A draft kept
+/// by an earlier version of the app can have none.
+pub(crate) fn content_changed(kept: &KeptMessage, item: &Item) -> bool {
     if kept.is_draft && kept.graph_draft_key.is_some() {
         return kept.graph_draft_key != item.graph_draft_key;
     }
@@ -2309,12 +2389,91 @@ fn content_changed(kept: &KeptMessage, item: &crate::exchange::mail::Item) -> bo
         || (kept.is_draft && kept.size != item.size)
 }
 
+/// Whether the server's draft `item` still is what was last read of it as
+/// `kept`, though its version differs: a change from here whose answer never
+/// came gave it another one, as an edit in another app does. A draft whose text
+/// was never read here can't be told.
+pub(crate) async fn same_draft(client: &Mailbox, kept: &KeptMessage, item: &Item) -> Result<bool> {
+    let Some(path) = &kept.raw_path else {
+        return Ok(false);
+    };
+    let Ok(read) = crate::file_io::read(path, MAX_MESSAGE_BYTES, "kept draft").await else {
+        return Ok(false);
+    };
+    let there = match download(client, &item.id, item.size).await {
+        Err(error) if about_the_message(&error) => return Ok(false),
+        there => there?,
+    };
+    // Parsing a large message takes a while.
+    tokio::task::spawn_blocking(move || {
+        let (Ok(read_mail), Ok(there_mail)) = (
+            crate::mime::parse_message(&read),
+            crate::mime::parse_message(&there),
+        ) else {
+            return false;
+        };
+        same_content(&read_mail, &there_mail)
+            && same_files((&read, &read_mail), (&there, &there_mail))
+    })
+    .await
+    .map_err(|error| CoreError::Other(error.to_string()))
+}
+
+/// Whether two copies of a draft say the same to the same people. The server
+/// writes the rest anew each time, such as what divides the parts. What is in
+/// the files is for [`same_files`].
+fn same_content(one: &ParsedBody, other: &ParsedBody) -> bool {
+    let (from, to) = (&one.headers, &other.headers);
+    let files = |body: &ParsedBody| {
+        let files = body.attachments.iter().map(|file| {
+            let (name, kind) = (file.filename.clone(), file.mime_type.clone());
+            (name, kind, file.size, file.content_id.clone())
+        });
+        files.collect::<Vec<_>>()
+    };
+    from.subject == to.subject
+        && from.from == to.from
+        && (&from.to, &from.cc, &from.bcc) == (&to.to, &to.cc, &to.bcc)
+        && from.reply_to == to.reply_to
+        && (&one.text, &one.html, &one.written) == (&other.text, &other.html, &other.written)
+        && one.calendar_parts == other.calendar_parts
+        && files(one) == files(other)
+}
+
+/// Whether the files of two copies of a draft, each its message and what was
+/// read of it, hold the same.
+fn same_files(one: (&[u8], &ParsedBody), other: (&[u8], &ParsedBody)) -> bool {
+    let bytes = |raw: &[u8], file: &ParsedAttachment| {
+        crate::mime::extract_attachment(raw, &file.part_id).map(|(bytes, _)| bytes)
+    };
+    let mut files = one.1.attachments.iter().zip(&other.1.attachments);
+    files.all(|(file, there)| {
+        matches!((bytes(one.0, file), bytes(other.0, there)), (Ok(one), Ok(other)) if one == other)
+    })
+}
+
+/// The message `id` as the server has it now, or `None` when it's gone or
+/// can't be read.
+pub(crate) async fn item_now(client: &Mailbox, id: &str) -> Result<Option<Item>> {
+    match client {
+        Mailbox::Graph(graph) => match graph.item(id).await {
+            Ok(item) => Ok(Some(item)),
+            Err(CoreError::NotFound(_)) => Ok(None),
+            Err(error) => Err(error),
+        },
+        Mailbox::Ews(ews) => {
+            let wanted = [(id.to_owned(), ItemKind::Message)];
+            Ok(read_items(ews, &wanted).await?.remove(id))
+        }
+    }
+}
+
 /// The properties of the items `wanted`, by their ids. Items gone since, or
 /// whose properties can't be read, are left out.
 pub(crate) async fn read_items(
     client: &Client,
     wanted: &[(String, ItemKind)],
-) -> Result<HashMap<String, crate::exchange::mail::Item>> {
+) -> Result<HashMap<String, Item>> {
     let mut items = HashMap::new();
     let mut retry = Vec::new();
     for kind in [ItemKind::Message, ItemKind::Post, ItemKind::Item] {

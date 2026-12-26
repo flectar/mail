@@ -1297,3 +1297,58 @@ async fn a_message_moved_in_ends_no_reading() {
         assert!(f.has("below").await, "{later}");
     }
 }
+
+/// The listing starts over while the server is asked about mail. The answers
+/// then count for nothing, and all of it waits for the new listing.
+#[tokio::test]
+async fn a_listing_that_starts_over_goes_before_the_questions() {
+    let (server, mut f) = Server::start(6).await;
+    f.to_the_end().await;
+    f.to_the_end().await;
+    let account_id = f.config.id;
+    let folders = f
+        .ctx
+        .db
+        .read(move |conn| repo::ews::synced_folders(conn, account_id))
+        .await
+        .unwrap();
+    let mut folders = folders.into_iter();
+    let before = folders
+        .find(|folder| folder.role.as_deref() == Some(roles::INBOX))
+        .unwrap();
+    let folder_id = before.id;
+    let list_again = f
+        .ctx
+        .db
+        .write(move |conn| repo::ews::list_again(conn, folder_id));
+    list_again.await.unwrap();
+    server.take("old-3", None);
+    let places = HashMap::from([(before.ews_id.clone(), (before.id, before.role.clone()))]);
+    let client = &f.session.client;
+    let super::super::super::Mailbox::Graph(graph) = client else {
+        panic!("a Graph account");
+    };
+    let (ctx, config, since) = (&f.ctx, &f.config, f.live_since);
+    let mut round = Round::default();
+    let mut read = FolderRead::default();
+    let asked = settle(
+        ctx, config, client, graph, &places, &before, &mut round, &mut read, true, None, since,
+    );
+    asked.await.unwrap();
+    assert!(read.more && !read.changed && !round.settled);
+    server.arrive("new");
+    let newest = read_newest(
+        ctx, config, client, graph, &places, &before, None, None, since,
+    );
+    assert!(!newest.await.unwrap());
+    let waiting = f
+        .ctx
+        .db
+        .read(move |conn| repo::ews::unlisted(conn, folder_id, 0, None, RECHECKED));
+    assert_eq!(waiting.await.unwrap().len(), 6);
+    assert!(!f.has("new").await);
+    f.to_the_end().await;
+    f.to_the_end().await;
+    assert_eq!(f.messages().await.len(), 6);
+    assert!(f.has("new").await && !f.has("old-3").await);
+}
