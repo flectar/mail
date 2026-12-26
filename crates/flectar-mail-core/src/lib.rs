@@ -6914,6 +6914,39 @@ impl Core {
         Ok(detail)
     }
 
+    /// As [`Self::get_body_for_compose`], once the text is on this device: one
+    /// that isn't yet is waited for, for as long as that takes. `None` when it
+    /// can't be downloaded.
+    pub async fn get_whole_body_for_compose(
+        &self,
+        message_id: i64,
+    ) -> Result<Option<MessageDetail>> {
+        use tokio::sync::broadcast::error::RecvError;
+        // It may arrive right after the first look.
+        let mut events = self.bus.subscribe();
+        loop {
+            let detail = self.get_body_for_compose(message_id).await?;
+            if detail.body_state == "cached" {
+                return Ok(Some(detail));
+            }
+            if detail.body_failure.is_some() {
+                return Ok(None);
+            }
+            loop {
+                match events.recv().await {
+                    Ok(CoreEvent::MailUpdated { thread_ids })
+                        if thread_ids.contains(&detail.thread_id) =>
+                    {
+                        break;
+                    }
+                    Ok(_) => {}
+                    Err(RecvError::Lagged(_)) => break,
+                    Err(RecvError::Closed) => return Ok(None),
+                }
+            }
+        }
+    }
+
     /// As [`Self::get_body_for_compose`], read only from what this device has
     /// stored: it asks the server for nothing, and says when images are left
     /// out for it.
@@ -21657,6 +21690,64 @@ mod body_failure_tests {
         body_failures::release_all(&core.sync_ctx(), 1, [message_id], BodyFailure::Failed).await;
         core.stop_actor(1).await;
         assert_eq!(core.body_failures.recorded(message_id), None);
+    }
+
+    /// A reply quotes the whole message, whose text may still be on its way,
+    /// and doesn't wait for one that can't be downloaded.
+    #[tokio::test]
+    async fn a_message_to_quote_is_whole_once_its_text_is_here() {
+        let (_tmp, core, thread_id, message_id) = core_with_message().await;
+        let mut requests = worker(&core).await;
+        let whole = tokio::spawn({
+            let core = core.clone();
+            async move { core.get_whole_body_for_compose(message_id).await.unwrap() }
+        });
+        assert!(matches!(
+            requests.recv().await,
+            Some(PriorityFetchCmd::Body(id)) if id == message_id
+        ));
+        // Other mail that changes says nothing of it.
+        core.bus.emit(CoreEvent::MailUpdated {
+            thread_ids: vec![thread_id + 1],
+        });
+        core.db
+            .write(move |conn| {
+                conn.execute(
+                    "INSERT OR REPLACE INTO message_bodies (message_id, text_body)
+                     VALUES (?1, 'All of it')",
+                    [message_id],
+                )?;
+                conn.execute(
+                    "UPDATE messages SET body_state = 'cached' WHERE id = ?1",
+                    [message_id],
+                )?;
+                Ok(())
+            })
+            .await
+            .unwrap();
+        core.bus.emit(CoreEvent::MailUpdated {
+            thread_ids: vec![thread_id],
+        });
+        let whole = tokio::time::timeout(std::time::Duration::from_secs(5), whole)
+            .await
+            .expect("the text is here")
+            .unwrap();
+        assert_eq!(whole.unwrap().text_body.as_deref(), Some("All of it"));
+
+        core.db
+            .write(move |conn| {
+                conn.execute(
+                    "UPDATE messages SET body_state = 'none' WHERE id = ?1",
+                    [message_id],
+                )?;
+                Ok(())
+            })
+            .await
+            .unwrap();
+        let _ = core.request_body(1, message_id, true).await;
+        body_failures::release_all(&core.sync_ctx(), 1, [message_id], BodyFailure::Failed).await;
+        let failed = core.get_whole_body_for_compose(message_id).await.unwrap();
+        assert!(failed.is_none());
     }
 
     /// A removed account's failures go with its messages.
