@@ -451,9 +451,11 @@ impl Actions {
             move |ui, controller, result| {
                 // The dialog can go on while a picture is searched: it was
                 // cancelled, or another device used the code it shows. That
-                // code only running out doesn't end the scan.
+                // code running out or losing its connection doesn't end the
+                // scan.
                 let stage = ui.get_pairing_stage();
-                if controller.attempt.get() != attempt || (stage != began && stage != "expired") {
+                let goes_on = stage == began || matches!(stage.as_str(), "expired" | "failed");
+                if controller.attempt.get() != attempt || !goes_on {
                     return;
                 }
                 match result.unwrap_or(Ok(None)) {
@@ -1470,11 +1472,15 @@ mod tests {
     #[test]
     fn a_shown_code_that_runs_out_leaves_the_scan() {
         let pairing = Pairing::new();
-        pairing.show("invite", "code", Some(1));
-        pairing.actions.scan();
-        show_step(&pairing.ui(), PairingEvent::Expired);
-        pairing.scanned(found());
-        assert_eq!(pairing.shown(), ("invite".into(), "failed".into(), None));
+        for step in [PairingEvent::Expired, PairingEvent::Failed("gone".into())] {
+            pairing.show("invite", "code", Some(1));
+            pairing.actions.scan();
+            show_step(&pairing.ui(), step);
+            pairing.scanned(found());
+            // The scanned code got an answer of its own.
+            assert_eq!(pairing.shown(), ("invite".into(), "failed".into(), None));
+            assert_ne!(pairing.ui().get_pairing_error(), "gone");
+        }
     }
 
     #[test]
