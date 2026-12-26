@@ -307,6 +307,40 @@ async fn a_repair_that_shows_the_same_letters_is_none() {
     }
 }
 
+/// The HTML is what shows, also when the plain text beside it is right.
+#[tokio::test]
+async fn a_repair_reads_the_letters_of_the_html_too() {
+    let (_directory, core) = core().await;
+    let part = |kind: &str, text: &str| {
+        let header = format!("--b\r\nContent-Type: text/{kind}; charset=windows-1250\r\n\r\n");
+        [header.as_bytes(), &polish(text), b"\r\n"].concat()
+    };
+    let raw = [
+        b"From: Ana <ana@example.pl>\r\nMessage-ID: <html@example.pl>\r\n\
+          Content-Type: multipart/alternative; boundary=\"b\"\r\n\r\n"
+            .to_vec(),
+        part("plain", TEXT),
+        part("html", &format!("<p>{TEXT}</p>")),
+        b"--b--\r\n".to_vec(),
+    ]
+    .concat();
+    let id = import(&core, &raw).await;
+    assert!(!core.repair_text_encoding(id).await.unwrap());
+    core.db
+        .write(move |conn| {
+            Ok(conn.execute(
+                "UPDATE message_bodies SET html_body = replace(html_body, 'ń', char(65533))
+                 WHERE message_id = ?1",
+                [id],
+            )?)
+        })
+        .await
+        .unwrap();
+    assert!(core.repair_text_encoding(id).await.unwrap());
+    let html = detail(&core, id).await.html_body.unwrap();
+    assert!(html.contains("Dzień"), "{html}");
+}
+
 /// Without its original, a message stays as it is and still offers it.
 #[tokio::test]
 async fn a_repair_without_the_original_changes_nothing() {

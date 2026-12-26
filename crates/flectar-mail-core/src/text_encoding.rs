@@ -29,7 +29,11 @@ impl Core {
             Some(_) => true,
             None => {
                 let lost = |text: &str| text.contains(char::REPLACEMENT_CHARACTER);
+                // The HTML is what shows. A plain text alone has it only on
+                // one side.
+                let html = shown.html_body.as_deref().zip(parsed.html.as_deref());
                 letters(shown.text_body.as_deref()) != letters(parsed.text.as_deref())
+                    || html.is_some_and(|(shown, read)| letters(Some(shown)) != letters(Some(read)))
                     || lost(&shown.subject) && !lost(&parsed.headers.subject)
             }
         };
