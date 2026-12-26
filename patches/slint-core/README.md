@@ -292,6 +292,14 @@ title was joined with a row of the list, and the sidebar between them was drawn
 again. Now the two areas are joined, whether old or new, that add the least
 between them. Slint's main branch still joins the new one only.
 
+`0042-supplied-images.patch` adds `Image::from_supplied_rgb8()`. The image holds a
+size and a closure, and a renderer that draws it gets the pixels from the closure
+each time, so the app can keep them packed in between without the image changing.
+It rides on `ImageInner::BackendStorage`, in a type of its own, so no enum and no
+renderer changes. The software and the FemtoVG renderer show such an image. The
+Skia renderer keeps its own type there and shows nothing, so the app makes none on
+Android and iOS.
+
 `Cargo.toml.orig` is kept unchanged for provenance. The standalone lockfile is
 omitted, and the application lockfiles resolve the patched crate.
 

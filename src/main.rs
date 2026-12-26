@@ -133,6 +133,8 @@ pub use privacy_consent::PrivacyConsent;
 mod oauth_browser;
 mod older_encryption;
 mod open_messages;
+#[cfg(desktop)]
+mod packed_tiles;
 pub mod pdf_preview;
 mod photo_shrink;
 mod plain_text_view;
@@ -2456,6 +2458,10 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
     );
     #[cfg(desktop)]
     gpu_start::returned();
+    #[cfg(desktop)]
+    if !use_wgpu {
+        packed_tiles::enable();
+    }
     // The platform layer installs the mobile backend and names its renderer.
     #[cfg(mobile)]
     let (use_wgpu, cpu_renderer) = (false, platform::select_renderer()?);
@@ -9855,6 +9861,8 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
             state.kept.release_caches(until);
         }
         mail_view_model::release_sender_images();
+        #[cfg(desktop)]
+        packed_tiles::pack_all();
         let core = state.borrow().core.clone();
         pressure_runtime.spawn(async move {
             if let Some(core) = core {
@@ -9871,6 +9879,8 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
         {
             renderer.release_paint_buffers();
         }
+        #[cfg(desktop)]
+        packed_tiles::pack_resting();
     });
 
     if start_hidden {
