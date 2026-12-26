@@ -8,6 +8,9 @@ mod embedded;
 mod emoji_pictures;
 mod interaction;
 mod layout_block;
+pub(crate) mod lines;
+#[cfg(test)]
+mod lines_tests;
 mod quotes;
 #[cfg(test)]
 mod regression;

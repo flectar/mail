@@ -70,7 +70,13 @@ impl GpuEmailRenderer {
                     self.selection_focus = Some((id, offset));
                     if self.click_count >= 2 {
                         self.press_link = None;
-                        let range = text::unit_at(inline, cursor, self.click_count == 3);
+                        let range = text::unit_at(
+                            &email.document,
+                            id,
+                            inline,
+                            cursor,
+                            self.click_count == 3,
+                        );
                         self.selection_anchor = Some((id, range.start));
                         self.selection_focus = Some((id, range.end));
                         self.focus_affinity = Affinity::Upstream;
@@ -110,7 +116,13 @@ impl GpuEmailRenderer {
                             // grows a word (or paragraph) at a time and keeps the
                             // first one, so a finger that shifts a little while it
                             // lifts doesn't cut the word short.
-                            let here = text::unit_at(inline, cursor, self.click_count == 3);
+                            let here = text::unit_at(
+                                &email.document,
+                                id,
+                                inline,
+                                cursor,
+                                self.click_count == 3,
+                            );
                             let rank = |pos| position_rank(&self.unit_order, pos);
                             if rank((id, here.start)) < rank((unit, start)) {
                                 self.selection_anchor = Some((unit, end));
