@@ -342,15 +342,24 @@ export component FunctionalCalendarSidebar inherits CollapsibleWorkspaceSidebar 
             for calendar[index] in root.sources: Rectangle {
                 x: LayoutMetrics.sidebar-inset;
                 width: max(0px, source-scroll.visible-width - self.x - LayoutMetrics.sidebar-scrollbar-gutter);
-                // An account's first calendar carries the account's heading.
-                private property <length> heading-height: calendar.email == "" || calendar.account-name == "" ? SidebarStyle.row-height
+                // An account's first calendar carries the account's heading,
+                // and the first subscription one for all of them.
+                private property <length> heading-height: calendar.provider == "subscription" ? SidebarStyle.group-gap + SidebarStyle.group-label-height
+                    : calendar.email == "" || calendar.account-name == "" ? SidebarStyle.row-height
                     : 7px + max(20px, account-name-probe.preferred-height) + max(15px, account-detail-probe.preferred-height);
                 private property <length> row-y: calendar.group-start ? self.heading-height + SidebarStyle.row-gap : 0px;
                 // The last row keeps clear of the system's bar at the screen's end.
                 height: self.row-y + SidebarStyle.row-height + SidebarStyle.row-gap
                     + (index < root.sources.length - 1 ? 0px : WindowChrome.end-inset);
 
-                if calendar.group-start: SidebarAccountHeading {
+                if calendar.group-start && calendar.provider == "subscription": SidebarGroupLabel {
+                    x: 0px;
+                    y: 0px;
+                    width: parent.width;
+                    label: SidebarMetrics.group-labels-in-capitals ? @tr("SUBSCRIPTIONS") : @tr("Subscriptions");
+                    label-color: root.muted-color;
+                }
+                if calendar.group-start && calendar.provider != "subscription": SidebarAccountHeading {
                     x: 0px;
                     y: 0px;
                     width: parent.width;
@@ -663,7 +672,8 @@ export component FunctionalCalendarView inherits Rectangle {
     function show-source(source: CalendarSourceRow) {
         root.detail-kind = "calendar";
         root.detail-title = source.name != "" ? source.name : @tr("Calendar");
-        root.detail-subtitle = source.account-name != "" ? source.account-name : source.email;
+        root.detail-subtitle = source.provider == "subscription" ? @tr("Published on the web")
+            : source.account-name != "" ? source.account-name : source.email;
         root.detail-provider = source.provider;
         root.detail-date-time = "";
         root.detail-calendar = "";

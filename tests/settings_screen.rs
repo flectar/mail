@@ -4,8 +4,9 @@
 
 use flectar_mail::{
     AccountRow, AppWindow, CalendarDescription, CalendarEditorCalendars, CalendarEditorForm,
-    CalendarEditorTarget, ComposerUi, EmailRow, InstalledFonts, MailListEntry, MailListNavigation,
-    MailNavigationTarget, MotionSettings, SearchChoice, SwipeSettings, TabRow, TabsUi,
+    CalendarEditorTarget, CalendarSubscriptionRow, CalendarSubscriptions, ComposerUi, EmailRow,
+    InstalledFonts, MailListEntry, MailListNavigation, MailNavigationTarget, MotionSettings,
+    SearchChoice, SwipeSettings, TabRow, TabsUi,
 };
 use i_slint_core::accessibility::{AccessibilityAction, AccessibleStringProperty};
 use i_slint_core::item_tree::{ItemRc, ParentItemTraversalMode};
@@ -913,6 +914,90 @@ fn with_role(app: &AppWindow, role: AccessibleRole, label: &str) -> bool {
             }
         })
         .is_some()
+}
+
+/// The form in Settings subscribes to an address someone types or to the
+/// holidays of a country they choose, and lists what this device follows.
+#[test]
+fn settings_subscribe_to_calendars() {
+    let (app, window) = window(1320, 1400);
+    app.on_settings_search_matches(|haystack, query| {
+        haystack
+            .to_lowercase()
+            .contains(&query.trim().to_lowercase())
+    });
+    let ui = app.global::<CalendarSubscriptions>();
+    let subscribed = Rc::new(Cell::new(0));
+    let count = subscribed.clone();
+    ui.on_subscribe(move || count.set(count.get() + 1));
+    let reminders = Rc::new(RefCell::new(Vec::new()));
+    let log = reminders.clone();
+    ui.on_set_reminders(move |id, on| log.borrow_mut().push((id, on)));
+    let draw = show(&window, &app);
+    app.set_settings_tab("General".into());
+    app.invoke_open_settings();
+    draw();
+    search_settings(&app, "webcal");
+    draw();
+    assert!(!shown(&app, "Check the calendar subscriptions now"));
+
+    // There is nothing to subscribe to yet.
+    let subscribe = || labelled(&app, "Subscribe").accessible_action(&AccessibilityAction::Default);
+    subscribe();
+    assert_eq!(subscribed.get(), 0);
+
+    // A country fills in the address of its holidays.
+    labelled(&app, "Public holidays in").accessible_action(&AccessibilityAction::Default);
+    draw();
+    key(&app, Key::Return);
+    draw();
+    assert_eq!(ui.get_country(), 0);
+    assert_eq!(
+        ui.get_address(),
+        "https://calendar.google.com/calendar/ical/en.czech%23holiday%40group.v.calendar.google.com/public/basic.ics"
+    );
+    subscribe();
+    assert_eq!(subscribed.get(), 1);
+
+    // Another address is not that country's any more.
+    labelled(&app, "Address of the calendar").accessible_action(&AccessibilityAction::SetValue(
+        "webcal://calendar.example.com/games.ics".into(),
+    ));
+    draw();
+    assert_eq!(ui.get_address(), "webcal://calendar.example.com/games.ics");
+    assert_eq!(ui.get_country(), -1);
+
+    // While the file comes, the form waits.
+    ui.set_busy(true);
+    draw();
+    subscribe();
+    assert_eq!(subscribed.get(), 1);
+    ui.set_busy(false);
+
+    ui.set_subscriptions(ModelRc::new(VecModel::from(vec![
+        CalendarSubscriptionRow {
+            id: 7,
+            name: "Home games".into(),
+            ..Default::default()
+        },
+    ])));
+    draw();
+    assert!(shown(&app, "Check the calendar subscriptions now"));
+    let switch = labelled(&app, "Show the reminders in Home games");
+    assert!(!checked(&switch));
+    switch.accessible_action(&AccessibilityAction::Default);
+    assert_eq!(*reminders.borrow(), [(7, true)]);
+
+    // Removing one asks first.
+    let removed = Rc::new(Cell::new(0));
+    let id = removed.clone();
+    app.on_remove_calendar_connection(move |connection| id.set(connection));
+    labelled(&app, "Remove Home games").accessible_action(&AccessibilityAction::Default);
+    draw();
+    assert_eq!(removed.get(), 0);
+    rail(&app, "Remove calendar").accessible_action(&AccessibilityAction::Default);
+    assert_eq!(removed.get(), 7);
+    app.hide().unwrap();
 }
 
 /// Settings opens on the tab of the General page last seen.

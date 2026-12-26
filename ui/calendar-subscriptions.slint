@@ -1,0 +1,229 @@
+import { Button } from "components/button.slint";
+import { LineEdit, Switch } from "components/controls.slint";
+import { Select } from "components/select.slint";
+import { TypeScale } from "typography.slint";
+import { AppTheme, LayoutMetrics, SettingsMetrics } from "design-system.slint";
+
+// A calendar published on the web that this device subscribed to.
+export struct CalendarSubscriptionRow {
+    id: int,
+    name: string,
+    // Why its file couldn't be read the last time, or "".
+    error: string,
+    // The reminders in its file show.
+    reminders: bool,
+}
+
+// Calendar subscriptions (src/calendar_subscriptions.rs): calendars published
+// on the web as a file, which this device reads now and then (#258).
+export global CalendarSubscriptions {
+    in property <[CalendarSubscriptionRow]> subscriptions;
+    // The form for a new one. Whoever has the address of a calendar can read
+    // it, so it goes from here to the system's keyring and nowhere else.
+    in-out property <string> address;
+    in-out property <string> name;
+    // The country whose public holidays `address` leads to, or -1.
+    in-out property <int> country: -1;
+    // Files are being read.
+    in property <bool> busy;
+    // Why the last change failed, or "".
+    in property <string> error;
+    out property <string> not-a-calendar: @tr("This address doesn't lead to a calendar.");
+    // List the subscriptions.
+    callback refresh();
+    // Read their files now.
+    callback check();
+    callback subscribe();
+    callback set-reminders(/* id */ int, bool);
+}
+
+component SubscriptionItem inherits Rectangle {
+    in property <CalendarSubscriptionRow> subscription;
+    in property <length> control-height;
+    callback remove();
+
+    private property <string> title: root.subscription.name != "" ? root.subscription.name : @tr("Calendar");
+
+    height: body.preferred-height;
+    border-radius: LayoutMetrics.corner-radius;
+    border-width: 1px;
+    border-color: AppTheme.border-subtle;
+    accessible-role: groupbox;
+    accessible-label: root.title;
+
+    body := VerticalLayout {
+        padding: 10px;
+        padding-left: 12px;
+        padding-right: 12px;
+        spacing: 8px;
+        HorizontalLayout {
+            spacing: 12px;
+            VerticalLayout {
+                horizontal-stretch: 1;
+                min-width: 0px;
+                alignment: center;
+                spacing: 2px;
+                Text {
+                    text: root.title;
+                    color: AppTheme.body;
+                    font-size: TypeScale.body;
+                    font-weight: 600;
+                    overflow: elide;
+                }
+                if root.subscription.error != "" : Text {
+                    text: root.subscription.error == "offline" ? @tr("Offline · retrying automatically")
+                        : root.subscription.error == "not_a_calendar" ? CalendarSubscriptions.not-a-calendar
+                        : @tr("Calendar sync error: {}", root.subscription.error);
+                    color: root.subscription.error == "offline" ? AppTheme.secondary : AppTheme.destructive-text;
+                    font-size: TypeScale.caption;
+                    wrap: word-wrap;
+                }
+            }
+            VerticalLayout {
+                alignment: center;
+                Button {
+                    width: max(80px, self.content-width);
+                    height: root.control-height;
+                    text: @tr("Remove");
+                    accessible-label: @tr("Remove {}", root.title);
+                    clicked => { root.remove(); }
+                }
+            }
+        }
+        HorizontalLayout {
+            spacing: 12px;
+            Text {
+                horizontal-stretch: 1;
+                min-width: 0px;
+                text: @tr("Show the reminders in this calendar");
+                color: AppTheme.secondary;
+                font-size: TypeScale.secondary;
+                vertical-alignment: center;
+                wrap: word-wrap;
+            }
+            VerticalLayout {
+                alignment: center;
+                Switch {
+                    checked: root.subscription.reminders;
+                    control-label: @tr("Show the reminders in {}", root.title);
+                    toggled => { CalendarSubscriptions.set-reminders(root.subscription.id, self.checked); }
+                }
+            }
+        }
+    }
+}
+
+export component CalendarSubscriptionSettings inherits VerticalLayout {
+    in property <bool> compact;
+    callback remove(CalendarSubscriptionRow);
+
+    private property <length> control-height: root.compact ? LayoutMetrics.touch-target : LayoutMetrics.medium-control-height;
+    private property <bool> can-subscribe: CalendarSubscriptions.address != "" && !CalendarSubscriptions.busy;
+    // Google's names for the countries the form lists, in the same order.
+    private property <[string]> holidays: ["czech", "french", "german", "polish", "slovak", "ukrainian", "uk", "usa"];
+
+    function subscribe() {
+        if root.can-subscribe {
+            CalendarSubscriptions.subscribe();
+        }
+    }
+
+    spacing: 10px;
+    padding-top: 6px;
+
+    init => { CalendarSubscriptions.refresh(); }
+
+    Text {
+        text: @tr("Calendar subscriptions");
+        color: AppTheme.body;
+        font-size: SettingsMetrics.large-row-titles ? TypeScale.body-large : TypeScale.body;
+        font-weight: SettingsMetrics.row-title-weight;
+        wrap: word-wrap;
+    }
+    Text {
+        text: @tr("Calendars published on the web, such as a team's games. They're read-only and stay on this device.");
+        color: AppTheme.secondary;
+        font-size: TypeScale.caption;
+        wrap: word-wrap;
+    }
+
+    for subscription in CalendarSubscriptions.subscriptions : SubscriptionItem {
+        subscription: subscription;
+        control-height: root.control-height;
+        remove => { root.remove(subscription); }
+    }
+    if CalendarSubscriptions.subscriptions.length > 0 : HorizontalLayout {
+        alignment: start;
+        Button {
+            width: max(80px, self.content-width);
+            height: root.control-height;
+            text: @tr("Check now");
+            accessible-label: @tr("Check the calendar subscriptions now");
+            enabled: !CalendarSubscriptions.busy;
+            clicked => { CalendarSubscriptions.check(); }
+        }
+    }
+
+    HorizontalLayout {
+        alignment: start;
+        Select {
+            preferred-width: 280px;
+            height: root.control-height;
+            compact: root.compact;
+            model: [@tr("Czechia"), @tr("France"), @tr("Germany"), @tr("Poland"), @tr("Slovakia"), @tr("Ukraine"), @tr("United Kingdom"), @tr("United States")];
+            current-index <=> CalendarSubscriptions.country;
+            placeholder: @tr("Public holidays in…");
+            accessible-label: self.placeholder;
+            enabled: !CalendarSubscriptions.busy;
+            selected => {
+                CalendarSubscriptions.address = "https://calendar.google.com/calendar/ical/en."
+                    + root.holidays[self.current-index] + "%23holiday%40group.v.calendar.google.com/public/basic.ics";
+            }
+        }
+    }
+    Text {
+        text: @tr("Public holidays come from Google.");
+        color: AppTheme.secondary;
+        font-size: TypeScale.caption;
+        wrap: word-wrap;
+    }
+    LineEdit {
+        height: root.control-height;
+        text <=> CalendarSubscriptions.address;
+        placeholder-text: @tr("Address, such as webcal://… or https://…");
+        input-label: @tr("Address of the calendar");
+        enabled: !CalendarSubscriptions.busy;
+        edited => { CalendarSubscriptions.country = -1; }
+        accepted => { root.subscribe(); }
+    }
+    LineEdit {
+        height: root.control-height;
+        text <=> CalendarSubscriptions.name;
+        placeholder-text: @tr("Name (optional)");
+        input-label: self.placeholder-text;
+        enabled: !CalendarSubscriptions.busy;
+        accepted => { root.subscribe(); }
+    }
+    HorizontalLayout {
+        alignment: start;
+        Button {
+            width: max(96px, self.content-width);
+            height: root.control-height;
+            primary: true;
+            text: @tr("Subscribe");
+            enabled: root.can-subscribe;
+            clicked => { root.subscribe(); }
+        }
+    }
+    Text {
+        height: self.text == "" ? 0px : self.preferred-height;
+        text: CalendarSubscriptions.busy ? @tr("Reading the calendar…")
+            : CalendarSubscriptions.error == "offline" ? @tr("Couldn't reach the calendar's server. Try again later.")
+            : CalendarSubscriptions.error == "not_a_calendar" ? CalendarSubscriptions.not-a-calendar
+            : CalendarSubscriptions.error;
+        color: CalendarSubscriptions.busy ? AppTheme.secondary : AppTheme.destructive-text;
+        font-size: TypeScale.caption;
+        wrap: word-wrap;
+        accessible-live-region: polite;
+    }
+}

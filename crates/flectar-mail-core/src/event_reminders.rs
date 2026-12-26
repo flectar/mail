@@ -864,7 +864,9 @@ fn send_acknowledgement(
                 !calendar.shared_in && reminders_changeable(conn, calendar)?
             }
             // Exchange calendars only read for now.
-            CalendarConnectionKind::Google | CalendarConnectionKind::Exchange => false,
+            CalendarConnectionKind::Google
+            | CalendarConnectionKind::Exchange
+            | CalendarConnectionKind::Subscription => false,
         },
         None => false,
     };
@@ -1069,7 +1071,9 @@ fn most_reminders(kind: Option<CalendarConnectionKind>) -> Option<usize> {
         // Exchange keeps one reminder for an event, whichever way it's read.
         CalendarConnectionKind::Microsoft | CalendarConnectionKind::Exchange => Some(1),
         CalendarConnectionKind::Google => Some(MAX_DEFAULT_REMINDERS),
-        CalendarConnectionKind::Generic | CalendarConnectionKind::Jmap => None,
+        CalendarConnectionKind::Generic
+        | CalendarConnectionKind::Jmap
+        | CalendarConnectionKind::Subscription => None,
     }
 }
 

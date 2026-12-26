@@ -87,6 +87,10 @@ pub enum CoreError {
     CalDav(String),
     #[error("carddav error: {0}")]
     CardDav(String),
+    /// The address of a calendar subscription leads to something else, such
+    /// as a web page.
+    #[error("the address doesn't lead to a calendar")]
+    NotACalendar,
     #[error("not found: {0}")]
     NotFound(String),
     /// The account with this address has no folder that archived mail goes to.
@@ -150,6 +154,7 @@ impl CoreError {
             CoreError::Mime(_) => "mime",
             CoreError::CalDav(_) => "caldav",
             CoreError::CardDav(_) => "carddav",
+            CoreError::NotACalendar => "not_a_calendar",
             CoreError::NotFound(_) | CoreError::NoArchive(_) => "not_found",
             CoreError::NotAllowed(_) => "not_allowed",
             CoreError::Offline => "offline",

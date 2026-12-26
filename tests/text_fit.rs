@@ -15,14 +15,15 @@
 use flectar_mail::{
     AccountImport, AccountMailPreferences, AccountRow, AgentAccess, AppIcon, AppTheme, AppWindow,
     CalendarAgendaRow, CalendarBar, CalendarConnectionRow, CalendarDay, CalendarEditorTimes,
-    CalendarEventRow, CalendarSourceRow, CalendarTimedBlock, CalendarWeekDay, ComposerUi,
-    ContactAccountRow, ContactNameForm, ContactRow, ContactSidebarRow, ContactSidebarRowKind,
-    ContactSyncState, ContactValueRow, EmailRow, ImportAccountRow, ImportFailureRow,
-    ImportFindingRow, ImportProfileRow, LocalizedMessage, MailAttachment, MailAttachments,
-    MailLabelRow, MailListEntry, MailProfileRow, MailboxRole, MailboxRow, MessageDetails,
-    MessagePerson, MotionSettings, ProfileEditor, ProfileMemberRow, ProfileMenu, ReaderUi,
-    SidebarRow, SidebarRowKind, SidebarViewChoice, SidebarViewsUi, SidebarVisibility,
-    StorageUsageRow, SyncDeviceRow, SyncUi, TabsUi, ThreadMessageRow,
+    CalendarEventRow, CalendarSourceRow, CalendarSubscriptionRow, CalendarSubscriptions,
+    CalendarTimedBlock, CalendarWeekDay, ComposerUi, ContactAccountRow, ContactNameForm,
+    ContactRow, ContactSidebarRow, ContactSidebarRowKind, ContactSyncState, ContactValueRow,
+    EmailRow, ImportAccountRow, ImportFailureRow, ImportFindingRow, ImportProfileRow,
+    LocalizedMessage, MailAttachment, MailAttachments, MailLabelRow, MailListEntry, MailProfileRow,
+    MailboxRole, MailboxRow, MessageDetails, MessagePerson, MotionSettings, ProfileEditor,
+    ProfileMemberRow, ProfileMenu, ReaderUi, SidebarRow, SidebarRowKind, SidebarViewChoice,
+    SidebarViewsUi, SidebarVisibility, StorageUsageRow, SyncDeviceRow, SyncUi, TabsUi,
+    ThreadMessageRow,
 };
 use i_slint_core::accessibility::{
     AccessibilityAction, AccessibleStringProperty, SupportedAccessibilityAction,
@@ -38,7 +39,7 @@ use i_slint_core::layout::Orientation;
 use i_slint_core::lengths::{LogicalLength, LogicalPoint, LogicalRect, LogicalSize};
 use i_slint_core::window::WindowInner;
 use slint::platform::{
-    Platform, WindowAdapter,
+    Platform, WindowAdapter, WindowEvent,
     software_renderer::{MinimalSoftwareWindow, RepaintBufferType},
 };
 use slint::{ComponentHandle, Model, ModelRc, Rgb8Pixel, VecModel};
@@ -670,20 +671,40 @@ fn apply_fixture(app: &AppWindow) {
     app.set_calendar_month_row_lanes(model(vec![0, 0, 0, 2, 0, 0]));
     app.set_calendar_selected_day_events(model(vec![events[0].clone()]));
     show_agenda(app, &events);
-    app.set_calendar_sources(model(vec![CalendarSourceRow {
+    app.set_calendar_sources(model(vec![
+        CalendarSourceRow {
+            id: 1,
+            account_id: 1,
+            group_start: true,
+            name: "Work".into(),
+            account_name: "Alex Morgan".into(),
+            email: "alex.morgan@example.com".into(),
+            provider: "CalDAV".into(),
+            color: "#3b82f6".into(),
+            enabled: true,
+            is_default: true,
+            last_synced: "Synced 2 minutes ago".into(),
+            ..Default::default()
+        },
+        CalendarSourceRow {
+            id: 2,
+            group_start: true,
+            name: "Home games".into(),
+            provider: "subscription".into(),
+            read_only: true,
+            enabled: true,
+            last_synced: "Synced 2 hours ago".into(),
+            ..Default::default()
+        },
+    ]));
+    let subscriptions = app.global::<CalendarSubscriptions>();
+    subscriptions.set_subscriptions(model(vec![CalendarSubscriptionRow {
         id: 1,
-        account_id: 1,
-        group_start: true,
-        name: "Work".into(),
-        account_name: "Alex Morgan".into(),
-        email: "alex.morgan@example.com".into(),
-        provider: "CalDAV".into(),
-        color: "#3b82f6".into(),
-        enabled: true,
-        is_default: true,
-        last_synced: "Synced 2 minutes ago".into(),
-        ..Default::default()
+        name: "Home games".into(),
+        error: "not_a_calendar".into(),
+        reminders: true,
     }]));
+    subscriptions.set_error("offline".into());
     app.set_calendar_month_title("October 2026".into());
     app.set_calendar_period_title("Oct 19 – 25, 2026".into());
     app.set_calendar_week_label("Week 43".into());
@@ -1307,6 +1328,19 @@ fn states() -> Vec<State> {
             app.invoke_open_settings();
         }));
     }
+    // The last cards of the Reading tab, with the calendar subscriptions.
+    states.push(state("settings General Reading end", |app| {
+        app.set_settings_tab("General".into());
+        app.set_settings_general_tab(1);
+        app.invoke_open_settings();
+        slint::platform::update_timers_and_animations();
+        let size = window_area(app).size;
+        app.window().dispatch_event(WindowEvent::PointerScrolled {
+            position: slint::LogicalPosition::new(size.width / 2.0, size.height / 2.0),
+            delta_x: 0.0,
+            delta_y: -10_000.0,
+        });
+    }));
     for tab in [
         "General",
         "Accounts",

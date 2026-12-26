@@ -514,7 +514,8 @@ export component CalendarDetailsDialog inherits Rectangle {
                     : root.provider == "microsoft" ? @tr("Outlook")
                     : root.provider == "local" ? @tr("Local")
                     : root.provider == "jmap" ? @tr("JMAP")
-                    : root.provider == "exchange" ? @tr("Exchange") : @tr("CalDAV");
+                    : root.provider == "exchange" ? @tr("Exchange")
+                    : root.provider == "subscription" ? @tr("Subscription") : @tr("CalDAV");
                 tone: "solid";
             }
         }

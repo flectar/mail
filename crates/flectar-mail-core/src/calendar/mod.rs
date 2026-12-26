@@ -11,6 +11,7 @@ use std::{borrow::Cow, collections::HashMap};
 pub mod alarms;
 pub(crate) mod edit;
 pub mod editor;
+pub(crate) mod file;
 pub(crate) mod lone_occurrence;
 mod timezones;
 pub use timezones::{WrittenZone, written_zone};

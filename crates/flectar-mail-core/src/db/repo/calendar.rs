@@ -1203,7 +1203,9 @@ pub(super) fn set_kept_apart(conn: &Connection, account_id: i64, uid: &str) -> R
 /// unfiled UID fallback that adopts rows which arrived first as mail invites,
 /// or that a switch to a JMAP server handed over (see
 /// [`super::caldav::hand_over_calendar`]).
-/// A same-UID row in a different provider calendar is deliberately distinct.
+/// A same-UID row in a different provider calendar is deliberately distinct,
+/// and so are the unfiled events of this device (account 0), which a calendar
+/// subscription's file must not replace.
 /// Rows with local unsynced edits (dirty/deleted) are never clobbered - the
 /// push path resolves them via If-Match - and neither are events that only
 /// this device has (see [`set_kept_apart`]).
@@ -1220,7 +1222,9 @@ pub fn upsert_remote(
     ical_raw: &str,
     ev: &IcsEvent,
 ) -> Result<bool> {
-    set_kept_apart(conn, account_id, &ev.uid)?;
+    if account_id != 0 {
+        set_kept_apart(conn, account_id, &ev.uid)?;
+    }
     let existing: Option<(i64, i64, i64, Option<i64>, bool)> = conn
         .query_row(
             "SELECT id, dirty, deleted, calendar_id,
@@ -1228,7 +1232,7 @@ pub fn upsert_remote(
              FROM calendar_events
              WHERE (calendar_id = ?1 AND caldav_href = ?2)
                 OR (account_id = ?3 AND ical_uid = ?4
-                    AND (calendar_id = ?1 OR calendar_id IS NULL))
+                    AND (calendar_id = ?1 OR (calendar_id IS NULL AND account_id <> 0)))
              ORDER BY CASE
                         WHEN calendar_id = ?1 AND caldav_href = ?2 THEN 0
                         WHEN calendar_id = ?1 THEN 1

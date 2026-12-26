@@ -11,9 +11,7 @@
 
 use crate::error::{CoreError, Result};
 use crate::mime::unsubscribe_uris;
-use std::{net::SocketAddr, time::Duration};
-
-const MAX_UNSUBSCRIBE_URL_BYTES: usize = 16 * 1024;
+use crate::net::public_https;
 
 /// Which mechanism the message's headers support, in preference order.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -89,64 +87,8 @@ const ONE_CLICK_FORM: &str = "--flectar-one-click\r\nContent-Disposition: form-d
 /// Perform the RFC 8058 one-click POST. Success is a 2xx only: no redirects
 /// are followed (the endpoint must not require them) and no cookies are sent.
 pub async fn post_one_click(url: &str) -> Result<()> {
-    let url = validated_public_https_url(url)?;
-    let mut client = crate::net::tls::client_builder()
-        .redirect(reqwest::redirect::Policy::none())
-        .connect_timeout(Duration::from_secs(8))
-        .timeout(Duration::from_secs(20))
-        .user_agent(concat!("flectar-mail/", env!("CARGO_PKG_VERSION")));
-    match crate::net::proxy::http_proxy(crate::net::proxy::Owner::App, &url) {
-        // The proxy looks the name up. Looking it up here as well would send
-        // the lookup past the proxy, so only an address in the URL is checked.
-        Some(proxy) => {
-            if let Some(address) = literal_address(&url)
-                && !crate::net::public_ip(address)
-            {
-                return Err(CoreError::Network(
-                    "unsubscribe endpoint resolved to a non-public address".into(),
-                ));
-            }
-            let proxy = reqwest::Proxy::all(proxy.as_str())
-                .map_err(|error| CoreError::Network(error.to_string()))?;
-            client = client.proxy(proxy);
-        }
-        None => {
-            let (addresses, resolve_host): (Vec<SocketAddr>, Option<String>) = match url.host() {
-                Some(url::Host::Domain(host)) => (
-                    tokio::net::lookup_host((host, 443))
-                        .await
-                        .map_err(|error| {
-                            CoreError::Network(format!("unsubscribe DNS lookup: {error}"))
-                        })?
-                        .collect(),
-                    Some(host.to_owned()),
-                ),
-                Some(url::Host::Ipv4(address)) => {
-                    (vec![SocketAddr::new(address.into(), 443)], None)
-                }
-                Some(url::Host::Ipv6(address)) => {
-                    (vec![SocketAddr::new(address.into(), 443)], None)
-                }
-                None => return Err(CoreError::Network("unsubscribe URL has no host".into())),
-            };
-            if addresses.is_empty()
-                || addresses
-                    .iter()
-                    .any(|address| !crate::net::public_ip(address.ip()))
-            {
-                return Err(CoreError::Network(
-                    "unsubscribe endpoint resolved to a non-public address".into(),
-                ));
-            }
-            client = client.no_proxy();
-            if let Some(host) = resolve_host {
-                client = client.resolve(&host, addresses[0]);
-            }
-        }
-    }
-    let client = client
-        .build()
-        .map_err(|e| CoreError::Network(e.to_string()))?;
+    let url = public_https::url(url)?;
+    let client = public_https::client(&url).await?;
     let resp = client
         .post(url)
         .header(
@@ -165,45 +107,6 @@ pub async fn post_one_click(url: &str) -> Result<()> {
             "one-click unsubscribe endpoint answered {status}"
         )))
     }
-}
-
-/// The address a URL names in place of a host name.
-fn literal_address(url: &url::Url) -> Option<std::net::IpAddr> {
-    match url.host()? {
-        url::Host::Ipv4(address) => Some(address.into()),
-        url::Host::Ipv6(address) => Some(address.into()),
-        url::Host::Domain(_) => None,
-    }
-}
-
-fn validated_public_https_url(value: &str) -> Result<url::Url> {
-    if value.len() > MAX_UNSUBSCRIBE_URL_BYTES {
-        return Err(CoreError::Network("unsubscribe URL is too long".into()));
-    }
-    let url = url::Url::parse(value)
-        .map_err(|error| CoreError::Network(format!("invalid unsubscribe URL: {error}")))?;
-    if url.scheme() != "https"
-        || url.host_str().is_none()
-        || url.port_or_known_default() != Some(443)
-        || !url.username().is_empty()
-        || url.password().is_some()
-        || url.fragment().is_some()
-    {
-        return Err(CoreError::Network(
-            "one-click unsubscribe requires a credential-free HTTPS URL on port 443".into(),
-        ));
-    }
-    let direct_address = match url.host() {
-        Some(url::Host::Ipv4(address)) => Some(address.into()),
-        Some(url::Host::Ipv6(address)) => Some(address.into()),
-        _ => None,
-    };
-    if direct_address.is_some_and(|address| !crate::net::public_ip(address)) {
-        return Err(CoreError::Network(
-            "unsubscribe endpoint uses a non-public address".into(),
-        ));
-    }
-    Ok(url)
 }
 
 #[cfg(test)]
@@ -240,22 +143,6 @@ mod tests {
                 url: "http://x.example/u".into()
             })
         );
-    }
-
-    #[test]
-    fn one_click_rejects_local_and_credentialed_endpoints() {
-        assert!(validated_public_https_url("https://example.com/u").is_ok());
-        for value in [
-            "https://127.0.0.1/u",
-            "https://[::1]/u",
-            "https://169.254.169.254/latest/meta-data",
-            "https://user:secret@example.com/u",
-            "https://example.com:444/u",
-            "https://example.com/u#fragment",
-            "http://example.com/u",
-        ] {
-            assert!(validated_public_https_url(value).is_err(), "{value}");
-        }
     }
 
     #[test]
