@@ -2229,8 +2229,11 @@ impl ComposeSession {
 
     /// Whether a template is written over the message.
     pub(super) fn writes_template(&self) -> bool {
-        self.host()
-            .is_some_and(|host| host.ui().get_open() && host.global::<TemplateForm>().get_editing())
+        self.host().is_some_and(|host| {
+            let template = host.global::<TemplateForm>();
+            // One made from a message is written over the whole window.
+            host.ui().get_open() && template.get_editing() && !template.get_from_message()
+        })
     }
 
     fn ask_about_unsaved_form(&self, app: &AppWindow) -> Option<UnsavedForm> {
@@ -7902,6 +7905,14 @@ mod tests {
         settle(app.window());
         settle(app.window());
         assert_eq!(ui.get_subject(), "Second");
+
+        // One made from a message is over the whole window, not this message.
+        template.invoke_start(-1, "".into(), "".into(), "".into(), "".into());
+        template.set_from_message(true);
+        settle(app.window());
+        share(&app, "Third", &[]);
+        assert_eq!(ui.get_subject(), "Third");
+        assert!(template.get_from_message() && template.get_editing());
     }
 
     #[test]

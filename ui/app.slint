@@ -1906,7 +1906,7 @@ export component AppWindow inherits Window {
     private property <bool> settings-pages-shown: root.settings-open && root.startup_ready;
     // These open from Settings and from elsewhere, and the focus goes back to
     // the control that opened them. Settings takes it where that is gone.
-    private property <bool> shared-form-open: AccountImport.open || CompanyDirectory.account-id > 0;
+    private property <bool> shared-form-open: AccountImport.open || CompanyDirectory.account-id > 0 || TemplateForm.from-message;
     private property <int> forms-closed-over-settings: 0;
     changed shared-form-open => {
         if !root.shared-form-open {

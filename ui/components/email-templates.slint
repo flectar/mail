@@ -155,7 +155,7 @@ export component EmailTemplates inherits Rectangle {
     private property <length> fields-height;
 
     panel := FormCard {
-        name: @tr("Email templates");
+        name: root.from-message ? @tr("New email template") : @tr("Email templates");
         open: root.open;
         enter => { if root.editing { root.entering = true; } }
         leave => {
