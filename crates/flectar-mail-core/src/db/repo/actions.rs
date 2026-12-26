@@ -404,6 +404,20 @@ pub fn due_calendar(
     Ok(rows)
 }
 
+/// The events that the calendar actions not done yet are about.
+pub fn queued_calendar_events(conn: &Connection, account_id: i64) -> Result<HashSet<i64>> {
+    let mut stmt = conn.prepare(
+        "SELECT payload ->> '$.eventId' FROM pending_actions
+         WHERE account_id = ?1 AND state IN ('pending', 'inflight')
+           AND kind LIKE 'cal!_%' ESCAPE '!'",
+    )?;
+    let events = stmt
+        .query_map([account_id], |row| row.get::<_, Option<i64>>(0))?
+        .filter_map(rusqlite::Result::transpose)
+        .collect::<rusqlite::Result<_>>()?;
+    Ok(events)
+}
+
 /// Due actions of the kind `kind` in every account, oldest first.
 pub fn due_kind(conn: &Connection, kind: &str, now: i64, limit: i64) -> Result<Vec<PendingAction>> {
     let mut stmt = conn.prepare(
@@ -1373,6 +1387,23 @@ pub fn defer_offline(conn: &Connection, id: i64, retry_at: i64, error: &str) -> 
         "UPDATE pending_actions SET state = 'pending', not_before = ?2, last_error = ?3
          WHERE id = ?1",
         params![id, retry_at, error],
+    )?;
+    Ok(())
+}
+
+/// Make the account's calendar changes that wait because of `error` due at
+/// `now`.
+pub fn expedite_offline_calendar(
+    conn: &Connection,
+    account_id: i64,
+    error: &str,
+    now: i64,
+) -> Result<()> {
+    conn.execute(
+        "UPDATE pending_actions SET not_before = ?3
+         WHERE account_id = ?1 AND state = 'pending' AND kind LIKE 'cal_%'
+           AND last_error = ?2 AND not_before > ?3",
+        params![account_id, error, now],
     )?;
     Ok(())
 }
