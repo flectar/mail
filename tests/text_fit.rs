@@ -1413,7 +1413,7 @@ fn states() -> Vec<State> {
                     .map(|state| OperationRow {
                         id: "7".into(),
                         action: "rename".into(),
-                        description: "Quarterly plan.pdf".into(),
+                        name: "Quarterly plan.pdf".into(),
                         state: state.into(),
                         ..Default::default()
                     })
