@@ -40,6 +40,15 @@ export global QuickReply {
     in property <string> draft;
 }
 
+component ReplyHeading inherits Text {
+    text: @tr("Your reply");
+    color: AppTheme.secondary;
+    font-size: TypeScale.caption;
+    font-weight: 600;
+    vertical-alignment: center;
+    accessible-role: none;
+}
+
 component AddressLabel inherits Text {
     horizontal-stretch: 0;
     color: AppTheme.secondary;
@@ -64,12 +73,29 @@ component AddressText inherits Text {
     accessible-label: root.label + ": " + root.full;
 }
 
+component ReplyAddress inherits HorizontalLayout {
+    in property <string> label;
+    in property <string> text;
+    in property <string> full;
+
+    horizontal-stretch: 1;
+    spacing: 6px;
+
+    AddressLabel { text: root.label; }
+    AddressText {
+        label: root.label;
+        text: root.text;
+        full: root.full;
+    }
+}
+
 export component QuickReplyCard inherits Rectangle {
     out property <bool> writing: !QuickReply.continues && self.field-focused;
     // Escape leaves the field, which keeps its text.
     callback left();
 
     private property <bool> field-focused;
+    private property <length> content-width: max(0px, root.width - 32px);
 
     height: content.preferred-height;
     border-radius: LayoutMetrics.container-radius;
@@ -87,13 +113,7 @@ export component QuickReplyCard inherits Rectangle {
         if QuickReply.continues : VerticalLayout {
             spacing: 8px;
 
-            Text {
-                text: @tr("Your reply");
-                color: AppTheme.secondary;
-                font-size: TypeScale.caption;
-                font-weight: 600;
-                accessible-role: none;
-            }
+            ReplyHeading { }
             if QuickReply.draft != "" : Text {
                 text: QuickReply.draft;
                 color: AppTheme.heading;
@@ -104,8 +124,9 @@ export component QuickReplyCard inherits Rectangle {
                 alignment: start;
 
                 Button {
-                    width: self.content-width;
-                    height: LayoutMetrics.medium-control-height;
+                    width: min(self.content-width, root.content-width);
+                    height: max(LayoutMetrics.medium-control-height, self.label-height + 8px);
+                    wrap-label: true;
                     text: @tr("Continue editing");
                     has-icon: true;
                     icon: Icons.compose;
@@ -115,6 +136,11 @@ export component QuickReplyCard inherits Rectangle {
             }
         }
         if !QuickReply.continues : keys := FocusScope {
+            // What the addresses need beside the choice, or the heading.
+            private property <length> addresses-width: QuickReply.to == "" ? heading.preferred-width
+                : (QuickReply.from == "" ? 8 : 16) * TypeScale.caption;
+            private property <bool> two-rows: self.addresses-width + choice.content-width + go-on.width + 16px > root.content-width;
+
             focus-on-click: false;
             focus-on-tab-navigation: false;
             height: fields.preferred-height;
@@ -130,49 +156,72 @@ export component QuickReplyCard inherits Rectangle {
                 return reject;
             }
 
+            heading := ReplyHeading {
+                x: 0px;
+                y: 0px;
+                visible: false;
+            }
+            function send-later() {
+                if field.has-text {
+                    QuickReply.send-later();
+                } else {
+                    field.focus();
+                }
+            }
+
             fields := VerticalLayout {
+                // The addresses, or the heading, stand beside the choice while
+                // enough of them shows there, and otherwise over it, each on a
+                // line of its own.
+                if keys.two-rows : VerticalLayout {
+                    padding-bottom: 6px;
+                    spacing: 2px;
+
+                    if QuickReply.to == "" : ReplyHeading { }
+                    if QuickReply.to != "" : ReplyAddress {
+                        label: @tr("To");
+                        text: QuickReply.to;
+                        full: QuickReply.everyone;
+                    }
+                    if QuickReply.to != "" && QuickReply.from != "" : ReplyAddress {
+                        label: @tr("From");
+                        text: QuickReply.from;
+                        full: QuickReply.from;
+                    }
+                }
                 HorizontalLayout {
                     spacing: 8px;
 
-                    if QuickReply.to == "" : Text {
-                        horizontal-stretch: 1;
-                        text: @tr("Your reply");
-                        color: AppTheme.secondary;
-                        font-size: TypeScale.caption;
-                        font-weight: 600;
-                        vertical-alignment: center;
-                        overflow: elide;
-                        accessible-role: none;
-                    }
-                    if QuickReply.to != "" : HorizontalLayout {
+                    if !keys.two-rows : HorizontalLayout {
                         horizontal-stretch: 1;
                         spacing: 6px;
 
-                        AddressLabel { text: @tr("To"); }
-                        AddressText {
+                        if QuickReply.to == "" : ReplyHeading { horizontal-stretch: 1; }
+                        if QuickReply.to != "" : ReplyAddress {
                             label: @tr("To");
                             text: QuickReply.to;
                             full: QuickReply.everyone;
                         }
-                        if QuickReply.from != "" : AddressLabel { text: @tr("From"); }
-                        if QuickReply.from != "" : AddressText {
+                        if QuickReply.to != "" && QuickReply.from != "" : ReplyAddress {
                             label: @tr("From");
                             text: QuickReply.from;
                             full: QuickReply.from;
                         }
                     }
-                    Select {
+                    choice := Select {
                         horizontal-stretch: 0;
-                        width: self.content-width;
-                        height: LayoutMetrics.small-control-height;
+                        width: min(self.content-width, root.content-width - go-on.width - 8px);
+                        height: LayoutMetrics.small-control-height + self.more-height;
                         measures: true;
+                        wrap-value: true;
                         enabled: QuickReply.ready && !QuickReply.sending;
                         accessible-label: @tr("To");
                         model: [@tr("Reply"), @tr("Reply all")];
                         current-index <=> QuickReply.recipients;
                         selected => { QuickReply.choose-recipients(); }
                     }
-                    ToolbarIconButton {
+                    if keys.two-rows : Rectangle { horizontal-stretch: 1; }
+                    go-on := ToolbarIconButton {
                         icon: QuickReply.in-window ? Icons.external-link : Icons.compose;
                         icon-color: AppTheme.secondary;
                         tooltip-text: QuickReply.in-window ? @tr("Open in a new window") : @tr("Continue editing");
@@ -198,7 +247,7 @@ export component QuickReplyCard inherits Rectangle {
                     alignment: start;
                     spacing: 8px;
 
-                    Button {
+                    send := Button {
                         width: self.content-width;
                         height: LayoutMetrics.medium-control-height;
                         text: QuickReply.sending ? @tr("Sending…") : @tr("Send");
@@ -215,17 +264,27 @@ export component QuickReplyCard inherits Rectangle {
                             }
                         }
                     }
-                    Button {
-                        width: self.content-width;
+                    // Without room for its label it is a clock, as in the
+                    // composer, and Send stays whole.
+                    Rectangle {
+                        width: later.visible ? later.width : LayoutMetrics.desktop-icon-button-size;
                         height: LayoutMetrics.medium-control-height;
-                        text: @tr("Schedule send");
-                        enabled: !QuickReply.sending;
-                        clicked => {
-                            if field.has-text {
-                                QuickReply.send-later();
-                            } else {
-                                field.focus();
-                            }
+
+                        later := Button {
+                            x: 0px;
+                            visible: send.width + 8px + self.width <= root.content-width;
+                            width: self.content-width;
+                            height: LayoutMetrics.medium-control-height;
+                            text: @tr("Schedule send");
+                            enabled: !QuickReply.sending;
+                            clicked => { keys.send-later(); }
+                        }
+                        if !later.visible : ToolbarIconButton {
+                            icon: Icons.clock;
+                            icon-color: AppTheme.secondary;
+                            tooltip-text: @tr("Schedule send");
+                            interactive: !QuickReply.sending;
+                            clicked => { keys.send-later(); }
                         }
                     }
                 }

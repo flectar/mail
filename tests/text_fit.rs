@@ -849,8 +849,13 @@ fn reset(app: &AppWindow) {
     app.global::<ComposerUi>().set_open(false);
     app.global::<FindInText>().set_open(false);
     app.global::<FindInText>().set_replaced(0);
-    app.global::<QuickReply>().set_offered(false);
-    app.global::<QuickReply>().set_continues(false);
+    let reply = app.global::<QuickReply>();
+    reply.set_offered(false);
+    reply.set_continues(false);
+    reply.set_ready(false);
+    reply.set_recipients(0);
+    reply.set_to(Default::default());
+    reply.set_from(Default::default());
     app.set_calendar_editor_open(false);
     app.global::<CalendarFiles>().set_stage("".into());
     show_agenda(app, &calendar_events());
@@ -1210,6 +1215,17 @@ fn states() -> Vec<State> {
                 let reply = app.global::<QuickReply>();
                 reply.set_offered(true);
                 reply.set_written("Thanks, see you on Friday.".into());
+            })
+        },
+        State {
+            desktop_only: true,
+            ..state("mail quick reply to everyone", |app| {
+                let reply = app.global::<QuickReply>();
+                reply.set_offered(true);
+                reply.set_ready(true);
+                reply.set_recipients(1);
+                reply.set_to("Maya Chen, Ben Ortiz".into());
+                reply.set_from("alex.morgan@example.com".into());
             })
         },
         State {
