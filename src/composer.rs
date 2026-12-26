@@ -2846,7 +2846,9 @@ impl ComposeSession {
         let modifiers = std::cell::Cell::new(winit::keyboard::ModifiersState::empty());
         window.window().on_winit_window_event(move |native, event| {
             use winit::event::WindowEvent;
-            if !matches!(event, WindowEvent::RedrawRequested) {
+            if matches!(event, WindowEvent::RedrawRequested) {
+                crate::spare_frames::drawn();
+            } else {
                 crate::memory::window_used();
             }
             if let WindowEvent::KeyboardInput { event, .. } = event
@@ -2999,7 +3001,7 @@ impl ComposeSession {
         }
         // What the composer held is freed; return it once the app goes
         // still, even when nothing is touched in the main window.
-        crate::memory::release_free_heap_when_idle();
+        crate::memory::window_used();
         let Some(composers) = self.composers() else {
             return;
         };

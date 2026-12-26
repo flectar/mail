@@ -504,6 +504,12 @@ type its own copy of a row of RGB pixels, which patch 0040 of
 the processor has SSSE3, which it asks for at run time, and one at a time
 elsewhere. The pixels are the same.
 
+`0041-give-back-spare-frames.patch` adds
+`WinitWindowAccessor::release_spare_frames`, which Flectar Mail calls once its
+windows rest. The software renderer passes it on to the patched softbuffer, which
+gives back the second buffer of a window on Wayland. See
+`patches/softbuffer/README.md`.
+
 ## Verification and removal
 
 ```sh
@@ -579,4 +585,5 @@ patched module directly. Patch 0032 goes with the first Slint release that has
 backend passes them, and the kind of glide goes with the core's 0032.
 `tests/wheel_step.rs` and one in `tests/kde_settings.rs`. Patch 0040 goes with
 patch 0040 of the software renderer, and its test is in `tests/fades.rs`.
+Patch 0041 goes with the patched softbuffer.
 Remove the vendored crate when none is left.
