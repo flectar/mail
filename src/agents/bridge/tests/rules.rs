@@ -275,7 +275,10 @@ async fn a_changed_rule_opens_for_the_user_and_stays_as_it_was() {
             "test-host".to_owned()
         )]
     );
-    assert_eq!(host.core.mail_rules().await.unwrap(), [before.clone()]);
+    assert_eq!(
+        host.core.mail_rules().await.unwrap(),
+        std::slice::from_ref(&before)
+    );
 
     let same = host
         .call(
