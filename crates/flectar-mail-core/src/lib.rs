@@ -4394,6 +4394,13 @@ impl Core {
             .await;
     }
 
+    /// Free the pages that reading for the window left in memory if there are
+    /// many, and say whether there were, see [`Db::release_read_pages`].
+    pub async fn release_read_pages(&self) -> Result<bool> {
+        let mail = self.db.release_read_pages().await?;
+        Ok(self.calendar_db.release_read_pages().await? || mail)
+    }
+
     /// Free the SQLite page caches of every open store once a burst of work
     /// (a sync, an import) is over. Stores that were never opened stay closed.
     pub async fn release_cache_memory(&self) -> Result<()> {

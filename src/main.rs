@@ -10278,11 +10278,26 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
     });
     memory::watch_pressure(&runtime);
     let idle_renderer = Rc::downgrade(&email_renderer);
+    let idle_state = Rc::downgrade(&state);
+    let idle_runtime = runtime.clone();
     memory::on_ui_idle(move || {
         if let Some(renderer) = idle_renderer.upgrade()
             && let Ok(mut renderer) = renderer.try_borrow_mut()
         {
             renderer.release_paint_buffers();
+        }
+        let core = idle_state
+            .upgrade()
+            .and_then(|state| state.try_borrow().ok()?.core.clone());
+        if let Some(core) = core {
+            idle_runtime.spawn(async move {
+                // A trim of its own, as the one that follows here doesn't
+                // wait for the stores.
+                let freed = core.file_core().release_read_pages().await;
+                if freed.unwrap_or(false) {
+                    memory::release_free_heap();
+                }
+            });
         }
     });
 
