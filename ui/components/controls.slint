@@ -1,13 +1,36 @@
 import { ScrollView } from "../scroll-view.slint";
 import { AppTheme, ControlMetrics, LayoutMetrics, MotionSettings, ThemeUtilities } from "../design-system.slint";
 import { FocusVisibleScope } from "focus-visible-scope.slint";
+import { PopupMenuSpace } from "popup-menu.slint";
 import { TypeScale } from "../typography.slint";
 import { ActionTooltip, ActionTooltipSource } from "tooltip-bubble.slint";
+import { TextMenu } from "text-menu.slint";
 import { WindowChrome } from "../window-chrome.slint";
 import { CheckBoxFace, FieldFace, FocusRing, IconButtonFace, Icons, RadioButtonFace, SelectionCheckBoxFace, SwitchFace, TextLinkFace } from "../look.slint";
 
+// What a text field takes, which a phone's keyboard goes by.
+export enum TextKind {
+    // Sentences and subjects, with a capital at the start and corrections.
+    prose,
+    // What a folder, a label or a file is called: a capital at the start, and
+    // nothing is corrected.
+    title,
+    // A person, a company or a place: a capital for each word, and nothing is
+    // corrected.
+    name,
+    // An address, a name to sign in with, a code, a link or a date, left as it
+    // is typed.
+    verbatim,
+    // A whole number, typed on number keys.
+    number,
+    // What a search looks for, left as it is typed. The Return key says so, and
+    // puts the keyboard away.
+    search,
+}
+
 export component TextEdit inherits Rectangle {
     in-out property <string> text;
+    in property <TextKind> text-kind: TextKind.prose;
     in property <string> placeholder-text;
     // What screen readers call the field, or else its placeholder.
     in property <string> input-label;
@@ -26,6 +49,7 @@ export component TextEdit inherits Rectangle {
     callback select-all;
     callback copy;
     callback set-selection(int, int);
+    private property <bool> focused: editor.has-focus || text-menu.is-open;
     forward-focus: editor;
 
     min-height: 80px;
@@ -43,7 +67,7 @@ export component TextEdit inherits Rectangle {
         flat: root.flat;
         fill: root.background-color;
         enabled: root.enabled;
-        focused: editor.has-focus;
+        focused: root.focused;
 
         Text {
             x: root.flat ? 0px : face.text-inset;
@@ -68,6 +92,24 @@ export component TextEdit inherits Rectangle {
             content-width: self.visible-width;
             content-height: editor.height;
 
+            text-menu := TextMenu {
+                width: editor.width;
+                height: editor.height;
+                enabled: root.enabled;
+                read-only: root.read-only;
+                has-text: root.text != "";
+                has-selection: editor.has-selection;
+                line-height: editor.font-metrics.ascent - editor.font-metrics.descent;
+                view-top: -editor-scroll.content-y;
+                view-height: editor-scroll.visible-height;
+                look-for-cursor => { editor.set-selection-offsets(editor.anchor-position-byte-offset, editor.cursor-position-byte-offset); }
+                take-focus => { editor.focus(); }
+                cut => { editor.cut(); }
+                copy => { editor.copy(); }
+                paste => { editor.paste(); }
+                select-all => { editor.select-all(); }
+            }
+
             editor := TextInput {
                 width: editor-scroll.visible-width;
                 height: max(editor-scroll.visible-height, self.preferred-height);
@@ -78,12 +120,21 @@ export component TextEdit inherits Rectangle {
                 font-size: root.font-size;
                 single-line: false;
                 wrap: word-wrap;
+                input-method-hints: {
+                    capitalization: root.text-kind == TextKind.prose || root.text-kind == TextKind.title ? CapitalizationMode.sentences
+                        : root.text-kind == TextKind.name ? CapitalizationMode.words : CapitalizationMode.none,
+                    auto-correct: root.text-kind == TextKind.prose,
+                    auto-complete: root.text-kind == TextKind.prose || root.text-kind == TextKind.title
+                        || root.text-kind == TextKind.name,
+                };
                 enabled: root.enabled;
                 read-only: root.read-only;
                 page-height: editor-scroll.visible-height;
                 accessible-label: root.input-label != "" ? root.input-label : root.placeholder-text;
                 edited => { root.edited(self.text); }
+                key-pressed(event) => { text-menu.takes-key(event) ? accept : reject }
                 cursor-position-changed(cursor) => {
+                    text-menu.cursor = cursor;
                     let line = self.font-metrics.ascent - self.font-metrics.descent;
                     if cursor.y + editor-scroll.content-y < 0px {
                         editor-scroll.content-y = -cursor.y;
@@ -101,7 +152,7 @@ export component TextEdit inherits Rectangle {
 
     // A flat reader shows its focus with the caret and the selection, as
     // a document does, rather than with a ring around the text.
-    if editor.has-focus && !root.flat : FocusRing {
+    if root.focused && !root.flat : FocusRing {
         field: true;
         radius: root.border-radius;
         around-width: root.width;
@@ -549,6 +600,8 @@ export component LineEdit inherits Rectangle {
     // the text.
     in property <string> input-description;
     in property <InputType> input-type: InputType.text;
+    // Of a field whose input type is text.
+    in property <TextKind> text-kind: TextKind.prose;
     in property <bool> enabled: true;
     in property <bool> read-only: false;
     in property <bool> invalid: false;
@@ -590,12 +643,17 @@ export component LineEdit inherits Rectangle {
     private property <bool> can-reveal: root.input-type == InputType.password
         && WindowChrome.platform != "";
     private property <bool> revealed: false;
+    // Prose corrects what is typed, while a title and a name only suggest
+    // words. All else is left as it is typed.
+    private property <TextKind> kind: root.input-type == InputType.text ? root.text-kind : TextKind.verbatim;
+    private property <bool> suggests: root.kind == TextKind.prose || root.kind == TextKind.title || root.kind == TextKind.name;
     private property <length> text-end-inset: root.can-reveal ? 36px : face.text-end-inset;
     callback edited(string);
     callback accepted(string);
     callback select-all;
     callback copy;
-    out property <bool> has-focus: editor.has-focus;
+    // Its menu is a part of the field.
+    out property <bool> has-focus: editor.has-focus || text-menu.is-open;
     // An input method is still at a word, which `text` doesn't have yet.
     out property <bool> composing: editor.preedit-text != "";
     forward-focus: editor;
@@ -632,7 +690,7 @@ export component LineEdit inherits Rectangle {
         fill: AppTheme.input-bg;
         invalid: root.invalid;
         enabled: root.enabled;
-        focused: editor.has-focus;
+        focused: root.has-focus;
 
         Text {
             x: root.text-inset;
@@ -647,6 +705,24 @@ export component LineEdit inherits Rectangle {
             overflow: elide;
         }
 
+        text-menu := TextMenu {
+            x: editor.x;
+            width: editor.width;
+            height: editor.height;
+            enabled: root.enabled;
+            read-only: root.read-only;
+            has-text: root.text != "";
+            has-selection: editor.has-selection;
+            line-height: editor.font-metrics.ascent - editor.font-metrics.descent;
+            secret: root.input-type == InputType.password;
+            look-for-cursor => { editor.set-selection-offsets(editor.anchor-position-byte-offset, editor.cursor-position-byte-offset); }
+            take-focus => { editor.focus(); }
+            cut => { editor.cut(); }
+            copy => { editor.copy(); }
+            paste => { editor.paste(); }
+            select-all => { editor.select-all(); }
+        }
+
         editor := TextInput {
             x: root.text-inset;
             width: max(0px, parent.width - root.text-inset - root.text-end-inset - root.trailing-content-width - root.clear-width
@@ -659,14 +735,23 @@ export component LineEdit inherits Rectangle {
             font-size: TypeScale.body;
             single-line: true;
             vertical-alignment: center;
-            input-type: root.revealed ? InputType.text : root.input-type;
+            // Slint takes digits alone in a number field, so only a phone, which
+            // shows number keys for it, asks for one.
+            input-type: root.revealed ? InputType.text
+                : root.input-type != InputType.text ? root.input-type
+                : root.text-kind == TextKind.search ? InputType.search
+                : root.text-kind == TextKind.number && PopupMenuSpace.touch ? InputType.number
+                : InputType.text;
             // The macOS backend also keeps Dictation out of a revealed
-            // password. Keep the field's hints when only its mask changes.
+            // password. Keep the field's hints when only its mask changes. It
+            // knows one by a line that asks for neither correction nor
+            // completion, so on a computer every other field asks for one.
             input-method-hints: {
-                capitalization: root.input-type == InputType.password
-                    ? CapitalizationMode.none : CapitalizationMode.sentences,
-                auto-correct: root.input-type != InputType.password,
-                auto-complete: root.input-type != InputType.password,
+                capitalization: root.kind == TextKind.prose || root.kind == TextKind.title ? CapitalizationMode.sentences
+                    : root.kind == TextKind.name ? CapitalizationMode.words : CapitalizationMode.none,
+                auto-correct: root.kind == TextKind.prose,
+                auto-complete: root.suggests
+                    || (root.input-type != InputType.password && !PopupMenuSpace.touch),
             };
             accessible-label: root.input-label != "" ? root.input-label : root.placeholder-text;
             accessible-description: root.input-description;
@@ -676,9 +761,19 @@ export component LineEdit inherits Rectangle {
                 root.text = self.text;
                 root.edited(self.text);
             }
-            accepted => { root.accepted(self.text); }
+            accepted => {
+                root.accepted(self.text);
+                // What was found shows once the keyboard on the screen is away.
+                if root.text-kind == TextKind.search && WindowChrome.keyboard-inset > WindowChrome.end-inset {
+                    self.clear-focus();
+                }
+            }
+            cursor-position-changed(cursor) => { text-menu.cursor = cursor; }
             // Escape clears a search field with text and passes on otherwise.
             key-pressed(event) => {
+                if text-menu.takes-key(event) {
+                    return accept;
+                }
                 if root.can-clear && event.text == Key.Escape
                     && !event.modifiers.control && !event.modifiers.alt
                     && !event.modifiers.meta && !event.modifiers.shift {
@@ -756,7 +851,7 @@ export component LineEdit inherits Rectangle {
         editor.set-selection-offsets(2147483647, 2147483647);
     }
 
-    if editor.has-focus && root.enabled : FocusRing {
+    if root.has-focus && root.enabled : FocusRing {
         field: true;
         radius: root.border-radius;
         around-width: root.width;
@@ -779,7 +874,7 @@ export component AddressField inherits Rectangle {
     in property <bool> invalid: false;
     // As tall as a text field with one line of addresses.
     in property <length> line-box: LayoutMetrics.medium-control-height;
-    out property <bool> has-focus: editor.has-focus;
+    out property <bool> has-focus: editor.has-focus || text-menu.is-open;
     callback edited(string);
     forward-focus: editor;
 
@@ -820,7 +915,7 @@ export component AddressField inherits Rectangle {
         fill: AppTheme.input-bg;
         invalid: root.invalid;
         enabled: root.enabled;
-        focused: editor.has-focus;
+        focused: root.has-focus;
 
         Text {
             x: face.text-inset;
@@ -841,6 +936,23 @@ export component AddressField inherits Rectangle {
             height: max(0px, parent.height - 2 * root.inset);
             content-height: editor.height;
 
+            text-menu := TextMenu {
+                width: editor.width;
+                height: editor.height;
+                enabled: root.enabled;
+                has-text: root.text != "";
+                has-selection: editor.has-selection;
+                line-height: root.line-height;
+                view-top: -scroller.content-y;
+                view-height: scroller.height;
+                look-for-cursor => { editor.set-selection-offsets(editor.anchor-position-byte-offset, editor.cursor-position-byte-offset); }
+                take-focus => { editor.focus(); }
+                cut => { editor.cut(); }
+                copy => { editor.copy(); }
+                paste => { editor.paste(); }
+                select-all => { editor.select-all(); }
+            }
+
             editor := TextInput {
                 width: scroller.width;
                 height: max(scroller.height, self.preferred-height);
@@ -851,11 +963,13 @@ export component AddressField inherits Rectangle {
                 font-size: TypeScale.body;
                 single-line: false;
                 wrap: word-wrap;
+                input-method-hints: { capitalization: CapitalizationMode.none, auto-correct: false, auto-complete: false };
                 accessible-label: root.input-label;
                 accessible-description: root.input-description;
                 enabled: root.enabled;
                 edited => { root.edited(self.text); }
                 cursor-position-changed(position) => {
+                    text-menu.cursor = position;
                     if position.y + scroller.content-y < 0px {
                         scroller.content-y = -position.y;
                     } else if position.y + root.line-height + scroller.content-y > scroller.height {
@@ -863,7 +977,7 @@ export component AddressField inherits Rectangle {
                     }
                 }
                 key-pressed(event) => {
-                    if event.text == Key.Return {
+                    if event.text == Key.Return || text-menu.takes-key(event) {
                         return accept;
                     }
                     reject
@@ -872,7 +986,7 @@ export component AddressField inherits Rectangle {
         }
     }
 
-    if editor.has-focus && root.enabled : FocusRing {
+    if root.has-focus && root.enabled : FocusRing {
         field: true;
         radius: root.border-radius;
         around-width: root.width;

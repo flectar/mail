@@ -174,6 +174,16 @@ takes each pixel apart and puts it together again, which the compiler vectorizes
 only with many extra steps. That took a fifth of the UI thread's time while
 switching between mail and Settings in CPU mode.
 
+## Text input on iOS
+
+winit takes text on iOS from a view that answers
+[`UIKeyInput`](https://developer.apple.com/documentation/uikit/uikeyinput),
+which Apple gives "only a small subset" of its keyboards and languages. Chinese
+couldn't be typed
+([Slint #14032](https://github.com/slint-ui/slint/issues/14032)), a password had
+the same keyboard as any other text, and a finger couldn't cut, copy or paste
+(Mail #1039).
+
 ## Sources and adaptation
 
 `crates/i-slint-backend-winit` is the published 1.19.1 archive, revision
@@ -367,8 +377,7 @@ field is pressed while the input method composes a word, as Slint 1.20 does
 ([Slint #15048](https://github.com/slint-ui/slint/pull/15048)). That closes the
 accent menu of a held key and, on a Mac with winit's patch 0008
 (`patches/winit/README.md`), ends the word, which the field has put into its
-text already. On iOS it would put the keyboard away, so there the input method
-stays on.
+text already. On iOS patch 0028 takes its place.
 
 `0022-ios-forget-a-closed-keyboard.patch` reports no on-screen keyboard once it
 has left the window. The backend follows the keyboard's frame and kept the last
@@ -416,6 +425,28 @@ software renderer's `0006-background-of-the-frame-drawn.patch`. The parts of the
 window that a frame creates can change its background, so the IOSurface
 presenter asks whether the frame keeps its alpha once it is drawn.
 
+`0028-ios-text-input.patch` puts a view of its own over the text input with the
+focus. It answers
+[`UITextInput`](https://developer.apple.com/documentation/uikit/uitextinput)
+with the text there, and passes on what UIKit changes as the composition or the
+commit of an input method. It draws none of the text and lets every finger
+through. The menu, the handles and the magnifying glass are iOS's own, as Apple
+describes for
+[a text view of one's own](https://developer.apple.com/documentation/uikit/adopting-system-selection-ui-in-custom-text-views).
+When they show, and what a tap, a held finger and one near the cursor do, is as
+it was measured at Apple's text fields on iOS 18.6, 26.5 and 27.2. The rules are
+in `ios/text_input/touches.rs`. UIKit hears of a change before it is made.
+Otherwise the keyboard puts a correction that it still holds back over what is
+selected by then. After a correction UIKit hears of one more change, as iOS
+leaves the faded bubble of its suggestion over the word, where no finger gets
+past it. The keyboard also ends the word that it finds the cursor in with a
+space, so it comes to a text only once the cursor is where a tap leaves it. An
+application that keeps the formatting of what is pasted gets Cut, Copy and Paste
+from the menu as its keys for them, and the menu then has iOS's own Paste and
+Match Style as well. An open pull request brings composed text to winit's own
+view, without a menu, handles or a magnifying glass
+([winit #4592](https://github.com/rust-windowing/winit/pull/4592)).
+
 `Cargo.toml.orig` is kept unchanged for provenance. The standalone lockfile is
 omitted, and the application lockfiles resolve the patched manifest.
 
@@ -442,6 +473,7 @@ cargo test --locked --test control_click
 cargo test --locked --test accent_keys
 cargo test --locked --test kde_settings
 cargo test --locked --test wheel_step
+cargo test --locked --test ios_text_menu
 ```
 
 The verifier downloads the checksum-pinned archive, checks its revision,
@@ -494,4 +526,6 @@ Patch 0024 stays until a Slint release takes the space key's text, and its test,
 KDE's setting. Patch 0026 stays until one reads both settings. With winit 0.31
 the number of lines on Windows would count twice. Its tests are
 `tests/wheel_step.rs` and one in `tests/kde_settings.rs`.
-Remove the vendored crate when none is left.
+Patch 0028 stays until winit or Slint answers `UITextInput` and shows iOS's menu
+and handles at a text. The tests of its rules, `tests/ios_text_menu.rs`, use the
+patched module. Remove the vendored crate when none is left.

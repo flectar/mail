@@ -713,6 +713,9 @@ class ReleaseTests(unittest.TestCase):
         self.assertIn(
             f'[UninstallDelete]\nType: files; Name: "{{localappdata}}\\{folder}\\{picture}"\n', installer,
         )
+        # The app writes the menu of its taskbar button too, which Microsoft
+        # has uninstallers remove.
+        self.assertIn(f"DeleteList('{constant('INSTALLED_AUMID')}')", installer)
         manifest = ET.parse(root / "platform/windows/msix/AppxManifest.xml.in").getroot()
         com = "{http://schemas.microsoft.com/appx/manifest/com/windows10}"
         desktop = "{http://schemas.microsoft.com/appx/manifest/desktop/windows10}"
@@ -1214,6 +1217,10 @@ else:
                 self.assertEqual(link, '"%1"')
                 logo = Path(protocol.find("uap:Logo", ns).text.replace("\\", "/"))
                 self.assertTrue(list((packaged / logo.parent).glob(f"{logo.stem}.*.png")), logo)
+                # The package has the icon of the entry in the jump list too.
+                icon = re.search(r'"ms-appx:///(Assets/\w+)\.png"',
+                                 (SCRIPTS.parent / "src/jump_list.rs").read_text()).group(1)
+                self.assertTrue(list(packaged.glob(f"{icon}.*.png")), icon)
             # The startup task is the one the app enables, and its launch
             # starts in the background like the other sign-in entries.
             autostart = (SCRIPTS.parent / "src/autostart.rs").read_text()

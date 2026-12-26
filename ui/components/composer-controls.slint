@@ -1,5 +1,6 @@
 import { RecipientChip, RecipientChips } from "../models.slint";
 import { PopupMenu } from "popup-menu.slint";
+import { TextMenu } from "text-menu.slint";
 import { TypeScale } from "../typography.slint";
 import { AppTheme, ControlMetrics, LayoutMetrics, ThemeUtilities } from "../design-system.slint";
 import { Icons } from "../look.slint";
@@ -132,7 +133,7 @@ export component RecipientRow inherits Rectangle {
     in property <color> chip-bg: AppTheme.control-bg;
     in property <color> chip-border: AppTheme.border;
     in property <bool> suggestions-open: false;
-    out property <bool> has-focus: field.has-focus;
+    out property <bool> has-focus: field.has-focus || text-menu.is-open;
     callback edited(string);
     callback move-suggestion(int);
     callback accept-suggestion();
@@ -240,6 +241,12 @@ export component RecipientRow inherits Rectangle {
             root.sync-from-text();
         }
     }
+    changed has-focus => {
+        if (!root.has-focus) {
+            root.selected-chip = -1;
+            root.commit-draft();
+        }
+    }
 
     // Typing goes on after text the row was given, such as the address a
     // suggestion completed (#476).
@@ -280,7 +287,7 @@ export component RecipientRow inherits Rectangle {
         // Centered on the first line of chips.
         height: max(40px, root.line-height + 12px);
         text: root.label;
-        color: field.has-focus ? root.focus-color : root.label-color;
+        color: root.has-focus ? root.focus-color : root.label-color;
         font-size: TypeScale.secondary;
         font-weight: 600;
         vertical-alignment: center;
@@ -293,14 +300,25 @@ export component RecipientRow inherits Rectangle {
         height: max(root.line-height, parent.height - 12px);
         content-height: flow.preferred-height;
 
-        TouchArea {
+        text-menu := TextMenu {
             width: parent.width;
             height: max(parent.height, flow.preferred-height);
-            mouse-cursor: MouseCursor.text;
+            has-text: root.draft != "";
+            has-selection: field.has-selection;
+            text-origin: field.absolute-position;
+            line-height: field.font-metrics.ascent - field.font-metrics.descent;
+            view-top: -scroller.content-y;
+            view-height: scroller.height;
             clicked => {
                 root.selected-chip = -1;
                 field.focus();
             }
+            look-for-cursor => { field.set-selection-offsets(field.anchor-position-byte-offset, field.cursor-position-byte-offset); }
+            take-focus => { field.focus(); }
+            cut => { field.cut(); }
+            copy => { field.copy(); }
+            paste => { field.paste(); }
+            select-all => { field.select-all(); }
         }
 
         flow := FlexboxLayout {
@@ -368,18 +386,15 @@ export component RecipientRow inherits Rectangle {
                     // A list pasted one address per line keeps its line breaks,
                     // which make chips, while Return never starts a line.
                     single-line: false;
+                    // Android's own recipient field suggests no words either.
+                    input-method-hints: { capitalization: CapitalizationMode.none, auto-correct: false, auto-complete: false };
                     vertical-alignment: center;
                     cursor-position-changed(position) => {
+                        text-menu.cursor = position;
                         if (position.x + self.scroll-x < 0px) {
                             self.scroll-x = -position.x;
                         } else if (position.x + self.scroll-x > parent.width - 2px) {
                             self.scroll-x = parent.width - 2px - position.x;
-                        }
-                    }
-                    changed has-focus => {
-                        if (!self.has-focus) {
-                            root.selected-chip = -1;
-                            root.commit-draft();
                         }
                     }
                     edited => {
@@ -398,6 +413,9 @@ export component RecipientRow inherits Rectangle {
                         root.notify-edited();
                     }
                     key-pressed(event) => {
+                        if (text-menu.takes-key(event)) {
+                            return accept;
+                        }
                         if (root.suggestions-open && event.text == Key.DownArrow) {
                             root.move-suggestion(1);
                             return accept;

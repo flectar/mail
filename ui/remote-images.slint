@@ -212,6 +212,7 @@ export component RemoteImageSettings inherits VerticalLayout {
             height: root.control-height;
             text <=> RemoteImages.query;
             placeholder-text: @tr("Search senders");
+            text-kind: search;
             input-label: self.placeholder-text;
             show-leading-icon: true;
             leading-icon: Icons.search;

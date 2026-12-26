@@ -163,6 +163,7 @@ export component OAuthSetupDialog inherits Rectangle {
                             enabled: !root.saving;
                             input-label: @tr("Google client ID");
                             text <=> root.draft-google-id;
+                            text-kind: verbatim;
                             placeholder-text: root.platform == "ios" ? @tr("Google iOS client ID") : @tr("Google desktop client ID");
                             edited(value) => { root.save-error = ""; }
                         }
@@ -171,6 +172,7 @@ export component OAuthSetupDialog inherits Rectangle {
                             enabled: !root.saving;
                             input-label: @tr("Microsoft client ID");
                             text <=> root.draft-ms-id;
+                            text-kind: verbatim;
                             placeholder-text: root.phone ? @tr("Microsoft Entra client ID") : @tr("Microsoft Entra desktop client ID");
                             edited(value) => { root.save-error = ""; }
                         }

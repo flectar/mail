@@ -43,6 +43,11 @@ export global PopupMenuSpace {
         return max(start, min(end - size, max(start + edge, min(end - edge - size, place))));
     }
 
+    // Where the popup on top is in the window, or the window's corner without
+    // one. A popup has all of the input while it is open, and what is in it
+    // only knows its place there (src/popup_place.rs).
+    pure callback popup-place() -> Point;
+
     // On a phone or a tablet every menu and every list has rows for a finger,
     // whatever the window's size.
     in property <bool> touch: Platform.os == OperatingSystemType.android || Platform.os == OperatingSystemType.ios;
@@ -685,10 +690,6 @@ export component PopupMenu inherits SystemMenu {
     in property <length> min-menu-width: 128px;
     in property <length> max-menu-width: 360px;
     in property <length> max-menu-height: 600px;
-    // Where the popup this menu is in starts in the window, as positions in a
-    // popup (`absolute-position`) count from its own corner.
-    in property <length> popup-x: 0px;
-    in property <length> popup-y: 0px;
     out property <bool> is-open: popup.is-open || root.system-menu-open;
     // `index` counts within `model` and then `model-titles` for their
     // entries, and is -1 for the others.
@@ -720,9 +721,10 @@ export component PopupMenu inherits SystemMenu {
     private property <length> anchor-bottom: 0px;
     private property <bool> prefer-above: false;
     private property <bool> context: false;
-    // Where this part is in the window.
-    private property <length> window-x: root.popup-x + root.absolute-position.x;
-    private property <length> window-y: root.popup-y + root.absolute-position.y;
+    // Where this part is in the window, also from within a popup.
+    private property <Point> popup-place;
+    private property <length> window-x: root.popup-place.x + root.absolute-position.x;
+    private property <length> window-y: root.popup-place.y + root.absolute-position.y;
 
     width: 0px;
     height: 0px;
@@ -754,6 +756,7 @@ export component PopupMenu inherits SystemMenu {
     system-menu-chosen(id, index) => { root.activated(id, index); }
 
     function open-popup(place: MenuPlace, x: length, y: length, width: length, height: length, keyboard: bool) {
+        root.popup-place = PopupMenuSpace.popup-place();
         if root.system-menus {
             root.show-system-menu({
                 entries: root.entries,
@@ -767,8 +770,8 @@ export component PopupMenu inherits SystemMenu {
                 header: root.header,
                 label: root.label,
                 place: place,
-                x: root.popup-x + x,
-                y: root.popup-y + y,
+                x: root.popup-place.x + x,
+                y: root.popup-place.y + y,
                 width: width,
                 height: height,
                 align-end: root.align-end,

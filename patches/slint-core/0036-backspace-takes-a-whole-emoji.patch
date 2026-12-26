@@ -1,0 +1,51 @@
+diff --git a/crates/i-slint-core/items/text.rs b/crates/i-slint-core/items/text.rs
+index efddad036..3e552640a 100644
+--- a/crates/i-slint-core/items/text.rs
++++ b/crates/i-slint-core/items/text.rs
+@@ -1997,15 +1997,9 @@ impl TextInput {
+                 reset_preferred_x_pos = false;
+                 visual_move(self.preferred_x_pos.get(), -font_height)
+             }
+-            TextCursorDirection::PreviousCharacter => logical_move({
+-                let mut i = last_cursor_pos;
+-                loop {
+-                    i = i.saturating_sub(1);
+-                    if text.is_char_boundary(i) {
+-                        break i;
+-                    }
+-                }
+-            }),
++            TextCursorDirection::PreviousCharacter => {
++                logical_move(start_of_character_before(&text, last_cursor_pos))
++            }
+             // Currently moving by word behaves like macos: next end of word(forward) or previous beginning of word(backward)
+             TextCursorDirection::ForwardByWord => {
+                 logical_move(next_word_boundary(&text, last_cursor_pos + 1))
+@@ -3038,6 +3032,27 @@ fn prev_paragraph_boundary(text: &str, last_cursor_pos: usize) -> usize {
+         .unwrap_or(0)
+ }
+ 
++/// The start of what Backspace takes back, which is the character typed last, such as an accent
++/// without what it is on. The parts of an emoji mean nothing alone, so a flag, a keycap or a family
++/// goes whole. So does a line end of two characters.
++fn start_of_character_before(text: &str, cursor: usize) -> usize {
++    let mut grapheme_cursor = unicode_segmentation::GraphemeCursor::new(cursor, text.len(), true);
++    let start = grapheme_cursor.prev_boundary(text, 0).ok().flatten().unwrap_or(0);
++    let grapheme = &text[start..cursor];
++    let ends_with_accent = grapheme.ends_with(|last| matches!(last, '\u{300}'..='\u{36f}'));
++    if !grapheme.contains(char::is_alphabetic) && !ends_with_accent {
++        return start;
++    }
++    // A variation selector shows nothing itself, so it goes with its letter.
++    let shown = grapheme.trim_end_matches(|character| {
++        matches!(
++            character,
++            '\u{180b}'..='\u{180d}' | '\u{180f}' | '\u{fe00}'..='\u{fe0f}' | '\u{e0100}'..='\u{e01ef}'
++        )
++    });
++    start + shown.char_indices().next_back().map_or(0, |(at, _)| at)
++}
++
+ fn prev_word_boundary(text: &str, last_cursor_pos: usize) -> usize {
+     let mut word_offset = 0;
+ 
