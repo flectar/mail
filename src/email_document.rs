@@ -54,6 +54,11 @@ struct Scan {
     emit_export: bool,
     /// For a printed message, the pictures its reader shows, by their addresses.
     pictures: Option<Pictures>,
+    /// The attributes of a printed message's `<html>` and `<body>`.
+    printed_html: Option<String>,
+    printed_body: Option<String>,
+    /// Those of its `<body>` that color the whole page.
+    printed_colors: String,
     collect_text: bool,
     truncated: bool,
 }
@@ -65,10 +70,8 @@ impl Scan {
         let style = std::mem::take(&mut self.style);
         self.remote |= css_remote(&style);
         self.excessive |= excessive_css(&style);
-        if self.pictures.is_some()
-            && let Some(style) = without_page_rules(&style)
-        {
-            self.export.push_str(&style);
+        if self.pictures.is_some() {
+            self.export.push_str(&printed_sheet(&style));
         }
     }
     fn append_text(&mut self, text: &str) {
@@ -148,6 +151,29 @@ fn export_picture(output: &mut String, attributes: &[html5ever::Attribute], pict
     output.push('>');
 }
 
+/// The attributes that `kept` names, but none that runs a script.
+fn export_attributes(
+    output: &mut String,
+    attributes: &[html5ever::Attribute],
+    kept: impl Fn(&str) -> bool,
+) {
+    for attribute in attributes {
+        let name = attribute.name.local.as_str();
+        if !name.starts_with("on") && name != "srcdoc" && kept(name) {
+            output.push(' ');
+            output.push_str(name);
+            output.push_str("=\"");
+            append_escaped(output, &attribute.value);
+            output.push('"');
+        }
+    }
+}
+
+/// The elements that a page has once. A printed page has its own.
+fn page_element(name: &str) -> bool {
+    matches!(name, "html" | "head" | "body")
+}
+
 struct Sink(RefCell<Scan>);
 impl TokenSink for Sink {
     type Handle = ();
@@ -164,7 +190,9 @@ impl TokenSink for Sink {
                         s.end_style();
                         s.raw = None;
                     }
+                    let page = s.pictures.is_some() && page_element(name.as_str());
                     if s.emit_export
+                        && !page
                         && !matches!(name.as_str(), "meta" | "base" | "link" | "script")
                     {
                         s.export.push_str("</");
@@ -214,33 +242,28 @@ impl TokenSink for Sink {
                         if name.as_str() == "img" {
                             export_picture(&mut s.export, &tag.attrs, pictures);
                         }
+                    } else if s.pictures.is_some() && page_element(name.as_str()) {
+                        let mut attributes = String::new();
+                        export_attributes(&mut attributes, &tag.attrs, |_| true);
+                        match name.as_str() {
+                            "html" => {
+                                s.printed_html.get_or_insert(attributes);
+                            }
+                            "body" if s.printed_body.is_none() => {
+                                s.printed_body = Some(attributes);
+                                export_attributes(&mut s.printed_colors, &tag.attrs, |name| {
+                                    matches!(name, "bgcolor" | "text" | "background")
+                                });
+                            }
+                            _ => {}
+                        }
                     } else if s.emit_export
                         && !matches!(name.as_str(), "meta" | "base" | "link" | "script")
                     {
                         s.export.push('<');
                         s.export.push_str(&name);
-                        for attr in &tag.attrs {
-                            let n = attr.name.local.as_str();
-                            if !n.starts_with("on") && n != "srcdoc" {
-                                s.export.push(' ');
-                                s.export.push_str(n);
-                                s.export.push_str("=\"");
-                                append_escaped(&mut s.export, &attr.value);
-                                s.export.push('"');
-                            }
-                        }
+                        export_attributes(&mut s.export, &tag.attrs, |_| true);
                         s.export.push('>');
-                        // The printed page's own body has a style already, so the message's
-                        // goes on an element inside it.
-                        if s.pictures.is_some()
-                            && name.as_str() == "body"
-                            && let Some(style) =
-                                tag.attrs.iter().find(|a| a.name.local.as_str() == "style")
-                        {
-                            s.export.push_str("<printed-body style=\"");
-                            append_escaped(&mut s.export, &style.value);
-                            s.export.push_str("\">");
-                        }
                     }
                     if name.as_str() == "br" {
                         s.append_text("\n");
@@ -301,63 +324,98 @@ fn scan_into(html: &str, scan: Scan) -> Scan {
     tokenizer.end();
     tokenizer.sink.0.into_inner()
 }
-/// `css` without its rules for the paper, which the person who prints chooses. Each `@page`,
-/// however deep, becomes a rule that browsers don't know. They leave it out up to the same place
-/// (CSS Syntax 3, section 5.5.2), also in a broken sheet, and the rest stays as it is. Nothing
-/// for a sheet nested too deep to look through.
-fn without_page_rules(css: &str) -> Option<String> {
-    fn collect(
-        parser: &mut cssparser::Parser<'_>,
-        depth: usize,
-        found: &mut Vec<std::ops::Range<usize>>,
-    ) -> bool {
-        use cssparser::Token as CssToken;
-        if depth > MAX_DEPTH {
-            return false;
-        }
+/// A message's style sheet as its printed page has it (`export`). Selectors for `html`, `body`
+/// and `:root` name the elements that stand for them there. Each `@page`, however deep, becomes a
+/// rule that browsers don't know and leave out up to the same place (CSS Syntax 3, section
+/// 5.5.2), since the person who prints chooses the paper. All else stays as it is, also in a
+/// broken sheet.
+fn printed_sheet(css: &str) -> String {
+    use cssparser::Token as CssToken;
+
+    /// What a list of tokens is.
+    #[derive(Clone, Copy, PartialEq)]
+    enum List {
+        Rules,
+        Selector,
+        Other,
+    }
+    type Changes = Vec<(std::ops::Range<usize>, &'static str)>;
+
+    fn collect(parser: &mut cssparser::Parser<'_>, list: List, changes: &mut Changes) {
+        // Of the rule that is being read, if it starts with an `@`: whether it holds rules.
+        let mut at_rule = None;
+        // The `:` or `.` right before, and where it is.
+        let mut before = None;
         loop {
             let start = parser.position().byte_index();
-            let block = match parser.next_including_whitespace_and_comments() {
-                Err(_) => return true,
-                Ok(CssToken::AtKeyword(name)) if name.eq_ignore_ascii_case("page") => {
-                    found.push(start..parser.position().byte_index());
-                    false
-                }
-                Ok(token) => matches!(
-                    token,
-                    CssToken::Function(_)
-                        | CssToken::ParenthesisBlock
-                        | CssToken::CurlyBracketBlock
-                        | CssToken::SquareBracketBlock
-                ),
+            let Ok(token) = parser.next_including_whitespace_and_comments() else {
+                return;
             };
-            if !block {
-                continue;
+            let selector = list == List::Selector || (list == List::Rules && at_rule.is_none());
+            let mut mark = None;
+            let mut change = None;
+            let mut block = None;
+            match token {
+                CssToken::Colon => mark = Some((':', start)),
+                CssToken::Delim('.') => mark = Some(('.', start)),
+                CssToken::AtKeyword(name) => {
+                    if name.eq_ignore_ascii_case("page") {
+                        change = Some((start, "@not-printed"));
+                    }
+                    let holds_rules = ["media", "supports", "layer", "container", "scope"];
+                    let holds_rules = holds_rules.iter().any(|at| name.eq_ignore_ascii_case(at));
+                    at_rule = Some(holds_rules);
+                }
+                CssToken::Ident(name) if selector => {
+                    let is = |other| name.eq_ignore_ascii_case(other);
+                    change = match before {
+                        None if is("html") => Some((start, "printed-html")),
+                        None if is("body") => Some((start, "printed-body")),
+                        Some((':', colon)) if is("root") => Some((colon, "[printed-root]")),
+                        _ => None,
+                    };
+                }
+                CssToken::Semicolon => at_rule = None,
+                CssToken::CurlyBracketBlock => {
+                    let rules = list == List::Rules && at_rule.take() == Some(true);
+                    block = Some(if rules { List::Rules } else { List::Other });
+                }
+                CssToken::Function(_) | CssToken::ParenthesisBlock => {
+                    block = Some(if selector {
+                        List::Selector
+                    } else {
+                        List::Other
+                    });
+                }
+                CssToken::SquareBracketBlock => block = Some(List::Other),
+                _ => {}
             }
-            let mut whole = true;
-            let _: Result<(), cssparser::ParseError<()>> = parser.parse_nested_block(|nested| {
-                whole = collect(nested, depth + 1, found);
-                Ok(())
-            });
-            if !whole {
-                return false;
+            before = mark;
+            if let Some((start, name)) = change {
+                changes.push((start..parser.position().byte_index(), name));
+            }
+            if let Some(list) = block {
+                // The parser refuses blocks more than 75 deep. The loop then reads on inside
+                // them, so that no `@page` is missed.
+                let _: Result<(), cssparser::ParseError<()>> = parser.parse_nested_block(|block| {
+                    collect(block, list, changes);
+                    Ok(())
+                });
             }
         }
     }
 
-    let mut found = Vec::new();
-    if !collect(&mut cssparser::Parser::new(css), 0, &mut found) {
-        return None;
-    }
+    let mut changes = Changes::new();
+    collect(&mut cssparser::Parser::new(css), List::Rules, &mut changes);
     let mut output = String::with_capacity(css.len());
     let mut from = 0;
-    for name in found {
-        output.push_str(&css[from..name.start]);
-        output.push_str("@not-printed");
-        from = name.end;
+    for (place, name) in changes {
+        output.push_str(&css[from..place.start]);
+        output.push_str(name);
+        from = place.end;
     }
     output.push_str(&css[from..]);
-    Some(output)
+    output
 }
 
 fn excessive_css(css: &str) -> bool {
@@ -622,36 +680,31 @@ pub(crate) struct PrintedPage<'a> {
     pub(crate) pictures: Pictures,
 }
 
-/// What the printed page settles for itself, before any style of the message (CSS Cascading 5,
-/// section 6.4). A message that names a page of its own, as word processors do, would leave the
-/// lines above it on a sheet by themselves. What isn't meant to be seen stays so.
-const PRINTED_PAGE: &str = "<style>@layer{*{page:auto !important}\
-     head,head *,body>style,body>script{display:none !important}\
-     html::before,html::after,body::before,body::after{content:none !important}}\
-     printed-message,printed-body{display:block}</style>";
+/// The message's place on the printed page. What it positions stays in there (CSS Will Change 1,
+/// section 3), below the lines above it. Layout containment would do that too, but browsers don't
+/// make a page smaller for a wide table in there, which would be cut off. These can't be on the
+/// element with the shadow root: `:host` rules in there reach that one, and their important
+/// declarations go before the page's (CSS Scoping 1, section 3.3).
+const PRINTED_PLACE: &str =
+    "display:flow-root;position:relative;z-index:0;will-change:transform;font-size:medium";
 
-/// The printed page itself stays in place. A message's styles for `html` and `body` keep their
-/// colors and fonts.
-const PRINTED_BODY: &str = "display:block;position:static;float:none;margin:0;width:auto;\
-     min-width:0;max-width:none;height:auto;min-height:0;max-height:none;overflow:visible;\
-     transform:none;translate:none;rotate:none;scale:none;opacity:1;filter:none;clip-path:none;\
-     mask:none;mix-blend-mode:normal;columns:auto;writing-mode:horizontal-tb;zoom:1;\
-     content-visibility:visible;transition:none;animation:none;offset:none;\
-     offset-path:none;mask-border:none;-webkit-mask-box-image:none;outline:none";
+/// Before a message's own sheets. The first layer's important rules go before all others: a
+/// message with a page of its own, as word processors write them, would leave the lines above it
+/// on a sheet by themselves, and one with a fixed height would be cut off.
+const PRINTED_SHEET: &str = "<style>@layer{:host,*{page:auto!important}\
+     printed-html,printed-body{height:auto!important;min-height:0!important;\
+     max-height:none!important;overflow:visible!important}}\
+     printed-html,printed-body{display:block}</style>";
 
-/// The message's place on the printed page, which holds whatever it positions (CSS Will Change 1,
-/// section 3). Layout containment would hold it too, but browsers don't make a page smaller for a
-/// wide table in there, which would be cut off.
-const PRINTED_MESSAGE: &str = "display:flow-root;position:relative;z-index:0;will-change:transform";
-
-/// `declarations` as an inline style that goes before every style sheet of a message (CSS
-/// Cascading 4, sections 3.2 and 6.1).
-pub(crate) fn important(declarations: &str) -> String {
-    declarations
-        .split(';')
-        .map(|declaration| format!("{} !important;", declaration.trim()))
-        .collect()
-}
+/// Prints once everything is here. Browsers from before 2024 leave the template as it is, so this
+/// gives the message its shadow root there. `rem` counts from the page's own `<html>`, which takes
+/// the size from the message's.
+const PRINT: &str = "addEventListener('load',()=>print());\
+     const message=document.querySelector('printed-message'),\
+     template=message.querySelector('template');\
+     if(template){message.attachShadow({mode:'open'}).append(template.content);template.remove()}\
+     document.documentElement.style.fontSize=\
+     getComputedStyle(message.shadowRoot.querySelector('printed-html')).fontSize";
 
 /// The page `html` prints as, which opens the browser's print dialog.
 pub(crate) fn print_html(html: &str, page: PrintedPage<'_>) -> String {
@@ -659,10 +712,11 @@ pub(crate) fn print_html(html: &str, page: PrintedPage<'_>) -> String {
     export(html, &title, Some((page.head, page.pictures)))
 }
 
+/// A printed message is in a shadow root, which its style sheets don't reach out of (CSS Scoping
+/// 1, section 3). So whatever they hold, the page and the lines above the message keep their look.
 fn export(html: &str, title: &str, print: Option<(&str, Pictures)>) -> String {
     // Exports never fetch live remote content. Embedded MIME resources remain
     // available; explicit clicked links still open normally in the browser.
-    const PRINT: &str = "window.addEventListener('load',()=>window.print())";
     use base64::Engine;
     use sha2::{Digest, Sha256};
     let (head, pictures) = print.map_or(("", None), |(head, pictures)| (head, Some(pictures)));
@@ -675,34 +729,28 @@ fn export(html: &str, title: &str, print: Option<(&str, Pictures)>) -> String {
     } else {
         "script-src 'none'".into()
     };
-    let (styles, page, message, message_end) = if print {
-        (
-            PRINTED_PAGE,
-            format!(" style=\"{}\"", important(PRINTED_BODY)),
-            format!("<printed-message style=\"{}\">", important(PRINTED_MESSAGE)),
-            "</printed-message>",
-        )
-    } else {
-        Default::default()
-    };
-    let prefix = format!(
-        "<!doctype html><html{page}><head><meta charset='utf-8'><meta http-equiv='Content-Security-Policy' content=\"default-src 'none'; img-src data:; style-src 'unsafe-inline'; font-src data:; {policy}; base-uri 'none'; form-action 'none'\">{title}{styles}</head><body{page}>{head}{message}"
+    let start = format!(
+        "<!doctype html><html><head><meta charset='utf-8'><meta http-equiv='Content-Security-Policy' content=\"default-src 'none'; img-src data:; style-src 'unsafe-inline'; font-src data:; {policy}; base-uri 'none'; form-action 'none'\">{title}</head>"
     );
     let scan = Scan {
         emit_export: true,
-        export: prefix,
         pictures,
         ..Default::default()
     };
-    let mut output = scan_into(html, scan).export;
-    output.push_str(message_end);
-    if print {
-        output.push_str("<script>");
-        output.push_str(PRINT);
-        output.push_str("</script>");
+    let scan = scan_into(html, scan);
+    let message = scan.export;
+    if !print {
+        return format!("{start}<body>{message}</body></html>");
     }
-    output.push_str("</body></html>");
-    output
+    let colors = scan.printed_colors;
+    let html = scan.printed_html.unwrap_or_default();
+    let body = scan.printed_body.unwrap_or_default();
+    format!(
+        "{start}<body{colors} style=\"margin:0\">{head}<div style=\"{PRINTED_PLACE}\">\
+         <printed-message><template shadowrootmode=\"open\">{PRINTED_SHEET}<printed-html printed-root{html}>\
+         <printed-body{body}>{message}</printed-body></printed-html></template></printed-message></div>\
+         <script>{PRINT}</script></body></html>"
+    )
 }
 
 /// The largest message whose style sheets a quote copies onto its elements.
@@ -1499,6 +1547,14 @@ mod tests {
         }
     }
 
+    /// The message on a printed page.
+    fn in_shadow_root(page: &str) -> &str {
+        let (_, message) = page
+            .split_once("<template shadowrootmode=\"open\">")
+            .unwrap();
+        message.split_once("</template>").unwrap().0
+    }
+
     #[test]
     fn a_printed_message_has_its_head_and_the_pictures_its_reader_shows() {
         let picture = Picture {
@@ -1513,7 +1569,7 @@ mod tests {
              <img src='https://example.com/not-shown.png'>";
         let page = print_html(html, printed(pictures));
         assert!(page.contains("<title>Plans &lt;1&gt;</title>"));
-        assert!(page.contains("<p id=head>From: Ada</p><printed-message "));
+        assert!(page.contains("<p id=head>From: Ada</p><div "));
         assert!(page.contains(
             "<picture><img src=\"data:image/png;base64,AAAA\" alt=\"A &quot;plan&quot;\" width=\"300\"></picture>"
         ));
@@ -1526,39 +1582,87 @@ mod tests {
     }
 
     #[test]
-    fn a_printed_message_has_a_place_of_its_own() {
-        let html = "<html><head><style>html, body { display: none !important; float: left; \
-             height: 10px; background: #eef } body { color: #223344 }</style></head>\
-             <body bgcolor=white style='width: 600px; font-weight: 700; \
-             font-family: \"Some Font\"'><p>Hello</p></body></html>";
+    fn a_printed_messages_styles_stay_with_it() {
+        let html = "<html class=mail style='font-size: 20px'><head><style>\
+             :root { --ink: #223344 } html, body { height: 10px; overflow: hidden } \
+             html.mail body { font-weight: 700 } body > p { color: var(--ink) }</style></head>\
+             <body bgcolor=white onload='bad()' style='font-family: \"Some Font\"'>\
+             <p>Hello</p><i style='color: #223344'>Ink</i></body></html>";
         let page = print_html(html, printed(Pictures::new()));
-        let mut document = blitz_html::HtmlDocument::from_html(&page, Default::default());
+        let (before, _) = page.split_once("<template ").unwrap();
+        let (_, after) = page.split_once("</template>").unwrap();
+        assert!(before.contains("<body bgcolor=\"white\" style=\"margin:0\"><p id=head>"));
+        assert!(before.ends_with(&format!("<div style=\"{PRINTED_PLACE}\"><printed-message>")));
+        assert!(!before.contains("<style"));
+        let script = format!("</printed-message></div><script>{PRINT}</script></body></html>");
+        assert_eq!(after, script);
+
+        let message = in_shadow_root(&page);
+        assert!(message.contains("<printed-body bgcolor=\"white\" style=\"font-family: &quot;"));
+        assert!(!message.contains("bad()"));
+        let mut document = blitz_html::HtmlDocument::from_html(message, Default::default());
         document.resolve(0.0);
         let style = |selector: &str| {
             let node = document.query_selector(selector).unwrap();
-            let node = document.get_node(node.unwrap_or_else(|| panic!("{selector} in {page}")));
+            let node = document.get_node(node.unwrap_or_else(|| panic!("{selector} in {message}")));
             node.unwrap().primary_styles().unwrap().clone()
         };
-        for selector in ["html", "body[bgcolor=white]"] {
-            assert!(!style(selector).clone_display().is_none(), "{selector}");
-            assert!(style(selector).clone_height().is_auto(), "{selector}");
-        }
-        assert_eq!(style("#head").clone_font_weight().value(), 400.0);
-        // The message has what its own body asks for.
-        let text = style("body > printed-message > printed-body > p");
+        let text = style("printed-html.mail > printed-body > p");
         assert_eq!(text.clone_font_weight().value(), 700.0);
-        assert_eq!(text.clone_color(), style("body").clone_color());
-        assert!(page.contains("<printed-body style=\"width: 600px;"));
-        let place = important(PRINTED_MESSAGE);
-        assert!(page.contains(&format!("<printed-message style=\"{place}\">")));
-        assert!(place.contains("position:relative !important;z-index:0 !important;"));
-        assert!(place.contains("will-change:transform !important;"));
+        assert_eq!(text.clone_font_size().computed_size().px(), 20.0);
+        let ink = style("i").clone_color();
+        assert_eq!(text.clone_color(), ink);
+        for element in ["printed-html", "printed-body"] {
+            assert!(style(element).clone_height().is_auto(), "{element}");
+        }
+
+        // A message can leave these elements out, and its styles name them still.
+        let part = print_html(
+            "<style>body{color:red}</style><p>Hello</p>",
+            printed(Pictures::new()),
+        );
+        assert!(in_shadow_root(&part).ends_with(
+            "<printed-html printed-root><printed-body><style>printed-body{color:red}</style>\
+             <p>Hello</p></printed-body></printed-html>"
+        ));
         assert!(!export_html(html).contains("printed-"));
     }
 
     #[test]
+    fn a_printed_sheet_names_the_messages_own_page() {
+        for (css, expected) in [
+            (
+                "html,BODY{color:red}",
+                "printed-html,printed-body{color:red}",
+            ),
+            (
+                "html.a body#b>p{x:y}:root:not(body *){x:y}",
+                "printed-html.a printed-body#b>p{x:y}[printed-root]:not(printed-body *){x:y}",
+            ),
+            (
+                "@media print{body:hover{x:y}@layer a{html{x:y}}}body{x:y}",
+                "@media print{printed-body:hover{x:y}@layer a{printed-html{x:y}}}printed-body{x:y}",
+            ),
+            (
+                "@import url(a.css);body{x:y}",
+                "@import url(a.css);printed-body{x:y}",
+            ),
+            ("<!-- body{x:y} -->", "<!-- printed-body{x:y} -->"),
+        ] {
+            assert_eq!(printed_sheet(css), expected);
+        }
+        for css in [
+            ".body,#html,[body],body-x,.root{color:red}",
+            "p{grid-area:body;content:'body'}",
+            "@font-face{font-family:body}@keyframes body{from{x:y}}",
+            "/* body{} */",
+        ] {
+            assert_eq!(printed_sheet(css), css);
+        }
+    }
+
+    #[test]
     fn a_printed_message_leaves_the_paper_to_the_person() {
-        let printed_sheet = |css: &str| without_page_rules(css).unwrap();
         for (css, expected) in [
             (
                 "@page{margin:0}p{color:red}",
@@ -1616,9 +1720,12 @@ mod tests {
         ] {
             assert_eq!(printed_sheet(css), css);
         }
-        let deep = |levels: usize| "@media print{".repeat(levels) + "@page{size:a5}";
-        assert!(printed_sheet(&deep(MAX_DEPTH - 1)).ends_with("{@not-printed{size:a5}"));
-        assert_eq!(without_page_rules(&deep(MAX_DEPTH)), None);
+        // Deeper than the parser goes.
+        let deep = "@media print{".repeat(200);
+        assert_eq!(
+            printed_sheet(&format!("{deep}@page{{size:a5}}")),
+            format!("{deep}@not-printed{{size:a5}}")
+        );
 
         // The tokenizer hands a sheet over in parts.
         let html = "<style>@media print {\n@page\n{ size: a5 }\n}\np { color: red }</style>\
@@ -1629,10 +1736,6 @@ mod tests {
         ));
         assert!(page.contains("<style>@not-printed { size: a5 }"));
         assert!(!page.contains("@page"));
-        let long = format!("<style>{}</style><p>Hello</p>", deep(MAX_DEPTH));
-        assert!(
-            print_html(&long, printed(Pictures::new())).contains("<style></style><p>Hello</p>")
-        );
         assert!(export_html(html).contains("@page\n{ size: a5 }"));
     }
 
@@ -1649,12 +1752,16 @@ mod tests {
             };
             assert!(!exported.contains("unexpected"));
             assert!(exported.contains("img-src data:"));
-            assert_eq!(exported.contains("window.print()"), print);
+            assert_eq!(exported.contains("print()"), print);
+            let (exported, page) = if print {
+                (in_shadow_root(&exported).to_owned(), "printed-")
+            } else {
+                (exported, "")
+            };
             let doc = blitz_html::HtmlDocument::from_html(&exported, Default::default());
-            let place = if print { "printed-message >" } else { "" };
             for selector in [
-                format!("html[dir=rtl] > body[dir=ltr] > {place} p[dir=auto] > bdi[dir=ltr]"),
-                format!("body > {place} p[dir=rtl]"),
+                format!("{page}html[dir=rtl] > {page}body[dir=ltr] > p[dir=auto] > bdi[dir=ltr]"),
+                format!("{page}body > p[dir=rtl]"),
             ] {
                 assert!(
                     doc.query_selector(&selector).unwrap().is_some(),

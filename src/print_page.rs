@@ -1,7 +1,7 @@
 //! The page a message prints as: its subject, sender, recipients and date, and then the message
 //! with the pictures that its reader shows.
 
-use crate::email_document::{Pictures, PrintedPage, append_escaped, important, print_html};
+use crate::email_document::{Pictures, PrintedPage, append_escaped, print_html};
 use crate::mail::MailMessage;
 use crate::renderer::HEADER_VALUE;
 use crate::ui_message::{UiMessage, translated};
@@ -41,14 +41,6 @@ pub(crate) fn of(app: &AppWindow, message: &MailMessage, pictures: Pictures) -> 
     print_html(html, page)
 }
 
-/// The head has only its own text and looks, whatever styles the message brings. Inline styles can't say
-/// that, but the important rules of a page's first layer go before all later ones (CSS Cascading
-/// 5, section 6.4).
-const OWN_TEXT_ONLY: &str = "<style>@layer{#printed-head::before,#printed-head::after,\
-     #printed-head *::before,#printed-head *::after{content:none !important}\
-     #printed-head::first-line,#printed-head::first-letter,\
-     #printed-head *::first-line,#printed-head *::first-letter{all:unset !important}}</style>";
-
 /// The lines above the message: who it is from, to and copied to, and when it was sent. `lines`
 /// says them as a forwarded message's header does, with [`HEADER_VALUE`] where the value goes.
 /// They follow the direction of the app's `language`, and the subject, each person and the date
@@ -67,32 +59,27 @@ fn head(language: &str, subject: &str, details: &MessageDetails, lines: [String;
         ("ltr", "left")
     };
 
-    let block = |rest: &str| style(&format!("display:block;direction:{direction};{rest}"));
-    let value_style = style("display:inline;unicode-bidi:plaintext;font-size:10pt");
     let mut head = format!(
-        "{OWN_TEXT_ONLY}<div id=\"printed-head\" lang=\"{language}\" style=\"{}\">",
-        block(
-            "margin:0 0 16pt;padding:0 0 8pt;border-bottom:1pt solid #999;background:#fff;\
-             position:relative;z-index:2147483647"
-        )
+        "<div id=\"printed-head\" lang=\"{language}\" style=\"direction:{direction};\
+         margin:0 0 16pt;padding:0 0 8pt;border-bottom:1pt solid #999;position:relative;z-index:1;\
+         background:#fff;color:#000;font:10pt/1.4 sans-serif;overflow-wrap:anywhere\">"
     );
-    let subject_style = block(&format!(
+    let subject_style = format!(
         "margin:0 0 6pt;font-size:15pt;font-weight:bold;unicode-bidi:plaintext;text-align:{side}"
-    ));
+    );
     element(&mut head, "div", &subject_style, subject);
-    let line_style = block("margin:0 0 2pt;font-size:10pt");
     for (line, values) in lines.iter().zip(&values) {
         if values.iter().all(|value| value.is_empty()) {
             continue;
         }
         let (before, after) = line.split_once(HEADER_VALUE).unwrap_or((line, ""));
-        head.push_str(&format!("<div style=\"{line_style}\">"));
+        head.push_str("<div style=\"margin:0 0 2pt\">");
         append_escaped(&mut head, before);
         for (index, value) in values.iter().enumerate() {
             if index > 0 {
                 head.push_str(", ");
             }
-            element(&mut head, "span", &value_style, value);
+            element(&mut head, "span", "unicode-bidi:plaintext", value);
         }
         append_escaped(&mut head, after);
         head.push_str("</div>");
@@ -105,13 +92,6 @@ fn element(output: &mut String, name: &str, style: &str, text: &str) {
     output.push_str(&format!("<{name} style=\"{style}\">"));
     append_escaped(output, text);
     output.push_str(&format!("</{name}>"));
-}
-
-/// `declarations` for an element that looks the same whatever styles the message brings.
-fn style(declarations: &str) -> String {
-    let common =
-        "all:initial;color:#000;font-family:sans-serif;line-height:1.4;overflow-wrap:anywhere";
-    important(&format!("{common};{declarations}"))
 }
 
 #[cfg(test)]
@@ -162,15 +142,15 @@ mod tests {
         );
         assert!(head.contains("<div id=\"printed-head\" lang=\"en\" "));
         assert!(!head.contains("<b>"));
-        assert!(head.contains("direction:ltr !important") && !head.contains("direction:rtl"));
+        assert!(head.contains("direction:ltr") && !head.contains("direction:rtl"));
     }
 
     #[test]
     fn the_head_follows_the_direction_of_the_apps_language() {
         let arabic = ["من", "إلى", "نسخة", "التاريخ"];
         let head = head("ar", "Plans", &details(), arabic.map(line));
-        assert!(head.contains("text-align:right !important"));
-        assert!(head.contains("direction:rtl !important") && !head.contains("direction:ltr"));
+        assert!(head.contains("text-align:right"));
+        assert!(head.contains("direction:rtl") && !head.contains("direction:ltr"));
         assert!(lines(&head)[1].starts_with("من: Ada"));
     }
 
@@ -188,36 +168,5 @@ mod tests {
         let spans: Vec<String> = spans.iter().map(text).collect();
         assert_eq!(spans[1..3], people);
         assert_eq!(head.matches("</span>, <span ").count(), 1);
-    }
-
-    #[test]
-    fn the_head_keeps_its_look_beside_a_messages_styles() {
-        let head = head("en", "Plans", &details(), english());
-        let page = print_html(
-            "<style>div, span, p { display: none !important; color: white !important }
-             div::before, span::before, u::before { content: 'More' !important }</style>
-             <p>Hello</p><u>Later</u>",
-            PrintedPage {
-                title: "Plans",
-                head: &head,
-                pictures: Pictures::new(),
-            },
-        );
-        let mut document = blitz_html::HtmlDocument::from_html(&page, Default::default());
-        document.resolve(0.0);
-        let shown = |selector: &str| {
-            let node = document.query_selector(selector).unwrap().unwrap();
-            let style = document.get_node(node).unwrap().primary_styles().unwrap();
-            !style.clone_display().is_none()
-        };
-        assert!(!shown("p"));
-        assert!(shown("body > div") && shown("body > div > div") && shown("span"));
-        let has_more = |selector: &str| {
-            let node = document.query_selector(selector).unwrap().unwrap();
-            let element = document.get_node(node).unwrap().element_data().unwrap();
-            element.before.is_some()
-        };
-        assert!(has_more("u"));
-        assert!(!has_more("body > div") && !has_more("body > div > div") && !has_more("span"));
     }
 }
