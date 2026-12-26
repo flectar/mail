@@ -118,6 +118,9 @@ export global FilesUi {
     in-out property <bool> preview-is-image: false;
     in-out property <bool> preview-open: false;
     in-out property <bool> activity-open: false;
+    // Details and previews share the detail pane; this decides which one the
+    // details toggle in its title row switches to.
+    in-out property <bool> showing-details: false;
     in-out property <string> dialog;
     // How many waiting changes disconnecting OneDrive would drop, which the
     // "disconnect" dialog asks about.
@@ -338,9 +341,6 @@ export component FilesView inherits Rectangle {
     );
     private property <bool> list-visible: !root.single-surface || !FilesUi.preview-open;
     private property <bool> detail-visible: !root.single-surface || FilesUi.preview-open;
-    // Details and previews share the detail pane; this decides which one the
-    // details toggle in its title row switches to.
-    private property <bool> showing-details: false;
     private property <string> search-text: FilesUi.query;
     private property <bool> search-pending: false;
     // A phone's navigation along the bottom of the window covers the bottom
@@ -405,7 +405,7 @@ export component FilesView inherits Rectangle {
         }
     }
     function show(action: string, index: string) {
-        root.showing-details = action == "details";
+        FilesUi.showing-details = action == "details";
         FilesUi.command(action, index, "");
     }
     // The line under a file's name.
@@ -898,7 +898,7 @@ export component FilesView inherits Rectangle {
                     leading-clicked => { FilesUi.preview-open = false; if FilesUi.busy { FilesUi.command("cancel", "", ""); } FilesUi.command("release-preview", "", ""); }
                     if !FilesUi.activity-open && root.selected-row.directory : Button { width: self.content-width; text: @tr("Open folder"); enabled: !FilesUi.busy && root.selected-row.readable; clicked => { FilesUi.command("enter", "", ""); } }
                     if !FilesUi.activity-open && !root.selected-row.directory : ToolbarIconButton { grouped: !root.compact; joined-after: true; group-spacing: ToolbarMetrics.spacing; icon-color: AppTheme.secondary; icon: Icons.download; tooltip-text: @tr("Download"); interactive: !FilesUi.busy && root.selected-row.readable; clicked => { FilesUi.command("download", "", ""); } }
-                    if !FilesUi.activity-open && FilesUi.attachments && !root.selected-row.directory : ToolbarIconButton { grouped: !root.compact; joined-before: true; group-spacing: ToolbarMetrics.spacing; icon-color: AppTheme.secondary; icon: Icons.info; tooltip-text: root.showing-details ? @tr("Preview") : @tr("Details"); active: root.showing-details; interactive: !FilesUi.busy; clicked => { root.show(root.showing-details ? "preview" : "details", ""); } }
+                    if !FilesUi.activity-open && FilesUi.attachments && !root.selected-row.directory : ToolbarIconButton { grouped: !root.compact; joined-before: true; group-spacing: ToolbarMetrics.spacing; icon-color: AppTheme.secondary; icon: Icons.info; tooltip-text: FilesUi.showing-details ? @tr("Preview") : @tr("Details"); active: FilesUi.showing-details; interactive: !FilesUi.busy; clicked => { root.show(FilesUi.showing-details ? "preview" : "details", ""); } }
                     if !FilesUi.activity-open && !FilesUi.attachments : ToolbarIconButton { grouped: !root.compact; joined-before: !root.selected-row.directory; group-spacing: ToolbarMetrics.spacing; icon-color: AppTheme.secondary; icon: Icons.kebab-horizontal; tooltip-text: @tr("Manage"); interactive: !FilesUi.busy; clicked => { FilesUi.dialog = "manage"; } }
                     if !root.single-surface : ToolbarIconButton { grouped: true; icon-color: AppTheme.secondary; icon: Icons.x; tooltip-text: @tr("Close"); clicked => { FilesUi.preview-open = false; if FilesUi.busy { FilesUi.command("cancel", "", ""); } FilesUi.command("release-preview", "", ""); } }
                 }

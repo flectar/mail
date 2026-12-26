@@ -1,9 +1,9 @@
 //! Deletions of WebDAV folders that waited for a connection, with a small
 //! server that lists one level at a time.
 use super::{
-    ConnectionSettings, FileNode,
+    CollisionPolicy, ConnectionSettings, FileNode,
     dav::Contents,
-    service::{FilesService, Output, Status},
+    service::{Entry, FilesService, Output, Status},
     store, sync,
 };
 use crate::{
@@ -59,6 +59,19 @@ impl Server {
             "DELETE" => {
                 self.items.retain(|item, _| !item.starts_with(path));
                 (204, String::new())
+            }
+            "MOVE" | "COPY" => {
+                let to = head.lines().find_map(|line| {
+                    let (name, value) = line.split_once(": ")?;
+                    let url = name.eq_ignore_ascii_case("destination").then_some(value)?;
+                    Some(url::Url::parse(url).unwrap().path().to_owned())
+                });
+                let version = self.items[path];
+                if method == "MOVE" {
+                    self.items.remove(path);
+                }
+                self.items.insert(to.unwrap(), version);
+                (201, String::new())
             }
             "PROPFIND" if self.closed == Some(path) => (403, String::new()),
             "PROPFIND" => {
@@ -397,4 +410,37 @@ async fn a_folder_that_grew_is_not_listed_to_its_end() {
     }
     profile.assert_kept(id, CHANGED).await;
     assert_eq!(profile.server.lock().unwrap().listed, [REPORTS]);
+}
+
+#[tokio::test]
+async fn a_webdav_file_is_followed_to_its_new_name() {
+    let mut profile = Profile::new(Says::Tag, &["a.txt"]).await;
+    profile.run("enter", "", "").await.unwrap();
+    let first = |profile: &Profile| profile.files.selection(0).unwrap().identity;
+    let names = |profile: &Profile| {
+        let entries = profile.files.entries.iter();
+        let names = entries.map(|entry| match entry {
+            Entry::Remote(node) => node.name.clone(),
+            Entry::Attachment(_) => panic!("an attachment"),
+        });
+        names.collect::<Vec<_>>()
+    };
+    let was = first(&profile);
+    profile.run("rename", "a plan.txt", "").await.unwrap();
+    assert_eq!(names(&profile), ["a plan.txt"]);
+    assert_ne!(first(&profile), was);
+    assert_eq!(profile.files.moved, Some((was, first(&profile))));
+
+    // With both files kept it has another name than the one asked for.
+    profile.server.lock().unwrap().put("b.txt", 1);
+    let was = first(&profile);
+    profile.files.collision = CollisionPolicy::Rename;
+    profile.run("rename", "b.txt", "").await.unwrap();
+    assert_eq!(names(&profile), ["b (1).txt", "b.txt"]);
+    assert_eq!(profile.files.moved, Some((was, first(&profile))));
+
+    // A copy leaves it where it is.
+    profile.run("copy", "c.txt", "").await.unwrap();
+    assert_eq!(names(&profile).len(), 3);
+    assert_eq!(profile.files.moved, None);
 }

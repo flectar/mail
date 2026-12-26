@@ -244,6 +244,9 @@ pub(crate) fn register(
                 return;
             }
             ui.set_selected(-1);
+            if !ui.get_activity_open() {
+                close_preview(&ui);
+            }
             ui.set_can_create(false);
             ui.set_can_more(false);
             ui.set_status(translated(
@@ -288,7 +291,7 @@ pub(crate) fn register(
                 SyncWorker(handle.spawn(files::sync::run((*core).clone()))),
             ));
         }
-        if matches!(action.as_str(), "scope" | "account" | "account-id" | "space" | "load" | "search" | "filter" | "refresh" | "enter" | "up" | "attachment-source") {
+        if lists_anew(&action) {
             ui.set_dialog("".into());
             ui.set_preview_open(false);
             ui.set_preview_image(slint::Image::default());
@@ -323,21 +326,14 @@ pub(crate) fn register(
         let collision = ui.get_collision();
         let case_insensitive = ui.get_case_insensitive();
         let action = action.to_string();
-        let list_loading = matches!(
-            action.as_str(),
-            "scope"
-                | "account"
-                | "account-id"
-                | "space"
-                | "load"
-                | "search"
-                | "filter"
-                | "refresh"
-                | "enter"
-                | "up"
-                | "attachment-source"
-                | "connect"
-        ) && b.as_str() != "onedrive";
+        let list_loading =
+            lists_anew(&action) && action != "disconnect" && b.as_str() != "onedrive";
+        // What the preview shows of the chosen file, read again after a change.
+        let shown = if ui.get_preview_open() && !ui.get_activity_open() {
+            read_again(&action, ui.get_showing_details())
+        } else {
+            None
+        };
         let a = if action.as_str()=="filter" {
             let size = |s:slint::SharedString|->Option<u32> {s.parse().ok()};
             let min=ui.get_min_size();let max=ui.get_max_size();
@@ -487,17 +483,30 @@ pub(crate) fn register(
                     });
                 }
             drop(scratch);
+            let changed = matches!(result, Ok(Output::Status(_) | Output::Link(_)));
+            let mut fresh = None;
+            if let Some(shown) = shown.filter(|_| changed && !dir.offline)
+                && let Some(chosen) = selected.as_ref()
+                && let Some(index) = {
+                    let identities = dir.entries.iter().map(|entry| dir.identity(entry));
+                    place_of(identities, &chosen.identity, dir.moved.as_ref())
+                }
+            {
+                let chosen = dir.selection(index);
+                let read = dir.execute(&core, shown, "", "", chosen.as_ref(), None, None).await;
+                fresh = Some(match read {
+                    Ok(ServiceOutput::Preview(ServicePreview::Described(description))) => {
+                        Ok(Output::Described(description))
+                    }
+                    Ok(ServiceOutput::Preview(ServicePreview::Data { data, media, name })) => {
+                        preview(data, &media, &name).await.map(Output::Preview)
+                    }
+                    Ok(_) => Err(String::new()),
+                    Err(error) => Err(error),
+                });
+            }
             let snapshot = Snapshot::new(dir);
-            let reset_selection = !matches!(
-                action.as_str(),
-                "preview"
-                    | "pdf-page"
-                    | "details"
-                    | "download"
-                    | "more"
-                    | "notifications"
-                    | "clear-notifications"
-            );
+            let keep = !lists_anew(&action);
             let _ = weak.upgrade_in_event_loop(move |app| {
                 if generation.load(std::sync::atomic::Ordering::SeqCst) != current_generation {
                     return;
@@ -512,7 +521,7 @@ pub(crate) fn register(
                     preview_pending.store(false, std::sync::atomic::Ordering::SeqCst);
                     return;
                 }
-                snapshot.apply(&app, !reset_selection);
+                let gone = snapshot.apply(&app, keep);
                 if action == "connect" && result.is_ok() { ui.set_connection_revision(ui.get_connection_revision().wrapping_add(1)); }
                 if action == "more" || result.is_ok() {
                     ui.set_pagination_failed(action == "more" && result.is_err());
@@ -597,6 +606,21 @@ pub(crate) fn register(
                         None => ui.set_status(error.into()),
                     },
                 }
+                if let Some(fresh) = fresh {
+                    *pdf_document.lock().unwrap() = None;
+                    ui.set_pdf_pages(0);
+                    match fresh {
+                        Ok(Output::Preview(preview)) => show_preview(preview),
+                        Ok(Output::Described(description)) => {
+                            show_preview(Preview::Text(described(&app, description)))
+                        }
+                        // What it shows is out of date.
+                        _ => close_preview(&ui),
+                    }
+                } else if gone && !ui.get_activity_open() {
+                    *pdf_document.lock().unwrap() = None;
+                    close_preview(&ui);
+                }
                 preview_pending.store(false, std::sync::atomic::Ordering::SeqCst);
                 ui.set_list_loading(false);
                 ui.set_busy(false);
@@ -605,6 +629,61 @@ pub(crate) fn register(
         *pending.borrow_mut() = Some(task.abort_handle());
     });
 }
+
+/// The action shows another list, so nothing in it is chosen yet.
+fn lists_anew(action: &str) -> bool {
+    matches!(
+        action,
+        "scope"
+            | "account"
+            | "account-id"
+            | "space"
+            | "load"
+            | "search"
+            | "filter"
+            | "refresh"
+            | "enter"
+            | "up"
+            | "attachment-source"
+            | "connect"
+            | "disconnect"
+    )
+}
+
+/// What has to be read again for the preview after `action`: the details,
+/// which nearly every change is in, or the file with its new content.
+fn read_again(action: &str, details: bool) -> Option<&'static str> {
+    match action {
+        "replace" | "rename" | "move" | "share" | "unshare" | "lock" | "unlock" | "metadata"
+        | "remove-property" | "keep-offline" | "release-offline"
+            if details =>
+        {
+            Some("details")
+        }
+        "replace" => Some("preview"),
+        _ => None,
+    }
+}
+
+/// The row of the chosen file, which a change can have `moved`.
+fn place_of(
+    identities: impl Iterator<Item = String> + Clone,
+    chosen: &str,
+    moved: Option<&(String, String)>,
+) -> Option<usize> {
+    let now = moved.filter(|(was, _)| was == chosen).map(|(_, now)| now);
+    let place = |wanted: &str| identities.clone().position(|identity| identity == wanted);
+    now.and_then(|now| place(now)).or_else(|| place(chosen))
+}
+
+/// Closes the preview and lets go of what it showed.
+fn close_preview(ui: &FilesUi<'_>) {
+    ui.set_preview_open(false);
+    ui.set_preview_text("".into());
+    ui.set_preview_image(slint::Image::default());
+    ui.set_pdf_pages(0);
+}
+
 enum Output {
     Operations(Vec<files::store::Operation>),
     /// Disconnecting would drop this many waiting changes.
@@ -933,6 +1012,7 @@ struct Snapshot {
     quota: String,
     quota_used: Option<u64>,
     quota_total: Option<u64>,
+    moved: Option<(String, String)>,
 }
 
 /// The local day of a file's date. Snapshots are built off the UI thread,
@@ -1145,23 +1225,23 @@ impl Snapshot {
             quota: dir.quota.clone(),
             quota_used: dir.quota_used,
             quota_total: dir.quota_total,
+            moved: dir.moved.clone(),
         }
     }
     /// Shows the list. The chosen file stays chosen when `keep` is set, in
-    /// whichever row it is now.
-    fn apply(mut self, app: &AppWindow, keep: bool) {
+    /// whichever row it is now. Says whether it is no longer there.
+    fn apply(mut self, app: &AppWindow, keep: bool) -> bool {
         let ui = app.global::<FilesUi>();
         let chosen = usize::try_from(ui.get_selected())
             .ok()
             .and_then(|index| ui.get_rows().row_data(index));
         let row = chosen.as_ref().filter(|_| keep).and_then(|chosen| {
-            let row = self
-                .rows
-                .iter()
-                .position(|row| row.identity == chosen.identity)?;
+            let identities = self.rows.iter().map(|row| row.identity.to_string());
+            let row = place_of(identities, &chosen.identity, self.moved.as_ref())?;
             i32::try_from(row).ok()
         });
-        if keep && chosen.is_some() && row.is_none() {
+        let gone = keep && chosen.is_some() && row.is_none();
+        if gone {
             ui.set_dialog("".into());
         }
         let formats = date_format::current();
@@ -1218,6 +1298,7 @@ impl Snapshot {
             }
             _ => ui.set_quota_fraction(-1.0),
         }
+        gone
     }
 }
 
@@ -1368,7 +1449,7 @@ mod tests {
     fn the_chosen_file_stays_chosen_when_its_row_moves() {
         let app = headless_app();
         let ui = app.global::<FilesUi>();
-        let show = |ids: &[&str], keep| {
+        let show = |ids: &[&str], keep, moved: Option<(&str, &str)>| {
             let entries = ids
                 .iter()
                 .map(|id| {
@@ -1379,23 +1460,64 @@ mod tests {
                     })
                 })
                 .collect();
-            let dir = Directory {
+            let mut dir = Directory {
                 entries,
                 ..Default::default()
             };
-            Snapshot::new(&dir).apply(&app, keep);
+            let identity = |id: &str| {
+                dir.identity(&Entry::Remote(files::FileNode {
+                    id: id.into(),
+                    ..Default::default()
+                }))
+            };
+            dir.moved = moved.map(|(was, now)| (identity(was), identity(now)));
+            Snapshot::new(&dir).apply(&app, keep)
         };
-        show(&["b", "d"], false);
+        assert!(!show(&["b", "d"], false, None));
         ui.set_selected(1);
         ui.set_dialog("delete".into());
-        show(&["a", "b", "d"], true);
+        assert!(!show(&["a", "b", "d"], true, None));
         assert_eq!((ui.get_selected(), ui.get_dialog().as_str()), (2, "delete"));
         // It is gone, and so is what was asked about it.
-        show(&["a", "b"], true);
+        assert!(show(&["a", "b"], true, None));
         assert_eq!((ui.get_selected(), ui.get_dialog().as_str()), (-1, ""));
         ui.set_selected(0);
-        show(&["a", "b"], false);
+        assert!(!show(&["a", "b"], false, None));
         assert_eq!(ui.get_selected(), -1);
+
+        // A new name can make it another file for the storage.
+        ui.set_selected(0);
+        assert!(!show(&["b", "c"], true, Some(("a", "c"))));
+        assert_eq!(ui.get_selected(), 1);
+        // The list couldn't be read again.
+        assert!(!show(&["b", "c"], true, Some(("c", "d"))));
+        assert_eq!(ui.get_selected(), 1);
+        // It went to another folder.
+        assert!(show(&["b"], true, Some(("c", "e"))));
+        assert_eq!(ui.get_selected(), -1);
+    }
+
+    /// A change keeps the chosen file and its preview, and reads again only
+    /// what it made out of date.
+    #[test]
+    fn a_change_keeps_the_list_and_what_the_preview_shows() {
+        for action in [
+            "rename",
+            "move",
+            "delete",
+            "copy",
+            "upload",
+            "poll",
+            "transfers",
+        ] {
+            assert!(!lists_anew(action), "{action}");
+        }
+        assert!(lists_anew("search") && lists_anew("disconnect"));
+        assert_eq!(read_again("rename", false), None);
+        assert_eq!(read_again("rename", true), Some("details"));
+        assert_eq!(read_again("replace", false), Some("preview"));
+        assert_eq!(read_again("replace", true), Some("details"));
+        assert_eq!(read_again("poll", true), None);
     }
 
     /// A row keeps its size in bytes, to write it in the UI language again
