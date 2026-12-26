@@ -912,6 +912,9 @@ struct JmapState {
     mailboxes: Vec<(String, String, Option<String>, Option<&'static str>)>,
     blobs: HashMap<String, Vec<u8>>,
     emails: Vec<JmapEmail>,
+    /// How it answers the next uploads, whatever is in them, last first: the
+    /// status and the problem details.
+    problems: Vec<(u16, Value)>,
 }
 
 #[derive(Debug, Clone)]
@@ -982,6 +985,9 @@ fn jmap_answer(
         return (200, json, session.to_string());
     }
     if request.target == "/upload/mail" {
+        if let Some((status, problem)) = state.problems.pop() {
+            return (status, "application/problem+json", problem.to_string());
+        }
         if String::from_utf8_lossy(&request.body).contains(refuse) {
             let problem = json!({
                 "type": "urn:ietf:params:jmap:error:limit", "status": 400,
@@ -1159,4 +1165,49 @@ async fn mail_is_imported_into_a_jmap_account_once() {
             .count(),
         1
     );
+}
+
+/// A refused sign-in is about the account, so the import ends with it.
+#[tokio::test]
+async fn an_import_stops_when_a_jmap_server_refuses_the_sign_in() {
+    let (server, state) = jmap_server("Subject: Nothing").await;
+    let (_directory, core, account_id) =
+        account(MailProtocol::Jmap, server.origin.clone(), 0).await;
+    let (_store, source) = thunderbird_store();
+    state.lock().unwrap().problems = vec![(401, json!({ "type": "about:blank", "status": 401 }))];
+    let (progress, _) = watch::channel(MailImportProgress::default());
+
+    let request = MailImportRequest {
+        folders: (0..source.folders.len()).collect(),
+        source,
+        destination: Destination::Account(account_id),
+        parent_folder: Some("Local Folders".into()),
+        loose_folder_name: "Imported".into(),
+        own_addresses: Vec::new(),
+    };
+    let ended = core
+        .import_mail(request, progress, Arc::new(AtomicBool::new(false)))
+        .await;
+
+    assert!(matches!(ended, Err(CoreError::Auth(_))), "{ended:?}");
+    assert!(state.lock().unwrap().emails.is_empty());
+}
+
+/// A message goes up again when the server has too many requests at once.
+#[tokio::test]
+async fn an_import_waits_when_a_jmap_server_has_too_many_requests() {
+    let (server, state) = jmap_server("Subject: Nothing").await;
+    let (_directory, core, account_id) =
+        account(MailProtocol::Jmap, server.origin.clone(), 0).await;
+    let (_store, source) = thunderbird_store();
+    let too_many = json!({
+        "type": "urn:ietf:params:jmap:error:limit", "status": 400,
+        "limit": "maxConcurrentRequests"
+    });
+    state.lock().unwrap().problems = vec![(400, too_many)];
+
+    let report = import_into(&core, &source, account_id).await;
+
+    assert_eq!((report.imported, report.refused), (3, 0));
+    assert_eq!(state.lock().unwrap().emails.len(), 3);
 }
