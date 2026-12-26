@@ -3870,7 +3870,7 @@ async fn execute_action(
             gone_or_retry(&remote_id)
         }
         "save_draft" => save_draft_action(ctx, config, c, action).await,
-        "delete_draft" => drafts::delete(ctx, config.id, c, action).await,
+        "delete_draft" => drafts::delete(ctx, config, c, action).await,
         "snooze" | "unsnooze" | "show_in" => Ok(()),
         other => Err(CoreError::Jmap(format!(
             "unsupported queued JMAP action: {other}"
@@ -4743,8 +4743,10 @@ async fn save_draft_action(
         destroy_email_if_present(c, &remote).await?;
         return Ok(());
     }
-    let before =
-        drafts::replace_version(ctx, config.id, c, draft_id, new, copies, &draft_mailbox).await?;
+    // A send counts the draft as the version that went out, and an agent's
+    // draft gives way to it.
+    let place = (draft_mailbox.as_str(), saving && agents.is_none());
+    let before = drafts::replace_version(ctx, config, c, draft_id, new, copies, place).await?;
     let changed_elsewhere = match before {
         Ok(Some(drafts::Before::Sent)) => !saving || agents.is_some(),
         Ok(Some(drafts::Before::Gone)) => agents.is_some(),
@@ -5043,11 +5045,9 @@ async fn changed_since_sent(
     draft_id: i64,
     sent: &str,
 ) -> Result<CoreError> {
-    let (emails, _) = fetch_headers(c, &[sent.to_owned()], &[])
-        .await
-        .map_err(client::map_error)?;
+    let emails = drafts::read_sent(c, sent).await?;
     let question = second_send(ctx, draft_id, true).await?;
-    if let Err(error) = persist_emails(ctx, config, emails, false, None, i64::MAX, None).await {
+    if let Err(error) = drafts::store_sent(ctx, config, emails).await {
         tracing::warn!(account_id = config.id, %error, "a draft's sent version doesn't show here yet");
     }
     Ok(question)

@@ -1547,6 +1547,73 @@ async fn a_changed_draft_that_another_device_sent_asks_first() {
     }
 }
 
+/// Another device sent the draft while a save of a newer text waits here. The
+/// draft goes on as a new version, and the sent message shows in Sent, so a
+/// send of the draft asks first.
+#[tokio::test]
+async fn a_draft_saved_after_another_device_sent_it_asks_before_it_goes_out() {
+    for synced in [true, false] {
+        let change = json!({"created": [], "updated": ["E1"], "destroyed": []});
+        let (_dir, ctx, config, mock, draft) = with_draft(MockJmap {
+            emails: vec![plans_draft("E1")],
+            changes: Some(change),
+            places: draft_e1(),
+            imported: Some(Arc::default()),
+            no_header_search: true,
+            sent_meanwhile: (!synced).then_some("E1"),
+            ..MockJmap::default()
+        })
+        .await;
+        written_since(&ctx, draft).await;
+        let saved = save(&ctx, draft).await;
+        if synced {
+            let sent = json!({"mailboxIds": {"sent-remote": true}, "keywords": {"$seen": true}});
+            put(&mock, "E1", sent);
+            sync_again(&ctx, &config, &mock).await;
+        }
+        run_due(&ctx, &config, &mock).await;
+        assert_eq!(action(&ctx, saved).await.0, "done", "synced: {synced}");
+        assert_eq!(here(&ctx).await, emails(&["E-uploaded-1", "E1"]));
+        let theirs = shown(&ctx).await.0[1].0;
+        let role = folder_role_of(&ctx, theirs).await;
+        assert_eq!(role.as_deref(), Some(roles::SENT), "synced: {synced}");
+
+        let first = send_of(&ctx, draft, json!({})).await;
+        run_due(&ctx, &config, &mock).await;
+        let (state, _, payload) = action(&ctx, first).await;
+        assert_eq!(
+            (state.as_str(), &payload["uncertain"]),
+            ("failed", &json!(true)),
+            "synced: {synced}"
+        );
+        assert!(submitted(&mock).is_empty(), "synced: {synced}");
+        let again = send_of(&ctx, draft, json!({})).await;
+        run_due(&ctx, &config, &mock).await;
+        assert_eq!(action(&ctx, again).await.0, "done", "synced: {synced}");
+        assert_eq!(submitted(&mock), ["E-uploaded-2"], "synced: {synced}");
+        mock.task.abort();
+    }
+}
+
+/// The draft is deleted here after another device sent it, which no sync has
+/// told of yet. The sent message shows here.
+#[tokio::test]
+async fn a_draft_deleted_after_another_device_sent_it_shows_as_sent() {
+    let (_dir, ctx, config, mock, draft) = with_draft(MockJmap {
+        emails: vec![plans_draft("E1")],
+        places: draft_e1(),
+        ..MockJmap::default()
+    })
+    .await;
+    let sent = json!({"mailboxIds": {"sent-remote": true}, "keywords": {"$seen": true}});
+    put(&mock, "E1", sent);
+    delete_here(&ctx, draft).await;
+    run_due(&ctx, &config, &mock).await;
+    assert_eq!(there(&mock), ["E1"]);
+    assert_eq!(here(&ctx).await, emails(&["E1"]));
+    mock.task.abort();
+}
+
 /// Have the draft hold a text that was changed since its version on the server.
 async fn written_since(ctx: &SyncCtx, draft: i64) {
     let written = ctx.db.write(move |conn| {

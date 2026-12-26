@@ -75,14 +75,33 @@ pub(super) async fn remove_version(
     Ok(if there { Before::Removed } else { Before::Gone })
 }
 
+/// Read a draft's version that another of the user's devices sent.
+pub(super) async fn read_sent(c: &ConnectedClient, email_id: &str) -> Result<Vec<Email>> {
+    let read = fetch_headers(c, &[email_id.to_owned()], &[]).await;
+    Ok(read.map_err(client::map_error)?.0)
+}
+
+/// Store that version as a message of its own, once no draft here stands for
+/// it. A sync that read it while one did left it out, and no later one would
+/// read it again.
+pub(super) async fn store_sent(
+    ctx: &SyncCtx,
+    config: &AccountConfig,
+    emails: Vec<Email>,
+) -> Result<()> {
+    persist_emails(ctx, config, emails, false, None, i64::MAX, None).await?;
+    Ok(())
+}
+
 /// Delete a draft from the server, with the version that an interrupted save
-/// of it may have left there.
+/// of it may have left there. One that went out shows here instead.
 pub(super) async fn delete(
     ctx: &SyncCtx,
-    account_id: i64,
+    config: &AccountConfig,
     c: &ConnectedClient,
     action: &repo::actions::PendingAction,
 ) -> Result<()> {
+    let account_id = config.id;
     let known = action.payload["jmapEmailId"].as_str();
     let message_id = action.payload["messageId"].as_str();
     if known.is_none() && message_id.is_none() {
@@ -92,8 +111,10 @@ pub(super) async fn delete(
     }
     let drafts =
         ensure_role_mailbox(ctx, account_id, c, roles::DRAFTS, "Drafts", Role::Drafts).await?;
-    if let Some(known) = known {
-        remove_version(ctx, account_id, c, known, &drafts).await?;
+    if let Some(known) = known
+        && remove_version(ctx, account_id, c, known, &drafts).await? == Before::Sent
+    {
+        store_sent(ctx, config, read_sent(c, known).await?).await?;
     }
     if let Some(message_id) = message_id {
         let imported = action.payload["imported"].as_array();
@@ -628,16 +649,18 @@ pub(super) struct Replaced {
 /// Link the draft to the version just added, and remove the one before it and
 /// those of the `copies` that it takes the place of too. Returns what became
 /// of the one before, or why it is still there: its removal stays queued then,
-/// as that of a copy does.
+/// as that of a copy does. A copy that went out is stored here as a message of
+/// its own, and so is the one before if the draft `stays` beside it.
 pub(super) async fn replace_version(
     ctx: &SyncCtx,
-    account_id: i64,
+    config: &AccountConfig,
     c: &ConnectedClient,
     draft_id: i64,
     new: NewVersion,
     copies: Vec<draft_versions::Copy>,
-    drafts: &str,
+    (drafts, stays): (&str, bool),
 ) -> Result<Result<Option<Before>>> {
+    let account_id = config.id;
     let id = new.id.clone();
     let replaced = match persist_remote_draft(ctx, draft_id, new, true, copies).await {
         Ok(replaced) => replaced,
@@ -656,7 +679,14 @@ pub(super) async fn replace_version(
     };
     let mut before = Ok(None);
     for one in replaced {
-        let removed = remove_version(ctx, account_id, c, &one.email, drafts).await;
+        let removed = async {
+            let removed = remove_version(ctx, account_id, c, &one.email, drafts).await?;
+            if removed == Before::Sent && (one.copy || stays) {
+                store_sent(ctx, config, read_sent(c, &one.email).await?).await?;
+            }
+            Ok::<_, CoreError>(removed)
+        };
+        let removed = removed.await;
         if removed.is_ok() {
             let action = one.removal;
             ctx.db
