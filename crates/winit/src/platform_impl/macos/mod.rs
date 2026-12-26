@@ -11,6 +11,7 @@ mod ffi;
 mod menu;
 mod monitor;
 mod observer;
+mod surrounding_text;
 mod view;
 mod window;
 mod window_delegate;

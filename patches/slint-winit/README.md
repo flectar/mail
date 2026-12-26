@@ -455,6 +455,29 @@ The reader's rich-text copy and primary selection still go through arboard
 Windows as patch 0016 does. Where arboard has no backend, rich copy falls back
 to plain text through Slint.
 
+`0028-macos-give-the-input-method-the-whole-text.patch` replaces patch 0012's
+excerpt of 4000 bytes with the whole text. macOS counts the cursor's place
+[from the start of the text](https://developer.apple.com/documentation/appkit/nstextinputclient/selectedrange()),
+and an input method that sees it stand still takes the next letter for a new
+word. In a text above 4000 bytes the excerpt moved along with the cursor, and at
+the end of the text it could stop one letter before it. Korean syllables fell
+apart there. The limit is winit 0.31's, for Wayland, and macOS has none. With
+1 MB of Korean text, copying and counting for one key take about 3 ms.
+
+`0029-replace-text-in-one-edit.patch` gives the text field one edit where winit
+gives `Ime::DeleteSurrounding` and then `Ime::Commit`. As two edits, bold
+chosen right before a Korean word was gone after its first letter, because the
+composer takes the style of the text before the cursor after a deletion, and
+undo stopped at a text without the syllable. The deletion waits for the commit
+in `surrounding_deletion.rs`. Any other event, or the end of the events at
+hand, does it alone, as before. In the message each edit is one step of undo.
+In the subject and the other line fields Slint takes two for any text that
+replaces some, also typed over a selection, and that is unchanged. An input
+method also puts a finished syllable in again, unchanged, before the key that
+ends it, and that is no edit. The deletion isn't done once the field, its text
+or its selection changed. On Wayland winit 0.30 doesn't pass deletions on. Its
+tests are `tests/surrounding_deletion.rs`.
+
 ## Verification and removal
 
 ```sh
@@ -467,6 +490,7 @@ cargo test --locked --test accent_keys
 cargo test --locked --test kde_settings
 cargo test --locked --test wheel_step
 cargo test --locked --test accesskit_pace
+cargo test --locked --test surrounding_deletion
 ```
 
 The verifier downloads the checksum-pinned archive, checks its revision,
@@ -522,4 +546,5 @@ the number of lines on Windows would count twice. Its tests are
 a Slint release no longer builds the tree in every frame. Its tests in
 `tests/accesskit_pace.rs` use the patched module directly.
 Patch 0032 goes with the first Slint release that has #14852.
+Patch 0029 stays until a Slint release replaces the text in one edit.
 Remove the vendored crate when none is left.
