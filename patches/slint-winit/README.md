@@ -430,7 +430,9 @@ between two updates of the tree. The first change after a pause is sent at once.
 So are a change of focus, coming back to the window, and what changes in the
 control with the focus, such as typed text and the cursor in it, also while the
 window moves. Until a program asks for the tree, no change starts anything. The
-same code runs on Windows, macOS, Linux and iOS.
+same code runs on Windows, macOS, Linux and iOS. Slint #14852 moves this code
+into `i-slint-core`, so with the first release that has it, 0031 has to be made
+again there if Slint has no pace of its own by then.
 
 `0032-new-accessibility-ids-for-new-parts.patch` takes over
 [Slint #14852](https://github.com/slint-ui/slint/pull/14852), which no release

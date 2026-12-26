@@ -1,4 +1,7 @@
 //! A moving window doesn't build its accessibility tree in every frame.
+//!
+//! These check the rule, not that the adapter in accesskit.rs goes by it. The
+//! proof of that is the try on Windows with a screen reader.
 
 #[path = "../crates/i-slint-backend-winit/accesskit_pace.rs"]
 mod accesskit_pace;
