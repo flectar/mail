@@ -428,6 +428,13 @@ impl Actions {
         };
         let ui = app.global::<SyncUi>();
         let adding = ui.get_dialog() == "invite";
+        // Another try after a scan that found nothing takes its message away.
+        let before = ui.get_pairing_stage();
+        let again = matches!(before.as_str(), "no-code" | "scanner");
+        if again {
+            let stage = if adding { "scanning" } else { "" };
+            self.controller.start_attempt(&ui, stage);
+        }
         let attempt = self.controller.attempt.get();
         let began = ui.get_pairing_stage();
         let texts = ScanTexts {
@@ -457,11 +464,13 @@ impl Actions {
                             actions.join_scanned(code);
                         }
                     }
-                    // Closing the scanner keeps Add a device's own code, and
+                    // Closing the scanner keeps what Add a device showed, and
                     // leaves Connect this device, which had only the scanner.
                     Ok(None) => {
                         if !adding {
                             ui.set_dialog("".into());
+                        } else if again {
+                            ui.set_pairing_stage(before);
                         }
                     }
                     outcome => {
@@ -1466,6 +1475,25 @@ mod tests {
         show_step(&pairing.ui(), PairingEvent::Expired);
         pairing.scanned(found());
         assert_eq!(pairing.shown(), ("invite".into(), "failed".into(), None));
+    }
+
+    #[test]
+    fn another_scan_takes_the_message_of_the_last_one_away() {
+        let pairing = Pairing::new();
+        for (dialog, stage) in [("join", ""), ("invite", "scanning")] {
+            pairing.show(dialog, "", None);
+            pairing.actions.scan();
+            pairing.scanned(Err(ScanError::NoCode));
+            assert_eq!(pairing.shown().1, "no-code", "{dialog}");
+            pairing.actions.scan();
+            assert_eq!(pairing.shown().1, stage, "{dialog}");
+            pairing.scanned(Err(ScanError::Unavailable("busy".into())));
+            assert_eq!(pairing.shown().1, "scanner", "{dialog}");
+        }
+        // Closing the scanner brings the message back, not an endless wait.
+        pairing.actions.scan();
+        pairing.scanned(Ok(None));
+        assert_eq!(pairing.shown(), ("invite".into(), "scanner".into(), None));
     }
 
     #[test]
