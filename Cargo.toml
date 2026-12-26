@@ -512,7 +512,7 @@ opt-level = 3
 lto = "thin"
 codegen-units = 1
 panic = "unwind"
-strip = "symbols"
+strip = "none"
 
 # Debug info as Cargo's build performance guide recommends. Full DWARF for
 # this renderer and protocol dependency graph takes many GiB and makes every

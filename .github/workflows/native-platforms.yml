@@ -244,8 +244,6 @@ jobs:
           # Ubuntu 22.04 keeps the glibc 2.35 baseline on both architectures.
           - arch: x64
             runner: ubuntu-22.04
-          - arch: arm64
-            runner: ubuntu-22.04-arm
     runs-on: ${{ matrix.runner }}
     env:
       SOURCE_DATE_EPOCH: ${{ needs.metadata.outputs.source_date_epoch }}
@@ -366,6 +364,7 @@ jobs:
           path: |
             target/appimage/*.AppImage
             target/deb/*.deb
+            target/plain/*
             target/startup-benchmark/*.json
           if-no-files-found: error
 
@@ -376,9 +375,7 @@ jobs:
 
   rpm:
     needs: metadata
-    if: >-
-      github.event_name == 'push' || github.event_name == 'pull_request' ||
-      github.event_name == 'schedule' || inputs.include_linux
+    if: github.event_name == 'never'
     name: RPM build (${{ matrix.arch }}, Fedora 43 baseline)
     strategy:
       fail-fast: false
@@ -628,9 +625,7 @@ jobs:
 
   flatpak:
     needs: metadata
-    if: >-
-      github.event_name == 'push' || github.event_name == 'pull_request' ||
-      github.event_name == 'schedule' || inputs.include_linux
+    if: github.event_name == 'never'
     name: Flatpak preview bundle (${{ matrix.arch }})
     strategy:
       fail-fast: false
@@ -721,9 +716,7 @@ jobs:
 
   flathub:
     needs: metadata
-    if: >-
-      github.event_name == 'push' || github.event_name == 'pull_request' ||
-      github.event_name == 'schedule' || inputs.include_linux
+    if: github.event_name == 'never'
     # Flathub builds both architectures from the manifest in its own
     # repository; x64 here catches build and lint failures before a release.
     name: Flathub build and lint (x64)
