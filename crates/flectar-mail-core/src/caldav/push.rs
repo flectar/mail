@@ -5,6 +5,8 @@
 
 use std::collections::HashMap;
 
+use sha2::{Digest, Sha256};
+
 use crate::calendar::edit::{
     Acknowledgement, EditAttendee, EventEdit, MEETING_LINKS, acknowledged, edited, with_reminders,
 };
@@ -99,10 +101,15 @@ async fn push_row(
         return push_delete(db, t, &push.row, calendar).await;
     }
     let mut newer = None;
+    let mut apart = false;
     loop {
         let row = newer.as_ref().unwrap_or(&push.row);
-        match put_row(db, bus, t, account_id, self_email, push, row).await? {
+        match put_row(db, bus, t, account_id, self_email, push, row, apart).await? {
             Put::Done => return Ok(()),
+            Put::Taken if apart => {
+                return Err(super::err("another event has this event's address"));
+            }
+            Put::Taken => apart = true,
             // Once a cycle: the edit went over the server's newer copy, and
             // a copy that changed again goes up at the next one.
             Put::Answered(_) if newer.is_some() => {
@@ -125,6 +132,8 @@ enum Put {
     /// [`take_answers`] and [`answers_refused`]): the event as it now reads,
     /// to go up over that copy.
     Answered(Box<SyncRow>),
+    /// Another event has the address the new event was to get.
+    Taken,
 }
 
 /// Whether the server, which doesn't find an event of `calendar`, doesn't
@@ -135,7 +144,9 @@ async fn is_away(t: &dyn Transport, calendar: &Calendar) -> Result<bool> {
     Ok(matches!(status, 404 | 410))
 }
 
-/// PUT the edit of `row` (see [`push_row`]).
+/// PUT the edit of `row` (see [`push_row`]), a new event with `apart` under a
+/// name that no UID like its own has.
+#[allow(clippy::too_many_arguments)]
 async fn put_row(
     db: &Db,
     bus: &EventBus,
@@ -144,6 +155,7 @@ async fn put_row(
     self_email: &str,
     push: &PendingPush,
     row: &SyncRow,
+    apart: bool,
 ) -> Result<Put> {
     let calendar = &push.calendar;
 
@@ -152,9 +164,10 @@ async fn put_row(
     let (href_path, if_match): (String, Option<String>) = match &row.caldav_href {
         Some(href) => (href.clone(), row.etag.clone()),
         None => {
+            let name = resource_name(&row.ical_uid, apart);
             let path = match url::Url::parse(&calendar.url) {
-                Ok(u) => format!("{}{}.ics", u.path(), sanitize_uid(&row.ical_uid)),
-                Err(_) => format!("{}{}.ics", calendar.url, sanitize_uid(&row.ical_uid)),
+                Ok(u) => format!("{}{name}.ics", u.path()),
+                Err(_) => format!("{}{name}.ics", calendar.url),
             };
             (path, None)
         }
@@ -183,8 +196,8 @@ async fn put_row(
     {
         let server = t.request("GET", &abs_url, None, &[], None).await?;
         if server.ok() {
-            resolve_conflict(db, bus, account_id, calendar_id, &href_path, row, server).await?;
-            return Ok(Put::Done);
+            return resolve_conflict(db, bus, account_id, calendar_id, &href_path, row, server)
+                .await;
         }
         if !matches!(server.status, 404 | 410) {
             return Err(super::err(format!("HTTP {}", server.status)));
@@ -211,8 +224,7 @@ async fn put_row(
             let refused = Refused::Conflict(resp.status, &server);
             return answers_refused(db, account_id, push, row, &href_path, refused).await;
         }
-        resolve_conflict(db, bus, account_id, calendar_id, &href_path, row, server).await?;
-        return Ok(Put::Done);
+        return resolve_conflict(db, bus, account_id, calendar_id, &href_path, row, server).await;
     }
     if !resp.ok() {
         // A server error, or a refusal that asks to wait, is tried again at
@@ -827,7 +839,8 @@ pub(crate) fn keep_conflict_copy(tx: &rusqlite::Connection, row: &SyncRow) -> Re
 /// 412/409 on PUT: replace the local row with `server`, the server's copy
 /// as fetched then, and keep the user's version as a detached local-only
 /// conflict copy. An event from a file that nobody edited here has nothing of
-/// the user's to keep: the server had it before, or has it from here.
+/// the user's to keep: the server had it before, or has it from here. A new
+/// event stays as it is when `server` is another event.
 async fn resolve_conflict(
     db: &Db,
     bus: &EventBus,
@@ -836,9 +849,15 @@ async fn resolve_conflict(
     href_path: &str,
     row: &SyncRow,
     server: DavResponse,
-) -> Result<()> {
+) -> Result<Put> {
     let event_id = row.event.id;
     let summary = row.event.summary.clone();
+    if server.ok() && row.caldav_href.is_none() {
+        let there = parse_ics(&server.body);
+        if !there.is_empty() && there.iter().all(|event| event.uid != row.ical_uid) {
+            return Ok(Put::Taken);
+        }
+    }
 
     let kept = if server.ok() {
         let ics = server.body;
@@ -894,7 +913,7 @@ async fn resolve_conflict(
             Ok(())
         })
         .await?;
-        return Ok(());
+        return Ok(Put::Done);
     } else {
         return Err(super::err(format!(
             "could not fetch the conflicting event, HTTP {}",
@@ -905,7 +924,21 @@ async fn resolve_conflict(
     if kept {
         bus.emit(CoreEvent::CalendarConflict { event_id, summary });
     }
-    Ok(())
+    Ok(Put::Done)
+}
+
+/// The name a new event gets on its server. UIDs that differ only in what a
+/// name can't have get the same one, but not with `apart`.
+fn resource_name(uid: &str, apart: bool) -> String {
+    let name = sanitize_uid(uid);
+    if !apart {
+        return name;
+    }
+    let own: String = Sha256::digest(uid)[..8]
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect();
+    format!("{name}-{own}")
 }
 
 fn sanitize_uid(uid: &str) -> String {
@@ -1561,6 +1594,65 @@ mod tests {
                 .unwrap()
                 .ends_with("new-1@flectar-mail.ics")
         );
+    }
+
+    /// Two UIDs that differ only in what a resource's name can't have.
+    #[tokio::test]
+    async fn an_event_whose_name_another_one_has_gets_its_own() {
+        let google = "https://apidata.googleusercontent.com/caldav/v2/me%40test.dev/events/";
+        for (url, edited) in [(None, 0), (None, 1), (Some(google), 0)] {
+            let (db, _dir) = seed_db().await;
+            let bus = EventBus::new();
+            let id = db
+                .write(move |c| {
+                    c.execute(
+                        "UPDATE calendars SET url = COALESCE(?1, url) WHERE id = 10",
+                        [url],
+                    )?;
+                    c.execute(
+                        "INSERT INTO calendar_events
+                            (account_id, calendar_id, ical_uid, summary, starts_at, is_local,
+                             dirty, edited_fields)
+                         VALUES (1, 10, 'a b@example.com', 'Mine', 1000, 1, 1, ?1)",
+                        [edited],
+                    )?;
+                    Ok(c.last_insert_rowid())
+                })
+                .await
+                .unwrap();
+            let theirs = || {
+                let mut there = status(200);
+                there.body = "BEGIN:VCALENDAR\r\nBEGIN:VEVENT\r\nUID:a-b@example.com\r\n\
+                    SUMMARY:Theirs\r\nDTSTART:20270601T090000Z\r\nEND:VEVENT\r\n\
+                    END:VCALENDAR\r\n"
+                    .into();
+                there
+            };
+            let t = MockTransport::new(if url.is_some() {
+                vec![theirs(), status(404), put_answer(201)]
+            } else {
+                vec![put_answer(412), theirs(), put_answer(201)]
+            });
+            push_dirty(&db, &bus, &t, 1, "me@test.dev").await.unwrap();
+            assert!(t.responses.lock().unwrap().is_empty());
+            let row = row_of(&db, id).await;
+            assert_eq!(row.event.summary.as_deref(), Some("Mine"));
+            let (first, last) = {
+                let seen = t.seen.lock().unwrap();
+                (seen[0].1.clone(), seen[2].1.clone())
+            };
+            assert!(first.ends_with("/a-b@example.com.ics"), "{first}");
+            assert_ne!(first, last);
+            assert!(last.ends_with(&row.caldav_href.unwrap()), "{last}");
+            let count: i64 = db
+                .read(|c| {
+                    let count = "SELECT COUNT(*) FROM calendar_events";
+                    Ok(c.query_row(count, [], |row| row.get(0))?)
+                })
+                .await
+                .unwrap();
+            assert_eq!(count, 1);
+        }
     }
 
     /// A server that takes its time over a deletion, during which the event is
