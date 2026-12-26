@@ -441,7 +441,11 @@ fn apply(app: &AppWindow) {
         .set_selected_mail_label_count(FixtureValue::read(
             &data["ReaderUi.selected_mail_label_count"],
         ));
-    app.set_emails(FixtureValue::read(&data["emails"]));
+    app.set_email_count(
+        data["emails"]
+            .as_array()
+            .map_or(0, |rows| rows.len() as i32),
+    );
     app.set_mail_list_entries(FixtureValue::read(&data["mail_list_entries"]));
     app.set_sidebar_rows(FixtureValue::read(&data["sidebar_rows"]));
     app.set_connected_accounts(FixtureValue::read(&data["connected_accounts"]));

@@ -901,7 +901,6 @@ pub(super) fn render_current(
         previous_email_id,
         next_email_id,
         visible_domains,
-        email_rows,
         mail_list_entries,
     ) = {
         let state = state.borrow();
@@ -951,16 +950,10 @@ pub(super) fn render_current(
                 .iter()
                 .map(|message| message.domain.clone())
                 .collect::<Vec<_>>(),
-            Rc::clone(&state.email_rows),
             Rc::clone(&state.mail_list_entries),
         )
     };
-    reconcile_model_rows_by(
-        &email_rows,
-        projected_rows,
-        |row| row.id,
-        same_email_row,
-    );
+    app.set_email_count(i32::try_from(projected_rows.len()).unwrap_or(i32::MAX));
     reconcile_model_rows_by(
         &mail_list_entries,
         list_projection,
@@ -1907,6 +1900,23 @@ pub(super) fn filtered_messages<'a>(
         .collect()
 }
 
+/// The messages the list has, also those in a closed date section.
+pub(super) fn listed_ids(state: &InboxState) -> Vec<i32> {
+    let messages = filtered_messages(
+        &state.messages,
+        state.scope,
+        if state.using_core { "" } else { &state.query },
+        &state.search_filter,
+        open_conversation(state),
+    );
+    let count = if state.using_core {
+        messages.len()
+    } else {
+        paged_visible_count(state.page, messages.len())
+    };
+    messages[..count].iter().map(|message| message.id).collect()
+}
+
 /// The open conversation's thread when mail in it changed while another view
 /// hid mail, or when hiding mail stopped a read of it. The core tells of a
 /// change once, with no reader to take it then, so the reader reads the
@@ -2336,7 +2346,6 @@ pub(super) fn refresh_rows_only(
         list_projection,
         neighbors,
         visible_domains,
-        email_rows,
         mail_list_entries,
         labels,
         favicon_icons,
@@ -2403,7 +2412,6 @@ pub(super) fn refresh_rows_only(
                 .iter()
                 .map(|message| message.domain.clone())
                 .collect::<Vec<_>>(),
-            Rc::clone(&state.email_rows),
             Rc::clone(&state.mail_list_entries),
             state.labels.clone(),
             state.favicon_icons.clone(),
@@ -2415,12 +2423,7 @@ pub(super) fn refresh_rows_only(
         state.checked_ids.clone_from(&checked_ids);
     }
     let shown = projected_rows.len();
-    reconcile_model_rows_by(
-        &email_rows,
-        projected_rows,
-        |row| row.id,
-        same_email_row,
-    );
+    app.set_email_count(i32::try_from(shown).unwrap_or(i32::MAX));
     reconcile_model_rows_by(
         &mail_list_entries,
         list_projection,

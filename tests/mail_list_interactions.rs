@@ -30,7 +30,7 @@ slint::slint! {
     export component DesktopListHarness inherits Window {
         preferred-width: 397px;
         preferred-height: 260px;
-        in-out property <[EmailRow]> emails: [];
+        in-out property <int> email_count;
         in-out property <[MailListEntry]> entries: [];
         in-out property <bool> dense-rows: false;
         in-out property <bool> compact-rows: false;
@@ -52,7 +52,7 @@ slint::slint! {
             width: parent.width;
             height: parent.height;
             selected_scope: root.scope;
-            emails: root.emails;
+            email_count: root.email_count;
             list_entries: root.entries;
             dense: root.dense-rows;
             compact-rows: root.compact-rows;
@@ -94,7 +94,7 @@ slint::slint! {
     export component MailListHarness inherits Window {
         preferred-width: 397px;
         preferred-height: 480px;
-        in-out property <[EmailRow]> emails: [];
+        in-out property <int> email_count;
         in-out property <[MailListEntry]> entries: [];
         in-out property <bool> more: false;
         in-out property <bool> paging: false;
@@ -107,7 +107,7 @@ slint::slint! {
             width: parent.width;
             height: parent.height;
             compact: true;
-            emails: root.emails;
+            email_count: root.email_count;
             list_entries: root.entries;
             can_load_more: root.more;
             loading_more: root.paging;
@@ -129,7 +129,7 @@ slint::slint! {
     export component ReshownListHarness inherits Window {
         preferred-width: 397px;
         preferred-height: 480px;
-        in-out property <[EmailRow]> emails: [];
+        in-out property <int> email_count;
         in-out property <[MailListEntry]> entries: [];
         in-out property <bool> shown: true;
         callback page-requested();
@@ -140,7 +140,7 @@ slint::slint! {
             list := MailListPane {
                 width: parent.width;
                 height: parent.height;
-                emails: root.emails;
+                email_count: root.email_count;
                 list_entries: root.entries;
                 can_load_more: true;
                 surface: #18191a;
@@ -170,12 +170,7 @@ fn toggling_a_date_group_keeps_infinite_pagination_active() {
     slint::platform::set_platform(Box::new(Headless(window.clone()))).unwrap();
     let ui = MailListHarness::new().unwrap();
     ui.window().set_size(slint::PhysicalSize::new(397, 480));
-    ui.set_emails(ModelRc::new(VecModel::from(vec![EmailRow {
-        id: 1,
-        sender: "Sender".into(),
-        subject: "Subject".into(),
-        ..Default::default()
-    }])));
+    ui.set_email_count(1);
     ui.set_entries(ModelRc::new(VecModel::from(vec![
         MailListEntry {
             is_header: true,
@@ -255,14 +250,7 @@ fn toggling_a_date_group_keeps_infinite_pagination_active() {
     settle();
     for revision in 1..=3 {
         ui.set_paging(true);
-        ui.set_emails(ModelRc::new(VecModel::from(
-            (1..=revision + 1)
-                .map(|id| EmailRow {
-                    id,
-                    ..Default::default()
-                })
-                .collect::<Vec<_>>(),
-        )));
+        ui.set_email_count(revision + 1);
         ui.set_revision(revision);
         ui.set_paging(false);
         ui.set_more(true);
@@ -343,7 +331,7 @@ fn desktop_list(email: EmailRow) -> DesktopList {
 
 /// Puts `email` in the list as its only row.
 fn show_row(ui: &DesktopListHarness, email: EmailRow) {
-    ui.set_emails(ModelRc::new(VecModel::from(vec![email.clone()])));
+    ui.set_email_count(1);
     ui.set_entries(ModelRc::new(VecModel::from(vec![MailListEntry {
         email_index: 0,
         email,
@@ -376,27 +364,21 @@ fn a_mail_list_made_again_waits_for_its_rows_before_paging() {
             ..Default::default()
         });
     ui.window().set_size(slint::PhysicalSize::new(397, 480));
-    let emails = (1..=30)
-        .map(|id| EmailRow {
-            id,
-            sender: format!("Sender {id}").into(),
-            subject: format!("Subject {id}").into(),
-            ..Default::default()
-        })
-        .collect::<Vec<_>>();
     ui.set_entries(ModelRc::new(VecModel::from(
-        emails
-            .iter()
-            .cloned()
-            .enumerate()
-            .map(|(index, email)| MailListEntry {
-                email_index: index as i32,
-                email,
+        (1..=30)
+            .map(|id| MailListEntry {
+                email_index: id - 1,
+                email: EmailRow {
+                    id,
+                    sender: format!("Sender {id}").into(),
+                    subject: format!("Subject {id}").into(),
+                    ..Default::default()
+                },
                 ..Default::default()
             })
             .collect::<Vec<_>>(),
     )));
-    ui.set_emails(ModelRc::new(VecModel::from(emails)));
+    ui.set_email_count(30);
     let pages = Rc::new(Cell::new(0));
     let count = pages.clone();
     ui.on_page_requested(move || count.set(count.get() + 1));
@@ -435,24 +417,20 @@ fn another_folder_lays_out_its_rows_before_paging() {
     ui.on_page_requested(move || count.set(count.get() + 1));
     ui.show().unwrap();
     settle(&window, Duration::from_millis(2));
-    let emails = (1..=25)
-        .map(|id| EmailRow {
-            id,
-            sender: format!("Sender {id}").into(),
-            ..Default::default()
-        })
-        .collect::<Vec<_>>();
-    let entries = (0..).zip(emails.iter().cloned());
     ui.set_entries(ModelRc::new(VecModel::from(
-        entries
-            .map(|(email_index, email)| MailListEntry {
-                email_index,
-                email,
+        (1..=25)
+            .map(|id| MailListEntry {
+                email_index: id - 1,
+                email: EmailRow {
+                    id,
+                    sender: format!("Sender {id}").into(),
+                    ..Default::default()
+                },
                 ..Default::default()
             })
             .collect::<Vec<_>>(),
     )));
-    ui.set_emails(ModelRc::new(VecModel::from(emails)));
+    ui.set_email_count(25);
     ui.set_revision(1);
     ui.set_more(true);
     for _ in 0..8 {
@@ -840,7 +818,7 @@ fn a_preview_too_narrow_for_a_word_is_left_out() {
 
     // A second label leaves the preview a sliver, which would show only "…".
     let email = row(vec![label(1, "Quarterly reports"), label(2, "VIP")]);
-    ui.set_emails(ModelRc::new(VecModel::from(vec![email.clone()])));
+    ui.set_email_count(1);
     ui.set_entries(ModelRc::new(VecModel::from(vec![MailListEntry {
         email_index: 0,
         email,

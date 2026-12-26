@@ -2654,7 +2654,7 @@ fn with_mail(app: &App) -> Rc<RefCell<Vec<String>>> {
             })
             .collect(),
     ));
-    app.app.set_emails(model(rows));
+    app.app.set_email_count(rows.len() as i32);
     app.app
         .global::<MailListNavigation>()
         .on_target(mail_navigation::target);

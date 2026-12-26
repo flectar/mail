@@ -72,7 +72,7 @@ slint::slint! {
     export component ListHarness inherits Window {
         width: 390px;
         height: 700px;
-        in-out property <[EmailRow]> emails;
+        in-out property <int> email_count;
         in-out property <[MailListEntry]> entries;
         in-out property <bool> compact: true;
         in-out property <int> selected: 0;
@@ -86,7 +86,7 @@ slint::slint! {
             width: parent.width;
             height: parent.height;
             compact: root.compact;
-            emails: root.emails;
+            email_count: root.email_count;
             list_entries: root.entries;
             selection-count: root.selected;
             scope_role: root.role;
@@ -630,7 +630,7 @@ fn list(change: impl Fn(&mut EmailRow)) -> (Screen, ListHarness, Log) {
 fn list_of(messages: i32, change: impl Fn(&mut EmailRow)) -> (Screen, ListHarness, Log) {
     let screen = Screen::new();
     let ui = ListHarness::new().unwrap();
-    let emails: Vec<_> = (0..messages)
+    let entries: Vec<_> = (0..messages)
         .map(|id| {
             let mut email = EmailRow {
                 id,
@@ -640,19 +640,14 @@ fn list_of(messages: i32, change: impl Fn(&mut EmailRow)) -> (Screen, ListHarnes
                 ..Default::default()
             };
             change(&mut email);
-            email
+            MailListEntry {
+                email_index: id,
+                email,
+                ..Default::default()
+            }
         })
         .collect();
-    let entries: Vec<_> = emails
-        .iter()
-        .zip(0..)
-        .map(|(email, email_index)| MailListEntry {
-            email_index,
-            email: email.clone(),
-            ..Default::default()
-        })
-        .collect();
-    ui.set_emails(ModelRc::new(VecModel::from(emails)));
+    ui.set_email_count(messages);
     ui.set_entries(ModelRc::new(VecModel::from(entries)));
     let log = Log::default();
     let acted = log.clone();

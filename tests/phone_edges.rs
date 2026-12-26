@@ -150,25 +150,21 @@ impl Phone {
 
     /// Shows that many messages, from "Sender 0" on.
     fn show_messages(&self, count: i32) {
-        let emails: Vec<_> = (0..count)
-            .map(|id| EmailRow {
-                id,
-                sender: format!("Sender {id}").into(),
-                subject: "Subject".into(),
-                ..Default::default()
-            })
-            .collect();
-        let entries: Vec<_> = emails
-            .iter()
-            .map(|email| MailListEntry {
-                email_index: email.id,
-                email: email.clone(),
+        let entries: Vec<_> = (0..count)
+            .map(|id| MailListEntry {
+                email_index: id,
+                email: EmailRow {
+                    id,
+                    sender: format!("Sender {id}").into(),
+                    subject: "Subject".into(),
+                    ..Default::default()
+                },
                 ..Default::default()
             })
             .collect();
         // Mail of one account, whose name no row tells.
         self.app.set_mail_spans_accounts(false);
-        self.app.set_emails(ModelRc::new(VecModel::from(emails)));
+        self.app.set_email_count(count);
         self.app
             .set_mail_list_entries(ModelRc::new(VecModel::from(entries)));
         self.picture();

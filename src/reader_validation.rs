@@ -134,7 +134,6 @@ fn automatic_selection_hydrates_and_reader_controls_are_responsive_and_keyboard_
     let requests2 = requests.clone();
     app.global::<EmailReader>()
         .on_ensure_body(move |id| requests2.borrow_mut().push(id));
-    app.set_emails(state.email_rows.clone().into());
     app.set_sidebar_rows(Rc::clone(&state.sidebar_rows).into());
     let state = Rc::new(RefCell::new(state));
     register_settings_preference_callbacks(&app, &state, runtime.handle());
@@ -203,8 +202,8 @@ fn automatic_selection_hydrates_and_reader_controls_are_responsive_and_keyboard_
     app.set_theme_mode("light".into());
     draw("message-loading", 1280, 900);
     app.global::<EmailReader>().set_body_pending(false);
-    let loaded_rows = app.get_emails();
-    app.set_emails(ModelRc::default());
+    let loaded_rows = app.get_email_count();
+    app.set_email_count(0);
     app.set_mail_page_loading(true);
     draw("navigation-loading", 1280, 900);
     app.set_show_avatars(false);
@@ -214,7 +213,7 @@ fn automatic_selection_hydrates_and_reader_controls_are_responsive_and_keyboard_
     app.set_workspace_layout("default".into());
     app.set_show_avatars(true);
     app.set_mail_page_loading(false);
-    app.set_emails(loaded_rows);
+    app.set_email_count(loaded_rows);
     draw("desktop", 1280, 900);
     let pointer = |x: f32, y: f32| {
         app.window()
@@ -1122,7 +1121,6 @@ impl SoftwareReader {
         );
         state.messages = messages;
         state.mailboxes = fixture_mailboxes(&state.messages);
-        app.set_emails(state.email_rows.clone().into());
         app.global::<ReaderUi>()
             .set_thread_messages(state.conversation_rows.clone().into());
         let renderer = state.email_renderer.clone();

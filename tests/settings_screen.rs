@@ -217,15 +217,15 @@ fn window(width: u32, height: u32) -> (AppWindow, Rc<MinimalSoftwareWindow>) {
         email(2, "Second sender", "Second message"),
     ];
     let entries = emails
-        .iter()
+        .into_iter()
         .enumerate()
         .map(|(index, email)| MailListEntry {
             email_index: index as i32,
-            email: email.clone(),
+            email,
             ..Default::default()
         })
         .collect::<Vec<_>>();
-    app.set_emails(ModelRc::new(VecModel::from(emails)));
+    app.set_email_count(entries.len() as i32);
     app.set_mail_list_entries(ModelRc::new(VecModel::from(entries)));
     app.set_active_view("mail".into());
     (app, window)
