@@ -132,6 +132,8 @@ pub(super) struct MailWork {
 struct Asking {
     core: CoreMailSource,
     operations: Vec<(i32, MailTarget, Operation)>,
+    /// The scheduled drafts the question is about.
+    drafts: Vec<i64>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -334,18 +336,18 @@ struct ActionRequest {
     epoch: u64,
     operations: Vec<(i32, MailTarget, Operation)>,
     /// The user agreed that Trash cancels the scheduled sends of the mail
-    /// it moves.
-    cancels_sends: bool,
+    /// it moves, and was asked about these drafts.
+    cancels_sends: Option<Vec<i64>>,
 }
 
 /// Trash would cancel scheduled sends, so it asks first.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 struct SendTrashQuestion {
     /// What the question says moves: "message", "conversation" or
     /// "several" (a selection of rows).
     kind: &'static str,
-    /// The scheduled messages whose sends it cancels.
-    count: usize,
+    /// The scheduled drafts whose sends it cancels.
+    drafts: Vec<i64>,
 }
 
 /// Why nothing in a batch was done.
@@ -608,20 +610,20 @@ async fn run(request: ActionRequest) -> ActionResult {
         operations,
         cancels_sends,
     } = request;
-    let ids = || operations.iter().map(|(id, _, _)| *id).collect::<Vec<_>>();
-    let operations = match name_scheduled(&core, &operations).await {
+    // Also those of rows it leaves out, which are free again after it.
+    let ids: Vec<_> = operations.iter().map(|(id, _, _)| *id).collect();
+    let operations = match name_scheduled(&core, operations).await {
         Ok(named) => named,
-        Err(error) => {
-            let message = UiMessage::detail("Message action failed: {}", error);
-            return ActionResult::stopped(epoch, ids(), Stopped::Tells(message));
-        }
+        Err(message) => return ActionResult::stopped(epoch, ids, Stopped::Tells(message)),
     };
-    let ids = || operations.iter().map(|(id, _, _)| *id).collect::<Vec<_>>();
+    // The time to send can come before the answer.
+    if let Err(message) = still_drafts(&core, cancels_sends.as_deref().unwrap_or_default()).await {
+        return ActionResult::stopped(epoch, ids, Stopped::Tells(message));
+    }
     let mut may_still_go_out = false;
-    match check_sends(&core, &operations, cancels_sends).await {
+    match check_sends(&core, &operations, cancels_sends.is_some()).await {
         Ok(Sends::Go) => {}
         Ok(Sends::Ask(question)) => {
-            let ids = ids();
             let asks = Stopped::Asks {
                 question,
                 core,
@@ -630,23 +632,27 @@ async fn run(request: ActionRequest) -> ActionResult {
             return ActionResult::stopped(epoch, ids, asks);
         }
         Ok(Sends::Refuse(message)) => {
-            return ActionResult::stopped(epoch, ids(), Stopped::Tells(message));
+            return ActionResult::stopped(epoch, ids, Stopped::Tells(message));
         }
         Ok(Sends::Cancel(drafts)) => {
             for draft in drafts {
                 match core.cancel_scheduled_send(draft).await {
-                    Ok(CancelledSend::NotScheduled | CancelledSend::Cancelled) => {}
+                    Ok(CancelledSend::Cancelled) => {}
+                    Ok(CancelledSend::NotScheduled) => {
+                        if let Err(message) = still_drafts(&core, &[draft]).await {
+                            return ActionResult::stopped(epoch, ids, Stopped::Tells(message));
+                        }
+                    }
                     Ok(CancelledSend::MayStillGoOut) => may_still_go_out = true,
                     Err(error) => {
                         let message = UiMessage::detail("Could not cancel the send: {}", error);
-                        return ActionResult::stopped(epoch, ids(), Stopped::Tells(message));
+                        return ActionResult::stopped(epoch, ids, Stopped::Tells(message));
                     }
                 }
             }
         }
         Err(error) => {
-            let message = UiMessage::detail("Message action failed: {}", error);
-            return ActionResult::stopped(epoch, ids(), Stopped::Tells(message));
+            return ActionResult::stopped(epoch, ids, Stopped::Tells(failed(error)));
         }
     }
     let mut result = collect_results(epoch, operations, move |targets, operation| {
@@ -655,34 +661,62 @@ async fn run(request: ActionRequest) -> ActionResult {
     })
     .await;
     result.may_still_go_out = may_still_go_out;
+    result.ids = ids;
     result
+}
+
+fn failed(error: impl Into<String>) -> UiMessage {
+    UiMessage::detail("Message action failed: {}", error.into())
+}
+
+/// What to say when one of `drafts` is no draft any more. One whose send was
+/// cancelled elsewhere is.
+async fn still_drafts(core: &CoreMailSource, drafts: &[i64]) -> Result<(), UiMessage> {
+    for draft in drafts {
+        match core.went_out(*draft).await.map_err(failed)? {
+            Some(false) => {}
+            Some(true) => return Err(UiMessage::plain("This message has already been sent.")),
+            None => return Err(failed("message is no longer available")),
+        }
+    }
+    Ok(())
 }
 
 /// `operations` with the scheduled messages that a move or deletion takes from
 /// a row in Scheduled. Once their sends are cancelled, nothing tells them from
-/// the other drafts of their conversation.
+/// the other drafts of their conversation. A row that has none any more is
+/// left out, and an error says so when no other is left.
 async fn name_scheduled(
     core: &CoreMailSource,
-    operations: &[(i32, MailTarget, Operation)],
-) -> Result<Vec<(i32, MailTarget, Operation)>, String> {
+    operations: Vec<(i32, MailTarget, Operation)>,
+) -> Result<Vec<(i32, MailTarget, Operation)>, UiMessage> {
     let mut named = Vec::with_capacity(operations.len());
+    let mut left_out = Vec::new();
     for (row, target, operation) in operations {
-        let MailTarget::Scheduled(thread_id) = *target else {
-            named.push((*row, *target, operation.clone()));
-            continue;
+        let thread_id = match target {
+            MailTarget::Scheduled(thread_id) if operation.takes() => thread_id,
+            _ => {
+                named.push((row, target, operation));
+                continue;
+            }
         };
-        if !operation.takes() {
-            named.push((*row, *target, operation.clone()));
-            continue;
-        }
-        let scheduled = core.scheduled_messages(thread_id).await?;
+        let scheduled = core.scheduled_messages(thread_id).await.map_err(failed)?;
         if scheduled.is_empty() {
-            return Err("message is no longer available".to_owned());
+            left_out.push(thread_id);
         }
         named.extend(scheduled.into_iter().map(|id| {
             let target = MailTarget::Message { id, thread_id };
-            (*row, target, operation.clone())
+            (row, target, operation.clone())
         }));
+    }
+    if named.is_empty() {
+        for thread_id in left_out {
+            let sent = core.last_scheduled_went_out(thread_id).await;
+            if sent.map_err(failed)? {
+                return Err(UiMessage::plain("This message has already been sent."));
+            }
+        }
+        return Err(failed("message is no longer available"));
     }
     Ok(named)
 }
@@ -782,7 +816,7 @@ fn sends_in(
             } else {
                 "message"
             },
-            count: asked.len(),
+            drafts: asked,
         });
     }
     cancels.extend(asked);
@@ -809,8 +843,12 @@ fn answer_send_trash(app: &AppWindow, state: &Rc<RefCell<InboxState>>) {
             .mail_work
             .as_mut()
             .and_then(|work| work.asking.take());
-        if let Some(Asking { core, operations }) = asked
-            && let Err(error) = enqueue_request(&answer_state, core, operations, true)
+        if let Some(Asking {
+            core,
+            operations,
+            drafts,
+        }) = asked
+            && let Err(error) = enqueue_request(&answer_state, core, operations, Some(drafts))
         {
             crate::undo::warn(&app, UiMessage::detail("Message action failed: {}", error));
         }
@@ -832,11 +870,16 @@ fn ask(
     core: CoreMailSource,
     operations: Vec<(i32, MailTarget, Operation)>,
 ) {
+    let count = i32::try_from(question.drafts.len()).unwrap_or(i32::MAX);
     if let Some(work) = state.borrow_mut().mail_work.as_mut() {
-        work.asking = Some(Asking { core, operations });
+        work.asking = Some(Asking {
+            core,
+            operations,
+            drafts: question.drafts,
+        });
     }
     app.set_send_trash_kind(question.kind.into());
-    app.set_send_trash_count(i32::try_from(question.count).unwrap_or(i32::MAX));
+    app.set_send_trash_count(count);
     app.set_send_trash_open(true);
 }
 
@@ -1315,14 +1358,14 @@ pub(super) fn enqueue(
     core: CoreMailSource,
     operations: Vec<(i32, MailTarget, Operation)>,
 ) -> Result<(), String> {
-    enqueue_request(state, core, operations, false)
+    enqueue_request(state, core, operations, None)
 }
 
 fn enqueue_request(
     state: &Rc<RefCell<InboxState>>,
     core: CoreMailSource,
     operations: Vec<(i32, MailTarget, Operation)>,
-    cancels_sends: bool,
+    cancels_sends: Option<Vec<i64>>,
 ) -> Result<(), String> {
     if operations.is_empty() {
         return Err("no message is selected".into());
@@ -1967,7 +2010,10 @@ mod tests {
                 moves_other_mail,
             })
         };
-        let ask = |kind, count| Sends::Ask(SendTrashQuestion { kind, count });
+        let ask = |kind, drafts: &[i64]| {
+            let drafts = drafts.to_vec();
+            Sends::Ask(SendTrashQuestion { kind, drafts })
+        };
         let scheduled_refusal = || {
             Sends::Refuse(UiMessage::plain(
                 "A scheduled message stays where it is until it's sent. Cancel send to move it.",
@@ -1984,15 +2030,18 @@ mod tests {
         assert_eq!(sends_in(1, &[(trash, true, None)], false), Sends::Go);
         // Trash asks first, about a message, a conversation or a selection.
         let message = [(trash, false, kept(&[5], &[], false))];
-        assert_eq!(sends_in(1, &message, false), ask("message", 1));
+        assert_eq!(sends_in(1, &message, false), ask("message", &[5]));
         let conversation = [(trash, true, kept(&[5, 6], &[], true))];
-        assert_eq!(sends_in(1, &conversation, false), ask("conversation", 2));
+        assert_eq!(
+            sends_in(1, &conversation, false),
+            ask("conversation", &[5, 6])
+        );
         let selection = [
             (trash, true, kept(&[5], &[], false)),
             (trash, true, None),
             (trash, true, kept(&[6], &[7], true)),
         ];
-        assert_eq!(sends_in(3, &selection, false), ask("several", 2));
+        assert_eq!(sends_in(3, &selection, false), ask("several", &[5, 6]));
         // Once the user agrees, it cancels those sends first.
         let agreed = [(trash, true, kept(&[6, 5], &[7], false))];
         assert_eq!(sends_in(1, &agreed, true), Sends::Cancel(vec![5, 6]));
@@ -2061,7 +2110,7 @@ mod tests {
             sends_in(2, &mixed, false),
             Sends::Ask(SendTrashQuestion {
                 kind: "several",
-                count: 1
+                drafts: vec![5]
             })
         );
         assert_eq!(sends_in(2, &mixed, true), Sends::Cancel(vec![5, 6]));
@@ -2449,7 +2498,7 @@ mod tests {
                 core: source.clone(),
                 epoch: 0,
                 operations: vec![(1, target, Operation::Action(action.into()))],
-                cancels_sends: false,
+                cancels_sends: None,
             }))
         };
 
@@ -2490,7 +2539,8 @@ mod tests {
             else {
                 panic!("Trash of a scheduled draft asks first");
             };
-            assert_eq!(question, SendTrashQuestion { kind, count: 1 });
+            let drafts = vec![draft_id];
+            assert_eq!(question, SendTrashQuestion { kind, drafts });
             ask(&app, &state, question, asked, operations);
             assert!(app.get_send_trash_open());
             assert_eq!(app.get_send_trash_kind(), kind);
@@ -2511,7 +2561,7 @@ mod tests {
         app.set_send_trash_open(false);
         app.invoke_send_trash_confirmed();
         let request = requests.try_recv().unwrap();
-        assert!(request.cancels_sends);
+        assert_eq!(request.cancels_sends, Some(vec![draft_id]));
         report(&app, runtime.block_on(run(request)));
         assert_eq!(folder_role(), roles::TRASH);
         assert_eq!(scheduled(), 0);

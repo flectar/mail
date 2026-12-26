@@ -2213,14 +2213,19 @@ impl CoreMailSource {
             .current_row(row, accounts)
             .await?
             .unwrap_or_else(|| row.clone());
-        // Once its messages are sent or drafts again, the row stands for the
-        // whole conversation.
+        let waits = row.in_scheduled && self.waits_in_scheduled(row).await?;
         current.in_scheduled = false;
-        if row.in_scheduled && self.waits_in_scheduled(row).await? {
+        if waits {
             current.list_in_scheduled();
         }
+        // Once its sends are cancelled, the row stands for its drafts, and
+        // once they went out for the whole conversation.
+        let ended = row.in_scheduled && !waits;
+        if ended {
+            current.send_at = None;
+        }
         let mut listed = current.clone();
-        if row.in_drafts {
+        if row.in_drafts || ended && !self.scheduled_went_out(row).await? {
             listed.list_in_drafts();
         }
         let conversation = self
@@ -2240,10 +2245,21 @@ impl CoreMailSource {
             .any(|message| message.in_drafts && message.is_draft());
         let mut shown = if has_drafts { listed } else { current };
         // That is in no list, and Archive takes it from wherever it is.
-        if row.in_drafts && !has_drafts || row.in_scheduled && !shown.in_scheduled {
+        if (row.in_drafts || row.in_scheduled) && !shown.in_drafts && !shown.in_scheduled {
             shown.archive_list = ArchiveList::Wherever;
         }
         Ok((shown, conversation))
+    }
+
+    /// Whether the scheduled message that `row` showed was sent, rather than
+    /// made a draft again.
+    #[cfg(desktop)]
+    async fn scheduled_went_out(&self, row: &MailMessage) -> Result<bool, String> {
+        match (row.message_id, row.thread_id) {
+            (Some(id), _) => Ok(self.went_out(id).await?.unwrap_or(true)),
+            (None, Some(thread_id)) => self.last_scheduled_went_out(thread_id).await,
+            (None, None) => Ok(true),
+        }
     }
 
     /// Whether what `row` shows, its message or any of its conversation, is in
@@ -4309,6 +4325,19 @@ impl CoreMailSource {
             .scheduled_messages(thread_id)
             .await
             .map_err(|error| error.to_string())
+    }
+
+    /// Whether a message that was a draft has been sent or is on its way out.
+    /// None when it is gone.
+    pub async fn went_out(&self, message_id: i64) -> Result<Option<bool>, String> {
+        let went_out = self.core.went_out(message_id).await;
+        went_out.map_err(|error| error.to_string())
+    }
+
+    /// Whether the last scheduled send of the conversation to end went out.
+    pub async fn last_scheduled_went_out(&self, thread_id: i64) -> Result<bool, String> {
+        let went_out = self.core.last_scheduled_went_out(thread_id).await;
+        went_out.map_err(|error| error.to_string())
     }
 
     /// Stop the scheduled send of a draft, which stays.

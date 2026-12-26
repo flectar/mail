@@ -2012,6 +2012,98 @@ fn drafts_and_scheduled_count_what_their_rows_stand_for() {
     assert_eq!(count(Scope::Scheduled), (3, false));
 }
 
+/// The message can go out while the question is open. Yes then moves nothing,
+/// also of the other rows, and says so. Those can be deleted again, and a row
+/// whose message was sent stays out of it.
+#[test]
+fn a_message_sent_before_the_answer_stays_and_so_do_the_others() {
+    let (inbox, events) = inbox_with_events();
+    add_two_drafts(&inbox);
+    add_trash_and_undo(&inbox);
+    write(
+        &inbox,
+        "UPDATE messages SET thread_id=2 WHERE id=4;
+         UPDATE threads SET message_count=2, last_message_at=4 WHERE id=2",
+    );
+    schedule(&inbox, 3, 2);
+    schedule(&inbox, 4, 5);
+    let row = list(&inbox, Scope::Scheduled);
+    let everything = inbox.state.borrow().messages.iter().map(|row| row.id);
+    let everything: HashSet<i32> = everything.collect();
+    assert_eq!(everything.len(), 2);
+    let delete = || {
+        inbox.state.borrow_mut().checked_ids = everything.clone();
+        let handle = inbox.runtime.handle();
+        perform_mail_list_action(&inbox.app, &inbox.state, handle, row.id, "trash", true).unwrap();
+    };
+    let folder_of = |id: i64| {
+        let read = inbox.core.file_core().db.read(move |conn| {
+            let folder = "SELECT folder_id FROM messages WHERE id = ?1";
+            Ok(conn.query_row(folder, [id], |row| row.get::<_, i64>(0))?)
+        });
+        inbox.runtime.block_on(read).unwrap()
+    };
+    let notice = inbox.app.global::<Notice>();
+    delete();
+    until(&inbox, &events, || inbox.app.get_send_trash_open());
+    assert_eq!(inbox.app.get_send_trash_count(), 2);
+    write(
+        &inbox,
+        "UPDATE pending_actions SET state='done' WHERE message_id=3;
+         UPDATE messages SET is_draft=0 WHERE id=3;",
+    );
+    inbox.app.set_send_trash_open(false);
+    inbox.app.invoke_send_trash_confirmed();
+    until(&inbox, &events, || notice.get_shown());
+    assert_eq!(
+        notice.get_message().key,
+        "This message has already been sent."
+    );
+    assert_eq!([1, 2, 3, 4].map(folder_of), [1, 1, 3, 3]);
+    let sends = inbox.core.file_core().scheduled_sends();
+    let sends = inbox.runtime.block_on(sends).unwrap();
+    assert_eq!(sends.len(), 1, "the other one still goes out");
+
+    // The rows are the ones of before, and the sent message has one of them.
+    notice.invoke_dismiss();
+    delete();
+    until(&inbox, &events, || inbox.app.get_send_trash_open());
+    assert_eq!(inbox.app.get_send_trash_count(), 1);
+    inbox.app.invoke_send_trash_confirmed();
+    until(&inbox, &events, || notice.get_shown());
+    assert_eq!(notice.get_message().key, "{} messages moved to Trash.");
+    assert_eq!([1, 2, 3, 4].map(folder_of), [1, 1, 3, 4]);
+
+    // Nothing else is left of the row of the sent message.
+    let work = inbox.state.borrow().core.clone().unwrap();
+    let action = mail_work::Operation::Action("trash".into());
+    let operations = vec![(row.id, MailTarget::Scheduled(1), action)];
+    mail_work::enqueue(&inbox.state, work, operations).unwrap();
+    until(&inbox, &events, || {
+        notice.get_message().key == "This message has already been sent."
+    });
+    assert_eq!([1, 2, 3, 4].map(folder_of), [1, 1, 3, 4]);
+}
+
+/// A draft whose send was cancelled while the question was open is still the
+/// draft that Yes was about.
+#[test]
+fn a_draft_cancelled_before_the_answer_goes_to_trash() {
+    let (inbox, events) = inbox_with_events();
+    add_two_drafts(&inbox);
+    add_trash_and_undo(&inbox);
+    schedule(&inbox, 3, 2);
+    let row = list(&inbox, Scope::Scheduled);
+    let handle = inbox.runtime.handle();
+    perform_mail_list_action(&inbox.app, &inbox.state, handle, row.id, "trash", false).unwrap();
+    until(&inbox, &events, || inbox.app.get_send_trash_open());
+    let cancelled = inbox.core.cancel_scheduled_send(3);
+    inbox.runtime.block_on(cancelled).unwrap();
+    inbox.app.invoke_send_trash_confirmed();
+    until(&inbox, &events, || inbox.app.global::<Notice>().get_shown());
+    assert_eq!(homes(&inbox), [1, 4, 3]);
+}
+
 /// Scheduled offers neither Archive nor Spam, and in Gmail no other folder.
 /// The keys for them do nothing there. Marks are the conversation's.
 #[test]
@@ -2071,24 +2163,42 @@ fn a_search_from_scheduled_lists_whole_conversations() {
     assert_eq!(target(), Some(MailTarget::Thread(1)));
 }
 
-/// A window from Scheduled stands for the whole conversation once nothing of
-/// it waits there.
+/// A window from Scheduled stands for the drafts of the conversation once
+/// Cancel send made one of its message, and for the whole conversation once
+/// that was sent, also with another draft beside it.
 #[test]
-fn a_window_from_scheduled_goes_on_with_the_conversation() {
+fn a_window_from_scheduled_goes_on_with_what_became_of_its_message() {
     let inbox = inbox();
     add_two_drafts(&inbox);
     schedule(&inbox, 3, 2);
-    let row = list(&inbox, Scope::Scheduled);
-    inbox.app.global::<ReaderWindows>().invoke_open(row.id);
-    let own = || {
-        reader_window::load_now(1, &inbox.runtime);
-        let row = reader_window::row(1).unwrap();
+    let open = || {
+        let row = list(&inbox, Scope::Scheduled);
+        inbox.app.global::<ReaderWindows>().invoke_open(row.id);
+        let key = (1..10).find(|id| reader_window::host(*id).is_some());
+        key.unwrap()
+    };
+    let own = |window| {
+        reader_window::load_now(window, &inbox.runtime);
+        let row = reader_window::row(window).unwrap();
         (MailTarget::of(&row).unwrap(), row.rights.archive)
     };
-    assert_eq!(own(), (MailTarget::Scheduled(1), false));
+    let window = open();
+    assert_eq!(own(window), (MailTarget::Scheduled(1), false));
     let cancelled = inbox.core.cancel_scheduled_send(3);
     inbox.runtime.block_on(cancelled).unwrap();
-    assert_eq!(own(), (MailTarget::Thread(1), true));
+    assert_eq!(own(window), (MailTarget::Drafts(1), false));
+    reader_window::close_all();
+
+    schedule(&inbox, 3, 2);
+    let window = open();
+    assert_eq!(own(window), (MailTarget::Scheduled(1), false));
+    write(
+        &inbox,
+        "UPDATE pending_actions SET state='done', finished_at=9e15 WHERE message_id=3
+           AND state='pending';
+         UPDATE messages SET is_draft=0 WHERE id=3;",
+    );
+    assert_eq!(own(window), (MailTarget::Thread(1), true));
 }
 
 /// A read that began for the Inbox isn't the one Drafts waits for, as it opens
