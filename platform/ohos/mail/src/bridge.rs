@@ -16,7 +16,7 @@ use std::collections::HashMap;
 use std::ffi::CString;
 use std::fs;
 use std::sync::atomic::{AtomicI32, AtomicI64, AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, Condvar, Mutex, OnceLock, PoisonError};
 use std::time::Duration;
 
 use slint_ohos_backend::ffi::{self, napi_env, napi_value};
@@ -585,6 +585,65 @@ pub(super) unsafe extern "C" fn set_notification_availability(
             flectar_mail::refresh_notification_availability();
         }
         undefined(env)
+    }
+}
+
+/// Whether ArkTS has passed the system's languages on.
+static LANGUAGES_KNOWN: (Mutex<bool>, Condvar) = (Mutex::new(false), Condvar::new());
+
+/// The longest the app's start waits for the system's languages. The page
+/// passes them on as soon as this module has loaded, so this only keeps a page
+/// that failed to from holding the window back.
+const LANGUAGES_WAIT: Duration = Duration::from_secs(1);
+
+/// `setSystemLanguages(languages)` from ArkTS: the languages chosen in the
+/// system's settings, best first and separated by commas.
+pub(super) unsafe extern "C" fn set_system_languages(
+    env: napi_env,
+    info: ffi::napi_callback_info,
+) -> napi_value {
+    // SAFETY: live `env`/`info` from the NAPI runtime; `argv` holds the one
+    // expected argument.
+    unsafe {
+        let mut argc: usize = 1;
+        let mut argv: [napi_value; 1] = [core::ptr::null_mut()];
+        let rc = ffi::napi_get_cb_info(
+            env,
+            info,
+            &mut argc,
+            argv.as_mut_ptr(),
+            core::ptr::null_mut(),
+            core::ptr::null_mut(),
+        );
+        if rc == ffi::NAPI_OK
+            && argc >= 1
+            && let Some(languages) = read_string(env, argv[0])
+        {
+            let languages: Vec<String> = languages
+                .split(',')
+                .filter(|language| !language.is_empty())
+                .map(str::to_owned)
+                .collect();
+            tracing::info!(count = languages.len(), "mail: the system's languages");
+            flectar_mail::platform::configure_system_languages(languages);
+        }
+        let (known, passed) = &LANGUAGES_KNOWN;
+        *known.lock().unwrap_or_else(PoisonError::into_inner) = true;
+        passed.notify_all();
+        undefined(env)
+    }
+}
+
+/// Wait until the page has passed the system's languages on: the app picks its
+/// language, date formats and fonts as it starts.
+pub(super) fn wait_for_system_languages() {
+    let (known, passed) = &LANGUAGES_KNOWN;
+    let known = known.lock().unwrap_or_else(PoisonError::into_inner);
+    let (_known, wait) = passed
+        .wait_timeout_while(known, LANGUAGES_WAIT, |known| !*known)
+        .unwrap_or_else(PoisonError::into_inner);
+    if wait.timed_out() {
+        tracing::warn!("mail: starting without the system's languages");
     }
 }
 

@@ -342,6 +342,11 @@ hand packing necessary — they are handled (and asserted) in the script, do not
   (`OH_GetMarketName`, or `OH_GetProductModel` when there is none), so Flectar
   Mail Sync lists this device by a name people know instead of "Unnamed
   device".
+- **Languages**: only ArkTS can read the languages chosen in the system's
+  settings, so the page passes them to the module (`setSystemLanguages`) as soon
+  as it has loaded, and the app waits for them before it builds its window. The
+  background check gets them the same way. A language changed in the system
+  shows after a restart.
 - **App icon**: API 26 exposes alternate app icons
   (`bundleManager.setAlternateIcon`), so the host offers the Settings picker
   from API 26 only. `AppScope/app.json5` declares the five alternate icons;

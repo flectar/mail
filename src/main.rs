@@ -2594,6 +2594,10 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
     // before it draws.
     if let Some(settings) = startup_presentation.settings.take() {
         startup::apply_presentation(&app, &settings, SettingsChange::Startup);
+    } else {
+        // A first start has none, and settings may be unreadable. Slint's own
+        // choice of language knows nothing of OpenHarmony's.
+        apply_language(&app, "system");
     }
     // Nobody hears of the saved light or dark yet. The main window isn't made
     // either, and gets its frame right as it is.

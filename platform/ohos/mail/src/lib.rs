@@ -265,6 +265,10 @@ unsafe fn register_module_functions(env: napi_env, exports: napi_value) {
                 bridge::set_bridge as ffi::napi_callback,
             ),
             (
+                &b"setSystemLanguages\0"[..],
+                bridge::set_system_languages as ffi::napi_callback,
+            ),
+            (
                 &b"submitBridgeResult\0"[..],
                 bridge::submit_bridge_result as ffi::napi_callback,
             ),
@@ -554,6 +558,7 @@ fn run_mail() -> std::result::Result<(), Box<dyn std::error::Error + Send + Sync
     proxy::install();
     // Whether the network is metered, for Pause downloads in Settings.
     metered::install();
+    bridge::wait_for_system_languages();
     slint_ohos_backend::ohos_info!("mail: entering flectar_mail::run");
     let result = flectar_mail::run(platform)
         .inspect_err(|error| tracing::error!(%error, "the app ended with an error"))

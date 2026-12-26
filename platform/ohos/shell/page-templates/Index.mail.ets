@@ -15,6 +15,7 @@ import { copyFileBounded } from './FileStaging';
 import { scanQr as scanWithKit } from './ScanQr';
 import { keepMailtoLink, MAILTO_LINKS } from '../common/MailtoLinks';
 import { publishNotification, setBadge, withdrawNotifications } from '../common/NotificationPublisher';
+import { systemLanguages } from '../common/SystemLanguages';
 
 const LOG_TAG = 'FlectarOhos';
 const PRIVACY_STORE = 'flectar_ohos';
@@ -109,6 +110,7 @@ interface DroppedFile {
 
 // The exports of the native XComponent module (`onLoad` hands them over).
 interface FlectarNativeModule {
+  setSystemLanguages?: (languages: string) => void;
   setBridge?: (bridge: FlectarBridge) => void;
   submitBridgeResult?: (requestId: number, path: string, name: string, error: string) => boolean;
   pickerClosed?: (requestId: number) => void;
@@ -800,6 +802,8 @@ struct Index {
       return;
     }
     this.nativeModule = nativeModule;
+    // The app waits for these before it builds its window.
+    nativeModule.setSystemLanguages?.(systemLanguages());
     nativeModule.setBridge({
       openUrl: (url: string): void => {
         this.openUrl(url);

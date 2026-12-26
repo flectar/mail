@@ -78,7 +78,7 @@ fn core(state: &Rc<RefCell<InboxState>>) -> Option<Arc<Core>> {
 /// it, else into the system's first language.
 fn reader_languages() -> ReaderLanguages {
     let (app_language, chosen) = APP_LANGUAGE.with_borrow(Clone::clone);
-    let system: Vec<String> = sys_locale::get_locales().collect();
+    let system = crate::platform::system_languages();
     let fallback_target = if chosen {
         app_language.clone()
     } else {
