@@ -139,11 +139,15 @@ pub fn was_handed(conn: &Connection, action_id: i64, message_id: &str) -> Result
 }
 
 /// Note that a copy of the message arrived from the server while the draft is
-/// being sent, which proves that it went out.
+/// being sent, which proves that it went out. On Exchange the draft then takes
+/// the copy's id, so that of the server's own draft is kept with it.
 pub fn note_arrived(conn: &Connection, draft_id: i64) -> Result<()> {
     conn.prepare_cached(
-        "UPDATE pending_actions SET payload = json_set(payload, '$.sent.arrived', json('true'))
-         WHERE message_id = ?1 AND kind = 'send' AND state = 'inflight'",
+        "UPDATE pending_actions
+         SET payload = json_set(payload, '$.sent.arrived', json('true'), '$.sent.serverDraft',
+                                (SELECT ews_id FROM messages WHERE id = ?1))
+         WHERE message_id = ?1 AND kind = 'send' AND state = 'inflight'
+           AND json_extract(payload, '$.sent.arrived') IS NOT 1",
     )?
     .execute(params![draft_id])?;
     Ok(())
@@ -156,15 +160,17 @@ pub struct Arrived {
     pub draft_id: i64,
     /// When the send ended.
     pub ended_at: i64,
-    /// The copy came during the send, so the draft may be linked to it.
-    pub during_send: bool,
+    /// The Exchange server's own copy of the draft. One that is linked to
+    /// the copy that came during the send has that one's id now.
+    pub server_draft: Option<String>,
     /// The copy in Sent is a message of its own, besides the draft.
     pub filed: bool,
 }
 
 /// The account's sends that may be out and whose message arrived in Sent or
 /// the Inbox, with their drafts as they were sent. A draft in Trash is gone
-/// for the user.
+/// for the user. One that another device sent has no original here to file in
+/// Sent, so it waits until its copy is there.
 pub fn arrived(conn: &Connection, account_id: i64) -> Result<Vec<Arrived>> {
     let copy = |roles: &str| {
         format!(
@@ -175,11 +181,14 @@ pub fn arrived(conn: &Connection, account_id: i64) -> Result<Vec<Arrived>> {
     };
     let mut statement = conn.prepare_cached(&format!(
         "SELECT pa.id, m.id, COALESCE(pa.finished_at, m.date),
-                json_extract(pa.payload, '$.sent.arrived') IS 1, {},
+                CASE WHEN json_extract(pa.payload, '$.sent.arrived') IS 1
+                     THEN NULLIF(json_extract(pa.payload, '$.sent.serverDraft'), m.ews_id)
+                     ELSE m.ews_id END, {},
                 json_extract(pa.payload, '$.sent.draft')
          FROM pending_actions pa JOIN messages m ON m.id = pa.message_id
          WHERE pa.account_id = ?1 AND {} AND m.is_draft = 1 AND NOT {}
            AND (json_extract(pa.payload, '$.sent.arrived') IS 1 OR {})
+           AND (m.raw_path IS NOT NULL OR {})
            AND NOT EXISTS (SELECT 1 FROM pending_actions o
                            WHERE o.message_id = m.id AND o.id != pa.id
                              AND o.state IN ('pending', 'inflight'))
@@ -188,6 +197,7 @@ pub fn arrived(conn: &Connection, account_id: i64) -> Result<Vec<Arrived>> {
         actions::MAY_BE_OUT,
         actions::IN_TRASH,
         copy("'sent', 'inbox'"),
+        copy("'sent'"),
     ))?;
     let found = statement
         .query_map(params![account_id], |row| {
@@ -196,7 +206,7 @@ pub fn arrived(conn: &Connection, account_id: i64) -> Result<Vec<Arrived>> {
                     action_id: row.get(0)?,
                     draft_id: row.get(1)?,
                     ended_at: row.get(2)?,
-                    during_send: row.get(3)?,
+                    server_draft: row.get(3)?,
                     filed: row.get(4)?,
                 },
                 row.get::<_, Option<String>>(5)?,
@@ -247,7 +257,11 @@ pub fn note_missing(conn: &Connection, draft_id: i64) -> Result<()> {
 
 /// Take the Message-ID from a draft that was changed since it may have gone
 /// out under it, here or in another app. It then goes out as a message of its
-/// own, and the copy of the version before isn't taken for it.
+/// own, and the copy of the version before isn't taken for it. The composer
+/// writes a draft a little differently from a message that goes out where text
+/// runs right to left without a chosen direction or a file goes as a link, so
+/// one of those counts as changed once it is saved as a draft. Sent again, it
+/// can arrive twice, which the user was told.
 pub fn renew_if_changed(conn: &Connection, draft_id: i64) -> Result<()> {
     let (Some(id), Some(version)) = (message_id(conn, draft_id)?, version(conn, draft_id)?) else {
         return Ok(());
@@ -308,6 +322,55 @@ mod tests {
         note_missing(conn, draft).unwrap();
         conn.execute(sql, [draft]).unwrap();
         renew_if_changed(conn, draft).unwrap();
+    }
+
+    /// A copy in the Inbox ends a send whose original is here to file in Sent.
+    #[test]
+    fn a_send_without_its_original_waits_for_the_copy_in_sent() {
+        let (conn, draft, send) = sending();
+        actions::fail_uncertain(&conn, send, "no reply").unwrap();
+        conn.execute(
+            "INSERT INTO folders (id, account_id, path, role) VALUES (2, 1, 'Sent', 'sent')",
+            [],
+        )
+        .unwrap();
+        let (_, copy) = testutil::seed_message(&conn, "me@test.dev", "Plans", false);
+        let original = |path: Option<&str>| {
+            let sql = "UPDATE messages SET raw_path = ?2 WHERE id = ?1";
+            conn.execute(sql, params![draft, path]).unwrap();
+        };
+        let found = |folder: i64| {
+            conn.execute(
+                "UPDATE messages SET message_id = 'plans@test.dev', folder_id = ?2 WHERE id = ?1",
+                [copy, folder],
+            )
+            .unwrap();
+            let found = arrived(&conn, 1).unwrap();
+            found.iter().map(|send| send.filed).collect::<Vec<_>>()
+        };
+        original(None);
+        assert!(found(1).is_empty());
+        assert_eq!(found(2), [true]);
+        original(Some("/original"));
+        assert_eq!(found(1), [false]);
+    }
+
+    /// An Exchange draft takes the id of the copy that came while it was sent.
+    /// The server's own draft is still known, to go as after any send.
+    #[test]
+    fn the_servers_draft_is_known_after_the_copy_took_its_place() {
+        let (conn, draft, send) = sending();
+        let linked_to = |id: &str| {
+            let sql = "UPDATE messages SET ews_id = ?2, raw_path = '/original' WHERE id = ?1";
+            conn.execute(sql, params![draft, id]).unwrap();
+        };
+        linked_to("draft");
+        note_arrived(&conn, draft).unwrap();
+        linked_to("copy");
+        note_arrived(&conn, draft).unwrap();
+        actions::fail_uncertain(&conn, send, "no reply").unwrap();
+        let found = arrived(&conn, 1).unwrap();
+        assert_eq!(found[0].server_draft.as_deref(), Some("draft"));
     }
 
     const SUBJECT: &str = "UPDATE messages SET subject = 'New plans' WHERE id = ?1";

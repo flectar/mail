@@ -113,12 +113,7 @@ fn replace_draft(
     };
     repo::contacts::record_sent_recipients(conn, account_id, draft_id, send.ended_at)?;
     // The Exchange server's own copy of the draft, as after any send.
-    let server_draft: Option<String> = conn.query_row(
-        "SELECT ews_id FROM messages WHERE id = ?1",
-        [draft_id],
-        |row| row.get(0),
-    )?;
-    if let Some(server_draft) = server_draft.filter(|_| !send.during_send) {
+    if let Some(server_draft) = &send.server_draft {
         repo::actions::enqueue(
             conn,
             account_id,
@@ -151,20 +146,19 @@ async fn file_draft(
     send: repo::sent_drafts::Arrived,
 ) -> Result<()> {
     let draft_id = send.draft_id;
-    let (row, in_sent, server_draft) = ctx
+    let (row, in_sent) = ctx
         .db
         .read(move |conn| {
             let row = repo::messages::get_row(conn, draft_id)?;
-            let (in_sent, ews_id) = conn.query_row(
+            let in_sent: bool = conn.query_row(
                 "SELECT m.uid IS NOT NULL
                           AND EXISTS (SELECT 1 FROM folders f
-                                      WHERE f.id = m.folder_id AND f.role = 'sent'),
-                        m.ews_id
+                                      WHERE f.id = m.folder_id AND f.role = 'sent')
                  FROM messages m WHERE m.id = ?1",
                 [draft_id],
-                |row| Ok((row.get::<_, bool>(0)?, row.get::<_, Option<String>>(1)?)),
+                |row| row.get(0),
             )?;
-            Ok((row, in_sent, ews_id))
+            Ok((row, in_sent))
         })
         .await?;
     let (Some(message_id), Some(raw_path)) =
@@ -185,8 +179,7 @@ async fn file_draft(
         raw,
         raw_path,
         appends_copy: !in_sent,
-        // Linked to the copy, it has that one's id.
-        server_draft: server_draft.filter(|_| !send.during_send),
+        server_draft: send.server_draft,
         uploaded: None,
         transport: "sync",
         sent_at: send.ended_at.min(now_ms()),
