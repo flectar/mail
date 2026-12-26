@@ -173,6 +173,8 @@ struct MockJmap {
     /// Mail arrives between two pages of a mailbox, so the last Email of one
     /// is on the next again.
     pages_overlap: bool,
+    /// Another device sends this Email right before each Email/import.
+    sent_meanwhile: Option<&'static str>,
     /// Email/import takes no mail.
     refuse_imports: bool,
     /// EmailSubmission/set sends at once what it was asked to hold.
@@ -304,6 +306,7 @@ impl Default for MockJmap {
             late_arrived: AtomicBool::new(false),
             never_rests: false,
             pages_overlap: false,
+            sent_meanwhile: None,
             refuse_imports: false,
             ignore_holds: false,
             gone: Vec::new(),
@@ -840,6 +843,10 @@ impl MockJmap {
                     }
                     imported.push(late);
                     self.late_arrived.store(true, Ordering::SeqCst);
+                }
+                if let Some(id) = self.sent_meanwhile {
+                    let sent = json!({"mailboxIds": {"sent-remote": true}, "keywords": {}});
+                    self.places.lock().unwrap().insert(id.to_owned(), sent);
                 }
                 let state = self.mail_state();
                 if args["ifInState"]
