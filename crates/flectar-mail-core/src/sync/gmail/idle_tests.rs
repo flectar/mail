@@ -112,7 +112,8 @@ impl Server {
 
     /// Wait until a client waits in IDLE for the `nth` time.
     async fn idling(&self, nth: usize) {
-        let waited = tokio::time::timeout(Duration::from_secs(10), async {
+        use crate::sync::outage::{A_LONG_TIME, some_turns};
+        let waited = tokio::time::timeout(A_LONG_TIME, async {
             while self.idles() < nth {
                 tokio::time::sleep(Duration::from_millis(20)).await;
             }
@@ -122,6 +123,7 @@ impl Server {
             .unwrap_or_else(|_| panic!("no IDLE {nth}: {:?}", self.commands()));
         // The client reads the continuation before it waits.
         tokio::time::sleep(Duration::from_millis(100)).await;
+        some_turns().await;
     }
 
     fn send(&self, line: &str) {

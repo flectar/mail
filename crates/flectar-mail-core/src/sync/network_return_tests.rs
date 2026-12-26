@@ -5,7 +5,7 @@ use super::sync_cycle_tests::{
     check_now, deleted_mail_context, refusing_server, spawn_actor, tls_acceptor,
 };
 use super::*;
-use crate::sync::outage::{settle, until};
+use crate::sync::outage::{at_this_moment, settle, settle_with, until};
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
@@ -19,6 +19,8 @@ struct Server {
     /// The connections made so far go unanswered from now on, as those from
     /// before a sleep do.
     dead: Arc<AtomicBool>,
+    /// A dead connection was asked something.
+    unanswered: Arc<AtomicBool>,
 }
 
 impl Server {
@@ -27,12 +29,13 @@ impl Server {
         let port = listener.local_addr().unwrap().port();
         let asked = Arc::new(Mutex::new(Vec::new()));
         let dead = Arc::new(AtomicBool::new(false));
-        let (kept, died) = (asked.clone(), dead.clone());
+        let unanswered = Arc::new(AtomicBool::new(false));
+        let (kept, died, waits) = (asked.clone(), dead.clone(), unanswered.clone());
         tokio::spawn(async move {
             let mut number = 0;
             while let Ok((tcp, _)) = listener.accept().await {
                 number += 1;
-                let (asked, dead) = (kept.clone(), died.clone());
+                let (asked, dead, unanswered) = (kept.clone(), died.clone(), waits.clone());
                 tokio::spawn(async move {
                     let Ok(tls) = tls_acceptor().accept(tcp).await else {
                         return;
@@ -49,6 +52,7 @@ impl Server {
                             return;
                         }
                         while number == 1 && dead.load(Ordering::SeqCst) {
+                            unanswered.store(true, Ordering::SeqCst);
                             tokio::task::yield_now().await;
                         }
                         let fields: Vec<_> = line.split_whitespace().collect();
@@ -79,7 +83,18 @@ impl Server {
                 });
             }
         });
-        Self { port, asked, dead }
+        Self {
+            port,
+            asked,
+            dead,
+            unanswered,
+        }
+    }
+
+    /// Waits until a dead connection was asked something, whose answer has a
+    /// time limit from then on.
+    async fn asked_in_vain(&self) {
+        until(|| self.unanswered.load(Ordering::SeqCst)).await;
     }
 
     /// How often `verb` was asked, on every connection or on one.
@@ -134,10 +149,10 @@ async fn started(
 #[tokio::test]
 async fn a_connection_that_lives_is_kept_and_mail_checked() {
     let server = Server::start().await;
-    let (_kept, tx, actor) = started(&server, |settings| settings.push = true).await;
+    let (kept, tx, actor) = started(&server, |settings| settings.push = true).await;
     tokio::time::pause();
     until(|| server.last().as_deref() == Some("IDLE")).await;
-    settle().await;
+    settle_with(&kept.1.db).await;
     let passes = server.count("LIST", None);
 
     tx.try_send(SyncCmd::NetworkBack).unwrap();
@@ -150,14 +165,14 @@ async fn a_connection_that_lives_is_kept_and_mail_checked() {
 #[tokio::test]
 async fn a_dead_connection_is_replaced_within_seconds() {
     let server = Server::start().await;
-    let (_kept, tx, actor) = started(&server, |settings| settings.push = true).await;
+    let (kept, tx, actor) = started(&server, |settings| settings.push = true).await;
     tokio::time::pause();
     until(|| server.last().as_deref() == Some("IDLE")).await;
-    settle().await;
+    settle_with(&kept.1.db).await;
     server.dead.store(true, Ordering::SeqCst);
 
     tx.try_send(SyncCmd::NetworkBack).unwrap();
-    settle().await;
+    server.asked_in_vain().await;
     assert_eq!(server.count("LOGIN", None), 1);
     tokio::time::advance(Duration::from_millis(5_100)).await;
     until(|| server.count("LIST", Some(2)) > 0).await;
@@ -167,21 +182,21 @@ async fn a_dead_connection_is_replaced_within_seconds() {
 #[tokio::test]
 async fn an_account_without_push_checks_its_connection_and_its_mail() {
     let server = Server::start().await;
-    let (_kept, tx, actor) = started(&server, |settings| settings.push = false).await;
+    let (kept, tx, actor) = started(&server, |settings| settings.push = false).await;
     tokio::time::pause();
-    settle().await;
+    settle_with(&kept.1.db).await;
     let passes = server.count("LIST", None);
 
     tx.try_send(SyncCmd::NetworkBack).unwrap();
     until(|| server.count("LIST", None) > passes).await;
     assert_eq!(server.count("NOOP", None), 1);
     assert_eq!(server.count("LOGIN", None), 1);
-    settle().await;
+    settle_with(&kept.1.db).await;
 
     // A connection that doesn't answer is replaced.
     server.dead.store(true, Ordering::SeqCst);
     tx.try_send(SyncCmd::NetworkBack).unwrap();
-    settle().await;
+    server.asked_in_vain().await;
     tokio::time::advance(Duration::from_millis(5_100)).await;
     until(|| server.count("LIST", Some(2)) > 0).await;
     actor.abort();
@@ -211,24 +226,23 @@ async fn the_reader_replaces_a_dead_connection_before_the_account_s_turn() {
     server.dead.store(true, Ordering::SeqCst);
 
     ctx.pace.note_network_return();
-    let mut found = search();
-    settle().await;
+    let found = search();
+    server.asked_in_vain().await;
     tokio::time::advance(Duration::from_millis(5_100)).await;
     until(|| server.count("SELECT", Some(2)) > 0).await;
-    settle().await;
-    found.try_recv().unwrap().unwrap();
+    at_this_moment(found).await.unwrap().unwrap();
     reader.abort();
 }
 
 #[tokio::test]
 async fn an_account_that_checks_only_when_asked_is_left_alone() {
     let server = Server::start().await;
-    let (_kept, tx, actor) = started(&server, |settings| {
+    let (kept, tx, actor) = started(&server, |settings| {
         settings.check_interval = crate::models::CheckInterval::Manual;
     })
     .await;
     tokio::time::pause();
-    settle().await;
+    settle_with(&kept.1.db).await;
     let before = server.asked.lock().unwrap().len();
     tx.try_send(SyncCmd::NetworkBack).unwrap();
     settle().await;
@@ -247,7 +261,7 @@ async fn a_refused_sign_in_is_not_tried_again() {
     let tries = || sign_ins.load(Ordering::SeqCst);
     tokio::time::pause();
     until(|| tries() == 1).await;
-    settle().await;
+    settle_with(&ctx.db).await;
     for _ in 0..3 {
         tx.try_send(SyncCmd::NetworkBack).unwrap();
         settle().await;
@@ -275,7 +289,7 @@ async fn a_named_wait_counts_the_time_asleep() {
             detail: "wait an hour".into(),
         });
     let (tx, actor) = spawn_actor(&ctx, &config);
-    settle().await;
+    settle_with(&ctx.db).await;
     tx.try_send(SyncCmd::NetworkBack).unwrap();
     settle().await;
     assert_eq!(server.count("LOGIN", None), 0);

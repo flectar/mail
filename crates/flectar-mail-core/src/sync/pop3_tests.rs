@@ -1025,6 +1025,7 @@ async fn the_server_login_delay_postpones_the_next_sign_in() {
 /// The network's return keeps to it as well.
 #[tokio::test]
 async fn the_networks_return_waits_for_the_server_login_delay() {
+    use crate::sync::outage::{settle_with, until};
     let fixture = fixture(vec![recent("a", "A")]).await;
     fixture.server.lock().unwrap().capabilities = vec!["USER", "UIDL", "TOP", "LOGIN-DELAY 900"];
     let mut events = fixture.ctx.bus.subscribe();
@@ -1053,15 +1054,16 @@ async fn the_networks_return_waits_for_the_server_login_delay() {
     let checks = || fixture.server.lock().unwrap().sessions.len();
     let before = checks();
     tokio::time::pause();
-    crate::sync::outage::settle().await;
+    settle_with(&fixture.ctx.db).await;
     while events.try_recv().is_ok() {}
     commands.try_send(SyncCmd::NetworkBack).unwrap();
-    crate::sync::outage::settle().await;
+    // The worker takes the word.
+    until(|| commands.capacity() == commands.max_capacity()).await;
+    settle_with(&fixture.ctx.db).await;
     tokio::time::advance(Duration::from_secs(10)).await;
-    crate::sync::outage::settle().await;
+    settle_with(&fixture.ctx.db).await;
     assert_eq!(checks(), before);
-    // The worker took the word, and didn't begin a check that ends at once.
-    assert_eq!(commands.capacity(), commands.max_capacity());
+    // It didn't begin a check that ends at once.
     assert!(events.try_recv().is_err());
     worker.abort();
 }

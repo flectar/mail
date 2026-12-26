@@ -149,6 +149,14 @@ impl Outage {
             quiet = now == seen;
             seen = now;
             if quiet {
+                // A try can still be on its way, such as while its password
+                // is read.
+                settle().await;
+                let later = self.settle(db).await;
+                quiet = later == seen;
+                seen = later;
+            }
+            if quiet {
                 break;
             }
         }
@@ -161,13 +169,36 @@ impl Outage {
     }
 }
 
-/// Lets everything run that can at this moment of the paused clock.
+/// Lets everything run that can at this moment of the paused clock. All the
+/// tasks of a test share its thread, so counted turns bring each of them on,
+/// however slow the machine is. Work that waits for the database needs
+/// [`settle_with`].
 pub(crate) async fn settle() {
-    let since = std::time::Instant::now();
-    while since.elapsed() < Duration::from_millis(100) {
+    let since = Instant::now();
+    let mut turns = 0;
+    while turns < 4 * TURNS || since.elapsed() < Duration::from_millis(100) {
         std::thread::sleep(Duration::from_micros(200));
         tokio::task::yield_now().await;
+        turns += 1;
     }
+}
+
+/// Gives every task of a test some turns, for one whose clock runs: it takes
+/// next to no time.
+pub(crate) async fn some_turns() {
+    for _ in 0..TURNS {
+        tokio::task::yield_now().await;
+    }
+}
+
+/// As [`settle`], for work that waits for the database too, which serves in
+/// turn.
+pub(crate) async fn settle_with(db: &Db) {
+    for _ in 0..TURNS {
+        at_this_moment(db.write(|_| Ok(()))).await.unwrap();
+        at_this_moment(db.read(|_| Ok(()))).await.unwrap();
+    }
+    settle().await;
 }
 
 /// Waits until `done`, while the paused clock stands still: it only goes on

@@ -21,7 +21,7 @@ const FAST: Timing = Timing {
 };
 
 /// How long a test waits for what should happen.
-const PATIENCE: Duration = Duration::from_secs(10);
+const PATIENCE: Duration = crate::sync::outage::A_LONG_TIME;
 
 /// A started signal and what it tells the sync.
 struct Signal {
@@ -120,6 +120,7 @@ async fn listening(mailbox: &Mailbox, nth: usize) {
     .await;
     // The client reads the first message before it waits.
     tokio::time::sleep(Duration::from_millis(100)).await;
+    crate::sync::outage::some_turns().await;
 }
 
 fn pushed(folders: &[&str], tree: bool) -> Scope {
@@ -443,6 +444,7 @@ async fn a_check_someone_asks_for_ends_the_wait_after_a_failure() {
     until("a try", || tries() == 1).await;
     tokio::time::sleep(Duration::from_millis(500)).await;
     tokio::time::pause();
+    settle().await;
     tokio::time::advance(pacing::SOONEST).await;
     settle().await;
     assert_eq!(tries(), 1);

@@ -4,7 +4,7 @@ use crate::accounts::credentials::DevelopmentFileCredentialStore;
 use crate::config::Paths;
 use crate::models::{AuthKind, MailProtocol, Provider};
 use crate::sync::engine::AccountHandle;
-use crate::sync::outage::settle;
+use crate::sync::outage::{settle, settle_with, until};
 use std::sync::atomic::{AtomicU8, Ordering};
 use tokio::sync::mpsc;
 
@@ -307,6 +307,7 @@ async fn a_change_wakes_only_accounts_that_are_offline() {
     let mut idle = core.pace.returned(ids[0]);
     let mut any = core.pace.network_returned();
     core.wake_accounts(false, false).await;
+    until(|| !heard.is_empty()).await;
     settle().await;
     let woken = drained(&mut heard);
     assert_eq!(
@@ -337,11 +338,11 @@ async fn a_return_wakes_many_accounts_in_turns() {
     let mut woken = Vec::new();
     let started = std::time::Instant::now();
     while woken.len() < 3 && started.elapsed() < Duration::from_secs(60) {
-        settle().await;
+        settle_with(&core.db).await;
         tokio::time::advance(Duration::from_millis(2)).await;
         woken.extend(drained(&mut heard));
     }
-    settle().await;
+    settle_with(&core.db).await;
     woken.extend(drained(&mut heard));
     // What people open doesn't wait for the account's turn.
     assert!(returned.take() && !last.take());
@@ -351,7 +352,7 @@ async fn a_return_wakes_many_accounts_in_turns() {
     assert_eq!(woken[0].0, ids[7]);
     for _ in 0..30 {
         tokio::time::advance(Duration::from_millis(500)).await;
-        settle().await;
+        settle_with(&core.db).await;
         let now = drained(&mut heard);
         assert!(now.len() <= 1, "{now:?}");
         woken.extend(now);
