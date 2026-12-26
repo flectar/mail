@@ -1185,8 +1185,9 @@ fn nothing_read_at_the_start_outlives_deleting_all_data() {
         source: None,
         target: "en".into(),
         right_to_left: false,
+        partial: false,
     };
-    translation::shown(ReaderKey::Main, 2, Ok(translated));
+    translation::shown(2, Ok(translated));
     main.email().set_message_id(2);
     plain_text_view::switch_shown(&main);
     let receipts = app.global::<ReadReceipts>();
