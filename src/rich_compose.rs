@@ -46,6 +46,11 @@ const MAX_IMAGE_SIDE: u32 = 16_384;
 /// The narrowest an image can be made to show, in CSS pixels.
 const MIN_IMAGE_WIDTH: u32 = 16;
 
+fn next_image_id() -> u64 {
+    static NEXT_ID: AtomicU64 = AtomicU64::new(1);
+    NEXT_ID.fetch_add(1, Ordering::Relaxed)
+}
+
 /// An image in the text, as the file it goes out as.
 #[derive(Clone, Debug)]
 pub(crate) struct InlineImage {
@@ -60,12 +65,22 @@ pub(crate) struct InlineImage {
     pub(crate) shown_width: Option<u32>,
     /// What it shows, for readers who can't see it.
     pub(crate) alt: Arc<str>,
+    /// Where it is, for a picture on the web in a draft another app wrote. The composer never
+    /// loads it: a box shows in its place, and its address goes out as it was.
+    pub(crate) on_the_web: Option<Arc<WebPicture>>,
+}
+
+/// A picture on the web, with the size its HTML gave it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct WebPicture {
+    src: String,
+    width: Option<u32>,
+    height: Option<u32>,
 }
 
 impl InlineImage {
     /// The image a PNG, JPEG, GIF or WebP file holds, or `None` for anything else.
     pub(crate) fn from_file_bytes(data: Vec<u8>, alt: &str) -> Option<Self> {
-        static NEXT_ID: AtomicU64 = AtomicU64::new(1);
         use image::{ImageDecoder, metadata::Orientation};
         let (mime_type, width, height) = {
             let reader = image::ImageReader::new(std::io::Cursor::new(data.as_slice()))
@@ -95,14 +110,55 @@ impl InlineImage {
             return None;
         }
         Some(Self {
-            id: NEXT_ID.fetch_add(1, Ordering::Relaxed),
+            id: next_image_id(),
             data: data.into(),
             mime_type,
             width,
             height,
             shown_width: None,
             alt: alt.into(),
+            on_the_web: None,
         })
+    }
+
+    /// A picture on the web at `src`, which its HTML shows at a size it may give. `None` for
+    /// any other address, and for one too small to see.
+    pub(crate) fn on_the_web(
+        src: &str,
+        alt: &str,
+        width: Option<u32>,
+        height: Option<u32>,
+    ) -> Option<Self> {
+        let src = crate::compose_paste::web_picture(src)?;
+        if width.is_some_and(|width| width <= 2) || height.is_some_and(|height| height <= 2) {
+            return None;
+        }
+        let (box_width, box_height) = Self::box_size(width, height);
+        Some(Self {
+            id: next_image_id(),
+            data: Arc::from([]),
+            mime_type: "",
+            width: box_width,
+            height: box_height,
+            shown_width: None,
+            alt: alt.into(),
+            on_the_web: Some(Arc::new(WebPicture {
+                src: src.to_owned(),
+                width,
+                height,
+            })),
+        })
+    }
+
+    /// The size of the box for a picture on the web, whose HTML may leave out a side.
+    pub(crate) fn box_size(width: Option<u32>, height: Option<u32>) -> (u32, u32) {
+        let (width, height) = match (width, height) {
+            (Some(width), Some(height)) => (width, height),
+            (Some(width), None) => (width, (width / 2).clamp(24, 240)),
+            (None, Some(height)) => (height.saturating_mul(3) / 2, height),
+            (None, None) => (160, 80),
+        };
+        (width.clamp(1, 4096), height.clamp(1, 4096))
     }
 
     /// The image a `data:` URI holds, as the composer writes them.
@@ -212,11 +268,21 @@ impl LayoutBlock {
     /// made here, so none holds HTML that wasn't cleaned, wherever it came from: the
     /// clipboard, a signature, a draft, or a translation service.
     pub(crate) fn new(html: &str) -> Option<Self> {
+        Self::cleaned(flectar_mail_core::signatures::sanitize_html(html))
+    }
+
+    /// [`Self::new`] for a part of a draft, whose pictures on the web keep their addresses.
+    pub(crate) fn of_draft(html: &str) -> Option<Self> {
+        Self::cleaned(flectar_mail_core::signatures::sanitize_draft_html(html))
+    }
+
+    fn cleaned(html: String) -> Option<Self> {
         static NEXT_ID: AtomicU64 = AtomicU64::new(1);
-        let html = flectar_mail_core::signatures::sanitize_html(html);
-        // A horizontal line shows, though it holds no text.
+        // A horizontal line shows, though it holds no text, and so does the box of a picture
+        // on the web.
         if crate::compose_paste::styled_text(&html, &CharacterStyle::default()).is_none()
             && !html.contains("<hr")
+            && !html.contains("<img")
         {
             return None;
         }
@@ -857,6 +923,9 @@ pub struct RichComposeDocument {
     text_changes_since: u64,
     /// The revision when it was last opened or saved, to tell whether it changed since.
     saved_revision: u64,
+    /// The addresses of the pictures on the web that it opened with. Only these come back when
+    /// its text is moved about or translated.
+    web_pictures: Vec<Arc<str>>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1448,7 +1517,8 @@ impl RichComposeDocument {
                 .map(layout_runs)
         };
         let (mut text, mut runs, empty_paragraph) = if html.contains(COPIED_MARK) {
-            let body = import_body_html(html)?;
+            let mut body = import_body_html(html)?;
+            body.leave_out_web_pictures(&|src| self.web_pictures.iter().any(|own| **own == *src));
             (body.text, body.styles, body.empty_paragraph)
         } else {
             let (text, runs) = (layout == PastedLayout::Keep)
@@ -1587,8 +1657,8 @@ impl RichComposeDocument {
 
     /// The block of the signature `html` that the text before `end` ends with, as the composer
     /// put it in: with the same words, links and pictures, under its `-- ` line or without one.
-    /// It also counts as the text the signature turns into in plain text, and in a draft that
-    /// came back without its pictures.
+    /// It also counts without its pictures, which a draft can come back without, and as the text
+    /// the signature turns into in plain text.
     pub(crate) fn signature_before(&self, end: usize, html: &str) -> Option<Range<usize>> {
         let empty = || Self {
             base: self.base.clone(),
@@ -1601,6 +1671,14 @@ impl RichComposeDocument {
         let texts = [false, true]
             .map(|described| formatted.plain_text_range(0..formatted.text.len(), described));
         let mut forms = vec![formatted];
+        if html.contains("<img") {
+            let bare = crate::compose_paste::with_picture_sources(html, |_| Some(String::new()));
+            let mut form = empty();
+            let block = form.replace_signature(None, 0, Some(&bare), false, false).1;
+            if block.is_some() && !form.plain_text().trim().is_empty() {
+                forms.push(form);
+            }
+        }
         for text in texts {
             let mut form = empty();
             form.load(&text, 0, 0);
@@ -1718,7 +1796,13 @@ impl RichComposeDocument {
     /// selection holds no layout block alone, or when nothing in `html` shows.
     pub(crate) fn replace_selected_layout(&mut self, html: &str) -> Option<ComposeSelection> {
         self.selected_layout()?;
-        let block = LayoutBlock::new(html)?;
+        // One of a draft keeps the pictures on the web that it had.
+        let block = if html.contains("<img") && self.selected_layout()?.html.contains("src=\"http")
+        {
+            LayoutBlock::of_draft(html)?
+        } else {
+            LayoutBlock::new(html)?
+        };
         let anchor = valid_offset(&self.text, self.selection.0);
         let cursor = valid_offset(&self.text, self.selection.1);
         let (start, end) = ordered(anchor, cursor);
@@ -2399,8 +2483,29 @@ impl RichComposeDocument {
     /// versions that kept neither list numbers nor spacing. Callers then load
     /// the plain text.
     pub fn load_html(&mut self, html: &str, text: &str) -> Option<ComposeSelection> {
-        self.reopen_html(html, text, true)?;
+        self.reopen_html(html, text, true, WebPictures::LeftOut)?;
         Some(self.selection())
+    }
+
+    /// [`Self::load_html`] for a draft, whose pictures on the web keep their place.
+    pub(crate) fn load_draft_html(&mut self, html: &str, text: &str) -> Option<ComposeSelection> {
+        self.reopen_html(html, text, true, WebPictures::Kept)?;
+        Some(self.selection())
+    }
+
+    /// Loads what [`crate::compose_paste::draft::read`] read of a draft another app wrote,
+    /// into a document with the default text style it was read for.
+    pub(crate) fn load_read(
+        &mut self,
+        text: String,
+        styles: Vec<ComposeStyleRun>,
+    ) -> ComposeSelection {
+        self.reopen(text, styles, None)
+    }
+
+    /// The default text style.
+    pub(crate) fn base_style(&self) -> &CharacterStyle {
+        &self.base
     }
 
     /// Reopens HTML that another mail app wrote, for a message edited as new, with the
@@ -2417,10 +2522,21 @@ impl RichComposeDocument {
     /// how much of `text` that is, or `None`, leaving the document
     /// untouched, when the HTML holds other text.
     pub fn load_html_start(&mut self, html: &str, text: &str) -> Option<usize> {
-        self.reopen_html(html, text, false)
+        self.reopen_html(html, text, false, WebPictures::LeftOut)
     }
 
-    fn reopen_html(&mut self, html: &str, text: &str, whole: bool) -> Option<usize> {
+    /// [`Self::load_html_start`] for a draft, whose pictures on the web keep their place.
+    pub(crate) fn load_draft_html_start(&mut self, html: &str, text: &str) -> Option<usize> {
+        self.reopen_html(html, text, false, WebPictures::Kept)
+    }
+
+    fn reopen_html(
+        &mut self,
+        html: &str,
+        text: &str,
+        whole: bool,
+        web_pictures: WebPictures,
+    ) -> Option<usize> {
         let mut body = import_body_html(html)?;
         if !whole && body.text.trim().is_empty() {
             // Nothing is written above the quote yet, so the plain text is all the quote's
@@ -2435,6 +2551,9 @@ impl RichComposeDocument {
         } else {
             sent_document(&body, text, whole)?
         };
+        if web_pictures == WebPictures::LeftOut {
+            body.leave_out_web_pictures(&|_| false);
+        }
         self.reopen(body.text, body.styles, body.empty_paragraph);
         Some(end)
     }
@@ -2463,6 +2582,7 @@ impl RichComposeDocument {
             base: std::mem::take(&mut self.base),
             ..Self::default()
         };
+        self.web_pictures = web_addresses(&self.styles);
         self.auto_link_urls();
         self.normalize_paragraphs(0..self.text.len(), None);
         self.empty_paragraph = empty_paragraph;
@@ -3985,6 +4105,10 @@ fn append_line_html(
 fn append_image_html(output: &mut String, image: &InlineImage) {
     use base64::Engine;
     use std::fmt::Write;
+    if let Some(picture) = &image.on_the_web {
+        append_web_picture_html(output, image, picture);
+        return;
+    }
     let (width, height) = image.shown_size();
     output.push_str("<img src=\"data:");
     output.push_str(image.mime_type);
@@ -4000,6 +4124,34 @@ fn append_image_html(output: &mut String, image: &InlineImage) {
         image_css(width)
     );
 }
+
+/// A picture on the web as `<img>` with its address, at the size its HTML gave it or the one
+/// chosen for it since.
+fn append_web_picture_html(output: &mut String, image: &InlineImage, picture: &WebPicture) {
+    use std::fmt::Write;
+    for (start, value) in [
+        ("<img src=\"", picture.src.as_str()),
+        ("\" alt=\"", &image.alt),
+    ] {
+        output.push_str(start);
+        for character in value.chars() {
+            append_html_char(output, character);
+        }
+    }
+    output.push('"');
+    let width = image.shown_width.or(picture.width);
+    if let Some(width) = width {
+        let _ = write!(output, " width=\"{width}\"");
+    }
+    if picture.height.is_some() {
+        let _ = write!(output, " height=\"{}\"", image.shown_size().1);
+    }
+    let css = width.map_or_else(|| FITTING_CSS.to_owned(), image_css);
+    let _ = write!(output, " style=\"{css}\">");
+}
+
+/// The CSS for a picture whose own size nobody knows.
+const FITTING_CSS: &str = "max-width:100%";
 
 /// A layout block as it goes out: its HTML as it was kept, in a `<div>` that marks it, so a
 /// draft reopens with it as a block again.
@@ -4242,8 +4394,9 @@ enum HtmlToken {
         dir: Option<String>,
         align: Option<String>,
         src: Option<String>,
-        alt: Option<String>,
-        width: Option<String>,
+        alt: Option<Box<str>>,
+        width: Option<Box<str>>,
+        height: Option<Box<str>>,
     },
     End(String),
     Text(String),
@@ -4338,8 +4491,9 @@ impl TokenSink for HtmlTokenSink {
                     dir: attribute("dir"),
                     align: attribute("align"),
                     src: attribute("src"),
-                    alt: attribute("alt"),
-                    width: attribute("width"),
+                    alt: attribute("alt").map(Into::into),
+                    width: attribute("width").map(Into::into),
+                    height: attribute("height").map(Into::into),
                 }
             }
             Token::CharacterTokens(text) => HtmlToken::Text(text.to_string()),
@@ -4451,8 +4605,33 @@ struct ImportedBody {
 }
 
 impl ImportedBody {
-    fn into_runs(self) -> (String, Vec<ComposeStyleRun>) {
-        (self.text, self.styles)
+    /// Takes out the pictures on the web, apart from those whose address `keeps` takes.
+    fn leave_out_web_pictures(&mut self, keeps: &dyn Fn(&str) -> bool) {
+        let mut text = String::with_capacity(self.text.len());
+        let mut styles = Vec::with_capacity(self.styles.len());
+        let mut copied = 0;
+        for mut run in std::mem::take(&mut self.styles) {
+            text.push_str(&self.text[copied..run.range.start]);
+            copied = run.range.end;
+            let addresses = web_addresses(std::slice::from_ref(&run));
+            if addresses.iter().any(|src| !keeps(src)) {
+                // The rest of a table stays without them.
+                let block = run.style.layout();
+                let Some(block) = block.and_then(|block| LayoutBlock::new(&block.html)) else {
+                    continue;
+                };
+                run.style.embed = Some(Embed::Layout(Arc::new(block)));
+            }
+            let start = text.len();
+            text.push_str(&self.text[run.range]);
+            styles.push(ComposeStyleRun {
+                range: start..text.len(),
+                style: run.style,
+            });
+        }
+        text.push_str(&self.text[copied..]);
+        self.text = text;
+        self.styles = styles;
     }
 }
 
@@ -4489,21 +4668,31 @@ impl HtmlImport {
         src: &str,
         alt: Option<&str>,
         width: Option<&str>,
+        height: Option<&str>,
         style: Option<&str>,
     ) -> Option<()> {
-        let mut image = InlineImage::from_data_uri(src, alt.unwrap_or_default())?;
-        let shown_width = match width {
-            Some(width) => width
-                .trim()
-                .parse::<u32>()
-                .ok()
-                .filter(|width| *width > 0)?,
-            None => image.width,
+        let alt = alt.unwrap_or_default();
+        let side = |side: &str| side.trim().parse::<u32>().ok().filter(|side| *side > 0);
+        let width = match width {
+            Some(width) => Some(side(width)?),
+            None => None,
         };
-        if style.is_some_and(|style| style.trim() != image_css(shown_width)) {
-            return None;
-        }
-        image.shown_width = (shown_width != image.width).then_some(shown_width);
+        let on_the_web = InlineImage::on_the_web(src, alt, width, height.and_then(side));
+        let image = if let Some(image) = on_the_web {
+            let css = width.map_or_else(|| FITTING_CSS.to_owned(), image_css);
+            if style.is_some_and(|style| style.trim() != css) {
+                return None;
+            }
+            image
+        } else {
+            let mut image = InlineImage::from_data_uri(src, alt)?;
+            let shown_width = width.unwrap_or(image.width);
+            if style.is_some_and(|style| style.trim() != image_css(shown_width)) {
+                return None;
+            }
+            image.shown_width = (shown_width != image.width).then_some(shown_width);
+            image
+        };
         if !self.line_open {
             self.start_line();
         }
@@ -4522,7 +4711,7 @@ impl HtmlImport {
     /// A layout block as `append_layout_html` writes it, cleaned again. One with nothing left
     /// to show leaves no place in the text.
     fn layout(&mut self, html: &str) {
-        let Some(block) = LayoutBlock::new(html) else {
+        let Some(block) = LayoutBlock::of_draft(html) else {
             return;
         };
         if !self.line_open {
@@ -4667,6 +4856,7 @@ impl HtmlImport {
                 src,
                 alt,
                 width,
+                height,
                 style,
                 align,
                 ..
@@ -4674,7 +4864,13 @@ impl HtmlImport {
                 if align.is_some() {
                     return None;
                 }
-                self.image(&src?, alt.as_deref(), width.as_deref(), style.as_deref())?;
+                self.image(
+                    &src?,
+                    alt.as_deref(),
+                    width.as_deref(),
+                    height.as_deref(),
+                    style.as_deref(),
+                )?;
             }
             HtmlToken::Start {
                 name, style, align, ..
@@ -4892,7 +5088,10 @@ impl HtmlImport {
 /// holds no text.
 fn signature_runs(html: &str, base: &CharacterStyle) -> Option<(String, Vec<ComposeStyleRun>)> {
     import_body_html(html)
-        .map(ImportedBody::into_runs)
+        .map(|mut body| {
+            body.leave_out_web_pictures(&|_| false);
+            (body.text, body.styles)
+        })
         .or_else(|| {
             crate::compose_paste::layout_html(html)
                 .and_then(|layout| LayoutBlock::new(&layout))
@@ -4911,7 +5110,9 @@ fn same_content(one: Option<&CharacterStyle>, other: Option<&CharacterStyle>) ->
     link(one) == link(other)
         && match (embed(one), embed(other)) {
             (None, None) => true,
-            (Some(Embed::Image(one)), Some(Embed::Image(other))) => one.data == other.data,
+            (Some(Embed::Image(one)), Some(Embed::Image(other))) => {
+                one.data == other.data && one.on_the_web == other.on_the_web
+            }
             (Some(Embed::Layout(one)), Some(Embed::Layout(other))) => one.reads_as(&other),
             _ => false,
         }
@@ -5091,6 +5292,36 @@ fn trimmed_runs(text: String, runs: Vec<ComposeStyleRun>) -> (String, Vec<Compos
         })
         .collect();
     (text[start..end].to_owned(), runs)
+}
+
+/// The addresses of the pictures on the web in `styles`, those in layout blocks too.
+fn web_addresses(styles: &[ComposeStyleRun]) -> Vec<Arc<str>> {
+    let mut addresses = Vec::new();
+    for style in styles.iter().map(|run| &run.style) {
+        if let Some(picture) = style.image().and_then(|image| image.on_the_web.as_deref()) {
+            addresses.push(picture.src.as_str().into());
+        }
+        if let Some(block) = style.layout() {
+            crate::compose_paste::with_picture_sources(&block.html, |src| {
+                addresses.extend(crate::compose_paste::web_picture(src).map(Arc::from));
+                None
+            });
+        }
+    }
+    addresses
+}
+
+/// What reading HTML does with the pictures on the web in it.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum WebPictures {
+    /// They keep their place and address, and are never loaded: in a draft.
+    Kept,
+    LeftOut,
+}
+
+/// The plain text of a draft's quote, whose lines are `text` in `runs`.
+pub(crate) fn quoted_plain_text(text: &str, runs: &[ComposeStyleRun]) -> String {
+    with_plain_text_quotes(&plain_text_of(text, runs, true, 0).0)
 }
 
 fn import_body_html(html: &str) -> Option<ImportedBody> {

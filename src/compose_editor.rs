@@ -1,5 +1,7 @@
+mod glyph_images;
 mod paragraphs;
 use crate::rich_compose::paragraph::{self, valid_offset};
+use glyph_images::GlyphImages;
 pub(crate) use paragraphs::UI_FONT_FAMILY;
 use paragraphs::{Paragraphs, Squiggle, replace_changed_lines};
 
@@ -11,8 +13,8 @@ use crate::rich_compose::{
 };
 use cosmic_text::{
     Action, Affinity, Attrs, Buffer, BufferLine, CacheKey, Color as CosmicColor, Cursor, Edit,
-    Editor, Family, FontSystem, Metrics, Motion, PhysicalGlyph, Renderer, Scroll, Selection, Style,
-    SwashCache, SwashContent, SwashImage, UnderlineStyle, Weight, Wrap, fontdb::Source,
+    Editor, Family, FontSystem, LayoutGlyph, Metrics, Motion, PhysicalGlyph, Renderer, Scroll,
+    Selection, Style, SwashContent, SwashImage, UnderlineStyle, Weight, Wrap, fontdb::Source,
 };
 use i_slint_core::{
     items::DrawnText,
@@ -48,6 +50,14 @@ const MULTI_CLICK_DISTANCE: f32 = 5.0;
 /// the object placeholder, so places in the text stay the same.
 const OBJECT_SPACE: &str = "\u{200b}";
 const _: () = assert!(OBJECT_SPACE.len() == OBJECT_PLACEHOLDER.len_utf8());
+
+/// The most memory the pictures of a message's layout blocks take together. Those past it are
+/// painted smaller and shown stretched.
+const LAYOUT_PICTURE_BYTES: usize = 64 * 1024 * 1024;
+
+/// Layout blocks painted at the width the text lays out in, by block, width, scale and
+/// alignment.
+type LayoutPictures = HashMap<(u64, u32, u32, Alignment), Arc<LayoutPicture>>;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct ComposeEditorStyle {
@@ -102,7 +112,7 @@ struct LayoutKey {
 /// selection highlighting, hit-testing, and caret geometry come from here.
 pub struct CosmicComposeEditor {
     font_system: FontSystem,
-    swash_cache: SwashCache,
+    glyphs: GlyphImages,
     editor: Editor<'static>,
     layout_key: Option<LayoutKey>,
     paint_colors: Option<(u32, u32)>,
@@ -134,9 +144,8 @@ pub struct CosmicComposeEditor {
     /// Images decoded at the size they're shown, premultiplied RGBA, by image and size: only
     /// the size each shows at now.
     image_pixels: HashMap<(u64, u32, u32), Arc<[u8]>>,
-    /// Layout blocks painted at the width the text lays out in, by block, width, scale and
-    /// alignment, in `layout_picture_colors`: only those the layout shows.
-    layout_pictures: HashMap<(u64, u32, u32, Alignment), Arc<LayoutPicture>>,
+    /// The layout blocks in `layout_picture_colors`: only those the layout shows.
+    layout_pictures: LayoutPictures,
     layout_picture_colors: Option<EmailAppearance>,
 }
 
@@ -234,7 +243,7 @@ impl CosmicComposeEditor {
         );
         Self {
             font_system,
-            swash_cache: SwashCache::new(),
+            glyphs: GlyphImages::default(),
             editor: Editor::new(buffer),
             layout_key: None,
             paint_colors: None,
@@ -751,18 +760,35 @@ impl CosmicComposeEditor {
         let mut objects = Vec::new();
         let mut shown = Vec::new();
         let pictures = &mut self.layout_pictures;
+        pictures.retain(|(_, width, scale, _), _| {
+            (*width, *scale) == (key.physical_width, key.scale_bits)
+        });
+        // The blocks still to paint share the room the others leave. When that is little, all
+        // of them are painted anew.
+        let mut unpainted = document
+            .layouts()
+            .filter(|block| !pictures.keys().any(|(id, ..)| *id == block.id))
+            .count();
+        let left = LAYOUT_PICTURE_BYTES.saturating_sub(picture_bytes(pictures));
+        if unpainted > 0 && left / unpainted < LAYOUT_PICTURE_BYTES / document.layouts().count() / 4
+        {
+            pictures.clear();
+            unpainted = document.layouts().count();
+        }
         let mut picture = |block: &LayoutBlock, align: Alignment| {
             let key = (block.id, physical_width, scale_factor.to_bits(), align);
             shown.push(key);
-            Arc::clone(pictures.entry(key).or_insert_with(|| {
-                layout_picture(
-                    block,
-                    align,
-                    logical_width,
-                    scale_factor,
-                    style.layout_colors,
-                )
-            }))
+            if let Some(picture) = pictures.get(&key) {
+                return Arc::clone(picture);
+            }
+            pictures.retain(|(id, ..), _| *id != block.id);
+            let left = LAYOUT_PICTURE_BYTES.saturating_sub(picture_bytes(pictures));
+            let room = left / unpainted.max(1);
+            unpainted = unpainted.saturating_sub(1);
+            let colors = style.layout_colors;
+            let picture = layout_picture(block, align, logical_width, scale_factor, colors, room);
+            pictures.insert(key, Arc::clone(&picture));
+            picture
         };
         let spans = rich_spans(
             document,
@@ -878,14 +904,25 @@ impl CosmicComposeEditor {
         self.editor.set_selection(selection);
     }
 
+    /// Where the caret shows at `cursor` and how high it is, in physical pixels.
+    fn caret_at(&self, cursor: Cursor) -> Option<(f32, f32, f32)> {
+        // Text beside a layout block goes on a line of its own.
+        let block = |glyph: &LayoutGlyph| {
+            glyph.metadata & OBJECT != 0
+                && matches!(
+                    self.layout_objects.get(glyph.metadata & 0xff_ff_ff),
+                    Some(LaidOutObject::Layout(..))
+                )
+        };
+        self.editor
+            .with_buffer(|buffer| caret_in_text(buffer, cursor, block))
+    }
+
     fn caret_geometry(&self, scale_factor: f32) -> (f32, f32, f32) {
-        let cursor = self.editor.cursor();
-        self.editor.with_buffer(|buffer| {
-            paragraphs::caret(buffer, cursor)
-                .map_or((0.0, 0.0, LINE_HEIGHT_LOGICAL), |(x, y, height)| {
-                    (x / scale_factor, y / scale_factor, height / scale_factor)
-                })
-        })
+        self.caret_at(self.editor.cursor())
+            .map_or((0.0, 0.0, LINE_HEIGHT_LOGICAL), |(x, y, height)| {
+                (x / scale_factor, y / scale_factor, height / scale_factor)
+            })
     }
 
     /// The cursor and the anchor of the selection as they show, relative to the caret.
@@ -893,9 +930,7 @@ impl CosmicComposeEditor {
         let scale_factor = f32::from_bits(self.layout_key?.scale_bits);
         let (caret_x, caret_y, _) = self.caret_geometry(scale_factor);
         let shown = |cursor| {
-            let (x, y, height) = self
-                .editor
-                .with_buffer(|buffer| paragraphs::caret(buffer, cursor))?;
+            let (x, y, height) = self.caret_at(cursor)?;
             Some(LogicalRect::new(
                 LogicalPoint::new(x / scale_factor - caret_x, y / scale_factor - caret_y),
                 LogicalSize::new(0.0, height / scale_factor),
@@ -973,7 +1008,7 @@ impl CosmicComposeEditor {
                 .iter()
                 .filter(|(rows, _)| rows.start < (top + height) as i32 && rows.end > top as i32)
             {
-                canvas.draw(drawing, &mut self.font_system, &mut self.swash_cache);
+                canvas.draw(drawing, &mut self.font_system, &mut self.glyphs);
             }
             self.tiles.insert(
                 index,
@@ -1000,7 +1035,7 @@ impl CosmicComposeEditor {
     ) -> (Vec<DefaultHasher>, Vec<(Range<i32>, Drawing)>) {
         let mut tiles = TileContents {
             font_system: &mut self.font_system,
-            swash_cache: &mut self.swash_cache,
+            glyphs: &mut self.glyphs,
             first: *wanted.start(),
             tile_height,
             contents: vec![DefaultHasher::new(); wanted.clone().count()],
@@ -1055,6 +1090,7 @@ impl CosmicComposeEditor {
                             width: picture.width,
                             height: picture.height,
                             id: PictureId::Layout(*id, *align),
+                            painted: picture.painted,
                             pixels: Arc::clone(&picture.pixels),
                         },
                     );
@@ -1088,6 +1124,7 @@ impl CosmicComposeEditor {
                     width,
                     height,
                     id: PictureId::Image(image.id),
+                    painted: (width, height),
                     pixels,
                 },
             );
@@ -1376,21 +1413,28 @@ fn layout_attrs(
         .metadata(OBJECT | slot)
 }
 
+/// The memory `pictures` take.
+fn picture_bytes(pictures: &LayoutPictures) -> usize {
+    pictures.values().map(|picture| picture.pixels.len()).sum()
+}
+
 /// `block` painted `width` logical pixels wide at `scale`, lined up as `align` says, in
-/// `colors`. One that can't be painted shows as a gray box, as an image that can't be decoded
-/// does.
+/// `colors`, from no more than `room` bytes. One that can't be painted shows as a gray box, as
+/// an image that can't be decoded does.
 fn layout_picture(
     block: &LayoutBlock,
     align: Alignment,
     width: f32,
     scale: f32,
     colors: EmailAppearance,
+    room: usize,
 ) -> Arc<LayoutPicture> {
     let align = match align {
         Alignment::Auto => "left",
         physical => physical.name(),
     };
-    let painted = crate::renderer::paint_layout_block(&block.html, align, width, scale, colors);
+    let html = crate::compose_paste::with_picture_boxes(&block.html);
+    let painted = crate::renderer::paint_layout_block(&html, align, width, scale, colors, room);
     Arc::new(painted.unwrap_or_else(|error| {
         tracing::warn!(%error, "layout block shown as a box");
         let width = (width * scale).ceil().max(1.0) as u32;
@@ -1398,6 +1442,7 @@ fn layout_picture(
         LayoutPicture {
             width,
             height,
+            painted: (width, height),
             pixels: [0x60, 0x60, 0x60, 0x60]
                 .repeat(width as usize * height as usize)
                 .into(),
@@ -1662,6 +1707,54 @@ impl Squiggle {
     }
 }
 
+/// The caret as it shows: with the height and place of the text it stands in. A picture or
+/// bigger letters can make the line much higher than that.
+/// What's typed follows the text before the caret, and otherwise the text after it.
+///
+/// `block` tells which glyphs are objects without text beside them. The caret there is as high
+/// as the line.
+fn caret_in_text(
+    buffer: &Buffer,
+    cursor: Cursor,
+    block: impl Fn(&LayoutGlyph) -> bool,
+) -> Option<(f32, f32, f32)> {
+    let (x, run) = paragraphs::caret_row(buffer, cursor)?;
+    let line = (x, run.line_top, run.line_height);
+    if run.glyphs.iter().any(block) {
+        return Some(line);
+    }
+    let text = || run.glyphs.iter().filter(|g| g.metadata & OBJECT == 0);
+    let beside = text()
+        .filter(|g| g.end <= cursor.index)
+        .max_by_key(|g| g.end)
+        .or_else(|| text().min_by_key(|g| g.start));
+    // Beside nothing but pictures, text has the size their spaces have.
+    let Some(glyph) = beside.or_else(|| run.glyphs.first()) else {
+        return Some(line);
+    };
+    let height = beside
+        .and_then(|g| g.line_height_opt)
+        .unwrap_or(buffer.metrics().line_height);
+    if height >= run.line_height {
+        return Some(line);
+    }
+    let Some((ascent, descent)) = buffer.lines[run.line_i].shape_opt().and_then(|shape| {
+        shape
+            .spans
+            .iter()
+            .flat_map(|span| &span.words)
+            .flat_map(|word| &word.glyphs)
+            .find(|g| g.start == glyph.start && g.font_id == glyph.font_id)
+            .map(|g| (g.ascent * glyph.font_size, g.descent * glyph.font_size))
+    }) else {
+        return Some(line);
+    };
+    // All text of a line is on one baseline, with half of what its height has to spare above
+    // the letters and half below, as in a line of its own.
+    let top = run.line_y - ascent - (height - ascent - descent) / 2.0;
+    Some((x, top, height))
+}
+
 /// The caret's byte offset, unless text is selected.
 fn collapsed_caret(selection: ComposeSelection) -> Option<usize> {
     (selection.start == selection.end)
@@ -1792,12 +1885,56 @@ impl<'a> TileCanvas<'a> {
         }
     }
 
-    fn draw(
-        &mut self,
-        drawing: &Drawing,
-        font_system: &mut FontSystem,
-        swash_cache: &mut SwashCache,
-    ) {
+    /// Draws `pixels`, `from` wide and high, at the size `to`, each blended from the four
+    /// nearest: a layout block too long to be painted at its full size.
+    fn stretched_image(&mut self, x: i32, y: i32, to: (u32, u32), from: (u32, u32), pixels: &[u8]) {
+        if pixels.len() < from.0 as usize * from.1 as usize * 4 {
+            return;
+        }
+        // Where the middle of a pixel shown comes from: the pixel before it, the one after
+        // it, and how much of 256 the second has.
+        let source = |shown: u32, to: u32, from: u32| {
+            let at = ((f64::from(shown) + 0.5) * f64::from(from) / f64::from(to.max(1)) - 0.5)
+                .clamp(0.0, f64::from(from.saturating_sub(1)));
+            let first = at as u32;
+            let part = ((at - f64::from(first)) * 256.0) as u32;
+            (
+                first as usize,
+                (first + 1).min(from.saturating_sub(1)) as usize,
+                part,
+            )
+        };
+        let columns = (0..to.0)
+            .map(|column| source(column, to.0, from.0))
+            .collect::<Vec<_>>();
+        let top = self.y_offset as i32;
+        let shown = y.max(top)..y.saturating_add(to.1 as i32).min(top + self.height as i32);
+        let mut line = vec![0; to.0 as usize * 4];
+        for row in shown {
+            let (above, below, down) = source((row - y) as u32, to.1, from.1);
+            for (pixel, &(left, right, across)) in
+                line.as_chunks_mut::<4>().0.iter_mut().zip(&columns)
+            {
+                let at =
+                    |row: usize, column: usize| &pixels[(row * from.0 as usize + column) * 4..];
+                let corners = [
+                    at(above, left),
+                    at(above, right),
+                    at(below, left),
+                    at(below, right),
+                ];
+                for (channel, value) in pixel.iter_mut().enumerate() {
+                    let [one, two, three, four] = corners.map(|corner| u32::from(corner[channel]));
+                    let upper = one * (256 - across) + two * across;
+                    let lower = three * (256 - across) + four * across;
+                    *value = ((upper * (256 - down) + lower * down + (1 << 15)) >> 16) as u8;
+                }
+            }
+            self.image(x, row, to.0, 1, &line);
+        }
+    }
+
+    fn draw(&mut self, drawing: &Drawing, font_system: &mut FontSystem, glyphs: &mut GlyphImages) {
         match drawing {
             Drawing::Rectangle {
                 x,
@@ -1807,7 +1944,7 @@ impl<'a> TileCanvas<'a> {
                 color,
             } => self.rectangle(*x, *y, *width, *height, *color),
             Drawing::Glyph { x, y, key, color } => {
-                if let Some(image) = swash_cache.get_image(font_system, *key) {
+                if let Some(image) = glyphs.get(font_system, *key, *color) {
                     self.glyph(*x, *y, image, *color);
                 }
             }
@@ -1817,8 +1954,18 @@ impl<'a> TileCanvas<'a> {
                 width,
                 height,
                 id: _,
+                painted,
                 pixels,
-            } => self.image(*x, *y, *width, *height, pixels),
+            } if *painted == (*width, *height) => self.image(*x, *y, *width, *height, pixels),
+            Drawing::Picture {
+                x,
+                y,
+                width,
+                height,
+                id: _,
+                painted,
+                pixels,
+            } => self.stretched_image(*x, *y, (*width, *height), *painted, pixels),
             Drawing::Squiggle(squiggle, scale, color) => {
                 draw_squiggle(self, squiggle, *scale, *color);
             }
@@ -1924,6 +2071,8 @@ enum Drawing {
         width: u32,
         height: u32,
         id: PictureId,
+        /// The width and height its pixels are in.
+        painted: (u32, u32),
         pixels: Arc<[u8]>,
     },
     /// The line under a misspelled word, at this scale.
@@ -1956,6 +2105,7 @@ impl Hash for Drawing {
                 width,
                 height,
                 id,
+                painted: _,
                 pixels: _,
             } => (x, y, width, height, id).hash(state),
             Self::Squiggle(squiggle, scale, color) => {
@@ -1971,7 +2121,7 @@ impl Hash for Drawing {
 /// Takes down what shows in some tiles, from the tile `first` on.
 struct TileContents<'a> {
     font_system: &'a mut FontSystem,
-    swash_cache: &'a mut SwashCache,
+    glyphs: &'a mut GlyphImages,
     first: u32,
     tile_height: u32,
     /// For each tile a hash of what shows there.
@@ -2026,11 +2176,7 @@ impl Renderer for TileContents<'_> {
         if glyph.y < rows.start.saturating_sub(256) || glyph.y > rows.end.saturating_add(256) {
             return;
         }
-        let Some(image) = self
-            .swash_cache
-            .get_image(self.font_system, glyph.cache_key)
-            .as_ref()
-        else {
+        let Some(image) = self.glyphs.get(self.font_system, glyph.cache_key, color) else {
             return;
         };
         let top = glyph.y - image.placement.top;
@@ -2054,6 +2200,9 @@ fn multiply_alpha(first: u8, second: u8) -> u8 {
 /// An image's pixels at `width` by `height`, turned upright as its camera recorded, as
 /// premultiplied RGBA. One it can't decode shows as a gray box.
 fn decode_image(image: &InlineImage, width: u32, height: u32) -> Arc<[u8]> {
+    if image.on_the_web.is_some() {
+        return picture_box(image, width, height);
+    }
     let decoded = (|| {
         // A photo is read at little more than the size it shows, rather than all of it.
         let read = if image.mime_type == "image/jpeg" {
@@ -2090,6 +2239,45 @@ fn decode_image(image: &InlineImage, width: u32, height: u32) -> Arc<[u8]> {
         let alpha = u32::from(pixel[3]);
         for channel in &mut pixel[..3] {
             *channel = ((u32::from(*channel) * alpha + 127) / 255) as u8;
+        }
+    }
+    pixels.into()
+}
+
+/// The box that stands for a picture on the web, which says what the picture shows.
+fn picture_box(image: &InlineImage, width: u32, height: u32) -> Arc<[u8]> {
+    let mut pixels = [0xc8, 0xc8, 0xc8, 0xff].repeat(width as usize * height as usize);
+    if !image.alt.trim().is_empty() {
+        let (shown_width, shown_height) = image.shown_size();
+        // Narrower than it would show, the text keeps its size for the box that is left.
+        let scale = (width as f32 / shown_width.max(1) as f32).clamp(1.0, 4.0);
+        let html =
+            crate::compose_paste::picture_box(shown_width, shown_height, &image.alt, "block");
+        let painted = crate::renderer::paint_layout_block(
+            &html,
+            "left",
+            width as f32 / scale,
+            scale,
+            EmailAppearance::default(),
+            usize::MAX,
+        );
+        if let Ok(painted) = painted {
+            let row = width.min(painted.width) as usize * 4;
+            for (to, from) in pixels
+                .chunks_exact_mut(width as usize * 4)
+                .zip(painted.pixels.chunks_exact(painted.width as usize * 4))
+            {
+                for (to, from) in to[..row]
+                    .as_chunks_mut::<4>()
+                    .0
+                    .iter_mut()
+                    .zip(from.as_chunks::<4>().0)
+                {
+                    if from[3] == 0xff {
+                        *to = *from;
+                    }
+                }
+            }
         }
     }
     pixels.into()
@@ -2695,6 +2883,38 @@ mod tests {
                 .collect::<Vec<_>>();
             assert_eq!(fonts, [fixed, outline, outline, fixed]);
         });
+    }
+
+    /// The system's emoji font can have its colors in version 1 of the `COLR` table alone.
+    #[test]
+    fn an_emoji_shows_with_a_colrv1_font() {
+        let mut db = cosmic_text::fontdb::Database::new();
+        for font in [
+            include_bytes!("../resources/test-fonts/NotoColorEmoji-COLRv1.ttf").as_slice(),
+            include_bytes!(
+                "../resources/fonts/google-sans-flex/GoogleSansFlex-VariableFont_slnt,wdth,wght.ttf"
+            ),
+        ] {
+            db.load_font_source(Source::Binary(Arc::new(font)));
+        }
+        let fonts = FontSystem::new_with_locale_and_db("en-US".into(), db);
+        let mut editor = CosmicComposeEditor::with_fonts(fonts);
+        let mut document = RichComposeDocument::default();
+        let yellow = |pixels: &[[u8; 4]]| {
+            pixels
+                .iter()
+                .filter(|[red, green, blue, _]| *red > 180 && *green > 120 && *blue < 110)
+                .count()
+        };
+        for scale in [1.0, 2.0] {
+            document.load("Hello", 0, 0);
+            let without = painted(&mut editor, &document, 320.0, scale, spelling_style());
+            document.load("Hello 😀", 0, 0);
+            let with = painted(&mut editor, &document, 320.0, scale, spelling_style());
+            assert_eq!(yellow(&without), 0);
+            let shown = yellow(&with);
+            assert!(shown > 60, "{shown} pixels of the face at {scale}");
+        }
     }
 
     #[cfg(target_os = "macos")]
@@ -3317,6 +3537,53 @@ mod tests {
             width: 600.0,
             fixed_width: false,
         }
+    }
+
+    /// The pictures of all the tables of a message share one limit, and each still shows whole.
+    #[test]
+    fn many_long_tables_stay_within_the_memory_for_them() {
+        let tables = |count: usize| {
+            let table = format!(
+                "<table width=\"700\"><tr><td>One</td><td>{}</td></tr></table>",
+                "<div style=\"height:100px\">Row</div>".repeat(40)
+            );
+            let html = format!("<p>Hello</p>{}", table.repeat(count));
+            let read =
+                crate::compose_paste::draft::read(&html, &CharacterStyle::default()).unwrap();
+            let mut document = RichComposeDocument::default();
+            document.load_read(read.text, read.runs);
+            document
+        };
+        let selection = ComposeSelection { start: 0, end: 0 };
+        let show = |document: &RichComposeDocument| {
+            let mut editor = CosmicComposeEditor::default();
+            let _ = editor.render(
+                document,
+                selection,
+                700.0,
+                200.0,
+                0.0,
+                2.0,
+                spelling_style(),
+                "",
+            );
+            let pictures = editor.layout_pictures.values();
+            pictures
+                .map(|picture| (picture.height, picture.pixels.len()))
+                .collect::<Vec<_>>()
+        };
+        let one = show(&tables(1));
+        let many = show(&tables(12));
+        assert_eq!((one.len(), many.len()), (1, 12));
+        let bytes = |shown: &[(u32, usize)]| shown.iter().map(|(_, bytes)| bytes).sum::<usize>();
+        // Each takes 45 MB when it's alone.
+        assert!(bytes(&many) < LAYOUT_PICTURE_BYTES + 100_000);
+        assert!(bytes(&many) > LAYOUT_PICTURE_BYTES / 2);
+        assert!(
+            many.iter().all(|(height, _)| *height == one[0].0),
+            "{many:?}"
+        );
+        assert_eq!(one[0].1, 1400 * one[0].0 as usize * 4);
     }
 
     /// The picture of a layout block, for text that has none.
@@ -4126,6 +4393,127 @@ mod tests {
         assert_eq!(after.content_height, before + LINE_HEIGHT_LOGICAL);
         assert_eq!(after.caret_height, LINE_HEIGHT_LOGICAL * 2.0);
         assert_eq!(after.caret_y, LINE_HEIGHT_LOGICAL);
+    }
+
+    /// Where the caret at `offset` starts and how high it is, and its line's top, height and
+    /// baseline.
+    fn caret_and_line(document: &mut RichComposeDocument, offset: usize) -> ([f32; 2], [f32; 3]) {
+        document.update_selection(offset as i32, offset as i32);
+        let mut editor = CosmicComposeEditor::default();
+        let shown = editor.render(
+            document,
+            document.selection(),
+            320.0,
+            200.0,
+            0.0,
+            1.0,
+            spelling_style(),
+            "",
+        );
+        let line = editor.editor.with_buffer(|buffer| {
+            let run = buffer
+                .layout_runs()
+                .find(|run| {
+                    run.line_top <= shown.caret_y && shown.caret_y < run.line_top + run.line_height
+                })
+                .unwrap();
+            [run.line_top, run.line_height, run.line_y]
+        });
+        ([shown.caret_y, shown.caret_height], line)
+    }
+
+    #[test]
+    fn the_caret_beside_a_tall_picture_is_where_the_letters_are() {
+        let mut plain = RichComposeDocument::default();
+        plain.load("ab", 0, 0);
+        let ([top, height], [line_top, line_height, baseline]) = caret_and_line(&mut plain, 1);
+        assert_eq!([top, height], [line_top, line_height]);
+        let above_baseline = baseline - top;
+
+        // Before the picture, after it, and in a line that starts with it.
+        for (text, at) in [("ab", 1), ("ab", 2), ("ab", 0), ("", 0)] {
+            let mut document = RichComposeDocument::default();
+            document.load(text, at, at);
+            document.insert_image(InlineImage::from_file_bytes(red_png(40, 600), "").unwrap());
+            for offset in 0..=document.text().len() {
+                if !document.text().is_char_boundary(offset) {
+                    continue;
+                }
+                let ([top, height], [line_top, line_height, baseline]) =
+                    caret_and_line(&mut document, offset);
+                assert_eq!(line_height, 600.0);
+                assert_eq!(height, LINE_HEIGHT_LOGICAL, "{text:?}, {at}, {offset}");
+                assert!(
+                    (baseline - top - above_baseline).abs() < 0.1,
+                    "{text:?}, {at}, {offset}: {top} for a baseline at {baseline}"
+                );
+                assert!(top > line_top + 200.0);
+            }
+        }
+    }
+
+    /// Android's handles hang from the caret, and take what is under them by its place from it.
+    #[test]
+    fn the_ends_of_a_selection_beside_a_tall_picture_are_where_the_letters_are() {
+        let mut document = RichComposeDocument::default();
+        document.load("ab", 2, 2);
+        document.insert_image(InlineImage::from_file_bytes(red_png(40, 600), "").unwrap());
+        let ([caret_top, _], _) = caret_and_line(&mut document, 1);
+        let mut editor = CosmicComposeEditor::default();
+        for (anchor, cursor) in [(1, 1), (0, 1), (1, 0)] {
+            document.update_selection(anchor, cursor);
+            painted(&mut editor, &document, 320.0, 1.0, spelling_style());
+            let (_, y, _) = editor.caret_geometry(1.0);
+            assert_eq!(y, caret_top);
+            let (cursor, anchor) = editor.cursor_and_anchor().unwrap();
+            for end in [cursor, anchor] {
+                assert_eq!([end.min_y(), end.height()], [0.0, LINE_HEIGHT_LOGICAL]);
+            }
+            let letter = LogicalPoint::new(-1.0, LINE_HEIGHT_LOGICAL / 2.0);
+            assert!(editor.offset_at(letter).is_some_and(|offset| offset < 2));
+        }
+    }
+
+    #[test]
+    fn the_caret_is_as_high_as_the_letters_it_stands_in() {
+        let mut document = RichComposeDocument::default();
+        document.load("small huge", 0, 0);
+        document.format("size:huge", "small huge", 6, 10);
+        let ([small_top, small], [line_top, line, baseline]) = caret_and_line(&mut document, 3);
+        let ([huge_top, huge], _) = caret_and_line(&mut document, 8);
+        assert_eq!([huge_top, huge], [line_top, line]);
+        assert_eq!(small, LINE_HEIGHT_LOGICAL);
+        assert!(huge > small);
+        // Around the small letters, on the baseline of both.
+        assert!(small_top > line_top && small_top + small < line_top + line);
+        assert!(small_top < baseline && baseline < small_top + small);
+        // What's typed between the two follows the text before it.
+        assert_eq!(caret_and_line(&mut document, 6).0, [small_top, small]);
+    }
+
+    #[test]
+    fn up_and_down_leave_a_line_with_a_tall_picture() {
+        let mut document = RichComposeDocument::default();
+        document.load("above\nbeside\nbelow", 12, 12);
+        document.insert_image(InlineImage::from_file_bytes(red_png(40, 600), "").unwrap());
+        for (key, line) in [(Motion::Up, 0), (Motion::Down, 2)] {
+            document.update_selection(8, 8);
+            let mut editor = CosmicComposeEditor::default();
+            editor.render(
+                &document,
+                document.selection(),
+                320.0,
+                200.0,
+                0.0,
+                1.0,
+                spelling_style(),
+                "",
+            );
+            editor
+                .paragraphs
+                .navigate(&mut editor.editor, &mut editor.font_system, key);
+            assert_eq!(editor.editor.cursor().line, line);
+        }
     }
 
     /// The style a character gets from the toolbar's `commands`.
