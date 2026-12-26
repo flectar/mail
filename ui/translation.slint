@@ -389,13 +389,13 @@ export component TranslationPage inherits VerticalLayout {
                     : Translation.service-index == 2
                     ? @tr("Microsoft Translator translates with your Azure Translator key and receives the text you translate. It doesn't store the text or use it for training.")
                     : Translation.service-index == 3
-                    ? @tr("Google Cloud Translation translates with your API key and receives the text you translate.")
+                    ? @tr("Google Translate works with your Cloud Translation API key and receives the text you translate. Google holds it in memory only while it translates, and doesn't share it or use it for training.")
                     : Translation.service-index == 4
                     ? @tr("Your LibreTranslate server, or libretranslate.com with a key, receives the text you translate.")
                     : Translation.service-index == 5
                     ? @tr("The AI server in Settings → AI translates, and receives the text you translate. Ollama or LM Studio on this computer keeps it here.")
                     : @tr("Messages aren't translated.");
-                choices: Ai.offered ? [@tr("None"), "DeepL", "Microsoft Translator", "Google Translate", "LibreTranslate", @tr("AI model")] : [@tr("None"), "DeepL", "Microsoft Translator", "Google Translate", "LibreTranslate"];
+                choices: Ai.offered ? [@tr("None"), "DeepL", "Microsoft Translator", @tr("Google Translate"), "LibreTranslate", @tr("AI model")] : [@tr("None"), "DeepL", "Microsoft Translator", @tr("Google Translate"), "LibreTranslate"];
                 selected-index <=> Translation.service-index;
                 title-color: root.body-text;
                 description-color: root.faint-text;

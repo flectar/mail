@@ -16630,8 +16630,9 @@ msgstr ""
 
 #: ui/translation.slint
 msgid ""
-"Google Cloud Translation translates with your API key and receives the text "
-"you translate."
+"Google Translate works with your Cloud Translation API key and receives the "
+"text you translate. Google holds it in memory only while it translates, and "
+"doesn't share it or use it for training."
 msgstr ""
 
 #: ui/translation.slint
@@ -16648,6 +16649,10 @@ msgstr ""
 
 #: ui/translation.slint
 msgid "Messages aren't translated."
+msgstr ""
+
+#: ui/translation.slint
+msgid "Google Translate"
 msgstr ""
 
 #: ui/translation.slint
