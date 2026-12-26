@@ -156,6 +156,11 @@ pub(super) fn shown_html(message_id: i64) -> Option<String> {
     SHOWN.with_borrow(|shown| shown.get(&message_id).map(|shown| shown.html.clone()))
 }
 
+/// Whether the message shows a translation that Google Translate made.
+pub(super) fn by_google(message_id: i64) -> bool {
+    SHOWN.with_borrow(|shown| shown.get(&message_id).is_some_and(|shown| shown.google))
+}
+
 /// Every message was deleted, and new ones get their numbers. A translation
 /// under way stops and changes nothing any more.
 pub(super) fn forget_messages() {

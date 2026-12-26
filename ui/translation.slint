@@ -31,8 +31,8 @@ export global Translation {
     in property <string> language-name;
     // The language the translation is in, as a sentence names it.
     in property <string> target-name;
-    // The shown translation came from Google Translate and must carry its
-    // attribution badge.
+    // Google Translate made the translation that shows, whichever service is
+    // set up now, so its badge shows too.
     in property <bool> google-attribution;
     // The message's language is on the Always list.
     in property <bool> always;
@@ -100,6 +100,21 @@ export global TranslationWords {
     }
 }
 
+// Google's badge, which stands beside whatever Google Translate translated, as
+// Google made it (docs.cloud.google.com/translate/attribution): in color on
+// light grounds and white on dark ones. Around it stays room as wide as its G.
+export component GoogleTranslateBadge inherits Image {
+    out property <length> clear-space: 12px;
+    width: 176px;
+    height: 16px;
+    source: AppTheme.dark
+        ? @image-url("icons/brand/google-translate-white.png")
+        : @image-url("icons/brand/google-translate-color.png");
+    image-fit: contain;
+    accessible-role: image;
+    accessible-label: "Powered by Google Translate";
+}
+
 // Above the message, beside the mailing list's way out: the message's
 // language and the way to translate it, then what it was translated from
 // and the way back, as Gmail and Outlook put theirs.
@@ -115,9 +130,10 @@ export component TranslationBar {
         : Translation.state == "partial" ? TranslationWords.failure("partial", "", "", false)
         : TranslationWords.failure(Translation.failure, Translation.detail, Translation.target-name, false);
     private property <length> button-height: root.compact ? 36px : 26px;
-    private property <bool> show-google-badge: Translation.google-attribution && (Translation.state == "shown" || Translation.partial);
-    private property <length> badge-width: 176px;
-    private property <length> badge-height: 16px;
+    private property <bool> has-badge: Translation.google-attribution;
+    // Beside the text, or under it.
+    private property <length> badge-beside: root.has-badge ? badge.clear-space + badge.width : 0px;
+    private property <length> badge-below: root.has-badge ? badge.clear-space + badge.height + 4px : 0px;
     private property <bool> has-menu: Translation.state == "offer" || Translation.state == "shown" || Translation.state == "partial";
     // A partial translation has the way back beside the way on.
     private property <bool> has-original: Translation.partial && (Translation.state == "partial" || Translation.state == "failed");
@@ -125,7 +141,7 @@ export component TranslationBar {
     private property <length> menu-width: root.has-menu ? 8px + more-area.width : 0px;
     private property <length> buttons-width: action.width + root.original-width + root.menu-width;
     private property <length> text-left: LayoutMetrics.icon-size + 8px;
-    private property <length> content-width: label-probe.preferred-width + (root.show-google-badge ? 8px + root.badge-width : 0px);
+    private property <length> content-width: label-probe.preferred-width + root.badge-beside;
     // One line with the buttons beside it where it fits; otherwise the text
     // wraps and the buttons go under it.
     private property <bool> inline: root.content-width <= root.width - root.text-left - root.buttons-width - 8px;
@@ -136,7 +152,7 @@ export component TranslationBar {
     accessible-label: root.message;
     height: root.inline
         ? (root.compact ? 44px : 32px)
-        : 4px + max(LayoutMetrics.icon-size, label.preferred-height) + (root.show-google-badge ? 6px + root.badge-height : 0px) + 8px + root.button-height + (root.stacked ? 8px + root.button-height : 0px) + 4px;
+        : 4px + max(LayoutMetrics.icon-size, label.preferred-height) + root.badge-below + 8px + root.button-height + (root.stacked ? 8px + root.button-height : 0px) + 4px;
 
     label-probe := Text {
         visible: false;
@@ -159,7 +175,7 @@ export component TranslationBar {
         x: root.text-left;
         y: root.inline ? 0px : 4px;
         width: root.inline
-            ? parent.width - self.x - root.buttons-width - 8px - (root.show-google-badge ? 8px + root.badge-width : 0px)
+            ? parent.width - self.x - root.buttons-width - 8px - root.badge-beside
             : parent.width - self.x;
         height: root.inline ? parent.height : self.preferred-height;
         text: root.message;
@@ -170,24 +186,17 @@ export component TranslationBar {
         overflow: elide;
     }
 
-    if root.show-google-badge : Image {
-        x: root.inline ? root.text-left + label-probe.preferred-width + 8px : root.text-left;
-        y: root.inline ? (parent.height - self.height) / 2 : label.y + max(LayoutMetrics.icon-size, label.height) + 6px;
-        width: root.badge-width;
-        height: root.badge-height;
-        source: AppTheme.dark
-            ? @image-url("icons/brand/google-translate-white.png")
-            : @image-url("icons/brand/google-translate-color.png");
-        image-fit: contain;
-        accessible-role: image;
-        accessible-label: "Powered by Google Translate";
+    badge := GoogleTranslateBadge {
+        visible: root.has-badge;
+        x: root.inline ? root.text-left + label-probe.preferred-width + self.clear-space : root.text-left;
+        y: root.inline ? (parent.height - self.height) / 2 : label.y + max(LayoutMetrics.icon-size, label.height) + self.clear-space;
     }
 
     action := Button {
         x: root.inline ? parent.width - root.buttons-width : root.text-left;
         y: root.inline
             ? (parent.height - self.height) / 2
-            : label.y + max(LayoutMetrics.icon-size, label.height) + (root.show-google-badge ? 6px + root.badge-height : 0px) + 8px;
+            : label.y + max(LayoutMetrics.icon-size, label.height) + root.badge-below + 8px;
         width: max(96px, self.content-width);
         height: root.button-height;
         text: Translation.state == "shown" ? @tr("Show original")

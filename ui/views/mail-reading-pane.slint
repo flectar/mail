@@ -36,7 +36,7 @@ import { HideOnScroll, SlidingBars } from "../components/hide-on-scroll.slint";
 import { InputShield } from "../components/input-shield.slint";
 import { QuickReply, QuickReplyCard } from "../quick-reply.slint";
 import { ReadReceipts, ReceiptRequestBar, ReturnedReceiptList } from "../read-receipts.slint";
-import { Translation, TranslationBar } from "../translation.slint";
+import { GoogleTranslateBadge, Translation, TranslationBar } from "../translation.slint";
 import { AiSummary, SummaryCard } from "../ai-summary.slint";
 import { BlockSender } from "../block-sender.slint";
 import { SenderContact } from "../sender-contact.slint";
@@ -2741,6 +2741,11 @@ export component MailReadingPane inherits FocusScope {
                                                         highlight-color: root.surface-raised;
                                                         text-color: root.secondary-text;
                                                     }
+                                                }
+
+                                                if row.open && row.by_google : GoogleTranslateBadge {
+                                                    x: root.card-notice-padding;
+                                                    y: parent.height - self.height - self.clear-space;
                                                 }
 
                                                 // The border goes over the body, whose last rows

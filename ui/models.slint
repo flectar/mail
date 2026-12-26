@@ -386,6 +386,9 @@ export struct ThreadMessageRow {
     body_extra: length,
     aspect_above: float,
     extra_above: length,
+    // It shows a translation by Google Translate, with the badge in the room
+    // under its body.
+    by_google: bool,
     // The body as painted, positioned like the open message's tiles.
     width_ratio: float,
     tiles: [EmailTile],
