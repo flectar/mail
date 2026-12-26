@@ -34,7 +34,7 @@ use crate::exchange::mail::{
 };
 use crate::exchange::{Client, Credentials, Endpoint, Problem, Tokens};
 use crate::graph::mail::Mail;
-use crate::mime::ParsedBody;
+use crate::mime::{ParsedAttachment, ParsedBody};
 use crate::models::{AccountConfig, AuthKind, DownloadPolicy, MailProtocol, now_ms, roles};
 use crate::oauth::tokens::TokenProvider;
 use crate::sync::body_failures::{self, BodyFailure};
@@ -1694,20 +1694,22 @@ pub(crate) async fn same_draft(client: &Mailbox, kept: &KeptMessage, item: &Item
     };
     // Parsing a large message takes a while.
     tokio::task::spawn_blocking(move || {
-        let (Ok(read), Ok(there)) = (
+        let (Ok(read_mail), Ok(there_mail)) = (
             crate::mime::parse_message(&read),
             crate::mime::parse_message(&there),
         ) else {
             return false;
         };
-        same_content(&read, &there)
+        same_content(&read_mail, &there_mail)
+            && same_files((&read, &read_mail), (&there, &there_mail))
     })
     .await
     .map_err(|error| CoreError::Other(error.to_string()))
 }
 
 /// Whether two copies of a draft say the same to the same people. The server
-/// writes the rest anew each time, such as what divides the parts.
+/// writes the rest anew each time, such as what divides the parts. What is in
+/// the files is for [`same_files`].
 fn same_content(one: &ParsedBody, other: &ParsedBody) -> bool {
     let (from, to) = (&one.headers, &other.headers);
     let files = |body: &ParsedBody| {
@@ -1724,6 +1726,18 @@ fn same_content(one: &ParsedBody, other: &ParsedBody) -> bool {
         && (&one.text, &one.html, &one.written) == (&other.text, &other.html, &other.written)
         && one.calendar_parts == other.calendar_parts
         && files(one) == files(other)
+}
+
+/// Whether the files of two copies of a draft, each its message and what was
+/// read of it, hold the same.
+fn same_files(one: (&[u8], &ParsedBody), other: (&[u8], &ParsedBody)) -> bool {
+    let bytes = |raw: &[u8], file: &ParsedAttachment| {
+        crate::mime::extract_attachment(raw, &file.part_id).map(|(bytes, _)| bytes)
+    };
+    let mut files = one.1.attachments.iter().zip(&other.1.attachments);
+    files.all(|(file, there)| {
+        matches!((bytes(one.0, file), bytes(other.0, there)), (Ok(one), Ok(other)) if one == other)
+    })
 }
 
 /// The message `id` as the server has it now, or `None` when it's gone or

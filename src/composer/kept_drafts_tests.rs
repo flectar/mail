@@ -356,7 +356,7 @@ fn a_message_that_could_not_be_queued_stays_one_draft() {
     let session = setup.composers.in_app().unwrap();
     write(&session, "Hello");
     // As sending leaves it when the message was saved and then refused.
-    session.not_queued(&core, saved[0]);
+    session.not_queued(&core, saved[0], None);
     write(&session, ", Ben");
     pause(&session);
     let next = next_start(&setup);
@@ -424,7 +424,7 @@ fn a_message_whose_sending_is_undone_can_be_discarded() {
     let saved = drafts(&setup, &core);
     assert_eq!(saved.len(), 1);
 
-    let (draft, _hold) = setup
+    let (draft, hold) = setup
         ._runtime
         .block_on(core.draft_to_edit(saved[0]))
         .unwrap();
@@ -432,6 +432,39 @@ fn a_message_whose_sending_is_undone_can_be_discarded() {
     let session = send_and_undo(setup.composers.in_app().unwrap());
     session.close();
     assert_eq!(drafts(&setup, &core), saved);
+    drop(hold);
+
+    // It is as it was before it was changed and sent, its files too.
+    let open = || {
+        let (draft, _hold) = setup
+            ._runtime
+            .block_on(core.draft_to_edit(saved[0]))
+            .unwrap();
+        setup.composers.show_draft(&setup.app, draft);
+        setup.composers.in_app().unwrap()
+    };
+    let file = setup._dir.path().join("plan.txt");
+    std::fs::write(&file, "Monday").unwrap();
+    let session = open();
+    session.attach(vec![NewAttachment {
+        path: file,
+        filename: Some("plan.txt".into()),
+        import: None,
+    }]);
+    session.save_to_drafts();
+    let before = html_of(&setup, &core, saved[0]);
+    let session = open();
+    write(&session, "Changed. ");
+    session.remove_attachment(0);
+    let session = send_and_undo(session);
+    assert_ne!(html_of(&setup, &core, saved[0]), before);
+    session.close();
+    assert_eq!(drafts(&setup, &core), saved);
+    assert_eq!(html_of(&setup, &core, saved[0]), before);
+    let session = open();
+    let files = session.files.borrow();
+    assert_eq!(files.len(), 1);
+    assert_eq!(std::fs::read(&files[0].path).unwrap(), b"Monday");
 }
 
 #[test]
