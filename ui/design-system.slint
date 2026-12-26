@@ -2,8 +2,9 @@
 // differ from one look to the next: the sizes of things in `LayoutMetrics` and
 // the colors in `AppTheme` (docs/design-system.md, Looks). The rest is the same
 // in every look.
-export { AppTheme, AvatarTones, ControlMetrics, LayoutMetrics, MailListMetrics, RailMetrics, ReaderMetrics, SettingsMetrics, SidebarMetrics, TabStripMetrics } from "@look/tokens.slint";
-import { AppTheme } from "@look/tokens.slint";
+export { AppTheme, AvatarTones, ControlMetrics, DialogMetrics, LayoutMetrics, MailListMetrics, MenuMetrics, RailMetrics, ReaderMetrics, SettingsMetrics, SidebarMetrics, TabStripMetrics, ToolbarMetrics, TooltipMetrics } from "@look/tokens.slint";
+import { AppTheme, ControlMetrics } from "@look/tokens.slint";
+export { ThemeUtilities } from "theme-utilities.slint";
 
 // The look the interface is drawn in (docs/design-system.md). Flectar Mail's
 // own takes its theme, corners and sidebar icons from their settings. A look
@@ -63,93 +64,59 @@ export global MotionSettings {
 
 // Mail actions and their matching sidebar destinations share one semantic
 // icon palette. These colors stay stable across themes so the same action is
-// recognizable wherever it appears.
+// recognizable wherever it appears. In a contrast theme every icon has the
+// color of text, as the theme's few colors are the only ones there.
 export global MailIconPalette {
-    out property <color> inbox: #2f9cf4;
-    out property <color> starred: #f5b301;
-    out property <color> sent: #00a8f3;
-    out property <color> spam: #f59e0b;
-    out property <color> trash: #ff5b4d;
-    out property <color> archive: #8b5cf6;
-    out property <color> drafts: #d946ef;
-    out property <color> folders: #22a06b;
-    out property <color> other: #64748b;
-    out property <color> snoozed: #14b8a6;
-    out property <color> scheduled: #6366f1;
+    out property <color> inbox: ControlMetrics.contrast ? AppTheme.title : #2f9cf4;
+    out property <color> starred: ControlMetrics.contrast ? AppTheme.title : #f5b301;
+    out property <color> sent: ControlMetrics.contrast ? AppTheme.title : #00a8f3;
+    out property <color> spam: ControlMetrics.contrast ? AppTheme.title : #f59e0b;
+    out property <color> trash: ControlMetrics.contrast ? AppTheme.title : #ff5b4d;
+    out property <color> archive: ControlMetrics.contrast ? AppTheme.title : #8b5cf6;
+    out property <color> drafts: ControlMetrics.contrast ? AppTheme.title : #d946ef;
+    out property <color> folders: ControlMetrics.contrast ? AppTheme.title : #22a06b;
+    out property <color> other: ControlMetrics.contrast ? AppTheme.title : #64748b;
+    out property <color> snoozed: ControlMetrics.contrast ? AppTheme.title : #14b8a6;
+    out property <color> scheduled: ControlMetrics.contrast ? AppTheme.title : #6366f1;
     // The key on a message's verification code.
-    out property <color> verification-code: #f5b301;
+    out property <color> verification-code: ControlMetrics.contrast ? AppTheme.title : #f5b301;
 }
 
 // A file's type keeps one color wherever the file shows, in both themes.
 export global FileIconPalette {
-    out property <color> pdf: #e5484d;
-    out property <color> document: #2f81f7;
-    out property <color> spreadsheet: #22a06b;
-    out property <color> presentation: #ea580c;
-    out property <color> image: #8b5cf6;
-    out property <color> video: #db2777;
-    out property <color> audio: #0ea5e9;
-    out property <color> archive: #d97706;
-    out property <color> code: #64748b;
-    out property <color> calendar: #2f9cf4;
-    out property <color> message: #6366f1;
-    out property <color> other: #80817e;
+    out property <color> pdf: ControlMetrics.contrast ? AppTheme.title : #e5484d;
+    out property <color> document: ControlMetrics.contrast ? AppTheme.title : #2f81f7;
+    out property <color> spreadsheet: ControlMetrics.contrast ? AppTheme.title : #22a06b;
+    out property <color> presentation: ControlMetrics.contrast ? AppTheme.title : #ea580c;
+    out property <color> image: ControlMetrics.contrast ? AppTheme.title : #8b5cf6;
+    out property <color> video: ControlMetrics.contrast ? AppTheme.title : #db2777;
+    out property <color> audio: ControlMetrics.contrast ? AppTheme.title : #0ea5e9;
+    out property <color> archive: ControlMetrics.contrast ? AppTheme.title : #d97706;
+    out property <color> code: ControlMetrics.contrast ? AppTheme.title : #64748b;
+    out property <color> calendar: ControlMetrics.contrast ? AppTheme.title : #2f9cf4;
+    out property <color> message: ControlMetrics.contrast ? AppTheme.title : #6366f1;
+    out property <color> other: ControlMetrics.contrast ? AppTheme.title : #80817e;
 }
 
 // Settings destinations use the same preference-controlled color strategy as
 // mailbox icons: semantic colors by default, neutral colors in monochrome mode.
 export global SettingsIconPalette {
-    out property <color> general: #64748b;
-    out property <color> accounts: #3b82f6;
-    out property <color> notifications: #f59e0b;
-    out property <color> rules: #14b8a6;
-    out property <color> translation: #f97316;
-    out property <color> ai: AppTheme.dark ? #c084fc : #9333ea;
-    out property <color> shortcuts: #22a06b;
-    out property <color> storage: #a855f7;
-    out property <color> network: #0ea5e9;
-    out property <color> services: AppTheme.dark ? #a5b4fc : #6366f1;
-    out property <color> agents: AppTheme.dark ? #22d3ee : #0891b2;
-    out property <color> about: #ec4899;
+    out property <color> general: ControlMetrics.contrast ? AppTheme.title : #64748b;
+    out property <color> accounts: ControlMetrics.contrast ? AppTheme.title : #3b82f6;
+    out property <color> notifications: ControlMetrics.contrast ? AppTheme.title : #f59e0b;
+    out property <color> rules: ControlMetrics.contrast ? AppTheme.title : #14b8a6;
+    out property <color> translation: ControlMetrics.contrast ? AppTheme.title : #f97316;
+    out property <color> ai: ControlMetrics.contrast ? AppTheme.title : AppTheme.dark ? #c084fc : #9333ea;
+    out property <color> shortcuts: ControlMetrics.contrast ? AppTheme.title : #22a06b;
+    out property <color> storage: ControlMetrics.contrast ? AppTheme.title : #a855f7;
+    out property <color> network: ControlMetrics.contrast ? AppTheme.title : #0ea5e9;
+    out property <color> services: ControlMetrics.contrast ? AppTheme.title : AppTheme.dark ? #a5b4fc : #6366f1;
+    out property <color> agents: ControlMetrics.contrast ? AppTheme.title : AppTheme.dark ? #22d3ee : #0891b2;
+    out property <color> about: ControlMetrics.contrast ? AppTheme.title : #ec4899;
 }
 
 // Hosted services keep distinct identities in both light and dark palettes.
 export global ServiceIconPalette {
-    out property <color> sync: AppTheme.dark ? #60a5fa : #2563eb;
-    out property <color> business: AppTheme.dark ? #2dd4bf : #0f766e;
-}
-
-export global ThemeUtilities {
-    pure function linear-channel(channel: int) -> float {
-        let value = channel / 255;
-        return value <= 0.04045 ? value / 12.92 : pow((value + 0.055) / 1.055, 2.4);
-    }
-
-    pure function luminance(value: color) -> float {
-        return 0.2126 * self.linear-channel(value.red)
-            + 0.7152 * self.linear-channel(value.green)
-            + 0.0722 * self.linear-channel(value.blue);
-    }
-
-    public pure function contrast(first: color, second: color) -> float {
-        let first-luminance = self.luminance(first);
-        let second-luminance = self.luminance(second);
-        return (max(first-luminance, second-luminance) + 0.05)
-            / (min(first-luminance, second-luminance) + 0.05);
-    }
-
-    // Keep white where it meets AA, including the built-in button states.
-    // Otherwise black provides at least 4.5:1 against any opaque color.
-    public pure function contrasting-foreground(background: color) -> color {
-        return self.contrast(white, background) >= 4.5 ? white : black;
-    }
-
-    // Rust handles strict #RRGGBB parsing and formatting because Slint has no
-    // integer-to-hex string primitive.
-    pure callback color-to-hex(color) -> string;
-    pure callback parse-color(string, color) -> color;
-    pure callback valid-color(string) -> bool;
-    color-to-hex(value) => { return "#000000"; }
-    parse-color(text, fallback) => { return fallback; }
-    valid-color(text) => { return true; }
+    out property <color> sync: ControlMetrics.contrast ? AppTheme.title : AppTheme.dark ? #60a5fa : #2563eb;
+    out property <color> business: ControlMetrics.contrast ? AppTheme.title : AppTheme.dark ? #2dd4bf : #0f766e;
 }

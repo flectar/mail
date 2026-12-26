@@ -14,8 +14,13 @@ export component TabFace inherits Rectangle {
     in property <bool> stacked;
     // The row switches a view. This look draws such a row as any other.
     in property <bool> view-switch;
+    // The row is as tall as a finger needs. This look draws it as any other.
+    in property <bool> touch;
     in property <bool> hovered;
     in property <bool> pressed;
+    // Where the pointer last went down.
+    in property <length> press-x;
+    in property <length> press-y;
     in property <bool> focus-visible;
 
     // The size of the whole label.
@@ -51,6 +56,8 @@ export component TabFace inherits Rectangle {
 export component TabTrackFace inherits Rectangle {
     // The row switches a view. This look draws such a row as any other.
     in property <bool> view-switch;
+    // The row is as tall as a finger needs. This look draws it as any other.
+    in property <bool> touch;
     // The room the track leaves around its tabs, the room each tab leaves
     // each side of its label, and the weight of the labels, for whoever
     // measures them.

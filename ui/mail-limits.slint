@@ -11,6 +11,11 @@ export struct MailLimits {
     // Not as read or unread.
     no_marking: bool,
     no_starring: bool,
+    // Not a limit: all of it is in Trash already, so Delete is for good.
+    deletes_for_good: bool,
+    // Not a limit: nothing of it is where Archive takes mail from in this
+    // list. no_archive is set with it.
+    archives_nothing: bool,
 }
 
 export global MailLimitsUi {
@@ -29,5 +34,20 @@ export global MailLimitsUi {
             : action == "spam" ? !limits.no_spam
             : action == "trash" ? !limits.no_trash
             : !limits.no_moving
+    }
+
+    // What Delete does to mail with these limits, which follows from where
+    // the mail is and not from the list it is shown in.
+    public pure function delete-action(limits: MailLimits) -> string {
+        limits.deletes_for_good ? "delete_permanently" : "trash"
+    }
+
+    // The action for mail with these limits, where Delete asks for one.
+    public pure function action-for(limits: MailLimits, action: string) -> string {
+        action == "trash" || action == "delete_permanently" ? root.delete-action(limits) : action
+    }
+
+    public pure function can-delete(limits: MailLimits) -> bool {
+        root.leaves(limits, root.delete-action(limits))
     }
 }

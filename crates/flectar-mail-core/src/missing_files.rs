@@ -1,0 +1,424 @@
+//! The files of the message a draft forwards that weren't here yet when it
+//! was saved: which those are, and getting them once the draft opens again.
+
+use std::collections::HashMap;
+use std::path::PathBuf;
+
+use rusqlite::{Connection, OptionalExtension, params};
+
+use crate::Core;
+use crate::db::repo;
+use crate::error::{CoreError, Result};
+use crate::models::MissingFile;
+
+/// A file of a forwarded message, here now.
+pub struct FetchedFile {
+    pub path: PathBuf,
+    pub filename: String,
+    pub size: u64,
+    /// The file is the caller's, and goes when this is dropped. Otherwise it
+    /// is the app's copy of the attachment.
+    pub temporary: Option<tempfile::TempPath>,
+}
+
+/// Where a missing file is now. Mail stored again since the draft was saved
+/// has other ids, so the message is found by its Message-ID then, and the
+/// file by its name and size.
+#[derive(Debug, PartialEq, Eq)]
+enum Found {
+    Message(i64),
+    Attachment(i64),
+}
+
+fn find(conn: &Connection, file: &MissingFile) -> Result<Option<Found>> {
+    // An id may be another message's by now.
+    let same = conn
+        .query_row(
+            "SELECT 1 FROM messages
+             WHERE id = ?1 AND (?2 IS NULL OR message_id IS ?2)",
+            params![file.message_id, file.header_id],
+            |_| Ok(()),
+        )
+        .optional()?
+        .is_some();
+    let mut messages = Vec::new();
+    if same {
+        messages.push(file.message_id);
+    }
+    if let Some(header_id) = &file.header_id {
+        // By account, as the index is.
+        let mut statement = conn.prepare(
+            "SELECT m.id FROM accounts a
+             JOIN messages m ON m.account_id = a.id AND m.message_id = ?1
+             WHERE m.id != ?2 AND m.is_draft = 0
+             ORDER BY m.id",
+        )?;
+        for id in statement.query_map(params![header_id, file.message_id], |row| row.get(0))? {
+            messages.push(id?);
+        }
+    }
+    let Some(attachment_id) = file.attachment_id else {
+        return Ok(messages.first().copied().map(Found::Message));
+    };
+    // A file the composer attached to a message sent from here.
+    if attachment_id < 0 {
+        let staged = conn
+            .query_row(
+                "SELECT 1 FROM draft_attachments WHERE id = ?1 AND draft_id = ?2",
+                params![attachment_id.saturating_neg(), file.message_id],
+                |_| Ok(()),
+            )
+            .optional()?;
+        if same && staged.is_some() {
+            return Ok(Some(Found::Attachment(attachment_id)));
+        }
+    }
+    let mut statement = conn.prepare(
+        "SELECT id FROM attachments
+         WHERE message_id = ?1 AND filename IS ?2
+         ORDER BY id != ?3, size IS NOT ?4, id
+         LIMIT 1",
+    )?;
+    for message_id in messages {
+        let found = statement
+            .query_row(
+                params![message_id, file.filename, attachment_id, file.size],
+                |row| row.get(0),
+            )
+            .optional()?;
+        if let Some(id) = found {
+            return Ok(Some(Found::Attachment(id)));
+        }
+    }
+    Ok(None)
+}
+
+impl Core {
+    /// Gets each of `files`, downloading what isn't here. One that holds
+    /// others, such as a winmail.dat, comes as those (#257). The answers are
+    /// in the order asked.
+    pub async fn fetch_missing_files(
+        &self,
+        files: Vec<MissingFile>,
+    ) -> Vec<(MissingFile, Result<Vec<FetchedFile>>)> {
+        let mut found = Vec::with_capacity(files.len());
+        for file in files {
+            let looked_for = file.clone();
+            let place = self
+                .db
+                .read(move |conn| find(conn, &looked_for))
+                .await
+                .and_then(|place| {
+                    place.ok_or_else(|| CoreError::NotFound("the original message".into()))
+                });
+            found.push((file, place));
+        }
+        // Whole messages come together, over one connection.
+        let messages: Vec<i64> = found
+            .iter()
+            .filter_map(|(_, place)| match place {
+                Ok(Found::Message(id)) => Some(*id),
+                _ => None,
+            })
+            .collect();
+        let mut originals: HashMap<i64, Result<tempfile::TempPath>> = if messages.is_empty() {
+            HashMap::new()
+        } else {
+            self.forwarded_originals(messages)
+                .await
+                .into_iter()
+                .collect()
+        };
+        let mut fetched = Vec::with_capacity(found.len());
+        for (file, place) in found {
+            let result = match place {
+                Ok(Found::Message(id)) => match originals.remove(&id) {
+                    Some(Ok(path)) => whole_message(&file, path).await,
+                    Some(Err(error)) => Err(error),
+                    None => Err(CoreError::NotFound("the original message".into())),
+                },
+                Ok(Found::Attachment(id)) => self.original_attachment(id, &file).await,
+                Err(error) => Err(error),
+            };
+            fetched.push((file, result));
+        }
+        fetched
+    }
+
+    async fn original_attachment(&self, id: i64, file: &MissingFile) -> Result<Vec<FetchedFile>> {
+        let listed = if id < 0 {
+            Vec::new()
+        } else {
+            self.files_inside(id).await?
+        };
+        let mut parts: Vec<(i64, Option<String>)> = listed
+            .into_iter()
+            .map(|part| (part.id, part.filename))
+            .collect();
+        if parts.is_empty() {
+            parts.push((id, file.filename.clone()));
+        }
+        let mut fetched = Vec::with_capacity(parts.len());
+        for (id, filename) in parts {
+            let path = PathBuf::from(self.get_attachment(id).await?);
+            fetched.push(FetchedFile {
+                size: tokio::fs::metadata(&path).await?.len(),
+                path,
+                filename: filename.unwrap_or_else(|| "attachment".into()),
+                temporary: None,
+            });
+        }
+        Ok(fetched)
+    }
+
+    /// The files of the message it forwards that draft `draft_id` was saved
+    /// without.
+    pub async fn missing_files(&self, draft_id: i64) -> Result<Vec<MissingFile>> {
+        self.db
+            .read(move |conn| repo::draft_gaps::missing_files(conn, draft_id))
+            .await
+    }
+}
+
+async fn whole_message(file: &MissingFile, path: tempfile::TempPath) -> Result<Vec<FetchedFile>> {
+    Ok(vec![FetchedFile {
+        path: path.to_path_buf(),
+        filename: file.name(),
+        size: tokio::fs::metadata(&path).await?.len(),
+        temporary: Some(path),
+    }])
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::config::Paths;
+    use crate::db::testutil;
+    use crate::models::{QueueSendArgs, SaveDraftArgs, UnfinishedRecipients};
+    use std::path::Path;
+
+    async fn start(dir: &Path) -> Core {
+        let core = Core::start_mail_ui(Paths::for_tests(dir)).await.unwrap();
+        core.db
+            .write(|conn| {
+                testutil::seed_account(conn);
+                Ok(())
+            })
+            .await
+            .unwrap();
+        core
+    }
+
+    /// Message `id` with a file already downloaded to `path`.
+    async fn original(core: &Core, id: i64, path: &Path) {
+        let path = path.to_string_lossy().into_owned();
+        core.db
+            .write(move |conn| {
+                conn.execute(
+                    "INSERT INTO threads (id, account_id, subject_norm) VALUES (?1, 1, 'Report')",
+                    [id],
+                )?;
+                conn.execute(
+                    "INSERT INTO messages (id, account_id, folder_id, thread_id, message_id,
+                                           subject, date)
+                     VALUES (?1, 1, 1, ?1, 'report@example.test', 'Report', 1)",
+                    [id],
+                )?;
+                for (name, size) in [("report.pdf", 9), ("report.pdf", 6), ("notes.txt", 6)] {
+                    conn.execute(
+                        "INSERT INTO attachments (message_id, part_id, filename, mime_type,
+                                                  size, file_path)
+                         VALUES (?1, ?2, ?3, 'application/octet-stream', ?2, ?4)",
+                        params![id, size, name, path],
+                    )?;
+                }
+                Ok(())
+            })
+            .await
+            .unwrap();
+    }
+
+    async fn second_file(core: &Core, message_id: i64) -> MissingFile {
+        core.db
+            .read(move |conn| {
+                Ok(conn.query_row(
+                    "SELECT id FROM attachments WHERE message_id = ?1 AND size = 6
+                     ORDER BY id LIMIT 1",
+                    [message_id],
+                    |row| {
+                        Ok(MissingFile {
+                            message_id,
+                            header_id: None,
+                            attachment_id: Some(row.get(0)?),
+                            filename: Some("report.pdf".into()),
+                            size: Some(6),
+                        })
+                    },
+                )?)
+            })
+            .await
+            .unwrap()
+    }
+
+    fn forward(draft_id: Option<i64>) -> SaveDraftArgs {
+        SaveDraftArgs {
+            draft_id,
+            account_id: 1,
+            from: None,
+            to: vec![crate::models::Address {
+                name: None,
+                email: "ben@example.test".into(),
+            }],
+            cc: Vec::new(),
+            bcc: Vec::new(),
+            subject: "Fwd: Report".into(),
+            body_text: "Have a look.".into(),
+            body_html: None,
+            mode: "forward".into(),
+            in_reply_to_message_id: None,
+            in_reply_to_header: None,
+            attachments: Vec::new(),
+            request_read_receipt: false,
+            importance: Default::default(),
+        }
+    }
+
+    async fn uploads(core: &Core) -> i64 {
+        core.db
+            .read(|conn| {
+                Ok(conn.query_row(
+                    "SELECT COUNT(*) FROM pending_actions
+                     WHERE kind = 'save_draft' AND state = 'pending'",
+                    [],
+                    |row| row.get(0),
+                )?)
+            })
+            .await
+            .unwrap()
+    }
+
+    /// A forward saved before the original's files are here remembers them,
+    /// stays on this device and isn't sent, also after a restart, until it
+    /// is saved with them or without.
+    #[tokio::test]
+    async fn a_forward_saved_without_its_files_waits_for_them() {
+        let temp = tempfile::tempdir().unwrap();
+        let file = temp.path().join("report.pdf");
+        std::fs::write(&file, "report").unwrap();
+        let core = start(temp.path()).await;
+        core.db
+            .write(|conn| {
+                conn.execute("UPDATE accounts SET mail_protocol = 'jmap'", [])?;
+                Ok(())
+            })
+            .await
+            .unwrap();
+        original(&core, 50, &file).await;
+        let missing = second_file(&core, 50).await;
+        let id = core
+            .save_incomplete_draft(
+                forward(None),
+                UnfinishedRecipients::default(),
+                vec![missing.clone()],
+            )
+            .await
+            .unwrap();
+        assert_eq!(uploads(&core).await, 0);
+
+        let kept = core.missing_files(id).await.unwrap();
+        assert_eq!(
+            kept,
+            [MissingFile {
+                header_id: Some("report@example.test".into()),
+                ..missing
+            }]
+        );
+        let send = || QueueSendArgs {
+            draft_id: id,
+            send_at: None,
+            remind_at: None,
+        };
+        let refused = core.queue_send(send()).await.unwrap_err();
+        assert!(refused.to_string().contains("report.pdf"), "{refused}");
+
+        let fetched = core.fetch_missing_files(kept).await;
+        assert_eq!(fetched.len(), 1);
+        let files = fetched[0].1.as_ref().unwrap();
+        assert_eq!(files.len(), 1);
+        assert_eq!(files[0].filename, "report.pdf");
+        assert_eq!(std::fs::read(&files[0].path).unwrap(), b"report");
+
+        // Saved with the file, or once the person took it out, it lacks none.
+        core.save_draft(forward(Some(id))).await.unwrap();
+        assert!(core.missing_files(id).await.unwrap().is_empty());
+        assert_eq!(uploads(&core).await, 1);
+        core.queue_send(send()).await.unwrap();
+    }
+
+    /// Mail stored again has other ids. The file is still found, by its
+    /// message's Message-ID, its name and its size, and one that is gone
+    /// says so.
+    #[tokio::test]
+    async fn a_missing_file_is_found_in_mail_stored_again() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("report.pdf");
+        std::fs::write(&path, "report").unwrap();
+        let core = start(temp.path()).await;
+        original(&core, 50, &path).await;
+        let missing = MissingFile {
+            header_id: Some("report@example.test".into()),
+            ..second_file(&core, 50).await
+        };
+        let found = |file: MissingFile| {
+            let core = &core;
+            async move { core.db.read(move |conn| find(conn, &file)).await.unwrap() }
+        };
+        assert_eq!(
+            found(missing.clone()).await,
+            missing.attachment_id.map(Found::Attachment)
+        );
+        let whole = MissingFile {
+            attachment_id: None,
+            filename: Some("Report.eml".into()),
+            ..missing.clone()
+        };
+        assert_eq!(found(whole.clone()).await, Some(Found::Message(50)));
+
+        core.db
+            .write(|conn| {
+                conn.execute("DELETE FROM messages WHERE id = 50", [])?;
+                Ok(())
+            })
+            .await
+            .unwrap();
+        assert_eq!(found(missing.clone()).await, None);
+        let gone = core.fetch_missing_files(vec![missing.clone()]).await;
+        assert!(gone[0].1.is_err());
+
+        // Another message has the id now, and the original one of its own.
+        original(&core, 70, &path).await;
+        core.db
+            .write(|conn| {
+                conn.execute(
+                    "INSERT INTO messages (id, account_id, folder_id, thread_id, message_id,
+                                           subject, date)
+                     VALUES (50, 1, 1, 70, 'other@example.test', 'Other', 2)",
+                    [],
+                )?;
+                conn.execute(
+                    "INSERT INTO attachments (id, message_id, part_id, filename, size)
+                     VALUES (900, 50, '1', 'report.pdf', 6)",
+                    [],
+                )?;
+                Ok(())
+            })
+            .await
+            .unwrap();
+        let again = second_file(&core, 70).await;
+        assert_eq!(
+            found(missing).await,
+            again.attachment_id.map(Found::Attachment)
+        );
+        assert_eq!(found(whole).await, Some(Found::Message(70)));
+    }
+}

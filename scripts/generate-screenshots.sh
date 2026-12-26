@@ -11,7 +11,18 @@ temporary_ui=""
 reader_ui="$repo_dir/ui/reader-ui.slint"
 reader_ui_original="$temporary_dir/reader-ui.slint"
 cp "$reader_ui" "$reader_ui_original"
-trap 'cp "$reader_ui_original" "$reader_ui"; rm -rf "$temporary_dir"; test -z "$temporary_ui" || rm -f "$temporary_ui"' EXIT
+# The reader opens a conversation scrolled to the open message. The pictures
+# of a conversation show it from its first message, so their renders start
+# there and put the original back too.
+reading_pane="$repo_dir/ui/views/mail-reading-pane.slint"
+reading_pane_original="$temporary_dir/mail-reading-pane.slint"
+opening_scroll="private property <length> header-scroll-y: min(0px, message-fade.fade-height - root.selected-header-y);"
+cp "$reading_pane" "$reading_pane_original"
+grep -qF "$opening_scroll" "$reading_pane" || {
+  echo "ui/views/mail-reading-pane.slint no longer has: $opening_scroll" >&2
+  exit 1
+}
+trap 'cp "$reader_ui_original" "$reader_ui"; cp "$reading_pane_original" "$reading_pane"; rm -rf "$temporary_dir"; test -z "$temporary_ui" || rm -f "$temporary_ui"' EXIT
 
 command -v slint-viewer >/dev/null 2>&1 || {
   echo "slint-viewer 1.19+ is required" >&2
@@ -51,6 +62,7 @@ render() {
   local height="$3"
   local theme="$4"
   local theme_preset="${6:-default}"
+  local show_threads="${8:-false}"
   local style="fluent"
   local data_file="$temporary_dir/$output_name.json"
   local email_tiles
@@ -76,6 +88,9 @@ render() {
 
   sed "s|in property <\[EmailTile\]> email_tiles: \[\];|in property <[EmailTile]> email_tiles: ${email_tiles};|" \
     "$reader_ui_original" > "$reader_ui"
+  [[ "$show_threads" != true ]] ||
+    sed "s|${opening_scroll}|private property <length> header-scroll-y: 0px;|" \
+      "$reading_pane_original" > "$reading_pane"
   sed \
     -e "s/preferred-width: 1320px/preferred-width: ${width}px/" \
     -e "s/preferred-height: 800px/preferred-height: ${height}px/" \
@@ -94,6 +109,7 @@ render() {
     "$temporary_ui"
   [[ "$output_name" != desktop-* ]] || macos_screenshots+=("$output_dir/$output_name.png")
   cp "$reader_ui_original" "$reader_ui"
+  cp "$reading_pane_original" "$reading_pane"
   rm -f "$temporary_ui"
   temporary_ui=""
 }
@@ -108,8 +124,8 @@ render_selected() {
   fi
 }
 
-render_selected desktop-light 1320 800 light
-render_selected desktop-dark 1320 800 dark
+# desktop-light and desktop-dark are photographs of the released app, as are
+# frameless/macos-* and frameless/windows-* (scripts/photographs).
 render_selected desktop-profiles-light 1320 800 light default default mail false true
 render_selected desktop-profiles-dark 1320 800 dark default default mail false true
 render_selected desktop-thread-light 1320 800 light default default mail true

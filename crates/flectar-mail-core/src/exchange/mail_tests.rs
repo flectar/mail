@@ -427,7 +427,7 @@ fn mail_never_delivered_takes_its_headers_from_its_properties() {
     assert_eq!(headers.date_ms, Some(1_793_697_298_000));
     assert_eq!(headers.importance, Importance::High);
     assert!(!headers.is_automated);
-    assert!(!headers.authentication_results);
+    assert!(headers.authentication_stamp.is_none());
 }
 
 #[test]
@@ -444,6 +444,7 @@ fn delivered_mail_takes_its_headers_from_its_transport_headers() {
         "Message-ID: <news-1@example.net>\r\n",
         "List-Unsubscribe: <https://example.net/u/1>\r\n",
         "List-Id: Example news <news.example.net>\r\n",
+        "List-Post: <mailto:news@lists.example.net>\r\n",
         "Content-Type: text/plain\r\n",
     );
     let answer = answer("GetItem", &message_item("a", "b", Some(transport)));
@@ -459,8 +460,9 @@ fn delivered_mail_takes_its_headers_from_its_transport_headers() {
         Some("<https://example.net/u/1>")
     );
     assert_eq!(headers.list_id.as_deref(), Some("news.example.net"));
+    assert_eq!(headers.list_post.as_deref(), Some("news@lists.example.net"));
     assert!(headers.is_automated);
-    assert!(headers.authentication_results);
+    assert!(headers.authentication_stamp.is_some());
     // The item's importance is what the mailbox shows.
     assert_eq!(headers.importance, Importance::High);
 }

@@ -122,7 +122,7 @@ component Detail inherits VerticalLayout {
             min-width: 0px;
             preferred-width: 0px;
             text: root.value;
-            color: root.differs ? AppTheme.destructive : AppTheme.body;
+            color: root.differs ? AppTheme.destructive-text : AppTheme.body;
             font-size: TypeScale.caption;
             font-weight: root.differs ? 600 : 400;
             wrap: word-wrap;
@@ -168,7 +168,7 @@ component Detail inherits VerticalLayout {
             Text {
                 horizontal-stretch: 1;
                 text: root.value;
-                color: root.differs ? AppTheme.destructive : AppTheme.body;
+                color: root.differs ? AppTheme.destructive-text : AppTheme.body;
                 font-size: TypeScale.caption;
                 font-weight: root.differs ? 600 : 400;
                 wrap: word-wrap;
@@ -219,7 +219,7 @@ export component CertificateTrustPanel inherits VerticalLayout {
                 text: root.certificate.changed
                     ? @tr("The server presents a different certificate from the one you trusted, and it isn't issued for {}. Your provider may have renewed it, or someone may be impersonating the server to read your mail and password. Trust it only if your provider confirms that its servers use it.", root.certificate.host)
                     : @tr("The certificate is otherwise valid, but it's issued for other names. It may belong to the company that hosts your mail, or someone may be impersonating the server to read your mail and password. Trust it only if your provider confirms that its servers use this certificate.");
-                color: AppTheme.destructive;
+                color: AppTheme.destructive-text;
                 font-size: TypeScale.caption;
                 wrap: word-wrap;
             }

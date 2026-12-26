@@ -13,6 +13,9 @@ export component SelectFace inherits Rectangle {
     in property <bool> enabled;
     in property <bool> hovered;
     in property <bool> pressed;
+    // Where the pointer last went down.
+    in property <length> press-x;
+    in property <length> press-y;
     in property <bool> focus-visible;
     in property <bool> open;
 
@@ -61,6 +64,9 @@ export component SelectOptionFace inherits Rectangle {
     in property <bool> current;
     in property <bool> highlighted;
     in property <bool> pressed;
+    // Where the pointer last went down.
+    in property <length> press-x;
+    in property <length> press-y;
 
     border-radius: LayoutMetrics.small-radius;
     background: root.highlighted ? AppTheme.popover-hover : transparent;

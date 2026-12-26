@@ -15,6 +15,7 @@ pub(super) struct Stored {
     pub(super) uid: u32,
     pub(super) message_id: String,
     pub(super) flags: Vec<String>,
+    pub(super) size: u32,
 }
 
 pub(super) fn stored(uid: u32, message_id: &str, flags: &[&str]) -> Stored {
@@ -22,6 +23,7 @@ pub(super) fn stored(uid: u32, message_id: &str, flags: &[&str]) -> Stored {
         uid,
         message_id: message_id.into(),
         flags: flags.iter().map(|flag| flag.to_string()).collect(),
+        size: 100,
     }
 }
 
@@ -32,6 +34,8 @@ pub(super) type Mailboxes = BTreeMap<String, (u32, Vec<Stored>)>;
 /// How a server does things.
 pub(super) struct Ways {
     pub(super) capabilities: &'static str,
+    /// The flags its mailboxes keep (PERMANENTFLAGS), if it says so.
+    pub(super) permanent: Option<&'static str>,
     /// The UIDVALIDITY of its mailboxes.
     pub(super) uid_validity: u32,
     /// It says which UIDs moved and copied messages got (COPYUID).
@@ -46,6 +50,10 @@ pub(super) struct Ways {
     pub(super) refusing: BTreeSet<String>,
     /// Messages it leaves as they are and says nothing of.
     pub(super) skipping: BTreeSet<String>,
+    /// Messages it copies, but doesn't mark, and says nothing of.
+    pub(super) keeping: BTreeSet<String>,
+    /// Whether it does anything when it expunges.
+    pub(super) expunges: bool,
     /// It carries out the next command that starts this way, and is gone
     /// before it answers.
     pub(super) gone_after: Option<&'static str>,
@@ -58,6 +66,7 @@ impl Default for Ways {
     fn default() -> Self {
         Self {
             capabilities: "IMAP4rev1 MOVE UIDPLUS",
+            permanent: None,
             uid_validity: 7,
             tells_uids: false,
             longest_command: usize::MAX,
@@ -65,6 +74,8 @@ impl Default for Ways {
             moves_at_once: usize::MAX,
             refusing: BTreeSet::new(),
             skipping: BTreeSet::new(),
+            keeping: BTreeSet::new(),
+            expunges: true,
             gone_after: None,
             answers_late: None,
         }
@@ -265,8 +276,12 @@ fn respond(
             Some(mailbox) => mailbox,
         };
         *selected = name.into();
+        let permanent = ways
+            .permanent
+            .map(|flags| format!("* OK [PERMANENTFLAGS ({flags})] kept\r\n"))
+            .unwrap_or_default();
         format!(
-            "* {} EXISTS\r\n* OK [UIDVALIDITY {}] valid\r\n* OK [UIDNEXT {next}] next\r\n",
+            "{permanent}* {} EXISTS\r\n* OK [UIDVALIDITY {}] valid\r\n* OK [UIDNEXT {next}] next\r\n",
             messages.len(),
             ways.uid_validity
         )
@@ -302,10 +317,11 @@ fn respond(
                 };
                 let header = format!("{name}Subject: Plans\r\n\r\n");
                 out += &format!(
-                    "* {} FETCH (UID {} FLAGS ({}) BODY[HEADER.FIELDS (MESSAGE-ID SUBJECT)] {{{}}}\r\n{header})\r\n",
+                    "* {} FETCH (UID {} FLAGS ({}) RFC822.SIZE {} BODY[HEADER.FIELDS (MESSAGE-ID SUBJECT)] {{{}}}\r\n{header})\r\n",
                     index + 1,
                     message.uid,
                     message.flags.join(" "),
+                    message.size,
                     header.len()
                 );
             }
@@ -389,6 +405,7 @@ fn respond(
         let mut changing = messages
             .iter_mut()
             .filter(|message| named.contains(&message.uid) && !is_in(&ways.skipping, message))
+            .filter(|message| !is_in(&ways.keeping, message))
             .collect::<Vec<_>>();
         if changing
             .iter()
@@ -408,7 +425,9 @@ fn respond(
         let messages = &mut mailboxes.get_mut(selected.as_str()).unwrap().1;
         let named = named(set, messages);
         messages.retain(|message| {
-            !named.contains(&message.uid) || !message.flags.iter().any(|flag| flag == "\\Deleted")
+            !ways.expunges
+                || !named.contains(&message.uid)
+                || !message.flags.iter().any(|flag| flag == "\\Deleted")
         });
         String::new()
     } else {

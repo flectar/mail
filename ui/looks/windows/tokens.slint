@@ -2,6 +2,7 @@
 // own (docs/design-system.md, Looks). Controls and views read them from
 // ui/design-system.slint.
 import { Palette } from "std-widgets.slint";
+import { ThemeUtilities } from "../../theme-utilities.slint";
 
 // One geometry contract for every workspace, in WinUI's measures: controls
 // 32 px tall with 4 px corners, a 48 px rail and a 48 px toolbar.
@@ -76,35 +77,46 @@ export global AppTheme {
     // Set with WindowChrome.top-bar, while the tab strip spans the window.
     in property <bool> top-bar: false;
 
+    // Windows shows a contrast theme. Every color is one of its eight then, as
+    // WinUI has them (Common_themeresources_any.xaml, HighContrast).
+    private property <bool> contrast: WindowsContrast.on;
+
     // "System" sets Palette.color-scheme to unknown, and Slint's style then
     // follows the OS. Slint gives app code no other view of the scheme it
     // picks than the palette it paints with, so read it from the background.
-    out property <bool> dark: Palette.color-scheme == ColorScheme.unknown
+    out property <bool> dark: root.contrast ? WindowsContrast.window.to-oklch().lightness < 0.5
+        : Palette.color-scheme == ColorScheme.unknown
         ? Palette.background.to-oklch().lightness < 0.5
         : Palette.color-scheme == ColorScheme.dark;
 
-    // The accent is the system's. Slint's Fluent style gives WinUI's blue,
-    // the one below, turned to the color the user chose in Windows at the
-    // same lightness, so text on it keeps its contrast.
-    private property <color> winui-accent: dark ? #60cdff : #005fb8;
-    private property <color> system-accent: Palette.accent-background;
     // Under an accent that shows through a little, as a hovered accent
     // button's does.
     private property <color> accent-layer: dark ? #282828 : #ffffff;
-    // A tint that goes with WinUI's blue, turned as far around the color
-    // wheel as the system's accent is from that blue, and as gray as it.
+    // A tint that goes with Windows' default blue, turned as far around the
+    // color wheel as the user's accent is from that blue, and as gray as it.
+    private property <color> default-primary: dark ? #4cc2ff : #0067c0;
     pure function tint(of-blue: color) -> color {
         let base = of-blue.to-oklch();
-        let from = root.winui-accent.to-oklch();
-        let to = root.system-accent.to-oklch();
+        let from = root.default-primary.to-oklch();
+        let to = root.primary.to-oklch();
         return oklch(base.lightness, base.chroma * min(1, to.chroma / from.chroma), base.hue + to.hue - from.hue);
+    }
+
+    // The first of two shades of the accent whose words can be read on
+    // `ground`, or the color of plain text. The dark shades of a bright
+    // accent, such as a yellow, can fall short of the 4.5:1 that Microsoft
+    // asks for
+    // (https://learn.microsoft.com/windows/apps/design/accessibility/accessible-text-requirements).
+    pure function words(first: color, second: color, ground: color, plain: color) -> color {
+        return ThemeUtilities.contrast(first, ground) >= 4.5 ? first
+            : ThemeUtilities.contrast(second, ground) >= 4.5 ? second : plain;
     }
 
     // Both schemes are exposed for message appearance independent of the UI:
     // a message's paper, its text and its links. The paper is
     // SolidBackgroundFillColorQuarternary, the lightest of the solid grounds.
-    out property <color> light-primary: #005fb8;
-    out property <color> dark-primary: #005fb8;
+    out property <color> light-link: root.words(WindowsAccent.dark-2, WindowsAccent.dark-3, root.light-surface, root.light-text);
+    out property <color> dark-link: root.words(WindowsAccent.light-3, WindowsAccent.light-3, root.dark-surface, root.dark-text);
     out property <color> light-surface: #ffffff;
     out property <color> dark-surface: #2c2c2c;
     out property <color> light-text: #1a1a1a;
@@ -116,8 +128,10 @@ export global AppTheme {
     // fill of TabView's selected tab, so a tab opens into it, and
     // LayerFillColorDefault, half white, over the base: (243 + 255) / 2 = 249
     // and 0.298 x 58 + 0.702 x 32 = 40.
-    out property <color> page-bg: dark ? #202020 : #f3f3f3;
-    out property <color> surface: dark ? #282828 : #f9f9f9;
+    out property <color> page-bg: contrast ? WindowsContrast.window
+        : dark ? #202020 : #f3f3f3;
+    out property <color> surface: contrast ? WindowsContrast.window
+        : dark ? #282828 : #f9f9f9;
     // What shows where the layer is cut away, under a message's card, under
     // the cards of Settings and in a well: the base again.
     out property <color> surface-raised: root.page-bg;
@@ -131,70 +145,130 @@ export global AppTheme {
     out property <color> sidebar-bg: root.top-bar ? transparent : root.surface;
     // SubtleFillColorTertiary, Secondary and a step stronger: what rows and
     // quiet buttons show at rest, under the pointer and pressed in.
-    out property <color> fill-subtle: dark ? #ffffff0a : #00000006;
-    out property <color> fill-hover: dark ? #ffffff0f : #00000009;
-    out property <color> fill-pressed: dark ? #ffffff14 : #0000000d;
+    out property <color> fill-subtle: contrast ? WindowsContrast.button-face
+        : dark ? #ffffff0a : #00000006;
+    out property <color> fill-hover: contrast ? WindowsContrast.button-face
+        : dark ? #ffffff0f : #00000009;
+    out property <color> fill-pressed: contrast ? WindowsContrast.button-face
+        : dark ? #ffffff14 : #0000000d;
     out property <color> control-bg: root.fill-subtle;
     out property <color> muted-control-bg: root.fill-hover;
     // AccentFillColorDefault, and Secondary and Tertiary under the pointer
     // and pressed.
-    out property <color> primary: root.system-accent;
-    out property <color> primary-hover: root.primary.mix(root.accent-layer, 0.9);
-    out property <color> primary-pressed: root.primary.mix(root.accent-layer, 0.8);
+    out property <color> primary: contrast ? WindowsContrast.highlight
+        : dark ? WindowsAccent.light-2 : WindowsAccent.dark-1;
+    out property <color> primary-hover: contrast ? WindowsContrast.button-text
+        : root.primary.mix(root.accent-layer, 0.9);
+    out property <color> primary-pressed: contrast ? WindowsContrast.button-text
+        : root.primary.mix(root.accent-layer, 0.8);
     out property <color> accent: root.primary;
     out property <color> accent-hover: root.primary-hover;
     out property <color> accent-pressed: root.primary-pressed;
-    out property <color> accent-soft: dark ? root.tint(#1d3c53) : root.tint(#cfe4fa);
-    out property <color> accent-pale: dark ? root.tint(#1f2f3d) : root.tint(#ebf3fc);
+    // AccentTextFillColorPrimary: a link and other words in the accent. In the
+    // light theme AccentTextFillColorSecondary is the next one. The darkest
+    // ground they stand on is the tint of a chosen day.
+    out property <color> accent-text: contrast ? WindowsContrast.window-text
+        : dark ? WindowsAccent.light-3
+        : root.words(WindowsAccent.dark-2, WindowsAccent.dark-3, root.accent-soft, root.title);
+    // TextOnAccentFillColorPrimary: what stands on a fill of the accent. It is
+    // white in the light theme and black in the dark one, and black on a
+    // bright accent in both, which WinUI leaves white.
+    out property <color> on-accent: contrast ? WindowsContrast.highlight-text
+        : ThemeUtilities.contrasting-foreground(root.primary);
+    // AccentFillColorSelectedTextBackground, under text that is selected,
+    // and TextOnAccentFillColorSelectedText, which goes black likewise.
+    out property <color> text-selection: contrast ? WindowsContrast.highlight : WindowsAccent.base;
+    out property <color> on-text-selection: contrast ? WindowsContrast.highlight-text
+        : ThemeUtilities.contrasting-foreground(root.text-selection);
+    out property <color> editor-selection <=> root.text-selection;
+    out property <color> accent-soft: contrast ? WindowsContrast.button-face
+        : dark ? root.tint(#1d3c53) : root.tint(#cfe4fa);
+    out property <color> accent-pale: contrast ? WindowsContrast.button-face
+        : dark ? root.tint(#1f2f3d) : root.tint(#ebf3fc);
     out property <color> selected-row: root.accent-soft;
-    out property <color> avatar-bg: dark ? #3a3a3a : #e6e6e6;
-    out property <color> avatar-selected-bg: dark ? root.tint(#2f5673) : root.tint(#b4d6f7);
+    out property <color> selected-file: root.accent-soft;
+    out property <color> avatar-bg: contrast ? WindowsContrast.button-face
+        : dark ? #3a3a3a : #e6e6e6;
+    out property <color> avatar-selected-bg: contrast ? WindowsContrast.button-face
+        : dark ? root.tint(#2f5673) : root.tint(#b4d6f7);
     // DividerStrokeColorDefault, and ControlStrokeColorSecondary around a
     // plain box that acts as a control: a chip, a section's header. A check
     // box has its own strong stroke in its face.
-    out property <color> border: dark ? #ffffff15 : #0000000f;
-    out property <color> border-subtle: dark ? #ffffff0f : #0000000a;
-    out property <color> control-border: dark ? #ffffff18 : #00000029;
-    out property <color> input-border: dark ? #ffffff12 : #0000000f;
+    out property <color> border: contrast ? WindowsContrast.window-text
+        : dark ? #ffffff15 : #0000000f;
+    out property <color> border-subtle: contrast ? WindowsContrast.window-text
+        : dark ? #ffffff0f : #0000000a;
+    out property <color> control-border: contrast ? WindowsContrast.button-text
+        : dark ? #ffffff18 : #00000029;
+    out property <color> input-border: contrast ? WindowsContrast.button-text
+        : dark ? #ffffff12 : #0000000f;
     // TextFillColorPrimary, Secondary and Tertiary.
-    out property <color> title: dark ? #ffffff : #1a1a1a;
-    out property <color> heading: dark ? #ffffff : #1a1a1a;
-    out property <color> body: dark ? #ffffff : #1a1a1a;
-    out property <color> secondary: dark ? #cecece : #5f5f5f;
-    out property <color> muted: dark ? #cecece : #5f5f5f;
-    out property <color> faint: dark ? #9a9a9a : #8a8a8a;
-    out property <color> disabled-bg: dark ? #ffffff0b : #f9f9f94d;
-    out property <color> input-bg: dark ? #ffffff0f : #ffffffb3;
-    out property <color> placeholder: dark ? #cecece : #5f5f5f;
+    out property <color> title: contrast ? WindowsContrast.window-text
+        : dark ? #ffffff : #1a1a1a;
+    out property <color> heading: contrast ? WindowsContrast.window-text
+        : dark ? #ffffff : #1a1a1a;
+    out property <color> body: contrast ? WindowsContrast.window-text
+        : dark ? #ffffff : #1a1a1a;
+    out property <color> secondary: contrast ? WindowsContrast.window-text
+        : dark ? #cecece : #5f5f5f;
+    out property <color> muted: contrast ? WindowsContrast.window-text
+        : dark ? #cecece : #5f5f5f;
+    out property <color> faint: contrast ? WindowsContrast.window-text
+        : dark ? #9a9a9a : #8a8a8a;
+    out property <color> disabled-bg: contrast ? WindowsContrast.button-face
+        : dark ? #ffffff0b : #f9f9f94d;
+    out property <color> input-bg: contrast ? WindowsContrast.button-face
+        : dark ? #ffffff0f : #ffffffb3;
+    out property <color> placeholder: contrast ? WindowsContrast.window-text
+        : dark ? #cecece : #5f5f5f;
     // ControlStrokeColorDefault, and ControlFillColorDefault, Secondary and
     // Tertiary: a button at rest, under the pointer and pressed. WinUI's
     // faces are flat, so both ends of each are one color.
-    out property <color> control-edge: dark ? #ffffff12 : #0000000f;
-    out property <color> control-face-top: dark ? #ffffff0f : #ffffffb3;
-    out property <color> control-face-bottom: dark ? #ffffff0f : #ffffffb3;
-    out property <color> control-hover-top: dark ? #ffffff15 : #f9f9f980;
-    out property <color> control-hover-bottom: dark ? #ffffff15 : #f9f9f980;
-    out property <color> control-on: dark ? #ffffff08 : #f9f9f94d;
+    out property <color> control-edge: contrast ? WindowsContrast.button-text
+        : dark ? #ffffff12 : #0000000f;
+    out property <color> control-face-top: contrast ? WindowsContrast.button-face
+        : dark ? #ffffff0f : #ffffffb3;
+    out property <color> control-face-bottom: contrast ? WindowsContrast.button-face
+        : dark ? #ffffff0f : #ffffffb3;
+    out property <color> control-hover-top: contrast ? WindowsContrast.button-face
+        : dark ? #ffffff15 : #f9f9f980;
+    out property <color> control-hover-bottom: contrast ? WindowsContrast.button-face
+        : dark ? #ffffff15 : #f9f9f980;
+    out property <color> control-on: contrast ? WindowsContrast.button-face
+        : dark ? #ffffff08 : #f9f9f94d;
     // WinUI's controls cast no shadow. The darker last line of their outline
     // is the look's own to draw.
     out property <color> control-shadow: transparent;
     out property <color> raised-shadow: transparent;
     // A flyout: its fill, the shadow under it and a row under the pointer.
-    out property <color> popover-bg: dark ? #2c2c2c : #f9f9f9;
-    out property <color> popover-shadow: dark ? #00000066 : #00000024;
-    out property <color> popover-hover: dark ? #383838 : #f0f0f0;
+    out property <color> popover-bg: contrast ? WindowsContrast.window
+        : dark ? #2c2c2c : #f9f9f9;
+    out property <color> popover-shadow: contrast ? transparent
+        : dark ? #00000066 : #00000024;
+    out property <color> popover-hover: contrast ? WindowsContrast.button-face
+        : dark ? #383838 : #f0f0f0;
     out property <color> primary-shadow: transparent;
     out property <color> destructive-shadow: transparent;
     // The focus rectangle (FocusStrokeColorOuter), one solid line.
-    out property <color> focus-ring: dark ? #ffffff : #1a1a1a;
+    out property <color> focus-ring: contrast ? WindowsContrast.window-text
+        : dark ? #ffffff : #1a1a1a;
     out property <color> focus-halo: root.focus-ring;
     // SystemFillColorCritical, as a fill and as text.
-    out property <color> destructive: dark ? #ff99a4 : #c42b1c;
-    out property <color> destructive-text: dark ? #ff99a4 : #c42b1c;
-    out property <color> destructive-hover: dark ? #e98b95 : #ca4033;
-    out property <color> destructive-pressed: dark ? #d37e87 : #d05549;
-    // SmokeFillColorDefault, behind a dialog.
-    out property <color> scrim: #0000004d;
+    out property <color> destructive: contrast ? WindowsContrast.window-text
+        : dark ? #ff99a4 : #c42b1c;
+    out property <color> destructive-text: contrast ? WindowsContrast.window-text
+        : dark ? #ff99a4 : #c42b1c;
+    out property <color> destructive-hover: contrast ? WindowsContrast.window-text
+        : dark ? #e98b95 : #ca4033;
+    out property <color> destructive-pressed: contrast ? WindowsContrast.window-text
+        : dark ? #d37e87 : #d05549;
+    // What a dialog says stands on LayerFillColorAlt over the window's color:
+    // 0.051 x 255 + 0.949 x 32 = 43.
+    out property <color> dialog-bg: contrast ? WindowsContrast.window
+        : dark ? #2b2b2b : #ffffff;
+    // ContentDialogSmokeFill, behind a dialog. A contrast theme's is the
+    // window's color, and the window shows through it a little.
+    out property <color> scrim: contrast ? WindowsContrast.window.with-alpha(0.8) : #0000004d;
 }
 
 // The sizes of WinUI's type ramp over the font size reported by the OS:
@@ -237,6 +311,10 @@ export global SidebarMetrics {
     // A look whose panel has a head over the sidebar says how tall the head
     // is: the sidebar starts under it.
     out property <length> head-room: 0px;
+    // Under the bar at the window's top the look's own layer shows in a
+    // sidebar (TabStripMetrics.layered), so no workspace paints a ground
+    // under its own.
+    out property <bool> see-through: TabStripMetrics.layered;
     out property <length> search-height: LayoutMetrics.medium-control-height;
     // Where a row's icon starts, and its label after the icon.
     out property <length> icon-left: 12px;
@@ -247,11 +325,15 @@ export global SidebarMetrics {
     out property <int> label-weight: 400;
     // The chosen row's label is semibold.
     out property <int> selected-label-weight: 600;
+    // The accent's pill slides from the last chosen row to the next
+    // (selection-pill.slint), over the rows between them.
+    out property <bool> mark-slides: true;
     // Icons are regular drawings in the text color, and in the accent on the
     // selected row. The sidebar icons setting doesn't apply.
     out property <bool> plain-icons: true;
-    // A sidebar's icons aren't all in the accent.
-    out property <bool> icons-in-accent: false;
+    // A sidebar's icons aren't all in one tint.
+    out property <bool> icons-tinted: false;
+    out property <color> icon-tint: transparent;
     // A folder's chevron stands at the row's end, in `chevron-room`.
     out property <bool> chevron-at-end: true;
     out property <length> chevron-room: 24px;
@@ -273,12 +355,55 @@ export global SidebarMetrics {
     out property <length> group-action-end: 8px;
 }
 
+// The shades Windows makes of the accent color the user chose, lighter ones
+// for a dark theme and darker ones for a light theme. WinUI paints with these
+// and mixes none of its own. The app's Rust code asks Windows for them as a
+// window opens and when the user picks another accent
+// (src/look/windows/settings.rs). Anywhere else they are the shades of Windows'
+// default blue.
+export global WindowsAccent {
+    // SystemAccentColorLight3, SystemAccentColorLight2, SystemAccentColor,
+    // SystemAccentColorDark1, SystemAccentColorDark2 and SystemAccentColorDark3.
+    in property <color> light-3: #99ebff;
+    in property <color> light-2: #4cc2ff;
+    in property <color> base: #0078d4;
+    in property <color> dark-1: #0067c0;
+    in property <color> dark-2: #003e92;
+    in property <color> dark-3: #001a68;
+}
+
+// A contrast theme of Windows, for people who read better in a few strong
+// colors: its eight colors, each with the use Windows gives it. The look draws
+// with these alone then, each with the one it is paired with: text on the
+// window's color, a control's text on its face, and HighlightText on Highlight
+// for what the pointer is on, what is pressed and what is chosen
+// (https://learn.microsoft.com/windows/apps/design/accessibility/high-contrast-themes).
+// Mail keeps the colors it was sent with. The app's Rust code reads them as a
+// window opens and when the user turns a theme on, off or edits it
+// (src/look/windows/settings.rs). Anywhere else `on` stays false.
+export global WindowsContrast {
+    in property <bool> on: false;
+    // SystemColorWindowColor, WindowTextColor, HotlightColor for links and
+    // GrayTextColor for what is disabled.
+    in property <color> window: #202020;
+    in property <color> window-text: #ffffff;
+    in property <color> hotlight: #75e9fc;
+    in property <color> gray-text: #a6a6a6;
+    // SystemColorHighlightColor and HighlightTextColor, ButtonFaceColor and
+    // ButtonTextColor.
+    in property <color> highlight: #8ee3f0;
+    in property <color> highlight-text: #263b50;
+    in property <color> button-face: #202020;
+    in property <color> button-text: #ffffff;
+}
+
 // The material Windows draws behind a window, which is this look's ground on
 // Windows 11: Mica, the base Microsoft gives a window that stays open, and
 // Mica Alt under a tab strip, the base it gives an app with tabs in its title
-// bar. The app's Rust code asks Windows for the one `tabbed` names, light or
-// dark as `dark` says. It sets `live` before a window is made where Windows
-// will draw the material, and keeps it while the window shows it
+// bar. The app's Rust code asks Windows for the one `tabbed` names, which is
+// as light or dark as the window's frame. It sets `live` before a window is
+// made where Windows will draw the material, and keeps it while the window
+// shows it
 // (src/look/windows.rs). The ground is clear then and Windows shows the
 // material through it, the desktop's picture in it while the window is the
 // active one, and a plain color in its place in the other windows, on a
@@ -288,10 +413,8 @@ export global SidebarMetrics {
 export global WindowMaterial {
     in property <bool> live: false;
     out property <bool> tabbed: AppTheme.top-bar;
-    out property <bool> dark: AppTheme.dark;
     callback material-changed();
     changed tabbed => { root.material-changed(); }
-    changed dark => { root.material-changed(); }
 }
 
 // The desktop rail that switches workspaces
@@ -315,7 +438,8 @@ export global RailMetrics {
     // shows through (WindowMaterial), or that material's own color. Under a
     // tab strip that is Mica Alt's (SolidBackgroundFillColorBaseAlt), and
     // without a strip Mica's, the page's color.
-    out property <color> ground: WindowMaterial.live ? transparent
+    out property <color> ground: WindowsContrast.on ? WindowsContrast.window
+        : WindowMaterial.live ? transparent
         : WindowMaterial.tabbed ? (AppTheme.dark ? #0a0a0a : #dadada) : AppTheme.page-bg;
     // No line parts the rail from the content: the layer beside it has its
     // own line there (PageSurface).
@@ -326,11 +450,12 @@ export global RailMetrics {
     // The destinations are icons, and the strip draws a destination's name
     // beside it as its help.
     out property <bool> names-shown: false;
-    // A destination's help starts this far below the top of its row.
-    out property <length> tooltip-offset: 4px;
     // The bar at the bottom of a phone runs across the window, and a view's
     // list and its floating button end above it.
     out property <bool> compact-bar-floats: false;
+    // How far that bar stands into the system's own at the end of the screen.
+    // Only its ground goes on under this one's.
+    out property <length> compact-bar-sinks: 0px;
     // The destinations stand in the rail, a column beside every workspace.
     // A look that shows them in a place of its own in a pointer layout
     // (switcher.slint) draws them there; the rail and its column are gone
@@ -362,11 +487,14 @@ export global TabStripMetrics {
     out property <length> label-end: 44px;
     out property <bool> centered: false;
     // The active tab's label is semibold and the others' regular.
+    out property <int> label-weight: 400;
     out property <bool> bold-active-label: true;
+    out property <color> title-ink <=> AppTheme.title;
     // The close button shows on every tab, 32 by 24 as TabView's, 8 px from
     // the tab's end, and the label ends 4 px before it
     // (TabViewItemHeaderCloseMargin).
     out property <bool> close-always-shown: true;
+    out property <bool> close-on-active: true;
     out property <bool> close-at-start: false;
     out property <length> close-inset: 8px;
     out property <length> close-width: 32px;
@@ -378,6 +506,10 @@ export global TabStripMetrics {
     out property <length> new-tab-height: 24px;
     out property <length> new-tab-corner-inset: 0px;
     out property <length> new-tab-gap: 3px;
+    // The tabs start after the profile switcher. A look whose sidebar reaches
+    // the window's top has them start beside it, and says where it ends.
+    out property <bool> beside-sidebar: false;
+    out property <length> sidebar-end: 0px;
     // The profile switcher before the tabs is a dense row's control, which
     // is as tall as a button with a title bar's caption in it.
     out property <length> profile-height: LayoutMetrics.small-control-height;
@@ -407,8 +539,10 @@ export global TabStripMetrics {
     // keep their solid colors. Over Mica Alt's own color the two layers come
     // out at the look's solid colors.
     out property <bool> layered: AppTheme.top-bar;
-    out property <color> layer: AppTheme.dark ? #3a3a3a73 : #ffffffb3;
-    out property <color> content: AppTheme.dark ? #3a3a3a4c : #ffffff80;
+    out property <color> layer: WindowsContrast.on ? WindowsContrast.window
+        : AppTheme.dark ? #3a3a3a73 : #ffffffb3;
+    out property <color> content: WindowsContrast.on ? WindowsContrast.window
+        : AppTheme.dark ? #3a3a3a4c : #ffffff80;
     // The line under the strip is the top edge of the layer below it. The
     // look draws it: the active tab on each side of it, and the strip's
     // surface while it has no tabs (ActiveTab, TabStripSurface).
@@ -457,13 +591,19 @@ export global MailListMetrics {
     out property <bool> round-chips: false;
     // A row's star on a starred message has the starred mailbox's color.
     out property <bool> accent-star: false;
+    // Whether a contact's or a file's row stays filled where its list has the
+    // window to itself, as on a phone, once one comes back from what it opened.
+    // A message's never does.
+    out property <bool> opened-row-stays: true;
     // The chosen row stands on a fill of its own, under the row's colors. A
     // look that fills it with the accent gives what stands on it these
-    // inks: its text and marks, the quieter of them, and a chip's fill.
-    out property <bool> accent-selection: false;
-    out property <color> selected-ink: #ffffff;
-    out property <color> selected-soft-ink: #ffffffcc;
-    out property <color> selected-chip-fill: #ffffff38;
+    // inks: its text and marks, the quieter of them, and a chip's fill. This
+    // look does in a contrast theme, as a ListViewItem does.
+    out property <bool> accent-selection: WindowsContrast.on;
+    out property <color> selected-fill <=> AppTheme.accent;
+    out property <color> selected-ink: WindowsContrast.highlight-text;
+    out property <color> selected-soft-ink: WindowsContrast.highlight-text;
+    out property <color> selected-chip-fill: transparent;
     // A chip has the look's corners. A file's or a code's chip has an edge,
     // and no fill until the pointer is on it. A look that fills it gives
     // the fill, and the one under the pointer.
@@ -493,20 +633,20 @@ export global MailListMetrics {
 // cornflower, lavender, pumpkin, pink, marigold and teal, tint 40 under
 // shade 30 in the light scheme and the reverse in the dark one.
 export global AvatarTones {
-    out property <brush> fill-0: AppTheme.dark ? #2c3c85 : #c8d1fa;
-    out property <brush> fill-1: AppTheme.dark ? #3f3682 : #d2ccf8;
-    out property <brush> fill-2: AppTheme.dark ? #712d09 : #efc4ad;
-    out property <brush> fill-3: AppTheme.dark ? #80215d : #f7c0e3;
-    out property <brush> fill-4: AppTheme.dark ? #835b00 : #f9e2ae;
-    out property <brush> fill-5: AppTheme.dark ? #02494c : #9bd9db;
+    out property <brush> fill-0: WindowsContrast.on ? WindowsContrast.window : AppTheme.dark ? #2c3c85 : #c8d1fa;
+    out property <brush> fill-1: WindowsContrast.on ? WindowsContrast.window : AppTheme.dark ? #3f3682 : #d2ccf8;
+    out property <brush> fill-2: WindowsContrast.on ? WindowsContrast.window : AppTheme.dark ? #712d09 : #efc4ad;
+    out property <brush> fill-3: WindowsContrast.on ? WindowsContrast.window : AppTheme.dark ? #80215d : #f7c0e3;
+    out property <brush> fill-4: WindowsContrast.on ? WindowsContrast.window : AppTheme.dark ? #835b00 : #f9e2ae;
+    out property <brush> fill-5: WindowsContrast.on ? WindowsContrast.window : AppTheme.dark ? #02494c : #9bd9db;
     // Each tone has its own ink.
     out property <bool> ink-per-tone: true;
-    out property <color> ink-0: AppTheme.dark ? #c8d1fa : #2c3c85;
-    out property <color> ink-1: AppTheme.dark ? #d2ccf8 : #3f3682;
-    out property <color> ink-2: AppTheme.dark ? #efc4ad : #712d09;
-    out property <color> ink-3: AppTheme.dark ? #f7c0e3 : #80215d;
-    out property <color> ink-4: AppTheme.dark ? #f9e2ae : #835b00;
-    out property <color> ink-5: AppTheme.dark ? #9bd9db : #02494c;
+    out property <color> ink-0: WindowsContrast.on ? WindowsContrast.window-text : AppTheme.dark ? #c8d1fa : #2c3c85;
+    out property <color> ink-1: WindowsContrast.on ? WindowsContrast.window-text : AppTheme.dark ? #d2ccf8 : #3f3682;
+    out property <color> ink-2: WindowsContrast.on ? WindowsContrast.window-text : AppTheme.dark ? #efc4ad : #712d09;
+    out property <color> ink-3: WindowsContrast.on ? WindowsContrast.window-text : AppTheme.dark ? #f7c0e3 : #80215d;
+    out property <color> ink-4: WindowsContrast.on ? WindowsContrast.window-text : AppTheme.dark ? #f9e2ae : #835b00;
+    out property <color> ink-5: WindowsContrast.on ? WindowsContrast.window-text : AppTheme.dark ? #9bd9db : #02494c;
     out property <int> initials-weight: 600;
 }
 
@@ -535,21 +675,33 @@ export global ReaderMetrics {
     // CardStrokeColorDefaultSolid: a card's stroke as one solid color. WinUI
     // draws the stroke beside a card's fill and a border here lies over it,
     // where the translucent stroke would be lighter than the ground.
-    out property <color> paper-card-edge: AppTheme.dark ? #1c1c1c : #ebebeb;
+    out property <color> paper-card-edge: WindowsContrast.on ? WindowsContrast.window-text
+        : AppTheme.dark ? #1c1c1c : #ebebeb;
     // The toolbar's star on a starred message has the starred mailbox's
     // color.
     out property <bool> accent-star: false;
-    // The line under the toolbar.
-    out property <length> toolbar-line-width: 1px;
-    // The toolbar's buttons stand 6 px apart in every layout. A look that
-    // draws a pointer layout's groups of buttons as shapes says how far
-    // apart the buttons stand there, for the room the shapes take.
-    out property <bool> spaced-toolbar: false;
-    out property <length> toolbar-spacing: 6px;
     // The reader's canvas is the raised surface, which frames a message's
     // card. A look that frames the card with its edge alone stands it,
     // and the toolbar over it, on the list's surface.
     out property <bool> plain-canvas: false;
+}
+
+// The toolbar over a pane: the reader's, the calendar's, and those over the
+// lists of Mail, Contacts and Files.
+export global ToolbarMetrics {
+    // The line under it.
+    out property <length> line-width: 1px;
+    // The buttons stand 6 px apart in every layout. A look that draws the
+    // groups a pointer layout's buttons stand in as shapes says so, and how
+    // far apart the buttons are there and how far a shape reaches past its
+    // buttons.
+    out property <bool> capsules: false;
+    out property <length> spacing: 6px;
+    out property <length> reach: 0px;
+    // A list's search field is as tall as a control.
+    out property <length> search-height: LayoutMetrics.medium-control-height;
+    // What names the place under it.
+    out property <color> title-ink <=> AppTheme.title;
 }
 
 // Settings: its headings, its cards and their rows
@@ -585,15 +737,165 @@ export global SettingsMetrics {
     out property <length> row-line-width: 1px;
     // The chosen page's row in the sidebar is a wash of the accent, under
     // the row's colors. A look that fills it with the accent gives the ink
-    // of what stands on it.
-    out property <bool> accent-selection: false;
-    out property <color> selected-ink: #ffffff;
+    // of what stands on it, as this one does in a contrast theme.
+    out property <bool> accent-selection: WindowsContrast.on;
+    out property <color> selected-ink: WindowsContrast.highlight-text;
     // A card is the plain surface on a raised page.
     out property <bool> boxed-cards: false;
     // The list of pages stands on the page's own ground with no line beside
     // it, as in Windows' Settings, so the tab over Settings opens into one
     // color.
     out property <bool> sidebar-on-page: true;
+}
+
+// The help of a control, its name in a small box
+// (ui/components/tooltip-bubble.slint). `TooltipFace` draws the box.
+export global TooltipMetrics {
+    // The pointer or the keyboard focus rests on a control this long before its
+    // help shows, and for `next-wait` where other help shows or went less than
+    // `next-within` ago.
+    out property <duration> wait: 800ms;
+    out property <duration> next-wait: 400ms;
+    out property <duration> next-within: 200ms;
+    // The help stands `gap` from its control, or `pointer-gap` from where the
+    // pointer is as it shows, in the middle over that or starting there.
+    // Values from WinUI's ToolTipService and ToolTip: twice the time Windows
+    // counts as a hover, and that time itself soon after other help.
+    out property <bool> at-pointer: true;
+    out property <bool> starts-at-pointer: false;
+    out property <length> gap: 12px;
+    out property <length> pointer-gap: 20px;
+    // It is above rather than below, and on the other side where there is no
+    // room for it.
+    out property <bool> above: true;
+    out property <bool> finds-room: true;
+}
+
+// How long the pointer rests on an entry before its menu opens, which Windows
+// keeps with its other settings. 400 ms is Windows' own value.
+export global WindowsMenus {
+    in property <duration> second-after: 400ms;
+}
+
+// A menu, as WinUI's MenuFlyout has it (ui/components/popup-menu.slint).
+// `MenuRowFace` draws a row's fill and the line between two groups.
+export global MenuMetrics {
+    // The room beside the rows, and above the first and under the last. The
+    // presenter has 2 px there and an item keeps 4 px and 2 px of its own
+    // (MenuFlyoutPresenterThemePadding, MenuFlyoutItemMargin).
+    out property <length> side: 4px;
+    out property <length> ends: 2px;
+    // A row in a pointer layout (MenuFlyoutItemThemePaddingNarrow around 14 px
+    // text) and on a small screen, and the room it keeps above and under
+    // itself.
+    out property <length> row-height: 28px;
+    out property <length> compact-row-height: LayoutMetrics.touch-target;
+    out property <length> row-margin: 2px;
+    // Where a row's title starts: alone, after a check, an icon or a dot, and
+    // after a check and one of those. And where the two of them start, and how
+    // large they are. Each has a column of 28 px
+    // (MenuFlyoutItemPlaceholderThemeThickness).
+    out property <length> title-x: 11px;
+    out property <length> title-x-marked: 39px;
+    out property <length> title-x-twice-marked: 67px;
+    out property <length> mark-x: 11px;
+    out property <length> second-mark-x: 39px;
+    out property <length> mark-size: 16px;
+    // Once an entry has a mark, all of the menu's titles stand after it.
+    out property <bool> titles-line-up: true;
+    // What ends a row, such as its key, stands this far from the row's end and
+    // at least `gap` after the title.
+    out property <length> end-inset: 11px;
+    out property <length> gap: 24px;
+    // Two groups are 7 px apart, with a line in the middle from edge to edge
+    // (MenuFlyoutSeparatorThemePadding): 4 px are the rows' own, `line-room`
+    // the rest, and the line is `line-y` down in that.
+    out property <length> line-room: 3px;
+    out property <length> line-y: 1px;
+    out property <bool> line-from-title: false;
+    out property <length> line-end: -4px;
+    // Entries show their icons.
+    out property <bool> icons: true;
+    // The row a menu points at stands on the popover's hover fill, under its
+    // own colors. A look that fills it with the accent gives the ink of what
+    // stands on it, as this one does in a contrast theme.
+    out property <bool> accent-highlight: WindowsContrast.on;
+    out property <color> highlight-ink: WindowsContrast.highlight-text;
+    // A title's weight, and the size and color of the key at a row's end
+    // (CaptionTextBlockStyle, TextFillColorSecondary) and of the arrow of an
+    // entry that opens a page.
+    out property <int> title-weight: 400;
+    out property <relative-font-size> key-size: TypeScale.caption;
+    out property <length> key-tracking: 0px;
+    out property <color> key-ink: AppTheme.secondary;
+    out property <color> chevron-ink: AppTheme.secondary;
+    // A right click's menu shows the keys too.
+    out property <bool> context-keys: true;
+    // It leaves out what can't be chosen now, but for the commands of text and
+    // Rename and Delete, which are expected there
+    // (https://learn.microsoft.com/windows/win32/uxguide/cmd-menus).
+    out property <bool> context-leaves-out: true;
+    out property <bool> context-keeps-rename: true;
+    // A checked entry has its check alone.
+    out property <bool> fills-checked: false;
+    out property <color> checked-ink: AppTheme.title;
+    // How strong an entry is that can't be chosen now (TextFillColorDisabled).
+    out property <float> off-strength: 0.36;
+    // Its icon and its key are then in the title's ink too.
+    out property <bool> off-in-one-ink: true;
+    // WinUI's menus have no color for an entry that destroys something.
+    out property <bool> red: false;
+    out property <bool> compact-red: false;
+    // An entry's own menu opens beside this one once the pointer has rested on
+    // it for as long as Windows says (MenuFlyoutSubItem).
+    out property <bool> second-beside: true;
+    out property <duration> second-after: WindowsMenus.second-after;
+    // The least room the contents of a floating card keep to its edges, where they
+    // aren't rows of their own.
+    out property <length> card-inset: 8px;
+    // The room a menu keeps to the window's sides, and to its top and bottom.
+    out property <length> edge-room-x: 0px;
+    out property <length> edge-room-y: 0px;
+    // A select's list and a time field's: the room beside the values, and above
+    // the first and under the last, inside the 1 px line
+    // (ComboBoxDropdownContentMargin, ComboBoxItem's margin), a value's height
+    // in a pointer layout, with 2 px above and under its face, and the most the
+    // list takes of the window, 15 values (ComboBoxPopupMaxNumberOfItems). A
+    // combo box opens its list over its field, with the chosen value right on
+    // it (ComboBox::GetNonPannablePopupLayout).
+    out property <length> list-side: 6px;
+    out property <length> list-ends: 5px;
+    out property <length> list-row-height: 35px;
+    out property <length> list-max-height: 535px;
+    out property <bool> list-over: true;
+}
+
+// A question in the middle of a dimmed window
+// (ui/components/confirmation-dialog.slint). Its card is the look's
+// DialogSurface, its words are QuestionWords and its answers QuestionAnswers.
+export global DialogMetrics {
+    // The room around its words and its answers, and what is between two parts.
+    // Over twice that, the answers keep `answers-gap` from the words. It is
+    // ContentDialogPadding, 24 px on every side inside the outline, both of
+    // the words and of the answers, which stand on a strip of their own with
+    // a line over it.
+    private property <length> outline: WindowsContrast.on ? 2px : 1px;
+    out property <length> top: 24px + root.outline;
+    out property <length> side: 24px + root.outline;
+    out property <length> bottom: 24px + root.outline;
+    out property <length> spacing: 8px;
+    out property <length> answers-gap: 32px + root.outline;
+    out property <length> min-height: 184px;
+    // The button for a step before the answers is as wide as its label.
+    out property <bool> action-fills: false;
+    // How tall that button is, and a form's own, in a row and in a stack.
+    out property <length> button-height: LayoutMetrics.medium-control-height;
+    out property <length> stacked-button-height: LayoutMetrics.medium-control-height;
+    // How much of a form's card is the strip its buttons stand on
+    // (ui/looks/windows/form-answers.slint): 24 px above and below them.
+    out property <length> form-foot: LayoutMetrics.medium-control-height + 48px;
+    // What a form stands on that fills a phone's page.
+    out property <color> page-ground <=> AppTheme.dialog-bg;
 }
 
 // What a control is in every view, where its face alone can't say it
@@ -606,9 +908,36 @@ export global ControlMetrics {
     // A button, an icon button and a select show keyboard focus with the
     // look's ring around them, which the control places.
     out property <bool> faces-draw-focus: false;
-    // The row a menu points at stands on the popover's hover fill, under its
-    // own colors. A look that fills it with the accent gives the ink of what
-    // stands on it.
-    out property <bool> accent-menu-highlight: false;
-    out property <color> menu-highlight-ink: #ffffff;
+    // In a contrast theme a window button the pointer is on stands on this
+    // color, with its glyph in the other.
+    out property <bool> contrast: WindowsContrast.on;
+    out property <color> contrast-fill: WindowsContrast.highlight;
+    out property <color> contrast-ink: WindowsContrast.highlight-text;
+    out property <color> contrast-disabled: WindowsContrast.gray-text;
+    // A field that can't be used has its text and its hint in
+    // TextFillColorDisabled (TextBox_themeresources.xaml).
+    out property <bool> inks-disabled: true;
+    out property <color> disabled-ink: WindowsContrast.on ? WindowsContrast.gray-text
+        : AppTheme.dark ? #ffffff5d : #0000005c;
+    out property <color> disabled-hint: root.disabled-ink;
+    // The outline of a dialog, twice as wide in a contrast theme
+    // (ContentDialogBorderWidth), as a flyout's is.
+    out property <length> dialog-line-width: WindowsContrast.on ? 2px : 1px;
+    // The pointer stays an arrow over what can be pressed, as Windows has it
+    // (https://learn.microsoft.com/windows/apps/develop/input/mouse-interactions#cursors).
+    // Links in mail and to web pages have the hand in every look.
+    out property <MouseCursor> press-cursor: MouseCursor.default;
+    // A button opens its menu with a click. Where the system shows the menus, a
+    // look may open it as the button goes down.
+    out property <bool> menus-on-press: false;
+    // A list ends at its pane's edge as it is, as in WinUI.
+    out property <bool> list-fades: false;
+    out property <bool> list-head-line: false;
+    // A phone's page has a line under its title.
+    out property <bool> header-line: true;
+    // The button a page's form ends with is as wide as its label, as a button of
+    // WinUI is, and starts where the form does. So do the ones that add a field.
+    out property <LayoutAlignment> form-answer: LayoutAlignment.start;
+    // How much room a scroll view's bar takes across (ScrollBarSize).
+    out property <length> scroll-bar-size: 12px;
 }

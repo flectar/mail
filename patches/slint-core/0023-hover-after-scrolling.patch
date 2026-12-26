@@ -1,0 +1,146 @@
+diff --git a/crates/i-slint-core/items/flickable.rs b/crates/i-slint-core/items/flickable.rs
+index ab1395f1b..5d136f343 100644
+--- a/crates/i-slint-core/items/flickable.rs
++++ b/crates/i-slint-core/items/flickable.rs
+@@ -45,7 +45,7 @@ use crate::lengths::{
+ use crate::once_box::OnceBox;
+ #[cfg(feature = "rtti")]
+ use crate::rtti::*;
+-use crate::window::WindowAdapter;
++use crate::window::{WindowAdapter, WindowInner};
+ use crate::{Callback, Coord, Property};
+ use alloc::boxed::Box;
+ use alloc::rc::{Rc, Weak};
+@@ -1587,6 +1587,9 @@ impl FlickableData {
+         if flicked {
+             (Flickable::FIELD_OFFSETS.flicked()).apply_pin(flick).call(&());
+         }
++        if matches!(event, MouseEvent::Wheel { .. }) {
++            WindowInner::from_pub(window_adapter.window()).content_scrolled(flick_rc);
++        }
+         result
+     }
+ }
+diff --git a/crates/i-slint-core/window.rs b/crates/i-slint-core/window.rs
+index e11b40bf8..772948b27 100644
+--- a/crates/i-slint-core/window.rs
++++ b/crates/i-slint-core/window.rs
+@@ -684,6 +684,16 @@ impl ImageOverlay {
+     }
+ }
+ 
++/// How often [`WindowInner::content_scrolled`] looks whether the content has come to rest.
++const SCROLL_REST_INTERVAL: core::time::Duration = core::time::Duration::from_millis(50);
++
++/// Where the content of a `Flickable` is.
++fn content_place(item: &ItemRc) -> Option<LogicalPoint> {
++    let flickable = item.downcast::<crate::items::Flickable>()?;
++    let flickable = flickable.as_pin_ref();
++    Some(LogicalPoint::from_lengths(flickable.content_x(), flickable.content_y()))
++}
++
+ /// Inner datastructure for the [`crate::api::Window`]
+ pub struct WindowInner {
+     window_adapter_weak: Weak<dyn WindowAdapter>,
+@@ -692,6 +702,13 @@ pub struct WindowInner {
+     strong_component_ref: RefCell<Option<(ItemTreeRc, crate::context::KeepAlive)>>,
+     mouse_input_state: Cell<MouseInputState>,
+     touch_state: RefCell<TouchState>,
++    /// The `Flickable` a wheel or touchpad scrolled last and where its content was when it was
++    /// last looked at, until it comes to rest.
++    scrolling: RefCell<Option<(ItemWeak, LogicalPoint)>>,
++    /// Looks after `scrolling`.
++    scrolling_timer: crate::timers::Timer,
++    /// Where the mouse has been since it scrolled, `None` once it is pressed or leaves.
++    scrolling_pointer: Cell<Option<LogicalPoint>>,
+     /// How the window adapter shows the current mouse cursor, `None` before the window asked.
+     mouse_cursor_handling: RefCell<Option<MouseCursorHandling>>,
+     /// The pointer position for the mouse cursor the renderer draws, `None` before the pointer
+@@ -777,6 +794,9 @@ impl WindowInner {
+             strong_component_ref: Default::default(),
+             mouse_input_state: Default::default(),
+             touch_state: Default::default(),
++            scrolling: Default::default(),
++            scrolling_timer: Default::default(),
++            scrolling_pointer: Default::default(),
+             mouse_cursor_handling: Default::default(),
+             software_cursor_position: Default::default(),
+             cursor_image_overlay: Default::default(),
+@@ -832,6 +852,8 @@ impl WindowInner {
+         self.mouse_input_state.replace(Default::default());
+         self.buttons_blocked_by_menu.set(0);
+         self.touch_state.replace(Default::default());
++        self.scrolling_timer.stop();
++        self.scrolling.take();
+         self.component.replace(ItemTreeRc::downgrade(component));
+         self.pinned_fields.window_properties_tracker.set_dirty(); // component changed, layout constraints for sure must be re-calculated
+         let window_adapter = self.window_adapter();
+@@ -950,6 +972,8 @@ impl WindowInner {
+             self.take_focus_item(&FocusEvent::FocusOut(FocusReason::TabNavigation));
+         }
+ 
++        self.track_scrolling_pointer(&event);
++
+         // handle multiple press release
+         event = self.click_state.check_repeat(event, self.context());
+ 
+@@ -1283,6 +1307,59 @@ impl WindowInner {
+         Some(MouseDispatchResult { drag_action, accepted })
+     }
+ 
++    /// Follows the mouse for [`Self::content_scrolled`].
++    fn track_scrolling_pointer(&self, event: &MouseEvent) {
++        match event {
++            MouseEvent::Wheel { position, .. } => self.scrolling_pointer.set(Some(*position)),
++            MouseEvent::Moved { position, .. } | MouseEvent::Released { position, .. }
++                if !event.is_from_touch() =>
++            {
++                if self.scrolling_pointer.get().is_some() {
++                    self.scrolling_pointer.set(Some(*position));
++                }
++            }
++            _ => self.scrolling_pointer.set(None),
++        }
++    }
++
++    /// Called when a wheel or touchpad scrolled `flickable`. Once its content is at rest, what is
++    /// under the pointer then learns of it, and what was before no longer has the hover. The
++    /// content may move for a while after the event, and rows of a list are only made afterwards.
++    pub(crate) fn content_scrolled(&self, flickable: &ItemRc) {
++        let Some(place) = content_place(flickable) else { return };
++        *self.scrolling.borrow_mut() = Some((flickable.downgrade(), place));
++        let window_adapter = self.window_adapter_weak.clone();
++        self.scrolling_timer.start_on(
++            self.context(),
++            crate::timers::TimerMode::Repeated,
++            SCROLL_REST_INTERVAL,
++            move || {
++                if let Some(window_adapter) = window_adapter.upgrade() {
++                    WindowInner::from_pub(window_adapter.window()).hover_after_scrolling();
++                }
++            },
++        );
++    }
++
++    fn hover_after_scrolling(&self) {
++        if let Some((flickable, last_place)) = self.scrolling.take()
++            && let Some(place) = flickable.upgrade().as_ref().and_then(content_place)
++            && place != last_place
++        {
++            *self.scrolling.borrow_mut() = Some((flickable, place));
++            return;
++        }
++        self.scrolling_timer.stop();
++        if let Some(position) = self.scrolling_pointer.take() {
++            self.process_mouse_input(MouseEvent::Moved {
++                position,
++                touch_finger_id: 0,
++                event_time: None,
++                history: Default::default(),
++            });
++        }
++    }
++
+     /// Dispatch a drag and drop event.
+     /// Returns the action negotiated with the accepting `DropArea`, or `None` when none accepted.
+     ///

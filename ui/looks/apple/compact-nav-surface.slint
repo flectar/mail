@@ -1,4 +1,4 @@
-import { ControlMetrics, MotionSettings } from "../../design-system.slint";
+import { ControlMetrics, LayoutMetrics, MotionSettings } from "../../design-system.slint";
 import { Apple } from "apple.slint";
 import { Glass } from "glass.slint";
 
@@ -24,7 +24,7 @@ export component CompactNavSurface inherits Rectangle {
     private property <length> gap: 10px;
     private property <length> rim: 4px;
     private property <length> capsule-height: ControlMetrics.floating-button-size;
-    private property <length> capsule-y: root.height - root.margin - root.capsule-height;
+    private property <length> capsule-y: LayoutMetrics.compact-navigation-height - root.margin - root.capsule-height;
     // The room the button takes at the end.
     private property <length> end: root.action-beside ? ControlMetrics.floating-button-size + root.gap : 0px;
     animate end { duration: 220ms; easing: ease-out; enabled: MotionSettings.movement; }

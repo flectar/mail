@@ -199,12 +199,18 @@ impl WinitSoftwareRenderer {
     #[cfg(target_os = "macos")]
     fn render_to_layer(
         &self,
+        window: &i_slint_core::api::Window,
         width: NonZeroU32,
         height: NonZeroU32,
     ) -> Result<Option<DrawOutcome>, PlatformError> {
         let mut layer = self.layer.borrow_mut();
         let Some(presenter) = layer.as_mut() else { return Ok(None) };
-        let error = match presenter.render(&self.renderer, width, height) {
+        let keeps_alpha = || {
+            i_slint_core::window::WindowInner::from_pub(window).window_item().is_some_and(|item| {
+                crate::winitwindowadapter::WinitWindowAdapter::wants_transparent(item.as_pin_ref())
+            })
+        };
+        let error = match presenter.render(&self.renderer, width, height, keeps_alpha) {
             Ok(true) => return Ok(Some(DrawOutcome::Success)),
             // The window server holds every surface, so the frame waits for the next redraw.
             Ok(false) => return Ok(Some(DrawOutcome::Skipped)),
@@ -238,7 +244,7 @@ impl super::WinitCompatibleRenderer for WinitSoftwareRenderer {
         }
 
         #[cfg(target_os = "macos")]
-        if let Some(outcome) = self.render_to_layer(width, height)? {
+        if let Some(outcome) = self.render_to_layer(window, width, height)? {
             return Ok(outcome);
         }
 
@@ -328,6 +334,20 @@ impl super::WinitCompatibleRenderer for WinitSoftwareRenderer {
         self.presents_alpha.get()
     }
 
+    // Softbuffer ignores the alpha.
+    #[cfg(all(target_os = "macos", feature = "renderer-software-transparency"))]
+    fn presentation_may_use_transparency(&self) -> bool {
+        self.layer.borrow().is_some()
+    }
+
+    #[cfg(all(target_os = "macos", feature = "renderer-software-transparency"))]
+    fn set_transparent(&self, transparent: bool) -> Result<(), PlatformError> {
+        if let Some(presenter) = self.layer.borrow_mut().as_mut() {
+            presenter.set_alpha(transparent);
+        }
+        Ok(())
+    }
+
     fn occluded(&self, occluded: bool) {
         // On X11 and Windows, the buffer is completely cleared when the window is hidden
         // and the buffer age doesn't respect that, so clean the partial rendering cache
@@ -359,6 +379,8 @@ impl super::WinitCompatibleRenderer for WinitSoftwareRenderer {
                     .window_item()
                     .is_some_and(|item| !item.as_pin_ref().background().is_opaque())
             });
+        #[cfg(all(target_os = "macos", feature = "renderer-software-transparency"))]
+        let translucent = window_attributes.transparent;
         let winit_window =
             active_event_loop.create_window(window_attributes).map_err(|winit_os_error| {
                 PlatformError::from(format!(
@@ -410,7 +432,10 @@ impl super::WinitCompatibleRenderer for WinitSoftwareRenderer {
         #[cfg(target_os = "macos")]
         if std::env::var_os("SLINT_SOFTWARE_CGIMAGE").is_none() {
             match iosurface::LayerPresenter::new(winit_window.clone()) {
-                Ok(presenter) => {
+                #[allow(unused_mut)]
+                Ok(mut presenter) => {
+                    #[cfg(feature = "renderer-software-transparency")]
+                    presenter.set_alpha(translucent);
                     *self.layer.borrow_mut() = Some(presenter);
                     return Ok(winit_window);
                 }
@@ -487,6 +512,8 @@ mod iosurface {
         surfaces: Vec<Surface>,
         /// A frame drawn while the window server held every surface, still to be presented.
         pending: bool,
+        /// Set in every pixel copied: the alpha of a frame whose own is ignored, or nothing.
+        opaque: u32,
     }
 
     struct Surface {
@@ -521,7 +548,19 @@ mod iosurface {
                 frame: Vec::new(),
                 surfaces: Vec::new(),
                 pending: false,
+                opaque: 0xff00_0000,
             })
+        }
+
+        /// Whether frames keep their alpha, so that the window shows through the pixels that
+        /// aren't opaque.
+        pub fn set_alpha(&mut self, alpha: bool) {
+            let opaque = if alpha { 0 } else { 0xff00_0000 };
+            if core::mem::replace(&mut self.opaque, opaque) != opaque {
+                for surface in &mut self.surfaces {
+                    surface.stale = vec![[0, 0, self.size.0, self.size.1]];
+                }
+            }
         }
 
         pub fn window(&self) -> &Arc<winit::window::Window> {
@@ -538,11 +577,15 @@ mod iosurface {
 
         /// Returns false when the frame waits for the next redraw, because the window server
         /// holds every surface.
+        ///
+        /// Asks `keeps_alpha` once the frame is drawn, because the parts of the window that a
+        /// frame creates can change the window's background.
         pub fn render(
             &mut self,
             renderer: &SoftwareRenderer,
             width: NonZeroU32,
             height: NonZeroU32,
+            keeps_alpha: impl FnOnce() -> bool,
         ) -> Result<bool, String> {
             let size = (width.get() as usize, height.get() as usize);
             if size != self.size {
@@ -555,6 +598,9 @@ mod iosurface {
                 renderer.set_repaint_buffer_type(RepaintBufferType::ReusedBuffer);
             }
             let region = renderer.render(&mut self.frame, size.0);
+            if cfg!(feature = "renderer-software-transparency") {
+                self.set_alpha(keeps_alpha());
+            }
             let damage = damage(region.iter(), size);
             if damage.is_empty() && !self.pending {
                 return Ok(true);
@@ -577,7 +623,7 @@ mod iosurface {
             };
             self.pending = false;
             let mut surface = self.surfaces.remove(index);
-            surface.copy_from(&self.frame, size)?;
+            surface.copy_from(&self.frame, size, self.opaque)?;
 
             self.window.pre_present_notify();
             // A change of the layer's contents or geometry fades in a quarter second by default.
@@ -628,11 +674,13 @@ mod iosurface {
             Ok(Self { surface, stale: vec![[0, 0, width, height]] })
         }
 
-        /// Copies what is stale from the frame, with the alpha that softbuffer also ignores set.
+        /// Copies what is stale from the frame, with `opaque` set in every pixel: the alpha that
+        /// softbuffer also ignores, unless the frame's own is kept.
         fn copy_from(
             &mut self,
             frame: &[SoftBufferPixel],
             (width, height): (usize, usize),
+            opaque: u32,
         ) -> Result<(), String> {
             let surface = &self.surface;
             let stride = surface.bytes_per_row() / core::mem::size_of::<SoftBufferPixel>();
@@ -657,7 +705,7 @@ mod iosurface {
                 for row in y..y + h {
                     let source = &frame[row * width + x..][..w];
                     for (target, pixel) in pixels[row * stride + x..][..w].iter_mut().zip(source) {
-                        *target = pixel.0 | 0xff00_0000;
+                        *target = pixel.0 | opaque;
                     }
                 }
             }

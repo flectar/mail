@@ -153,41 +153,11 @@ fn window_holds_lock(file: &File) -> bool {
 /// the Android shell's observability setup. Application stderr is not visible
 /// on device, so this is the only way to see the app's own logs.
 mod observability {
-    use std::io::{self, Write};
     use std::sync::Once;
-
-    #[derive(Default)]
-    struct HilogWriter(Vec<u8>);
-
-    impl Write for HilogWriter {
-        fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
-            self.0.extend_from_slice(bytes);
-            if self.0.contains(&b'\n') {
-                self.flush()?;
-            }
-            Ok(bytes.len())
-        }
-
-        fn flush(&mut self) -> io::Result<()> {
-            if self.0.is_empty() {
-                return Ok(());
-            }
-            let message = String::from_utf8_lossy(&self.0).replace('\0', "\u{FFFD}");
-            write_log(message.trim_end());
-            self.0.clear();
-            Ok(())
-        }
-    }
-
-    impl Drop for HilogWriter {
-        fn drop(&mut self) {
-            let _ = self.flush();
-        }
-    }
 
     fn write_log(message: &str) {
         let mut buffer = String::with_capacity(message.len() + 1);
-        buffer.push_str(message);
+        buffer.push_str(&message.replace('\0', "\u{FFFD}"));
         buffer.push('\0');
         // SAFETY: static NUL-terminated format string + matching `%{public}s`
         // argument (LOG_APP, LOG_INFO, domain 0xD00D).
@@ -206,29 +176,18 @@ mod observability {
     pub(super) fn install() {
         static INSTALL: Once = Once::new();
         INSTALL.call_once(|| {
-            use tracing_subscriber::{
-                filter::Targets, layer::SubscriberExt, util::SubscriberInitExt,
-            };
-            // rmcp logs three lines at INFO for every request an AI agent's
-            // app makes.
-            let levels = Targets::new()
-                .with_default(tracing::Level::INFO)
-                .with_target("rmcp", tracing::Level::WARN);
-            let _ = tracing_subscriber::fmt()
-                .with_ansi(false)
-                .with_max_level(tracing::Level::INFO)
-                .with_writer(HilogWriter::default)
-                .finish()
-                .with(levels)
-                .try_init();
             // Panics in the cdylib would otherwise kill the process silently
             // (application stderr is not visible on device): route them to
             // hilog so a crash leaves a trace we can read afterwards.
             let previous = std::panic::take_hook();
             std::panic::set_hook(Box::new(move |info| {
-                write_log(&format!("PANIC: {info}"));
-                previous(info);
+                write_log(&format!("PANIC: {}", flectar_mail::said_of_panic(info)));
+                // This one writes all of the panic to stderr.
+                if cfg!(debug_assertions) {
+                    previous(info);
+                }
             }));
+            flectar_mail::log_to_system(write_log);
         });
     }
 }
@@ -488,11 +447,8 @@ fn run_mail() -> std::result::Result<(), Box<dyn std::error::Error + Send + Sync
     // Application stderr is not reliably visible on device; route panics to
     // hilog so first-boot crashes are diagnosable.
     std::panic::set_hook(Box::new(|info| {
-        let location = info
-            .location()
-            .map(|l| format!("{}:{}", l.file(), l.line()))
-            .unwrap_or_else(|| "unknown location".into());
-        slint_ohos_backend::ohos_error!("mail: panic at {location}: {info}");
+        let said = flectar_mail::said_of_panic(info);
+        slint_ohos_backend::ohos_error!("mail: panic: {said}");
     }));
 
     configure_native_libraries()?;
@@ -513,6 +469,18 @@ fn run_mail() -> std::result::Result<(), Box<dyn std::error::Error + Send + Sync
         });
     }
     flectar_mail::platform::configure_installed_fonts(device::lists_installed_fonts());
+    flectar_mail::platform::configure_magnifier(flectar_mail::platform::MagnifierBridge {
+        show: Box::new(|x_px, y_px| {
+            if let Err(error) = bridge::show_magnifier(true, x_px, y_px) {
+                tracing::warn!(%error, "could not move the text magnifier");
+            }
+        }),
+        dismiss: Box::new(|| {
+            if let Err(error) = bridge::show_magnifier(false, 0.0, 0.0) {
+                tracing::warn!(%error, "could not dismiss the text magnifier");
+            }
+        }),
+    });
     flectar_mail::platform::configure_spelling(cache.join("spelling"), internal.join("spelling"));
     // The window asks the system to stop a running WorkScheduler check before
     // loading the page, and its lock stops the check too. Wait for the check's
@@ -587,7 +555,9 @@ fn run_mail() -> std::result::Result<(), Box<dyn std::error::Error + Send + Sync
     // Whether the network is metered, for Pause downloads in Settings.
     metered::install();
     slint_ohos_backend::ohos_info!("mail: entering flectar_mail::run");
-    let result = flectar_mail::run(platform).map_err(|err| err.to_string());
+    let result = flectar_mail::run(platform)
+        .inspect_err(|error| tracing::error!(%error, "the app ended with an error"))
+        .map_err(|err| err.to_string());
     flectar_mail::window_ended();
     drop(store_lock);
     drop(window_lock);

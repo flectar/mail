@@ -133,6 +133,7 @@ impl ImageLayerKind {
 #[derive(Clone, Copy, Debug)]
 pub enum ImageType {
     Image,
+    Content,
     Background(usize),
     Mask(usize),
 }

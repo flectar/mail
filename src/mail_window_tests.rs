@@ -8,11 +8,36 @@ use slint::platform::{
     Platform, WindowAdapter,
     software_renderer::{MinimalSoftwareWindow, RepaintBufferType},
 };
+use std::sync::mpsc;
 
-struct Headless(Rc<MinimalSoftwareWindow>);
+pub(crate) struct Headless(pub(crate) Rc<MinimalSoftwareWindow>);
 impl Platform for Headless {
     fn create_window_adapter(&self) -> Result<Rc<dyn WindowAdapter>, slint::PlatformError> {
         Ok(self.0.clone())
+    }
+}
+
+pub(crate) type Event = Box<dyn FnOnce() + Send>;
+
+/// Hands what comes back to the window's thread to the test.
+pub(crate) struct Events(pub(crate) mpsc::Sender<Event>);
+impl slint::platform::EventLoopProxy for Events {
+    fn quit_event_loop(&self) -> Result<(), slint::EventLoopError> {
+        Ok(())
+    }
+    fn invoke_from_event_loop(&self, event: Event) -> Result<(), slint::EventLoopError> {
+        let sent = self.0.send(event);
+        sent.map_err(|_| slint::EventLoopError::EventLoopTerminated)
+    }
+}
+
+pub(crate) struct WithEvents(pub(crate) Headless, pub(crate) mpsc::Sender<Event>);
+impl Platform for WithEvents {
+    fn create_window_adapter(&self) -> Result<Rc<dyn WindowAdapter>, slint::PlatformError> {
+        self.0.create_window_adapter()
+    }
+    fn new_event_loop_proxy(&self) -> Option<Box<dyn slint::platform::EventLoopProxy>> {
+        Some(Box::new(Events(self.1.clone())))
     }
 }
 
@@ -1246,28 +1271,6 @@ fn a_reply_quotes_the_chosen_message() {
 /// unchecked nor mail that arrives before the action (#710).
 #[test]
 fn select_all_takes_in_the_rows_the_list_has_not_loaded() {
-    use std::sync::mpsc;
-    type Event = Box<dyn FnOnce() + Send>;
-    /// Hands what comes back to the window's thread to the test.
-    struct Events(mpsc::Sender<Event>);
-    impl slint::platform::EventLoopProxy for Events {
-        fn quit_event_loop(&self) -> Result<(), slint::EventLoopError> {
-            Ok(())
-        }
-        fn invoke_from_event_loop(&self, event: Event) -> Result<(), slint::EventLoopError> {
-            let sent = self.0.send(event);
-            sent.map_err(|_| slint::EventLoopError::EventLoopTerminated)
-        }
-    }
-    struct WithEvents(Headless, mpsc::Sender<Event>);
-    impl Platform for WithEvents {
-        fn create_window_adapter(&self) -> Result<Rc<dyn WindowAdapter>, slint::PlatformError> {
-            self.0.create_window_adapter()
-        }
-        fn new_event_loop_proxy(&self) -> Option<Box<dyn slint::platform::EventLoopProxy>> {
-            Some(Box::new(Events(self.1.clone())))
-        }
-    }
     let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
     let (events, waiting) = mpsc::channel();
     slint::platform::set_platform(Box::new(WithEvents(Headless(window), events))).unwrap();
@@ -1398,4 +1401,243 @@ fn select_all_takes_in_the_rows_the_list_has_not_loaded() {
     assert_eq!(notice.get_message().key, "Working…");
     crate::undo::worked();
     assert!(!notice.get_shown());
+}
+
+/// The question before a block, the notices after it and the list in Settings
+/// show an address as the open message does. What is blocked and unblocked is
+/// the address itself.
+#[test]
+fn a_blocked_address_shows_as_in_the_open_message() {
+    use i_slint_core::accessibility::{AccessibilityAction, AccessibleStringProperty};
+    use i_slint_core::item_tree::ItemRc;
+    use i_slint_core::window::WindowInner;
+    use std::ops::ControlFlow;
+    const ADDRESS: &str = "help@\u{430}\u{440}\u{440}\u{4cf}\u{435}.com";
+    const SHOWN: &str = "help@xn--80ak6aa92e.com";
+    let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
+    let (events, waiting) = mpsc::channel();
+    let platform = WithEvents(Headless(window.clone()), events);
+    slint::platform::set_platform(Box::new(platform)).unwrap();
+    let app = AppWindow::new().unwrap();
+    app.window().set_size(slint::PhysicalSize::new(1320, 800));
+    app.set_startup_ready(true);
+    app.set_startup_hydrated(true);
+    // Without an account the window shows the welcome screen, not Settings.
+    let account = AccountRow {
+        id: 1,
+        email: "fixture@example.test".into(),
+        ..Default::default()
+    };
+    app.set_connected_accounts(ModelRc::new(VecModel::from(vec![account])));
+    app.set_active_view("mail".into());
+    app.global::<MotionSettings>().set_enabled(false);
+    let runtime = one_thread();
+    let dir = tempfile::tempdir().unwrap();
+    let core = runtime
+        .block_on(CoreMailSource::start(
+            flectar_mail_core::config::Paths::for_tests(dir.path()),
+            Arc::new(DevelopmentFileCredentialStore::new(
+                dir.path().join("credentials.json"),
+            )),
+            Arc::new(flectar_mail_core::oauth::redirect::LoopbackRedirectBroker::default()),
+        ))
+        .unwrap();
+    let (favicons, _) = bounded_ui_channel();
+    let (avatars, _) = bounded_ui_channel();
+    let mut state = InboxState::empty(
+        None,
+        UiSender::new(favicons, UiWake::new(app.as_weak(), |_| {})),
+        None,
+        UiSender::new(avatars, UiWake::new(app.as_weak(), |_| {})),
+        false,
+        false,
+        WarmStartCacheWriter::spawn(runtime.handle(), dir.path().join("warm.json")),
+    );
+    state.core = Some(core.clone());
+    state.using_core = true;
+    let state = Rc::new(RefCell::new(state));
+    crate::undo::install(&app, &state, runtime.handle(), ExternalUrlOpener::default());
+    crate::block_sender::install(&app, &state, runtime.handle());
+    app.show().unwrap();
+    // Lets the runtime work and runs what it hands back, until `done`.
+    let until = |done: &dyn Fn() -> bool| {
+        for _ in 0..1_000 {
+            runtime.block_on(async { tokio::time::sleep(Duration::from_millis(5)).await });
+            while let Ok(event) = waiting.try_recv() {
+                event();
+            }
+            if done() {
+                return;
+            }
+        }
+        panic!("it never got there");
+    };
+    let labelled = |label: &str| {
+        for _ in 0..3 {
+            slint::platform::update_timers_and_animations();
+            window.request_redraw();
+            window.draw_if_needed(|renderer| {
+                let mut pixels = vec![slint::Rgb8Pixel::default(); 1320 * 800];
+                renderer.render(&mut pixels, 1320);
+            });
+        }
+        let root = ItemRc::new_root(WindowInner::from_pub(app.window()).component());
+        root.visit_descendants(|item| {
+            let found = item.accessible_string_property(AccessibleStringProperty::Label);
+            if found.as_deref() == Some(label) {
+                ControlFlow::Break(item.clone())
+            } else {
+                ControlFlow::Continue(())
+            }
+        })
+    };
+    let blocked = || runtime.block_on(core.blocked_addresses()).unwrap();
+    let notice = app.global::<Notice>();
+    let told = || {
+        let message = notice.get_message();
+        (message.key.to_string(), message.argument.to_string())
+    };
+
+    // The open message is from this address, with no name.
+    app.global::<ReaderUi>()
+        .set_selected_address(ADDRESS.into());
+    let ui = app.global::<BlockSender>();
+    ui.set_available(true);
+    ui.invoke_start();
+    until(&|| ui.get_stage() == "confirm");
+    assert!(labelled(&format!("Future mail from {SHOWN} will go to Spam.")).is_some());
+    assert!(labelled(&format!("Block {SHOWN}?")).is_some());
+    ui.invoke_confirm();
+    until(&|| notice.get_shown());
+    assert_eq!(told(), ("Blocked {}.".to_owned(), SHOWN.to_owned()));
+    assert_eq!(blocked(), [ADDRESS]);
+
+    // Its menu takes the block back.
+    until(&|| ui.get_blocked());
+    ui.invoke_start();
+    until(&|| told().0 == "Unblocked {}.");
+    assert_eq!(told().1, SHOWN);
+    assert!(blocked().is_empty());
+
+    // And so does Settings, which lists it.
+    until(&|| !ui.get_blocked());
+    ui.invoke_start();
+    until(&|| ui.get_stage() == "confirm");
+    ui.invoke_confirm();
+    until(&|| ui.get_addresses().row_count() == 1);
+    app.set_settings_tab("Contacts".into());
+    app.set_active_view("settings".into());
+    assert!(labelled(SHOWN).is_some());
+    labelled(&format!("Unblock {SHOWN}"))
+        .expect("the address in Settings")
+        .accessible_action(&AccessibilityAction::Default);
+    until(&|| ui.get_addresses().row_count() == 0);
+    assert!(blocked().is_empty());
+}
+
+/// The people suggested for a message and for an event show their addresses
+/// as the open message does. Choosing one adds the address itself.
+#[test]
+fn a_suggested_address_shows_as_in_the_open_message() {
+    use flectar_mail_core::models::Address;
+    const DOMAIN: &str = "\u{430}\u{440}\u{440}\u{4cf}\u{435}.com";
+    let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
+    let (events, waiting) = mpsc::channel();
+    slint::platform::set_platform(Box::new(WithEvents(Headless(window), events))).unwrap();
+    let app = AppWindow::new().unwrap();
+    let runtime = one_thread();
+    let dir = tempfile::tempdir().unwrap();
+    let core = runtime
+        .block_on(CoreMailSource::start(
+            flectar_mail_core::config::Paths::for_tests(dir.path()),
+            Arc::new(DevelopmentFileCredentialStore::new(
+                dir.path().join("credentials.json"),
+            )),
+            Arc::new(flectar_mail_core::oauth::redirect::LoopbackRedirectBroker::default()),
+        ))
+        .unwrap();
+    seed_inbox(&runtime, &core, 1);
+    // One has a name, and the other's is the address again.
+    let people = [
+        Address {
+            name: Some("Ann".to_owned()),
+            email: format!("ann@{DOMAIN}"),
+        },
+        Address {
+            name: Some(format!("anna@{DOMAIN}")),
+            email: format!("anna@{DOMAIN}"),
+        },
+    ];
+    runtime
+        .block_on(core.file_core().db.write(move |conn| {
+            for (person, sent) in people.iter().zip([true, false]) {
+                flectar_mail_core::db::repo::contacts::harvest(conn, 1, person, sent, 100)?;
+            }
+            Ok(())
+        }))
+        .unwrap();
+    let (favicons, _) = bounded_ui_channel();
+    let (avatars, _) = bounded_ui_channel();
+    let mut state = InboxState::empty(
+        None,
+        UiSender::new(favicons, UiWake::new(app.as_weak(), |_| {})),
+        None,
+        UiSender::new(avatars, UiWake::new(app.as_weak(), |_| {})),
+        false,
+        false,
+        WarmStartCacheWriter::spawn(runtime.handle(), dir.path().join("warm.json")),
+    );
+    let accounts = runtime.block_on(core.file_core().list_accounts());
+    state.connected_accounts = accounts.unwrap();
+    state.core = Some(core);
+    state.using_core = true;
+    let state = Rc::new(RefCell::new(state));
+    let _composers = crate::composer::install(
+        &app,
+        &state,
+        runtime.handle(),
+        crate::documents::default_provider(),
+        dir.path().into(),
+        false,
+    );
+    let today = chrono::NaiveDate::from_ymd_opt(2026, 12, 10).unwrap();
+    let calendar = Rc::new(RefCell::new(LocalCalendarState::new(today)));
+    crate::event_from_message::install(&app, &state, &calendar, runtime.handle());
+    // The rows once there are two, each with its name and address.
+    let suggested = |rows: &dyn Fn() -> ModelRc<ComposeContact>| {
+        for _ in 0..1_000 {
+            runtime.block_on(async { tokio::time::sleep(Duration::from_millis(5)).await });
+            while let Ok(event) = waiting.try_recv() {
+                event();
+            }
+            if rows().row_count() == 2 {
+                let shown = |row: ComposeContact| (row.name.to_string(), row.email.to_string());
+                return rows().iter().map(shown).collect::<Vec<_>>();
+            }
+        }
+        panic!("nobody was suggested");
+    };
+    let shown = [
+        ("Ann".to_owned(), "ann@xn--80ak6aa92e.com".to_owned()),
+        (
+            "anna@xn--80ak6aa92e.com".to_owned(),
+            "anna@xn--80ak6aa92e.com".to_owned(),
+        ),
+    ];
+    let chosen = format!("Ann <ann@{DOMAIN}>, ");
+
+    // Under To, Cc and Bcc.
+    app.invoke_open_compose("".into());
+    let composer = app.global::<ComposerUi>();
+    composer.invoke_search_contacts("ann".into(), composer.get_account_id(), true);
+    assert_eq!(suggested(&|| composer.get_contact_suggestions()), shown);
+    assert_eq!(composer.invoke_select_contact(0, "ann".into()), chosen);
+
+    // For an event's guests.
+    let form = app.global::<CalendarEditorForm>();
+    form.set_attendees("ann".into());
+    form.invoke_attendees_edited("ann".into());
+    assert_eq!(suggested(&|| form.get_attendee_suggestions()), shown);
+    form.invoke_select_attendee(0);
+    assert_eq!(form.get_attendees(), chosen);
 }

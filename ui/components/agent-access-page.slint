@@ -348,8 +348,8 @@ export component AgentAccessPage inherits VerticalLayout {
                         read-only: true;
                         single-line: false;
                         wrap: word-wrap;
-                        selection-background-color: AppTheme.accent;
-                        selection-foreground-color: white;
+                        selection-background-color: AppTheme.text-selection;
+                        selection-foreground-color: AppTheme.on-text-selection;
                         accessible-label: AgentAccess.local-http
                             ? @tr("Address for MCP apps")
                             : @tr("Setup for the chosen app");

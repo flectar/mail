@@ -1,11 +1,14 @@
 import { EmailLink, EmailRow, EmailTile, EmailReader, MailboxRole, MailProfileRow, SidebarRow, MailLabelRow, MailListEntry, MessageDetails, ThreadMessageRow } from "../models.slint";
 import { LayoutMetrics, MotionSettings, TabStripMetrics } from "../design-system.slint";
+import { InputShield } from "../components/input-shield.slint";
 import { MailSidebar } from "../components/sidebar.slint";
-import { WorkspacePaneResizeHandle } from "../components/workspace-layout.slint";
+import { DrawerMetrics, WorkspacePaneResizeHandle } from "../components/workspace-layout.slint";
+import { WindowChrome } from "../window-chrome.slint";
 import { MailListPane } from "mail-list-pane.slint";
 import { BoundReadingPane, ReaderUi } from "../reader-ui.slint";
 import { TabsUi } from "../components/workspace-navigation.slint";
-import { Shortcuts } from "../shortcuts.slint";
+import { MenuCommands, Shortcuts } from "../shortcuts.slint";
+import { MailLimitsUi } from "../mail-limits.slint";
 import { Notice } from "../notice.slint";
 import { LocalMailUi } from "../local-mail.slint";
 import { MovePickerUi } from "../dialogs/move-dialog.slint";
@@ -98,10 +101,11 @@ export component MailView inherits FocusScope {
     // while one is open.
     out property <DialogArea> dialog-area: {
         open: reading-pane.dialog-open && reading-pane.visible,
+        form: true,
         x: reading-pane.absolute-position.x,
         y: reading-pane.absolute-position.y,
         width: reading-pane.width,
-        height: reading-pane.height,
+        height: reading-pane.height - WindowChrome.keyboard-inset,
     };
     // The list's offset, saved with the tab when it is left.
     private property <length> list-scroll-offset: -list-pane.scroll-y;
@@ -212,12 +216,20 @@ export component MailView inherits FocusScope {
         if root.has_selected { reading-pane.focus-content(); }
     }
 
-    // The list follows the layout behind a message as well.
-    function follow-layout() {
-        list-pane.follow-layout();
+    // The page that shows takes the keys.
+    function focus-page() {
         if root.single-pane && root.compact-page == "message" { root.focus-reader(); }
         else { root.focus-list(false); }
     }
+
+    // The list follows the layout behind a message as well.
+    function follow-layout() {
+        list-pane.follow-layout();
+        root.focus-page();
+    }
+
+    private property <int> keys-back: Notice.keys-back;
+    changed keys-back => { root.focus-page(); }
 
     // A single pane shows the message instead of the list.
     function show-message-page() {
@@ -282,6 +294,18 @@ export component MailView inherits FocusScope {
         enabled: Shortcuts.on(shortcut);
         activated => { root.focus-search(); }
     }
+    private property <int> menu-asked: MenuCommands.asked;
+    changed menu-asked => {
+        if MenuCommands.command == "search" {
+            root.focus-search();
+        } else if MenuCommands.command == "message" {
+            list-pane.act(MenuCommands.argument);
+        }
+    }
+    // The row that the ring is around. Without one the menu bar's commands have
+    // no message, as nothing shows which one they would take.
+    private property <int> cursor-row: list-pane.keyboard-focus-visible ? list-pane.keyboard-email-id : -1;
+    changed cursor-row => { MenuCommands.cursor-row = root.cursor-row; }
     for shortcut in Shortcuts.switch-pane : KeyBinding {
         keys: shortcut.keys;
         enabled: Shortcuts.on(shortcut);
@@ -303,6 +327,7 @@ export component MailView inherits FocusScope {
         TabsUi.list-offset = root.list-scroll-offset;
         TabsUi.list-near-end = root.list-near-end;
         root.follow-layout();
+        MenuCommands.cursor-row = root.cursor-row;
     }
     changed compact-page => {
         // Back at the list, its bars show again.
@@ -319,7 +344,7 @@ export component MailView inherits FocusScope {
     capture-key-pressed(event) => {
         if event.modifiers.control || event.modifiers.meta || event.modifiers.alt { return reject; }
         if event.text == Key.Escape && root.single-pane && root.compact-page == "message"
-            && !EmailReader.find-open && !ReaderUi.has_selection && !EmailReader.caret-mode {
+            && !EmailReader.find-open && !ReaderUi.has_selection && !EmailReader.caret-mode && !reading-pane.dialog-open {
             root.compact-page = "list";
             root.close_preview();
             return accept;
@@ -456,7 +481,7 @@ export component MailView inherits FocusScope {
                 compact: root.compact;
                 single-pane-navigation: root.compact;
                 preview-on-navigation: !root.single-pane;
-                navigation-height: root.single-pane ? root.navigation-height : 0px;
+                navigation-height: root.navigation-height;
                 navigation-cover: root.single-pane ? root.navigation-cover : 0px;
                 show-avatars: root.show-avatars;
                 dense: root.single-pane && !root.compact;
@@ -466,7 +491,6 @@ export component MailView inherits FocusScope {
                 selected_scope: root.selected_scope;
                 scope_title: root.selected_scope_title;
                 scope_role: root.selected_scope_role;
-                trash_view: root.trash_view;
                 search_query <=> root.search_query;
                 search_filter: root.search_filter;
                 oldest_first: root.mail_oldest_first;
@@ -568,6 +592,8 @@ export component MailView inherits FocusScope {
                 previous-email-id: root.previous-email-id;
                 next-email-id: root.next-email-id;
                 trash_view: root.trash_view;
+                // While mail is checked, Delete is for that.
+                delete-limits: root.selection-count > 0 ? MailLimitsUi.checked : MailLimitsUi.selected;
                 request_empty_trash => { root.request_empty_trash(-1); }
                 accent: root.accent;
                 accent-soft: root.accent-soft;
@@ -610,7 +636,7 @@ export component MailView inherits FocusScope {
                 background: #00000055;
                 opacity: root.folders-open ? 1 : 0;
                 animate opacity { duration: 180ms; easing: ease-out; enabled: MotionSettings.enabled; }
-                TouchArea {
+                InputShield {
                     enabled: root.folders-open;
                     accessible-role: button;
                     accessible-label: @tr("Close folders");
@@ -623,7 +649,7 @@ export component MailView inherits FocusScope {
                 visible: root.folders-open || self.x > -self.width - 11px;
                 x: root.folders-open ? 0px : -self.width - 12px;
                 y: 0px;
-                width: min(300px, parent.width - 48px);
+                width: DrawerMetrics.mail(parent.width);
                 height: parent.height;
                 z: 101;
                 opacity: root.folders-open ? 1 : 0.92;

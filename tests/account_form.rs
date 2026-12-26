@@ -1,19 +1,23 @@
 //! The mail account form shows what it will submit: values reset or filled in
 //! after the user typed reach the fields, and closing Settings closes the form.
 
-use flectar_mail::AppWindow;
+use flectar_mail::{AppWindow, LocalMailUi, NewSenderName};
 use i_slint_core::accessibility::{
     AccessibilityAction, AccessibleStringProperty, SupportedAccessibilityAction,
 };
 use i_slint_core::item_tree::{ItemRc, ParentItemTraversalMode};
-use i_slint_core::items::Clip;
+use i_slint_core::items::{AccessibleRole, Clip};
 use i_slint_core::window::WindowInner;
 use slint::ComponentHandle;
 use slint::platform::{
     Platform, WindowAdapter,
     software_renderer::{MinimalSoftwareWindow, RepaintBufferType},
 };
-use std::{cell::RefCell, ops::ControlFlow, rc::Rc};
+use std::{
+    cell::{Cell, RefCell},
+    ops::ControlFlow,
+    rc::Rc,
+};
 
 slint::slint! {
     #[edition = "1.19"]
@@ -109,6 +113,11 @@ slint::slint! {
                 smtp_port: "465",
                 incoming_login: "automatic",
                 smtp_login: "automatic",
+            }, {
+                id: 9,
+                email: "someone.with.a.long.name@example.com",
+                provider: "generic",
+                mail_protocol: "imap",
             }];
             add_password_account(protocol, email, username, password, jmap-url, incoming-host, incoming-port, smtp-host, smtp-port) => {
                 root.connect(email, password);
@@ -473,4 +482,127 @@ fn an_edit_keeps_the_accounts_address() {
         address(ui.window(), AccessibleStringProperty::Enabled),
         "false"
     );
+}
+
+/// On a phone an address too long for the form's title leaves the button that
+/// closes the form where it is.
+#[test]
+fn a_long_address_leaves_the_close_button_in_the_card() {
+    slint::platform::set_platform(Box::new(Headless)).unwrap();
+    let ui = EditAccountHarness::new().unwrap();
+    ui.window().set_size(slint::PhysicalSize::new(360, 780));
+    ui.set_compact(true);
+    ui.show().unwrap();
+    let close = |account| {
+        ui.set_edit_account(account);
+        slint::platform::update_timers_and_animations();
+        let form = shown(
+            ui.window(),
+            AccessibleStringProperty::Label,
+            "Edit mail account",
+        );
+        let button = form
+            .visit_descendants(|item| {
+                if item.accessible_role() == AccessibleRole::Button
+                    && item
+                        .accessible_string_property(AccessibleStringProperty::Label)
+                        .as_deref()
+                        == Some("Close")
+                {
+                    ControlFlow::Break(item.clone())
+                } else {
+                    ControlFlow::Continue(())
+                }
+            })
+            .expect("the form has a button that closes it");
+        button.map_to_window(button.geometry().origin).x + button.geometry().size.width
+    };
+    let right = close(7);
+    // The card keeps 12 px to the window's sides.
+    assert!(right < 348.0, "the button ends at {right}");
+    assert_eq!(close(9), right);
+}
+
+/// The forms for a new account, in Settings and on the welcome screen, ask for
+/// the name its mail goes out with, and look up the one to start with (#1483).
+/// A JMAP server gives the name itself.
+#[test]
+fn a_new_account_asks_for_its_sender_name() {
+    const TOO_LONG: &str = "This name is too long.";
+    // The field, also while it's scrolled out of view.
+    fn name_field(window: &slint::Window) -> Option<ItemRc> {
+        let inner = WindowInner::from_pub(window);
+        ItemRc::new_root(inner.component()).visit_descendants(|item| {
+            let label = item.accessible_string_property(AccessibleStringProperty::Label);
+            if item.accessible_role() == AccessibleRole::TextInput
+                && label.as_deref() == Some("Sender name")
+            {
+                ControlFlow::Break(item.clone())
+            } else {
+                ControlFlow::Continue(())
+            }
+        })
+    }
+    slint::platform::set_platform(Box::new(Headless)).unwrap();
+    for (settings, open) in [
+        (true, "Add mail account"),
+        (false, "Connect another provider"),
+    ] {
+        let app = AppWindow::new().unwrap();
+        // Too low for the whole form, which scrolls to the name then.
+        app.window().set_size(slint::PhysicalSize::new(1320, 420));
+        app.set_startup_ready(true);
+        if settings {
+            // With mail there is no welcome screen.
+            app.global::<LocalMailUi>().set_account_id(1);
+            app.set_settings_tab("Accounts".into());
+            app.invoke_open_settings();
+        }
+        app.show().unwrap();
+        slint::platform::update_timers_and_animations();
+        let form = app.global::<NewSenderName>();
+        let asked = Rc::new(Cell::new(0));
+        let ask = asked.clone();
+        form.on_look_up(move || ask.set(ask.get() + 1));
+        form.set_name("left over".into());
+        form.set_edited(true);
+
+        press(app.window(), open);
+        slint::platform::update_timers_and_animations();
+        assert_eq!(asked.get(), 1, "{open}");
+        assert_eq!((form.get_name().as_str(), form.get_edited()), ("", false));
+        form.set_name("Alex Rivera".into());
+        let name = name_field(app.window()).unwrap();
+        let shown = name.accessible_string_property(AccessibleStringProperty::Value);
+        assert_eq!(shown.as_deref(), Some("Alex Rivera"), "{open}");
+
+        form.set_error(TOO_LONG.into());
+        form.set_refusals(1);
+        slint::platform::update_timers_and_animations();
+        assert!(shows_label(app.window(), TOO_LONG), "{open}");
+        let middle = name.map_to_window(name.geometry().center()).y;
+        assert!((20.0..400.0).contains(&middle), "{open}: {middle}");
+        name.accessible_action(&AccessibilityAction::SetValue("Alex".into()));
+        assert_eq!(
+            (form.get_name().as_str(), form.get_edited()),
+            ("Alex", true)
+        );
+        assert!(!shows_label(app.window(), TOO_LONG), "{open}");
+
+        press(app.window(), "JMAP");
+        slint::platform::update_timers_and_animations();
+        assert!(name_field(app.window()).is_none(), "{open}");
+        press(app.window(), "POP3");
+        slint::platform::update_timers_and_animations();
+        assert!(name_field(app.window()).is_some(), "{open}");
+    }
+
+    // An account that is there already keeps its name, which Settings edits.
+    let ui = EditAccountHarness::new().unwrap();
+    ui.window().set_size(slint::PhysicalSize::new(1320, 800));
+    ui.show().unwrap();
+    ui.set_edit_account(7);
+    slint::platform::update_timers_and_animations();
+    assert!(shows_label(ui.window(), "SMTP server"));
+    assert!(name_field(ui.window()).is_none());
 }

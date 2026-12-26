@@ -40,7 +40,7 @@ export component AccountDiscoveryNotice inherits VerticalLayout {
             : !AccountDiscovery.trusted ? @tr("These settings for {} came over an unencrypted connection and could have been changed on the way. Check the server names before connecting.", AccountDiscovery.domain)
             : AccountDiscovery.source == "database" ? @tr("Server settings for {} are filled in from the public provider database. Check them before connecting.", AccountDiscovery.domain)
             : @tr("Server settings are filled in from {}'s own configuration.", AccountDiscovery.domain);
-        color: AccountDiscovery.state == "found" && !AccountDiscovery.trusted ? AppTheme.destructive : root.text-color;
+        color: AccountDiscovery.state == "found" && !AccountDiscovery.trusted ? AppTheme.destructive-text : root.text-color;
         font-size: TypeScale.caption;
         wrap: word-wrap;
     }
@@ -112,7 +112,7 @@ export component DavLookupNotice inherits VerticalLayout {
             : DavLookup.source == "dns" ? @tr("The server address is filled in from {}'s DNS records.", DavLookup.domain)
             : DavLookup.source == "website" ? @tr("The server address is filled in from {}'s website.", DavLookup.domain)
             : @tr("The server address is filled in from {}'s own configuration.", DavLookup.domain);
-        color: DavLookup.state == "found" && !DavLookup.trusted ? AppTheme.destructive : root.text-color;
+        color: DavLookup.state == "found" && !DavLookup.trusted ? AppTheme.destructive-text : root.text-color;
         font-size: TypeScale.caption;
         wrap: word-wrap;
     }

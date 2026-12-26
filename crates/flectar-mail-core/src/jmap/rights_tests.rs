@@ -361,6 +361,13 @@ async fn a_change_that_does_not_go_through_is_taken_back() {
                 refuse_updates: true,
                 ..MockJmap::default()
             },
+            MAX_REFUSALS,
+        ),
+        (
+            MockJmap {
+                updates_too_fast: true,
+                ..MockJmap::default()
+            },
             crate::queue::MAX_ATTEMPTS,
         ),
     ] {
@@ -406,14 +413,14 @@ async fn a_change_that_meets_another_goes_through_the_next_time() {
     mock.task.abort();
 }
 
-/// Saving a draft replaces its Email, so one the server doesn't take is no
-/// longer there at all.
+/// Saving a draft adds its new version before the one there goes, so that one
+/// stays when the server doesn't take the new one (#1493).
 #[tokio::test]
-async fn a_draft_the_server_does_not_take_stays_on_this_device() {
+async fn a_draft_the_server_does_not_take_stays_as_it_was() {
     let (_dir, ctx, config, mock, draft) = with_draft(MockJmap {
         emails: vec![plans_draft("E1")],
         places: draft_e1(),
-        changes: Some(json!({"created": [], "updated": [], "destroyed": ["E1"]})),
+        changes: Some(json!({"created": [], "updated": [], "destroyed": []})),
         refuse_imports: true,
         ..MockJmap::default()
     })
@@ -434,7 +441,8 @@ async fn a_draft_the_server_does_not_take_stays_on_this_device() {
         try_again(&ctx, &config, &mock, save, before).await;
         assert_eq!(action(&ctx, save).await.0, state);
     }
-    assert_eq!(destroyed(&mock), [json!("E1")]);
+    assert!(destroyed(&mock).is_empty());
+    assert_eq!(mock.places.lock().unwrap()["E1"], draft_in("drafts-remote"));
 
     run_sync(&ctx, &config, &mock.connected).await.unwrap();
     assert!(!mock.calls("Email/changes").is_empty());
@@ -444,7 +452,7 @@ async fn a_draft_the_server_does_not_take_stays_on_this_device() {
         .await
         .unwrap()
         .unwrap();
-    assert_eq!(kept.jmap_id, None);
+    assert_eq!(kept.jmap_id.as_deref(), Some("E1"));
     assert_eq!(
         folder_role_of(&ctx, draft).await.as_deref(),
         Some(roles::DRAFTS)

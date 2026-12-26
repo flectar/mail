@@ -1623,6 +1623,55 @@ async fn only_calendar_servers_that_keep_it_are_told() {
     assert_eq!(told, [outlook]);
 }
 
+/// A team's members share the reminders of its calendar's events, and each
+/// dismisses and snoozes them for themselves.
+#[tokio::test]
+async fn reminders_in_a_shared_mailbox_are_dismissed_for_the_user_alone() {
+    let (_tmp, core) = core().await;
+    edit(
+        &core,
+        "INSERT INTO calendar_connections (id, account_id, kind, base_url, remote_account_id)
+         VALUES (3, 1, 'jmap', 'https://jmap.test', 'remote');
+         INSERT INTO calendars (id, account_id, connection_id, url, shared_in)
+         VALUES (3, 1, 3, 'team', 1), (4, 1, 3, 'own', 0);"
+            .into(),
+    )
+    .await;
+    let now = now();
+    let start = now + 15 * MINUTE;
+    let again = now + 6 * MINUTE;
+    let alarm = "BEGIN:VALARM\r\nUID:first\r\nACTION:DISPLAY\r\nTRIGGER:-PT15M\r\n";
+    let snoozed = format!(
+        "{alarm}ACKNOWLEDGED:{}\r\nEND:VALARM\r\nBEGIN:VALARM\r\nUID:again\r\n\
+         ACTION:DISPLAY\r\nTRIGGER;VALUE=DATE-TIME:{}\r\n\
+         RELATED-TO;RELTYPE=SNOOZE:first\r\nEND:VALARM\r\n",
+        fmt_utc(now),
+        fmt_utc(again),
+    );
+    let team = from_server(&core, 3, "e1", server_event("a@test", start, &snoozed)).await;
+    let elsewhere = from_server(&core, 4, "e2", server_event("b@test", start, &snoozed)).await;
+    let due = server_event("c@test", start, &format!("{alarm}END:VALARM\r\n"));
+    let own = from_server(&core, 4, "e3", due).await;
+
+    // Another member's snooze says nothing to the user, who has their own on
+    // another device in a calendar of theirs.
+    let mut shown = keys(&shown_at(&core, now).await.0);
+    shown.sort_unstable();
+    assert_eq!(shown, [(team, 0), (own, 0)]);
+    // Nor do the other members hear of the user's.
+    core.snooze_reminder(team, 0).await.unwrap();
+    for id in [team, own] {
+        core.dismiss_reminder(id, 0).await.unwrap();
+    }
+    let told: Vec<i64> = queued_acknowledgements(&core)
+        .await
+        .into_iter()
+        .map(|(queued, _)| queued.event_id)
+        .collect();
+    assert_eq!(told, [own]);
+    assert_eq!(keys(&shown_at(&core, again).await.0), [(elsewhere, 0)]);
+}
+
 #[tokio::test]
 async fn outlook_is_asked_only_of_reminders_it_may_have_dismissed_or_snoozed_elsewhere() {
     let (_tmp, core) = core().await;

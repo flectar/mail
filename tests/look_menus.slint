@@ -1,0 +1,72 @@
+// The window that look_menus.rs opens in one look after the other.
+import { PopupMenu, PopupMenuSpace } from "../ui/components/popup-menu.slint";
+
+// A window with one menu, two of whose entries have their own.
+export component Menus inherits Window {
+    in-out property <string> chosen;
+    out property <bool> is-open: menu.is-open;
+    in property <bool> compact;
+    preferred-width: 800px;
+    preferred-height: 600px;
+
+    public function set-space() {
+        PopupMenuSpace.window-width = root.width;
+        PopupMenuSpace.window-height = root.height;
+    }
+
+    public function open-at(x: length, y: length, keyboard: bool) {
+        menu.open-at(x, y, keyboard);
+    }
+
+    public function open-below(x: length, y: length, width: length, height: length) {
+        menu.open-below(x, y, width, height, false);
+    }
+
+    // Opens a popup with a button, 20 and 30 px in, that opens a menu.
+    public function open-in-popup() {
+        popup.show();
+    }
+
+    popup := PopupWindow {
+        x: 200px;
+        y: 150px;
+        width: 300px;
+        height: 200px;
+        close-policy: no-auto-close;
+
+        button := TouchArea {
+            x: 20px;
+            y: 30px;
+            width: 60px;
+            height: 24px;
+            clicked => {
+                inner.open-below(self.absolute-position.x, self.absolute-position.y, self.width, self.height, false);
+            }
+        }
+
+        inner := PopupMenu {
+            label: "In a popup";
+            compact: root.compact;
+            popup-x: 200px;
+            popup-y: 150px;
+            entries: [{ id: "copy", title: "Copy" }];
+        }
+    }
+
+    menu := PopupMenu {
+        label: "Message";
+        compact: root.compact;
+        entries: [
+            { id: "reply", title: "Reply" },
+            { title: "Move to", submenu: "move" },
+            { id: "archive", title: "Archive" },
+            { title: "Copy to", submenu: "copy" },
+            { id: "star", title: "Star" },
+            { id: "inbox", title: "Inbox", parent: "move" },
+            { id: "done", title: "Done", parent: "move" },
+            { id: "drafts", title: "Drafts", parent: "move" },
+            { id: "notes", title: "Notes", parent: "copy" },
+        ];
+        activated(id, index) => { root.chosen = id; }
+    }
+}

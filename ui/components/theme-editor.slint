@@ -1,5 +1,5 @@
 import { HorizontalBox, VerticalBox } from "std-widgets.slint";
-import { AppTheme, ThemeUtilities, LayoutMetrics, SettingsMetrics, TabStripMetrics } from "../design-system.slint";
+import { AppTheme, ControlMetrics, ThemeUtilities, LayoutMetrics, SettingsMetrics, TabStripMetrics } from "../design-system.slint";
 import { TypeScale } from "../typography.slint";
 import { Button } from "button.slint";
 import { LineEdit, RadioButton } from "controls.slint";
@@ -19,6 +19,7 @@ component ThemePresetCard inherits FocusVisibleScope {
     min-width: 112px;
     focus-on-click: true;
     accessible-role: radio-button;
+    accessible-checkable: true;
     accessible-label: root.name;
     accessible-checked: root.selected;
     accessible-action-default => { root.chosen(); }
@@ -69,7 +70,7 @@ component ThemePresetCard inherits FocusVisibleScope {
             width: parent.width - 20px;
             height: max(18px, self.preferred-height);
             text: root.name;
-            color: root.selected ? AppTheme.accent : AppTheme.body;
+            color: root.selected ? AppTheme.accent-text : AppTheme.body;
             font-size: TypeScale.caption;
             font-weight: root.selected ? 700 : 600;
             horizontal-alignment: center;
@@ -78,7 +79,7 @@ component ThemePresetCard inherits FocusVisibleScope {
         }
         preset-hit := TouchArea {
             clicked => { root.pointer-activated(); root.chosen(); }
-            mouse-cursor: pointer;
+            mouse-cursor: ControlMetrics.press-cursor;
         }
     }
 }
@@ -93,6 +94,7 @@ component ThemeModeCard inherits FocusVisibleScope {
     min-width: 92px;
     focus-on-click: true;
     accessible-role: radio-button;
+    accessible-checkable: true;
     accessible-label: root.name;
     accessible-checked: root.selected;
     accessible-action-default => { root.chosen(); }
@@ -120,11 +122,11 @@ component ThemeModeCard inherits FocusVisibleScope {
         }
         mode-name := Text {
             x: 8px; y: 44px; width: parent.width - 16px; height: max(17px, self.preferred-height);
-            text: root.name; color: root.selected ? AppTheme.accent : AppTheme.body;
+            text: root.name; color: root.selected ? AppTheme.accent-text : AppTheme.body;
             font-size: TypeScale.caption; font-weight: root.selected ? 700 : 600;
             horizontal-alignment: center; vertical-alignment: center; overflow: elide;
         }
-        mode-hit := TouchArea { clicked => { root.pointer-activated(); root.chosen(); } mouse-cursor: pointer; }
+        mode-hit := TouchArea { clicked => { root.pointer-activated(); root.chosen(); } mouse-cursor: ControlMetrics.press-cursor; }
     }
 }
 
@@ -138,6 +140,7 @@ component ThemeColorChip inherits FocusVisibleScope {
     min-width: 104px;
     focus-on-click: true;
     accessible-role: radio-button;
+    accessible-checkable: true;
     accessible-label: root.name + " " + ThemeUtilities.color-to-hex(root.value);
     accessible-checked: root.selected;
     accessible-action-default => { root.chosen(); }
@@ -178,7 +181,7 @@ component ThemeColorChip inherits FocusVisibleScope {
         }
         chip-hit := TouchArea {
             clicked => { root.pointer-activated(); root.chosen(); }
-            mouse-cursor: pointer;
+            mouse-cursor: ControlMetrics.press-cursor;
         }
     }
 }
@@ -310,7 +313,7 @@ export component RuntimeColorPicker inherits Rectangle {
                             root.update-hue(self.mouse-x);
                         }
                     }
-                    mouse-cursor: pointer;
+                    mouse-cursor: ControlMetrics.press-cursor;
                 }
                 Rectangle {
                     x: (root.hue / 360 * parent.width - self.width / 2).clamp(-self.width / 2, parent.width - self.width / 2);
@@ -596,7 +599,7 @@ export component ThemeEditor inherits Rectangle {
         Text {
             height: max(22px, self.preferred-height);
             text: @tr("Theme");
-            color: SettingsMetrics.accent-headings ? AppTheme.accent : AppTheme.heading;
+            color: SettingsMetrics.accent-headings ? AppTheme.accent-text : AppTheme.heading;
             font-size: TypeScale.subtitle;
             font-weight: SettingsMetrics.heading-weight;
             vertical-alignment: center;
@@ -689,14 +692,14 @@ export component ThemeEditor inherits Rectangle {
             Rectangle { horizontal-stretch: 1; }
             if !root.compact : Text {
                 text: ThemeDraft.dirty ? @tr("Unsaved changes") : @tr("Saved");
-                color: ThemeDraft.dirty ? AppTheme.accent : AppTheme.secondary;
+                color: ThemeDraft.dirty ? AppTheme.accent-text : AppTheme.secondary;
                 font-size: TypeScale.caption;
                 vertical-alignment: center;
             }
         }
         if SettingsMetrics.offers-palette && AppTheme.preset == "custom" && root.compact : Text {
             text: ThemeDraft.dirty ? @tr("Unsaved changes") : @tr("Saved");
-            color: ThemeDraft.dirty ? AppTheme.accent : AppTheme.secondary;
+            color: ThemeDraft.dirty ? AppTheme.accent-text : AppTheme.secondary;
             font-size: TypeScale.caption;
             wrap: word-wrap;
         }

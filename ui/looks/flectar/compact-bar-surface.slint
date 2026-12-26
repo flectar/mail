@@ -1,0 +1,24 @@
+// What the bars at the top of a phone's list stand on in the default look
+// (docs/design-system.md, Looks): the color they are
+// given.
+export component CompactBarSurface inherits Rectangle {
+    // The color the view gives the bars.
+    in property <brush> fill;
+    // The list has gone up under them.
+    in property <bool> over-content;
+
+    background: root.fill;
+
+    @children
+}
+
+// The strip behind the system's status bar, and beside a page that the system
+// keeps off the screen's sides. It goes on with the page's own color.
+export component CompactBarStrip inherits Rectangle {
+    // The color at the head of the page that shows.
+    in property <color> fill;
+    // A list with bars of its own shows right below.
+    in property <bool> above-bars;
+
+    background: root.fill;
+}

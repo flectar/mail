@@ -7,6 +7,7 @@ use i_slint_common::unicode_utils::byte_offset_to_utf16_offset;
 use i_slint_core::accessibility::{
     AccessibilityAction, AccessibleStringProperty, SupportedAccessibilityAction,
 };
+use i_slint_core::input::{InternalKeyEvent, KeyEventType};
 use i_slint_core::item_tree::{ItemRc, ParentItemTraversalMode};
 use i_slint_core::items::Clip;
 use i_slint_core::window::WindowInner;
@@ -177,35 +178,34 @@ fn type_keys(ui: &SearchFieldsHarness, text: &str) {
 fn android_keys_edit_the_word_still_being_composed() {
     let ui = shown_harness(900);
     click(&ui, &field(&ui, "Search mail"));
-    let word = ImeEditState::new("hello".into(), 5, 5, 0, 5);
-    let finished = ImeEditState::new("hello".into(), 5, 5, -1, -1);
+    let word = ImeEditState::new("hello".into(), 5, 5);
+    let moved = ImeEditState::new("hello".into(), 0, 0);
     word.apply(ui.window(), true);
     press(&ui, ".");
-    // The IME ended the composition before the key reached its copy of the text.
-    finished.apply(ui.window(), false);
+    // The IME moved the cursor before the key reached its copy of the text.
+    moved.apply(ui.window(), false);
     assert_eq!(ui.get_query(), "hello.");
     assert_eq!(ui.get_searched(), "hello.");
 
     word.apply(ui.window(), true);
     assert_eq!(ui.get_searched(), "hello");
     press(&ui, Key::Backspace);
-    finished.apply(ui.window(), false);
+    moved.apply(ui.window(), false);
     assert_eq!(ui.get_query(), "hell");
     press(&ui, Key::Backspace);
     assert_eq!(ui.get_searched(), "hel");
 }
 
 #[test]
-fn android_composition_and_selection_can_move_independently() {
+fn android_selections_are_no_edits() {
     let ui = shown_harness(900);
     click(&ui, &field(&ui, "Search mail"));
-    // The IME itself inserted the period. Its cursor is past the composing word.
-    ImeEditState::new("hello.".into(), 6, 6, 0, 5).apply(ui.window(), true);
+    ImeEditState::new("hello.".into(), 6, 6).apply(ui.window(), true);
     assert_eq!(ui.get_query(), "hello.");
 
-    // Finishing composition and selecting backwards mustn't run another search.
+    // Selecting backwards mustn't run another search.
     ui.set_searched("".into());
-    ImeEditState::new("hello.".into(), 0, 5, -1, -1).apply(ui.window(), false);
+    ImeEditState::new("hello.".into(), 0, 5).apply(ui.window(), false);
     assert_eq!(ui.get_searched(), "");
     press(&ui, Key::Backspace);
     assert_eq!(ui.get_query(), ".");
@@ -219,16 +219,63 @@ fn android_corrections_and_deletions_keep_the_caret_in_the_word() {
     // last byte of a multibyte character, with unchanged text on both sides.
     for word in ["café", "cafè"] {
         let text = format!("😀 {word} later");
-        let start = byte_offset_to_utf16_offset(&text, "😀 ".len()) as i32;
         let end = byte_offset_to_utf16_offset(&text, "😀 ".len() + word.len()) as i32;
-        ImeEditState::new(text, end, end, start, end).apply(ui.window(), true);
+        ImeEditState::new(text, end, end).apply(ui.window(), true);
     }
     press(&ui, ".");
     assert_eq!(ui.get_notes(), "😀 cafè. later");
-    ImeEditState::new("😀 caf later".into(), 6, 6, -1, -1).apply(ui.window(), true);
+    ImeEditState::new("😀 caf later".into(), 6, 6).apply(ui.window(), true);
     assert_eq!(ui.get_notes(), "😀 caf later");
     press(&ui, Key::Backspace);
     assert_eq!(ui.get_notes(), "😀 ca later");
+}
+
+/// Show a word that an input method is still at, as it does.
+fn compose(ui: &SearchFieldsHarness, word: &str) {
+    let event = InternalKeyEvent {
+        event_type: KeyEventType::UpdateComposition,
+        preedit_text: word.into(),
+        ..InternalKeyEvent::default()
+    };
+    ui.window().dispatch_event(WindowEvent::internal(event));
+}
+
+/// Whether the field shows its hint, which is an element of its own.
+fn hint_shows(ui: &SearchFieldsHarness, placeholder: &str) -> bool {
+    let inner = WindowInner::from_pub(ui.window());
+    ItemRc::new_root(inner.component())
+        .visit_descendants(|item| {
+            let text = |property| item.accessible_string_property(property);
+            if text(AccessibleStringProperty::Label).as_deref() == Some(placeholder)
+                && text(AccessibleStringProperty::Value).is_none()
+                && item.is_visible()
+            {
+                ControlFlow::Break(())
+            } else {
+                ControlFlow::Continue(())
+            }
+        })
+        .is_some()
+}
+
+/// A word that an input method is still at stands where the hint was, although
+/// the field's text doesn't have it yet.
+#[test]
+fn a_hint_makes_room_for_a_word_being_composed() {
+    let ui = shown_harness(900);
+    for placeholder in [
+        "Search mail",
+        "Find folder or label",
+        "Notes about this contact",
+    ] {
+        click(&ui, &field(&ui, placeholder));
+        assert!(hint_shows(&ui, placeholder));
+        compose(&ui, "Spar");
+        assert!(!hint_shows(&ui, placeholder), "{placeholder} stays");
+        assert_eq!(shows(&ui, placeholder), "");
+        compose(&ui, "");
+        assert!(hint_shows(&ui, placeholder), "{placeholder} is gone");
+    }
 }
 
 /// Whether the keyboard focus is on `item` or inside it.
@@ -265,6 +312,25 @@ fn fields_follow_values_set_after_typing() {
     // Opening another contact shows its notes.
     ui.set_notes("Prefers email".into());
     assert_eq!(shows(&ui, "Notes about this contact"), "Prefers email");
+}
+
+/// Screen readers say what a field is for, a longer text's field as much as a
+/// search box.
+#[test]
+fn fields_are_named_by_their_placeholders() {
+    let ui = shown_harness(900);
+    for placeholder in [
+        "Search mail",
+        "Find folder or label",
+        "Notes about this contact",
+    ] {
+        assert_eq!(
+            field(&ui, placeholder)
+                .accessible_string_property(AccessibleStringProperty::Label)
+                .as_deref(),
+            Some(placeholder)
+        );
+    }
 }
 
 /// The shown element with this accessible string, such as its id or label.

@@ -12,6 +12,9 @@ export component RadioButtonFace {
     in property <bool> checked;
     in property <bool> hovered;
     in property <bool> pressed;
+    // Where the pointer last went down.
+    in property <length> press-x;
+    in property <length> press-y;
 
     // Filling the control by percentage is what makes Slint build the face
     // into its control.
@@ -44,7 +47,8 @@ export component RadioButtonFace {
             x: (parent.width - self.width) / 2;
             y: (parent.height - self.height) / 2;
             border-radius: self.width / 2;
-            background: root.checked ? Win.on-accent : transparent;
+            background: !root.checked ? transparent
+                : root.hovered || root.pressed ? Win.on-accent-hover : Win.on-accent;
         }
     }
 

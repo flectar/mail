@@ -48,9 +48,12 @@ const CARRIED: &[&str] = &[
     "contact_photos",
     "contact_values",
     "contacts",
+    "copied_authentication_results",
     "cross_store_operations",
     "folders",
     "gmail_labels",
+    "ignored_mail",
+    "ignored_message_ids",
     "jmap_address_books",
     "jmap_card_books",
     "jmap_cards",
@@ -59,6 +62,10 @@ const CARRIED: &[&str] = &[
     "link_services",
     "mail_rules",
     "oldest_first_lists",
+    // What was being written becomes a draft at the launch after, and names the
+    // mail it answers by its Message-ID: see `open_messages::without_other_mail`.
+    "open_message_parts",
+    "open_messages",
     "pop3_sync_state",
     "returned_receipts",
     "sender_identities",
@@ -73,7 +80,6 @@ const CARRIED: &[&str] = &[
 /// or in [`CARRIED`], which a test holds every migration to.
 #[cfg(test)]
 const LEFT: &[&str] = &[
-    "account_authentication",
     "agent_activity",
     "agent_activity_actions",
     "agent_activity_labels",
@@ -87,6 +93,7 @@ const LEFT: &[&str] = &[
     "device_sync_mirror",
     "device_sync_outbox",
     "draft_attachments",
+    "draft_missing_files",
     "drafts_meta",
     "ews_folders",
     "ews_sync_state",
@@ -104,6 +111,11 @@ const LEFT: &[&str] = &[
     "message_refs",
     "message_translations",
     "messages",
+    "messages_to_index_again",
+    "mute_keywords",
+    // A new store numbers its messages from the start, and the numbers the
+    // calendar store still names are cleared: see `Aftermath::mail_links`.
+    "message_id_floor",
     "notification_outbox",
     // Read aside, and the cancels of sends a server holds made again: see
     // `cancels_asked`.
@@ -121,6 +133,7 @@ const LEFT: &[&str] = &[
     "synced_sends",
     "synced_snoozes",
     "threads",
+    "unfinished_recipients",
     "written_bodies",
 ];
 
@@ -503,6 +516,7 @@ impl Plan for MailPlan<'_> {
         let folders = folders_there(&tx)?;
         device_folders(&tx)?;
         contacts(&tx, taken, now)?;
+        crate::open_messages::without_other_mail(&tx)?;
         tx.commit()?;
 
         let waiting = Waiting::read(conn, taken)?;
@@ -1114,14 +1128,16 @@ fn contacts(conn: &Connection, taken: &Taken, now: i64) -> Result<()> {
     // account to the account's card of the same UID, so where one account
     // alone has address books, the contacts that show no card are noted as
     // kept from it. Without a revision of then, a card that differs waits
-    // beside the contact for the user to choose.
+    // beside the contact for the user to choose. Those of a shared mailbox
+    // are someone else's, whose cards bring them back.
     let with_books: Vec<String> = conn
-        .prepare(
-            "SELECT email FROM accounts
-             WHERE email IS NOT NULL
-               AND (id IN (SELECT account_id FROM carddav_config)
-                    OR id IN (SELECT account_id FROM jmap_contact_accounts))",
-        )?
+        .prepare(&format!(
+            "SELECT a.email FROM accounts a
+             WHERE a.email IS NOT NULL AND NOT {}
+               AND (a.id IN (SELECT account_id FROM carddav_config)
+                    OR a.id IN (SELECT account_id FROM jmap_contact_accounts))",
+            repo::accounts::IS_SHARED
+        ))?
         .query_map([], |row| row.get(0))?
         .collect::<rusqlite::Result<_>>()?;
     if let [email] = with_books.as_slice() {
@@ -1718,6 +1734,17 @@ impl MailPlan<'_> {
                 }
             };
             let parsed = ingest::parse_or_text(&raw);
+            // An imported file may have outlived the row that recorded its
+            // stamp. Only a download into this account came from its server.
+            if kept.name.ends_with(crate::mail_import::ORIGINAL_SUFFIX)
+                || kept.folder_account != account_id
+            {
+                repo::messages::note_copied_authentication_results(
+                    &tx,
+                    account_id,
+                    parsed.headers.authentication_stamp.as_ref(),
+                )?;
+            }
             let imported = importer.insert(
                 &tx,
                 &parsed.headers,
@@ -2390,6 +2417,8 @@ mod tests {
                 },
             )
             .unwrap();
+        // The tests open the store by themselves, not as the app does.
+        crate::db::add_search_text(conn).unwrap();
         ingest::store_body(conn, imported.message_id, &file.to_string_lossy(), &parsed).unwrap();
         repo::threads::recompute(conn, imported.thread_id).unwrap();
         drop(importer.finish_unrouted());
@@ -2848,6 +2877,61 @@ mod tests {
     }
 
     #[test]
+    fn copies_stay_unverified_when_the_store_starts_over() {
+        let profile = profile();
+        let stamped = |word: &str| {
+            let mut raw = format!(
+                "Authentication-Results: mx.google.com; dkim=pass header.i=@example.test \
+                 header.b={word}; dmarc=pass header.from=example.test\r\n"
+            )
+            .into_bytes();
+            raw.extend(message(word, "ann@example.test"));
+            raw
+        };
+        let copy = stamped("snowdrop");
+        let stamp = ingest::parse_or_text(&copy).headers.authentication_stamp;
+        {
+            let conn = Connection::open(profile.paths.db_file()).unwrap();
+            conn.execute(
+                "UPDATE accounts SET incoming_host = 'imap.gmail.com' WHERE id = 1",
+                [],
+            )
+            .unwrap();
+            conn.execute(
+                "UPDATE accounts SET incoming_host = 'pop.gmail.com' WHERE id = ?1",
+                [profile.pop3],
+            )
+            .unwrap();
+            // The IMAP account will read its copy from the server again.
+            assert!(repo::messages::vouches(&conn, 1, stamp.as_ref()).unwrap());
+            repo::messages::note_copied_authentication_results(&conn, 1, stamp.as_ref()).unwrap();
+        }
+        // The POP3 account has an import whose row is gone, and a download.
+        let file = profile.paths.mail_dir(profile.pop3).join(format!(
+            "{:032x}{}",
+            7u128,
+            crate::mail_import::ORIGINAL_SUFFIX
+        ));
+        std::fs::write(file, copy).unwrap();
+        std::fs::write(&profile.downloaded[0], stamped("tulip")).unwrap();
+
+        let (_, conn) = started_over(&profile);
+        assert!(!repo::messages::vouches(&conn, 1, stamp.as_ref()).unwrap());
+        let verification = |word: &str| {
+            let (id, account, ..) = filed(&conn, word);
+            assert_eq!(account, profile.pop3);
+            conn.query_row(
+                "SELECT sender_verification FROM messages WHERE id = ?1",
+                [id],
+                |row| row.get::<_, String>(0),
+            )
+            .unwrap()
+        };
+        assert_eq!(verification("snowdrop"), "");
+        assert_eq!(verification("tulip"), "domain");
+    }
+
+    #[test]
     fn a_start_over_that_is_run_again_files_each_message_once() {
         // The first got as far as the new store, which is as far as one
         // that then failed can have got: the store is the damaged one
@@ -2926,6 +3010,24 @@ mod tests {
                 .first_synced_at,
             None
         );
+    }
+
+    /// An account whose row came through and doesn't read is taken out the
+    /// way one the user removes is, which asks what kind of account it was.
+    #[test]
+    fn an_account_that_does_not_read_is_lost_alone() {
+        for damage in ["display_name = x'FFFE'", "settings_json = '{'"] {
+            let profile = profile();
+            let conn = Connection::open(profile.paths.db_file()).unwrap();
+            conn.execute(&format!("UPDATE accounts SET {damage} WHERE id = 1"), [])
+                .unwrap();
+            conn.close().unwrap();
+            let (kept, conn) = started_over(&profile);
+            assert_eq!((kept.accounts, kept.accounts_lost), (1, 1), "{damage}");
+            let left = repo::accounts::list_configs(&conn).unwrap();
+            let left: Vec<i64> = left.iter().map(|account| account.id).collect();
+            assert_eq!(left, [profile.pop3], "{damage}");
+        }
     }
 
     #[test]
@@ -4414,6 +4516,22 @@ mod tests {
             repo::carddav::set_sync_state(&conn, book, Some("ctag"), Some("token"), 5).unwrap();
             // And a contact made on this device.
             repo::contact_entries::store(&conn, None, &card("ben", "Ben")).unwrap();
+            // A shared mailbox's address books are someone else's, so none of
+            // these contacts is kept from it.
+            conn.execute(
+                "INSERT INTO accounts (email, provider, auth_kind, username, incoming_host,
+                                       incoming_port, smtp_host, smtp_port, created_at,
+                                       mail_protocol, settings_json)
+                 SELECT 'team@example.test', provider, auth_kind, username, incoming_host,
+                        incoming_port, smtp_host, smtp_port, created_at, mail_protocol,
+                        settings_json
+                 FROM accounts WHERE id = 1",
+                [],
+            )
+            .unwrap();
+            let team = conn.last_insert_rowid();
+            testutil::share_account(&conn, team);
+            repo::jmap_contacts::open(&conn, team, "remote").unwrap();
             let account: String = conn
                 .query_row("SELECT email FROM accounts WHERE id = 1", [], |row| {
                     row.get(0)
@@ -4634,6 +4752,58 @@ mod tests {
         for number in &shown {
             assert!(!repo::notifications::names_its_message(&conn, 1, *number).unwrap());
         }
+    }
+
+    /// The numbers it names are other mail's in the new store.
+    #[test]
+    fn a_message_being_written_goes_on_as_one_of_its_own() {
+        let profile = profile();
+        let conn = Connection::open(profile.paths.db_file()).unwrap();
+        conn.execute(
+            "INSERT INTO open_messages (key, account_id, message_json) VALUES ('open', ?1, ?2)",
+            params![
+                profile.pop3,
+                r#"{"draft":{"draftId":3,"accountId":2,"to":[],"subject":"Tulips",
+                    "bodyText":"About [1]","inReplyToMessageId":1,
+                    "inReplyToHeader":"tulip@example.test"},
+                    "missingFiles":[{"messageId":1,"headerId":"tulip@example.test",
+                    "attachmentId":4,"filename":"a.pdf","size":9}]}"#
+            ],
+        )
+        .unwrap();
+        conn.execute_batch(
+            "INSERT INTO open_message_parts (key, name, content) VALUES ('open', '[1]', 'them');
+             INSERT INTO open_messages (key, account_id, saved_as)
+             SELECT 'saved', account_id, 3 FROM open_messages;
+             INSERT INTO open_messages (key, account_id, message_json)
+             SELECT 'unread', account_id, 'no message' FROM open_messages WHERE key = 'open';",
+        )
+        .unwrap();
+        drop(conn);
+
+        let (_, conn) = started_over(&profile);
+        let messages: Vec<(String, String)> = conn
+            .prepare("SELECT key, message_json FROM open_messages ORDER BY key")
+            .unwrap()
+            .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
+            .unwrap()
+            .collect::<rusqlite::Result<_>>()
+            .unwrap();
+        assert_eq!(messages.len(), 2);
+        assert_eq!(messages[1], ("unread".into(), "no message".into()));
+        let open: crate::open_messages::OpenMessage = serde_json::from_str(&messages[0].1).unwrap();
+        assert_eq!(open.draft.subject, "Tulips");
+        assert_eq!(open.draft.body_text, "About [1]");
+        assert_eq!(open.draft.draft_id, None);
+        assert_eq!(open.draft.in_reply_to_message_id, None);
+        assert_eq!(
+            open.draft.in_reply_to_header.as_deref(),
+            Some("tulip@example.test")
+        );
+        let file = &open.missing_files[0];
+        assert_eq!((file.message_id, file.attachment_id), (0, Some(0)));
+        assert_eq!(file.header_id.as_deref(), Some("tulip@example.test"));
+        assert_eq!(count(&conn, "SELECT count(*) FROM open_message_parts"), 1);
     }
 
     fn tables_of(conn: &Connection) -> Vec<String> {

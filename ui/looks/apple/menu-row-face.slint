@@ -1,0 +1,31 @@
+import { Apple } from "apple.slint";
+
+// A row of a menu in the Apple-style look (docs/design-system.md, Looks): the
+// accent under the row the menu points at, with macOS 27's corners, and a gray
+// capsule on an iPhone. The menu puts the row's content in, and says whether the row is
+// the first or the last of its group.
+export component MenuRowFace inherits Rectangle {
+    // The menu points at the row, by pointer or by key.
+    in property <bool> highlighted;
+    // The entry has its check.
+    in property <bool> checked;
+    in property <bool> pressed;
+    // Where the pointer last went down.
+    in property <length> press-x;
+    in property <length> press-y;
+    in property <bool> first;
+    in property <bool> last;
+
+    border-radius: Apple.menu-row-corner;
+    background: root.highlighted ? Apple.menu-row : transparent;
+
+    @children
+}
+
+// The line between two groups of a menu's entries, from where the titles
+// start.
+export component MenuLine inherits Rectangle {
+    height: 1px;
+    background: Apple.menu-rule;
+    accessible-role: none;
+}

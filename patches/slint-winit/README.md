@@ -136,6 +136,17 @@ presents their frames with their alpha, through a swap chain made for
 composition. In CPU mode a frame's clear pixels came out black: the window's
 own swap chain has no alpha, and neither have GDI's blits.
 
+## AppKit's sidebar under a window on macOS
+
+macOS draws the material of a sidebar itself, in a view of AppKit's. The
+Apple-style look puts that view under what Slint draws in the window
+(`src/platform/system_sidebar.rs`) and leaves the window's background clear
+there. In CPU mode those clear pixels came out black, since a frame's alpha is
+dropped, as softbuffer drops it. Slint also makes a window with such a
+background see-through, so the desktop showed through the sidebar. AppKit's own
+windows stay opaque under a sidebar: the material samples what is behind the
+window itself, and the window keeps its ground, its shadow and its resizing.
+
 ## Dictation on macOS
 
 On macOS, Dictation's shortcut did nothing in Flectar Mail (Mail #899). AppKit
@@ -166,10 +177,10 @@ switching between mail and Settings in CPU mode.
 ## Sources and adaptation
 
 `crates/i-slint-backend-winit` is the published 1.19.1 archive, revision
-`5d235f5fbf237c74d18c1c6af4dd1821fe46acd0`, plus eighteen patches.
+`5d235f5fbf237c74d18c1c6af4dd1821fe46acd0`, plus the patches below.
 `0001-dependency-scanner.patch` lists five dependencies that the release
-declares but does not import, so `cargo machete` can scan the crate. The other
-seventeen are ours.
+declares but does not import, so `cargo machete` can scan the crate. The others
+are ours.
 
 `0002-wayland-file-drops.patch` gives the clipboard a drop handler that sends
 each drag to the event loop, which finds the window by its Wayland surface and
@@ -302,15 +313,13 @@ isn't available and when `SLINT_SOFTWARE_GDI` is set. Every line the patch
 adds is behind the feature, so a build without it compiles the crate it
 compiled before.
 
-`0014-macos-edit-menu.patch` appends an Edit menu to the default menu bar
-before it becomes the main menu. Its `cut:`, `copy:`, `paste:` and `selectAll:`
-items are hidden and have no key equivalents, which leaves the editing
-shortcuts to the window. Its title is English, like the rest of the default
-menu bar. The backend shares one default menu bar and only installs it if
-it isn't already the main menu. Otherwise AppKit can add hidden shortcuts
-every time the user switches windows
-([Mozilla bug 1808223](https://bugzilla.mozilla.org/show_bug.cgi?id=1808223#c28)).
-A window with a `MenuBar` of its own still gets its own menu.
+`0014-macos-the-app-s-own-menu-bar.patch` has the backend install its default
+menu bar only where there is no main menu yet. The app makes its own in AppKit
+(`src/menu_bar/`) before its first window, and the default one would take its
+place as soon as a window became the active one. AppKit can also add hidden
+Dictation and Emoji shortcuts each time a menu becomes the main menu
+([Mozilla bug 1808223](https://bugzilla.mozilla.org/show_bug.cgi?id=1808223#c28)),
+so the app sets its own only once.
 
 `0015-macos-password-input.patch` keeps passwords out of Dictation. On macOS
 winit ignores `ImePurpose::Password`, so the backend disables the input method
@@ -335,6 +344,78 @@ That is about 2.5 times as fast with the SSE2 instructions that every x86-64
 processor has, and the pixels stay the same. A row with a translucent pixel, as
 only a transparent window has, is blended as before.
 
+`0019-macos-software-frames-with-their-alpha.patch` does on macOS what patch
+0013 does on Windows, behind the same feature, which a build with the
+Apple-style look turns on there. While a window's background isn't opaque, the
+IOSurface presenter of patch 0011 copies the frame's own alpha, and the GPU
+renderer's Metal layer composites with it as before. A framed window stays
+opaque meanwhile. The background can turn clear and opaque again while the
+window is up, as a sidebar folds away. Slint updates a window's properties
+from a timer, after the frame that the change made necessary, so the patch
+also looks at the background before each frame. Softbuffer ignores the alpha,
+and `presentation_may_use_transparency()` says so where it presents.
+
+`0020-macos-control-click.patch` makes a click with the left button a right
+click on a Mac while Control is held, up to the release, as Qt and Chromium
+do. AppKit reports it as the left button's, and winit leaves the rest to the
+toolkit ([winit #4469](https://github.com/rust-windowing/winit/issues/4469)).
+
+`0021-end-the-last-text-input-s-composition.patch` turns the input method off
+and on again when another text field takes the focus, as Slint 1.19 did itself
+before the core's `0018-keep-the-keyboard-between-text-inputs.patch`, and when a
+field is pressed while the input method composes a word, as Slint 1.20 does
+([Slint #15048](https://github.com/slint-ui/slint/pull/15048)). That closes the
+accent menu of a held key and, on a Mac with winit's patch 0008
+(`patches/winit/README.md`), ends the word, which the field has put into its
+text already. On iOS it would put the keyboard away, so there the input method
+stays on.
+
+`0022-ios-forget-a-closed-keyboard.patch` reports no on-screen keyboard once it
+has left the window. The backend follows the keyboard's frame and kept the last
+one, below the screen, as its place. After the device was turned, that place
+lay inside the window, and the interface kept clear of a keyboard that wasn't
+there. Slint's main branch still does.
+
+`0023-run-change-handlers-before-waiting.patch` runs the handlers of changed
+properties before the event loop waits. Slint runs them as the next iteration
+begins, so a change that drew nothing new waited for another event. A question
+that the window's close button should close stayed for three seconds on Linux,
+or until the mouse moved over the window. Slint does this itself after a
+callback of `invoke_from_event_loop()`
+([Slint #14797](https://github.com/slint-ui/slint/pull/14797)).
+
+`0024-type-the-accent-of-an-accent-key-and-space.patch` takes the text of the
+space key when an accent key came before it. Slint turned the key into a space
+by its name, so `'`, `"`, `^`, `~` and `` ` `` couldn't be typed on Wayland with
+a layout that has them only this way. winit's code for Windows gives the key and
+its text in the same form. A Mac keeps its own way, where Option and space type
+a no-break space. The space key also types nothing now while a sequence of the
+Compose key goes on, where Compose, space and `-` gave a space and `~`. winit
+gives such a key no text, nor one that ends a sequence that doesn't exist. Other
+keys type nothing then already. Slint's main branch still has both faults.
+
+`0025-blink-the-text-cursor-as-set-in-kde.patch` also asks the settings portal
+for KDE's `CursorBlinkRate`, a whole cycle in milliseconds, and leaves the
+cursor still when it is 0, as KDE's platform theme does. Slint's main branch
+asks only for GNOME's settings. KDE's portal doesn't announce a change of it, so
+one counts from the next start of the application.
+
+`0026-scroll-as-far-as-the-system-says.patch` turns a step of a mouse wheel into
+lines of a third of 100 pixels, instead of 60 pixels a step. Windows says how
+many lines or characters a step has, or that it is a page, and KDE's portal has
+`WheelScrollLines`. Elsewhere on Linux it is three lines. winit reads the
+setting on Windows as well from 0.31 on
+([winit commit 317d62fb](https://github.com/rust-windowing/winit/commit/317d62fb)),
+but gives a page as three lines. A Mac keeps its 60 pixels, because it sends
+more lines the faster the wheel turns. A touchpad on Windows and X11 arrives in
+parts of a step and goes as far as the wheel, as in GTK and Qt. The core's patch
+0024 keeps a step in view.
+
+`0027-macos-alpha-of-the-frame-drawn.patch` goes with patch 0019 and with the
+software renderer's `0006-background-of-the-frame-drawn.patch`. The parts of the
+window that a frame creates can change its background, so the IOSurface
+presenter asks whether the frame keeps its alpha once it is drawn.
+
 `Cargo.toml.orig` is kept unchanged for provenance. The standalone lockfile is
 omitted, and the application lockfiles resolve the patched manifest.
 
@@ -357,6 +438,10 @@ python3 scripts/verify-slint-winit.py
 cargo test --locked --test password_field
 cargo test --locked --test windows_clipboard
 cargo test --locked --test fades
+cargo test --locked --test control_click
+cargo test --locked --test accent_keys
+cargo test --locked --test kde_settings
+cargo test --locked --test wheel_step
 ```
 
 The verifier downloads the checksum-pinned archive, checks its revision,
@@ -386,8 +471,11 @@ a Slint release announces the size of a window that keeps its size in pixels
 through a scale change.
 Patch 0012 goes together with the patched winit, as
 `patches/winit/README.md` lists. Patch 0013 stays until a Slint release
-presents a transparent window's software frames with their alpha on Windows.
-Patch 0014 stays until Slint's default menu bar has an Edit menu.
+presents a transparent window's software frames with their alpha on Windows,
+and patches 0019 and 0027 until one does on macOS and keeps a framed window
+opaque.
+Patch 0014 stays until a Slint release leaves a main menu alone that the
+application made, or lets `BackendSelector` turn the default menu bar off.
 Patch 0015 stays until the backend protects both masked and revealed passwords
 on macOS. Its input method tests in `tests/password_field.rs` use the patched
 module directly. Patch 0016 stays until a Slint release converts line ends on
@@ -395,5 +483,15 @@ the Windows clipboard, and its tests in `tests/windows_clipboard.rs` use the
 patched module directly too. Patch 0018 goes with Slint 1.20, whose
 `Argb8888Pixel` blends with SIMD instructions
 ([Slint #15034](https://github.com/slint-ui/slint/pull/15034)). Its test in
-`tests/fades.rs` uses the patched module as well.
+`tests/fades.rs` uses the patched module as well, and so does the test of
+patch 0020, `tests/control_click.rs`. That patch stays until a Slint release
+treats a Control-click as a right click. Patch 0021 goes with the core's 0018
+at Slint 1.20. Patch 0022 stays until a Slint release forgets a closed
+keyboard's place, and patch 0023 until one runs these handlers before it waits.
+Patch 0024 stays until a Slint release takes the space key's text, and its test,
+`tests/accent_keys.rs`, uses the patched module too. So does
+`tests/kde_settings.rs` for patch 0025, which stays until a Slint release reads
+KDE's setting. Patch 0026 stays until one reads both settings. With winit 0.31
+the number of lines on Windows would count twice. Its tests are
+`tests/wheel_step.rs` and one in `tests/kde_settings.rs`.
 Remove the vendored crate when none is left.

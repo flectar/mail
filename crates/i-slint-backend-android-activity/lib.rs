@@ -25,7 +25,7 @@ use ndk_08 as ndk;
 use ndk_09 as ndk;
 
 pub use android_activity::AndroidApp;
-use android_activity::PollEvent;
+use android_activity::{MainEvent, PollEvent};
 use androidwindowadapter::AndroidWindowAdapter;
 use core::ops::ControlFlow;
 use core::time::Duration;
@@ -133,8 +133,21 @@ impl i_slint_core::platform::Platform for AndroidPlatform {
             }
             let mut r = Ok(ControlFlow::Continue(()));
             self.app.poll_events(timeout, |e| {
+                let input = matches!(e, PollEvent::Main(MainEvent::InputAvailable));
+                if input {
+                    // As in Android's own loop, touches that wait come before the timers that are
+                    // due. A finger that moved on or lifted during a slow frame would otherwise
+                    // count as one that still rests.
+                    let now = i_slint_core::animations::Instant::now(&ctx);
+                    i_slint_core::animations::update_animations(now);
+                    r = self.window.process_event(&e);
+                    // These stop the timers that the touches have ended.
+                    i_slint_core::properties::ChangeTracker::run_change_handlers();
+                }
                 ctx.update_timers_and_animations();
-                r = self.window.process_event(&e);
+                if !input {
+                    r = self.window.process_event(&e);
+                }
                 if let Some(event_listener) = &self.event_listener {
                     event_listener(&e)
                 }
@@ -142,6 +155,8 @@ impl i_slint_core::platform::Platform for AndroidPlatform {
             if r?.is_break() {
                 break;
             }
+            // What the event changed can have change handlers, and the next poll may sleep.
+            i_slint_core::properties::ChangeTracker::run_change_handlers();
             if self.window.pending_redraw.take() {
                 self.window.do_render()?;
             }

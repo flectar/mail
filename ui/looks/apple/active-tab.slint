@@ -4,26 +4,32 @@ import { Apple } from "apple.slint";
 // The active tab of the tab strip in the Apple-style look
 // (docs/design-system.md, Looks): the pill of a Mac's tab bar. It stands in
 // the bar's track (tabs.slint), 2 px inside it, where the pointer's fill is
-// on another tab, and doesn't open into the content. macOS 26 draws it nearly
-// white with a white rim and a soft shadow, and on the dark appearance a
-// shade lighter than the track with a brighter rim and no shadow.
+// on another tab, and doesn't open into the content. macOS 27 draws it in
+// plain white, and on the dark appearance as glass with a rim.
 export component ActiveTab inherits Rectangle {
     // The colors the strip asks for: the content's, and its own line's. The
     // pill has Apple's.
     in property <brush> fill;
     in property <brush> stroke;
 
-    Rectangle {
+    // The rim is a gradient of its own, which a border can't be: its shape
+    // under the pill's.
+    rim := Rectangle {
         x: 2px;
         y: (parent.height - self.height) / 2 - TabStripMetrics.middle-lift;
         width: parent.width - 2 * self.x;
         height: TabStripMetrics.hover-height;
         border-radius: self.height / 2;
+        background: Apple.tab-pill-rim;
+    }
+
+    Rectangle {
+        private property <length> line: Apple.dark && Apple.in-front ? 1px : 0px;
+        x: rim.x + self.line;
+        y: rim.y + self.line;
+        width: rim.width - 2 * self.line;
+        height: rim.height - 2 * self.line;
+        border-radius: self.height / 2;
         background: Apple.tab-pill;
-        border-width: 1px;
-        border-color: Apple.tab-pill-rim;
-        drop-shadow-blur: 4px;
-        drop-shadow-offset-y: 1px;
-        drop-shadow-color: Apple.tab-pill-shadow;
     }
 }

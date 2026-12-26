@@ -1,0 +1,261 @@
+diff --git a/crates/i-slint-backend-winit/lib.rs b/crates/i-slint-backend-winit/lib.rs
+index 85d08b22..627fd2d6 100644
+--- a/crates/i-slint-backend-winit/lib.rs
++++ b/crates/i-slint-backend-winit/lib.rs
+@@ -90,7 +90,10 @@ mod renderer {
+         // Got WindowEvent::Occluded
+         fn occluded(&self, _: bool) {}
+ 
+-        #[cfg(target_os = "windows")]
++        #[cfg(any(
++            target_os = "windows",
++            all(target_os = "macos", feature = "renderer-software-transparency")
++        ))]
+         fn presentation_may_use_transparency(&self) -> bool {
+             false
+         }
+@@ -1285,10 +1288,16 @@ pub trait WinitWindowAccessor: private::WinitWindowAccessorSealed {
+     /// what is behind the window shows through the pixels that aren't opaque. A window whose
+     /// ground is a material the system draws behind it, such as Mica, needs that. The software
+     /// renderer presents this way for a window whose background wasn't opaque when it was made.
++    /// On macOS it says whether the renderer can: frames there keep their alpha for as long as
++    /// the background isn't opaque, over the window's own ground, which stays opaque. That is
++    /// how a view of the system's in the window shows, such as a sidebar's material.
+     ///
+     /// Returns false if this window [isn't backed by winit](Self::has_winit_window),
+     /// or has no winit window yet because it was never shown.
+-    #[cfg(all(target_os = "windows", feature = "renderer-software-transparency"))]
++    #[cfg(all(
++        any(target_os = "windows", target_os = "macos"),
++        feature = "renderer-software-transparency"
++    ))]
+     fn presentation_may_use_transparency(&self) -> bool;
+ }
+ 
+@@ -1366,7 +1375,10 @@ impl WinitWindowAccessor for i_slint_core::api::Window {
+         }
+     }
+ 
+-    #[cfg(all(target_os = "windows", feature = "renderer-software-transparency"))]
++    #[cfg(all(
++        any(target_os = "windows", target_os = "macos"),
++        feature = "renderer-software-transparency"
++    ))]
+     fn presentation_may_use_transparency(&self) -> bool {
+         i_slint_core::window::WindowInner::from_pub(self)
+             .window_adapter()
+diff --git a/crates/i-slint-backend-winit/renderer/femtovg.rs b/crates/i-slint-backend-winit/renderer/femtovg.rs
+index 9d38ab78..bc1bf410 100644
+--- a/crates/i-slint-backend-winit/renderer/femtovg.rs
++++ b/crates/i-slint-backend-winit/renderer/femtovg.rs
+@@ -244,6 +244,12 @@ impl WinitCompatibleRenderer for WGPUFemtoVGRenderer {
+         Ok(())
+     }
+ 
++    // Metal can always composite a layer with its alpha.
++    #[cfg(all(target_os = "macos", feature = "renderer-software-transparency"))]
++    fn presentation_may_use_transparency(&self) -> bool {
++        true
++    }
++
+     fn render(&self, window: &i_slint_core::api::Window) -> Result<DrawOutcome, PlatformError> {
+         // Use the Ext entry point so we get the `DrawOutcome` back without changing
+         // `FemtoVGRenderer::render`'s public `Result<(), _>` signature.
+diff --git a/crates/i-slint-backend-winit/renderer/sw.rs b/crates/i-slint-backend-winit/renderer/sw.rs
+index d906e639..adff8c31 100644
+--- a/crates/i-slint-backend-winit/renderer/sw.rs
++++ b/crates/i-slint-backend-winit/renderer/sw.rs
+@@ -309,6 +309,20 @@ impl super::WinitCompatibleRenderer for WinitSoftwareRenderer {
+         self.presents_alpha.get()
+     }
+ 
++    // Softbuffer ignores the alpha.
++    #[cfg(all(target_os = "macos", feature = "renderer-software-transparency"))]
++    fn presentation_may_use_transparency(&self) -> bool {
++        self.layer.borrow().is_some()
++    }
++
++    #[cfg(all(target_os = "macos", feature = "renderer-software-transparency"))]
++    fn set_transparent(&self, transparent: bool) -> Result<(), PlatformError> {
++        if let Some(presenter) = self.layer.borrow_mut().as_mut() {
++            presenter.set_alpha(transparent);
++        }
++        Ok(())
++    }
++
+     fn occluded(&self, occluded: bool) {
+         // On X11 and Windows, the buffer is completely cleared when the window is hidden
+         // and the buffer age doesn't respect that, so clean the partial rendering cache
+@@ -340,6 +354,8 @@ impl super::WinitCompatibleRenderer for WinitSoftwareRenderer {
+                     .window_item()
+                     .is_some_and(|item| !item.as_pin_ref().background().is_opaque())
+             });
++        #[cfg(all(target_os = "macos", feature = "renderer-software-transparency"))]
++        let translucent = window_attributes.transparent;
+         let winit_window =
+             active_event_loop.create_window(window_attributes).map_err(|winit_os_error| {
+                 PlatformError::from(format!(
+@@ -391,7 +407,10 @@ impl super::WinitCompatibleRenderer for WinitSoftwareRenderer {
+         #[cfg(target_os = "macos")]
+         if std::env::var_os("SLINT_SOFTWARE_CGIMAGE").is_none() {
+             match iosurface::LayerPresenter::new(winit_window.clone()) {
+-                Ok(presenter) => {
++                #[allow(unused_mut)]
++                Ok(mut presenter) => {
++                    #[cfg(feature = "renderer-software-transparency")]
++                    presenter.set_alpha(translucent);
+                     *self.layer.borrow_mut() = Some(presenter);
+                     return Ok(winit_window);
+                 }
+@@ -468,6 +487,8 @@ mod iosurface {
+         surfaces: Vec<Surface>,
+         /// A frame drawn while the window server held every surface, still to be presented.
+         pending: bool,
++        /// Set in every pixel copied: the alpha of a frame whose own is ignored, or nothing.
++        opaque: u32,
+     }
+ 
+     struct Surface {
+@@ -502,9 +523,22 @@ mod iosurface {
+                 frame: Vec::new(),
+                 surfaces: Vec::new(),
+                 pending: false,
++                opaque: 0xff00_0000,
+             })
+         }
+ 
++        /// Whether frames keep their alpha, so that the window shows through the pixels that
++        /// aren't opaque.
++        #[cfg(feature = "renderer-software-transparency")]
++        pub fn set_alpha(&mut self, alpha: bool) {
++            let opaque = if alpha { 0 } else { 0xff00_0000 };
++            if core::mem::replace(&mut self.opaque, opaque) != opaque {
++                for surface in &mut self.surfaces {
++                    surface.stale = vec![[0, 0, self.size.0, self.size.1]];
++                }
++            }
++        }
++
+         pub fn window(&self) -> &Arc<winit::window::Window> {
+             &self.window
+         }
+@@ -558,7 +592,7 @@ mod iosurface {
+             };
+             self.pending = false;
+             let mut surface = self.surfaces.remove(index);
+-            surface.copy_from(&self.frame, size)?;
++            surface.copy_from(&self.frame, size, self.opaque)?;
+ 
+             self.window.pre_present_notify();
+             // A change of the layer's contents or geometry fades in a quarter second by default.
+@@ -609,11 +643,13 @@ mod iosurface {
+             Ok(Self { surface, stale: vec![[0, 0, width, height]] })
+         }
+ 
+-        /// Copies what is stale from the frame, with the alpha that softbuffer also ignores set.
++        /// Copies what is stale from the frame, with `opaque` set in every pixel: the alpha that
++        /// softbuffer also ignores, unless the frame's own is kept.
+         fn copy_from(
+             &mut self,
+             frame: &[SoftBufferPixel],
+             (width, height): (usize, usize),
++            opaque: u32,
+         ) -> Result<(), String> {
+             let surface = &self.surface;
+             let stride = surface.bytes_per_row() / core::mem::size_of::<SoftBufferPixel>();
+@@ -638,7 +674,7 @@ mod iosurface {
+                 for row in y..y + h {
+                     let source = &frame[row * width + x..][..w];
+                     for (target, pixel) in pixels[row * stride + x..][..w].iter_mut().zip(source) {
+-                        *target = pixel.0 | 0xff00_0000;
++                        *target = pixel.0 | opaque;
+                     }
+                 }
+             }
+diff --git a/crates/i-slint-backend-winit/winitwindowadapter.rs b/crates/i-slint-backend-winit/winitwindowadapter.rs
+index cd05305d..df0ef216 100644
+--- a/crates/i-slint-backend-winit/winitwindowadapter.rs
++++ b/crates/i-slint-backend-winit/winitwindowadapter.rs
+@@ -903,6 +903,33 @@ impl WinitWindowAdapter {
+         !window_item.background().is_opaque() || window_item.no_frame()
+     }
+ 
++    /// With `renderer-software-transparency` a framed window stays the opaque one AppKit makes
++    /// while its frames are translucent. What shows through them is the window's own ground and
++    /// the views the application puts on it, as under the sidebar of AppKit's own windows.
++    #[cfg(target_os = "macos")]
++    fn stays_opaque(window_item: core::pin::Pin<&corelib::items::WindowItem>) -> bool {
++        cfg!(feature = "renderer-software-transparency") && !window_item.no_frame()
++    }
++
++    /// Follow a background brush that changes while the window is up. The renderer has to
++    /// come along: its surface keeps or discards the scene's alpha to match the window.
++    #[cfg(target_os = "macos")]
++    fn follow_background(
++        &self,
++        window_item: core::pin::Pin<&corelib::items::WindowItem>,
++        window: &winit::window::Window,
++    ) {
++        let transparent = Self::wants_transparent(window_item);
++        if self.transparent.replace(transparent) != transparent {
++            if !Self::stays_opaque(window_item) {
++                window.set_transparent(transparent);
++            }
++            if let Err(err) = self.renderer.set_transparent(transparent) {
++                i_slint_core::debug_log!("Error adjusting the surface transparency: {err}");
++            }
++        }
++    }
++
+     pub fn ensure_window(
+         &self,
+         active_event_loop: &ActiveEventLoop,
+@@ -993,6 +1020,15 @@ impl WinitWindowAdapter {
+             self.renderer.resume(active_event_loop, window_attributes, self.self_weak.clone())?;
+         self.has_presentable_frame.set(false);
+ 
++        // The renderer took the transparency of its frames from the window's attributes.
++        #[cfg(target_os = "macos")]
++        if self.transparent.get()
++            && let Some(window_item) = WindowInner::from_pub(self.window()).window_item()
++            && Self::stays_opaque(window_item.as_pin_ref())
++        {
++            winit_window.set_transparent(false);
++        }
++
+         #[cfg(target_os = "windows")]
+         subclass_window_for_transparent_erase(&winit_window, self.self_weak.clone());
+ 
+@@ -1245,6 +1281,13 @@ impl WinitWindowAdapter {
+             if self.pending_resize_event_after_show.take() {
+                 self.resize_event(winit_window.surface_size())?;
+             }
++
++            // The window's properties are updated from a timer, so the frame that a background
++            // turns clear with would come before them, and lose its alpha.
++            #[cfg(all(target_os = "macos", feature = "renderer-software-transparency"))]
++            if let Some(window_item) = WindowInner::from_pub(self.window()).window_item() {
++                self.follow_background(window_item.as_pin_ref(), &winit_window);
++            }
+         }
+ 
+         let renderer = self.renderer();
+@@ -2468,17 +2511,9 @@ impl WindowAdapter for WinitWindowAdapter {
+         winit_window_or_none.set_title(&properties.title());
+         winit_window_or_none.set_decorations(!window_item.no_frame());
+ 
+-        // Follow a background brush that changes while the window is up. The renderer has to
+-        // come along: its surface keeps or discards the scene's alpha to match the window.
+         #[cfg(target_os = "macos")]
+         if let WinitWindowOrNone::HasWindow { window, .. } = &*winit_window_or_none {
+-            let transparent = Self::wants_transparent(window_item);
+-            if self.transparent.replace(transparent) != transparent {
+-                window.set_transparent(transparent);
+-                if let Err(err) = self.renderer.set_transparent(transparent) {
+-                    i_slint_core::debug_log!("Error adjusting the surface transparency: {err}");
+-                }
+-            }
++            self.follow_background(window_item, window);
+         }
+ 
+         let new_window_level = if window_item.always_on_top() {

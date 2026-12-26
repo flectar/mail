@@ -7,6 +7,8 @@ import android.content.IntentSender;
 import android.content.pm.PackageInfo;
 import android.content.pm.PackageManager;
 import android.content.pm.Signature;
+import android.graphics.Color;
+import android.graphics.Insets;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
@@ -16,6 +18,7 @@ import android.util.Base64;
 import android.util.Log;
 import android.view.Choreographer;
 import android.view.View;
+import android.view.WindowInsets;
 import android.widget.Magnifier;
 
 import com.google.android.gms.auth.api.identity.AuthorizationRequest;
@@ -175,6 +178,43 @@ public final class FlectarActivity extends NativeActivity {
     public boolean animationsRemoved() {
         return Settings.Global.getFloat(getContentResolver(),
                 Settings.Global.ANIMATOR_DURATION_SCALE, 1f) == 0f;
+    }
+
+    /**
+     * Called from Rust as a finger moves a message's row aside. A swipe from
+     * the window's left or right side is Android's own Back, unless Android
+     * has buttons for it.
+     *
+     * @param x where the finger went down, in pixels from the window's left
+     */
+    @SuppressWarnings("deprecation")
+    public boolean takesSwipeFrom(float x) {
+        View window = getWindow().getDecorView();
+        WindowInsets insets = window.getRootWindowInsets();
+        if (Build.VERSION.SDK_INT < 29 || insets == null) {
+            return false;
+        }
+        Insets sides = Build.VERSION.SDK_INT < 30
+                ? insets.getSystemGestureInsets()
+                : insets.getInsets(WindowInsets.Type.systemGestures());
+        return x < sides.left || x >= window.getWidth() - sides.right;
+    }
+
+    /**
+     * Called from Rust as the bar at the end of the screen changes. Android
+     * has nothing to tap there with its gestures, only a line. Asks where
+     * Slint takes the bar's height from, so that the two agree.
+     */
+    @SuppressWarnings("deprecation")
+    public boolean navigationHasButtons() {
+        if (Build.VERSION.SDK_INT >= 30) {
+            WindowInsets insets =
+                    getWindowManager().getCurrentWindowMetrics().getWindowInsets();
+            return insets.getInsets(WindowInsets.Type.tappableElement()).bottom > 0;
+        }
+        WindowInsets insets = getWindow().getDecorView().getRootWindowInsets();
+        return Build.VERSION.SDK_INT < 29 || insets == null
+                || insets.getTappableElementInsets().bottom > 0;
     }
 
     private Magnifier selectionMagnifier;
@@ -406,9 +446,15 @@ public final class FlectarActivity extends NativeActivity {
     private static native void nativeMicrosoftRedirect(String redirectUri);
 
     @Override
+    @SuppressWarnings("deprecation")
     protected void onCreate(Bundle savedInstanceState) {
         FlectarApplication.windowOpened();
         super.onCreate(savedInstanceState);
+        if (Build.VERSION.SDK_INT >= 35) {
+            // Without a color for their bar, Android colors its buttons for
+            // the light background of the theme, on a dark page too.
+            getWindow().setNavigationBarColor(Color.TRANSPARENT);
+        }
         if (savedInstanceState != null) {
             pendingDocumentRequest=savedInstanceState.getLong("pendingDocumentRequest",-1);
             pendingDocumentExport=savedInstanceState.getString("pendingDocumentExport","");

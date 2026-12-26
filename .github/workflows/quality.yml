@@ -14,6 +14,11 @@ on:
     - cron: "17 4 * * *"
   workflow_dispatch:
   workflow_call:
+    inputs:
+      apple_lints_apart:
+        description: The caller runs the Apple lints in a job of its own and checks their result
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -89,9 +94,11 @@ jobs:
                   ET.parse(path)
           PY
           python3 scripts/test-benchmark-startup.py
+          python3 scripts/test-check-expected-memory.py
           python3 ui/icons/lucide/generate.py --check
           python3 resources/app-icon/generate.py --check
           python3 scripts/embed-email-pictures.py --check
+          python3 scripts/generate-performance-charts.py --check
       - name: Keep operating-system names in the platform layer
         run: python3 scripts/check-platform-gates.py
       - name: Keep corners on the design system's values
@@ -114,11 +121,13 @@ jobs:
         run: |
           python3 scripts/verify-slint-compiler.py
           cargo test --manifest-path crates/vtable/Cargo.toml --locked --target-dir target/vtable-tests
+      - name: Verify the cosmic-text patches
+        run: python3 scripts/verify-cosmic-text.py
       - name: Verify the fontique patches
         run: python3 scripts/verify-fontique.py
       - name: Verify the Vello bitmap strike fix
         run: python3 scripts/verify-vello.py
-      - name: Verify the winit accent menu fix
+      - name: Verify the winit patches
         run: python3 scripts/verify-winit.py
       - name: Verify the jmap-client patches
         run: python3 scripts/verify-jmap-client.py
@@ -141,6 +150,8 @@ jobs:
       - name: Test release validation and publication
         run: |
           python3 scripts/test-release.py
+          python3 scripts/test-apple-lints-passed.py
+          python3 scripts/test-wait-for-first-macs.py
           python3 scripts/test-pdf-packaging.py
           python3 scripts/test-android-jni.py
           python3 scripts/test-android-oauth.py
@@ -152,6 +163,7 @@ jobs:
           python3 scripts/test-check-required-checks.py
           python3 scripts/test-store-listing.py
           python3 scripts/test-google-play.py
+          python3 scripts/test-earlier-play-bundle.py
           python3 scripts/test-ios-privacy-manifest.py
           python3 scripts/test-ios-look-framework.py
           python3 scripts/test-link-in-order.py
@@ -402,6 +414,14 @@ jobs:
         if: matrix.name == 'Windows' && (success() || failure())
         shell: bash
         run: cargo clippy -p flectar-mail --features look-windows --locked -- -D warnings
+      # The colors from the wallpaper are the only Rust code this look has for
+      # one system alone (src/look/material.rs, platform/android/src/wallpaper.rs).
+      - name: Lint the Material-style look on Android
+        if: matrix.name == 'Android' && (success() || failure())
+        run: >-
+          RUSTFLAGS="-D warnings"
+          cargo clippy --manifest-path platform/android/Cargo.toml --locked
+          --features look-material --target aarch64-linux-android -- -D warnings
       # Desktop builds leave out the core's code for mobile systems, so only a
       # mobile target shows a test that can't build there. OpenHarmony isn't
       # built on pull requests (platform/README.md), and Android compiles the
@@ -432,11 +452,12 @@ jobs:
           if-no-files-found: ignore
 
   apple:
-    # Main, merge groups, release tags and dispatched runs lint the Apple
-    # targets every time. A pull request runs apple-lints.yml by itself, and
+    # Main, merge groups and dispatched runs lint the Apple targets every time.
+    # A release tag has a job for them that leaves the first Macs to the apps
+    # (native-platforms.yml). A pull request runs apple-lints.yml by itself, and
     # only when it changes Apple code or the build. The merge queue is the last
     # check before main, so it never leaves them out.
-    if: github.event_name != 'pull_request' && github.event_name != 'schedule'
+    if: github.event_name != 'pull_request' && github.event_name != 'schedule' && !inputs.apple_lints_apart
     name: Apple lints
     uses: ./.github/workflows/apple-lints.yml
     permissions:
@@ -633,6 +654,7 @@ jobs:
         shell: bash
         env:
           EVENT: ${{ github.event_name }}
+          APPLE_LINTS_APART: ${{ inputs.apple_lints_apart }}
           NEEDS: ${{ toJSON(needs) }}
         run: |
           set -euo pipefail
@@ -643,7 +665,7 @@ jobs:
             case "$EVENT" in
               schedule) [[ $job != rustsec ]] ;;
               pull_request) [[ $job == apple ]] ;;
-              *) return 1 ;;
+              *) [[ $job == apple && $APPLE_LINTS_APART == true ]] ;;
             esac
           }
           failed=false

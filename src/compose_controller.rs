@@ -59,6 +59,19 @@ pub(super) fn prepare_message_compose(
     rendered_plain_text: &str,
     translate: impl Fn(UiMessage) -> String,
 ) -> Result<PreparedMessageCompose, String> {
+    // Reply all, narrowed to the list.
+    if action == "reply_list" {
+        let list = source
+            .reply_list
+            .clone()
+            .ok_or("the message names no list to write to")?;
+        let mut reply =
+            prepare_message_compose(source, "reply_all", rendered_plain_text, translate)?;
+        reply.to = list;
+        reply.cc.clear();
+        reply.intent.mode = "reply".to_owned();
+        return Ok(reply);
+    }
     if !matches!(action, "reply" | "reply_all" | "forward" | "edit_as_new") {
         return Err(format!("unsupported compose action: {action}"));
     }
@@ -230,6 +243,22 @@ pub(super) fn compose_addresses(addresses: &[flectar_mail_core::models::Address]
     join_addresses(addresses)
 }
 
+/// A recipient field of a reopened draft: its addresses, then what was typed
+/// there and is none yet.
+pub(super) fn reopened_recipients(
+    addresses: &[flectar_mail_core::models::Address],
+    unfinished: &[String],
+) -> String {
+    let mut field = compose_addresses(addresses);
+    for entry in unfinished {
+        if !field.is_empty() {
+            field.push_str(", ");
+        }
+        field.push_str(entry);
+    }
+    field
+}
+
 fn deduplicated_addresses<'a>(
     addresses: impl IntoIterator<Item = &'a flectar_mail_core::models::Address>,
     is_own: impl Fn(&str) -> bool,
@@ -343,7 +372,7 @@ pub(super) fn perform_selected_action(
     _runtime: &tokio::runtime::Handle,
     action: &str,
 ) -> Result<(), String> {
-    let (selected_id, target, core, using_core) = {
+    let (selected_id, target, operation, core, using_core) = {
         let state = state.borrow();
         let selected = state
             .selected_id
@@ -351,6 +380,7 @@ pub(super) fn perform_selected_action(
         (
             state.selected_id,
             selected.and_then(MailTarget::of),
+            selected.and_then(|row| mail_work::Operation::on_row(action, row)),
             state.core.clone(),
             state.using_core,
         )
@@ -360,15 +390,11 @@ pub(super) fn perform_selected_action(
     }
     let core = core.ok_or_else(|| "mail core is unavailable".to_owned())?;
     let target = target.ok_or_else(|| "no message is selected".to_owned())?;
-    mail_work::enqueue(
-        state,
-        core,
-        vec![(
-            selected_id.unwrap(),
-            target,
-            mail_work::Operation::Action(action.to_owned()),
-        )],
-    )
+    // Nothing here to archive: the key does nothing.
+    let Some(operation) = operation else {
+        return Ok(());
+    };
+    mail_work::enqueue(state, core, vec![(selected_id.unwrap(), target, operation)])
 }
 
 /// A file's chip: its name, its format as its extension says it, such as "PDF", and its
@@ -495,16 +521,10 @@ pub(super) fn show_tiles(
 }
 
 pub(super) fn compose_editor_style(ui: &ComposerUi<'_>) -> ComposeEditorStyle {
-    let selection = ui.get_editor_selection_color();
     ComposeEditorStyle {
         text: ui.get_editor_text_color(),
         link: ui.get_editor_link_color(),
-        selection: slint::Color::from_argb_u8(
-            140,
-            selection.red(),
-            selection.green(),
-            selection.blue(),
-        ),
+        selection: ui.get_editor_selection_color(),
         selected_text: ui.get_editor_selected_text_color(),
         misspelling: ui.get_editor_misspelling_color(),
         // Plain text is written in the font it's read in (#544).
@@ -519,6 +539,8 @@ pub(super) fn apply_rich_compose_state(
     selection: ComposeSelection,
 ) {
     let active = document.active_marks();
+    // Only whether it is another one counts, so a cut one does.
+    ui.set_text_revision(document.revision() as i32);
     ui.set_selection_start(selection.start);
     ui.set_selection_end(selection.end);
     ui.set_bold_active(active.bold);
@@ -538,6 +560,8 @@ pub(super) fn apply_rich_compose_state(
             .into(),
     );
     ui.set_active_align(active.align.name().into());
+    ui.set_active_direction(active.direction.name().into());
+    ui.set_auto_align_right(active.auto_align_right);
     ui.set_active_list(active.list);
     ui.set_active_indent(i32::try_from(active.indent).unwrap_or(0));
     ui.set_active_heading(i32::from(active.heading));
@@ -568,6 +592,22 @@ fn color_choice(color: Option<Option<rich_compose::Rgb>>) -> slint::SharedString
     }
 }
 
+/// A suggested contact's row. Its address shows as in an open message; the
+/// row chosen adds `contact` itself.
+pub(super) fn suggested_contact(
+    contact: &flectar_mail_core::models::Address,
+    directory: bool,
+) -> ComposeContact {
+    let name = contact.name.as_deref().unwrap_or_default();
+    ComposeContact {
+        directory,
+        name: crate::recipient_chips::shown_label(name).into(),
+        email: flectar_mail_core::link_safety::shown_email(&contact.email).into(),
+        initials: contact_initials(contact).into(),
+        avatar_tone: crate::avatar_tone::avatar_tone(&contact.email),
+    }
+}
+
 pub(super) fn apply_compose_contacts(
     ui: &ComposerUi<'_>,
     contacts: &[flectar_mail_core::models::Address],
@@ -576,13 +616,7 @@ pub(super) fn apply_compose_contacts(
     let rows = contacts
         .iter()
         .enumerate()
-        .map(|(index, contact)| ComposeContact {
-            directory: index >= local_count,
-            name: contact.name.clone().unwrap_or_default().into(),
-            email: contact.email.clone().into(),
-            initials: contact_initials(contact).into(),
-            avatar_tone: crate::avatar_tone::avatar_tone(&contact.email),
-        })
+        .map(|(index, contact)| suggested_contact(contact, index >= local_count))
         .collect::<Vec<_>>();
     ui.set_contact_suggestions(ModelRc::new(VecModel::from(rows)));
 }
@@ -642,14 +676,13 @@ pub(super) fn complete_compose_recipient(
         return recipients.to_owned();
     }
     let prefix = prefix.trim_end();
-    let recipient = if contact
-        .name
-        .as_deref()
-        .is_some_and(|name| name.trim().eq_ignore_ascii_case(&contact.email))
-    {
-        contact.email.clone()
-    } else {
-        format_address(contact)
+    // The same quoting and control handling as replies. A name that
+    // doesn't stand for the person is left out.
+    let recipient = match contact.name.as_deref() {
+        Some(name) if !flectar_mail_core::link_safety::names_a_person(name) => {
+            contact.email.clone()
+        }
+        _ => format_address(contact),
     };
     if prefix.is_empty() {
         format!("{recipient}, ")
@@ -719,6 +752,7 @@ mod tests {
                 address("Lena", "lena@example.com"),
             ],
             reply_to: Vec::new(),
+            reply_list: None,
             subject: "Launch plan".to_owned(),
             date: 1_777_000_000_000,
             text_body: "First line\nSecond line".to_owned(),
@@ -887,6 +921,26 @@ mod tests {
             reply_all.cc,
             "Jon <jon@example.com>, Lena <lena@example.com>"
         );
+    }
+
+    #[test]
+    fn a_reply_to_the_list_goes_to_the_list_alone() {
+        let mut source = source();
+        source.reply_to = vec![address("Maya", "maya@example.com")];
+        assert!(prepare_message_compose(&source, "reply_list", "", english).is_err());
+
+        source.reply_list = Some("users@lists.example".to_owned());
+        let prepared = prepare_message_compose(&source, "reply_list", "", english).unwrap();
+        assert_eq!(prepared.to, "users@lists.example");
+        assert_eq!(prepared.cc, "");
+        assert_eq!(prepared.intent.mode, "reply");
+        assert_eq!(prepared.intent.in_reply_to_message_id, Some(91));
+
+        // One's own message with the list in Cc, where Reply has nobody.
+        source.from = source.to.remove(0);
+        source.to = vec![source.from.clone()];
+        let prepared = prepare_message_compose(&source, "reply_list", "", english);
+        assert_eq!(prepared.unwrap().to, "users@lists.example");
     }
 
     #[test]
@@ -1090,6 +1144,37 @@ mod tests {
         assert_eq!(compose_recipient_query("ada@example.com, gr"), "gr");
         assert_eq!(compose_recipient_query("ada@example.com; gr"), "gr");
         assert_eq!(compose_recipient_query("ada@example.com\ngr"), "gr");
+    }
+
+    #[test]
+    fn completing_a_contact_keeps_the_selected_mailbox_and_the_next_recipient() {
+        for name in [
+            "Doe, Jane",
+            "Jane\\\" Doe",
+            "Jane\r\nDoe",
+            "other@sender.example",
+        ] {
+            let selected = address(name, "jane@sender.example");
+            let completed = complete_compose_recipient("ja", &selected);
+            assert!(!completed.contains(['\r', '\n']));
+            assert!(!completed.contains("other@sender.example"));
+            let field = format!("{completed}next@sender.example");
+            let emails = crate::recipient_field::recipient_entries(&field)
+                .map(|entry| crate::recipient_field::parse_address(entry).unwrap().email)
+                .collect::<Vec<_>>();
+            assert_eq!(emails, ["jane@sender.example", "next@sender.example"]);
+        }
+        for name in ["other\u{200a}@\u{200a}sender", "\u{200b}"] {
+            assert_eq!(
+                complete_compose_recipient("ja", &address(name, "jane@sender.example")),
+                "jane@sender.example, "
+            );
+        }
+        let jane = address("Doe, Jane @ Berlin", "jane@sender.example");
+        assert_eq!(
+            complete_compose_recipient("ja", &jane),
+            "\"Doe, Jane @ Berlin\" <jane@sender.example>, "
+        );
     }
 
     #[test]

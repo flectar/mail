@@ -345,13 +345,13 @@ pub(super) fn attach_reader(
         let Some(reader) = host.upgrade() else {
             return;
         };
-        let Some(row) = crate::reader_host::row(&change_state, key) else {
+        let Some(draft) = crate::reader_host::shown_draft(&change_state, key) else {
             return;
         };
         open(
             &reader.global::<WhenUi>(),
             &change_picker,
-            Picking::Reschedule(row),
+            Picking::Reschedule(draft),
             send_presets(Local::now()),
             false,
         );
@@ -397,14 +397,17 @@ pub(super) fn attach_reader(
         let Some(reader) = host.upgrade() else {
             return;
         };
-        let Some((core, row)) = open_row(&now_state, key) else {
+        let Some(draft) = crate::reader_host::shown_draft(&now_state, key) else {
+            return;
+        };
+        let Some(core) = now_state.borrow().core.clone() else {
             return;
         };
         change_send(
             &reader.app().as_weak(),
             &now_state,
             &now_runtime,
-            Box::pin(async move { core.send_scheduled_row_now(&row).await }),
+            Box::pin(async move { core.send_scheduled_row_now(&draft).await }),
             |app, sent| {
                 app.set_render_status(match sent {
                     Ok(true) => UiMessage::plain("Sending message…"),

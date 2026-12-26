@@ -1,6 +1,7 @@
 //! Back closes what is open over Settings, a form, a picker, a question or a
 //! Sync dialog, one at a time as Escape closes it, and leaves Settings only
-//! once nothing is (#965).
+//! once nothing is (#965). Until then the wheel scrolls nothing behind it, as a
+//! click does nothing there (#1525).
 
 use flectar_mail::{
     AccountMailPreferences, AccountRow, AddressBooksUi, AppWindow, CalendarConnectionRow,
@@ -12,10 +13,10 @@ use i_slint_core::item_tree::ItemRc;
 use i_slint_core::items::AccessibleRole;
 use i_slint_core::window::WindowInner;
 use slint::platform::{
-    Platform, WindowAdapter,
+    Platform, WindowAdapter, WindowEvent,
     software_renderer::{MinimalSoftwareWindow, RepaintBufferType},
 };
-use slint::{ComponentHandle, Model, ModelRc, Rgb8Pixel, SharedString, VecModel};
+use slint::{ComponentHandle, LogicalPosition, Model, ModelRc, Rgb8Pixel, SharedString, VecModel};
 use std::{cell::Cell, ops::ControlFlow, rc::Rc};
 
 struct Headless(Rc<MinimalSoftwareWindow>);
@@ -202,6 +203,51 @@ fn phone_back_closes_each_form_and_dialog_over_settings() {
     assert!(app.invoke_navigate_back(), "Back leaves Settings");
     draw();
     assert_eq!(app.get_active_view(), "mail");
+    app.hide().unwrap();
+}
+
+/// Whether the wheel scrolls Settings' page there, down and back up.
+fn page_scrolls(app: &AppWindow, x: f32) -> bool {
+    let turn = |delta_y| {
+        app.window().dispatch_event(WindowEvent::PointerScrolled {
+            position: LogicalPosition::new(x, 400.0),
+            delta_x: 0.0,
+            delta_y,
+        });
+        let tab = labelled(app, "Composing").expect("General has a tab for writing mail");
+        tab.map_to_window(tab.geometry().origin).y
+    };
+    turn(-60.0) < turn(60.0)
+}
+
+/// The wheel stops at each of them, on the card and beside it (#1525).
+#[test]
+fn the_wheel_scrolls_nothing_behind_a_form_or_a_dialog() {
+    let (app, draw) = settings(1320, 800);
+    // Both lie over the page, the first under a card.
+    let scrolls = || [688.0, 1200.0].map(|x| page_scrolls(&app, x));
+    for (name, open, _) in OVERLAYS {
+        assert_eq!(scrolls(), [true, true], "with nothing over the page");
+        open(&app);
+        draw();
+        assert_eq!(scrolls(), [false, false], "behind the {name}");
+        assert!(app.invoke_navigate_back());
+        draw();
+        assert_eq!(app.get_active_view(), "settings", "the {name} was open");
+    }
+    app.hide().unwrap();
+}
+
+/// Beside the menu of a phone's sections it stops too.
+#[test]
+fn the_wheel_scrolls_nothing_beside_the_sections_menu() {
+    let (app, draw) = settings(390, 844);
+    assert!(page_scrolls(&app, 380.0));
+    shown(&app, "Settings sections")
+        .expect("a phone opens the sections from a menu")
+        .accessible_action(&AccessibilityAction::Default);
+    draw();
+    assert!(!page_scrolls(&app, 380.0));
     app.hide().unwrap();
 }
 
@@ -413,6 +459,85 @@ fn back_closes_the_address_books_and_a_name_asked_over_them() {
     draw();
     assert!(shown(&app, list).is_none(), "Back closes them next");
     assert_eq!(app.get_active_view(), "settings");
+    app.hide().unwrap();
+}
+
+/// Deleting an address book asks first. A server that refuses has it ask
+/// again with the reason, also for the same reason twice and for one that
+/// comes at once. Back leaves the question first.
+#[test]
+fn a_refused_deletion_asks_again_and_back_leaves_the_question_first() {
+    let (app, draw) = settings(390, 844);
+    app.set_connected_accounts(ModelRc::new(VecModel::from(vec![AccountRow {
+        id: 1,
+        email: "person@example.com".into(),
+        jmap_contacts: true,
+        jmap_contacts_enabled: true,
+        ..Default::default()
+    }])));
+    app.set_settings_tab("Accounts".into());
+    draw();
+    labelled(&app, "Address books")
+        .expect("a JMAP account offers its address books")
+        .accessible_action(&AccessibilityAction::Default);
+    draw();
+    let list = "Address books of person@example.com";
+    let question = "Delete address book?";
+    let refused = "The server is busy.";
+
+    let books = app.global::<AddressBooksUi>();
+    let at_once = Rc::new(Cell::new(false));
+    let sent = Rc::new(Cell::new(0));
+    let (weak, answers, count) = (app.as_weak(), Rc::clone(&at_once), Rc::clone(&sent));
+    books.on_submit_step(move |_, _| {
+        count.set(count.get() + 1);
+        // As the app does it (src/address_books.rs).
+        let app = weak.unwrap();
+        let books = app.global::<AddressBooksUi>();
+        books.set_step_error(SharedString::default());
+        if answers.get() {
+            books.set_step_error(refused.into());
+        }
+    });
+    books.set_step_name("Customers".into());
+    books.set_step("delete".into());
+    draw();
+    assert!(shown(&app, question).is_some(), "it asks first");
+    assert!(shown(&app, refused).is_none());
+
+    let delete = |app: &AppWindow| {
+        shown(app, "Delete")
+            .expect("the question offers Delete")
+            .accessible_action(&AccessibilityAction::Default);
+    };
+    for times in 1..=2 {
+        delete(&app);
+        draw();
+        assert_eq!(sent.get(), times);
+        assert!(shown(&app, question).is_none(), "it goes with the answer");
+        books.set_step_error(refused.into());
+        draw();
+        assert!(shown(&app, question).is_some(), "a refusal asks again");
+        assert!(shown(&app, refused).is_some(), "and says why");
+    }
+    at_once.set(true);
+    delete(&app);
+    draw();
+    assert_eq!(sent.get(), 3);
+    assert!(
+        shown(&app, question).is_some(),
+        "so does one that comes at once"
+    );
+
+    assert!(app.invoke_navigate_back());
+    draw();
+    assert!(
+        books.get_step().is_empty(),
+        "Back leaves the question first"
+    );
+    assert!(shown(&app, question).is_none());
+    assert!(shown(&app, list).is_some(), "and keeps the address books");
+    assert_eq!(sent.get(), 3, "without deleting anything");
     app.hide().unwrap();
 }
 

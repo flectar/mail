@@ -1,13 +1,15 @@
-import { ScrollView } from "std-widgets.slint";
+import { ScrollView } from "../scroll-view.slint";
 import { CompanyDirectory, DirectoryStatus } from "../company-directory.slint";
 import { DialogBack } from "../dialog-back.slint";
-import { AppTheme, LayoutMetrics } from "../design-system.slint";
+import { AppTheme, ControlMetrics, LayoutMetrics } from "../design-system.slint";
 import { TypeScale } from "../typography.slint";
 import { LineEdit, ToolbarIconButton } from "../components/controls.slint";
 import { Avatar } from "../components/avatar.slint";
 import { Button } from "../components/button.slint";
+import { InputShield } from "../components/input-shield.slint";
 import { SettingsSelect } from "../components/settings-components.slint";
-import { Icons } from "../look.slint";
+import { DialogSurface, FormTitle, Icons, PressSurface } from "../look.slint";
+import { FormAnswers } from "../look-parts.slint";
 
 export component CompanyDirectoryDialog inherits Rectangle {
     in property <bool> settings;
@@ -33,6 +35,16 @@ export component CompanyDirectoryDialog inherits Rectangle {
         : CompanyDirectory.status == DirectoryStatus.unsaved ? @tr("Save your current contact before adding another one.")
         : CompanyDirectory.status == DirectoryStatus.composing ? @tr("Finish your current message before starting another one.")
         : "";
+    // The buttons it ends with: what a sign-in under way needs, then turning
+    // the search off, on or on again, and what to do with a person found.
+    private property <bool> link-offered: root.working && root.browser-error;
+    private property <bool> off-offered: !root.working && !root.lookup && CompanyDirectory.connected;
+    private property <bool> reconnect-offered: !root.working && root.reconnect;
+    private property <bool> enable-offered: !root.working && (!CompanyDirectory.connected || root.reconnect);
+    private property <bool> add-offered: root.lookup && !root.working && !root.reconnect;
+    // Beside the keyboard of a phone held sideways, the search field takes the
+    // title's place.
+    private property <bool> short: root.compact && root.lookup && root.height < 240px;
     private property <int> highlighted: 0;
     private property <length> row-height: max(72px, 16px + 3 * line-probe.preferred-height);
     private property <length> scroll-y: 0px;
@@ -63,21 +75,16 @@ export component CompanyDirectoryDialog inherits Rectangle {
         if root.lookup { field.focus(); } else { dialog-focus.focus(); }
     }
     changed lookup => { if root.lookup { field.focus(); } }
-    TouchArea { clicked => { root.dismiss(); } }
+    InputShield { clicked => { root.dismiss(); } }
     line-probe := Text { visible: false; text: "Ag"; font-size: TypeScale.secondary; }
-    card := Rectangle {
+    card := DialogSurface {
         width: min(520px, parent.width - (root.compact ? 24px : 40px));
-        height: min(parent.height - 24px, root.lookup ? 540px : content.preferred-height);
+        height: min(parent.height - (root.short ? 8px : 24px), root.lookup ? 540px : content.preferred-height);
         x: (parent.width - self.width) / 2;
         y: (parent.height - self.height) / 2;
-        border-radius: LayoutMetrics.corner-base * 1.2;
-        border-width: 1px;
-        border-color: AppTheme.border;
-        background: AppTheme.surface-raised;
-        drop-shadow-blur: 18px;
-        drop-shadow-offset-y: 5px;
-        drop-shadow-color: #0000002e;
+        picker: true;
         clip: true;
+        foot: directory-answers.foot;
         TouchArea { }
         dialog-focus := FocusScope {
             capture-key-pressed(event) => {
@@ -97,20 +104,25 @@ export component CompanyDirectoryDialog inherits Rectangle {
             }
             content := VerticalLayout {
                 padding: 16px;
-                spacing: 12px;
-                HorizontalLayout {
-                    spacing: 8px;
-                    Text {
+                padding-top: root.short ? 6px : 16px;
+                spacing: root.short ? 4px : 12px;
+                GridLayout {
+                    vertical-stretch: 0;
+                    spacing-horizontal: 8px;
+                    spacing-vertical: 12px;
+                    if !root.short : FormTitle {
+                        row: 0;
+                        col: 0;
                         horizontal-stretch: 1;
                         min-width: 0px;
                         text: @tr("Company directory");
-                        font-size: TypeScale.heading;
-                        font-weight: 700;
                         color: AppTheme.title;
                         vertical-alignment: center;
                         overflow: elide;
                     }
                     ToolbarIconButton {
+                        row: 0;
+                        col: 1;
                         width: root.control;
                         height: root.control;
                         icon: Icons.x;
@@ -119,45 +131,58 @@ export component CompanyDirectoryDialog inherits Rectangle {
                         tooltip-text: @tr("Close");
                         clicked => { root.dismiss(); }
                     }
-                }
-                if CompanyDirectory.accounts.length > 1 && !root.settings : SettingsSelect {
-                    height: root.control;
-                    choices: CompanyDirectory.accounts;
-                    enabled: !root.working;
-                    compact: root.compact;
-                    selected-index <=> CompanyDirectory.account-index;
-                    selection-changed(index, label) => {
-                        root.highlighted = 0;
-                        root.scroll-y = 0px;
-                        CompanyDirectory.switch-account(index);
+                    if CompanyDirectory.accounts.length > 1 && !root.settings && !root.short : SettingsSelect {
+                        row: 1;
+                        col: 0;
+                        colspan: 2;
+                        height: root.control;
+                        accessible-label: @tr("Account");
+                        choices: CompanyDirectory.accounts;
+                        enabled: !root.working;
+                        compact: root.compact;
+                        selected-index <=> CompanyDirectory.account-index;
+                        selection-changed(index, label) => {
+                            root.highlighted = 0;
+                            root.scroll-y = 0px;
+                            CompanyDirectory.switch-account(index);
+                        }
                     }
-                }
-                if CompanyDirectory.accounts.length == 1 || root.settings : Text {
-                    text: CompanyDirectory.accounts[CompanyDirectory.account-index];
-                    font-size: TypeScale.secondary;
-                    color: AppTheme.secondary;
-                    overflow: elide;
-                }
-                if !root.lookup : Text {
-                    text: @tr("Search your organization in Contacts and when addressing mail. Flectar Mail sends the name or address you type to Microsoft after two characters. Results stay separate from saved contacts.");
-                    font-size: TypeScale.body;
-                    color: AppTheme.body;
-                    wrap: word-wrap;
-                }
-                field := LineEdit {
-                    visible: root.lookup;
-                    enabled: root.lookup && !root.working;
-                    height: self.visible ? root.control : 0px;
-                    placeholder-text: @tr("Search by name or email");
-                    input-label: @tr("Search company directory");
-                    clearable: true;
-                    show-leading-icon: true;
-                    leading-icon: Icons.search;
-                    text <=> CompanyDirectory.query;
-                    edited(value) => {
-                        root.highlighted = 0;
-                        root.scroll-y = 0px;
-                        CompanyDirectory.search(value);
+                    if (CompanyDirectory.accounts.length == 1 || root.settings) && !root.short : Text {
+                        row: 1;
+                        col: 0;
+                        colspan: 2;
+                        text: CompanyDirectory.accounts[CompanyDirectory.account-index];
+                        font-size: TypeScale.secondary;
+                        color: AppTheme.secondary;
+                        overflow: elide;
+                    }
+                    if !root.lookup : Text {
+                        row: 2;
+                        col: 0;
+                        colspan: 2;
+                        text: @tr("Search your organization in Contacts and when addressing mail. Flectar Mail sends the name or address you type to Microsoft after two characters. Results stay separate from saved contacts.");
+                        font-size: TypeScale.body;
+                        color: AppTheme.body;
+                        wrap: word-wrap;
+                    }
+                    field := LineEdit {
+                        row: root.short ? 0 : root.lookup ? 2 : 3;
+                        col: 0;
+                        colspan: root.short ? 1 : 2;
+                        visible: root.lookup;
+                        enabled: root.lookup && !root.working;
+                        height: self.visible ? root.control : 0px;
+                        placeholder-text: @tr("Search by name or email");
+                        input-label: @tr("Search company directory");
+                        clearable: true;
+                        show-leading-icon: true;
+                        leading-icon: Icons.search;
+                        text <=> CompanyDirectory.query;
+                        edited(value) => {
+                            root.highlighted = 0;
+                            root.scroll-y = 0px;
+                            CompanyDirectory.search(value);
+                        }
                     }
                 }
                 if root.notice != "" : Text {
@@ -170,12 +195,16 @@ export component CompanyDirectoryDialog inherits Rectangle {
                 results := ScrollView {
                     visible: root.lookup;
                     vertical-stretch: root.lookup ? 1 : 0;
-                    min-height: 0px;
+                    // Room for one person found, or for the text in their place, before the
+                    // buttons.
+                    min-height: root.short && (CompanyDirectory.rows.length > 0 || root.notice == "") ? 68px : 0px;
                     max-height: root.lookup ? 10000px : 0px;
                     content-y <=> root.scroll-y;
                     content-width: self.visible-width;
                     content-height: CompanyDirectory.rows.length * root.row-height;
                     if CompanyDirectory.rows.length == 0 && root.notice == "" : Text {
+                        x: 0px;
+                        y: 0px;
                         width: results.visible-width;
                         height: results.visible-height;
                         horizontal-alignment: center;
@@ -189,14 +218,17 @@ export component CompanyDirectoryDialog inherits Rectangle {
                         color: AppTheme.secondary;
                         font-size: TypeScale.body;
                     }
-                    for row[index] in CompanyDirectory.rows : Rectangle {
+                    for row[index] in CompanyDirectory.rows : PressSurface {
+                        pressed: hit.pressed;
+                        press-x: hit.pressed-x;
+                        press-y: hit.pressed-y;
                         y: index * root.row-height;
                         width: results.visible-width;
                         height: root.row-height - 4px;
                         border-radius: LayoutMetrics.small-radius;
                         background: index == root.highlighted || hit.has-hover ? AppTheme.muted-control-bg : transparent;
                         hit := TouchArea {
-                            mouse-cursor: pointer;
+                            mouse-cursor: ControlMetrics.press-cursor;
                             accessible-role: button;
                             accessible-label: row.name + ", " + row.email + ", " + row.detail;
                             accessible-action-default => { root.highlight(index); }
@@ -257,55 +289,56 @@ export component CompanyDirectoryDialog inherits Rectangle {
                     font-size: TypeScale.caption;
                     wrap: word-wrap;
                 }
-                HorizontalLayout {
-                    spacing: 8px;
-                    alignment: end;
-                    if root.working && root.browser-error : Button {
+                directory-answers := FormAnswers {
+                    above: 12px;
+                    below: 16px;
+                    has-others: root.link-offered || root.off-offered || root.add-offered;
+                    others-beside: true;
+                    // A long label is shortened rather than the row outgrown.
+                    even: true;
+                    button-height: root.control;
+                    cancel-label: root.working && root.oauth-busy ? @tr("Cancel") : "";
+                    cancelled => { root.cancel-sign-in(); }
+                    confirm-label: root.reconnect-offered ? @tr("Reconnect")
+                        : root.enable-offered ? @tr("Enable directory search")
+                        : root.add-offered && CompanyDirectory.can-compose ? @tr("Write email")
+                        : "";
+                    can-confirm: root.enable-offered ? !root.oauth-busy : CompanyDirectory.rows.length > root.highlighted;
+                    confirmed => {
+                        if root.enable-offered {
+                            CompanyDirectory.set-enabled(true);
+                        } else {
+                            CompanyDirectory.compose(root.highlighted);
+                        }
+                    }
+
+                    if root.link-offered : Button {
+                        dialog-answer: true;
+                        horizontal-stretch: 0;
                         preferred-width: self.content-width;
                         label-overflow: elide;
                         text: @tr("Copy link");
-                        height: root.control;
+                        height: parent.row-height;
                         clicked => { root.copy-link(); }
                     }
-                    if root.working && root.oauth-busy : Button {
-                        preferred-width: self.content-width;
-                        label-overflow: elide;
-                        text: @tr("Cancel");
-                        height: root.control;
-                        clicked => { root.cancel-sign-in(); }
-                    }
-                    if !root.working && !root.lookup && CompanyDirectory.connected : Button {
+                    if root.off-offered : Button {
+                        dialog-answer: true;
+                        horizontal-stretch: 0;
                         preferred-width: self.content-width;
                         label-overflow: elide;
                         text: @tr("Turn off");
-                        height: root.control;
+                        height: parent.row-height;
                         clicked => { CompanyDirectory.set-enabled(false); }
                     }
-                    if !root.working && (!CompanyDirectory.connected || root.reconnect) : Button {
-                        preferred-width: self.content-width;
-                        label-overflow: elide;
-                        text: root.reconnect ? @tr("Reconnect") : @tr("Enable directory search");
-                        primary: true;
-                        enabled: !root.oauth-busy;
-                        height: root.control;
-                        clicked => { CompanyDirectory.set-enabled(true); }
-                    }
-                    if root.lookup && !root.working && !root.reconnect : Button {
+                    if root.add-offered : Button {
+                        dialog-answer: true;
+                        horizontal-stretch: 0;
                         preferred-width: self.content-width;
                         label-overflow: elide;
                         text: @tr("Add to contacts");
-                        height: root.control;
+                        height: parent.row-height;
                         enabled: CompanyDirectory.rows.length > root.highlighted;
                         clicked => { CompanyDirectory.add(root.highlighted); }
-                    }
-                    if root.lookup && !root.working && !root.reconnect && CompanyDirectory.can-compose : Button {
-                        preferred-width: self.content-width;
-                        label-overflow: elide;
-                        text: @tr("Write email");
-                        primary: true;
-                        height: root.control;
-                        enabled: CompanyDirectory.rows.length > root.highlighted;
-                        clicked => { CompanyDirectory.compose(root.highlighted); }
                     }
                 }
             }
