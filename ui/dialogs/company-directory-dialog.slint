@@ -178,6 +178,7 @@ export component CompanyDirectoryDialog inherits Rectangle {
                         show-leading-icon: true;
                         leading-icon: Icons.search;
                         text <=> CompanyDirectory.query;
+                        text-kind: verbatim;
                         edited(value) => {
                             root.highlighted = 0;
                             root.scroll-y = 0px;

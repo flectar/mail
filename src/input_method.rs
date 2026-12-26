@@ -28,9 +28,22 @@ pub(crate) fn finish_word(window: &slint::Window) -> bool {
     unfinished
 }
 
+/// Where an input method has the cursor in the word that it hasn't finished in
+/// the focused field, in bytes, for a text that the app draws itself. A tap on
+/// an iPhone moves it there. On computers the app shows it behind the word.
+#[cfg_attr(desktop, allow(dead_code))]
+pub(crate) fn cursor_in_word(window: &slint::Window) -> Option<usize> {
+    if cfg!(desktop) {
+        return None;
+    }
+    let focused = WindowInner::from_pub(window).focus_item.borrow().upgrade();
+    let field = focused.as_ref()?.downcast::<TextInput>()?;
+    field.as_pin_ref().cursor_in_preedit()
+}
+
 /// Say that a press has moved the cursor in a text that the app draws itself,
 /// as a text field does. Android's long press selects the word at the cursor
-/// once it hears this.
+/// once it hears this. iOS hears it as soon as a finger lands there.
 #[cfg_attr(desktop, allow(dead_code))]
 pub(crate) fn text_pressed(window: &slint::Window) {
     let adapter = WindowInner::from_pub(window).window_adapter();

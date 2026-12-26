@@ -1,6 +1,7 @@
 //! Android integration used by platform/android. The Kotlin/Java activity and
 //! JNI services live in that shell; this module only holds what the shared
 //! application needs at runtime.
+use crate::touch_feedback::Touch;
 use flectar_mail_core::models::AppIcon;
 use std::{
     path::PathBuf,
@@ -142,15 +143,37 @@ pub(crate) fn lists_installed_fonts() -> bool {
     false
 }
 
-/// The host does not read the clipboard's HTML yet, so pastes are plain text.
-pub(crate) fn clipboard_html() -> Option<String> {
-    None
+/// What the host does with the clipboard beside the plain text that Slint
+/// copies and pastes.
+pub struct FormattedClipboard {
+    /// The clipboard's text as HTML, unless it has no formatting.
+    pub html: fn() -> Option<String>,
+    /// The picture on the clipboard as a file.
+    pub picture: fn() -> Option<Vec<u8>>,
+    /// Copies HTML, and the plain text for apps that take no other. False when
+    /// Android didn't take it.
+    pub set_html: fn(&str, &str) -> bool,
 }
 
-/// The host does not read a picture from the clipboard; pictures paste as
-/// files picked through the document picker.
-pub(crate) fn clipboard_image_png() -> Option<Vec<u8>> {
-    None
+static FORMATTED_CLIPBOARD: OnceLock<FormattedClipboard> = OnceLock::new();
+
+/// Supply the host's clipboard, once and before the application starts.
+pub fn configure_formatted_clipboard(clipboard: FormattedClipboard) {
+    let _ = FORMATTED_CLIPBOARD.set(clipboard);
+}
+
+pub(crate) fn clipboard_html() -> Option<String> {
+    (FORMATTED_CLIPBOARD.get()?.html)()
+}
+
+pub(crate) fn clipboard_picture() -> Option<Vec<u8>> {
+    (FORMATTED_CLIPBOARD.get()?.picture)()
+}
+
+pub(crate) fn set_clipboard_html(html: &str, text: &str) -> bool {
+    FORMATTED_CLIPBOARD
+        .get()
+        .is_some_and(|clipboard| (clipboard.set_html)(html, text))
 }
 
 static SELLS_SYNC: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
@@ -284,6 +307,33 @@ pub(crate) fn watch_reduce_motion() {}
 /// Slint gives the icons in the system's bars a color that shows on the window.
 pub(crate) fn appearance_changed(_app: &crate::AppWindow) {}
 
+type Feel = Box<dyn Fn(i32) + Send + Sync>;
+
+static FEEL: OnceLock<Feel> = OnceLock::new();
+
+/// Supply the bridge to FlectarActivity.feel, once.
+pub fn configure_touch_feedback(feel: impl Fn(i32) + Send + Sync + 'static) {
+    let _ = FEEL.set(Box::new(feel));
+}
+
+pub(crate) fn touch_feedback(_window: &slint::Window, touch: Touch) {
+    if let Some(feel) = FEEL.get() {
+        match touch {
+            Touch::Held => feel(0),
+            Touch::Begun => {}
+            Touch::Armed(true) => feel(1),
+            Touch::Armed(false) => feel(2),
+        }
+    }
+}
+
+/// How long people hold something, which they choose in Android's settings.
+pub(crate) fn hold_time(window: &slint::Window) -> Option<std::time::Duration> {
+    let window = i_slint_core::window::WindowInner::from_pub(window);
+    let platform = window.context().platform();
+    Some(platform.long_press_interval(i_slint_core::InternalToken))
+}
+
 type SystemSwipes = Box<dyn Fn(f32) -> bool + Send + Sync>;
 
 static SYSTEM_SWIPES: OnceLock<SystemSwipes> = OnceLock::new();
@@ -301,6 +351,9 @@ static NAVIGATION_BUTTONS: OnceLock<NavigationButtons> = OnceLock::new();
 pub fn configure_navigation_buttons(shown: impl Fn() -> bool + Send + Sync + 'static) {
     let _ = NAVIGATION_BUTTONS.set(Box::new(shown));
 }
+
+/// Only on an iPhone or iPad does a tap on the status bar mean the page's top.
+pub(crate) fn watch_status_bar(_app: &crate::AppWindow) {}
 
 /// Android has a Back of its own, which takes the swipes from its edges. The
 /// app can have seen all of a quick one by then, so the rows ask whose it is.

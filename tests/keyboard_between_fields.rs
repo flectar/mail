@@ -11,10 +11,12 @@
 //! Android hangs a round handle from the cursor, which goes as its line scrolls away. So the
 //! system also has to know where the field shows. Two more hang from a selection, and where the
 //! app draws the text itself, it says where that starts and ends.
+//!
+//! A field for a number takes only digits, whatever else Android's keyboard has for it.
 
 use i_slint_core::InternalToken;
 use i_slint_core::input::{InternalKeyEvent, KeyEventType};
-use i_slint_core::items::{DrawnText, TextInput};
+use i_slint_core::items::{DrawnText, TextCursorAffinity, TextInput};
 use i_slint_core::lengths::{LogicalPoint, LogicalRect};
 use i_slint_core::window::{
     InputMethodProperties, InputMethodRequest, WindowAdapterInternal, WindowInner,
@@ -25,6 +27,8 @@ use slint::{ComponentHandle, LogicalPosition, LogicalSize, PhysicalSize, Platfor
 use std::cell::{Cell, RefCell};
 use std::rc::{Rc, Weak};
 
+#[path = "../crates/i-slint-backend-android-activity/ime.rs"]
+mod android_ime;
 #[path = "../src/input_method.rs"]
 mod input_method;
 
@@ -68,6 +72,13 @@ slint::slint! {
                 if event.kind == PointerEventKind.up { root.lifted(); }
             }
         }
+    }
+
+    export component Digits inherits Window {
+        in-out property <string> text <=> field.text;
+        public function write() { field.focus(); }
+
+        field := TextInput { input-type: number; }
     }
 
     // A field in a page that scrolls.
@@ -322,6 +333,35 @@ fn a_command_finishes_the_word_the_cursor_is_at() {
     assert!(!finish(), "no field has the cursor");
 }
 
+/// The keyboard goes on from the text that it has, so it hears that a sign was left out.
+#[test]
+fn a_number_from_androids_keyboard_has_only_digits() {
+    let (noting, ui) = in_front(Digits::new);
+    ui.invoke_write();
+    for (sent, kept) in [
+        ("1", "1"),
+        ("1-", "1"),
+        ("12", "12"),
+        ("12 34,5", "12345"),
+        ("-", ""),
+    ] {
+        noting.field.take();
+        let end = sent.len() as i32;
+        android_ime::ImeEditState::new(sent.into(), end, end).apply(ui.window(), true);
+        assert_eq!(ui.get_text(), kept, "{sent:?}");
+        let told = noting.field.take().expect("the keyboard hears of it");
+        assert_eq!(
+            (
+                told.text.as_str(),
+                told.cursor_position,
+                told.anchor_position
+            ),
+            (kept, kept.len(), None),
+            "{sent:?}"
+        );
+    }
+}
+
 /// Typing and a focus that moves don't count, as a thumb can rest on the page meanwhile.
 #[test]
 fn a_text_says_that_it_was_pressed() {
@@ -360,6 +400,18 @@ impl DrawnText for Shown {
     fn cursor_and_anchor(&self) -> Option<(LogicalRect, LogicalRect)> {
         let on_line = |x, y| LogicalRect::new(LogicalPoint::new(x, y), (0., 36.).into());
         Some((on_line(0., 0.), on_line(-30., -36.)))
+    }
+    fn cursor_rect_for_byte_offset(
+        &self,
+        byte_offset: usize,
+        affinity: TextCursorAffinity,
+    ) -> Option<LogicalRect> {
+        let x = if affinity == TextCursorAffinity::NextCharacter {
+            10.
+        } else {
+            20.
+        };
+        (byte_offset == 1).then(|| LogicalRect::new(LogicalPoint::new(x, 0.), (0., 36.).into()))
     }
     fn byte_offset_for_position(&self, position: LogicalPoint) -> Option<usize> {
         Some(if position.y < 0. { 0 } else { 2 })
@@ -417,6 +469,29 @@ fn handles_hang_where_the_app_shows_the_text() {
     };
     assert_eq!(letter_at(-5.), 0, "on the line above");
     assert_eq!(letter_at(5.), 3, "and never within a letter");
+
+    // An input method can ask for a place other than the cursor's.
+    let place_of = |byte_offset, affinity| {
+        let place = field.as_pin_ref().shown_cursor_rect(
+            byte_offset,
+            affinity,
+            &window.window_adapter(),
+            &item,
+        );
+        (place.origin.x, place.origin.y, place.size.height)
+    };
+    let top = cursor.y - 160.;
+    for (affinity, x) in [
+        (TextCursorAffinity::NextCharacter, 10.),
+        (TextCursorAffinity::PreviousCharacter, 20.),
+    ] {
+        assert_eq!(place_of(1, affinity), (cursor.x + x, top, 36.));
+    }
+    assert_eq!(
+        place_of(0, TextCursorAffinity::NextCharacter),
+        (0., 0., line.height),
+        "one the app doesn't know is the field's own"
+    );
 }
 
 /// A line that runs in both directions goes on elsewhere where they meet, so each end of a
