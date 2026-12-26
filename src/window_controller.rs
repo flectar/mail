@@ -23,7 +23,7 @@ const MINIMIZED_RELEASE_DELAY: Duration = Duration::from_secs(10);
 pub(super) const TRIM_DELAY: Duration = Duration::from_millis(250);
 /// How long the window must stay hidden before it lets go of its mail view. A
 /// window shown again sooner still has it.
-const HIDDEN_RELEASE_DELAY: Duration = Duration::from_secs(10);
+const HIDDEN_RELEASE_DELAY: Duration = Duration::from_secs(60);
 /// Coalesces the burst of startup updates applied while the window is hidden.
 const HIDDEN_TRIM_DELAY: Duration = Duration::from_secs(1);
 
