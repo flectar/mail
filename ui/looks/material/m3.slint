@@ -3,6 +3,7 @@
 // tokens.slint maps the app's colors onto the roles, and the faces of this
 // look draw with them; nothing else imports this file but host.slint.
 import { Palette } from "std-widgets.slint";
+import { ThemeUtilities } from "../../theme-utilities.slint";
 
 // The color roles of one scheme, by their names in Material's ColorScheme.
 export struct MaterialScheme {
@@ -158,6 +159,21 @@ export global M3 {
     out property <color> inverse-surface: root.scheme.inverse-surface;
     out property <color> inverse-on-surface: root.scheme.inverse-on-surface;
     out property <color> inverse-primary: root.scheme.inverse-primary;
+
+    // What is chosen stands on SecondaryContainer, and an avatar without a
+    // tone of its own on PrimaryContainer. The views draw there with the
+    // page's colors, which read on both in most schemes. With more contrast
+    // asked for in Android's settings, and in its liveliest schemes, the two
+    // are strong colors that only their own "on" color reads on. Material
+    // makes the page's colors for the highest surface, SurfaceDim or in the
+    // dark scheme SurfaceBright, so that one takes their place then.
+    out property <color> chosen: root.ground(root.secondary-container);
+    out property <color> on-chosen: root.chosen == root.secondary-container ? root.on-secondary-container : root.on-surface;
+    public pure function ground(container: color) -> color {
+        return ThemeUtilities.contrast(root.on-surface-variant, container) >= 4.5
+            && ThemeUtilities.contrast(root.primary, container) >= 3 ? container
+            : root.dark ? root.surface-bright : root.surface-dim;
+    }
 
     // What a disabled control stands on and is drawn in: OnSurface at 10 %
     // and at 38 % (DisabledContainerOpacity, DisabledLabelTextOpacity).
