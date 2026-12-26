@@ -1,4 +1,4 @@
-# One buffer for a window at rest
+# Buffers of windows drawn by the CPU
 
 On Wayland, softbuffer draws frames into two buffers of the window's size in
 turns. Compositors that make a texture of a buffer are done with it at once, as
@@ -11,7 +11,7 @@ was once that large keeps them when it gets small again.
 ## Sources and adaptation
 
 `crates/softbuffer` is the published 0.4.8 archive, revision
-`d871852faa1137d4615b99b9ad31c3ba80f345b5`, plus one patch, which is ours.
+`d871852faa1137d4615b99b9ad31c3ba80f345b5`, plus two patches, which are ours.
 
 `0040-wayland-one-buffer-at-rest.patch` has one rule for all compositors, and
 nothing in it asks which one is running:
@@ -29,6 +29,14 @@ nothing in it asks which one is running:
 - A buffer that gets another size counts as empty. Before, it kept its age,
   though its rows no longer matched.
 
+`0041-x11-no-list-of-collected-replies.patch` stops a list that grew by 8 bytes
+with every frame on X11 until the window was closed, about 1.7 MB for an hour of
+drawing at 60 frames a second. After each frame softbuffer asks the X server for
+a small reply, to learn when it has read the picture, and collects it before the
+next one. It dropped x11rb's cookie for that reply all the same, and x11rb then
+keeps its number in a list that only reading events through the same connection
+empties, which nobody does.
+
 The copy asks for pages 256 KB at a time (`MADV_POPULATE_WRITE`, Linux 5.14) and
 fills them right away, and from 10 MB on a second thread takes half of it.
 
@@ -45,15 +53,19 @@ omitted, and the application lockfiles resolve the patched crate.
 ```sh
 python3 scripts/verify-softbuffer.py
 cargo test --locked --test window_buffers
+cargo test --locked --test x11_frames
 ```
 
 The verifier downloads the checksum-pinned archive, checks its revision, applies
-the patch, and compares every file with the vendored crate. It also checks that
+the patches, and compares every file with the vendored crate. It also checks that
 the root, Android and OHOS workspaces patch the crate and that their lockfiles
 resolve it locally. The test copies and gives back pages and compares frames
-drawn into either buffer with whole ones.
+drawn into either buffer with whole ones. The other draws thousands of frames
+on an Xvfb of its own, resizes and drops surfaces, and checks that no memory is
+kept.
 
-When a softbuffer release draws into a released front buffer and can give back
+Patch 0041 goes once a softbuffer release keeps the cookie from being dropped.
+When a release also draws into a released front buffer and can give back
 the other one, remove the vendored crate and this directory, the manifest
 patches in the three workspaces, the `.gitignore` and `.gitattributes` entries,
 the notice in `THIRD_PARTY_NOTICES.md`, the verifier and its CI step, and move
