@@ -206,6 +206,8 @@ export global I18n {
     // The title of a collapsible section in a message that has none of its
     // own, as browsers show one (the default summary of HTML's <details>).
     pure callback details-summary() -> string;
+    // The name of the button that opens what a reply quotes at its end.
+    pure callback quoted-text() -> string;
     pure callback no-contact-history() -> string;
     pure callback contact-history-available() -> string;
     pure callback new-contact-entry() -> string;
@@ -357,6 +359,7 @@ export global I18n {
     details-summary() => {
         return @tr("title of a collapsible section in a message" => "Details");
     }
+    quoted-text() => { return @tr("Quoted text"); }
     no-contact-history() => { return @tr("No conversation history"); }
     contact-history-available() => { return @tr("Conversation history available"); }
     new-contact-entry() => { return @tr("New address-book entry"); }

@@ -873,6 +873,9 @@ export struct ReaderItem { name: string, url: string, kind: string, y: float, se
 export struct ReaderImage { x: float, y: float, width: float, height: float, alt: string, state: string }
 export struct ReaderCaret { x: float, y: float, height: float, valid: bool }
 export struct ReaderRect { x: float, y: float, width: float, height: float }
+// The button that opens the end of a message that repeats an earlier one, in
+// the body's coordinates. The body draws it, the interface makes it a button.
+export struct ReaderQuote { shown: bool, open: bool, section: int, x: float, y: float, width: float, height: float }
 export global EmailReader {
     in-out property <bool> available: false;
     in-out property <bool> body-pending: false;
@@ -929,6 +932,7 @@ export global EmailReader {
     callback find-closed();
     // Opens or closes the section that a "section" row of `items` stands for.
     callback toggle-section(int);
+    in-out property <ReaderQuote> quote;
     // Native touch selection magnifier (Android API 28+), in window logical pixels.
     callback show-magnifier(float, float);
     callback dismiss-magnifier();

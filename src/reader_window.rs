@@ -127,6 +127,14 @@ pub(super) fn install(
     ui.on_open(open);
 }
 
+/// The conversations that have a window of their own.
+pub(super) fn open_threads() -> Vec<i64> {
+    all()
+        .iter()
+        .filter_map(|reader| reader.row.borrow().thread_id)
+        .collect()
+}
+
 /// How many conversation windows are open.
 pub(super) fn open_windows() -> usize {
     registry().map_or(0, |windows| windows.open.borrow().len())
@@ -368,6 +376,11 @@ fn open_row(
     crate::window_places::shown(crate::window_places::Kind::Reader, &reader.window);
     if activation_token.is_some() {
         crate::window_chrome::focus(&reader.window, activation_token);
+    }
+    let opened = reader.row.borrow().thread_id;
+    if let (Some(core), Some(thread)) = (&windows.state.borrow().core, opened) {
+        let colors = crate::message_appearance::EmailAppearance::from_app(&app);
+        core.repeated_ends.show_in_window(thread, colors);
     }
     load(windows, &reader, message_id);
     mark_read(windows, &reader);
@@ -669,9 +682,13 @@ fn render(windows: &Windows, reader: &WindowReader) {
     );
     reminder.set_open_due(shown.reply_reminder_due);
     reminder.set_can_remind(sent_here);
+    let id = i64::from(shown.id);
     crate::ignored_mail::show_selected(&host, &windows.state);
     if let Err(error) = apply_email(&host, shown, &reader.renderer, false, allow_remote) {
         app.set_render_status(UiMessage::detail("Could not show the message: {}", error));
+    } else if let Some(core) = &windows.state.borrow().core {
+        let end = &reader.renderer.borrow().repeated_end;
+        core.repeated_ends.shown(id, end.as_ref());
     }
     crate::reader_host::shown_again(&windows.state, &host);
 }

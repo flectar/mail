@@ -1019,7 +1019,12 @@ async fn read_along(
         Opens::Row(id) => page.messages.iter().find(|row| row.id == *id),
     }?;
     // One that can't be read tells why as it loads the usual way.
-    let conversation = request.core.load_stored_conversation(row).await.ok()??;
+    // The list doesn't wait to know what the message repeats.
+    let conversation = request
+        .core
+        .load_stored_conversation(row, Duration::ZERO)
+        .await
+        .ok()??;
     Some(Box::new((row.clone(), conversation)))
 }
 

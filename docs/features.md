@@ -52,8 +52,20 @@ A closer look at what the [README](../README.md) summarizes.
 ## Conversation threads
 
 Replies stay grouped in chronological order, with the active message expanded
-inside the reading pane. To list, open and act on every message on its own, turn
-off **Conversation view** in Settings → General → Reading.
+inside the reading pane. When a reply ends with the message it answers, and that
+message is in the conversation too, the repeated part folds behind a button with
+three dots. Click it, or press **Enter** on it, to show that part. Forwarded
+messages are left open on purpose, as you may not have seen what they carry, and
+so is a quote that holds a picture or that doesn't show the message as it was
+sent, with the same words, columns, list numbers, links, colors, markings and
+quotes within it. A message you had not read yet when you opened the
+conversation is never folded away that time. One that you marked as read without
+opening it, or that was read on another device, counts as one you know.
+A message that opens together with its list, as after switching folders or a
+search, shows whole that first time and folds from the next time you open it.
+
+To list, open and act on every message on its own, turn off
+**Conversation view** in Settings → General → Reading.
 
 With **Keep messages open** in Settings → General → Reading, a message you open
 stays open when you open another one, so you can read several at once. The one

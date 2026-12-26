@@ -1,0 +1,444 @@
+//! The words of a message in the form in which a message and its quote have
+//! the same. They say which messages are worth comparing, and nothing more:
+//! how the words look, what hides them and the order of columns and lists
+//! aren't in them. Never fold a quote because its words are the same. The app
+//! compares what its engine makes of both messages first (`renderer/quotes/`).
+
+/// The class of a message shown inside another's body
+/// ([`crate::mime::with_messages`]). It came as a file, so it is no quote.
+pub const EMBEDDED_CLASS: &str = "flectar-embedded-message";
+
+/// Stands for a picture among the words.
+const PICTURE: char = '\u{fffc}';
+
+/// Elements whose text no message shows.
+pub fn is_hidden(name: &str) -> bool {
+    matches!(
+        name,
+        "head" | "meta" | "style" | "script" | "title" | "template"
+    )
+}
+
+/// Elements that stand in a line of text.
+pub fn is_inline(name: &str) -> bool {
+    matches!(
+        name,
+        "a" | "abbr"
+            | "acronym"
+            | "area"
+            | "b"
+            | "bdi"
+            | "bdo"
+            | "big"
+            | "cite"
+            | "code"
+            | "data"
+            | "del"
+            | "dfn"
+            | "em"
+            | "font"
+            | "i"
+            | "img"
+            | "ins"
+            | "kbd"
+            | "label"
+            | "map"
+            | "mark"
+            | "nobr"
+            | "q"
+            | "rb"
+            | "rp"
+            | "rt"
+            | "rtc"
+            | "ruby"
+            | "s"
+            | "samp"
+            | "small"
+            | "span"
+            | "strike"
+            | "strong"
+            | "sub"
+            | "sup"
+            | "time"
+            | "tt"
+            | "u"
+            | "var"
+            | "wbr"
+    )
+}
+
+/// Elements that begin a line of their own and do nothing else to their text
+/// that isn't read elsewhere.
+pub fn is_block(name: &str) -> bool {
+    matches!(
+        name,
+        "address"
+            | "article"
+            | "aside"
+            | "blockquote"
+            | "body"
+            | "br"
+            | "caption"
+            | "center"
+            | "col"
+            | "colgroup"
+            | "dd"
+            | "details"
+            | "dir"
+            | "div"
+            | "dl"
+            | "dt"
+            | "figcaption"
+            | "figure"
+            | "footer"
+            | "h1"
+            | "h2"
+            | "h3"
+            | "h4"
+            | "h5"
+            | "h6"
+            | "header"
+            | "hgroup"
+            | "hr"
+            | "html"
+            | "li"
+            | "main"
+            | "menu"
+            | "nav"
+            | "ol"
+            | "p"
+            | "pre"
+            | "section"
+            | "summary"
+            | "table"
+            | "tbody"
+            | "td"
+            | "tfoot"
+            | "th"
+            | "thead"
+            | "tr"
+            | "ul"
+    )
+}
+
+/// Elements that show something other than their text.
+pub fn is_picture(name: &str) -> bool {
+    matches!(
+        name,
+        "img"
+            | "picture"
+            | "svg"
+            | "video"
+            | "audio"
+            | "canvas"
+            | "object"
+            | "embed"
+            | "iframe"
+            | "input"
+            | "button"
+            | "select"
+            | "textarea"
+            | "meter"
+            | "progress"
+    )
+}
+
+/// White space between two characters.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
+enum Gap {
+    #[default]
+    None,
+    Blank,
+    /// With a line break as the HTML is written, which shows as a space.
+    Break,
+    /// The edge of a line or a cell that shows, or a space that stays one.
+    Edge,
+}
+
+/// An element that [`ComparedText::open`] opened, to close it with.
+pub struct Opened {
+    line: bool,
+    quote: bool,
+    header: bool,
+    forward: Option<usize>,
+}
+
+/// The words of a message, and where its quotes begin. Any white space is one
+/// space, and so are the edges of blocks, lines and cells, as mail programs
+/// set lines anew. Characters nobody sees are left out. Typographic quotation
+/// marks, dashes and ellipses are read as the plain ones some programs turn
+/// them into. All else is kept.
+///
+/// The core reads stored HTML into it and the reader its document, element by
+/// element, so that both find the same place.
+#[derive(Clone, Debug, Default)]
+pub struct ComparedText {
+    pub(super) text: String,
+    last: Option<char>,
+    line_start: bool,
+    gap: Gap,
+    pub(super) quotes: usize,
+    /// A quote opened, and has no text yet.
+    quote_opened: bool,
+    /// Where the first line of the quote begins, while it is read.
+    first_line: Option<usize>,
+    /// Where quotes begin, and where lines end.
+    quote_starts: Vec<usize>,
+    line_ends: Vec<usize>,
+    /// A header that some programs put before what they quote was read.
+    after_header: bool,
+    /// Where the last character that no quote holds ends.
+    unquoted_end: usize,
+    /// Where each forward's own element begins and ends.
+    forwards: Vec<(usize, usize)>,
+}
+
+impl ComparedText {
+    pub fn as_str(&self) -> &str {
+        &self.text
+    }
+
+    /// Text of an HTML document. Returns where the first character of it that
+    /// counts is.
+    pub fn push_text(&mut self, text: &str) -> Option<usize> {
+        let mut first = None;
+        for c in text.chars() {
+            if c.is_whitespace() {
+                self.gap = self.gap.max(match c {
+                    '\n' => Gap::Break,
+                    ' ' | '\t' | '\r' | '\u{c}' => Gap::Blank,
+                    _ => Gap::Edge,
+                });
+            } else if !invisible(c) {
+                let at = self.push(c);
+                first.get_or_insert(at);
+            }
+        }
+        first
+    }
+
+    /// A line or a cell begins or ends here.
+    pub fn end_line(&mut self) {
+        self.line_start = true;
+        self.gap = Gap::Edge;
+    }
+
+    /// A line of plain text whose quote marks say how deep it is quoted. Its
+    /// lines can be broken anywhere, so only an empty one, or one of another
+    /// depth, ends the one before.
+    pub(super) fn push_line(&mut self, depth: usize, line: &str) {
+        let blank = line.trim().is_empty();
+        self.line_start |= blank || depth != self.quotes;
+        self.gap = Gap::Edge;
+        if blank && depth == 0 {
+            return;
+        }
+        if depth != self.quotes {
+            self.quote_opened = depth > self.quotes;
+            self.quotes = depth;
+        }
+        self.push_text(line);
+    }
+
+    /// Goes on with `c`, as programs may write it.
+    fn push(&mut self, c: char) -> usize {
+        let mut buffer = [0; 4];
+        let written = match c {
+            // The low ones look like commas.
+            '\u{2018}' | '\u{2019}' | '\u{201b}' => "'",
+            '\u{201c}' | '\u{201d}' | '\u{201f}' => "\"",
+            '\u{2010}'..='\u{2015}' => "-",
+            '…' => "...",
+            c => c.encode_utf8(&mut buffer),
+        };
+        let before = self.text.len();
+        let mut begins = std::mem::take(&mut self.quote_opened);
+        let opened = begins;
+        if self.line_start {
+            if self.last.is_some() {
+                self.line_ends.push(before);
+            }
+            if let Some(first) = self.first_line.take() {
+                begins |= is_attribution(&self.text[first..]);
+            }
+        }
+        if let Some(last) = self.last
+            && self.gap != Gap::None
+            && !(self.gap == Gap::Break && is_wide(last) && is_wide(c))
+        {
+            self.text.push(' ');
+        }
+        let at = self.text.len();
+        if begins {
+            self.quote_starts.push(at);
+        }
+        if opened {
+            self.first_line = Some(at);
+        }
+        self.text.push_str(written);
+        self.last = Some(c);
+        self.line_start = false;
+        self.gap = Gap::None;
+        if self.quotes == 0 && !self.after_header {
+            self.unquoted_end = self.text.len();
+        }
+        at
+    }
+
+    /// An element begins. `attribute` gives its attributes, and `content` the
+    /// text in it, which is asked for only when it matters. Returns where a
+    /// picture counts, too.
+    pub fn open<'a>(
+        &mut self,
+        name: &str,
+        attribute: impl Fn(&str) -> Option<&'a str>,
+        content: impl Fn() -> String,
+    ) -> (Opened, Option<usize>) {
+        let has_class = |classes: &[&str]| {
+            attribute("class").is_some_and(|value| {
+                value
+                    .split_ascii_whitespace()
+                    .any(|class| classes.contains(&unprefixed(class)))
+            })
+        };
+        let id = unprefixed(attribute("id").unwrap_or_default());
+        let style = attribute("style").unwrap_or_default();
+        let opened = Opened {
+            line: !is_inline(name),
+            quote: name == "blockquote"
+                || has_class(&[
+                    "flectar-quote",
+                    "gmail_quote",
+                    "gmail_quote_container",
+                    "yahoo_quoted",
+                ])
+                || matches!(
+                    id,
+                    "OLK_SRC_BODY_SECTION" | "mail-editor-reference-message-container"
+                ),
+            header: matches!(id, "divRplyFwdMsg" | "appendonsend")
+                || (top_border(style) && content().matches([':', '：']).count() >= 3),
+            forward: has_class(&["flectar-forward", "moz-forward-container"])
+                .then_some(self.text.len()),
+        };
+        if opened.line {
+            self.end_line();
+        }
+        self.quotes += usize::from(opened.quote);
+        self.quote_opened |= opened.quote;
+        let picture = is_picture(name).then(|| self.push(PICTURE));
+        (opened, picture)
+    }
+
+    pub fn close(&mut self, opened: Opened) {
+        if opened.line {
+            self.end_line();
+        }
+        if opened.quote {
+            self.quotes -= 1;
+            self.quote_opened = false;
+            self.first_line = None;
+        }
+        if opened.header {
+            self.after_header = true;
+            self.quote_opened = true;
+        }
+        if let Some(start) = opened.forward {
+            self.forwards.push((start, self.text.len()));
+        }
+    }
+
+    /// Whether the words from `start` on are one quote of the first `length`
+    /// bytes of `earlier`. A forward isn't a quote, and what a picture shows
+    /// isn't compared.
+    pub(super) fn quotes_from(&self, start: usize, earlier: &Self, length: usize) -> bool {
+        self.quote_starts.binary_search(&start).is_ok()
+            && start >= self.unquoted_end
+            && (length == earlier.text.len() || earlier.line_ends.binary_search(&length).is_ok())
+            && !self.text[start..].contains(PICTURE)
+            && !self
+                .forwards
+                .iter()
+                .any(|&(from, to)| from <= start && start < to)
+            && !names_forward(&self.text[..start])
+    }
+}
+
+/// The line that programs write above a quote, with the date and the name or
+/// address of whom they quote.
+fn is_attribution(line: &str) -> bool {
+    let numbers = line
+        .split(|c: char| !c.is_numeric())
+        .filter(|number| !number.is_empty())
+        .count();
+    line.len() < 500 && line.ends_with([':', '：']) && (numbers >= 3 || line.contains('@'))
+}
+
+/// Characters that nobody sees or types: the soft hyphen, places to break or
+/// not to break a line, and the byte order mark. Those that set or turn the
+/// direction of the text around them, or join letters, are kept, as they
+/// change what is read.
+fn invisible(c: char) -> bool {
+    matches!(
+        c,
+        '\u{ad}' | '\u{200b}' | '\u{2060}'..='\u{2064}' | '\u{feff}'
+    )
+}
+
+/// Chinese and Japanese letters and signs, between which a line break in the
+/// HTML is no space (CSS Text Level 3, 4.1.3).
+fn is_wide(c: char) -> bool {
+    matches!(
+        c,
+        '\u{2e80}'..='\u{312f}'
+            | '\u{3190}'..='\u{31ff}'
+            | '\u{3220}'..='\u{325f}'
+            | '\u{3280}'..='\u{a4cf}'
+            | '\u{f900}'..='\u{faff}'
+            | '\u{fe30}'..='\u{fe6f}'
+            | '\u{ff01}'..='\u{ff60}'
+            | '\u{ffe0}'..='\u{ffe6}'
+            | '\u{20000}'..='\u{3fffd}'
+    )
+}
+
+/// Some servers put "x_" before the classes and ids of what is quoted.
+fn unprefixed(mut name: &str) -> &str {
+    while let Some(rest) = name.strip_prefix("x_") {
+        name = rest;
+    }
+    name
+}
+
+/// Whether an element with these classes shows a message that came as a file.
+pub fn is_embedded(classes: Option<&str>) -> bool {
+    classes.is_some_and(|classes| {
+        classes
+            .split_ascii_whitespace()
+            .any(|class| class == EMBEDDED_CLASS)
+    })
+}
+
+/// The line some programs draw above the header of what they quote.
+fn top_border(style: &str) -> bool {
+    style
+        .split(';')
+        .filter_map(|declaration| declaration.split_once(':'))
+        .any(|(property, value)| {
+            property.trim().eq_ignore_ascii_case("border-top")
+                && value.to_ascii_lowercase().contains("solid")
+        })
+}
+
+/// Whether the text right before a quote says that it is a forwarded
+/// message. Programs rule off that title, in any language, with ten dashes,
+/// or begin a forward with it.
+fn names_forward(before: &str) -> bool {
+    const NEAR: usize = 1500;
+    let mut from = before.len().saturating_sub(NEAR);
+    while !before.is_char_boundary(from) {
+        from += 1;
+    }
+    let near = &before[from..];
+    near.contains("----------") || near.to_lowercase().contains("forwarded message")
+}
