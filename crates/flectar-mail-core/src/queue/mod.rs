@@ -863,6 +863,7 @@ async fn execute_on_imap(
         "clear_keyword" => keyword_action(ctx, session, action, false).await,
         "read_receipt" => read_receipt_on_imap(ctx, config, session, action).await,
         "append_sent" => append_sent_action(ctx, config, session, action).await,
+        "delete_draft" => delete_sent_draft(ctx, config, session, action).await,
         "remove_transferred" => remove_transferred(ctx, config, session, action).await,
         // Local-only kinds recorded for undo history.
         // Tabs are this device's alone.
@@ -1325,6 +1326,105 @@ async fn remove_transferred(
         }
     }
     crate::sync::finish_permanent_delete(ctx, Some(message_id)).await
+}
+
+/// Where the IMAP server may have a copy of the draft about to be sent, for
+/// [`delete_sent_draft`]. None for a draft that was only ever here, or that
+/// stands for its copy in Sent since an earlier try.
+fn draft_on_imap(conn: &rusqlite::Connection, draft_id: i64) -> Result<Option<serde_json::Value>> {
+    let Some(row) = repo::messages::get_row(conn, draft_id)? else {
+        return Ok(None);
+    };
+    if repo::messages::is_in_sent(conn, draft_id)? {
+        return Ok(None);
+    }
+    // Until a move is over, the server has the draft where it was.
+    let moving = repo::actions::next_move_source(conn, draft_id, 0)?;
+    let known = moving.map_or(row.uid, |(_, uid)| uid);
+    if known.is_none() && row.size.is_none() {
+        return Ok(None);
+    }
+    let here = row.folder_id.map(|folder| (folder, row.uid));
+    let mut places = Vec::new();
+    for (folder_id, uid) in moving.into_iter().chain(here) {
+        if let Some(folder) = repo::folders::get(conn, folder_id)? {
+            places.push(serde_json::json!({
+                "folderId": folder_id,
+                "uid": uid,
+                "uidValidity": folder.uidvalidity,
+            }));
+        }
+    }
+    Ok(Some(serde_json::json!({
+        "places": places,
+        "messageId": row.message_id,
+        "size": row.size,
+    })))
+}
+
+/// Remove the server's copy of a draft that was sent from here, which it would
+/// list as one still to be sent. A UID stands for one text for good (RFC 9051
+/// section 2.3.1.1), so a version that another device saved since has another
+/// one, and stays. Where the UID isn't known, as after a move, the copy has the
+/// draft's Message-ID and size. A draft whose send may have gone out can stand
+/// for the copy in Sent by now, which stays when it is sent again.
+async fn delete_sent_draft(
+    ctx: &SyncCtx,
+    config: &AccountConfig,
+    session: &mut Session,
+    action: &repo::actions::PendingAction,
+) -> Result<()> {
+    let places = action.payload["places"].as_array();
+    for place in places.into_iter().flatten() {
+        let Some(folder_id) = place["folderId"].as_i64() else {
+            continue;
+        };
+        let folder = ctx
+            .db
+            .read(move |conn| repo::folders::get(conn, folder_id))
+            .await?;
+        let Some(folder) = folder.filter(|folder| folder.account_id == config.id) else {
+            continue;
+        };
+        let selected = imap::select(session, &folder.path).await?;
+        let validity = place["uidValidity"].as_i64();
+        let known = valid_uid(place["uid"].as_i64())
+            .filter(|_| validity.is_some() && validity == selected.uid_validity);
+        let uid = match known {
+            Some(uid) => Some(uid),
+            None => uid_by_message_id(session, action.payload["messageId"].as_str()).await?,
+        };
+        let Some(uid) = uid else {
+            continue;
+        };
+        let size = action.payload["size"].as_i64();
+        let in_drafts = folder.role.as_deref() == Some(roles::DRAFTS);
+        let is_there = imap::fetch_headers(session, &uid.to_string())
+            .await?
+            .iter()
+            .any(|copy| {
+                copy.uid == uid
+                    && !copy.flags.deleted
+                    && (copy.flags.draft || in_drafts)
+                    && (known.is_some() || size.is_some() && copy.size.map(i64::from) == size)
+            });
+        if !is_there {
+            continue;
+        }
+        let uidplus = session
+            .capabilities()
+            .await
+            .map_err(imap::command_error)?
+            .has_str("UIDPLUS");
+        // Without UIDPLUS, only a mailbox-wide EXPUNGE could remove it, and that
+        // takes along what other apps marked. Marked itself, no app sends it.
+        return if uidplus {
+            imap::uid_delete_permanently(session, uid).await
+        } else {
+            imap::store_flag(session, uid, "\\Deleted", true).await
+        };
+    }
+    Ok(())
 }
 
 async fn append_sent_action(
@@ -1905,15 +2005,30 @@ async fn send_action(
         MailProtocol::Exchange | MailProtocol::Graph
     );
     // A draft the Exchange server has, as one written in Outlook, is a
-    // message of its own there, which goes once this one is sent.
+    // message of its own there, which goes once this one is sent. One that
+    // stands for its copy in Sent since an earlier try is none.
     let server_draft = if exchange {
         ctx.db
             .read(move |conn| {
+                if repo::messages::is_in_sent(conn, draft_id)? {
+                    return repo::sent_drafts::server_draft(conn, action_id);
+                }
                 Ok(conn.query_row(
                     "SELECT ews_id FROM messages WHERE id = ?1",
                     rusqlite::params![draft_id],
                     |row| row.get::<_, Option<String>>(0),
                 )?)
+            })
+            .await?
+    } else {
+        None
+    };
+    // So is a draft that the IMAP server has, as one another device wrote.
+    let imap_draft = if config.mail_protocol == MailProtocol::Imap {
+        ctx.db
+            .write(move |conn| {
+                let draft = draft_on_imap(conn, draft_id)?;
+                repo::sent_drafts::note_imap_draft(conn, action_id, draft)
             })
             .await?
     } else {
@@ -2067,6 +2182,7 @@ async fn send_action(
         raw_path: raw_path_string,
         appends_copy: !already_sent && !through_graph,
         server_draft,
+        imap_draft,
         uploaded,
         transport,
         sent_at: now_ms(),
@@ -2086,6 +2202,8 @@ struct Taken {
     appends_copy: bool,
     /// The draft the Exchange server has, which goes.
     server_draft: Option<String>,
+    /// Where the IMAP server has the draft, which goes too.
+    imap_draft: Option<serde_json::Value>,
     /// The draft Graph sent, which is the copy in Sent Items.
     uploaded: Option<String>,
     transport: &'static str,
@@ -2103,6 +2221,7 @@ async fn file_taken(ctx: &SyncCtx, account_id: i64, taken: Taken) -> Result<()> 
         raw_path: raw_path_string,
         appends_copy,
         server_draft,
+        imap_draft,
         uploaded,
         transport,
         sent_at,
@@ -2163,6 +2282,11 @@ async fn file_taken(ctx: &SyncCtx, account_id: i64, taken: Taken) -> Result<()> 
                 | MailProtocol::Graph => false,
             };
 
+            let (draft_version, draft_size): (Option<String>, Option<i64>) = tx.query_row(
+                "SELECT graph_draft_key, size FROM messages WHERE id = ?1",
+                rusqlite::params![draft_id],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )?;
             tx.execute(
                 "UPDATE messages SET is_draft = 0, graph_draft_key = NULL, is_outgoing = 1, is_read = 1,
                         message_id = ?2, raw_path = ?3,
@@ -2193,6 +2317,13 @@ async fn file_taken(ctx: &SyncCtx, account_id: i64, taken: Taken) -> Result<()> 
                 })
                 .collect();
             repo::messages::replace_attachments(&tx, draft_id, &attachments)?;
+            // It has left the folders that a move still waiting is between.
+            tx.execute(
+                "UPDATE pending_actions SET state = 'cancelled', finished_at = ?2
+                 WHERE message_id = ?1 AND state = 'pending'
+                   AND kind IN ('archive','unarchive','trash','spam','not_spam','move')",
+                rusqlite::params![draft_id, sent_at],
+            )?;
             if let Some((text, html, snippet, written)) = &sent_body {
                 repo::messages::store_body(
                     &tx,
@@ -2232,24 +2363,30 @@ async fn file_taken(ctx: &SyncCtx, account_id: i64, taken: Taken) -> Result<()> 
                 )?;
             }
             // The Exchange server's draft goes, and its sync then meets the
-            // copy it filed in Sent Items as this message. A sync since that
-            // found the draft gone, or elsewhere, leaves it.
+            // copy it filed in Sent Items as this message, if it hasn't yet.
             if let Some(server_draft) = &server_draft {
-                let cleared = tx.execute(
+                tx.execute(
                     "UPDATE messages SET ews_id = NULL WHERE id = ?1 AND ews_id = ?2",
                     rusqlite::params![draft_id, server_draft],
                 )?;
-                if cleared == 1 {
-                    repo::actions::enqueue(
-                        &tx,
-                        account_id,
-                        "delete_permanently",
-                        None,
-                        None,
-                        &serde_json::json!({ "ewsId": server_draft }),
-                        None,
-                    )?;
-                }
+                repo::actions::enqueue(
+                    &tx,
+                    account_id,
+                    "delete_permanently",
+                    None,
+                    None,
+                    &serde_json::json!({
+                        "ewsId": server_draft,
+                        "version": draft_version,
+                        "size": draft_size,
+                    }),
+                    None,
+                )?;
+            }
+            if let Some(draft) = &imap_draft
+                && current.mail_protocol == MailProtocol::Imap
+            {
+                repo::actions::enqueue(&tx, account_id, "delete_draft", None, None, draft, None)?;
             }
             // A Graph upload draft keeps its immutable ID in Sent Items,
             // even if Exchange rewrites the Internet Message-ID.

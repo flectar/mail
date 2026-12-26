@@ -315,6 +315,11 @@ pub(super) fn ids_with_role(conn: &Connection, roles: &[&str]) -> Result<Vec<i64
         .collect::<rusqlite::Result<_>>()?)
 }
 
+/// The ids of every Trash and Spam, and of the folders inside them.
+pub fn trash_and_spam(conn: &Connection) -> Result<Vec<i64>> {
+    ids_with_role(conn, &[roles::TRASH, roles::SPAM])
+}
+
 /// `ids` as SQL writes a list of them.
 pub(super) fn id_list(ids: &[i64]) -> String {
     let ids = ids.iter().map(i64::to_string).collect::<Vec<_>>();

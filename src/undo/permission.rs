@@ -29,6 +29,7 @@ pub(crate) fn set_permissions(app: &AppWindow, requests: Vec<SendPermissionReque
             undo.pending.borrow_mut().push(Pending {
                 action_id,
                 draft_id,
+                own: None,
                 undone: false,
                 needs_permission: None,
                 awake: Awake::default(),

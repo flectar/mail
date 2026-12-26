@@ -235,6 +235,29 @@ impl LayoutBlock {
         crate::compose_paste::styled_text(&self.html, base)
     }
 
+    /// Whether `other` holds the same words, links and pictures, though its HTML may have been
+    /// written anew on its way.
+    fn reads_as(&self, other: &Self) -> bool {
+        if self.html == other.html {
+            return true;
+        }
+        let document = |block: &Self| {
+            let (text, styles) = block.styled_text(&CharacterStyle::default())?;
+            Some(RichComposeDocument {
+                text,
+                styles,
+                ..RichComposeDocument::default()
+            })
+        };
+        document(self)
+            .zip(document(other))
+            .is_some_and(|(own, other)| {
+                let end = own.text.trim_end().len();
+                own.reads_as_before(end, &other)
+                    .is_some_and(|start| own.text[..start].trim().is_empty())
+            })
+    }
+
     /// Its HTML to edit by hand, with each picture it holds referred to as `cid:pictureN` in
     /// place of its file, as mail refers to the pictures a message carries, and those files in
     /// order, for [`with_pictures_restored`] to put back.
@@ -1471,14 +1494,17 @@ impl RichComposeDocument {
         plain: bool,
         separator: bool,
     ) -> (ComposeSelection, Option<String>) {
-        let range =
-            match old.and_then(|old| self.text.find(old).map(|start| start..start + old.len())) {
-                Some(range) => range,
-                None => {
-                    let at = valid_offset(&self.text, to_i32(at));
-                    at..at
-                }
-            };
+        let range = match old.and_then(|old| {
+            crate::account_mail_preferences::managed_signature(&self.text, old)
+                .or_else(|| self.text.find(old))
+                .map(|start| start..start + old.len())
+        }) {
+            Some(range) => range,
+            None => {
+                let at = valid_offset(&self.text, to_i32(at));
+                at..at
+            }
+        };
         let signature =
             html.and_then(|html| signature_runs(html, &self.base))
                 .map(|(text, runs)| {
@@ -1557,6 +1583,95 @@ impl RichComposeDocument {
             self.update_selection(to_i32(anchor), to_i32(cursor))
         };
         (selection, (!block.is_empty()).then_some(block))
+    }
+
+    /// The block of the signature `html` that the text before `end` ends with, as the composer
+    /// put it in: with the same words, links and pictures, under its `-- ` line or without one.
+    /// It also counts as the text the signature turns into in plain text, and in a draft that
+    /// came back without its pictures.
+    pub(crate) fn signature_before(&self, end: usize, html: &str) -> Option<Range<usize>> {
+        let empty = || Self {
+            base: self.base.clone(),
+            ..Self::default()
+        };
+        let mut formatted = empty();
+        formatted
+            .replace_signature(None, 0, Some(html), false, false)
+            .1?;
+        let texts = [false, true]
+            .map(|described| formatted.plain_text_range(0..formatted.text.len(), described));
+        let mut forms = vec![formatted];
+        for text in texts {
+            let mut form = empty();
+            form.load(&text, 0, 0);
+            forms.push(form);
+        }
+        let end = self.text.get(..end)?.trim_end().len();
+        forms
+            .iter()
+            .filter_map(|form| {
+                let start = self.reads_as_before(end, form)?;
+                self.signature_opening(start, has_separator_line(&form.text))
+            })
+            .min()
+            .map(|start| start..end)
+    }
+
+    /// Where the text before `end` starts to read as the whole of `other`: the same words with
+    /// the same links, pictures and layout blocks, however they are formatted. The spaces that
+    /// end a line don't count, as mail on its way loses them, nor what kind a space is.
+    fn reads_as_before(&self, end: usize, other: &Self) -> Option<usize> {
+        let blank = |character: char| character != '\n' && character.is_whitespace();
+        let read = other.text.trim();
+        let before = other.text.len() - other.text.trim_start().len();
+        let mut own = self.text[..end].char_indices().rev().peekable();
+        let mut others = read.char_indices().rev().peekable();
+        let (mut start, mut line_end) = (end, true);
+        loop {
+            if line_end {
+                while own.next_if(|(_, character)| blank(*character)).is_some() {}
+                while others.next_if(|(_, character)| blank(*character)).is_some() {}
+            }
+            let Some((other_at, expected)) = others.next() else {
+                return Some(start);
+            };
+            let (at, character) = own.next()?;
+            let same = if blank(expected) {
+                blank(character)
+            } else {
+                character == expected
+                    && same_content(self.style_at(at), other.style_at(before + other_at))
+            };
+            if !same {
+                return None;
+            }
+            start = at;
+            line_end = expected == '\n';
+        }
+    }
+
+    /// Where the block of the signature whose text starts at `start` does: at its `-- ` line,
+    /// unless it `has_line` of its own, and at the blank line above. `None` when it isn't set
+    /// off from the text above it, as only a signature the composer put in is.
+    fn signature_opening(&self, start: usize, has_line: bool) -> Option<usize> {
+        let above = &self.text[..start];
+        if !above.is_empty() && !above.ends_with('\n') {
+            return None;
+        }
+        let line = above
+            .strip_suffix('\n')
+            .map(|above| above.rfind('\n').map_or(0, |at| at + 1))
+            .filter(|line| !has_line && above[*line..].trim_end() == "--");
+        let above = &above[..line.unwrap_or(start)];
+        let written = above.trim_end().len();
+        let mut breaks = above[written..]
+            .rmatch_indices('\n')
+            .map(|(at, _)| written + at);
+        let (last, blank) = (breaks.next(), breaks.next());
+        if line.is_none() && written > 0 && blank.is_none() {
+            return None;
+        }
+        Some(blank.or(last).unwrap_or(above.len()))
     }
 
     /// Puts `image` in place of the selection, as one undoable edit with the caret after it,
@@ -4788,8 +4903,22 @@ fn signature_runs(html: &str, base: &CharacterStyle) -> Option<(String, Vec<Comp
         .filter(|(text, _)| !text.is_empty())
 }
 
+/// Whether characters in these styles link to the same address, and hold the same picture or
+/// layout block.
+fn same_content(one: Option<&CharacterStyle>, other: Option<&CharacterStyle>) -> bool {
+    let link = |style: Option<&CharacterStyle>| style.and_then(|style| style.link.clone());
+    let embed = |style: Option<&CharacterStyle>| style.and_then(|style| style.embed.clone());
+    link(one) == link(other)
+        && match (embed(one), embed(other)) {
+            (None, None) => true,
+            (Some(Embed::Image(one)), Some(Embed::Image(other))) => one.data == other.data,
+            (Some(Embed::Layout(one)), Some(Embed::Layout(other))) => one.reads_as(&other),
+            _ => false,
+        }
+}
+
 /// Whether a signature's `text` has a `-- ` line, or the dashes without their space.
-fn has_separator_line(text: &str) -> bool {
+pub(crate) fn has_separator_line(text: &str) -> bool {
     text.lines().any(|line| line.trim_end() == "--")
 }
 

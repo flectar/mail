@@ -255,6 +255,8 @@ struct DraftSave {
     /// How long the copy on the account's server waits, rather than going
     /// at once.
     upload_in: Option<std::time::Duration>,
+    /// It is sent next, and its send files it.
+    to_send: bool,
 }
 
 /// Forgets the files staged for messages that are no longer drafts and
@@ -8957,6 +8959,9 @@ impl Core {
                     let messages = messages.as_deref();
                     let change = by_itself(&tx, || {
                         let params = params.as_ref();
+                        if kind == ActionKind::Move {
+                            check_move_into_drafts(&tx, *thread_id, messages, params)?;
+                        }
                         let change =
                             apply_thread_action_in(&tx, *thread_id, messages, kind, params)?;
                         if params.is_some_and(|params| params.automatic) {
@@ -8981,6 +8986,72 @@ impl Core {
             self.nudge(Some(account_id), || SyncCmd::RunActions).await;
         }
         Ok(applied)
+    }
+
+    /// Whether all of the mail is drafts, each target as far as the folder
+    /// beside it has it, or all of it without one. Only drafts move into
+    /// Drafts.
+    pub async fn all_drafts(&self, mail: Vec<(ActionTarget, Option<i64>)>) -> Result<bool> {
+        self.db
+            .read(move |conn| {
+                for (target, folder) in &mail {
+                    let scopes = scopes(conn, target)?;
+                    if scopes.is_empty() {
+                        return Ok(false);
+                    }
+                    for (thread_id, only) in scopes {
+                        if drafts_alone(conn, thread_id, only.as_deref(), *folder)?.is_none() {
+                            return Ok(false);
+                        }
+                    }
+                }
+                Ok(!mail.is_empty())
+            })
+            .await
+    }
+
+    /// Put draft `draft_id` back into Drafts if it is in Trash or Spam, or in
+    /// a folder inside them, for the user to go on with it. The message itself
+    /// moves, here and then on its server, so there is always one of it. A
+    /// draft anywhere else stays where it is.
+    pub async fn take_draft_back(&self, draft_id: i64) -> Result<()> {
+        let route = self
+            .db
+            .read(move |conn| {
+                let account_id: i64 = conn
+                    .query_row(
+                        "SELECT account_id FROM messages WHERE id = ?1 AND is_draft = 1",
+                        [draft_id],
+                        |row| row.get(0),
+                    )
+                    .optional()?
+                    .ok_or_else(|| CoreError::NotFound("draft".into()))?;
+                let thrown_away = repo::folders::trash_and_spam(conn)?;
+                let from = repo::messages::filed_in(conn, draft_id)?
+                    .into_iter()
+                    .find(|(folder, _)| thrown_away.contains(folder));
+                let Some((from, _)) = from else {
+                    return Ok(None);
+                };
+                let drafts = repo::folders::destination(conn, account_id, roles::DRAFTS)?
+                    .ok_or_else(|| CoreError::NotFound("no drafts folder".into()))?;
+                Ok(Some((from, drafts.id)))
+            })
+            .await?;
+        let Some((from, drafts)) = route else {
+            return Ok(());
+        };
+        self.perform_action(PerformActionArgs {
+            kind: ActionKind::Move,
+            target: ActionTarget::Messages(vec![draft_id]),
+            params: Some(ActionParams {
+                target_folder_id: Some(drafts),
+                source_folder_id: Some(from),
+                ..ActionParams::default()
+            }),
+        })
+        .await?;
+        Ok(())
     }
 
     /// What each move or permanent deletion would keep back, before
@@ -9935,6 +10006,7 @@ impl Core {
             any_sender,
             open,
             upload_in,
+            to_send,
         } = save;
         // Resolve the visible From address independently of the authenticated
         // account identity. Only provider-discovered, verified identities can
@@ -10096,6 +10168,28 @@ impl Core {
                     |row| row.get(0),
                 )?;
                 let gmail = mail_protocol == MailProtocol::Gmail;
+                let security = repo::accounts::get_config(tx, args.account_id)?
+                    .ok_or_else(|| CoreError::NotFound("account".into()))?
+                    .settings
+                    .security;
+                // Protected drafts stay local until explicit Send. Even incomplete
+                // recipient lists must never cause a plaintext server upload.
+                let uploads = !security.enabled()
+                    && match mail_protocol {
+                        MailProtocol::Gmail | MailProtocol::Jmap => true,
+                        MailProtocol::Imap
+                        | MailProtocol::Pop3
+                        | MailProtocol::Local
+                        | MailProtocol::Exchange
+                        | MailProtocol::Graph => false,
+                    };
+                // An upload files the draft in Drafts. A draft that isn't
+                // uploaded goes there as a move.
+                let moves = in_place.is_some() && agent.is_none() && !to_send && !uploads;
+                let moved = match in_place.filter(|_| moves) {
+                    Some(id) => into_drafts(tx, args.account_id, mail_protocol, id)?,
+                    None => false,
+                };
                 // A user can compose immediately after OAuth, before the first
                 // provider page has created folders. Give drafts a valid local
                 // home up front; Gmail's names match the native label/synthetic
@@ -10332,17 +10426,7 @@ impl Core {
                     repo::threads::recompute(tx, tid)?;
                 }
                 repo::search::index_message(tx, draft_id)?;
-                let security = repo::accounts::get_config(tx, args.account_id)?.ok_or_else(|| CoreError::NotFound("account".into()))?.settings.security;
-                // Protected drafts stay local until explicit Send. Even incomplete
-                // recipient lists must never cause a plaintext server upload.
-                let uploads_drafts = match mail_protocol {
-                    MailProtocol::Gmail | MailProtocol::Jmap => true,
-                    MailProtocol::Imap
-                    | MailProtocol::Pop3
-                    | MailProtocol::Local
-                    | MailProtocol::Exchange | MailProtocol::Graph => false,
-                };
-                let sync_remote_account = if !security.enabled() && uploads_drafts {
+                let sync_remote_account = if uploads {
                     // One that waits uploads the draft as it is by then.
                     let takes_it_along = whole
                         && upload_in.is_some()
@@ -10370,7 +10454,7 @@ impl Core {
                     }
                     (whole && not_before.is_none()).then_some(args.account_id)
                 } else {
-                    None
+                    moved.then_some(args.account_id)
                 };
                 match &agent {
                     Some(agent) => repo::agent_drafts::record(tx, draft_id, agent)?,
@@ -10437,10 +10521,14 @@ impl Core {
     }
 
     /// Draft `draft_id` for the user to go on with, who can unlock the password
-    /// store for it.
+    /// store for it. One in Trash or Spam goes back into Drafts, once all of it
+    /// is here: while it moves, the server can't be asked for a file. If a part
+    /// can't be had, nothing moves.
     pub async fn draft_to_go_on_with(&self, draft_id: i64) -> Result<SaveDraftArgs> {
         self.credentials.ask_again();
-        self.get_draft(draft_id).await
+        let draft = self.get_draft(draft_id).await?;
+        self.take_draft_back(draft_id).await?;
+        Ok(draft)
     }
 
     /// Has the text of draft `draft_id` on this device, downloading it first
@@ -19867,6 +19955,102 @@ impl Applied {
     }
 }
 
+/// The drafts among the messages of a conversation, or among `only` of them,
+/// if those are all drafts. With `folder`, the conversation is what that
+/// folder has of it: a reply thrown away is all that Trash has, though the
+/// message it answers is in the Inbox.
+fn drafts_alone(
+    conn: &rusqlite::Connection,
+    thread_id: i64,
+    only: Option<&[i64]>,
+    folder: Option<i64>,
+) -> Result<Option<Vec<i64>>> {
+    let mut stmt =
+        conn.prepare_cached("SELECT id, is_draft FROM messages WHERE thread_id = ?1 ORDER BY id")?;
+    let messages = stmt
+        .query_map(rusqlite::params![thread_id], |row| {
+            Ok((row.get(0)?, row.get(1)?))
+        })?
+        .collect::<rusqlite::Result<Vec<(i64, bool)>>>()?;
+    let mut drafts = Vec::new();
+    for (id, is_draft) in messages {
+        let chosen = match (only, folder) {
+            (Some(only), _) => only.contains(&id),
+            (None, Some(folder)) => folder_ids(conn, id)?.contains(&folder),
+            (None, None) => true,
+        };
+        if !chosen {
+            continue;
+        }
+        if !is_draft {
+            return Ok(None);
+        }
+        drafts.push(id);
+    }
+    Ok((!drafts.is_empty()).then_some(drafts))
+}
+
+/// Refuse a move of mail that isn't a draft into Drafts, where it would be
+/// listed as a message still to be sent.
+fn check_move_into_drafts(
+    conn: &rusqlite::Connection,
+    thread_id: i64,
+    only: Option<&[i64]>,
+    params: Option<&ActionParams>,
+) -> Result<()> {
+    let Some(target) = params.and_then(|params| params.target_folder_id) else {
+        return Ok(());
+    };
+    let into_drafts = repo::folders::get(conn, target)?
+        .is_some_and(|folder| folder.role.as_deref() == Some(roles::DRAFTS));
+    let from = params.and_then(|params| params.source_folder_id);
+    if into_drafts && drafts_alone(conn, thread_id, only, from)?.is_none() {
+        return Err(CoreError::Other("only drafts can move to Drafts".into()));
+    }
+    Ok(())
+}
+
+/// Move the draft `id`, just saved in another folder, into Drafts, if the
+/// account has such a folder and the draft may go there. Returns whether it
+/// moves.
+fn into_drafts(
+    tx: &rusqlite::Transaction,
+    account_id: i64,
+    protocol: MailProtocol,
+    id: i64,
+) -> Result<bool> {
+    let filed = repo::messages::filed_in(tx, id)?;
+    if filed
+        .iter()
+        .any(|(_, role)| role.as_deref() == Some(roles::DRAFTS))
+    {
+        return Ok(false);
+    }
+    let (Some((from, _)), Some(drafts), Some(row)) = (
+        filed.first(),
+        repo::folders::destination(tx, account_id, roles::DRAFTS)?,
+        repo::messages::get_row(tx, id)?,
+    ) else {
+        return Ok(false);
+    };
+    let Some(thread_id) = row.thread_id.filter(|_| row.account_id == account_id) else {
+        return Ok(false);
+    };
+    let moved = enqueue_move(
+        tx,
+        account_id,
+        thread_id,
+        id,
+        Some(*from),
+        row.uid,
+        drafts.id,
+        ActionKind::Move.as_str(),
+        protocol,
+        true,
+    )?;
+    Ok(moved.is_some())
+}
+
 /// [`apply_thread_action`] inside a transaction the caller commits, such as
 /// a sync's, where rules act on mail as it arrives (#238).
 pub(crate) fn apply_thread_action_in(
@@ -19885,6 +20069,16 @@ pub(crate) fn apply_thread_action_in(
         rusqlite::params![thread_id],
         |r| Ok((r.get(0)?, r.get(1)?)),
     )?;
+
+    // A move of a conversation takes no drafts along, but where drafts are
+    // all it has in the folder it moves out of, they are what moves.
+    let drafts = match (kind, only) {
+        (ActionKind::Move, None) => {
+            drafts_alone(tx, thread_id, None, params.and_then(|p| p.source_folder_id))?
+        }
+        _ => None,
+    };
+    let only = drafts.as_deref().or(only);
 
     // Most actions on a conversation leave its drafts alone. Trash and Delete
     // permanently throw them away with it, and Archive takes those that

@@ -113,9 +113,8 @@ fn details(link: &SharedLink, words: &BlockWords, until: &impl Fn(&str) -> Strin
 /// composer put in, while the text holds it unedited, or else the first `-- ` line, with the
 /// blank lines above it. With neither, the block goes after everything written.
 pub(super) fn block_offset(text: &str, managed: Option<&str>) -> usize {
-    if let Some(at) = managed
-        .filter(|block| !block.is_empty() && text.matches(block).count() == 1)
-        .and_then(|block| text.find(block))
+    if let Some(at) =
+        managed.and_then(|block| crate::account_mail_preferences::managed_signature(text, block))
     {
         return at;
     }

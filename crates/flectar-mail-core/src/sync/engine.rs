@@ -776,6 +776,7 @@ pub fn spawn_account(ctx: SyncCtx, config: AccountConfig) -> AccountHandle {
                     body_rx,
                     settings_rx,
                     folder_checks.clone().unwrap_or_default(),
+                    send_tx.downgrade(),
                 ));
                 (joins, Some(send_tx), None)
             }
@@ -840,6 +841,20 @@ async fn run_send_dispatcher(
                 }
             }
             Err(error) => {
+                // A change to an Exchange draft may have waited for this.
+                if matches!(
+                    config.mail_protocol,
+                    MailProtocol::Exchange | MailProtocol::Graph
+                ) && ctx
+                    .db
+                    .read(move |conn| {
+                        repo::actions::has_due_except_send(conn, account_id, now_ms())
+                    })
+                    .await
+                    .unwrap_or(true)
+                {
+                    let _ = action_tx.try_send(SyncCmd::RunActions);
+                }
                 // The executor already persisted retry/failure state. Keep the
                 // worker alive. A short floor also prevents corrupt queue data
                 // or a database read failure from creating a hot retry loop.
@@ -853,7 +868,7 @@ async fn run_send_dispatcher(
 
         let next_due = ctx
             .db
-            .read(move |conn| repo::actions::next_send_due_at(conn, account_id))
+            .read(move |conn| repo::actions::next_send_due_at(conn, account_id, now_ms()))
             .await;
         match next_due {
             Ok(Some(due_at)) if due_at <= now_ms() => {
@@ -4244,6 +4259,17 @@ fn store_known_plan(
     thread_id: Option<i64>,
     plan: &crate::mime::MimePlan,
 ) -> Result<Option<i64>> {
+    // The files of a draft edited here are those its save kept.
+    let edited: bool = conn
+        .prepare_cached(
+            "SELECT EXISTS(SELECT 1 FROM messages
+                           WHERE id = ?1 AND is_draft = 1 AND body_state = 'cached'
+                             AND mime_plan_json IS NOT NULL)",
+        )?
+        .query_row([message_id], |row| row.get(0))?;
+    if edited {
+        return Ok(None);
+    }
     repo::messages::set_mime_plan(conn, message_id, Some(plan))?;
     repo::messages::upsert_planned_attachments(conn, message_id, &plan.attachments)?;
     if !plan.has_file_attachments() {
@@ -5564,6 +5590,42 @@ mod content_batch_tests {
             },
             country: None,
         }
+    }
+
+    /// A sync meets a draft edited here again, as after a move whose new UID
+    /// the server didn't tell: the files the user took out stay out.
+    #[test]
+    fn the_files_of_a_draft_edited_here_do_not_come_back() {
+        let conn = crate::db::testutil::conn();
+        crate::db::testutil::seed_account(&conn);
+        let (thread_id, id) =
+            crate::db::testutil::seed_message(&conn, "me@mail.example", "Plans", false);
+        let mut plan = item(id, 10).plan;
+        plan.attachments.push(crate::mime::PlannedAttachment {
+            section: "2".into(),
+            filename: Some("report.pdf".into()),
+            mime_type: "application/pdf".into(),
+            size: 9,
+            content_id: None,
+            is_inline: false,
+            transfer_encoding: "base64".into(),
+            message: None,
+            whole_body: false,
+        });
+        let files = |conn: &rusqlite::Connection| -> i64 {
+            conn.query_row("SELECT COUNT(*) FROM attachments", [], |row| row.get(0))
+                .unwrap()
+        };
+        conn.execute("UPDATE messages SET is_draft = 1, body_state = 'none'", [])
+            .unwrap();
+        store_known_plan(&conn, id, Some(thread_id), &plan).unwrap();
+        assert_eq!(files(&conn), 1);
+        // Its body came, and a save replaced it.
+        conn.execute("UPDATE messages SET body_state = 'cached'", [])
+            .unwrap();
+        conn.execute("DELETE FROM attachments", []).unwrap();
+        store_known_plan(&conn, id, Some(thread_id), &plan).unwrap();
+        assert_eq!(files(&conn), 0);
     }
 
     #[test]
@@ -7370,6 +7432,36 @@ mod sent_identity_tests {
             })
             .await;
         assert!(sent.unwrap());
+    }
+
+    /// The server's own draft goes too, whether its row took the place of the
+    /// copy or not.
+    #[tokio::test]
+    async fn a_copy_in_sent_takes_the_servers_draft_along() {
+        for during_the_send in [false, true] {
+            let mail = MayBeOut::sending(Some(12)).await;
+            let there = serde_json::json!({ "places": [], "size": 100 });
+            let (send, noted) = (mail.send, there.clone());
+            let note = mail
+                .core
+                .db
+                .write(move |c| repo::sent_drafts::note_imap_draft(c, send, Some(noted)));
+            note.await.unwrap();
+            if during_the_send {
+                mail.copy_arrives().await;
+                mail.stopped().await;
+                assert_eq!(mail.end_sends().await, [send]);
+            } else {
+                mail.stopped().await;
+                mail.copy_arrives().await;
+            }
+            let queued = mail.core.db.read(|c| {
+                let sql = "SELECT payload FROM pending_actions WHERE kind = 'delete_draft'";
+                Ok(c.query_row(sql, [], |row| row.get::<_, String>(0))?)
+            });
+            let queued: serde_json::Value = serde_json::from_str(&queued.await.unwrap()).unwrap();
+            assert_eq!(queued, there, "{during_the_send}");
+        }
     }
 
     #[tokio::test]

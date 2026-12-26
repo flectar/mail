@@ -270,7 +270,8 @@ pub fn rename_in_tree(conn: &Connection, account_id: i64, ews_id: &str, name: &s
     Ok(())
 }
 
-fn by_ews_id(conn: &Connection, account_id: i64, ews_id: &str) -> Result<Option<i64>> {
+/// The account's folder with this id on the server, by its id here.
+pub fn by_ews_id(conn: &Connection, account_id: i64, ews_id: &str) -> Result<Option<i64>> {
     Ok(conn
         .query_row(
             "SELECT id FROM folders WHERE account_id = ?1 AND ews_id = ?2",
@@ -531,6 +532,8 @@ pub struct KeptMessage {
     pub is_read: bool,
     pub is_starred: bool,
     pub is_draft: bool,
+    /// The version the server gave the draft. One that came over Exchange Web
+    /// Services in an earlier version of the app has none.
     pub graph_draft_key: Option<String>,
     /// It is a draft written on this device.
     pub edited_here: bool,
@@ -601,6 +604,17 @@ pub fn keep_message(
     Ok(folder_id != message.folder_id
         || is_read != message.is_read
         || is_starred != message.is_starred)
+}
+
+/// Notes the version that the draft `id` has on the server once a change from
+/// here is made there.
+pub fn set_draft_version(conn: &Connection, id: i64, version: &str) -> Result<()> {
+    conn.execute(
+        "UPDATE messages SET graph_draft_key = ?2
+         WHERE id = ?1 AND is_draft = 1 AND ews_id IS NOT NULL",
+        params![id, version],
+    )?;
+    Ok(())
 }
 
 /// The message was marked read or unread on the server. Returns whether

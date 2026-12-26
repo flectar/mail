@@ -8,7 +8,7 @@ use flectar_mail_core::models::MissingFile;
 use std::sync::Arc;
 
 /// [`setup`] with a core of its own, whose account 1 is the one composers send from.
-fn setup_with_core() -> (Setup, CoreMailSource) {
+pub(super) fn setup_with_core() -> (Setup, CoreMailSource) {
     with_core(setup())
 }
 
@@ -53,7 +53,7 @@ fn with_core(setup: Setup) -> (Setup, CoreMailSource) {
     (setup, core)
 }
 
-fn drafts(setup: &Setup, core: &CoreMailSource) -> Vec<i64> {
+pub(super) fn drafts(setup: &Setup, core: &CoreMailSource) -> Vec<i64> {
     setup
         ._runtime
         .block_on(core.file_core().db.read(|conn| {
@@ -477,6 +477,75 @@ fn a_message_that_could_not_be_queued_stays_one_draft() {
     assert!(drafts(&setup, &core).is_empty());
 }
 
+/// Undo opens the message again as it was before it was sent: discarding it leaves nothing
+/// behind, unless it came from Drafts or goes there now (#1607).
+#[test]
+fn a_message_whose_sending_is_undone_can_be_discarded() {
+    let (setup, core) = setup_with_core();
+    crate::undo::install(
+        &setup.app,
+        &setup.composers.state,
+        setup._runtime.handle(),
+        crate::ExternalUrlOpener::default(),
+    );
+    setup
+        ._runtime
+        .block_on(core.file_core().db.write(|conn| {
+            conn.execute(
+                "INSERT INTO sender_identities (account_id, email, is_primary, is_provider_default)
+                 VALUES (1, 'me@example.test', 1, 1)",
+                [],
+            )?;
+            Ok(())
+        }))
+        .unwrap();
+    let send_and_undo = |session: Rc<ComposeSession>| {
+        let host = session.host().unwrap();
+        let preferences = host.preferences();
+        preferences.set_composer_preferences_ready(true);
+        preferences.set_composer_sender_email("me@example.test".into());
+        let body = host.ui().get_body();
+        session.save(1, "ben@example.test", "", "", "Plans", &body, true);
+        assert!(session.disposed.get(), "{}", host.ui().get_message().key);
+        setup.app.global::<Notice>().invoke_act();
+        setup.composers.in_app().unwrap()
+    };
+    let new = || {
+        setup.app.invoke_open_compose("ben@example.test".into());
+        let session = setup.composers.in_app().unwrap();
+        write(&session, "Never mind");
+        session
+    };
+
+    let session = send_and_undo(new());
+    assert_eq!(session.host().unwrap().ui().get_body(), "Never mind");
+    // Nobody discarded it yet, so it is safe in Drafts.
+    pause(&session);
+    assert_eq!(drafts(&setup, &core).len(), 1);
+    session.close();
+    assert!(drafts(&setup, &core).is_empty());
+    assert_eq!(kept(&setup, &core), 0);
+
+    // Sent and taken back once more, it is still that message.
+    let session = send_and_undo(send_and_undo(new()));
+    session.close();
+    assert!(drafts(&setup, &core).is_empty());
+
+    let session = send_and_undo(new());
+    session.save_to_drafts();
+    let saved = drafts(&setup, &core);
+    assert_eq!(saved.len(), 1);
+
+    let (draft, _hold) = setup
+        ._runtime
+        .block_on(core.draft_to_edit(saved[0]))
+        .unwrap();
+    setup.composers.show_draft(&setup.app, draft);
+    let session = send_and_undo(setup.composers.in_app().unwrap());
+    session.close();
+    assert_eq!(drafts(&setup, &core), saved);
+}
+
 #[test]
 fn a_signature_being_written_is_not_kept() {
     let (setup, core) = setup_with_core();
@@ -544,7 +613,7 @@ fn a_direction_chosen_for_an_empty_last_line_is_kept() {
     let session = reopened(&setup, &core, "ben@example.test", "Bring the plan");
     let text = "Bring the plan\n";
     session.edit(|document| document.load(text, 0, 0));
-    session.opened_saved_draft(&session.host().unwrap());
+    session.opened_whole(&session.host().unwrap());
     pause(&session);
     assert_eq!(kept(&setup, &core), 0);
     let end = text.len() as i32;
@@ -565,7 +634,7 @@ fn a_draft_with_automatic_copies_is_untouched_when_it_is_only_opened() {
     let host = session.host().unwrap();
     // As it was saved with them, before the account's preferences are here.
     host.ui().set_cc("archive@example.test".into());
-    session.opened_saved_draft(&host);
+    session.opened_whole(&host);
     session.sender_chosen.set(false);
     session.copies.borrow_mut().insert(
         "me@example.test".into(),
@@ -1028,4 +1097,224 @@ fn a_draft_opens_once_its_text_came_from_the_server() {
     assert!(Rc::ptr_eq(&open, &still));
     let beside = composers.holding_draft(62).unwrap();
     assert!(!beside.is_in_app());
+}
+
+/// Puts a message the user sent in the store, with a file that isn't here, and shows it.
+pub(super) fn a_sent_message(setup: &Setup, core: &CoreMailSource) {
+    setup
+        ._runtime
+        .block_on(core.file_core().db.write(|conn| {
+            Ok(conn.execute_batch(
+                "INSERT INTO folders (id, account_id, path, role) VALUES (50, 1, 'Sent', 'sent');
+                 INSERT INTO threads (id, account_id, subject_norm, last_message_at, message_count)
+                   VALUES (50, 1, 'plans', 5, 1);
+                 INSERT INTO messages (id, account_id, thread_id, folder_id, uid, subject,
+                                       from_addr, to_json, date, is_read, is_outgoing, body_state)
+                   VALUES (50, 1, 50, 50, 5, 'Plans', 'me@example.test',
+                           '[{\"email\":\"ben@example.test\"}]', 5, 1, 1, 'cached');
+                 INSERT INTO message_bodies (message_id, text_body, html_body)
+                   VALUES (50, 'Bring the plan', '<div>Bring the <b>plan</b></div>');
+                 INSERT INTO attachments (id, message_id, filename, mime_type, size, is_inline)
+                   VALUES (70, 50, 'report.pdf', 'application/pdf', 9, 0);",
+            )?)
+        }))
+        .unwrap();
+    show_the_sent_message(setup);
+}
+
+/// Shows that message, also after a saved draft had the list read again.
+fn show_the_sent_message(setup: &Setup) {
+    let mut state = setup.composers.state.borrow_mut();
+    state.messages = vec![crate::mail::MailMessage {
+        id: 50,
+        thread_id: Some(50),
+        message_id: Some(50),
+        account_id: 1,
+        ..Default::default()
+    }];
+    state.selected_id = Some(50);
+}
+
+/// A message edited as new leaves nothing behind until something in it changes, also with
+/// what goes into it by itself, and any one change is kept (#1508).
+#[test]
+fn a_message_edited_as_new_is_kept_only_once_it_changes() {
+    let (setup, core) = setup_with_core();
+    a_sent_message(&setup, &core);
+    let report = setup._dir.path().join("report.pdf");
+    std::fs::write(&report, "the report").unwrap();
+    let open = || {
+        show_the_sent_message(&setup);
+        let session = setup
+            .composers
+            .open_from_message(&setup.app, ReaderKey::Main, "edit_as_new")
+            .unwrap();
+        assert_eq!(session.host().unwrap().ui().get_to(), "ben@example.test");
+        // The account adds its copies, and the file arrives.
+        session.copies.borrow_mut().insert(
+            "me@example.test".into(),
+            flectar_mail_core::models::AutomaticCopies {
+                cc: vec![Address {
+                    name: None,
+                    email: "archive@example.test".into(),
+                }],
+                bcc: Vec::new(),
+            },
+        );
+        session
+            .host()
+            .unwrap()
+            .preferences()
+            .set_composer_sender_email("me@example.test".into());
+        session.apply_copies("me@example.test");
+        assert_eq!(
+            session.host().unwrap().ui().get_cc(),
+            "archive@example.test"
+        );
+        let missing = session.missing_files();
+        assert_eq!(missing.len(), 1);
+        pause(&session);
+        assert_eq!(kept(&setup, &core), 0, "its file is on its way");
+        let file = flectar_mail_core::missing_files::FetchedFile {
+            path: report.clone(),
+            filename: "report.pdf".into(),
+            size: 10,
+            temporary: None,
+        };
+        session.originals_fetched(vec![(missing[0].clone(), Ok(vec![file]))], false);
+        assert_eq!(session.files.borrow().len(), 1);
+        session
+    };
+
+    let session = open();
+    pause(&session);
+    assert_eq!(kept(&setup, &core), 0, "it was only opened");
+    session.keep_now(Upload::Now);
+    session.settle_kept();
+    save_open_messages();
+    assert!(drafts(&setup, &core).is_empty());
+    session.close();
+    slint::platform::update_timers_and_animations();
+
+    type Change<'a> = &'a dyn Fn(&ComposeSession);
+    let changes: [(&str, Change); 6] = [
+        ("bold", &|session| {
+            session.edit(|document| document.format("bold", "Bring the plan", 0, 5));
+        }),
+        ("text", &|session| {
+            session.edit(|document| document.insert_text("Please "));
+        }),
+        ("importance", &|session| {
+            session.host().unwrap().ui().set_importance(1);
+        }),
+        ("receipt", &|session| {
+            session.host().unwrap().ui().set_request_receipt(true);
+        }),
+        ("copy", &|session| {
+            session.host().unwrap().ui().set_cc("".into());
+        }),
+        ("file", &|session| session.files.borrow_mut().clear()),
+    ];
+    for (number, (what, change)) in changes.into_iter().enumerate() {
+        let session = open();
+        change(&session);
+        pause(&session);
+        assert_eq!(kept(&setup, &core), 1, "{what}");
+        save_open_messages();
+        assert_eq!(drafts(&setup, &core).len(), number + 1, "{what}");
+        assert!(session.disposed.get(), "{what}");
+        slint::platform::update_timers_and_animations();
+    }
+}
+
+/// Continue editing opens the draft the reader shows, one of a conversation in Trash, and
+/// puts it back into Drafts. Where it can't, the draft stays closed and the user reads why
+/// (#1370).
+#[test]
+fn continue_editing_takes_a_draft_out_of_trash() {
+    let (setup, core) = setup_that_loads_drafts();
+    crate::undo::install(
+        &setup.app,
+        &setup.composers.state,
+        setup._runtime.handle(),
+        ExternalUrlOpener::default(),
+    );
+    let sql = |sql: &'static str| {
+        setup
+            ._runtime
+            .block_on(
+                core.file_core()
+                    .db
+                    .write(move |conn| Ok(conn.execute_batch(sql)?)),
+            )
+            .unwrap();
+    };
+    let folder = || {
+        setup
+            ._runtime
+            .block_on(core.file_core().db.read(|conn| {
+                Ok(
+                    conn.query_row("SELECT folder_id FROM messages WHERE id = 61", [], |row| {
+                        row.get::<_, i64>(0)
+                    })?,
+                )
+            }))
+            .unwrap()
+    };
+    sql(
+        "INSERT INTO folders (id, account_id, path, role) VALUES (60, 1, 'Trash', 'trash');
+         INSERT INTO threads (id, account_id, subject_norm, last_message_at, message_count)
+           VALUES (60, 1, 'plans', 5, 2);
+         INSERT INTO messages (id, account_id, thread_id, folder_id, subject, from_addr, to_json,
+                               date, is_read, is_outgoing, is_draft, body_state)
+           VALUES (61, 1, 60, 60, 'Re: Plans', 'me@example.test',
+                   '[{\"email\":\"ben@example.test\"}]', 4, 1, 1, 1, 'cached'),
+                  (62, 1, 60, 60, 'Plans', 'ben@example.test', '[]', 5, 1, 0, 0, 'cached');
+         INSERT INTO message_bodies (message_id, text_body) VALUES (61, 'See you there');",
+    );
+    {
+        let mut state = setup.composers.state.borrow_mut();
+        let row = crate::mail::MailMessage {
+            id: 60,
+            thread_id: Some(60),
+            account_id: 1,
+            folder: "Trash".into(),
+            label: "MAIL".into(),
+            rights: flectar_mail_core::models::RowRights::ALL,
+            ..Default::default()
+        };
+        let shown = |id, label: &str| crate::mail::MailMessage {
+            id,
+            label: label.into(),
+            ..row.clone()
+        };
+        state.conversation_messages = vec![shown(62, "MAIL"), shown(61, "DRAFT")];
+        state.conversation_owner_id = Some(60);
+        state.conversation_selected_index = 1;
+        state.selected_id = Some(60);
+        state.messages = vec![row];
+    }
+    let open = || {
+        setup
+            .composers
+            .open_from_message(&setup.app, ReaderKey::Main, "edit_draft");
+        setup.composers.in_app()
+    };
+
+    let notice = setup.app.global::<Notice>();
+    assert!(open().is_none());
+    assert_eq!(folder(), 60);
+    assert!(notice.get_shown());
+    assert_eq!(notice.get_message().key, "Could not open draft: {}");
+    assert_eq!(notice.get_message().argument, "not found: no drafts folder");
+
+    sql("INSERT INTO folders (id, account_id, path, role) VALUES (65, 1, 'Drafts', 'drafts')");
+    let session = open().unwrap();
+    assert_eq!(session.intent.borrow().draft_id, Some(61));
+    assert_eq!(
+        setup.app.global::<ComposerUi>().get_to(),
+        "ben@example.test"
+    );
+    assert_eq!(folder(), 65);
+    assert_eq!(drafts(&setup, &core), [61]);
 }

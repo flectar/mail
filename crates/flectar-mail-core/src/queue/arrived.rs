@@ -113,7 +113,7 @@ fn replace_draft(
         return Ok(());
     };
     repo::contacts::record_sent_recipients(conn, account_id, draft_id, send.ended_at)?;
-    // The Exchange server's own copy of the draft, as after any send.
+    // The server's own copy of the draft, as after any send.
     if let Some(server_draft) = &send.server_draft {
         repo::actions::enqueue(
             conn,
@@ -121,7 +121,22 @@ fn replace_draft(
             "delete_permanently",
             None,
             None,
-            &serde_json::json!({ "ewsId": server_draft }),
+            &serde_json::json!({
+                "ewsId": server_draft,
+                "version": send.draft_version,
+                "size": draft.size,
+            }),
+            None,
+        )?;
+    }
+    if let Some(imap_draft) = &send.imap_draft {
+        repo::actions::enqueue(
+            conn,
+            account_id,
+            "delete_draft",
+            None,
+            None,
+            imap_draft,
             None,
         )?;
     }
@@ -181,6 +196,7 @@ async fn file_draft(
         raw_path,
         appends_copy: !in_sent,
         server_draft: send.server_draft,
+        imap_draft: send.imap_draft,
         uploaded: None,
         transport: "sync",
         sent_at: send.ended_at.min(now_ms()),

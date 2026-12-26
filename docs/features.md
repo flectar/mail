@@ -1513,6 +1513,11 @@ is written in the font it's read in. A draft opens again as it was saved,
 once its text and files are on this device. One that wasn't downloaded yet
 doesn't open offline.
 
+**Continue editing** puts a draft from Trash or Spam back in **Drafts** before it
+opens. A draft you keep in another folder stays there until you save it. **Move
+to…** lists Drafts when everything you chose is a draft, and drafts can be dragged
+there.
+
 A message is kept on this device while you write it, a second or two after you
 pause and every ten seconds while you type on. If the app or the computer stops
 without warning, the message waits in **Drafts** at the next start, with its
