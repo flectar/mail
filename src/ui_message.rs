@@ -95,6 +95,7 @@ pub(crate) fn translated(app: &AppWindow, message: &UiMessage) -> SharedString {
 }
 
 pub(crate) trait AppWindowMessages {
+    fn set_sign_in_failed(&self, account_id: Option<i32>, message: UiMessage);
     fn set_startup_error(&self, message: UiMessage);
     fn set_contact_save_status(&self, message: UiMessage);
     fn set_render_status(&self, message: UiMessage);
@@ -123,6 +124,13 @@ impl Notice<'_> {
 }
 
 impl AppWindowMessages for AppWindow {
+    /// What stopped the last browser sign-in, or nothing. It shows in the card
+    /// of `account_id`, or beside the buttons that add an account.
+    fn set_sign_in_failed(&self, account_id: Option<i32>, message: UiMessage) {
+        self.set_sign_in_failure_account(account_id.unwrap_or(-1));
+        self.set_sign_in_failure(message.as_slint());
+    }
+
     fn set_startup_error(&self, message: UiMessage) {
         self.set_startup_message(message.as_slint());
     }

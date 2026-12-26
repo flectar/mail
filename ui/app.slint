@@ -1785,6 +1785,10 @@ export component AppWindow inherits Window {
     in property <LocalizedMessage> render-message;
     property <string> render_status: I18n.ui-message(root.render-message.key, root.render-message.argument, root.render-message.second_argument, root.render-message.third_argument);
     in property <LocalizedMessage> sync-message;
+    // What stopped the last browser sign-in, for the account that signed in
+    // again, or -1 for one that was to be added.
+    in property <LocalizedMessage> sign-in-failure;
+    in property <int> sign-in-failure-account: -1;
     property <string> sync_status: I18n.ui-message(root.sync-message.key, root.sync-message.argument, root.sync-message.second_argument, root.sync-message.third_argument);
     in property <bool> sync_in_progress: false;
     // Rust: an account's sidebar heading shows a problem.
@@ -3303,6 +3307,8 @@ export component AppWindow inherits Window {
             oauth_in_progress: root.oauth_in_progress;
             oauth_settings_saving: root.oauth_settings_saving;
             sync_status: root.sync_status;
+            sign-in-failure: I18n.ui-message(root.sign-in-failure.key, root.sign-in-failure.argument, root.sign-in-failure.second_argument, root.sign-in-failure.third_argument);
+            sign-in-failure-account: root.sign-in-failure-account;
             app-version: root.app-version;
             privacy-policy-url: root.privacy-policy-url;
             storage_loading: root.storage_loading;

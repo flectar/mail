@@ -555,6 +555,10 @@ export component SettingsDialog inherits Rectangle {
     in property <bool> oauth_in_progress: false;
     in property <bool> oauth_settings_saving: false;
     in property <string> sync_status: "";
+    // Why the last browser sign-in failed, and the account it was for, or -1
+    // for a new one.
+    in property <string> sign-in-failure: "";
+    in property <int> sign-in-failure-account: -1;
     in property <string> app-version: "";
     in property <string> privacy-policy-url;
     in property <bool> storage_loading: false;
@@ -3681,7 +3685,8 @@ export component SettingsDialog inherits Rectangle {
                             spacing: 14px;
                             SettingsPageTitle { label: @tr("Accounts"); title-color: root.title-color; }
                             Text { height: max(root.compact ? 34px : 17px, self.preferred-height); text: @tr("Manage connected mailboxes and add providers. Drag an account to change its order everywhere."); color: root.secondary-text; font-size: TypeScale.secondary; wrap: word-wrap; }
-                            if root.sync_status != "" : CopyableDiagnostic {
+                            // A failed sign-in shows below, at what started it.
+                            if root.sync_status != "" && root.sync_status != root.sign-in-failure : CopyableDiagnostic {
                                 text: root.sync_status;
                                 text-color: root.secondary-text;
                                 font-size: TypeScale.secondary;
@@ -3877,6 +3882,11 @@ export component SettingsDialog inherits Rectangle {
                                     }
                                 }
                             }
+                            if root.sign-in-failure != "" && root.sign-in-failure-account < 0 : CopyableDiagnostic {
+                                text: root.sign-in-failure;
+                                text-color: AppTheme.destructive-text;
+                                font-size: TypeScale.secondary;
+                            }
                             // Touch screens show no tooltips, so say where Gmail
                             // goes when app keys can't enable it here.
                             if !root.google_oauth_available && !root.google-keys-help : Text {
@@ -3979,8 +3989,15 @@ export component SettingsDialog inherits Rectangle {
                                 private property <length> plain-lead: 5.5px;
                                 private property <length> plain-end: 7px;
 
-                                // The header, and the server's words about a failure.
-                                private property <length> collapsed-height: account.sync_error != "" ? sync-error.y + sync-error.height + 12px : account-header.height;
+                                // A sign-in that failed comes before what the server said,
+                                // which it was to mend.
+                                private property <string> failure: root.sign-in-failure != "" && root.sign-in-failure-account == account.id
+                                    ? root.sign-in-failure
+                                    : account.sync_error == "" ? ""
+                                    : account.status == "throttled" ? account.sync_error
+                                    : @tr("Mail synchronization error: {}", account.sync_error);
+                                // The header, and the words about a failure.
+                                private property <length> collapsed-height: self.failure != "" ? sync-error.y + sync-error.height + 12px : account-header.height;
                                 private property <length> name-end: name-row.y + name-row.height - self.select-end;
                                 private property <length> history-end: history-row.y + history-row.height - self.select-end;
                                 private property <length> download-end: self.has-download ? download-row.y + download-row.height - self.select-end : self.history-end;
@@ -4037,7 +4054,7 @@ export component SettingsDialog inherits Rectangle {
                                         padding-left: root.compact ? 16px : 12px;
                                         padding-right: 16px;
                                         padding-top: 16px;
-                                        padding-bottom: account.sync_error != "" ? 6px : 16px;
+                                        padding-bottom: drop-target.failure != "" ? 6px : 16px;
                                         spacing: 12px;
                                         cross-axis-alignment: center;
                                         if !root.compact : DragArea {
@@ -4135,15 +4152,13 @@ export component SettingsDialog inherits Rectangle {
                                     // Under the account's state, its copy button under the
                                     // header's last button.
                                     sync-error := CopyableDiagnostic {
-                                        visible: account.sync_error != "";
+                                        visible: drop-target.failure != "";
                                         // The diagnostic pads its text and button by 8px.
                                         x: drop-target.text-x - 8px;
                                         y: account-header.height;
                                         width: parent.width - self.x - 10px;
-                                        text: account.sync_error == "" ? ""
-                                            : account.status == "throttled" ? account.sync_error
-                                            : @tr("Mail synchronization error: {}", account.sync_error);
-                                        text-color: account.status == "throttled" ? root.faint-text : AppTheme.destructive-text;
+                                        text: drop-target.failure;
+                                        text-color: account.status == "throttled" && self.text == account.sync_error ? root.faint-text : AppTheme.destructive-text;
                                         font-size: TypeScale.caption;
                                     }
                                     // The account's settings, below the header. Clipped only

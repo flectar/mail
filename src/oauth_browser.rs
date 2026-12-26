@@ -18,6 +18,29 @@ pub(super) fn begin(
     Ok(())
 }
 
+/// The `message` for a sign-in that `error` ended, and the same one where the
+/// person looks for the account, until the next sign-in starts. The status
+/// line is at the top of the page and soon says something else. One that the
+/// person cancelled needs no more than that line.
+pub(super) fn failed(
+    app: &slint::Weak<AppWindow>,
+    account_id: Option<i32>,
+    error: &str,
+    message: impl FnOnce(&str) -> UiMessage,
+) -> UiMessage {
+    // `message` says that much already.
+    let reason = ["auth failed: ", "caldav error: "]
+        .into_iter()
+        .find_map(|kind| error.strip_prefix(kind))
+        .unwrap_or(error);
+    let message = message(reason);
+    if !error.ends_with("sign-in cancelled") && !error.ends_with("sign-in was cancelled") {
+        let shown = message.clone();
+        let _ = app.upgrade_in_event_loop(move |app| app.set_sign_in_failed(account_id, shown));
+    }
+    message
+}
+
 fn launch(app: slint::Weak<AppWindow>, url: String, opener: ExternalUrlOpener) {
     std::thread::spawn(move || {
         let failed = opener.open_authorization(&url).is_err();
