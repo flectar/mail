@@ -4288,11 +4288,16 @@ async fn sync_once(
             })
             .await?;
         hydrated?;
-        if counts && last_page {
-            sync_draft_map_at(ctx, config, api, base).await?;
-            return Ok(Reached::End);
+        if !(counts && last_page) {
+            return Ok(Reached::OlderMail);
         }
-        return Ok(Reached::OlderMail);
+        sync_draft_map_at(ctx, config, api, base).await?;
+        // Gmail's history since the download began has what changed
+        // meanwhile, which doesn't wait for the next check.
+        state = ctx
+            .db
+            .read(move |conn| repo::gmail::state(conn, account_id))
+            .await?;
     }
 
     catch_up_at(
