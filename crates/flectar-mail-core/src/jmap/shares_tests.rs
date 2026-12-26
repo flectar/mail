@@ -642,7 +642,7 @@ async fn the_worker_of_a_share_that_does_not_send_only_reads() {
         body_rx,
         settings_rx,
         FolderChecks::default(),
-        contacts_rx,
+        (contacts_rx, mpsc::channel::<()>(1).1),
     );
     let (complete, done) = oneshot::channel();
     commands
