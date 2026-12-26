@@ -28,6 +28,17 @@ use i_slint_core::partial_renderer::{DirtyRegion, PartialRenderingState};
 use i_slint_core::textlayout::sharedparley;
 use i_slint_core::window::WindowInner;
 
+/// Frees the glyphs and SVG renderings that the renderer keeps for the frames
+/// that follow. The next frame renders those it shows again.
+///
+/// Call it on the thread that draws, while its windows stay hidden.
+pub fn clear_rendering_caches() {
+    #[cfg(feature = "systemfonts")]
+    crate::fonts::vectorfont::clear_glyph_cache();
+    #[cfg(feature = "std")]
+    crate::svg_cache::clear();
+}
+
 /// This enum describes the rotation that should be applied to the contents rendered by the software renderer.
 ///
 /// Argument to be passed in [`SoftwareRenderer::set_rendering_rotation`].

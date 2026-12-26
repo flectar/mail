@@ -21,6 +21,9 @@ const MINIMIZED_RELEASE_DELAY: Duration = Duration::from_secs(10);
 /// Let Slint destroy the native surface and process pending property changes
 /// that may still own image references before returning memory.
 pub(super) const TRIM_DELAY: Duration = Duration::from_millis(250);
+/// How long the window must stay hidden before it frees its caches. A window
+/// shown again sooner still has them.
+const HIDDEN_RELEASE_DELAY: Duration = Duration::from_secs(10);
 /// Coalesces the burst of startup updates applied while the window is hidden.
 const HIDDEN_TRIM_DELAY: Duration = Duration::from_secs(1);
 
@@ -32,6 +35,7 @@ thread_local! {
 struct Lifecycle {
     minimized_release: Timer,
     hidden_trim: Timer,
+    hidden_release: Timer,
     /// The last minimized state reported by the platform.
     minimized: Cell<bool>,
     /// Rendering was suspended because the window stayed minimized.
@@ -350,6 +354,18 @@ pub(super) fn prepare_for_tray(app: &AppWindow) {
     slint::Timer::single_shot(TRIM_DELAY, release_free_memory);
     #[cfg(target_os = "macos")]
     schedule_dock_icon_sync(app.as_weak());
+    let app = app.as_weak();
+    LIFECYCLE.with(|lifecycle| {
+        lifecycle.hidden_release.start(
+            slint::TimerMode::SingleShot,
+            HIDDEN_RELEASE_DELAY,
+            move || {
+                if let Some(app) = app.upgrade() {
+                    release_hidden(&app);
+                }
+            },
+        );
+    });
 }
 
 /// Whether the macOS Dock icon should hide: only when the user chose it,
@@ -399,6 +415,16 @@ fn schedule_dock_icon_sync(app: slint::Weak<AppWindow>) {
 pub(super) fn window_opened() {
     #[cfg(target_os = "macos")]
     macos::set_dock_icon_visible(true);
+}
+
+/// Free the caches of a window that stays hidden. It fills them again when it
+/// shows.
+fn release_hidden(app: &AppWindow) {
+    if app.window().is_visible() {
+        return;
+    }
+    slint::platform::software_renderer::clear_rendering_caches();
+    crate::memory::release_while_hidden();
 }
 
 /// The windows of the app's other than the main one: composers' and
@@ -459,6 +485,7 @@ pub(super) fn show_from_tray(app: &AppWindow) {
     });
     restore_window_state(app, maximized, fullscreen);
     crate::composer::tell_what_came_back(app);
+    LIFECYCLE.with(|lifecycle| lifecycle.hidden_release.stop());
     app.invoke_suspend_rendering(false);
     app.window().request_redraw();
     for hook in LIFECYCLE.with(|lifecycle| lifecycle.first_show.take()) {
