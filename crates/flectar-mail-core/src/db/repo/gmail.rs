@@ -121,18 +121,22 @@ pub fn remove_gone(conn: &Connection, account_id: i64, ids: &[String]) -> Result
     Ok(threads.into_iter().collect())
 }
 
+/// A page of the full sync with the number `generation` is stored, the last
+/// one without `next_cursor`. Returns whether that full sync still counts: a
+/// change of how much mail to keep starts another.
 pub fn checkpoint_full_page(
     conn: &Connection,
     account_id: i64,
+    generation: i64,
     next_cursor: Option<&str>,
-) -> Result<()> {
-    conn.execute(
+) -> Result<bool> {
+    let changed = conn.execute(
         "UPDATE gmail_sync_state
-         SET sync_cursor = ?2, backfill_done = (?2 IS NULL), updated_at = ?3
-         WHERE account_id = ?1",
-        params![account_id, next_cursor, now_ms()],
+         SET sync_cursor = ?3, backfill_done = (?3 IS NULL), updated_at = ?4
+         WHERE account_id = ?1 AND generation = ?2",
+        params![account_id, generation, next_cursor, now_ms()],
     )?;
-    Ok(())
+    Ok(changed > 0)
 }
 
 pub fn checkpoint_history_page(
@@ -487,12 +491,12 @@ mod tests {
         .unwrap();
         let generation = begin_full_sync(&conn, 1, "100").unwrap();
         assert_eq!(generation, 1);
-        checkpoint_full_page(&conn, 1, Some("page-2")).unwrap();
+        assert!(checkpoint_full_page(&conn, 1, generation, Some("page-2")).unwrap());
         let current = state(&conn, 1).unwrap();
         assert_eq!(current.sync_cursor.as_deref(), Some("page-2"));
         assert!(!current.backfill_done);
 
-        checkpoint_full_page(&conn, 1, None).unwrap();
+        checkpoint_full_page(&conn, 1, generation, None).unwrap();
         checkpoint_history_page(&conn, 1, Some("history-2"), None).unwrap();
         let current = state(&conn, 1).unwrap();
         assert!(current.backfill_done);
@@ -509,6 +513,8 @@ mod tests {
         // after the reset. Its stale checkpoint must not prevent the next
         // cycle from recognizing that a new full generation is required.
         checkpoint_history_page(&conn, 1, None, Some("stale-history")).unwrap();
+        // Nor must that of the full sync before.
+        assert!(!checkpoint_full_page(&conn, 1, generation, None).unwrap());
         let expired = state(&conn, 1).unwrap();
         assert_eq!(expired.generation, 0);
         assert!(!expired.backfill_done);
@@ -571,8 +577,8 @@ mod tests {
     fn the_historys_conversations_stay_listed_until_read() {
         let mut conn = testutil::conn();
         testutil::seed_account(&conn);
-        begin_full_sync(&conn, 1, "100").unwrap();
-        checkpoint_full_page(&conn, 1, None).unwrap();
+        let generation = begin_full_sync(&conn, 1, "100").unwrap();
+        checkpoint_full_page(&conn, 1, generation, None).unwrap();
         let (a, b, c) = ("a".to_owned(), "b".to_owned(), "c".to_owned());
         let page = [(&b, vec!["m2".to_owned()]), (&a, vec![]), (&c, vec![])];
         queue_history_page(
@@ -632,9 +638,9 @@ mod tests {
         let (_, kept) = testutil::seed_message(&conn, "a@test.dev", "Kept", false);
         let due = |conn: &Connection| inbox_count_due(conn, 1).unwrap();
 
-        begin_full_sync(&conn, 1, "100").unwrap();
+        let generation = begin_full_sync(&conn, 1, "100").unwrap();
         assert_eq!(due(&conn), None, "history still downloading");
-        checkpoint_full_page(&conn, 1, None).unwrap();
+        checkpoint_full_page(&conn, 1, generation, None).unwrap();
         checkpoint_history_page(&conn, 1, Some("history-2"), None).unwrap();
         assert_eq!(due(&conn), None, "history pages left");
         checkpoint_history_page(&conn, 1, None, Some("200")).unwrap();
@@ -670,8 +676,8 @@ mod tests {
         // A full scan reads it again once done, even unchanged.
         set_inbox_count(&conn, 1, 1, "300", 5).unwrap();
         expire_history(&conn, 1).unwrap();
-        begin_full_sync(&conn, 1, "300").unwrap();
-        checkpoint_full_page(&conn, 1, None).unwrap();
+        let generation = begin_full_sync(&conn, 1, "300").unwrap();
+        checkpoint_full_page(&conn, 1, generation, None).unwrap();
         assert_eq!(due(&conn), Some((1, "300".to_owned())));
     }
 }
