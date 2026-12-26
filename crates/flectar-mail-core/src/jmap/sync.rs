@@ -5494,7 +5494,7 @@ pub(super) async fn prepared_email(
                         .into(),
                 )
             })?
-    } else if let Some(remote) = uploaded_draft(ctx, action, draft_id).await? {
+    } else if let Some(remote) = uploaded_draft(ctx, c, action, draft_id).await? {
         // A send that checks first goes out as the server's Email of the
         // draft, the one another device would have sent. The draft is there
         // as it is here, and the server's submission state (RFC 8620
@@ -5610,16 +5610,18 @@ async fn changed_since_sent(
 }
 
 /// The server's Email of a draft whose send checks first, when it holds the
-/// draft as it is here: no upload of it waits.
+/// draft as it is here: no upload of it waits, and no other app replaced it.
 async fn uploaded_draft(
     ctx: &SyncCtx,
+    c: &ConnectedClient,
     action: &repo::actions::PendingAction,
     draft_id: i64,
 ) -> Result<Option<String>> {
     if action.payload["checkFirst"].as_bool() != Some(true) {
         return Ok(None);
     }
-    ctx.db
+    let uploaded = ctx
+        .db
         .read(move |conn| {
             // Nor one that stopped and may have left another version there.
             if repo::actions::draft_upload_waiting(conn, draft_id)?
@@ -5629,7 +5631,11 @@ async fn uploaded_draft(
             }
             Ok(repo::messages::get_row(conn, draft_id)?.and_then(|row| row.jmap_id))
         })
-        .await
+        .await?;
+    match uploaded {
+        Some(email) if super::held::exists(c, &email).await? => Ok(Some(email)),
+        _ => Ok(None),
+    }
 }
 
 /// Whether the message of draft `draft_id` went out already, from another of
