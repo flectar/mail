@@ -157,7 +157,9 @@ export component TranslationBar {
         ? (root.compact ? 44px : 32px)
         : 4px + max(LayoutMetrics.icon-size, label.preferred-height) + root.badge-below + 8px + root.button-height + (root.stacked ? 8px + root.button-height : 0px) + 4px;
 
+    // At a place of its own, so the bar needn't be as wide as the text.
     label-probe := Text {
+        x: 0px;
         visible: false;
         text: root.message;
         font-size: TypeScale.body;
