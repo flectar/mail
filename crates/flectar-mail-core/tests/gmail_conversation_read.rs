@@ -34,6 +34,11 @@ async fn wait_for(what: &str, mut done: impl AsyncFnMut() -> bool) {
     }
 }
 
+fn message_id(mime: &str) -> String {
+    let mail = mail_parser::MessageParser::default().parse(mime).unwrap();
+    mail.message_id().unwrap().to_owned()
+}
+
 /// A message here: its id, its id on Gmail, and whether it is a draft.
 type Row = (i64, Option<String>, bool);
 
@@ -219,7 +224,11 @@ impl Case {
         sync(&self.core).await;
         let rows = self.rows().await;
         assert_eq!(rows.len(), 3, "{rows:?}");
-        assert_eq!(rows[1], (draft, None, true));
+        assert_eq!((rows[1].0, rows[1].2), (draft, true));
+        assert_ne!(
+            rows[1].1,
+            Some(self.gmail().drafts["offer2"].message.clone())
+        );
         assert!(rows[2].1.is_some() && rows[2].2, "{rows:?}");
         assert_eq!(self.text(draft).await, "Second");
         let theirs = rows[2].0;
@@ -232,20 +241,17 @@ impl Case {
         assert_eq!(self.text(theirs).await, "Theirs");
 
         self.save(Some(draft), "Third").await;
-        sync(&self.core).await;
         wait_for("saved the draft on Gmail", async || {
-            self.on_gmail(draft).await.is_some()
+            let gmail = self.gmail();
+            let ours = gmail.drafts.get("offer3");
+            ours.is_some_and(|ours| ours.mime.contains("Third"))
         })
         .await;
         let gmail = self.gmail();
         assert!(gmail.drafts["offer2"].mime.contains("Theirs"));
         let ours = &gmail.drafts["offer3"].mime;
         assert!(ours.contains("Third"), "{ours}");
-        let id = |mime: &str| {
-            let line = mime.lines().find(|line| line.starts_with("Message-ID:"));
-            line.unwrap().to_owned()
-        };
-        assert_ne!(id(ours), id(&gmail.drafts["offer2"].mime));
+        assert_ne!(message_id(ours), message_id(&gmail.drafts["offer2"].mime));
     }
 
     async fn text(&self, id: i64) -> String {
@@ -446,20 +452,107 @@ async fn a_scheduled_send_of_a_draft_changed_elsewhere() {
     let case = Case::start().await;
     let draft = case.uploaded().await;
     let send = case.send(draft, Some(now_ms() + 3_600_000)).await;
-    case.gmail().write("offer2", THEIRS);
+    case.write_elsewhere("Theirs");
     sync(&case.core).await;
     let rows = case.rows().await;
     assert_eq!(rows.len(), 2, "{rows:?}");
     assert_eq!((rows[1].0, rows[1].2), (draft, true));
 
+    // The other app's text goes up again as a draft of its own first. While
+    // that fails, nothing goes out.
+    case.gmail().failing = Some("/upload/gmail/v1/users/me/drafts");
     case.send_now(send).await;
-    let rows = case.rows().await;
-    assert_eq!(rows.len(), 2, "{rows:?}");
-    assert_eq!(rows[1], (draft, Some("offer2-sent".into()), false));
+    assert!(case.gmail().failing.is_none());
     let calls = case.gmail().calls.clone();
-    assert_eq!(calls, ["create offer2", "update offer2", "send offer2"]);
+    let aside = [
+        "create offer2",
+        "create offer3",
+        "update offer2",
+        "send offer2",
+    ];
+    assert_eq!(calls, aside);
     assert!(case.gmail().drafts["offer2"].mime.contains("First"));
-    assert!(subjects(&case.core, View::Drafts).await.is_empty());
+    assert!(case.gmail().drafts["offer3"].mime.contains("Theirs"));
+
+    sync(&case.core).await;
+    let rows = case.rows().await;
+    assert_eq!(rows.len(), 3, "{rows:?}");
+    assert_eq!(rows[1], (draft, Some("offer2-sent".into()), false));
+    assert!(rows[2].2, "{rows:?}");
+    let theirs = rows[2].0;
+    let release = case.read().await;
+    case.answer(release).await;
+    wait_for("got the other app's text", async || {
+        case.core.get_body(theirs).await.unwrap().body_state == "cached"
+    })
+    .await;
+
+    // It doesn't count as sent with the first one.
+    let send = case.send(theirs, None).await;
+    case.send_now(send).await;
+    assert_eq!(case.gmail().calls.last().unwrap(), "send offer3");
+}
+
+/// The next save after one that failed for good, or after a send that was
+/// taken back, leaves the other app's version and goes up beside it.
+async fn a_later_save_of_a_draft_changed_elsewhere() {
+    for taken_back in [true, false] {
+        let case = Case::start().await;
+        let draft = case.uploaded().await;
+        if taken_back {
+            case.hold_saves().await;
+            case.save(Some(draft), "Second").await;
+            let send = case.send(draft, Some(now_ms() + 3_600_000)).await;
+            case.release_saves().await;
+            case.write_elsewhere("Theirs");
+            assert!(case.core.cancel_send(send).await.unwrap());
+        } else {
+            case.refused_save(draft, async || {}).await;
+            case.write_elsewhere("Theirs");
+            case.save(Some(draft), "Second").await;
+        }
+        wait_for("saved the draft on Gmail", async || {
+            case.gmail().calls.last().unwrap() == "create offer3"
+        })
+        .await;
+        case.keeps_both(draft).await;
+        let calls = case.gmail().calls.clone();
+        assert_eq!(calls, ["create offer2", "create offer3", "update offer3"]);
+    }
+}
+
+/// The save reached Gmail, but its answer was lost. The next one finds its own
+/// text there and takes that over.
+async fn a_later_save_of_a_draft_that_is_there() {
+    let case = Case::start().await;
+    let draft = case.uploaded().await;
+    let first = case.on_gmail(draft).await;
+    case.refused_save(draft, async || {}).await;
+    case.write_elsewhere("Second");
+    case.save(Some(draft), "Second").await;
+    wait_for("knew the draft on Gmail again", async || {
+        case.on_gmail(draft).await != first
+    })
+    .await;
+    let there = case.gmail().drafts["offer2"].message.clone();
+    assert_eq!(case.on_gmail(draft).await, Some(there));
+    assert_eq!(case.gmail().calls, ["create offer2"]);
+}
+
+/// Another app threw the draft away, so nothing else has its Message-ID.
+async fn a_later_save_of_a_draft_that_is_gone() {
+    let case = Case::start().await;
+    let draft = case.uploaded().await;
+    case.refused_save(draft, async || {}).await;
+    let gone = case.gmail().drafts.remove("offer2").unwrap();
+    case.save(Some(draft), "Second").await;
+    wait_for("saved the draft on Gmail", async || {
+        case.gmail().drafts.contains_key("offer2")
+    })
+    .await;
+    let saved = case.gmail().drafts["offer2"].mime.clone();
+    assert!(saved.contains("Second"), "{saved}");
+    assert_eq!(message_id(&saved), message_id(&gone.mime));
 }
 
 /// The draft changes here and is scheduled before that is on Gmail, which
@@ -679,6 +772,9 @@ fn what_changes_while_a_conversation_downloads_stays() {
         a_save_that_waits_for_a_draft_changed_elsewhere,
         a_save_that_waits_over_a_pass,
         a_scheduled_send_of_a_draft_changed_elsewhere,
+        a_later_save_of_a_draft_changed_elsewhere,
+        a_later_save_of_a_draft_that_is_there,
+        a_later_save_of_a_draft_that_is_gone,
         a_scheduled_send_of_a_newer_text,
         a_save_of_a_newer_text,
         a_scheduled_send_without_a_file,

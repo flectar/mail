@@ -1706,8 +1706,20 @@ pub fn save_again(conn: &Connection, draft_id: i64) -> Result<bool> {
     Ok(true)
 }
 
-/// Queue the save of a draft. Its earlier ones that wait make way, and so do
-/// those that failed, as the text goes up now.
+/// Whether a send of the draft waits or is on its way.
+pub fn send_waits(conn: &Connection, draft_id: i64) -> Result<bool> {
+    Ok(conn.query_row(
+        "SELECT EXISTS (SELECT 1 FROM pending_actions
+           WHERE message_id = ?1 AND kind = 'send' AND state IN ('pending', 'inflight'))",
+        params![draft_id],
+        |row| row.get(0),
+    )?)
+}
+
+/// Queue the save of a draft, not before `not_before`. Its earlier ones that wait make way, and so do
+/// those that failed, as the text goes up now. After a send that was taken
+/// back, or a save or send that failed, it is marked `beside`: the server may
+/// have another app's version by now, and that one stays.
 pub fn queue_save(
     conn: &Connection,
     account_id: i64,
@@ -1715,6 +1727,19 @@ pub fn queue_save(
     thread_id: Option<i64>,
     not_before: Option<i64>,
 ) -> Result<i64> {
+    let beside = text_is_only_here(conn, draft_id)?
+        || conn.query_row(
+            "SELECT EXISTS (SELECT 1 FROM pending_actions
+               WHERE message_id = ?1 AND kind = 'save_draft'
+                 AND state IN ('pending', 'inflight')
+                 AND json_extract(payload, '$.beside') = 1)",
+            params![draft_id],
+            |row| row.get(0),
+        )?;
+    let mut payload = serde_json::json!({ "draftId": draft_id });
+    if beside {
+        payload["beside"] = serde_json::Value::Bool(true);
+    }
     conn.execute(
         "UPDATE pending_actions SET state = 'cancelled', finished_at = ?2
          WHERE message_id = ?1 AND kind = 'save_draft' AND state IN ('pending', 'failed')",
@@ -1726,7 +1751,7 @@ pub fn queue_save(
         "save_draft",
         Some(draft_id),
         thread_id,
-        &serde_json::json!({ "draftId": draft_id }),
+        &payload,
         not_before,
     )
 }
@@ -2644,6 +2669,30 @@ mod tests {
             send();
             assert!(cancel_draft_send(&conn, draft, 5).unwrap().is_some());
             assert_eq!(waiting_saves(&conn), waiting, "{case}");
+        }
+    }
+
+    #[test]
+    fn a_save_after_one_that_never_got_there_stays_beside_the_servers() {
+        for (saves, beside) in [
+            (&["cancelled"][..], true),
+            (&["failed"], true),
+            (&["done"], false),
+            (&["pending"], false),
+            (&[], false),
+        ] {
+            let conn = testutil::conn();
+            let draft = draft_with_saves(&conn, "gmail", saves);
+            // The next edit's save takes that over from one that waits.
+            for _ in 0..2 {
+                let save = queue_save(&conn, 1, draft, None, None).unwrap();
+                let payload = get(&conn, save).unwrap().unwrap().payload;
+                assert_eq!(
+                    payload["beside"].as_bool() == Some(true),
+                    beside,
+                    "{saves:?}"
+                );
+            }
         }
     }
 
