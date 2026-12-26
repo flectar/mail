@@ -7,6 +7,7 @@ import { TypeScale } from "../typography.slint";
 import { InstalledFonts } from "font-picker.slint";
 import { AppTheme, ControlMetrics, LayoutMetrics, MenuMetrics } from "../design-system.slint";
 import { FocusVisibleScope } from "focus-visible-scope.slint";
+import { FindInText } from "composer-find.slint";
 import { InputShield } from "input-shield.slint";
 import { SettingsSelect } from "settings-components.slint";
 import { TranslationWords } from "../translation.slint";
@@ -1463,6 +1464,7 @@ export component ComposerFooter inherits Rectangle {
                             icon: root.remind-time != "" ? Icons.bell-filled : Icons.bell,
                             hidden: root.reminder-in-bar,
                         },
+                        { id: "find", title: @tr("Find and replace…"), icon: Icons.search, shortcut: KeyboardKeys.text(@keys(Control + F)) },
                         { id: "receipt", title: @tr("Request a read receipt"), checkable: true, checked: root.request-receipt, group: 1 },
                         { id: "high", title: @tr("High importance"), checkable: true, checked: root.importance > 0, group: 1 },
                         { id: "low", title: @tr("Low importance"), checkable: true, checked: root.importance < 0, group: 1 },
@@ -1474,6 +1476,8 @@ export component ComposerFooter inherits Rectangle {
                             root.submit(false);
                         } else if id == "remind" {
                             root.remind();
+                        } else if id == "find" {
+                            FindInText.open = true;
                         } else if id == "receipt" {
                             root.request-receipt = !root.request-receipt;
                         } else if id == "high" {

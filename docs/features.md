@@ -1309,6 +1309,11 @@ the keyboard, Ctrl+Shift+L, Ctrl+Shift+E and Ctrl+Shift+R align paragraphs
 left, center and right, and Ctrl+\\ removes formatting (Command instead of
 Ctrl on a Mac).
 
+**Find and replace…** in the composer's **⋯** menu, or Ctrl+F while writing
+(Command-F on a Mac), finds text in the message, whatever its case, and
+replaces the match it shows or all of them. The new text looks like the text it
+replaces, and one undo brings all of it back.
+
 **Paragraph style** in the toolbar makes a paragraph a heading in one of three
 sizes, or body text again, and so do Ctrl+Alt+1, 2, 3 and 0. Enter at the end
 of a heading goes on in body text. **Increase indent** and **Decrease indent**

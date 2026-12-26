@@ -1,3 +1,5 @@
+#[path = "rich_compose/find.rs"]
+mod find;
 #[path = "rich_compose/paragraph.rs"]
 pub(crate) mod paragraph;
 use html5ever::tokenizer::{BufferQueue, TagKind, Token, TokenSink, TokenSinkResult, Tokenizer};
@@ -1340,6 +1342,17 @@ impl RichComposeDocument {
         if pieces.is_empty() {
             return None;
         }
+        Some(self.replace_pieces(range, pieces, select))
+    }
+
+    /// Puts the text of each of `pieces`, which stand in `range` in order, in its place, as one
+    /// undoable edit, as [`Self::revise`] says.
+    fn replace_pieces(
+        &mut self,
+        range: Range<usize>,
+        pieces: Vec<(Range<usize>, String)>,
+        select: bool,
+    ) -> ComposeSelection {
         let styled: Vec<_> = pieces
             .into_iter()
             .map(|(range, text)| {
@@ -1371,7 +1384,7 @@ impl RichComposeDocument {
         let anchor = if select { range.start } else { end };
         let selection = self.update_selection(to_i32(anchor), to_i32(end));
         self.commit_edit(before);
-        Some(selection)
+        selection
     }
 
     /// The style of text that takes the place of `range` in a revision: that of the text it
