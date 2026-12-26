@@ -79,6 +79,7 @@ pub mod repeated_text;
 pub mod reply_to_line;
 pub mod route;
 pub mod rules;
+pub mod saved_message;
 pub mod scheduler;
 pub mod search;
 pub mod sender_identities;
@@ -1742,6 +1743,8 @@ pub struct Core {
     /// that saves replaced meanwhile ([`Core::hold_draft`]).
     open_drafts: Arc<open_drafts::OpenDrafts>,
     open_messages: Arc<open_messages::OpenMessages>,
+    /// The messages opened from files ([`Core::hold_saved_message`]).
+    open_files: Arc<saved_message::OpenFiles>,
 }
 
 /// Searches of the servers and the messages each found, newest search first.
@@ -2034,6 +2037,7 @@ impl Core {
             stale_mail_links: Arc::default(),
             open_drafts: Arc::default(),
             open_messages: Arc::default(),
+            open_files: Arc::default(),
         };
 
         // Finish any destructive operation interrupted between the mail and
@@ -11611,6 +11615,9 @@ impl Core {
     /// inside it in its place once it's here (#257). A file of a draft gives
     /// the file that the composer attached.
     pub async fn get_attachment(&self, attachment_id: i64) -> Result<String> {
+        if let Some(message) = self.saved_message_with(attachment_id) {
+            return self.saved_file(&message, attachment_id).await;
+        }
         // A file of a draft is already here, as the composer attached it.
         if let Some(row_id) = draft_files::staged_row_id(attachment_id) {
             return self.staged_file_path(row_id).await;

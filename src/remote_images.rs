@@ -16,12 +16,13 @@ impl MailMessage {
 
 impl InboxState {
     pub(super) fn allow_remote_images(&self, message: &MailMessage, once: bool) -> bool {
-        cfg!(feature = "remote-content")
+        // A message opened from a file loads them only when asked for it.
+        let allowed = !message.is_from_file()
             && (self.remote_images_enabled
-                || once
                 || message
                     .image_sender()
-                    .is_some_and(|sender| self.remote_image_senders.allows(sender)))
+                    .is_some_and(|sender| self.remote_image_senders.allows(sender)));
+        cfg!(feature = "remote-content") && (once || allowed)
     }
 }
 

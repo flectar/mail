@@ -321,6 +321,10 @@ impl Menus {
                     }),
                 }
             }
+            "open-message-file" => when(free(&app), move || {
+                window_controller::activate(&app, None);
+                app.global::<MessageFile>().invoke_choose();
+            }),
             "new-tab" | "close-tab" | "reopen-tab" | "previous-tab" | "next-tab" => {
                 let app = front?.main()?;
                 let tabs = app.global::<TabsUi>();
@@ -588,7 +592,9 @@ impl Menus {
                 return Some(Target::of_rows(app, &rows, limits));
             }
         }
-        front.reader().map(Target::open)
+        let reader = front.reader()?;
+        // Nothing is done to the message of a file.
+        (!reader.global::<MessageFile>().get_shown()).then(|| Target::open(reader))
     }
 
     /// Edit's commands for the text with the cursor, by the keys Slint's own
@@ -760,6 +766,7 @@ const CHOSEN_KEYS: &[&str] = &[
     "zoom-out",
     "zoom-reset",
     "check-all-mail",
+    "open-message-file",
     "reply",
     "reply-all",
     "reply-list",

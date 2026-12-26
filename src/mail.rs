@@ -3,6 +3,8 @@ use crate::mail_scope::{LabelKind, Scope, StandardMailbox};
 use crate::recipient_field::{parse_address, recipient_entries};
 pub(crate) use flectar_mail_core::mime::own_html;
 use flectar_mail_core::repeated_text::RepeatedEnd;
+#[cfg(desktop)]
+use flectar_mail_core::saved_message::{Refused, SavedHold};
 use flectar_mail_core::{
     Core, DraftHold, ReminderChoice,
     config::Paths,
@@ -27,8 +29,11 @@ use flectar_mail_core::{
     },
     open_messages::{OpenMessage, OpenSave},
     reply_to_line::list_to_reply_to,
+    saved_message::SavedMessage,
 };
 use std::borrow::Cow;
+#[cfg(desktop)]
+use std::path::PathBuf;
 use std::pin::Pin;
 use std::slice;
 use std::sync::Arc;
@@ -207,7 +212,101 @@ pub struct MailMessage {
     pub detached: bool,
 }
 
+/// A message opened from a file, as a window of its own shows it.
+#[cfg(desktop)]
+pub struct SavedMail {
+    /// Has the core answer for the message while the window is open.
+    pub hold: SavedHold,
+    pub message: MailMessage,
+}
+
 impl MailMessage {
+    /// Whether it was opened from a file. No account has it then, and nothing
+    /// confirms its sender. The numbers of such messages are below zero.
+    pub fn is_from_file(&self) -> bool {
+        self.id < 0
+    }
+
+    /// What a message opened from a file has in place of a list's row: it's
+    /// in no folder, so nothing can be done to it there.
+    #[cfg(desktop)]
+    fn row_of_file(message: &MessageDetail) -> Option<Self> {
+        Some(Self {
+            id: i32::try_from(message.id).ok()?,
+            thread_id: Some(message.thread_id),
+            message_id: Some(message.id),
+            account_id: message.account_id,
+            account: String::new(),
+            folder: String::new(),
+            sender: String::new(),
+            address: String::new(),
+            domain: String::new(),
+            initials: String::new(),
+            subject: String::new(),
+            preview: String::new(),
+            date_ms: message.date,
+            snoozed_until: None,
+            send_at: None,
+            send_error: None,
+            send_uncertain: false,
+            send_waiting: false,
+            reply_reminder_at: None,
+            reply_reminder_due: false,
+            to: String::new(),
+            to_people: Vec::new(),
+            cc_people: Vec::new(),
+            reply_to_people: Vec::new(),
+            reply_to_line: None,
+            repeated_end: Default::default(),
+            label: String::new(),
+            unread: false,
+            starred: false,
+            has_attachments: false,
+            message_count: 1,
+            attachments: Vec::new(),
+            has_replied: false,
+            high_importance: false,
+            is_outgoing: false,
+            labels: Vec::new(),
+            html: None,
+            text: None,
+            html_part: false,
+            body_pending: false,
+            body_failure: String::new(),
+            sender_verification: String::new(),
+            remote_image_sender: None,
+            can_unsubscribe: false,
+            can_block: false,
+            reply_list: None,
+            in_drafts: false,
+            in_shared_mailbox: false,
+            sender_blocked: false,
+            text_repair: Default::default(),
+            invitation: None,
+            receipt: None,
+            returned_receipts: Vec::new(),
+            verification_code: None,
+            account_uses_labels: false,
+            rights: RowRights {
+                archive: false,
+                spam: false,
+                trash: false,
+                remove: false,
+                mark_read: false,
+                set_keywords: false,
+                edit_drafts: false,
+                unsent: false,
+            },
+            in_trash: InTrash::None,
+            archivable: Archivable::Never,
+            archive_list: ArchiveList::Inbox,
+            from_trash: false,
+            first_attachment: None,
+            attachment_total: 0,
+            detached: false,
+        })
+    }
+
     #[cfg(test)]
     pub fn from_fixture(email: EmailFixture) -> Self {
         Self {
@@ -575,6 +674,10 @@ pub struct ComposeSource {
     /// The reader shows messages it carries below what was written, which a
     /// reply, a forward and an edited copy take without them (#257).
     pub shows_messages: bool,
+    /// The message was opened from a file: no account has it, so a reply
+    /// names it by its Message-ID, `header_id`, in place of `message_id`.
+    pub from_file: bool,
+    pub header_id: Option<String>,
 }
 
 #[derive(Clone, Debug)]
@@ -2387,6 +2490,9 @@ impl CoreMailSource {
     ) -> Result<ComposeSource, String> {
         // A single message's row answers that message.
         let message_id = message_id.or(row.message_id);
+        if let Some(message) = message_id.and_then(|id| self.core.saved_message(id)) {
+            return self.compose_source_of_file(&message).await;
+        }
         let thread_id = row
             .thread_id
             .ok_or_else(|| "message is not backed by a core thread".to_owned())?;
@@ -2471,6 +2577,73 @@ impl CoreMailSource {
             html_body,
             attachments,
             shows_messages,
+            from_file: false,
+            header_id: None,
+        })
+    }
+
+    /// Read the message in the file at `path`, to show it in a window of its
+    /// own. Nothing is stored. Reading goes on when this is dropped, on a
+    /// thread of its own that nothing waits for, not even the app's end.
+    #[cfg(desktop)]
+    pub async fn open_saved_message(&self, path: PathBuf) -> Result<SavedMail, Refused> {
+        let failed = |error: String| Refused::Unreadable(error);
+        let (read, message) = tokio::sync::oneshot::channel();
+        std::thread::Builder::new()
+            .name("message-file".to_owned())
+            .spawn(move || {
+                // Nobody waits any more once it took too long.
+                let _ = read.send(SavedMessage::open(&path));
+            })
+            .map_err(|error| failed(error.to_string()))?;
+        let message = message.await.map_err(|error| failed(error.to_string()))??;
+        let hold = self.core.hold_saved_message(message);
+        let detail = &hold.message().detail;
+        let mut message = MailMessage::row_of_file(detail)
+            .and_then(|row| detail_to_conversation_message(&row, detail, &[], true))
+            .ok_or_else(|| failed("message id is out of range".to_owned()))?;
+        message.reply_to_line = self.reply_to_line(detail).await;
+        message.reply_list = self.reply_list(detail).await;
+        // The sender's picture is their initials: an address nothing confirms
+        // gets no icon of its domain.
+        message.domain.clear();
+        message.can_block = false;
+        Ok(SavedMail { hold, message })
+    }
+
+    /// What a reply to `message`, opened from a file, or a forward of it
+    /// starts from.
+    async fn compose_source_of_file(
+        &self,
+        message: &SavedMessage,
+    ) -> Result<ComposeSource, String> {
+        let detail = &message.detail;
+        let (account, sender_identities, default_sender_email) =
+            self.answering_account(detail).await?;
+        let reply_list = list_to_reply_to(detail, |email| {
+            flectar_mail_core::sender_identities::is_own_address(&sender_identities, email)
+        });
+        let (text_body, html_body) = message.written_body();
+        let html_body = html_body.filter(|html| !html.trim().is_empty());
+        Ok(ComposeSource {
+            message_id: detail.id,
+            account_id: account.id,
+            account_email: account.email,
+            sender_identities,
+            default_sender_email,
+            from: detail.from.clone(),
+            to: detail.to.clone(),
+            cc: detail.cc.clone(),
+            reply_to: detail.reply_to.clone(),
+            reply_list,
+            subject: detail.subject.clone(),
+            date: detail.date,
+            text_body: text_body.unwrap_or_default(),
+            attachments: files_to_carry(detail.attachments.clone(), html_body.is_some()),
+            html_body,
+            shows_messages: detail.shows_messages_inside,
+            from_file: true,
+            header_id: message.message_id.clone(),
         })
     }
 
@@ -2708,13 +2881,14 @@ impl CoreMailSource {
             .find(|account| account.id == message.account_id)
         {
             Some(account) => account.clone(),
-            // Local mail, and mail of an account that only receives (#252)
-            // or of a shared mailbox the user can't send from, is answered
-            // from an account that sends.
+            // Local mail, a message opened from a file, and mail of an account
+            // that only receives (#252) or of a shared mailbox the user can't
+            // send from, is answered from an account that sends.
             None => {
-                if !accounts
-                    .iter()
-                    .any(|account| account.id == message.account_id)
+                if self.core.saved_message(message.id).is_none()
+                    && !accounts
+                        .iter()
+                        .any(|account| account.id == message.account_id)
                     && self.load_local_mail_account().await? != Some(message.account_id)
                 {
                     return Err("message account is no longer connected".to_owned());
@@ -2752,20 +2926,25 @@ impl CoreMailSource {
         &self,
         message: &ForwardedMessage,
     ) -> Result<(Account, String), String> {
-        let thread_id = message
-            .thread_id
-            .ok_or_else(|| "message is not backed by a core thread".to_owned())?;
-        let thread = self
-            .core
-            .get_thread_outline(thread_id)
-            .await
-            .map_err(|error| error.to_string())?;
-        let detail = thread
-            .messages
-            .iter()
-            .find(|detail| detail.id == message.message_id)
-            .ok_or_else(|| "message not found".to_owned())?;
-        let (account, identities, default_sender_email) = self.answering_account(detail).await?;
+        let detail = match self.core.saved_message(message.message_id) {
+            Some(saved) => saved.detail.clone(),
+            None => {
+                let thread_id = message
+                    .thread_id
+                    .ok_or_else(|| "message is not backed by a core thread".to_owned())?;
+                let thread = self
+                    .core
+                    .get_thread_outline(thread_id)
+                    .await
+                    .map_err(|error| error.to_string())?;
+                thread
+                    .messages
+                    .into_iter()
+                    .find(|detail| detail.id == message.message_id)
+                    .ok_or_else(|| "message not found".to_owned())?
+            }
+        };
+        let (account, identities, default_sender_email) = self.answering_account(&detail).await?;
         let sender = flectar_mail_core::sender_identities::reply_sender(
             &identities,
             detail.to.iter().chain(detail.cc.iter()),
@@ -2775,34 +2954,36 @@ impl CoreMailSource {
     }
 
     /// The account of `accounts` that answers mail whose own account doesn't
-    /// send, such as local mail. It's the one with an address the message
-    /// was sent to or from, or else `opener`, the account a shared mailbox
-    /// opens with, or else the first.
+    /// send, such as local mail and a message opened from a file. It's the
+    /// one with an address the message was sent to, else from, or else
+    /// `opener`, the account a shared mailbox opens with, or else the first.
     async fn reply_account(
         &self,
         accounts: &[Account],
         message: &flectar_mail_core::models::MessageDetail,
         opener: Option<i64>,
     ) -> Result<Account, String> {
+        let mut sender = None;
         for account in accounts {
             let identities = self
                 .core
                 .list_sender_identities(account.id)
                 .await
                 .map_err(|error| error.to_string())?;
-            let addressed = message
-                .to
-                .iter()
-                .chain(&message.cc)
-                .chain(std::iter::once(&message.from))
-                .any(|address| {
-                    identities
-                        .iter()
-                        .any(|identity| identity.email.eq_ignore_ascii_case(&address.email))
-                });
-            if addressed {
+            let is_own = |address: &Address| {
+                identities
+                    .iter()
+                    .any(|identity| identity.email.eq_ignore_ascii_case(&address.email))
+            };
+            if message.to.iter().chain(&message.cc).any(is_own) {
                 return Ok(account.clone());
             }
+            if sender.is_none() && is_own(&message.from) {
+                sender = Some(account);
+            }
+        }
+        if let Some(account) = sender {
+            return Ok(account.clone());
         }
         accounts
             .iter()
@@ -8163,6 +8344,73 @@ mod search_pagination_adapter_tests {
             .await
             .unwrap();
         source
+    }
+
+    /// A message opened from a file is answered from the account it was sent
+    /// to, wherever that is in the list, else from the one that sent it, and
+    /// from the first when it names none of them.
+    #[tokio::test]
+    async fn a_message_from_a_file_is_answered_from_the_account_it_reached() {
+        let dir = tempfile::tempdir().unwrap();
+        let source = source_with_27_threads(dir.path()).await;
+        source
+            .core
+            .db
+            .write(|conn| {
+                conn.execute(
+                    "INSERT INTO accounts (id,email,provider,auth_kind,username,incoming_host,incoming_port,smtp_host,smtp_port,created_at,mail_protocol,settings_json,sort_order)
+                     SELECT 2,'second@example.test',provider,auth_kind,username,incoming_host,incoming_port,smtp_host,smtp_port,created_at,mail_protocol,settings_json,sort_order+1
+                     FROM accounts WHERE id = 1",
+                    [],
+                )?;
+                Ok(())
+            })
+            .await
+            .unwrap();
+        let answered = async |from: &str, to: &str| {
+            let raw = format!(
+                "From: {from}\r\nTo: {to}\r\nSubject: Offer\r\n\
+                 List-Post: <mailto:garden@lists.example>\r\n\
+                 Message-ID: <offer@example.com>\r\n\r\nHello"
+            );
+            let message = SavedMessage::read(raw.into_bytes()).unwrap();
+            let hold = source.core.hold_saved_message(message);
+            let detail = &hold.message().detail;
+            let forwarded = source
+                .forwarded_messages(ActionTarget::Messages(vec![detail.id]))
+                .await
+                .unwrap();
+            let sender = source.forward_sender(&forwarded[0]).await.unwrap();
+            let mut row = MailMessage::from_fixture(super::fixtures().remove(0));
+            row.message_id = Some(detail.id);
+            let reply = source.load_compose_source(&row, None).await.unwrap();
+            assert_eq!(sender.0.id, reply.account_id);
+            reply
+        };
+        let (first, second, other) = (
+            "fixture@example.test",
+            "second@example.test",
+            "anna@example.com",
+        );
+        for (from, to, account) in [
+            (other, first, 1),
+            (other, "Ben <Second@Example.test>", 2),
+            (first, second, 2),
+            (second, other, 2),
+            (other, "cleo@example.org", 1),
+        ] {
+            let reply = answered(from, to).await;
+            assert_eq!(reply.account_id, account, "from {from} to {to}");
+        }
+
+        let reply = answered(other, second).await;
+        assert!(reply.from_file);
+        assert_eq!(reply.header_id.as_deref(), Some("offer@example.com"));
+        assert_eq!(reply.text_body.trim(), "Hello");
+        assert_eq!(reply.default_sender_email, second);
+        assert_eq!(reply.reply_list, None);
+        let listed = answered(other, "garden@lists.example").await;
+        assert_eq!(listed.reply_list.as_deref(), Some("garden@lists.example"));
     }
 
     #[tokio::test]

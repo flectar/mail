@@ -341,7 +341,8 @@ pub(super) fn apply_email(
     let own = crate::sender_contact::own_addresses();
     // No one is offered from a draft, nor from the list's row that stands in
     // for the message while its conversation loads.
-    let withheld = draft || !crate::sender_contact::loaded(host, &email);
+    // A message from a file has no account to keep a contact in.
+    let withheld = draft || email.is_from_file() || !crate::sender_contact::loaded(host, &email);
     ui.set_selected_details(message_details(&email, withheld, &own));
     ui.set_selected_label(email.label.clone().into());
     ui.set_selected_is_draft(email.opens_as_draft());

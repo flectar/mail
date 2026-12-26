@@ -105,6 +105,8 @@ export global Shortcuts {
     in property <[Shortcut]> check-all-mail: KeyboardKeys.apple
         ? [{ keys: @keys(Shift + F5) }, { keys: @keys(Control + Shift + N) }]
         : [{ keys: @keys(Shift + F5) }];
+    // Opens a message saved in a file, as Ctrl+O opens a file elsewhere.
+    in property <[Shortcut]> open-message-file: [{ keys: @keys(Control + O) }];
 
     // Labels by their place in Manage labels (src/label_keys.rs), and all
     // of a message's labels.
@@ -240,6 +242,7 @@ export global Shortcuts {
         if action == "undo" { return undo; }
         if action == "check-mail" { return check-mail; }
         if action == "check-all-mail" { return check-all-mail; }
+        if action == "open-message-file" { return open-message-file; }
         if action == "label-1" { return label-1; }
         if action == "label-2" { return label-2; }
         if action == "label-3" { return label-3; }
@@ -292,6 +295,7 @@ export global Shortcuts {
         if action == "undo" { return @tr("Take back a message just sent"); }
         if action == "check-mail" { return @tr("Check for new mail"); }
         if action == "check-all-mail" { return @tr("Check every account for new mail"); }
+        if action == "open-message-file" { return @tr("Open message file"); }
         if action == "label-1" { return @tr("Add or remove label {}", 1); }
         if action == "label-2" { return @tr("Add or remove label {}", 2); }
         if action == "label-3" { return @tr("Add or remove label {}", 3); }

@@ -172,6 +172,10 @@ fn open_message(key: ReaderKey) -> Option<i64> {
 /// The reader shows `message`: the bar follows it. Its language is found
 /// once its body is here.
 pub(super) fn project(reader: &ReaderRef, message: &MailMessage) {
+    // Only stored mail is translated.
+    if message.is_from_file() {
+        return clear(reader);
+    }
     let key = reader.key();
     let id = i64::from(message.id);
     if open_message(key) == Some(id) {

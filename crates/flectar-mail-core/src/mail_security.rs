@@ -887,6 +887,10 @@ fn unverified_signature(status: &str) -> Option<Unverified> {
 }
 impl Core {
     pub async fn open_openpgp_message(&self, message_id: i64) -> Result<OpenedMessage> {
+        if let Some(message) = self.saved_message(message_id) {
+            // No account expects a key of its sender.
+            return Gpg::default().open_message(&message.raw, None).await;
+        }
         self.credentials.ask_again();
         let (detail, path, expected) = self
             .db

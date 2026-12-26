@@ -3717,6 +3717,32 @@ msgid "Sign in again on this device to keep getting mail."
 msgstr ""
 
 #: ui/app.slint
+#: ui/shortcuts.slint
+msgid "Open message file"
+msgstr ""
+
+#: ui/app.slint
+#: ui/dialogs/settings-dialog.slint
+msgid "Message files"
+msgstr ""
+
+#: ui/app.slint
+msgid "This file isn't a message."
+msgstr ""
+
+#: ui/app.slint
+msgid "This file is empty."
+msgstr ""
+
+#: ui/app.slint
+msgid "Reading the file took too long."
+msgstr ""
+
+#: ui/app.slint
+msgid "Could not open the message file: {}"
+msgstr ""
+
+#: ui/app.slint
 msgid "Could not discard the draft: {}"
 msgstr ""
 
@@ -14075,6 +14101,16 @@ msgid ""
 msgstr ""
 
 #: ui/dialogs/settings-dialog.slint
+msgid ""
+"Read a message saved as an .eml or .msg file. It isn't added to your mail."
+msgstr ""
+
+#: ui/dialogs/settings-dialog.slint
+#: ui/menu-bar.slint
+msgid "Open message file…"
+msgstr ""
+
+#: ui/dialogs/settings-dialog.slint
 msgid "Delete all local data"
 msgstr ""
 
@@ -17737,6 +17773,10 @@ msgstr ""
 
 #: ui/views/mail-reading-pane.slint
 msgid "Summarize conversation"
+msgstr ""
+
+#: ui/views/mail-reading-pane.slint
+msgid "Import into a mailbox…"
 msgstr ""
 
 #: ui/views/mail-reading-pane.slint

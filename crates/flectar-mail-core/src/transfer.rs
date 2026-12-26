@@ -358,6 +358,18 @@ impl crate::Core {
     /// The messages of `target` a forward attaches, with their subjects: a conversation's but
     /// its drafts, in the order they came, or those chosen, which are not drafts.
     pub async fn forwarded_messages(&self, target: ActionTarget) -> Result<Vec<ForwardedMessage>> {
+        if let ActionTarget::Messages(ids) = &target
+            && let [id] = ids[..]
+            && let Some(message) = self.saved_message(id)
+        {
+            return Ok(vec![ForwardedMessage {
+                message_id: id,
+                account_id: message.detail.account_id,
+                thread_id: Some(message.detail.thread_id),
+                subject: message.detail.subject.clone(),
+                date: message.detail.date,
+            }]);
+        }
         self.db
             .read(move |conn| forwarded_messages(conn, &target))
             .await
@@ -390,6 +402,9 @@ impl crate::Core {
     /// original (#253): from where this app keeps the whole message, and
     /// otherwise from its server. A draft shows as it would be sent.
     pub async fn message_original(&self, message_id: i64) -> Result<Vec<u8>> {
+        if let Some(message) = self.saved_message(message_id) {
+            return Ok(message.raw.clone());
+        }
         self.credentials.ask_again();
         let (source, draft) = self
             .db
@@ -422,23 +437,18 @@ impl crate::Core {
         run: &mut Run,
         message_id: i64,
     ) -> Result<tempfile::TempPath> {
-        let source = self
-            .db
-            .read(move |conn| Source::get(conn, message_id))
-            .await?
-            .ok_or_else(|| CoreError::NotFound("the message".into()))?;
-        let raw = self.original_bytes(run, message_id, &source).await?;
-        let raw = crate::mime::without_bcc(&raw);
-        let directory = self.paths.temp_dir();
-        tokio::fs::create_dir_all(&directory).await?;
-        let path = tempfile::Builder::new()
-            .prefix("forward-")
-            .suffix(".eml")
-            .tempfile_in(&directory)?
-            .into_temp_path();
-        tokio::fs::write(&path, &raw).await?;
-        crate::file_io::restrict_permissions(&directory, &[&*path])?;
-        Ok(path)
+        let raw = match self.saved_message(message_id) {
+            Some(message) => crate::mime::without_bcc(&message.raw),
+            None => {
+                let source = self
+                    .db
+                    .read(move |conn| Source::get(conn, message_id))
+                    .await?
+                    .ok_or_else(|| CoreError::NotFound("the message".into()))?;
+                crate::mime::without_bcc(&self.original_bytes(run, message_id, &source).await?)
+            }
+        };
+        self.temporary_file("forward-", ".eml", &raw).await
     }
 
     /// The source's raw message, from where this app keeps it when it does, and otherwise from

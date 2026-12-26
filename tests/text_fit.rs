@@ -23,9 +23,9 @@ use flectar_mail::{
     ImportAccountRow, ImportFailureRow, ImportFindingRow, ImportProfileRow, LocalizedMessage,
     MailAttachment, MailAttachments, MailLabelRow, MailListEntry, MailProfileRow, MailboxRole,
     MailboxRow, MessageDetails, MessagePerson, MotionSettings, OperationRow, ProfileEditor,
-    ProfileMemberRow, ProfileMenu, QuickReply, ReaderUi, SenderWarning, SidebarRow, SidebarRowKind,
-    SidebarViewChoice, SidebarViewsUi, SidebarVisibility, StorageUsageRow, SyncDeviceRow, SyncUi,
-    TabsUi, ThreadMessageRow, UnsavedChanges, UnsavedForm,
+    ProfileMemberRow, ProfileMenu, QuickReply, ReaderUi, ReaderWindows, SenderWarning, SidebarRow,
+    SidebarRowKind, SidebarViewChoice, SidebarViewsUi, SidebarVisibility, StorageUsageRow,
+    SyncDeviceRow, SyncUi, TabsUi, ThreadMessageRow, UnsavedChanges, UnsavedForm,
 };
 use i_slint_core::accessibility::{
     AccessibilityAction, AccessibleStringProperty, SupportedAccessibilityAction,
@@ -477,6 +477,9 @@ fn apply_fixture(app: &AppWindow) {
     // Linux shows the app icon card with its longest description and note.
     app.global::<AppIcon>().set_available(true);
     app.global::<AppIcon>().set_platform("linux".into());
+    // Phones have no windows of their own, nor the card and the shortcut that
+    // open a message file in one.
+    app.global::<ReaderWindows>().set_available(true);
     // Phones don't have the page of AI agents.
     app.global::<AgentAccess>().set_available(true);
     // Settings' Sidebar card, each mailbox with one of its longer choices.

@@ -169,7 +169,7 @@ fn settle(app: &AppWindow, runtime: &tokio::runtime::Runtime, state: &Rc<RefCell
 }
 
 /// The window of conversation window `id`.
-fn window(id: u64) -> ReaderWindow {
+pub(crate) fn window(id: u64) -> ReaderWindow {
     match reader_window::host(id).and_then(|host| host.upgrade()) {
         Some(ReaderRef::Window { window, .. }) => window,
         _ => panic!("window {id} is not open"),
@@ -2649,6 +2649,106 @@ fn the_reply_to_line_stays_out_without_a_reply_to_to_read() {
     );
     assert_eq!(without.reply_to_line, None);
     assert!(without.reply_to_people.is_empty());
+}
+
+/// A message with formatting, a picture inside it, one on the web, a file, Cc,
+/// and every field that would mean something in mail from a server.
+pub(crate) const MESSAGE_FILE: &str = "Authentication-Results: mx.example.com; dmarc=pass header.from=example.com\r\n\
+    From: Anna <anna@example.com>\r\nTo: fixture@example.test\r\nCc: Cleo <cleo@example.org>\r\n\
+    Date: Mon, 2 Mar 2026 10:00:00 +0000\r\nSubject: Offer\r\nMessage-ID: <offer@example.com>\r\n\
+    List-Unsubscribe: <https://example.com/leave>\r\n\
+    List-Unsubscribe-Post: List-Unsubscribe=One-Click\r\n\
+    Disposition-Notification-To: anna@example.com\r\n\
+    MIME-Version: 1.0\r\nContent-Type: multipart/mixed; boundary=outer\r\n\r\n\
+    --outer\r\nContent-Type: multipart/related; boundary=inner\r\n\r\n\
+    --inner\r\nContent-Type: text/html\r\n\r\n<p>Hello <b>Ben</b><img src=\"cid:logo\">\
+    <img src=\"https://example.com/web.png\" width=\"80\" height=\"80\"></p>\r\n\
+    --inner\r\nContent-Type: image/png\r\nContent-ID: <logo>\r\nContent-Disposition: inline\r\n\
+    Content-Transfer-Encoding: base64\r\n\r\niVBORw==\r\n--inner--\r\n\
+    --outer\r\nContent-Type: text/calendar; method=REQUEST; name=lunch.ics\r\n\
+    Content-Disposition: attachment; filename=lunch.ics\r\n\r\n\
+    BEGIN:VCALENDAR\r\nMETHOD:REQUEST\r\nBEGIN:VEVENT\r\nUID:1\r\nSUMMARY:Lunch\r\n\
+    DTSTART:20260303T120000Z\r\nORGANIZER:mailto:anna@example.com\r\n\
+    ATTENDEE:mailto:fixture@example.test\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n--outer--\r\n";
+
+/// Opens a file that holds `text` in a window of its own.
+fn open_message_file(inbox: &Inbox, text: &str) -> ReaderWindow {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("message.eml");
+    std::fs::write(&path, text).unwrap();
+    let mail = inbox
+        .runtime
+        .block_on(inbox.core.open_saved_message(path.clone()))
+        .unwrap();
+    assert!(reader_window::open_file(path, mail));
+    window(1)
+}
+
+#[test]
+fn a_message_file_opens_in_a_window_with_all_it_has() {
+    let inbox = inbox();
+    let shown = open_message_file(&inbox, MESSAGE_FILE);
+
+    let ui = shown.global::<ReaderUi>();
+    assert_eq!(ui.get_selected_subject(), "Offer");
+    assert!(shown.global::<MessageFile>().get_shown());
+    let message = reader_window::shown_message(1).unwrap();
+    assert!(message.is_from_file());
+    assert_eq!(message.address, "anna@example.com");
+    assert_eq!(message.cc_people.len(), 1);
+    let html = message.html.unwrap();
+    assert!(html.contains("<b>Ben</b>"), "{html}");
+    assert!(html.contains("data:image/png;base64,iVBORw=="), "{html}");
+    let files = shown.global::<MailAttachments>().get_names();
+    let names: Vec<_> = files.iter().collect();
+    assert_eq!(names, ["lunch.ics"]);
+    // Nothing of it is in the mail.
+    assert_eq!(inbox.state.borrow().messages.len(), 2);
+}
+
+#[test]
+fn a_message_file_confirms_nothing_and_asks_for_nothing() {
+    let inbox = inbox();
+    // Even with images on for all mail.
+    inbox.state.borrow_mut().remote_images_enabled = true;
+    let shown = open_message_file(&inbox, MESSAGE_FILE);
+
+    let message = reader_window::shown_message(1).unwrap();
+    assert_eq!(message.sender_verification, "");
+    assert_eq!(message.domain, "");
+    assert_eq!(message.remote_image_sender, None);
+    assert!(!message.can_unsubscribe && !message.can_block);
+    assert!(message.invitation.is_none() && message.receipt.is_none());
+    assert!(!shown.global::<ReadReceipts>().get_available());
+
+    let state = inbox.state.borrow();
+    assert!(!state.allow_remote_images(&message, false));
+    assert_eq!(
+        state.allow_remote_images(&message, true),
+        cfg!(feature = "remote-content")
+    );
+    drop(state);
+
+    // Nothing is done to it as to mail in a folder.
+    assert!(shown.global::<LocalMailUi>().get_selected());
+    for action in ["archive", "trash", "spam", "star", "mark_unread"] {
+        shown.invoke_message_action(action.into());
+        assert_eq!(reader_window::open_windows(), 1, "{action}");
+        assert!(
+            !mail_work::actions_pending(&inbox.state.borrow()),
+            "{action}"
+        );
+    }
+}
+
+#[test]
+fn an_encrypted_message_file_says_so() {
+    let inbox = inbox();
+    let secret = "From: anna@example.com\r\nSubject: Secret\r\nMIME-Version: 1.0\r\n\
+        Content-Type: application/pkcs7-mime; smime-type=enveloped-data; name=smime.p7m\r\n\
+        Content-Transfer-Encoding: base64\r\n\r\nMIIB\r\n";
+    let shown = open_message_file(&inbox, secret);
+    assert_eq!(shown.global::<MessageFile>().get_encryption(), "smime");
 }
 
 /// Stores a message from Ben and what Ana sent back about it, and gives the
