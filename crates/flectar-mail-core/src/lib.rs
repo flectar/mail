@@ -9619,7 +9619,7 @@ impl Core {
             let left = UNHOLD_WAIT.saturating_sub(started.elapsed());
             // A try that failed, or no more time: it stays held, unless the
             // server is answering for it right now.
-            let failure = if attempts > 0 {
+            let failure = if attempts > 0 || last_error.is_some() {
                 Some(last_error.unwrap_or_default())
             } else if left.is_zero() {
                 Some("the mail server did not answer in time".to_owned())
@@ -9661,16 +9661,20 @@ impl Core {
     async fn unsend_tried(&self, action_id: i64) {
         loop {
             tokio::time::sleep(SEND_STATUS_POLL_INTERVAL).await;
-            let action = self
+            // One that the server put off has an error, but no attempt.
+            let waits = self
                 .db
-                .read(move |conn| repo::actions::get(conn, action_id))
-                .await;
-            let waits = action.is_ok_and(|action| {
-                action.is_some_and(|action| {
-                    action.attempts == 0 && matches!(action.state.as_str(), "pending" | "inflight")
+                .read(move |conn| {
+                    Ok(conn.query_row(
+                        "SELECT EXISTS (SELECT 1 FROM pending_actions
+                           WHERE id = ?1 AND state IN ('pending', 'inflight')
+                             AND attempts = 0 AND last_error IS NULL)",
+                        [action_id],
+                        |row| row.get::<_, bool>(0),
+                    )?)
                 })
-            });
-            if !waits {
+                .await;
+            if !waits.unwrap_or(false) {
                 return;
             }
         }

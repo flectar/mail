@@ -527,3 +527,25 @@ async fn issue_1704_a_held_message_is_sent_now_during_a_long_pass() {
     assert!(queued["jmapHeld"].is_null());
     mock.task.abort();
 }
+
+/// A cancel that the server puts off ends the wait with the server's reason.
+#[tokio::test]
+async fn issue_1704_a_cancel_the_server_puts_off_says_why() {
+    let (_dir, core, ctx, config, mock, draft) = core_with_mail(holds_mail_and_page()).await;
+    let send = held_send(&ctx, &config, &mock, draft).await;
+    let (_taken, mut wake) = busy_worker(&core).await;
+    let put_off = async {
+        wake.recv().await.unwrap();
+        let later = ctx.db.write(move |conn| {
+            repo::actions::defer_offline(conn, send, now_ms() + 60_000, "too many requests")
+        });
+        later.await.unwrap();
+    };
+    let (cancelled, ()) = tokio::join!(core.unhold_send(send), put_off);
+    let error = cancelled.unwrap_err().to_string();
+    assert!(error.contains("too many requests"), "{error}");
+    let (state, _, payload) = action(&ctx, send).await;
+    assert_eq!(state, "pending");
+    assert!(payload["unsend"].is_null(), "it is still scheduled");
+    mock.task.abort();
+}
