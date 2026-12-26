@@ -442,7 +442,10 @@ fn find_places<T>(
                         OR a.mail_protocol = 'jmap' AND {in_inbox}) AS in_inbox,
                     MAX(CASE a.mail_protocol
                         WHEN 'gmail' THEN 0
-                        WHEN 'jmap' THEN NOT {put_away} AND EXISTS
+                        WHEN 'jmap' THEN NOT {put_away} AND NOT EXISTS
+                            (SELECT 1 FROM message_folders mf
+                             WHERE mf.message_id = m.id AND +mf.folder_id IN {archived})
+                            AND EXISTS
                             (SELECT 1 FROM message_folders mf
                              WHERE mf.message_id = m.id AND +mf.folder_id IN {own})
                         ELSE COALESCE(home.id IN {own}, 0) END
@@ -460,7 +463,8 @@ fn find_places<T>(
             not_in_trash = filed("IS NOT 'trash'"),
             in_inbox = filed("= 'inbox'"),
             own = super::folders::own_sql(),
-            put_away = filed("IN ('trash', 'spam', 'archive')"),
+            put_away = filed("IN ('trash', 'spam')"),
+            archived = super::folders::ARCHIVED,
         ))?
         .query_map(params![serde_json::to_string(&ids)?], |row| {
             let in_trash = match (row.get(1)?, row.get(2)?) {
@@ -792,7 +796,7 @@ fn build_filter(
         View::Sent => where_clauses.push(listed(in_sent())),
         View::Drafts => where_clauses.push(listed(in_drafts())),
         View::Done => {
-            let c = in_role(roles::ARCHIVE, &mut bind);
+            let c = listed(in_folders(&format!("IN {}", super::folders::ARCHIVED)));
             let inbox = in_role(roles::INBOX, &mut bind);
             where_clauses.push(c);
             where_clauses.push(format!("NOT {inbox}"));
@@ -1053,6 +1057,8 @@ const ALL_FOR_ONE_HELD: i64 = 100;
 enum HeldBy {
     Folder(i64),
     Role(&'static str),
+    /// The Archives with their folders by date.
+    Archive,
     ManualLabel(i64),
     AutoLabel(i64),
     Stars,
@@ -1076,7 +1082,7 @@ impl HeldBy {
             View::Scheduled => Some(Self::Schedule),
             View::Sent => Some(Self::Role(roles::SENT)),
             View::Drafts => Some(Self::Role(roles::DRAFTS)),
-            View::Done => Some(Self::Role(roles::ARCHIVE)),
+            View::Done => Some(Self::Archive),
             View::Trash => Some(Self::Role(roles::TRASH)),
             View::Spam => Some(Self::Role(roles::SPAM)),
             View::All => None,
@@ -1140,6 +1146,7 @@ impl HeldBy {
                 bind.push(Box::new(role));
                 format!("f.role = ?{}", bind.len())
             }
+            Self::Archive => format!("f.id IN {}", super::folders::ARCHIVED),
             Self::ManualLabel(id) => {
                 bind.push(Box::new(id));
                 let label = bind.len();

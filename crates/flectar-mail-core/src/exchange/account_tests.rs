@@ -599,3 +599,58 @@ async fn empty_trash_waits_for_a_move_out_of_trash() {
     assert!(mailbox.items_in("f-deleted").is_empty());
     assert_eq!(mailbox.requests("MoveItem").len(), 2);
 }
+
+/// Archiving by month makes the folders when the change goes out. A server
+/// that refuses one gets the mail into the Archive.
+#[tokio::test]
+async fn archiving_by_month_makes_the_folders_on_the_server() {
+    use crate::archive_by_date::ArchiveBy;
+    let mailbox = Mailbox::new();
+    mailbox.add_folder("f-archive", super::test_mailbox::ROOT, "Archive");
+    mailbox.add_item(Mail::message("m-1", "f-inbox", "Quarterly plan", &ago(2)));
+    let account = started(&mailbox).await;
+    let (core, account_id) = (&account.core, account.account_id);
+    core.set_archive_by(account_id, ArchiveBy::Month)
+        .await
+        .unwrap();
+    let (thread, date) = core
+        .db
+        .read(move |conn| {
+            Ok(conn.query_row(
+                "SELECT thread_id, date FROM messages WHERE account_id = ?1",
+                [account_id],
+                |row| Ok((row.get::<_, i64>(0)?, row.get::<_, i64>(1)?)),
+            )?)
+        })
+        .await
+        .unwrap();
+    let date = chrono::DateTime::from_timestamp_millis(date).unwrap();
+    let month = date
+        .with_timezone(&chrono::Local)
+        .format("%Y-%m")
+        .to_string();
+    let archive = || account.act(ActionKind::Archive, ActionTarget::Threads(vec![thread]));
+
+    mailbox.refuse("CreateFolder", "ErrorAccessDenied");
+    archive().await;
+    account.sync().await;
+    assert_eq!(mailbox.items_in("f-archive").len(), 1);
+    assert!(core.archive_by(account_id).await.unwrap().refused.is_some());
+
+    assert!(core.undo_last().await.unwrap());
+    account.sync().await;
+    assert_eq!(mailbox.items_in("f-inbox").len(), 1);
+
+    archive().await;
+    account.sync().await;
+    let [made] = <[_; 1]>::try_from(mailbox.folders_named(&month)).unwrap();
+    let [year] = <[_; 1]>::try_from(mailbox.folders_named(&month[..4])).unwrap();
+    assert_eq!((made.parent, &*year.parent), (year.id, "f-archive"));
+    assert_eq!(mailbox.items_in(&made.id).len(), 1);
+    assert_eq!(core.archive_by(account_id).await.unwrap().refused, None);
+    assert_eq!(account.unfinished().await, []);
+
+    assert!(core.undo_last().await.unwrap());
+    account.sync().await;
+    assert_eq!(mailbox.items_in("f-inbox").len(), 1);
+}

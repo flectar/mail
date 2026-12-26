@@ -154,6 +154,7 @@ fn marks_of(actions: &[PendingAction]) -> Marks {
 /// kind, which keeps its place among them.
 fn plan(conn: &rusqlite::Connection, account_id: i64, on_graph: bool) -> Result<Plan> {
     let due = repo::actions::due_except_send(conn, account_id, now_ms(), PLANNED_MOST)?;
+    let due = archive_by_date::without_waiting(due);
     let mut plan = Plan::default();
     // The actions on each message, in order.
     let mut messages = Vec::<(i64, Vec<PendingAction>)>::new();
@@ -267,6 +268,9 @@ impl OnExchange<'_> {
         };
         loop {
             let before = self.turn.processed;
+            let server = archive_by_date::Server::Exchange(self.client);
+            archive_by_date::make_folders(self.turn.ctx, self.turn.config, server, self.turn.ends)
+                .await?;
             let plan = db.read(move |conn| plan(conn, account_id, on_graph));
             let plan = plan.await?;
             let nothing = self.turn.claim_each(plan.nothing).await?;
