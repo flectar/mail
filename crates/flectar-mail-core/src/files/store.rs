@@ -12,45 +12,47 @@ pub struct Operation {
     pub state: String,
     pub error: String,
     pub bytes: u64,
-    pub description: String,
+    /// The folder it was made in, from the top.
+    pub folder: String,
+    /// The file or folder it is about.
+    pub name: String,
 }
-/// The latest changes, and those that still wait, however old they are. The
-/// newest comes first, so a change keeps its place when it no longer waits.
+/// Why nobody knows whether a change went through that was cut off.
+pub(super) const CANCELLED: &str = "Cancelled before the server answered.";
+/// The same after the app was closed.
+pub(super) const CLOSED: &str = "The app was closed before the server answered.";
+/// Why an upload can't go on whose file wasn't kept yet.
+pub(super) const NOT_COMPLETE: &str =
+    "The upload was interrupted before it was sent. Choose the file again.";
+/// The latest changes, and those that still wait or need a look, however old
+/// they are. The newest comes first, so a change keeps its place when it is
+/// settled.
 pub async fn operations(db: &Db, account: i64) -> Result<Vec<Operation>> {
     db.read(move |c| {
-        let mut query=c.prepare("SELECT * FROM (SELECT id,action,state,COALESCE(error,''),progress_bytes,payload_json FROM operations WHERE account_id=?1 ORDER BY state='queued' DESC,id DESC LIMIT 100) ORDER BY id DESC")?;
+        let mut query=c.prepare("SELECT * FROM (SELECT id,action,state,COALESCE(error,''),progress_bytes,payload_json FROM operations WHERE account_id=?1 ORDER BY state IN ('queued','uncertain') DESC,id DESC LIMIT 100) ORDER BY id DESC")?;
         let rows=query.query_map([account],|r|{
             let payload=r.get::<_,String>(5)?;
             let payload=serde_json::from_str::<serde_json::Value>(&payload).unwrap_or_default();
-            Ok(Operation{id:r.get(0)?,action:r.get(1)?,state:r.get(2)?,error:r.get(3)?,bytes:r.get::<_,i64>(4)?.max(0) as u64,description:operation_description(&payload)})
+            let (folder,name)=folder_and_name(&payload);
+            Ok(Operation{id:r.get(0)?,action:r.get(1)?,state:r.get(2)?,error:r.get(3)?,bytes:r.get::<_,i64>(4)?.max(0) as u64,folder,name})
         })?;
         Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
     }).await
 }
 
-fn operation_description(payload: &serde_json::Value) -> String {
+fn folder_and_name(payload: &serde_json::Value) -> (String, String) {
     let name = payload["stagedName"]
         .as_str()
         .or_else(|| payload["node"]["name"].as_str())
         .or_else(|| payload["a"].as_str())
         .unwrap_or("");
-    let mut description = String::from("/");
-    let mut first = true;
-    for folder in payload["history"]
+    let folders = payload["history"]
         .as_array()
         .into_iter()
         .flatten()
         .filter_map(|node| node["name"].as_str())
-    {
-        if !first {
-            description.push_str(" / ");
-        }
-        description.push_str(folder);
-        first = false;
-    }
-    description.push_str(" · ");
-    description.push_str(name);
-    description
+        .collect::<Vec<_>>();
+    (format!("/{}", folders.join(" / ")), name.to_owned())
 }
 
 impl Core {
@@ -94,8 +96,8 @@ impl Core {
             let tx=c.transaction()?;
             let ids={let mut q=tx.prepare("SELECT account_id FROM connections")?;q.query_map([],|r| r.get::<_,i64>(0))?.collect::<rusqlite::Result<Vec<_>>>()?};
             for id in ids { if !accounts.contains(&id) { tx.execute("DELETE FROM connections WHERE account_id=?1",[id])?; } }
-            tx.execute("UPDATE operations SET state='uncertain',error='Interrupted during a server request. Refresh and reconcile before retrying.',updated_at=?1 WHERE state='running'",[chrono::Utc::now().timestamp_millis()])?;
-            tx.execute("UPDATE operations SET state='failed',error='Interrupted while staging an upload. Select the source again.' WHERE state='preparing'",[])?;
+            tx.execute("UPDATE operations SET state='uncertain',error=?2,updated_at=?1 WHERE state='running'",params![chrono::Utc::now().timestamp_millis(),CLOSED])?;
+            tx.execute("UPDATE operations SET state='failed',error=?1 WHERE state='preparing'",[NOT_COMPLETE])?;
             tx.commit()?; Ok(())
         }).await?;
         self.prune_file_staging().await
@@ -271,6 +273,37 @@ pub async fn finish(db: &Db, id: i64, state: &str, error: Option<String>) -> Res
             "UPDATE operations SET state=?2,error=?3,updated_at=?4,progress_bytes=MAX(progress_bytes,?5) WHERE id=?1",
             params![id, state, error, chrono::Utc::now().timestamp_millis(),bytes],
         )?;
+        Ok(())
+    })
+    .await
+}
+/// The server is asked for a change from now on. Not even a power loss may undo
+/// that, or the change would look as if it could be sent again.
+pub async fn start(db: &Db, id: i64) -> Result<()> {
+    db.write_durable(move |c| {
+        c.execute(
+            "UPDATE operations SET state='running',error=NULL,updated_at=?2 WHERE id=?1",
+            params![id, chrono::Utc::now().timestamp_millis()],
+        )?;
+        Ok(())
+    })
+    .await
+}
+/// Settles the changes that were cut off, such as by Cancel or another choice of
+/// accounts. Only for whoever holds `Core::file_work_lock`, so that nothing is
+/// being sent now.
+pub async fn interrupted(db: &Db) -> Result<()> {
+    db.write(|c| {
+        let tx = c.transaction()?;
+        tx.execute(
+            "UPDATE operations SET state='failed',error=?1 WHERE state='preparing'",
+            [NOT_COMPLETE],
+        )?;
+        tx.execute(
+            "UPDATE operations SET state='uncertain',error=?1,updated_at=?2 WHERE state='running'",
+            params![CANCELLED, chrono::Utc::now().timestamp_millis()],
+        )?;
+        tx.commit()?;
         Ok(())
     })
     .await

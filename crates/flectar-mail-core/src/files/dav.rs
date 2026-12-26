@@ -420,13 +420,14 @@ impl DavClient {
         self.mutate("DELETE", node, &[], None, !node.is_directory())
             .await
     }
+    /// Moves or copies `node`, and says where it is now.
     pub async fn relocate(
         &self,
         node: &FileNode,
         parent: &str,
         name: &str,
         copy: bool,
-    ) -> Result<()> {
+    ) -> Result<String> {
         let destination = self.child_url(parent, name, node.is_directory())?;
         if destination == node.id
             || destination.starts_with(&format!("{}/", node.id.trim_end_matches('/')))
@@ -446,7 +447,7 @@ impl DavClient {
             .collect::<Vec<_>>()
             .join(" ");
         let mut headers = vec![
-            ("Destination", destination),
+            ("Destination", destination.clone()),
             ("Overwrite", "F".into()),
             ("Depth", "infinity".into()),
         ];
@@ -460,7 +461,8 @@ impl DavClient {
             None,
             !node.is_directory(),
         )
-        .await
+        .await?;
+        Ok(destination)
     }
     /// Explicit replacement carries validators for both resources. Never
     /// delete a destination first: COPY/MOVE remains one server operation.
@@ -471,7 +473,7 @@ impl DavClient {
         name: &str,
         copy: bool,
         policy: super::CollisionPolicy,
-    ) -> Result<()> {
+    ) -> Result<String> {
         if matches!(policy, super::CollisionPolicy::Reject) {
             return self.relocate(node, parent, name, copy).await;
         }
@@ -553,7 +555,8 @@ impl DavClient {
             None,
             true,
         )
-        .await
+        .await?;
+        Ok(existing.id.clone())
     }
     pub async fn lock(&mut self, node: &FileNode) -> Result<()> {
         self.lock_with_options(node, false, false, 300).await
