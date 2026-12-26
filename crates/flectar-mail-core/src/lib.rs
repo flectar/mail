@@ -20547,15 +20547,19 @@ mod replaced_worker_tests {
         let (_tmp, core, _, _) = core_with_message().await;
         // A start holds the lock until its worker is in the map.
         let starting = core.worker_swap_lock.lock().await;
-        let mut removal = tokio::spawn({
+        let removal = tokio::spawn({
             let core = core.clone();
             async move { core.remove_account(1).await }
         });
-        tokio::time::timeout(std::time::Duration::from_millis(500), &mut removal)
-            .await
-            .expect_err("the removal waits for the start");
         // Marked before it waits, so a start that comes next sees it.
-        assert_eq!(*lock_removing(&core.removing_account), Some(1));
+        tokio::time::timeout(std::time::Duration::from_secs(60), async {
+            while *lock_removing(&core.removing_account) != Some(1) {
+                tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .expect("the removal marks the account");
+        assert!(!removal.is_finished(), "the removal waits for the start");
         worker(&core, |_| async {}).await;
         drop(starting);
 
@@ -20569,26 +20573,19 @@ mod replaced_worker_tests {
         let (_tmp, core, _, _) = core_with_message().await;
         let config = config(&core).await;
         let swap = core.worker_swap_lock.lock().await;
-        let starts = [
-            tokio::spawn({
-                let (core, config) = (core.clone(), config.clone());
-                async move { core.spawn_actor(config).await }
-            }),
-            tokio::spawn({
-                let core = core.clone();
-                async move { core.spawn_actor_unless_running(config).await }
-            }),
-            tokio::spawn({
-                let core = core.clone();
-                async move { core.spawn_local_actor(1).await }
-            }),
+        let mut starts: [futures::future::BoxFuture<'_, ()>; 3] = [
+            Box::pin(core.spawn_actor(config.clone())),
+            Box::pin(core.spawn_actor_unless_running(config)),
+            Box::pin(core.spawn_local_actor(1)),
         ];
-        // All wait for the lock by now.
-        tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+        // Each runs until it has to wait, which is for the lock.
+        for start in &mut starts {
+            assert!(futures::poll!(start).is_pending());
+        }
         let _removing = RemovingAccount::mark(&core.removing_account, 1);
         drop(swap);
         for start in starts {
-            start.await.unwrap();
+            start.await;
         }
         assert!(core.handles.read().await.is_empty());
     }
