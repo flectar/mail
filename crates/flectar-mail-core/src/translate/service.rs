@@ -8,43 +8,80 @@
 //! period's characters are used up
 //! (developers.deepl.com/docs/best-practices/error-handling).
 //!
+//! Microsoft Translator v3: `Ocp-Apim-Subscription-Key` and optional
+//! `Ocp-Apim-Subscription-Region`, `textType=html` keeps the numbered tags,
+//! up to 1,000 texts and 50,000 characters a request.
+//!
 //! LibreTranslate: `q` as a list, `source: "auto"`, plain text, the key in
 //! the body. Its HTML mode isn't used, as it unescapes text into markup and
 //! splits sentences at every link.
 //!
 //! A model behind the OpenAI chat API: a fixed instruction, the pieces as
-//! JSON with ids, and a JSON answer whose ids are checked here. Batches that
-//! come back incomplete are tried again in halves and then one by one.
+//! JSON with ids, and a JSON answer whose ids are checked here. What an
+//! answer leaves out is asked for again in halves and then one by one.
 //!
 //! A piece longer than a service takes at once goes out in parts (see
 //! `translate/parts.rs`).
 
 use super::parts::{self, Measure, Part};
 use super::{Piece, TranslationError};
+use crate::error::CoreError;
 use crate::http_body;
 use serde_json::{Value, json};
-use std::time::Duration;
+use std::collections::{BTreeMap, HashMap};
+use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::time::{Duration, Instant};
 
 /// DeepL takes at most 50 texts and 128 KiB in one request. Some room is
 /// left for the rest of the request.
 const DEEPL_TEXTS: usize = 50;
 const DEEPL_BYTES: usize = 100 * 1024;
+/// Microsoft takes 1,000 texts and 50,000 characters in one request, but
+/// recommends shorter ones. A free resource also gets only about 33,300
+/// characters a minute, which one long request would use up
+/// (learn.microsoft.com/azure/ai-services/translator/service-limits).
+const MICROSOFT_TEXTS: usize = 100;
+const MICROSOFT_CHARACTERS: usize = 10_000;
 const LIBRE_TEXTS: usize = 25;
 /// Bytes of text in one request to a model. Ollama's default context is
 /// 4,096 tokens, and the answer has to fit too. Bytes tell the tokens of a
 /// text better than characters do: a Chinese character takes three bytes and
 /// about one token, and as many English letters make about one word.
 const MODEL_BYTES: usize = 3_000;
+/// A model too slow for a request gets half as much on the next try, down to
+/// this.
+const MODEL_BYTES_LEAST: usize = MODEL_BYTES / 8;
 const MODEL_TEXTS: usize = 40;
+/// How long one request to a model may take. A server on the user's device
+/// may load the model first, which Ollama gives up on only when it stalls for
+/// 5 minutes, and then writes the whole answer before it sends any of it.
+/// OpenAI's own clients wait as long.
+const MODEL_REQUEST: Duration = Duration::from_secs(600);
+/// How long a model may answer without a new translation before it isn't
+/// asked again. Only this ends a translation early, not the length of the
+/// message: a slow model that gets on may take as long as it needs.
+const MODEL_STALLED: Duration = Duration::from_secs(300);
 const RESPONSE_BYTES: usize = 8 * 1024 * 1024;
 const RETRIES: u32 = 3;
 const LONGEST_WAIT: Duration = Duration::from_secs(30);
+/// What a gateway answers when the server behind it took too long.
+const GAVE_UP: [u16; 2] = [504, 524];
 
 #[derive(Clone, Debug)]
 pub(crate) enum Service {
     DeepL {
         key: String,
         /// The API's address, from the key, or a test server's.
+        base: String,
+    },
+    Microsoft {
+        key: String,
+        /// The Azure resource region, or "" for a global resource.
+        region: String,
+        /// The language the text seems to be in, by the code Microsoft has
+        /// for it, or "". It counts where Microsoft can't tell.
+        seems: String,
+        /// The API's address, or a test server's.
         base: String,
     },
     LibreTranslate {
@@ -72,7 +109,84 @@ pub(crate) struct Target {
 #[derive(Debug, Default)]
 pub(crate) struct Translated {
     pub(crate) texts: Vec<String>,
+    /// For each piece, whether the service left out words of it.
+    pub(crate) left_out: Vec<bool>,
     pub(crate) source: Option<String>,
+}
+
+/// What a translation has so far. One that ends early leaves it to the next
+/// try, which asks only for the rest.
+#[derive(Debug)]
+pub(crate) struct Progress {
+    so_far: Mutex<SoFar>,
+    /// Held while a service is asked, so that nobody asks for the same text
+    /// meanwhile.
+    asking: tokio::sync::Mutex<()>,
+}
+
+#[derive(Debug)]
+struct SoFar {
+    /// The translation of each text sent.
+    done: HashMap<String, String>,
+    /// The languages the service found the texts in.
+    found: Found,
+    /// The model is asked without JSON mode: its server has none, or it wrote
+    /// damaged JSON in it.
+    plain: bool,
+    /// The bytes of text in one request to the model.
+    model_bytes: usize,
+    /// When this try began, or a new translation last came in.
+    since: Instant,
+}
+
+impl Default for Progress {
+    fn default() -> Self {
+        let so_far = SoFar {
+            done: HashMap::new(),
+            found: Found::new(),
+            plain: false,
+            model_bytes: MODEL_BYTES,
+            since: Instant::now(),
+        };
+        Self {
+            so_far: Mutex::new(so_far),
+            asking: tokio::sync::Mutex::default(),
+        }
+    }
+}
+
+impl Progress {
+    fn so_far(&self) -> MutexGuard<'_, SoFar> {
+        self.so_far.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// A new try begins.
+    pub(crate) fn begin(&self) {
+        self.so_far().since = Instant::now();
+    }
+
+    /// The model was too slow for a request of this size.
+    fn ask_for_less(&self) {
+        let mut so_far = self.so_far();
+        so_far.model_bytes = (so_far.model_bytes / 2).max(MODEL_BYTES_LEAST);
+    }
+
+    /// As if the model had brought nothing new for too long.
+    #[cfg(test)]
+    pub(crate) fn wait_out(&self) {
+        self.so_far().since -= MODEL_STALLED;
+    }
+
+    fn keep(&self, text: &str, translation: &str) {
+        if translation.trim().is_empty() {
+            return;
+        }
+        let mut so_far = self.so_far();
+        let before = so_far.done.insert(text.to_owned(), translation.to_owned());
+        if before.is_none() {
+            so_far.since = Instant::now();
+        }
+    }
 }
 
 impl Service {
@@ -88,6 +202,35 @@ impl Service {
         }
     }
 
+    /// The region as people find it in the Azure portal: "East US" is
+    /// "eastus" to the service, and a global resource needs none.
+    pub(crate) fn microsoft(key: String, region: String) -> Self {
+        let region: String = region.split_whitespace().collect();
+        let region = region.to_ascii_lowercase();
+        Service::Microsoft {
+            key,
+            region: if region == "global" {
+                String::new()
+            } else {
+                region
+            },
+            seems: String::new(),
+            base: "https://api.cognitive.microsofttranslator.com".to_owned(),
+        }
+    }
+
+    /// The service told which of its `targets` the text's `language`, found
+    /// on the device, is. Microsoft refuses one it doesn't have.
+    pub(crate) fn seeming(mut self, language: Option<&str>, targets: &[Target]) -> Self {
+        let code = language.map(|language| super::service_target(&self, language, targets));
+        if let Service::Microsoft { seems, .. } = &mut self {
+            *seems = code
+                .filter(|code| targets.iter().any(|target| target.code == *code))
+                .unwrap_or_default();
+        }
+        self
+    }
+
     /// Whether the service keeps the numbered tags around words, so links
     /// and bold text keep their place in a sentence.
     pub(crate) fn keeps_tags(&self) -> bool {
@@ -99,61 +242,110 @@ impl Service {
     pub(crate) fn id(&self) -> String {
         match self {
             Service::DeepL { .. } => "deepl".to_owned(),
+            Service::Microsoft { .. } => "microsoft".to_owned(),
             Service::LibreTranslate { url, .. } => format!("libretranslate {url}"),
             Service::Model { url, model, .. } => format!("model {url} {model}"),
         }
     }
 
+    /// Whether the service writes `target` right to left. Microsoft's "ku" is
+    /// Central Kurdish, in Arabic script, and its Northern Kurdish "kmr".
+    pub(crate) fn right_to_left(&self, target: &str) -> bool {
+        super::detect::right_to_left(target)
+            || (matches!(self, Service::Microsoft { .. }) && target == "ku")
+    }
+
     /// Translates `pieces` into `target`. `context` is the subject, which
-    /// helps DeepL and a model with short pieces.
-    pub(crate) async fn translate(
+    /// helps DeepL and a model with short pieces. What `progress` has isn't
+    /// asked for again, and what comes in is kept there at once.
+    pub(crate) async fn translate_rest(
         &self,
         pieces: &[Piece],
         target: &str,
         target_name: &str,
         context: &str,
+        progress: &Progress,
     ) -> Result<Translated, TranslationError> {
+        let _asking = progress.asking.lock().await;
         let (most, limit, measure) = match self {
             Service::DeepL { .. } => (DEEPL_TEXTS, DEEPL_BYTES, Measure::Bytes),
+            Service::Microsoft { .. } => {
+                (MICROSOFT_TEXTS, MICROSOFT_CHARACTERS, Measure::Characters)
+            }
             // The server limits each text, not the request.
             Service::LibreTranslate { url, .. } => {
                 let limit = libre_char_limit(url).await.unwrap_or(usize::MAX);
                 (LIBRE_TEXTS, limit, Measure::Characters)
             }
-            Service::Model { .. } => (MODEL_TEXTS, MODEL_BYTES, Measure::Bytes),
+            Service::Model { .. } => {
+                let limit = progress.so_far().model_bytes;
+                (MODEL_TEXTS, limit, Measure::Bytes)
+            }
         };
         let parts = parts::split(pieces, limit, measure);
         let request = match self {
             Service::LibreTranslate { .. } => usize::MAX,
             _ => limit,
         };
-        let mut texts = Vec::with_capacity(parts.len());
-        let mut source = None;
-        for batch in batches(&parts, most, request, measure) {
+        let rest: Vec<&Part> = {
+            let so_far = progress.so_far();
+            let missing = |part: &&Part| !so_far.done.contains_key(&part.text);
+            parts.iter().filter(missing).collect()
+        };
+        // The model brings nothing new any more. What there is shows, with
+        // the rest left out.
+        let gives_up = |error: &TranslationError| {
+            let so_far = progress.so_far();
+            *error == TranslationError::TooMany
+                && !so_far.done.is_empty()
+                && so_far.since.elapsed() >= MODEL_STALLED
+        };
+        for batch in batches(&rest, most, request, measure) {
             let batch: Vec<&str> = batch.iter().map(|part| part.text.as_str()).collect();
-            let (translated, found) = match self {
+            let (translated, languages) = match self {
                 Service::DeepL { key, base } => {
                     deepl_translate(base, key, &batch, target, context).await?
                 }
+                Service::Microsoft {
+                    key,
+                    region,
+                    seems,
+                    base,
+                } => microsoft_translate(base, key, region, seems, &batch, target).await?,
                 Service::LibreTranslate { url, key } => {
                     libre_translate(url, key, &batch, target).await?
                 }
-                Service::Model { url, model, key } => (
-                    model_translate(url, model, key, &batch, target_name, context).await?,
-                    None,
-                ),
+                Service::Model { url, model, key } => {
+                    let translated =
+                        model_translate(url, model, key, &batch, target_name, context, progress);
+                    match translated.await {
+                        Err(error) if gives_up(&error) => break,
+                        translated => (translated?, Found::new()),
+                    }
+                }
             };
             if translated.len() != batch.len() {
                 return Err(TranslationError::Service(
                     "The service returned a different number of texts.".into(),
                 ));
             }
-            texts.extend(translated);
-            source = source.or(found);
+            for (text, translation) in batch.iter().zip(&translated) {
+                progress.keep(text, translation);
+            }
+            let mut so_far = progress.so_far();
+            for (language, characters) in languages {
+                *so_far.found.entry(language).or_default() += characters;
+            }
         }
+        let so_far = progress.so_far();
+        let texts: Vec<String> = parts
+            .iter()
+            .map(|part| so_far.done.get(&part.text).cloned().unwrap_or_default())
+            .collect();
         Ok(Translated {
             texts: parts::join(pieces.len(), &parts, &texts),
-            source,
+            left_out: parts::left_out(pieces.len(), &parts, &texts),
+            source: most_of(&so_far.found),
         })
     }
 
@@ -161,14 +353,55 @@ impl Service {
     pub(crate) async fn targets(&self) -> Result<Vec<Target>, TranslationError> {
         match self {
             Service::DeepL { key, base } => deepl_targets(base, key).await,
+            Service::Microsoft { base, .. } => microsoft_targets(base).await,
             Service::LibreTranslate { url, .. } => libre_targets(url).await,
             Service::Model { .. } => Ok(Vec::new()),
         }
     }
+
+    /// Checks that the service accepts its address and credentials.
+    pub(crate) async fn check(&self) -> Result<(), TranslationError> {
+        match self {
+            Service::Microsoft {
+                key, region, base, ..
+            } => {
+                microsoft_check(base, key, region).await?;
+                microsoft_targets(base).await.map(|_| ())
+            }
+            Service::Model { .. } => Ok(()),
+            other => other.targets().await.map(|_| ()),
+        }
+    }
+}
+
+/// The languages a service found texts in, with the characters of each.
+type Found = BTreeMap<String, usize>;
+
+/// `language` has the one for the text at an index, where the service told.
+fn found<'a>(texts: &[&str], language: impl Fn(usize) -> Option<&'a str>) -> Found {
+    let mut found = Found::new();
+    for (at, text) in texts.iter().enumerate() {
+        if let Some(language) = language(at) {
+            *found.entry(super::detect::primary(language)).or_default() += text.chars().count();
+        }
+    }
+    found
+}
+
+/// The language most of the text is in. Services tell it for each text, and a
+/// greeting or a name alone is often taken for another one.
+fn most_of(found: &Found) -> Option<String> {
+    let most = found.iter().max_by_key(|(_, characters)| **characters);
+    most.map(|(language, _)| language.clone())
 }
 
 /// The parts in requests of at most `texts` of them and `limit` of text.
-fn batches(parts: &[Part], texts: usize, limit: usize, measure: Measure) -> Vec<&[Part]> {
+fn batches<'a, 'b>(
+    parts: &'a [&'b Part],
+    texts: usize,
+    limit: usize,
+    measure: Measure,
+) -> Vec<&'a [&'b Part]> {
     let mut batches = Vec::new();
     let (mut start, mut size) = (0, 0usize);
     for (at, part) in parts.iter().enumerate() {
@@ -225,11 +458,15 @@ fn join(base: &str, path: &str) -> Result<url::Url, TranslationError> {
 enum Auth<'a> {
     None,
     DeepL(&'a str),
+    Microsoft { key: &'a str, region: &'a str },
     Bearer(&'a str),
 }
 
 /// Sends a request, waiting and trying again on 429 and server errors as
-/// DeepL asks, honouring `Retry-After`.
+/// DeepL asks, honouring `Retry-After`. A service that names a wait longer
+/// than the app's longest is busy. A gateway that gave up on a slow model
+/// (504, or Cloudflare's 524) isn't asked again, as the model may have done
+/// the work and would only do it once more.
 async fn send(
     url: url::Url,
     auth: Auth<'_>,
@@ -251,39 +488,64 @@ async fn send(
                 reqwest::header::AUTHORIZATION,
                 format!("DeepL-Auth-Key {}", key.trim()),
             ),
+            Auth::Microsoft { key, region } => {
+                let request = request.header("Ocp-Apim-Subscription-Key", key.trim());
+                if region.trim().is_empty() {
+                    request
+                } else {
+                    request.header("Ocp-Apim-Subscription-Region", region.trim())
+                }
+            }
             Auth::Bearer(key) if key.trim().is_empty() => request,
             Auth::Bearer(key) => request.bearer_auth(key.trim()),
         };
         let response = request.send().await.map_err(|error| {
-            if error.is_connect() || error.is_timeout() {
+            if error.is_connect() {
                 TranslationError::Unreachable
+            } else if error.is_timeout() {
+                // It took the request, so it is there, only too slow.
+                TranslationError::TooMany
             } else {
                 TranslationError::Service(error.to_string())
             }
         })?;
         let status = response.status().as_u16();
-        let wait = response
-            .headers()
-            .get(reqwest::header::RETRY_AFTER)
-            .and_then(|value| value.to_str().ok())
-            .and_then(|value| value.trim().parse::<u64>().ok())
-            .map(Duration::from_secs);
+        let wait = crate::net::retry_after::of(response.headers());
         let text = http_body::text(response, RESPONSE_BYTES, "translation response")
             .await
-            .map_err(|error| TranslationError::Service(error.to_string()))?;
+            .map_err(|error| match error {
+                CoreError::Offline => TranslationError::TooMany,
+                error => TranslationError::Service(error.to_string()),
+            })?;
         let busy = status == 429 || status == 529 || (500..600).contains(&status);
-        if !busy || attempt >= RETRIES {
+        let model = matches!(auth, Auth::Bearer(_));
+        if !busy || attempt >= RETRIES || (model && GAVE_UP.contains(&status)) {
             return Ok((status, text));
+        }
+        if wait.is_some_and(|wait| wait > LONGEST_WAIT) {
+            return Ok((429, text));
         }
         attempt += 1;
         let backoff = Duration::from_millis(1000 * 2u64.pow(attempt - 1) + jitter());
-        tokio::time::sleep(wait.unwrap_or(backoff).min(LONGEST_WAIT)).await;
+        tokio::time::sleep(wait.unwrap_or(backoff)).await;
     }
 }
 
 fn jitter() -> u64 {
     use std::hash::{BuildHasher, RandomState};
     RandomState::new().hash_one(std::time::SystemTime::now()) % 250
+}
+
+/// What the service said went wrong, else the status.
+fn said(status: u16, body: &str) -> TranslationError {
+    let value: Value = serde_json::from_str(body).unwrap_or_default();
+    let message = value["message"]
+        .as_str()
+        .or_else(|| value["error"]["message"].as_str())
+        .or_else(|| value["error"].as_str())
+        .map(str::to_owned)
+        .unwrap_or_else(|| format!("The service answered {status}."));
+    TranslationError::Service(message.chars().take(300).collect())
 }
 
 /// The error a status stands for, with the service's own message where it
@@ -294,16 +556,7 @@ fn status_error(status: u16, body: &str) -> TranslationError {
         413 => TranslationError::TooLong,
         429 | 529 => TranslationError::TooMany,
         456 => TranslationError::QuotaUsed,
-        _ => {
-            let value: Value = serde_json::from_str(body).unwrap_or_default();
-            let message = value["message"]
-                .as_str()
-                .or_else(|| value["error"]["message"].as_str())
-                .or_else(|| value["error"].as_str())
-                .map(str::to_owned)
-                .unwrap_or_else(|| format!("The service answered {status}."));
-            TranslationError::Service(message.chars().take(300).collect())
-        }
+        _ => said(status, body),
     }
 }
 
@@ -321,7 +574,7 @@ async fn deepl_translate(
     texts: &[&str],
     target: &str,
     context: &str,
-) -> Result<(Vec<String>, Option<String>), TranslationError> {
+) -> Result<(Vec<String>, Found), TranslationError> {
     let mut body = json!({
         "text": texts,
         "target_lang": target,
@@ -349,10 +602,9 @@ async fn deepl_translate(
     let translations = value["translations"]
         .as_array()
         .ok_or_else(|| TranslationError::Service("DeepL sent no translations.".into()))?;
-    let source = translations
-        .iter()
-        .find_map(|item| item["detected_source_language"].as_str())
-        .map(super::detect::primary);
+    let source = found(texts, |at| {
+        translations.get(at)?["detected_source_language"].as_str()
+    });
     Ok((
         translations
             .iter()
@@ -417,6 +669,125 @@ async fn deepl_targets(base: &str, key: &str) -> Result<Vec<Target>, Translation
         .unwrap_or_default())
 }
 
+// ---- Microsoft Translator -------------------------------------------------
+
+/// Microsoft refuses a key with 401, and a wrong or missing region the same
+/// way. A 403 is about something else: the free characters are used up, or
+/// the resource's own rules don't allow the request
+/// (learn.microsoft.com/azure/ai-services/translator/text-translation/reference/status-response-codes).
+fn microsoft_error(status: u16, body: &str) -> TranslationError {
+    let value: Value = serde_json::from_str(body).unwrap_or_default();
+    let code = value["error"]["code"].as_i64().unwrap_or_default();
+    match (status, code) {
+        (403, 403001) => TranslationError::QuotaUsed,
+        (403, _) => said(status, body),
+        (400, 400050 | 400077) => TranslationError::TooLong,
+        _ => status_error(status, body),
+    }
+}
+
+/// Azure's regions are letters and digits only, so anything else is refused
+/// without asking.
+fn microsoft_auth<'a>(key: &'a str, region: &'a str) -> Result<Auth<'a>, TranslationError> {
+    if region.chars().all(|c| c.is_ascii_alphanumeric()) {
+        Ok(Auth::Microsoft { key, region })
+    } else {
+        Err(TranslationError::KeyRefused)
+    }
+}
+
+async fn microsoft_translate(
+    base: &str,
+    key: &str,
+    region: &str,
+    seems: &str,
+    texts: &[&str],
+    target: &str,
+) -> Result<(Vec<String>, Found), TranslationError> {
+    let mut url = join(base, "translate")?;
+    url.query_pairs_mut()
+        .append_pair("api-version", "3.0")
+        .append_pair("to", target)
+        .append_pair("textType", "html");
+    if !seems.is_empty() {
+        url.query_pairs_mut().append_pair("suggestedFrom", seems);
+    }
+    let closed = |text: &&str| json!({ "Text": super::document::with_closing_tags(text) });
+    let body = Value::Array(texts.iter().map(closed).collect());
+    let (status, text) = send(
+        url,
+        microsoft_auth(key, region)?,
+        Some(&body),
+        Duration::from_secs(120),
+    )
+    .await?;
+    if status != 200 {
+        return Err(microsoft_error(status, &text));
+    }
+    let value = parse_json(&text)?;
+    let list = value.as_array().ok_or_else(|| {
+        TranslationError::Service("Microsoft Translator sent no translations.".into())
+    })?;
+    let source = found(texts, |at| {
+        list.get(at)?["detectedLanguage"]["language"].as_str()
+    });
+    Ok((
+        list.iter()
+            .map(|item| {
+                let text = item["translations"][0]["text"].as_str();
+                super::document::without_closing_tags(text.unwrap_or_default())
+            })
+            .collect(),
+        source,
+    ))
+}
+
+/// Verifies the Microsoft Translator key and region with `/detect`, which
+/// needs both and doesn't count toward the characters
+/// (learn.microsoft.com/azure/ai-services/translator/translator-faq).
+/// `/languages` is public. Version 2026-06-06 of the API has no `/detect`.
+async fn microsoft_check(base: &str, key: &str, region: &str) -> Result<(), TranslationError> {
+    let body = json!([{ "Text": "hello" }]);
+    let (status, text) = send(
+        join(base, "detect?api-version=3.0")?,
+        microsoft_auth(key, region)?,
+        Some(&body),
+        Duration::from_secs(30),
+    )
+    .await?;
+    if status != 200 {
+        return Err(microsoft_error(status, &text));
+    }
+    Ok(())
+}
+
+async fn microsoft_targets(base: &str) -> Result<Vec<Target>, TranslationError> {
+    let (status, text) = send(
+        join(base, "languages?api-version=3.0&scope=translation")?,
+        Auth::None,
+        None,
+        Duration::from_secs(30),
+    )
+    .await?;
+    if status != 200 {
+        return Err(microsoft_error(status, &text));
+    }
+    let value = parse_json(&text)?;
+    let mut targets: Vec<Target> = value["translation"]
+        .as_object()
+        .map(|map| {
+            map.iter()
+                .map(|(code, item)| Target {
+                    code: code.clone(),
+                    name: item["name"].as_str().unwrap_or_default().to_owned(),
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    targets.sort_by(|a, b| a.code.cmp(&b.code));
+    Ok(targets)
+}
+
 // ---- LibreTranslate -------------------------------------------------------
 
 /// The longest text the server takes, from its settings. LibreTranslate
@@ -443,7 +814,7 @@ async fn libre_translate(
     key: &str,
     texts: &[&str],
     target: &str,
-) -> Result<(Vec<String>, Option<String>), TranslationError> {
+) -> Result<(Vec<String>, Found), TranslationError> {
     let plain: Vec<String> = texts
         .iter()
         .map(|text| super::document::unescape(text))
@@ -489,11 +860,10 @@ async fn libre_translate(
             ));
         }
     };
-    let source = match &value["detectedLanguage"] {
-        Value::Array(list) => list.first().and_then(|item| item["language"].as_str()),
+    let source = found(texts, |at| match &value["detectedLanguage"] {
+        Value::Array(list) => list.get(at)?["language"].as_str(),
         other => other["language"].as_str(),
-    }
-    .map(super::detect::primary);
+    });
     let escaped = translated.iter().map(|text| {
         let mut escaped = String::with_capacity(text.len());
         super::document::escape_piece(text.trim(), &mut escaped);
@@ -551,7 +921,154 @@ fn answer_object(content: &str) -> Option<Value> {
     serde_json::from_str(content.get(start..=end)?).ok()
 }
 
-/// The translation of each of `texts`, empty where the model gave none.
+/// The answer's `{"id": N, "text": "..."}` entries, wherever a small or
+/// broken model put them: inside `texts` as asked, or outside the array
+/// because it closed the array too early or wrote an extra `}` after every
+/// entry. IndexTranslate-2B on index-translate.bilibili.com does the latter.
+/// An id outside 1 to `count` means that the model counted in its own way,
+/// so none of its ids can be trusted. An id with two different texts, such
+/// as the question and its answer, has neither.
+fn answer_entries(content: &str, count: usize) -> Vec<(usize, String)> {
+    let content = crate::ai::strip_reasoning(content);
+    let mut found: Vec<(usize, String)> = Vec::new();
+    if let Some(answer) = answer_object(&content) {
+        // The `texts` array of the answer object, and an object written
+        // beside it, where a model that closed the array too early puts its
+        // next item.
+        let items = answer["texts"].as_array().into_iter().flatten();
+        for item in items.chain([&answer]) {
+            if let (Some(id), Some(text)) = (item_id(item), item["text"].as_str()) {
+                found.push((id, text.to_owned()));
+            }
+        }
+    }
+    // Whatever is left outside any valid object: each "id": N, "text": "..."
+    // pair in the content. An entry that can't be read leaves the ones after
+    // it alone. In a text the quotes around "id" are escaped, so a pair
+    // written in a translation is never taken for an entry.
+    for (at, id) in content.match_indices("\"id\"") {
+        if !content[..at].trim_end().ends_with(['{', ',']) {
+            continue;
+        }
+        let rest = &content[at + id.len()..];
+        if let Some((id, after_id)) = json_digits_after(rest, ':')
+            && let Some((key, after_key)) = json_string_after(&rest[after_id..], ',')
+            && key == "text"
+            && let Some((text, after_text)) = json_string_after(&rest[after_id + after_key..], ':')
+            && ends_entry(&rest[after_id + after_key + after_text..])
+            && let Ok(id) = id.parse()
+        {
+            found.push((id, text));
+        }
+    }
+    if found.iter().any(|(id, _)| !(1..=count).contains(id)) {
+        return Vec::new();
+    }
+    let mut entries: Vec<(usize, String)> = Vec::new();
+    for (id, text) in &found {
+        let same = |(other, _): &&(usize, String)| other == id;
+        if !entries.iter().any(|entry| same(&entry))
+            && found.iter().filter(same).all(|(_, other)| other == text)
+        {
+            entries.push((*id, text.clone()));
+        }
+    }
+    entries
+}
+
+/// Whether an entry ends before `rest`. A quote that a model forgot to
+/// escape ends the text too early, and words of it follow.
+fn ends_entry(rest: &str) -> bool {
+    let rest = rest.trim_start();
+    if let Some(after) = rest.strip_prefix('}') {
+        return !after.trim_start().starts_with('"');
+    }
+    rest.strip_prefix(',')
+        .is_some_and(|after| after.trim_start().starts_with("\"id\""))
+}
+
+/// The id of an answer item: a number, or a number written as a string.
+fn item_id(item: &Value) -> Option<usize> {
+    item["id"]
+        .as_u64()
+        .or_else(|| item["id"].as_str().and_then(|id| id.parse().ok()))
+        .and_then(|id| usize::try_from(id).ok())
+}
+
+/// The JSON string literal at `start` (a quote), decoded and the byte
+/// after its closing quote. Line breaks and tabs in it may be as they are,
+/// which JSON doesn't allow and small models write.
+fn json_literal(text: &str, start: usize) -> Option<(String, usize)> {
+    let inside = text.get(start..)?.strip_prefix('"')?;
+    let mut literal = String::from('"');
+    let mut escaped = false;
+    for (at, c) in inside.char_indices() {
+        if c.is_ascii_control() {
+            if escaped {
+                return None;
+            }
+            literal.push_str(&format!("\\u{:04x}", u32::from(c)));
+            continue;
+        }
+        literal.push(c);
+        if escaped {
+            escaped = false;
+        } else if c == '\\' {
+            escaped = true;
+        } else if c == '"' {
+            let decoded = serde_json::from_str(&literal).ok()?;
+            return Some((decoded, start + 1 + at + 1));
+        }
+    }
+    None
+}
+
+/// Digits after `lead`, skipping spaces. Returns the digits and the bytes
+/// used after them.
+fn json_digits_after(text: &str, lead: char) -> Option<(String, usize)> {
+    let bytes = text.as_bytes();
+    let mut at = 0;
+    while bytes.get(at).is_some_and(u8::is_ascii_whitespace) {
+        at += 1;
+    }
+    if bytes.get(at) != Some(&(lead as u8)) {
+        return None;
+    }
+    at += 1;
+    while bytes.get(at).is_some_and(u8::is_ascii_whitespace) {
+        at += 1;
+    }
+    let rest = &text[at..];
+    let len = rest
+        .find(|c: char| !c.is_ascii_digit())
+        .unwrap_or(rest.len());
+    if len == 0 {
+        return None;
+    }
+    Some((rest[..len].to_owned(), at + len))
+}
+
+/// The JSON string literal after `lead` (a colon before a value, a comma
+/// between keys), with the bytes used after it.
+fn json_string_after(text: &str, lead: char) -> Option<(String, usize)> {
+    let bytes = text.as_bytes();
+    let mut at = 0;
+    while bytes.get(at).is_some_and(u8::is_ascii_whitespace) {
+        at += 1;
+    }
+    if bytes.get(at) != Some(&(lead as u8)) {
+        return None;
+    }
+    at += 1;
+    while bytes.get(at).is_some_and(u8::is_ascii_whitespace) {
+        at += 1;
+    }
+    let (decoded, end) = json_literal(text, at)?;
+    Some((decoded, end))
+}
+
+/// The translation of each of `texts`, empty where the model gave none. Each
+/// is kept in `progress` as it comes in.
 async fn model_translate(
     url: &str,
     model: &str,
@@ -559,13 +1076,22 @@ async fn model_translate(
     texts: &[&str],
     target_name: &str,
     context: &str,
+    progress: &Progress,
 ) -> Result<Vec<String>, TranslationError> {
     let mut out = vec![String::new(); texts.len()];
-    // Batches that come back short are tried again smaller: halves, then
-    // one piece at a time, which a model rarely gets wrong.
+    // Batches that come back short are tried again smaller. What a batch
+    // formatted wrongly lacks is asked for once more without JSON mode, as
+    // small models (IndexTranslate-2B, for one) do fill in more ids without
+    // it, and so is the rest of the message.
     let mut queue = vec![(0..texts.len()).collect::<Vec<_>>()];
-    let mut json_mode = true;
     while let Some(group) = queue.pop() {
+        let json_mode = {
+            let so_far = progress.so_far();
+            if so_far.since.elapsed() >= MODEL_STALLED {
+                return Err(TranslationError::TooMany);
+            }
+            !so_far.plain
+        };
         let asked: Vec<Value> = group
             .iter()
             .enumerate()
@@ -595,12 +1121,20 @@ async fn model_translate(
             join(url, "chat/completions")?,
             Auth::Bearer(key),
             Some(&body),
-            Duration::from_secs(300),
+            MODEL_REQUEST,
         )
-        .await?;
+        .await
+        .inspect_err(|error| {
+            if *error == TranslationError::TooMany {
+                progress.ask_for_less();
+            }
+        })?;
+        if GAVE_UP.contains(&status) {
+            progress.ask_for_less();
+        }
         if status == 400 && json_mode && text.contains("response_format") {
             // A server without JSON mode: ask again without it.
-            json_mode = false;
+            progress.so_far().plain = true;
             queue.push(group);
             continue;
         }
@@ -611,40 +1145,59 @@ async fn model_translate(
         let content = value["choices"][0]["message"]["content"]
             .as_str()
             .unwrap_or_default();
+        let entries = answer_entries(content, group.len());
         let mut found = vec![None; group.len()];
-        if let Some(answer) = answer_object(content) {
-            for item in answer["texts"].as_array().into_iter().flatten() {
-                let id = item["id"]
-                    .as_u64()
-                    .or_else(|| item["id"].as_str().and_then(|id| id.parse().ok()));
-                if let (Some(id), Some(text)) = (id, item["text"].as_str())
-                    && let Some(slot) = usize::try_from(id)
-                        .ok()
-                        .and_then(|id| id.checked_sub(1))
-                        .and_then(|index| found.get_mut(index))
-                    && slot.is_none()
-                {
-                    *slot = Some(text.to_owned());
-                }
-            }
+        for (id, text) in entries {
+            // An empty one is no translation.
+            found[id - 1] = Some(text).filter(|text| !text.trim().is_empty());
         }
+        // Did the model put its entries outside the texts array, or fail to
+        // write a JSON object at all? A model in JSON mode that does so may
+        // write all the entries in plain mode, so try once without it.
+        let malformed = json_mode && {
+            let proper = answer_object(content)
+                .and_then(|answer| answer["texts"].as_array().map(Vec::len))
+                .unwrap_or(0);
+            let counted = found.iter().filter(|slot| slot.is_some()).count();
+            proper == 0 || proper < counted
+        };
         let mut missing = Vec::new();
         for (&index, text) in group.iter().zip(found) {
             match text {
-                Some(text) => out[index] = text,
+                Some(text) => {
+                    progress.keep(texts[index], &text);
+                    out[index] = text;
+                }
                 None => missing.push(index),
             }
+        }
+        if malformed {
+            progress.so_far().plain = true;
+            // What a malformed answer lacks is asked for once more without
+            // JSON mode, rather than split: the model may write it all then.
+            if !missing.is_empty() {
+                queue.push(missing);
+            }
+            continue;
         }
         if missing.is_empty() || group.len() == 1 {
             continue;
         }
-        if missing.len() < group.len() {
-            queue.push(missing);
+        // Unsolved pieces are tried again in halves, whether the model
+        // answered the rest or not, so a short or partial answer makes the
+        // requests smaller rather than repeating the same one.
+        let retry = if missing.len() == group.len() {
+            group
         } else {
-            let (first, second) = group.split_at(group.len() / 2);
-            queue.push(second.to_vec());
-            queue.push(first.to_vec());
+            missing
+        };
+        if retry.len() == 1 {
+            queue.push(retry);
+            continue;
         }
+        let (first, second) = retry.split_at(retry.len() / 2);
+        queue.push(second.to_vec());
+        queue.push(first.to_vec());
     }
     Ok(out)
 }

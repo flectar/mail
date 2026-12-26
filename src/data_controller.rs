@@ -546,6 +546,7 @@ fn restore_preferences(
         serde_json::from_value::<flectar_mail_core::models::TranslationSettings>(value.clone()).ok()
     }) && translation.service == settings.translation.service
         && translation.libretranslate_url.trim() == settings.translation.libretranslate_url.trim()
+        && translation.microsoft_region.trim() == settings.translation.microsoft_region.trim()
     {
         let always = &settings.translation.always;
         translation

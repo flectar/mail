@@ -106,6 +106,7 @@ fn the_target_is_the_chosen_language_else_the_app_s() {
 #[test]
 fn each_service_gets_its_own_code_for_a_language() {
     let deepl = Service::deepl("k".into());
+    let microsoft = Service::microsoft("k".into(), String::new());
     let libre = Service::LibreTranslate {
         url: "https://lt.example".into(),
         key: String::new(),
@@ -115,22 +116,27 @@ fn each_service_gets_its_own_code_for_a_language() {
         model: "m".into(),
         key: String::new(),
     };
-    for (wanted, deepl_code, libre_code) in [
-        ("ar-EG", "ar", "ar"),
-        ("ar_MA", "ar", "ar"),
-        ("en", "en-US", "en"),
-        ("en-GB", "en-GB", "en"),
-        ("en_AU", "en-GB", "en"),
-        ("pt", "pt-BR", "pt"),
-        ("pt-PT", "pt-PT", "pt"),
-        ("pt-BR", "pt-BR", "pt-BR"),
-        ("zh-CN", "zh-Hans", "zh-Hans"),
-        ("zh_Hant", "zh-Hant", "zh-Hant"),
-        ("zh-TW", "zh-Hant", "zh-Hant"),
-        ("de-AT", "de", "de"),
-        ("nn", "nb", "nb"),
+    for (wanted, deepl_code, microsoft_code, libre_code) in [
+        ("ar-EG", "ar", "ar", "ar"),
+        ("ar_MA", "ar", "ar", "ar"),
+        ("en", "en-US", "en", "en"),
+        ("en-GB", "en-GB", "en", "en"),
+        ("en_AU", "en-GB", "en", "en"),
+        ("pt", "pt-BR", "pt", "pt"),
+        ("pt-PT", "pt-PT", "pt-PT", "pt"),
+        ("pt-BR", "pt-BR", "pt", "pt-BR"),
+        ("zh-CN", "zh-Hans", "zh-Hans", "zh-Hans"),
+        ("zh_Hant", "zh-Hant", "zh-Hant", "zh-Hant"),
+        ("zh-TW", "zh-Hant", "zh-Hant", "zh-Hant"),
+        ("de-AT", "de", "de", "de"),
+        ("nn", "nb", "nb", "nb"),
     ] {
         assert_eq!(service_target(&deepl, wanted, &[]), deepl_code, "{wanted}");
+        assert_eq!(
+            service_target(&microsoft, wanted, &[]),
+            microsoft_code,
+            "{wanted}"
+        );
         assert_eq!(service_target(&libre, wanted, &[]), libre_code, "{wanted}");
     }
     assert_eq!(service_target(&model, "pt-BR", &[]), "pt-BR");
@@ -152,7 +158,54 @@ fn each_service_gets_its_own_code_for_a_language() {
     assert_eq!(service_target(&deepl, "de-ch", &targets), "de-CH");
     assert_eq!(service_target(&deepl, "de-AT", &targets), "de");
     assert_eq!(service_target(&deepl, "es-MX", &targets), "es-419");
+    // Microsoft's own list, where a language may be there in two scripts.
+    let targets: Vec<Target> = MICROSOFT_CODES
+        .split_whitespace()
+        .map(|code| Target {
+            code: code.into(),
+            name: String::new(),
+        })
+        .collect();
+    for (wanted, code) in [
+        ("sr-Latn-RS", "sr-Latn"),
+        ("sr_RS", "sr-Cyrl"),
+        ("iu-Latn-CA", "iu-Latn"),
+        ("iu-CA", "iu"),
+        ("mn-Mong-CN", "mn-Mong"),
+        ("mn-MN", "mn-Cyrl"),
+        ("ku-TR", "kmr"),
+        ("ku-Latn-IQ", "kmr"),
+        ("ckb-IQ", "ku"),
+        ("ku-Arab", "ku"),
+        ("ku-IQ", "ku"),
+        ("zh-Hant-HK", "zh-Hant"),
+        ("zh_CN", "zh-Hans"),
+        ("pt-BR", "pt"),
+        // Chosen from the list.
+        ("ku", "ku"),
+        ("kmr", "kmr"),
+        ("sr-Latn", "sr-Latn"),
+    ] {
+        assert_eq!(
+            service_target(&microsoft, wanted, &targets),
+            code,
+            "{wanted}"
+        );
+    }
 }
+
+/// The languages at
+/// <https://api.cognitive.microsofttranslator.com/languages?api-version=3.0&scope=translation>
+/// on 2026-12-25.
+const MICROSOFT_CODES: &str = "\
+    af am ar as awa az ba be bg bho bn bo brx bs ca ce ceb cs cv cy da de \
+    doi dsb dv dz el en es es-MX et eu fa fi fil fj fo fr fr-CA ga gl gom gu \
+    ha haw he hi hne hr hsb ht hu hy id ig ikt is it iu iu-Latn ja jv ka kha \
+    kk km kmr kn ko ks ku ky la lb ln lo lt lug luo lus lv lzh mag mai mg mi \
+    mk ml mn-Cyrl mn-Mong mni mr ms mt mww my nb ne nl nso nya oc or otq pa \
+    pl prs ps pt pt-PT ro ru run rw sa sat sd si sk sl sm sn so sq sr-Cyrl \
+    sr-Latn st su sv sw ta te tet tg th ti tk tlh-Latn tlh-Piqd tn to tr tt \
+    ty ug uk ur uz vi xh yo yua yue zh-Hans zh-Hant zu";
 
 /// A core with account 1 and a message, id returned, with these bodies.
 async fn core_with_message(
@@ -203,6 +256,59 @@ async fn shouting_model() -> (
         ok(json!({ "choices": [{ "message": { "content": json!({ "texts": texts }).to_string() } }] }))
     })
     .await
+}
+
+/// Texts a model gives no translation for.
+type LeftOut = Arc<std::sync::Mutex<Vec<&'static str>>>;
+
+/// A model server that writes texts back in upper case and leaves out those
+/// with one of `left_out` in them.
+async fn forgetful_model(
+    left_out: &[&'static str],
+) -> (
+    String,
+    Arc<std::sync::Mutex<Vec<crate::translate::test_server::Request>>>,
+    LeftOut,
+) {
+    let left_out: LeftOut = Arc::new(std::sync::Mutex::new(left_out.to_vec()));
+    let skip = Arc::clone(&left_out);
+    let (url, requests) = server(move |_, request| {
+        let texts: Vec<Value> = asked_for(request)
+            .iter()
+            .enumerate()
+            .filter(|(_, text)| !skip.lock().unwrap().iter().any(|skip| text.contains(skip)))
+            .map(|(id, text)| json!({ "id": id + 1, "text": shout(text) }))
+            .collect();
+        ok(json!({ "choices": [{ "message": { "content": json!({ "texts": texts }).to_string() } }] }))
+    })
+    .await;
+    (url, requests, left_out)
+}
+
+/// The texts a request asks a model to translate.
+fn asked_for(request: &crate::translate::test_server::Request) -> Vec<String> {
+    let body = request.json();
+    let user: Value =
+        serde_json::from_str(body["messages"][1]["content"].as_str().unwrap()).unwrap();
+    user["texts"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|item| item["text"].as_str().unwrap().to_owned())
+        .collect()
+}
+
+async fn kept_on_the_device(core: &Core) -> i64 {
+    core.db
+        .read(|conn| {
+            Ok(
+                conn.query_row("SELECT COUNT(*) FROM message_translations", [], |row| {
+                    row.get(0)
+                })?,
+            )
+        })
+        .await
+        .unwrap()
 }
 
 /// Upper case outside tags, as a translation that keeps them.
@@ -305,6 +411,264 @@ async fn a_message_is_translated_once_and_then_kept() {
     assert_eq!(left, 0);
 }
 
+/// The server fails in the middle of a message: trying again asks only for
+/// the rest, and once the message is done nothing of it is remembered.
+#[tokio::test]
+async fn a_message_that_failed_goes_on_where_it_stopped() {
+    let directory = tempfile::tempdir().unwrap();
+    let text: Vec<String> = (0..60).map(|n| format!("{GERMAN} {n}")).collect();
+    let (core, message_id) = core_with_message(&directory, Some(&text.join("\n\n")), None).await;
+    let (url, requests) = server(|n, request| {
+        if n == 1 {
+            return (400, Vec::new(), json!({"error": "out of memory"}).to_string());
+        }
+        let body = request.json();
+        let user: Value =
+            serde_json::from_str(body["messages"][1]["content"].as_str().unwrap()).unwrap();
+        let texts: Vec<Value> = user["texts"].as_array().unwrap().iter()
+            .map(|item| json!({ "id": item["id"], "text": shout(item["text"].as_str().unwrap()) }))
+            .collect();
+        ok(json!({ "choices": [{ "message": { "content": json!({ "texts": texts }).to_string() } }] }))
+    })
+    .await;
+    use_model(&core, &url).await;
+    let ours = || unfinished().iter().any(|((_, _, id), _)| id.contains(&url));
+
+    let failed = core.translate_message(message_id, english_reader()).await;
+    assert!(failed.is_err());
+    assert!(ours());
+    let translation = core
+        .translate_message(message_id, english_reader())
+        .await
+        .unwrap();
+    let all: Vec<String> = text.iter().map(|text| shout(text)).collect();
+    assert_eq!(translation.text.unwrap(), all.join("\n\n"));
+    assert!(!ours());
+
+    let mut answered: Vec<String> = Vec::new();
+    for (n, request) in requests.lock().unwrap().iter().enumerate() {
+        let body = request.json();
+        let user: Value =
+            serde_json::from_str(body["messages"][1]["content"].as_str().unwrap()).unwrap();
+        if n != 1 {
+            let texts = user["texts"].as_array().unwrap().iter();
+            answered.extend(texts.map(|item| item["text"].as_str().unwrap().to_owned()));
+        }
+    }
+    let once: std::collections::HashSet<&String> = answered.iter().collect();
+    assert_eq!(once.len(), answered.len(), "no text is translated twice");
+}
+
+/// What the service left out stays as it was, the translation says so and
+/// isn't kept, and trying again asks only for the rest.
+#[tokio::test]
+async fn a_translation_with_parts_left_out_says_so() {
+    let directory = tempfile::tempdir().unwrap();
+    let text = format!("{GERMAN}\n\nDer Anhang fehlt noch.\n\nBis morgen!");
+    let (core, message_id) = core_with_message(&directory, Some(&text), None).await;
+    let (url, requests, left_out) = forgetful_model(&["Anhang"]).await;
+    use_model(&core, &url).await;
+    let partly = format!("{}\n\nDer Anhang fehlt noch.\n\nBIS MORGEN!", shout(GERMAN));
+
+    // The second try brings nothing new and says the same.
+    for _ in 0..2 {
+        let translation = core
+            .translate_message(message_id, english_reader())
+            .await
+            .unwrap();
+        assert!(translation.partial);
+        assert_eq!(translation.text.as_deref(), Some(partly.as_str()));
+        assert_eq!(translation.source.as_deref(), Some("de"));
+        assert_eq!(kept_on_the_device(&core).await, 0);
+        let mut requests = requests.lock().unwrap();
+        for request in requests.drain(..).skip(1) {
+            assert_eq!(asked_for(&request), ["Der Anhang fehlt noch."]);
+        }
+    }
+
+    left_out.lock().unwrap().clear();
+    let translation = core
+        .translate_message(message_id, english_reader())
+        .await
+        .unwrap();
+    assert!(!translation.partial);
+    assert_eq!(translation.text, Some(shout(&text)));
+    assert_eq!(kept_on_the_device(&core).await, 1);
+    let requests = requests.lock().unwrap();
+    assert_eq!(requests.len(), 1);
+    assert_eq!(asked_for(&requests[0]), ["Der Anhang fehlt noch."]);
+}
+
+/// A run whose tags the model lost is translated text by text, and only what
+/// is missing then counts.
+#[tokio::test]
+async fn a_run_put_together_from_its_texts_is_whole() {
+    let html = format!("<p>{GERMAN}</p><p>Der <b>Anhang</b> fehlt</p>");
+    for (missing, partial) in [(&["<g1>"][..], false), (&["<g1>", "fehlt"][..], true)] {
+        let directory = tempfile::tempdir().unwrap();
+        let (core, message_id) = core_with_message(&directory, None, Some(&html)).await;
+        let (url, _, _) = forgetful_model(missing).await;
+        use_model(&core, &url).await;
+        let translation = core
+            .translate_message(message_id, english_reader())
+            .await
+            .unwrap();
+        assert_eq!(translation.partial, partial, "{missing:?}");
+        let html = translation.html.unwrap();
+        let end = if partial { "fehlt" } else { "FEHLT" };
+        assert!(html.contains(&format!("DER <b>ANHANG</b> {end}")), "{html}");
+    }
+}
+
+/// A name, an address or a number is the same in both languages, whether the
+/// model writes it back or leaves it out.
+#[tokio::test]
+async fn what_is_the_same_in_both_languages_isn_t_missing() {
+    let directory = tempfile::tempdir().unwrap();
+    let html = format!(
+        "<p>{GERMAN}</p><p>ANNA</p><p>anna@example.de</p><p>RE-2025-0017</p><p>17,50</p>\
+         <pre><code>let bericht = laden();</code></pre>"
+    );
+    let (core, message_id) = core_with_message(&directory, None, Some(&html)).await;
+    let (url, _, _) = forgetful_model(&["anna@", "RE-2025"]).await;
+    use_model(&core, &url).await;
+    let translation = core
+        .translate_message(message_id, english_reader())
+        .await
+        .unwrap();
+    assert!(!translation.partial);
+    let html = translation.html.unwrap();
+    for same in ["anna@example.de", "RE-2025-0017", "let bericht = laden();"] {
+        assert!(html.contains(same), "{html}");
+    }
+    assert_eq!(kept_on_the_device(&core).await, 1);
+}
+
+/// The model gives nothing new for five minutes: what it did translate shows,
+/// and the next try goes on from there.
+#[tokio::test]
+async fn a_translation_that_stalls_shows_what_there_is() {
+    let directory = tempfile::tempdir().unwrap();
+    let text = format!("{GERMAN}\n\nDer Anhang fehlt noch.\n\nBis morgen!");
+    let (core, message_id) = core_with_message(&directory, Some(&text), None).await;
+    let works = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let works_now = Arc::clone(&works);
+    let (url, requests) = server(move |n, request| {
+        let asked = asked_for(request);
+        let mut texts: Vec<Value> = asked
+            .iter()
+            .enumerate()
+            .map(|(id, text)| json!({ "id": id + 1, "text": shout(text) }))
+            .collect();
+        if !works_now.load(std::sync::atomic::Ordering::Relaxed) {
+            texts.truncate(usize::from(n == 0));
+        }
+        if n > 0 {
+            for (_, progress) in unfinished().iter() {
+                progress.wait_out();
+            }
+        }
+        ok(json!({ "choices": [{ "message": { "content": json!({ "texts": texts }).to_string() } }] }))
+    })
+    .await;
+    use_model(&core, &url).await;
+    let translation = core
+        .translate_message(message_id, english_reader())
+        .await
+        .unwrap();
+    assert!(translation.partial);
+    assert_eq!(
+        translation.text,
+        Some(format!(
+            "{}\n\nDer Anhang fehlt noch.\n\nBis morgen!",
+            shout(GERMAN)
+        ))
+    );
+    assert_eq!(kept_on_the_device(&core).await, 0);
+    assert_eq!(requests.lock().unwrap().len(), 2);
+
+    works.store(true, std::sync::atomic::Ordering::Relaxed);
+    let translation = core
+        .translate_message(message_id, english_reader())
+        .await
+        .unwrap();
+    assert!(!translation.partial);
+    assert_eq!(translation.text, Some(shout(&text)));
+}
+
+#[tokio::test]
+async fn a_message_the_service_gave_nothing_for_isn_t_translated() {
+    let directory = tempfile::tempdir().unwrap();
+    let text = format!("{GERMAN}\n\nBis morgen!");
+    let (core, message_id) = core_with_message(&directory, Some(&text), None).await;
+    let (url, _, _) = forgetful_model(&["Hallo", "morgen"]).await;
+    use_model(&core, &url).await;
+    let error = core
+        .translate_message(message_id, english_reader())
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(&error, CoreError::Translation(TranslationError::Service(said)) if said.is_empty()),
+        "{error:?}"
+    );
+    assert_eq!(kept_on_the_device(&core).await, 0);
+}
+
+/// Text being written is replaced by a whole translation or not at all.
+#[tokio::test]
+async fn a_draft_with_parts_left_out_can_be_tried_again() {
+    let directory = tempfile::tempdir().unwrap();
+    let (core, _) = core_with_message(&directory, None, None).await;
+    let (url, requests, left_out) = forgetful_model(&["Anhang"]).await;
+    use_model(&core, &url).await;
+    let html = "<p>Hallo Anna!</p><p>Der Anhang fehlt.</p>".to_owned();
+    let text = "Hallo Anna!\n\nDer Anhang fehlt.".to_owned();
+    let translate = async || {
+        (
+            core.translate_draft_html(html.clone(), "en-US".into())
+                .await,
+            core.translate_draft_text(text.clone(), "en-US".into())
+                .await,
+        )
+    };
+    let (first, second) = translate().await;
+    for result in [first, second] {
+        let error = result.unwrap_err();
+        assert!(
+            matches!(error, CoreError::Translation(TranslationError::Partial)),
+            "{error:?}"
+        );
+    }
+    left_out.lock().unwrap().clear();
+    requests.lock().unwrap().clear();
+    let (first, second) = translate().await;
+    assert_eq!(first.unwrap(), shout(&html));
+    assert_eq!(second.unwrap(), shout(&text));
+    for request in requests.lock().unwrap().iter() {
+        assert_eq!(asked_for(request), ["Der Anhang fehlt."]);
+    }
+}
+
+/// It would take the place of one that can go on.
+#[tokio::test]
+async fn a_message_too_long_to_translate_isn_t_remembered() {
+    let directory = tempfile::tempdir().unwrap();
+    let text = format!("{GERMAN}\n\n").repeat(MOST_CHARACTERS / GERMAN.len() + 100);
+    let (core, message_id) = core_with_message(&directory, Some(&text), None).await;
+    let (url, requests) = shouting_model().await;
+    use_model(&core, &url).await;
+    let error = core
+        .translate_message(message_id, english_reader())
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(error, CoreError::Translation(TranslationError::TooLong)),
+        "{error:?}"
+    );
+    assert!(requests.lock().unwrap().is_empty());
+    assert!(!unfinished().iter().any(|((_, _, id), _)| id.contains(&url)));
+}
+
 #[tokio::test]
 async fn a_text_message_is_translated_as_text() {
     let directory = tempfile::tempdir().unwrap();
@@ -372,6 +736,7 @@ async fn without_a_service_nothing_is_offered_or_sent() {
     for settings in [
         set_up(""),
         set_up(DEEPL),
+        set_up(MICROSOFT),
         set_up(LIBRETRANSLATE),
         set_up(MODEL),
     ] {
@@ -416,14 +781,19 @@ async fn languages_go_on_one_list_at_most_and_keys_are_kept_per_service() {
     core.set_translation_key(DEEPL.into(), " key:fx ".into())
         .await
         .unwrap();
+    core.set_translation_key(MICROSOFT.into(), "m-key".into())
+        .await
+        .unwrap();
     core.set_translation_key(MODEL.into(), "token".into())
         .await
         .unwrap();
     assert!(core.translation_key_saved(DEEPL.into()).await.unwrap());
+    assert!(core.translation_key_saved(MICROSOFT.into()).await.unwrap());
     core.set_translation_key(DEEPL.into(), String::new())
         .await
         .unwrap();
     assert!(!core.translation_key_saved(DEEPL.into()).await.unwrap());
+    assert!(core.translation_key_saved(MICROSOFT.into()).await.unwrap());
     assert!(core.translation_key_saved(MODEL.into()).await.unwrap());
     assert!(
         core.set_translation_key("other".into(), "x".into())

@@ -314,6 +314,83 @@ fn conversations_open_in_windows_of_their_own_and_close_once_they_leave() {
     assert_eq!(reader_window::open_windows(), 0);
 }
 
+/// A translation belongs to its message. Every reader that has it open shows
+/// that it is under way and how it ended, also after another message, and
+/// Cancel in any of them ends it.
+#[test]
+fn a_translation_under_way_is_shown_and_cancelled_in_every_reader() {
+    use flectar_mail_core::translate::{LIBRETRANSLATE, MessageTranslation, TranslationError};
+
+    let inbox = inbox();
+    let (app, runtime) = (&inbox.app, &inbox.runtime);
+    // A server that takes requests and never answers.
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let settings = flectar_mail_core::models::TranslationSettings {
+        service: LIBRETRANSLATE.into(),
+        libretranslate_url: format!("http://{}", listener.local_addr().unwrap()),
+        ..Default::default()
+    };
+    runtime
+        .block_on(inbox.core.file_core().set_translation_settings(settings))
+        .unwrap();
+    crate::translation::install(app, &inbox.state, runtime.handle());
+    let rows = inbox.state.borrow().messages.clone();
+    let id = i64::from(rows[0].id);
+    app.global::<ReaderWindows>().invoke_open(rows[0].id);
+    let main = ReaderRef::main(app);
+    let other = reader_window::host(1)
+        .and_then(|host| host.upgrade())
+        .unwrap();
+    crate::translation::project(&main, &rows[0]);
+    crate::translation::project(&other, &rows[0]);
+    let states =
+        || [&main, &other].map(|reader| reader.global::<Translation>().get_state().to_string());
+
+    main.global::<Translation>().invoke_translate();
+    let task = crate::translation::under_way(id).unwrap();
+    assert_eq!(states(), ["translating", "translating"]);
+    crate::translation::project(&main, &rows[1]);
+    assert_eq!(states(), ["", "translating"]);
+    crate::translation::project(&main, &rows[0]);
+    assert_eq!(states(), ["translating", "translating"]);
+    main.global::<Translation>().invoke_translate();
+    assert_eq!(crate::translation::under_way(id).unwrap().id(), task.id());
+
+    crate::translation::ended(id, task.id(), Err(TranslationError::Unreachable.into()));
+    assert_eq!(states(), ["failed", "failed"]);
+    task.abort();
+
+    other.global::<Translation>().invoke_translate();
+    let task = crate::translation::under_way(id).unwrap();
+    // It waits for the server's answer.
+    runtime.block_on(async { tokio::time::sleep(Duration::from_millis(50)).await });
+    assert!(!task.is_finished());
+    main.global::<Translation>().invoke_cancel();
+    assert_eq!(states(), ["", ""]);
+    assert!(crate::translation::under_way(id).is_none());
+    let stops = async {
+        while !task.is_finished() {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    };
+    runtime
+        .block_on(async { tokio::time::timeout(Duration::from_secs(10), stops).await })
+        .expect("Cancel ends the work");
+
+    // A result that was on its way already changes nothing.
+    let translation = MessageTranslation {
+        html: Some("<p>Hello</p>".into()),
+        text: None,
+        source: Some("de".into()),
+        target: "en".into(),
+        right_to_left: false,
+        partial: false,
+    };
+    crate::translation::ended(id, task.id(), Ok(translation));
+    assert_eq!(states(), ["", ""]);
+    assert_eq!(crate::translation::shown_html(id), None);
+}
+
 #[test]
 fn a_notification_selects_its_message_and_follows_the_lists_grouping() {
     let inbox = inbox();
