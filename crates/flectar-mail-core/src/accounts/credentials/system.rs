@@ -507,7 +507,8 @@ mod tests {
     }
 
     /// Whose a slot is. A new one doesn't compile here until somebody says
-    /// so, and then belongs in the test below as well.
+    /// so: add it to [`WITHOUT_ID`] too, unless it is `Noted`, and to the
+    /// test below.
     #[derive(Debug, PartialEq)]
     enum Of {
         App,

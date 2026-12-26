@@ -18,7 +18,7 @@ use crate::models::{CalendarConnectionKind, MailProtocol, now_ms};
 
 /// The keys in `app_settings` of what the keyring holds of the accounts
 /// being removed: this, and the account's number.
-const IN_KEYRING: &str = "accounts.removed:";
+pub(crate) const IN_KEYRING: &str = "accounts.removed:";
 
 /// The number of the app's own secrets, which no account has. Only the
 /// passwords of services for large files are noted under it.
