@@ -28,6 +28,9 @@ global TransferActions {
         if state == "running" { return [{ label: @tr("Cancel"), command: "cancel" }]; }
         return [];
     }
+    public pure function offers(state: string, command: string) -> bool {
+        return command != "" && (root.of(state)[0].command == command || root.of(state)[1].command == command);
+    }
 }
 
 // One of a change's buttons.
@@ -50,8 +53,9 @@ component ActionButton inherits Button {
 component ActionsBeside inherits HorizontalLayout {
     in property <OperationRow> operation;
     in property <bool> enabled;
-    // The focus comes to the first button.
+    // The focus comes to the button for `focus-command`, or else to the first.
     in property <bool> takes-focus;
+    in property <string> focus-command;
     callback chosen(command: string);
     callback focus-taken;
 
@@ -61,7 +65,7 @@ component ActionsBeside inherits HorizontalLayout {
         action: action;
         name: root.operation.name;
         enabled: root.enabled || action.command == "cancel";
-        takes-focus: root.takes-focus && index == 0;
+        takes-focus: root.takes-focus && (root.focus-command == "" ? index == 0 : action.command == root.focus-command);
         focus-taken => { root.focus-taken(); }
         clicked => { root.chosen(action.command); }
     }
@@ -74,6 +78,7 @@ component ActionsBelow inherits Rectangle {
     in property <OperationRow> operation;
     in property <bool> enabled;
     in property <bool> takes-focus;
+    in property <string> focus-command;
     callback chosen(command: string);
     callback focus-taken;
 
@@ -95,7 +100,7 @@ component ActionsBelow inherits Rectangle {
             action: action;
             name: root.operation.name;
             enabled: root.enabled || action.command == "cancel";
-            takes-focus: root.takes-focus && index == 0;
+            takes-focus: root.takes-focus && (root.focus-command == "" ? index == 0 : action.command == root.focus-command);
             focus-taken => { root.focus-taken(); }
             clicked => { root.chosen(action.command); }
         }
@@ -108,7 +113,7 @@ component ActionsBelow inherits Rectangle {
             action: root.actions[root.actions.length - 1 - place];
             name: root.operation.name;
             enabled: root.enabled || self.action.command == "cancel";
-            takes-focus: root.takes-focus && place == 0;
+            takes-focus: root.takes-focus && (root.focus-command == "" ? place == 0 : self.action.command == root.focus-command);
             focus-taken => { root.focus-taken(); }
             clicked => { root.chosen(self.action.command); }
         }
@@ -136,6 +141,9 @@ export component TransfersPage inherits Rectangle {
     private property <length> side: root.compact ? 16px : 24px;
     private property <length> column-width: root.compact ? root.width - 2 * root.side : min(920px, root.width - 2 * root.side);
     private property <string> wanted;
+    // The button that was pressed last.
+    private property <string> pressed-command;
+    private property <string> pressed-id;
 
     // The ground a page of Settings has behind its cards.
     background: SettingsMetrics.boxed-cards ? AppTheme.surface : AppTheme.surface-raised;
@@ -256,6 +264,7 @@ export component TransfersPage inherits Rectangle {
                                                 operation: operation;
                                                 enabled: !root.busy;
                                                 takes-focus: !root.busy && root.wanted == operation.id;
+                                                focus-command: root.pressed-again(operation);
                                                 focus-taken => { root.wanted = ""; }
                                                 chosen(command) => { root.choose(command, operation.id); }
                                             }
@@ -267,6 +276,7 @@ export component TransfersPage inherits Rectangle {
                                             operation: operation;
                                             enabled: !root.busy;
                                             takes-focus: !root.busy && root.wanted == operation.id;
+                                            focus-command: root.pressed-again(operation);
                                             focus-taken => { root.wanted = ""; }
                                             chosen(command) => { root.choose(command, operation.id); }
                                         }
@@ -280,9 +290,17 @@ export component TransfersPage inherits Rectangle {
         }
     }
 
+    // A change that still waits, such as one that was refused, has the focus
+    // where it was, and not on Dismiss.
+    pure function pressed-again(operation: OperationRow) -> string {
+        return operation.id == root.pressed-id && TransferActions.offers(operation.state, root.pressed-command) ? root.pressed-command : "";
+    }
+
     // The button goes away with what it does, so the page has the focus until
     // the list is back.
     function choose(command: string, id: string) {
+        root.pressed-command = command;
+        root.pressed-id = id;
         root.wanted = "";
         page.focus();
         root.command(command, id);
