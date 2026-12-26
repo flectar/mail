@@ -1,0 +1,37 @@
+name: Setup over a running app
+on:
+  push:
+    branches: [tmp/probe-setup]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  setup:
+    name: Setup over a running app
+    runs-on: windows-2025
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+        with:
+          python-version: "3.12"
+          architecture: x64
+      - name: Try it
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          python -m pip install --quiet pillow
+          gh release download v0.1.0-beta.1 -R $env:GITHUB_REPOSITORY -p '*-windows-x64-setup.exe' -O beta1.exe
+          gh release download v0.1.0-beta.2 -R $env:GITHUB_REPOSITORY -p '*-windows-x64-setup.exe' -O beta2.exe
+          python -u look.py beta1.exe beta2.exe none 2>&1 | Tee-Object -FilePath out-log.txt
+          New-Item -ItemType Directory -Force out | Out-Null; Copy-Item out-log.txt out/log.txt
+          exit 0
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: always()
+        with:
+          name: setup
+          path: out
+          retention-days: 3
