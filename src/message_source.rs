@@ -15,9 +15,10 @@ struct Source {
     /// Bumped each time an original is asked for, so an older answer that
     /// comes late goes nowhere.
     asked: u64,
-    /// The message the reader shows the original of, with its subject and
-    /// its bytes, which Save writes.
-    shown: Option<(i64, String, Vec<u8>)>,
+    /// The message asked for, once that is known.
+    message_id: Option<i64>,
+    /// The subject and the bytes of the original shown, which Save writes.
+    shown: Option<(String, Vec<u8>)>,
 }
 
 struct Env {
@@ -81,7 +82,7 @@ pub(super) fn attach(reader: &ReaderRef) {
         };
         let (window, documents) = (host.clone(), Arc::clone(&env.documents));
         let request: documents::DocumentFuture<bool> = Box::pin(async move {
-            let (_, subject, bytes) = shown;
+            let (subject, bytes) = shown;
             let file = tempfile::Builder::new()
                 .prefix("original-")
                 .suffix(".eml")
@@ -141,7 +142,13 @@ fn show(reader: &ReaderRef, state: &Rc<RefCell<InboxState>>, runtime: &tokio::ru
     let (selected_id, subject) = (row.id, row.subject);
     let asked = source(key).asked.wrapping_add(1);
     SOURCES.with(|sources| {
-        sources.set(key, Source { asked, shown: None });
+        sources.set(
+            key,
+            Source {
+                asked,
+                ..Default::default()
+            },
+        );
     });
     ui.set_text(SharedString::default());
     ui.set_error(SharedString::default());
@@ -160,11 +167,8 @@ fn show(reader: &ReaderRef, state: &Rc<RefCell<InboxState>>, runtime: &tokio::ru
                     .id
             }
         };
-        let bytes = core
-            .message_original(message_id)
-            .await
-            .map_err(|error| error.to_string())?;
-        Ok::<_, String>((message_id, bytes))
+        let original = core.message_original(message_id).await;
+        Ok::<_, String>((message_id, original.map_err(|error| error.to_string())))
     });
     if slint::spawn_local(async move {
         let result = task.await.unwrap_or_else(|error| Err(error.to_string()));
@@ -177,10 +181,31 @@ fn show(reader: &ReaderRef, state: &Rc<RefCell<InboxState>>, runtime: &tokio::ru
         {
             return;
         }
+        let (message_id, original) = match result {
+            Ok((message_id, original)) => (Some(message_id), original),
+            Err(error) => (None, Err(error)),
+        };
+        SOURCES.with(|sources| {
+            sources.set(
+                key,
+                Source {
+                    asked,
+                    message_id,
+                    shown: None,
+                },
+            );
+        });
+        // Asked for while the conversation loaded, which has opened on
+        // another message since.
+        if let Some(shown) = crate::reader_host::shown_conversation_message(&state, key)
+            && !opened(&reader, shown)
+        {
+            return;
+        }
         let ui = reader.global::<MessageSource>();
         ui.set_loading(false);
-        match result {
-            Ok((message_id, bytes)) => {
+        match original {
+            Ok(bytes) => {
                 let (text, partial) = shown_text(&bytes);
                 ui.set_text(text.as_str().into());
                 ui.set_partial(partial);
@@ -189,7 +214,8 @@ fn show(reader: &ReaderRef, state: &Rc<RefCell<InboxState>>, runtime: &tokio::ru
                         key,
                         Source {
                             asked,
-                            shown: Some((message_id, subject.to_string(), bytes)),
+                            message_id,
+                            shown: Some((subject.to_string(), bytes)),
                         },
                     );
                 });
@@ -211,11 +237,35 @@ fn reset(ui: &MessageSource<'_>) {
     ui.set_shown(false);
 }
 
+/// `reader` shows message `id` of its conversation, so the original of
+/// another goes. Returns whether what it shows stays.
+pub(super) fn opened(reader: &ReaderRef, id: i64) -> bool {
+    let stays = SOURCES.with(|sources| {
+        sources.with(reader.key(), |source| {
+            source
+                .and_then(|source| source.message_id)
+                .is_none_or(|message_id| message_id == id)
+        })
+    });
+    if !stays {
+        hide(reader);
+    }
+    stays
+}
+
 /// Stop showing an original, as when another message opens.
 pub(super) fn hide(reader: &ReaderRef) {
     let key = reader.key();
     let asked = source(key).asked.wrapping_add(1);
-    SOURCES.with(|sources| sources.set(key, Source { asked, shown: None }));
+    SOURCES.with(|sources| {
+        sources.set(
+            key,
+            Source {
+                asked,
+                ..Default::default()
+            },
+        );
+    });
     let ui = reader.global::<MessageSource>();
     reset(&ui);
     ui.set_text(SharedString::default());

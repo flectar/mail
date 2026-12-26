@@ -1282,6 +1282,7 @@ fn show_selected(
         use_wgpu,
         allow_remote_images,
     );
+    crate::reader_host::shown_again(state, &ReaderRef::main(app));
     // Messages kept open show their messages as they are now.
     let mut state = state.borrow_mut();
     if kept_messages::paint(app, &mut state) {
