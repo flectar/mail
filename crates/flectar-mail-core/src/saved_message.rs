@@ -381,25 +381,36 @@ impl SavedMessage {
         let named = mime::referenced_cids(&html);
         let mut remaining = limits.message;
         let mut chosen = Vec::new();
+        let mut over_limits = HashMap::new();
         for (part, file) in self.parts.iter().zip(&self.detail.attachments) {
-            if chosen.len() == limits.images {
-                break;
-            }
             let Some(content_id) = part.content_id.as_deref().map(mime::normalize_cid) else {
                 continue;
             };
-            if !mime::may_be_image(file.mime_type.as_deref()) {
+            let mime_type = file.mime_type.as_deref();
+            if !named.contains(&content_id) || !mime::may_be_image(mime_type) {
                 continue;
             }
             let size = file.size.and_then(|size| usize::try_from(size).ok());
-            let Some(size) = size.filter(|size| *size <= limits.image.min(remaining)) else {
-                continue;
-            };
-            if named.contains(&content_id) {
-                remaining -= size;
-                chosen.push((content_id, file.mime_type.as_deref(), part));
+            let fits = size.filter(|size| *size <= limits.image.min(remaining));
+            match fits.filter(|_| chosen.len() < limits.images) {
+                Some(size) => {
+                    remaining -= size;
+                    chosen.push((content_id, mime_type, part));
+                }
+                None => {
+                    over_limits.insert(content_id, part.id);
+                }
             }
         }
+        // Two files can share an ID, and the one that fits is drawn.
+        for (content_id, ..) in &chosen {
+            over_limits.remove(content_id);
+        }
+        let html = if limits.mark && !over_limits.is_empty() {
+            mime::name_cid_images_over_limits(&html, &over_limits)
+        } else {
+            html
+        };
         if chosen.is_empty() {
             return (html, HashSet::new());
         }

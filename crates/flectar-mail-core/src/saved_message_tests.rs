@@ -73,6 +73,27 @@ fn a_picture_shows_without_a_type_that_says_so() {
 }
 
 #[test]
+fn a_picture_over_the_limits_is_named_and_not_drawn() {
+    let message = read(MESSAGE);
+    let html = message.plain_html.clone().unwrap();
+    let limits = InlineImageLimits {
+        images: 0,
+        ..InlineImageLimits::READER
+    };
+    let (shown, drawn) = message.with_images(html.clone(), limits);
+    let picture = message.detail.attachments[0].id;
+    let name = format!("{}=\"{picture}\"", mime::IMAGE_ATTACHMENT_ATTRIBUTE);
+    assert!(shown.contains(&name), "{shown}");
+    assert!(drawn.is_empty());
+    // A reply quotes the message as it is.
+    let limits = InlineImageLimits {
+        images: 0,
+        ..InlineImageLimits::QUOTE
+    };
+    assert_eq!(message.with_images(html.clone(), limits).0, html);
+}
+
+#[test]
 fn a_file_confirms_nothing() {
     let detail = read(MESSAGE).detail;
     assert_eq!(detail.sender_verification, SenderVerification::None);
