@@ -733,6 +733,62 @@ fn show_in_window(inbox: &Inbox, id: i64) {
     reader_window::load_now(1, &inbox.runtime);
 }
 
+/// The source view (#253) is of the message open in the conversation, also
+/// when that isn't the newest one, in both readers.
+#[test]
+fn the_source_is_of_the_message_open_in_the_conversation() {
+    let (inbox, events) = inbox_with_events();
+    let original = |id: i64| format!("Subject: Quarterly plan\r\n\r\nMessage {id}\r\n");
+    let kept = [1, 3].map(|id| {
+        let path = inbox._dir.path().join(format!("{id}.eml"));
+        std::fs::write(&path, original(id)).unwrap();
+        path.to_string_lossy().into_owned()
+    });
+    inbox
+        .runtime
+        .block_on(inbox.core.file_core().db.write(move |conn| {
+            conn.execute("UPDATE messages SET raw_path=?1 WHERE id=1", [&kept[0]])?;
+            conn.execute(
+                "INSERT INTO messages (id,account_id,thread_id,folder_id,uid,subject,from_addr,raw_path,date,is_read,body_state)
+                 VALUES (3,1,1,1,3,'Re: Quarterly plan','sender@example.test',?1,3,1,'cached')",
+                [&kept[1]],
+            )?;
+            conn.execute(
+                "UPDATE threads SET message_count=2, last_message_at=3 WHERE id=1",
+                [],
+            )?;
+            Ok(())
+        }))
+        .unwrap();
+    message_source::install(
+        &inbox.app,
+        &inbox.state,
+        inbox.runtime.handle(),
+        documents::default_provider(),
+    );
+    let row = list(&inbox, Scope::UNIFIED_INBOX);
+    let source = |reader: &ReaderRef| {
+        let view = reader.global::<MessageSource>();
+        view.invoke_show();
+        until(&inbox, &events, || !view.get_loading());
+        assert_eq!(view.get_error(), "");
+        view.get_text().to_string()
+    };
+
+    let main = ReaderRef::main(&inbox.app);
+    for id in [3, 1] {
+        show_in_main(&inbox, &row, id);
+        assert_eq!(source(&main), original(id));
+    }
+    inbox.app.global::<ReaderWindows>().invoke_open(row.id);
+    let window = reader_window::host(1).unwrap().upgrade().unwrap();
+    for id in [3, 1] {
+        show_in_window(&inbox, id);
+        assert_eq!(source(&window), original(id));
+    }
+    reader_window::close_all();
+}
+
 /// `reader` tells of each draft in conversation 1 when that one goes out, and
 /// its buttons act on the draft it shows. `show` opens a message there.
 fn each_draft_has_its_own_send(
@@ -1472,4 +1528,55 @@ fn the_reply_to_line_stays_out_without_a_reply_to_to_read() {
     );
     assert_eq!(without.reply_to_line, None);
     assert!(without.reply_to_people.is_empty());
+}
+
+/// Archive takes a conversation's mail out of the folder whose list shows it,
+/// also from a window of its own, and has no use where that mail is archived.
+#[test]
+fn archive_takes_the_mail_of_the_folder_a_list_shows() {
+    use crate::mail_limits::of as limits;
+    let (inbox, events) = inbox_with_events();
+    write(
+        &inbox,
+        "INSERT INTO folders (id,account_id,path,role) VALUES (3,1,'Projects',NULL),(4,1,'Archive','archive');
+         INSERT INTO messages (id,account_id,thread_id,folder_id,uid,subject,from_addr,date,is_read,body_state)
+         VALUES (3,1,1,3,3,'Re: Quarterly plan','sender@example.test',3,1,'cached');
+         UPDATE threads SET message_count=2, last_message_at=3 WHERE id=1;",
+    );
+    let homes = || {
+        let core = inbox.core.file_core();
+        let homes = core.db.read(|conn| {
+            let mut statement =
+                conn.prepare("SELECT folder_id FROM messages WHERE thread_id = 1 ORDER BY id")?;
+            let homes = statement.query_map([], |row| row.get(0))?;
+            Ok(homes.collect::<Result<Vec<i64>, _>>()?)
+        });
+        inbox.runtime.block_on(homes).unwrap()
+    };
+    let row = list(&inbox, Scope::Folder(3));
+    assert!(!limits(&row).no_archive);
+    inbox.app.global::<ReaderWindows>().invoke_open(row.id);
+    reader_window::load_now(1, &inbox.runtime);
+    // The window stays with its list while the main one shows another.
+    list(&inbox, Scope::UNIFIED_INBOX);
+    reader_window::list_changed();
+    window(1).invoke_message_action("archive".into());
+    until(&inbox, &events, || homes() == [1, 4]);
+
+    // Sent also lists conversations with mail in the Inbox, which goes.
+    write(
+        &inbox,
+        "INSERT INTO folders (id,account_id,path,role) VALUES (5,1,'Sent','sent');
+         UPDATE messages SET folder_id = 5 WHERE id = 3;",
+    );
+    let row = list(&inbox, Scope::Unified(StandardMailbox::Sent));
+    assert!(!limits(&row).no_archive);
+    // Archive lists none of those.
+    write(
+        &inbox,
+        "UPDATE messages SET folder_id = 4 WHERE thread_id = 1",
+    );
+    let row = list(&inbox, Scope::Unified(StandardMailbox::Archive));
+    assert!(limits(&row).no_archive && limits(&row).archives_nothing);
+    reader_window::close_all();
 }

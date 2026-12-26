@@ -973,7 +973,7 @@ pub(super) fn render_current(
             OPENING.set(Some(opening));
             let show = move || {
                 if let Err(error) = show() {
-                    eprintln!("message: {error}");
+                    tracing::warn!(%error, "a message could not be shown");
                 }
             };
             let app = app.as_weak();
@@ -3114,6 +3114,8 @@ mod tests {
             rights: Default::default(),
             in_trash: Default::default(),
             from_trash: false,
+            archivable: Default::default(),
+            archive_list: Default::default(),
         }
     }
 

@@ -1,0 +1,19 @@
+diff --git a/crates/i-slint-backend-android-activity/javahelper.rs b/crates/i-slint-backend-android-activity/javahelper.rs
+index 6d784078e..f5aa2c6a5 100644
+--- a/crates/i-slint-backend-android-activity/javahelper.rs
++++ b/crates/i-slint-backend-android-activity/javahelper.rs
+@@ -866,11 +866,9 @@ fn callback_move_cursor_handle<'local>(
+                     ) - focus_item
+                         .map_to_native_window(focus_item.geometry().origin)
+                         .to_vector();
+-                    let (text_pos, affinity) = text_input.as_pin_ref().byte_offset_for_position(
+-                        pos,
+-                        &adaptor,
+-                        &focus_item,
+-                    );
++                    let (text_pos, affinity) = text_input
++                        .as_pin_ref()
++                        .byte_offset_for_shown_position(pos, &adaptor, &focus_item);
+ 
+                     let (cur_pos, cur_affinity) = if id == 0 {
+                         text_input.anchor_position_byte_offset.set(text_pos as i32);

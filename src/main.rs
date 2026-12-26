@@ -123,8 +123,13 @@ pub use notifications::{
     refresh_notification_availability, respond,
 };
 mod app_language;
-#[cfg(desktop)]
+#[cfg_attr(
+    mobile,
+    expect(dead_code, reason = "the log's files and terminal are for computers")
+)]
 mod app_log;
+#[cfg(mobile)]
+pub use app_log::{log_to_system, said_of_panic};
 mod automatic_copies;
 pub use app_language::AppLanguage;
 mod number_format;
@@ -1296,6 +1301,7 @@ fn may_go(
 ) -> bool {
     let destination = match operation {
         mail_work::Operation::Action(action) => return mail_limits::allows(rights, action),
+        mail_work::Operation::Archive(_) => return rights.archive,
         mail_work::Operation::Copy { folder_id, .. } => return takes_mail(state, *folder_id),
         mail_work::Operation::Drop(destination) => destination,
         _ => return true,
@@ -1564,9 +1570,11 @@ fn perform_mail_list_action(
                 if action == "trash" && message.in_trash == InTrash::All {
                     return None;
                 }
+                // And Archive takes only what it has something to do with.
+                let operation = mail_work::Operation::on_row(action, message)?;
                 Some(
                     MailTarget::of(message)
-                        .map(|target| (id, target))
+                        .map(|target| (id, target, operation))
                         .ok_or_else(|| "message thread is unavailable".to_owned()),
                 )
             })
@@ -1580,14 +1588,10 @@ fn perform_mail_list_action(
         )
     };
 
-    mail_work::enqueue(
-        state,
-        core,
-        operations
-            .into_iter()
-            .map(|(id, target)| (id, target, mail_work::Operation::Action(action.to_owned())))
-            .collect(),
-    )
+    if operations.is_empty() {
+        return Ok(());
+    }
+    mail_work::enqueue(state, core, operations)
 }
 
 #[cfg(any(test, desktop))]
@@ -1630,7 +1634,7 @@ fn apply_language(app: &AppWindow, preference: &str) {
     // Before the translation, whose text is laid out again with these fonts.
     han_fallback::set_ui_language(selected, slint::fontique_012::shared_collection);
     if let Err(error) = slint::select_bundled_translation(selected) {
-        eprintln!("could not select {selected} translation: {error}");
+        tracing::warn!(%error, "could not select the translation");
     }
     sidebar_model::reload_mailbox_names(app);
     show_profile_menu(app);
@@ -2663,7 +2667,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
         match ProfileAvatarLoader::new(&platform.paths.cache_dir) {
             Ok(loader) => Some(loader),
             Err(error) => {
-                eprintln!("account avatars unavailable: {error}");
+                tracing::warn!(%error, "account avatars unavailable");
                 None
             }
         }
@@ -2696,7 +2700,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
         .borrow_mut()
         .configure_resources(runtime.clone(), false)
     {
-        eprintln!("email images unavailable: {error}");
+        tracing::warn!(%error, "email images unavailable");
     }
     #[cfg(desktop)]
     if let Some(value) = std::env::var_os("FLECTAR_PREVIEW_SIZE") {
@@ -5359,7 +5363,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
                     refresh_list_metadata(&app, &mail_metadata_state);
                 }
                 Err(error) => {
-                    eprintln!("mailbox badge refresh failed: {error}");
+                    tracing::warn!(%error, "mailbox badge refresh failed");
                 }
             }
             // Start one coalesced follow-up if another mutation arrived while
@@ -6061,7 +6065,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
                             match FaviconLoader::new(&startup_paths_for_ui.cache_dir) {
                                 Ok(loader) => Some(loader),
                                 Err(error) => {
-                                    eprintln!("sender icons unavailable: {error}");
+                                    tracing::warn!(%error, "sender icons unavailable");
                                     None
                                 }
                             }
@@ -6106,7 +6110,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
                                 allow_remote_images,
                             );
                         if let Err(error) = configure_result {
-                            eprintln!("email images unavailable: {error}");
+                            tracing::warn!(%error, "email images unavailable");
                             state.remote_images_enabled = false;
                             state.favicon_loader = None;
                         }
@@ -6196,7 +6200,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
                         refresh_list_metadata(&app, &startup_state);
                     }
                     Err(error) => {
-                        eprintln!("mailbox totals unavailable: {error}");
+                        tracing::warn!(%error, "mailbox totals unavailable");
                         refresh_list_metadata(&app, &startup_state);
                     }
                 },
@@ -6390,6 +6394,8 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
                     .await;
             });
         } else if view == "calendar" {
+            // The line for the current time shows again with the events.
+            app.set_calendar_now_minutes(-1);
             let month = product_calendar.borrow().visible_month;
             let accounts = product_state.borrow().connected_accounts.clone();
             let updates = product_updates.clone();
@@ -9849,47 +9855,52 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
     }
 
     // A mailbox left open overnight must promote its date sections and row
-    // timestamps without waiting for a network sync or a folder change.
+    // timestamps without waiting for a network sync or a folder change. The
+    // calendar on screen shows the current time, which moves each minute and
+    // when the window is drawn again.
     let date_refresh_state = Rc::clone(&state);
     let date_refresh_runtime = runtime.clone();
     let date_refresh_app = app.as_weak();
     let date_refresh_calendar = Rc::clone(&calendar_state);
     let last_local_date = Cell::new(Local::now().date_naive());
+    let follow_clock: Rc<dyn Fn()> = Rc::new(move || {
+        // A window that comes back while these are in use waits for the
+        // next minute.
+        if date_refresh_state.try_borrow_mut().is_err()
+            || date_refresh_calendar.try_borrow_mut().is_err()
+        {
+            return;
+        }
+        let Some(app) = date_refresh_app.upgrade() else {
+            return;
+        };
+        let now = Local::now().naive_local();
+        let today = now.date();
+        if today != last_local_date.replace(today) {
+            refresh_rows_only(&app, &date_refresh_state, &date_refresh_runtime);
+            apply_calendar(&app, &date_refresh_calendar.borrow(), today);
+            date_fields_ui::set_today(&app, today);
+            #[cfg(desktop)]
+            {
+                composer::date_fields_changed(today, false);
+                reader_window::date_fields_changed(today, false);
+            }
+        } else {
+            calendar::follow_time(&app, &date_refresh_calendar.borrow(), now);
+        }
+    });
     let date_refresh_timer = Timer::default();
+    let clock_tick = Rc::clone(&follow_clock);
     date_refresh_timer.start(
         slint::TimerMode::Repeated,
         Duration::from_secs(60),
-        move || {
-            let today = Local::now().date_naive();
-            if today != last_local_date.replace(today)
-                && let Some(app) = date_refresh_app.upgrade()
-            {
-                refresh_rows_only(&app, &date_refresh_state, &date_refresh_runtime);
-                apply_calendar(&app, &date_refresh_calendar.borrow(), today);
-                date_fields_ui::set_today(&app, today);
-                #[cfg(desktop)]
-                {
-                    composer::date_fields_changed(today, false);
-                    reader_window::date_fields_changed(today, false);
-                }
-            } else if let Some(app) = date_refresh_app.upgrade()
-                && app.get_active_view() == "calendar"
-                && app.get_calendar_view_mode() == "agenda"
-                && !app.get_render_suspended()
-            {
-                calendar::apply_agenda(
-                    &app,
-                    &date_refresh_calendar.borrow(),
-                    today,
-                    Local::now().time(),
-                );
-            }
-        },
+        move || clock_tick(),
     );
 
     let visibility_app = app.as_weak();
     let visibility_renderer = email_renderer.clone();
     let visibility_state = Rc::downgrade(&state);
+    let visibility_clock = Rc::downgrade(&follow_clock);
     app.on_suspend_rendering(move |suspended| {
         let Some(app) = visibility_app.upgrade() else {
             return;
@@ -9908,6 +9919,9 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
             if !suspended && kept_messages::paint(&app, &mut state) {
                 refresh_thread_rows(&app, &state);
             }
+        }
+        if !suspended && let Some(follow_clock) = visibility_clock.upgrade() {
+            follow_clock();
         }
         composer::main_window_suspended(suspended);
         if suspended {
@@ -10536,9 +10550,10 @@ mod tests {
     }
 
     #[test]
-    fn empty_mail_preview_has_an_explicit_placeholder() {
-        assert_eq!(display_preview(""), "(No content)");
-        assert_eq!(display_preview(" \n\t"), "(No content)");
+    fn mail_without_a_preview_leaves_the_line_empty() {
+        assert_eq!(display_preview(""), "");
+        assert_eq!(display_preview(" \n\t"), "");
+        assert!(preview_document(" \n").contains("<p></p>"));
         assert_eq!(display_preview("Message body"), "Message body");
         // A preview is text, even when it looks like markup.
         let shown = preview_document("<svg><image href=\"/x.png\"/></svg> a & b");

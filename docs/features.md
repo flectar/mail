@@ -1063,6 +1063,8 @@ pickers and the message list's **This week** and **Last week** sections. To
 start them on Monday, Sunday or Saturday instead, choose it under **First day
 of week** in Settings → General → System.
 
+In the week view, a line across today shows the current time.
+
 **Create event…** in a message's **More** menu opens the event editor with the
 message's subject as the title, the sender and the other people it went to as
 attendees, and what the sender wrote, without the messages it quotes, as the
@@ -2161,6 +2163,9 @@ diagnostics** leave private things out, the terminal can show more. The
 `RUST_LOG` environment variable sets another level for both, such as
 `RUST_LOG=debug`.
 
+On Android and HarmonyOS, the app writes to the system's log instead, which
+leaves the same things out.
+
 ## Network and proxies
 
 Settings → Network chooses how Flectar Mail reaches its servers. By default it
@@ -2271,6 +2276,6 @@ from a menu.
 **Swipe left** and **Swipe right** in Settings → General → Reading choose what
 each does: archive, move to trash, mark as read or unread, star, move to a
 folder, snooze, move to spam, or nothing. A swipe does nothing where its action
-has no use, such as archiving in Archive or in a folder of your own, or where a
+has no use, such as archiving in Archive or in Sent, or where a
 shared folder doesn't allow it. In Trash a swipe that moves mail there deletes
 it permanently instead, after asking.
