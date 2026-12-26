@@ -859,7 +859,16 @@ impl CoreMailSource {
             .map_err(|error| error.to_string())
     }
 
+    /// The accounts as they are now. A second read settles one that failed or
+    /// that a change overtook, so an account just added isn't missing.
     pub async fn load_account_snapshot(&self) -> Result<AccountSnapshot, String> {
+        match self.read_account_snapshot().await {
+            Ok(snapshot) if snapshot.revision == self.account_revision() => Ok(snapshot),
+            _ => self.read_account_snapshot().await,
+        }
+    }
+
+    async fn read_account_snapshot(&self) -> Result<AccountSnapshot, String> {
         let revision = self.account_revision();
         let (accounts, configs) =
             tokio::try_join!(self.load_accounts(), self.load_account_configs())?;
