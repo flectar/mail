@@ -11,6 +11,7 @@ use flectar_mail_core::models::{
     Address, AttachmentMeta, AutomaticCopies, CancelledSend, Importance, SaveDraftArgs,
     SenderIdentity, Settings, Signature,
 };
+use flectar_mail_core::tasks::SpawnTask as _;
 use slint::SharedString;
 #[cfg(desktop)]
 use slint::winit_030::{EventResult, WinitWindowAccessor, winit};
@@ -2252,7 +2253,7 @@ impl Composers {
         let (core, row) = (core.clone(), row.clone());
         let mut loading = self
             .runtime
-            .spawn(async move { core.load_draft(&row).await });
+            .spawn_task(async move { core.load_draft(&row).await });
         let soon = self
             .runtime
             .block_on(async { tokio::time::timeout(OPENS_AT_ONCE, &mut loading).await });
@@ -4433,7 +4434,7 @@ impl ComposeSession {
         );
         let download =
             crate::signature_pictures::embed(html.to_owned(), crate::remote::load_picture);
-        let task = composers.runtime.spawn(download);
+        let task = composers.runtime.spawn_task(download);
         let weak = self.this.clone();
         let abort = task.abort_handle();
         let spawned = slint::spawn_local(async move {
@@ -4603,7 +4604,7 @@ impl ComposeSession {
             return;
         };
         let answered = self.intent.borrow().in_reply_to_message_id;
-        let task = composers.runtime.spawn(async move {
+        let task = composers.runtime.spawn_task(async move {
             let settings = core.translation_settings().await?;
             let targets = core.translation_targets().await?;
             let language = match answered {
@@ -4704,7 +4705,7 @@ impl ComposeSession {
         self.google_translates
             .set(crate::translation::with_google());
         let html = crate::rich_compose::without_copied_mark(&html).to_owned();
-        let task = composers.runtime.spawn(async move {
+        let task = composers.runtime.spawn_task(async move {
             if plain {
                 core.translate_draft_text(text, target).await
             } else {
@@ -4892,7 +4893,7 @@ impl ComposeSession {
         ui.set_notice(UiMessage::plain("Asking the AI server…"), false);
         let task = composers
             .runtime
-            .spawn(async move { core.ai_rewrite(text, instruction).await });
+            .spawn_task(async move { core.ai_rewrite(text, instruction).await });
         let weak = self.this.clone();
         let abort = task.abort_handle();
         if slint::spawn_local(async move {
@@ -6229,7 +6230,7 @@ impl ComposeSession {
                     let monitor = core.clone();
                     let updates = composers.send_updates.clone();
                     let action_id = queued.action_id;
-                    composers.runtime.spawn(async move {
+                    composers.runtime.spawn_task(async move {
                         let result = monitor.wait_for_send(action_id).await;
                         let _ = updates.send(ComposeSendUpdate { action_id, result }).await;
                     });
@@ -6564,7 +6565,7 @@ impl ComposeSession {
             .set(self.preferences_generation.get().wrapping_add(1));
         let expected = self.preferences_generation.get();
         self.preferences_loading.set(true);
-        let task = composers.runtime.spawn(async move {
+        let task = composers.runtime.spawn_task(async move {
             account_mail_preferences::cached_preferences(&core, i64::from(account_id)).await
         });
         let abort = task.abort_handle();
@@ -6889,7 +6890,7 @@ impl ComposeSession {
         };
         // Saving holds the composer, as sending does, so it saves once.
         ui.set_sending(true);
-        let task = composers.runtime.spawn(async move {
+        let task = composers.runtime.spawn_task(async move {
             let saved = core
                 .save_signature(signature)
                 .await

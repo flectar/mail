@@ -59,7 +59,7 @@ impl ComposeSession {
         let weak = self.reference();
         let source = core.clone();
         let local_query = query.clone();
-        let task = composers.runtime.spawn(async move {
+        let task = composers.runtime.spawn_task(async move {
             source
                 .list_contacts(local_query, account_id, ROWS as i64)
                 .await
@@ -95,7 +95,7 @@ impl ComposeSession {
             }
             // Only the unfinished token ever leaves the device, never the
             // message, previous addressees or the contents of the other rows.
-            let task = runtime.spawn(async move {
+            let task = runtime.spawn_task(async move {
                 tokio::time::sleep(company_directory::DEBOUNCE).await;
                 core.account_preferences_core()
                     .search_company_directory(i64::from(account), &query)

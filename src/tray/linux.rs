@@ -8,6 +8,7 @@
 
 use crate::badge_pixels::{self, Badge};
 use ashpd::desktop::{Color, settings::Settings};
+use flectar_mail_core::tasks::SpawnTask as _;
 use futures_util::StreamExt;
 use std::cell::Cell;
 use std::time::Duration;
@@ -57,7 +58,7 @@ pub(super) fn picture(icon: &slint::Image, unread: u32) -> Option<slint::Image> 
 
 /// Keep the count in the desktop's accent colour, now and as it changes.
 pub(super) fn follow_accent(runtime: &tokio::runtime::Handle) {
-    runtime.spawn(async {
+    runtime.spawn_task(async {
         let Ok(Ok(settings)) = tokio::time::timeout(PORTAL_TIMEOUT, Settings::new()).await else {
             return;
         };

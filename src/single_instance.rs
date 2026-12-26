@@ -382,13 +382,13 @@ mod imp {
                     return None;
                 }
             };
-            Some(tokio::spawn(async move {
+            Some(flectar_mail_core::tasks::spawn(async move {
                 loop {
                     let Ok((stream, _)) = listener.accept().await else {
                         continue;
                     };
                     let show = Arc::clone(&show);
-                    tokio::spawn(async move {
+                    flectar_mail_core::tasks::spawn(async move {
                         handle_request(read_request(stream).await, show.as_ref());
                     });
                 }
@@ -517,7 +517,7 @@ mod imp {
             let mut server = self.server.take()?;
             let name = self.name.clone();
             let security = Arc::clone(&self.security);
-            Some(tokio::spawn(async move {
+            Some(flectar_mail_core::tasks::spawn(async move {
                 loop {
                     if server.connect().await.is_err() {
                         // The client went away before it was accepted.
@@ -534,7 +534,7 @@ mod imp {
                         Err(_) => return,
                     };
                     let show = Arc::clone(&show);
-                    tokio::spawn(async move {
+                    flectar_mail_core::tasks::spawn(async move {
                         handle_request(read_request(connected).await, show.as_ref());
                     });
                 }

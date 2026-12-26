@@ -1201,7 +1201,7 @@ impl Core {
     /// changes something.
     fn start_sync_events(&self, client: Arc<SyncClient>) {
         let core = self.clone();
-        let task = tokio::spawn(async move {
+        let task = crate::tasks::spawn(async move {
             let mut backoff = Duration::from_secs(5);
             loop {
                 match client.events().await {
@@ -1973,7 +1973,7 @@ impl Core {
         let decision_slot: Arc<Mutex<Option<oneshot::Sender<Decision>>>> = Arc::default();
         let waiting = Arc::clone(&decision_slot);
         let core = self.clone();
-        let task = tokio::spawn(async move {
+        let task = crate::tasks::spawn(async move {
             let emit = |event| core.emit_pairing(pairing, event);
             let attempt: JoinAttempt = match invitation.wait_for_request().await {
                 Ok(attempt) => attempt,
@@ -2102,7 +2102,7 @@ impl Core {
     fn finish_join(&self, mut joining: Joining) -> u64 {
         let pairing = self.sync_service().next_pairing();
         let core = self.clone();
-        let task = tokio::spawn(async move {
+        let task = crate::tasks::spawn(async move {
             let emit = |event| core.emit_pairing(pairing, event);
             let words = match joining.request().await {
                 Ok(words) => words,

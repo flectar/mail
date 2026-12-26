@@ -395,12 +395,14 @@ impl Core {
                             if let Some(previous) = returning.take() {
                                 previous.abort();
                             }
-                            returning = Some(tokio::spawn(async move {
+                            returning = Some(crate::tasks::spawn(async move {
                                 core.wake_accounts(true, unmetered).await;
                             }));
                         }
                         Verdict::Changed => {
-                            tokio::spawn(async move { core.wake_accounts(false, unmetered).await });
+                            crate::tasks::spawn(async move {
+                                core.wake_accounts(false, unmetered).await
+                            });
                         }
                     }
                 },

@@ -9,6 +9,7 @@ mod saves;
 #[cfg(all(test, desktop))]
 mod tests;
 
+use flectar_mail_core::tasks::SpawnTask as _;
 use permission::Request;
 pub(super) use permission::set_permissions;
 pub(super) use saves::{Ended, ended, saving};
@@ -820,7 +821,7 @@ impl Undo {
             needs_permission: None,
             awake: awake.clone(),
         });
-        self.runtime.spawn(async move {
+        self.runtime.spawn_task(async move {
             let result = core.wait_for_send(action_id).await;
             awake.release();
             let _ = slint::invoke_from_event_loop(move || {
@@ -986,7 +987,7 @@ impl Undo {
         self.moved.borrow_mut().retain(|other| *other != moved);
         if let Some(core) = self.state.borrow().core.clone() {
             let core = core.file_core();
-            self.runtime.spawn(async move {
+            self.runtime.spawn_task(async move {
                 if let Err(error) = core.told_of_moved_drafts(moved).await {
                     tracing::warn!(%error, "the notice of moved drafts comes back");
                 }
@@ -1264,7 +1265,7 @@ impl Undo {
         self.hide.stop();
         app.global::<Notice>().set_action("".into());
         let serial = self.serial.get();
-        self.runtime.spawn(async move {
+        self.runtime.spawn_task(async move {
             let result = undo.await;
             let _ = slint::invoke_from_event_loop(move || {
                 with_undo(|undo| undo.taken_back(serial, result));

@@ -8,6 +8,7 @@
 use super::*;
 use crate::theme::color_to_hex;
 use flectar_mail_core::models::{CalendarChange, JmapCalendar, JmapCalendars, SharedCalendars};
+use flectar_mail_core::tasks::SpawnTask as _;
 use slint::SharedString;
 
 pub(super) fn install(
@@ -123,7 +124,7 @@ fn run(
     change: Option<(Option<String>, CalendarChange)>,
 ) {
     let app = app.as_weak();
-    runtime.spawn(async move {
+    runtime.spawn_task(async move {
         let account = i64::from(account_id);
         let calendars = match &change {
             Some((sharer, change)) => {

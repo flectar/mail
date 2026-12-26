@@ -120,7 +120,7 @@ fn save_html(
     html: String,
 ) -> DocumentFuture<bool> {
     Box::pin(async move {
-        let file = tokio::task::spawn_blocking(move || stage(&temp_dir, &html))
+        let file = flectar_mail_core::tasks::spawn_blocking(move || stage(&temp_dir, &html))
             .await
             .map_err(|error| error.to_string())?
             .map_err(|error| error.to_string())?;

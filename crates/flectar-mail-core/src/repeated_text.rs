@@ -527,7 +527,7 @@ impl Core {
         if earlier.is_empty() {
             return Vec::new();
         }
-        let Ok(mut shown) = tokio::task::spawn_blocking(move || Shown::new(body)).await else {
+        let Ok(mut shown) = crate::tasks::spawn_blocking(move || Shown::new(body)).await else {
             return Vec::new();
         };
         for (compared, id) in earlier.into_iter().enumerate() {
@@ -538,7 +538,7 @@ impl Core {
                 continue;
             };
             // The database has one reader, which needn't wait for this.
-            let compared = tokio::task::spawn_blocking(move || {
+            let compared = crate::tasks::spawn_blocking(move || {
                 shown.compare(id, earlier);
                 shown
             });

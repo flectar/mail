@@ -196,7 +196,7 @@ impl NetProvider for LimitedImageProvider {
         let scheduler = self.scheduler.clone();
         let priorities = self.priorities.clone();
         let budgets = Arc::clone(&self.budgets);
-        tokio::spawn(async move {
+        flectar_mail_core::tasks::spawn(async move {
             let started = crate::renderer::render_timings_enabled().then(std::time::Instant::now);
             let work = async {
                 let permit = scheduler
@@ -274,7 +274,7 @@ impl NetProvider for LimitedImageProvider {
                 let decode_waker = waker.clone();
                 // Decoding may block. Keep it off Tokio's async executor and
                 // hold the work permit.
-                tokio::task::spawn_blocking(move || {
+                flectar_mail_core::tasks::spawn_blocking(move || {
                     let _permit = permit;
                     let _decode_permit = decode_permit;
                     let decode_start = started.map(|_| std::time::Instant::now());

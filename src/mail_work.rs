@@ -4,6 +4,7 @@ use crate::mail::{Acted, MailConversation, MailPage};
 use flectar_mail_core::models::{
     ActionKind, ActionParams, ArchiveFrom, CancelledSend, KeptForSending,
 };
+use flectar_mail_core::tasks::SpawnTask as _;
 
 #[derive(Clone)]
 struct PageRequest {
@@ -465,7 +466,7 @@ pub(super) fn register(
         page_tx,
         UiWake::new(app.as_weak(), |app| app.invoke_drain_navigation_updates()),
     );
-    runtime.spawn(latest_load::run(
+    runtime.spawn_task(latest_load::run(
         page_rx,
         |request: PageRequest| async move {
             let page = match request.from {
@@ -505,7 +506,7 @@ pub(super) fn register(
         action_tx,
         UiWake::new(app.as_weak(), |app| app.invoke_drain_action_updates()),
     );
-    runtime.spawn(async move {
+    runtime.spawn_task(async move {
         while let Some(request) = action_rx.recv().await {
             if updates.send(run(request).await).await.is_err() {
                 break;

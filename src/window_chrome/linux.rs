@@ -9,6 +9,7 @@
 
 use super::TitleBarAction;
 use crate::{AppWindow, WindowChrome};
+use flectar_mail_core::tasks::SpawnTask as _;
 use futures_util::StreamExt;
 use slint::ComponentHandle;
 use slint::winit_030::{WinitWindowAccessor, winit};
@@ -113,7 +114,7 @@ thread_local! {
 
 pub(super) fn register(app: &AppWindow, runtime: &tokio::runtime::Handle) {
     let weak = app.as_weak();
-    runtime.spawn(async move {
+    runtime.spawn_task(async move {
         let Ok(Ok(settings)) =
             tokio::time::timeout(PORTAL_TIMEOUT, ashpd::desktop::settings::Settings::new()).await
         else {

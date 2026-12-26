@@ -10,6 +10,7 @@ use crate::ui_message::{AppWindowMessages, UiMessage, translated};
 use crate::{AppWindow, InboxState, LinkServiceRow, LinkServices};
 use flectar_mail_core::links::{LinkService, LinkServiceKind};
 use flectar_mail_core::models::{Account, Provider};
+use flectar_mail_core::tasks::SpawnTask as _;
 use slint::{ComponentHandle, ModelRc, VecModel};
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
@@ -107,8 +108,8 @@ pub(super) fn install(
             }
             ui.set_state("waiting".into());
             let finish_core = core.clone();
-            let task =
-                runtime.spawn(async move { finish_core.finish_link_service_login(login).await });
+            let task = runtime
+                .spawn_task(async move { finish_core.finish_link_service_login(login).await });
             *waiting.borrow_mut() = Some(task.abort_handle());
             let weak = app.as_weak();
             let runtime = runtime.clone();
@@ -177,7 +178,7 @@ pub(super) fn install(
         let browser_app = app.as_weak();
         let opener = opener.clone();
         let add_core = core.clone();
-        let task = turn_on_runtime.spawn(async move {
+        let task = turn_on_runtime.spawn_task(async move {
             add_core
                 .add_cloud_link_service(i64::from(account_id), move |url| {
                     crate::oauth_browser::begin(browser_app, url, opener)

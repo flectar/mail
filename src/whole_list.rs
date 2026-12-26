@@ -13,6 +13,7 @@
 
 use super::*;
 use flectar_mail_core::models::ArchiveFrom;
+use flectar_mail_core::tasks::SpawnTask as _;
 use move_picker::{MoveTarget, PickerMode};
 
 /// The rows one page of a read takes: the most the core lists at once.
@@ -450,7 +451,7 @@ fn start_read(
     core: CoreMailSource,
     list: ListKey,
 ) {
-    let task = runtime.spawn(async move { read(&core, &list).await });
+    let task = runtime.spawn_task(async move { read(&core, &list).await });
     let abort = task.abort_handle();
     state.borrow_mut().whole_list.task = Some(abort.clone());
     let weak = app.as_weak();
@@ -1047,7 +1048,7 @@ fn confirm(app: &AppWindow, state: &Rc<RefCell<InboxState>>, runtime: &tokio::ru
     crate::undo::working();
     refresh_rows_only(app, state, runtime);
     let Asked { list, operations } = asked;
-    let task = runtime.spawn({
+    let task = runtime.spawn_task({
         let core = core.clone();
         async move { read(&core, &list).await }
     });

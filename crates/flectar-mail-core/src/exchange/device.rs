@@ -380,7 +380,7 @@ async fn step(
 /// Run `work`, which blocks while the system's Kerberos asks a domain
 /// controller, off the async threads.
 async fn blocking<T: Send + 'static>(work: impl FnOnce() -> T + Send + 'static) -> Result<T> {
-    tokio::task::spawn_blocking(work)
+    crate::tasks::spawn_blocking(work)
         .await
         .map_err(|error| CoreError::Other(format!("Kerberos sign-in stopped: {error}")))
 }

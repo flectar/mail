@@ -16,6 +16,8 @@ use super::{
         MAX_DRAFT_CHARS, MAX_PATH_CHARS, MAX_RECIPIENT_CHARS, MAX_RECIPIENTS, MAX_SUBJECT_CHARS,
     },
 };
+#[cfg(desktop)]
+use flectar_mail_core::tasks::SpawnTask as _;
 use flectar_mail_core::{
     Core, MAX_DRAFT_ATTACHMENTS,
     agents::{is_end_to_end_encrypted, own_folder_ids},
@@ -118,7 +120,7 @@ impl AgentServer {
         let _context = runtime.enter();
         let listener = endpoint::Listener::bind(data_dir)?;
         let limiter = Arc::new(Mutex::new(RateLimiter::default()));
-        let task = runtime.spawn(async move {
+        let task = runtime.spawn_task(async move {
             loop {
                 let stream = match listener.accept().await {
                     Ok(stream) => stream,
@@ -130,7 +132,7 @@ impl AgentServer {
                 };
                 let core = Arc::clone(&core);
                 let limiter = Arc::clone(&limiter);
-                tokio::spawn(async move {
+                flectar_mail_core::tasks::spawn(async move {
                     let (reader, writer) = tokio::io::split(stream);
                     let request = tokio::time::timeout(
                         REQUEST_TIMEOUT,

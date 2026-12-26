@@ -1,5 +1,6 @@
 //! Native account signature and OpenPGP controls.
 use super::*;
+use flectar_mail_core::tasks::SpawnTask as _;
 use flectar_mail_core::{
     Core,
     mail_security::{MailSecurity, OpenedMessage},
@@ -57,7 +58,7 @@ impl UiWork {
         let weak = app.as_weak();
         let generation = self.generation.clone();
         let expected = generation.get();
-        let task = self.runtime.spawn(work);
+        let task = self.runtime.spawn_task(work);
         let abort = task.abort_handle();
         if let Err(error) = slint::spawn_local(async move {
             let result = task.await.unwrap_or_else(|e| Err(e.to_string()));
@@ -1554,7 +1555,7 @@ pub(super) fn attach_reader(
             READ.with(|read| read.remove(reader.key()));
             generation.set(generation.get().wrapping_add(1));
             let expected = generation.get();
-            let task = runtime.spawn(async move { read_openpgp(&core, target).await });
+            let task = runtime.spawn_task(async move { read_openpgp(&core, target).await });
             let (host, memory, generation) = (host.clone(), memory.clone(), generation.clone());
             let state = state.clone();
             let _ = slint::spawn_local(async move {
@@ -1597,7 +1598,7 @@ pub(super) fn attach_reader(
         let expected = generation.get();
         let generation = generation.clone();
         let host = host.clone();
-        let task = runtime.spawn(export_message(data));
+        let task = runtime.spawn_task(export_message(data));
         let _ = slint::spawn_local(async move {
             let result = task.await.unwrap_or_else(|e| Err(e.to_string()));
             if let (Err(e), Some(reader)) = (result, host.upgrade())

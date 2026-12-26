@@ -18,6 +18,7 @@
 //! Reminders before events go through the same service, from a dispatcher
 //! of their own on the desktop and on Android (see `reminders`).
 
+use flectar_mail_core::tasks::SpawnTask as _;
 use std::{
     collections::{BTreeMap, BTreeSet},
     future::Future,
@@ -519,7 +520,7 @@ pub fn respond(response: Response) {
             if let Some(event) = response.route.event {
                 with_core(move |runtime, core| {
                     let core = Arc::clone(core);
-                    runtime.spawn(async move {
+                    runtime.spawn_task(async move {
                         reminders::opened(&core, event).await;
                     });
                 });
@@ -530,7 +531,7 @@ pub fn respond(response: Response) {
         (act, Some(event)) if act.answers_reminder() => {
             with_core(move |runtime, core| {
                 let core = Arc::clone(core);
-                runtime.spawn(async move {
+                runtime.spawn_task(async move {
                     reminders::answer(&core, act, event).await;
                 });
             });
@@ -540,7 +541,7 @@ pub fn respond(response: Response) {
                 let account_id = response.route.account_id;
                 with_core(move |runtime, core| {
                     let core = Arc::clone(core);
-                    runtime.spawn(async move {
+                    runtime.spawn_task(async move {
                         act_on(&core, act, account_id, message_id).await;
                     });
                 });
@@ -572,7 +573,7 @@ pub fn respond_then(response: Response, done: impl FnOnce() + Send + 'static) {
         let awake = crate::platform::stay_awake();
         with_core(move |runtime, core| {
             let core = Arc::clone(core);
-            runtime.spawn(async move {
+            runtime.spawn_task(async move {
                 reminders::answer(&core, act, event).await;
                 // A snoozed reminder needs the system's alarm, or on iOS
                 // its notification handed ahead, before the system ends the
@@ -607,7 +608,7 @@ pub fn respond_then(response: Response, done: impl FnOnce() + Send + 'static) {
             let account_id = response.route.account_id;
             with_core(move |runtime, core| {
                 let core = Arc::clone(core);
-                runtime.spawn(async move {
+                runtime.spawn_task(async move {
                     let queued = act_on(&core, act, account_id, message_id).await;
                     done();
                     if let Some(action_ids) = queued {
@@ -789,7 +790,7 @@ pub(crate) fn check_in_background(done: impl FnOnce(bool) + Send + 'static) -> B
     let (cancel, mut cancelled) = tokio::sync::watch::channel(false);
     with_core(move |runtime, core| {
         let core = Arc::clone(core);
-        runtime.spawn(async move {
+        runtime.spawn_task(async move {
             let checked = tokio::select! {
                 checked = check_accounts(core, crate::platform::metered::cost()) => checked,
                 _ = cancelled.wait_for(|&cancelled| cancelled) => false,
@@ -1050,7 +1051,7 @@ fn dispatch_through(
 ) {
     let mut events = core.bus.subscribe();
     core_opened(runtime, &core);
-    runtime.spawn(async move {
+    runtime.spawn_task(async move {
         if let Err(error) = core.recover_notification_deliveries().await {
             tracing::warn!(%error, "notifications: could not recover interrupted deliveries");
         }

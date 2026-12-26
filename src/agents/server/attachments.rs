@@ -479,7 +479,7 @@ async fn closed_place(core: &Core, path: &str, place: &Path) -> Result<(), Failu
 /// another path, so the user can't see it.
 async fn shared_place(path: &str, place: &Path) -> Result<(), Failure> {
     let place = place.to_owned();
-    let shared = tokio::task::spawn_blocking(move || sandbox::shares(&place))
+    let shared = flectar_mail_core::tasks::spawn_blocking(move || sandbox::shares(&place))
         .await
         .unwrap_or(false);
     if shared {

@@ -7,6 +7,7 @@
 use super::*;
 use crate::mail::{MailMessage, ReceiptAsk};
 use flectar_mail_core::models::{Disposition, ReadReceiptPolicy, ReceiptAnswer};
+use flectar_mail_core::tasks::SpawnTask as _;
 
 type Answer = Rc<dyn Fn(i64, ReceiptAnswer)>;
 
@@ -52,7 +53,7 @@ pub(super) fn install(
                 return;
             };
             let app = app.clone();
-            runtime.spawn(async move {
+            runtime.spawn_task(async move {
                 if let Err(error) = core.answer_read_receipt(message_id, answer).await {
                     let _ = app.upgrade_in_event_loop(move |app| {
                         crate::undo::tell(

@@ -4,6 +4,7 @@
 //! the system bus. The kernel tells of waking.
 
 use super::Report;
+use flectar_mail_core::tasks::SpawnTask as _;
 use futures_util::{FutureExt, StreamExt};
 use std::io;
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
@@ -28,7 +29,7 @@ pub(super) fn watch(
     woke: impl Fn() + Send + Sync + 'static,
     runtime: &tokio::runtime::Handle,
 ) {
-    runtime.spawn(async move {
+    runtime.spawn_task(async move {
         // The connection the other portals share, so this adds no thread. The
         // limit leaves time for a new one after a portal that never answers.
         let session = tokio::time::timeout(BUS_TIMEOUT * 2, crate::notifications::session_bus());
@@ -41,7 +42,7 @@ pub(super) fn watch(
             network_manager(&system, &reported).await;
         }
     });
-    runtime.spawn(async move {
+    runtime.spawn_task(async move {
         if let Err(error) = follow_waking(woke).await {
             tracing::warn!(%error, "waking from sleep won't be noticed");
         }

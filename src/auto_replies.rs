@@ -8,6 +8,7 @@ use crate::date_format::{self, DateStyle};
 use crate::ui_message::{AppWindowMessages, UiMessage, translated};
 use crate::{AccountMailPreferences, AppWindow, AutoReplies, InboxState, oauth_browser};
 use chrono::{Local, NaiveDate, TimeZone};
+use flectar_mail_core::tasks::SpawnTask as _;
 use flectar_mail_core::{
     Core,
     events::CoreEvent,
@@ -85,7 +86,7 @@ fn concerns_strip(event: &CoreEvent) -> bool {
 pub(crate) fn core_ready(app: &AppWindow, runtime: &Handle, core: Arc<Core>) {
     let weak = app.as_weak();
     let mut events = core.bus.subscribe();
-    runtime.spawn(async move {
+    runtime.spawn_task(async move {
         loop {
             let next = show_strip(&weak, &core).await;
             let its_time = async {
@@ -265,7 +266,7 @@ pub(crate) fn load_tab(app: &AppWindow, runtime: &Handle, core: Arc<Core>, confi
     show_form(app, &AutoReply::default());
     let account_id = config.id;
     let weak = app.as_weak();
-    let task = runtime.spawn(async move {
+    let task = runtime.spawn_task(async move {
         match core.auto_reply(account_id).await {
             // The app hasn't asked this server yet.
             Ok(None) if kind == Server::Sieve => core.check_auto_reply(account_id).await,
@@ -499,7 +500,7 @@ impl Saver {
         let browser_app = app.as_weak();
         let opener = self.opener.clone();
         let asked_about = reply.clone();
-        let task = self.runtime.spawn(async move {
+        let task = self.runtime.spawn_task(async move {
             core.set_auto_reply(account_id, reply, allowed, move |url| {
                 asked.store(true, Ordering::Relaxed);
                 let _ = browser_app.upgrade_in_event_loop(|app| {

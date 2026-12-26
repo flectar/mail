@@ -192,7 +192,7 @@ impl Worker {
 
     pub(super) async fn wait(&mut self) -> io::Result<std::process::ExitStatus> {
         let process = self.process.clone();
-        tokio::task::spawn_blocking(move || {
+        flectar_mail_core::tasks::spawn_blocking(move || {
             // SAFETY: the handle stays open while this closure owns a reference.
             // The caller's deadline drops the worker, which ends the process,
             // so this wait is bounded too.

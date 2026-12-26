@@ -17,6 +17,7 @@ use crate::{
     theme::CustomPalette,
     ui_dispatch::UiWake,
 };
+use flectar_mail_core::tasks::SpawnTask as _;
 use flectar_mail_core::{
     config::Paths,
     db::StoreKind,
@@ -576,7 +577,7 @@ impl WarmStartCacheWriter {
         // the newest command while a slow disk write is in flight, placing a
         // hard one-snapshot bound on queued memory.
         let (tx, mut rx) = tokio::sync::watch::channel(None);
-        runtime.spawn(async move {
+        runtime.spawn_task(async move {
             while rx.changed().await.is_ok() {
                 let Some(command) = rx.borrow_and_update().clone() else {
                     continue;
@@ -1017,7 +1018,7 @@ pub(crate) fn spawn_core_event_listener(
     // Weak, so the loop still ends when the core and its event bus are gone.
     let stores = Arc::downgrade(&core.file_core());
     let accounts_changed = core.account_change_notice();
-    runtime.spawn(async move {
+    runtime.spawn_task(async move {
         use tokio::sync::broadcast::error::RecvError;
 
         // Subscribe first, then recover requests from before startup. A burst
@@ -1093,7 +1094,7 @@ pub(crate) fn spawn_core_event_listener(
                     // On its own task: the release waits behind any job
                     // still queued on a database thread.
                     let stores = stores.clone();
-                    tokio::spawn(async move {
+                    flectar_mail_core::tasks::spawn(async move {
                         if let Some(core) = stores.upgrade() {
                             let _ = core.release_cache_memory().await;
                         }

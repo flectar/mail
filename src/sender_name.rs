@@ -2,6 +2,7 @@
 //! starts as the full name of the computer's user (#1483).
 use super::*;
 use flectar_mail_core::sender_identities::{MAX_DISPLAY_NAME_CHARS, sender_name_fits};
+use flectar_mail_core::tasks::SpawnTask as _;
 use slint::SharedString;
 
 /// Fills in the name of the computer's user as a form for a new account opens.
@@ -11,7 +12,7 @@ pub(super) fn install(app: &AppWindow, runtime: &tokio::runtime::Handle) {
     app.global::<NewSenderName>().on_look_up(move || {
         let window = window.clone();
         // A company's directory may have to answer.
-        runtime.spawn_blocking(move || {
+        runtime.spawn_blocking_task(move || {
             let Some(name) = full_name() else { return };
             let _ = window.upgrade_in_event_loop(move |app| offer(&app, &name));
         });

@@ -851,7 +851,7 @@ impl Db {
                 // The store that opens tells of damage as this one.
                 let damage = self.damage.clone();
                 let written = self.written.clone();
-                tokio::spawn(async move {
+                crate::tasks::spawn(async move {
                     // Not while the store's file is being rebuilt, and held
                     // until the store counts as opened: a rebuild closes the
                     // connections of an opened store first.
@@ -861,7 +861,7 @@ impl Db {
                         .get_or_try_init(|| async {
                             let path = initializing.path.clone();
                             let damage = damage.clone();
-                            tokio::task::spawn_blocking(move || Self::open_store(&path, damage))
+                            crate::tasks::spawn_blocking(move || Self::open_store(&path, damage))
                                 .await
                                 .map_err(|error| CoreError::Other(error.to_string()))?
                         })
@@ -1152,7 +1152,7 @@ impl Db {
                 let _opening = store.opening.lock().await;
                 match store.opened.get() {
                     Some(opened) => opened.while_closed(work).await?,
-                    None => tokio::task::spawn_blocking(work)
+                    None => crate::tasks::spawn_blocking(work)
                         .await
                         .map_err(|error| CoreError::Other(error.to_string()))?,
                 }

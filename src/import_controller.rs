@@ -18,6 +18,7 @@ use flectar_mail_core::migration::{
     self, AccountImportReport, AccountPlan, MailStore, OtherEntryKind, PlanStatus, Severity,
     SignIn, Source, SourceError,
 };
+use flectar_mail_core::tasks::SpawnTask as _;
 use std::sync::atomic::{AtomicBool, Ordering};
 use tokio::sync::watch;
 
@@ -971,7 +972,9 @@ async fn import_mail(
         let task = {
             let core = core.clone();
             let stop = Arc::clone(&stop);
-            tokio::spawn(async move { core.import_mail(request, job_progress, stop).await })
+            flectar_mail_core::tasks::spawn(async move {
+                core.import_mail(request, job_progress, stop).await
+            })
         };
         // The import drops its sender when it ends.
         let imported_before = outcome.imported;
@@ -1189,7 +1192,7 @@ pub(super) fn register_import_callbacks(
                 app.global::<AccountImport>().set_stage("reading".into());
                 let request: documents::DocumentFuture<Result<Inspected, (&'static str, String)>> =
                     Box::pin(async move {
-                        let source = tokio::task::spawn_blocking(read)
+                        let source = flectar_mail_core::tasks::spawn_blocking(read)
                             .await
                             .map_err(|error| error.to_string())?;
                         let inventory = match source {
@@ -1357,9 +1360,11 @@ pub(super) fn register_import_callbacks(
             let session = Rc::clone(&open_session);
             let request: documents::DocumentFuture<Vec<migration::thunderbird::DetectedProfile>> =
                 Box::pin(async {
-                    tokio::task::spawn_blocking(migration::thunderbird::discover_profiles)
-                        .await
-                        .map_err(|error| error.to_string())
+                    flectar_mail_core::tasks::spawn_blocking(
+                        migration::thunderbird::discover_profiles,
+                    )
+                    .await
+                    .map_err(|error| error.to_string())
                 });
             documents::run_request(&open_runtime, request, move |profiles| {
                 let (Some(app), Ok(profiles)) = (app_weak.upgrade(), profiles) else {
@@ -1733,7 +1738,7 @@ pub(super) fn register_import_callbacks(
         // Progress reaches the dialog at most ten times a second.
         let (progress, mut progress_receiver) = watch::channel(Progress::default());
         let progress_app = app.as_weak();
-        confirm_runtime.spawn(async move {
+        confirm_runtime.spawn_task(async move {
             while progress_receiver.changed().await.is_ok() {
                 let progress = progress_receiver.borrow_and_update().clone();
                 let _ =

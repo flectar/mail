@@ -847,7 +847,7 @@ impl Core {
     /// or, for None, every account's, shortly, once for a run of changes.
     pub(crate) fn rules_changed(&self, account_id: Option<i64>) {
         let ctx = self.sync_ctx();
-        tokio::spawn(async move {
+        crate::tasks::spawn(async move {
             let configs = match ctx.db.read(|conn| repo::accounts::list_configs(conn)).await {
                 Ok(configs) => configs,
                 Err(error) => {
@@ -880,7 +880,7 @@ impl Core {
                     continue;
                 }
                 let ctx = ctx.clone();
-                tokio::spawn(async move {
+                crate::tasks::spawn(async move {
                     tokio::time::sleep(SETTLE).await;
                     PENDING
                         .lock()
