@@ -416,7 +416,7 @@ fn development_file() -> Option<DevelopmentFileCredentialStore> {
 /// `delete_all` deletes. The keyring can't list its entries, so those that
 /// are named by an id of their own are noted and deleted by
 /// [`crate::removal_notes`].
-const WITHOUT_ID: [Slot; 15] = [
+const WITHOUT_ID: [Slot; 16] = [
     Slot::Password,
     Slot::RefreshToken,
     Slot::AccessToken,
@@ -429,6 +429,7 @@ const WITHOUT_ID: [Slot; 15] = [
     Slot::DeviceSync,
     Slot::SyncTrial,
     Slot::DeeplKey,
+    Slot::MicrosoftTranslateKey,
     Slot::LibreTranslateKey,
     Slot::ProxyPassword,
     Slot::SmtpPassword,
@@ -525,6 +526,7 @@ mod tests {
             | Slot::DeviceSync
             | Slot::SyncTrial
             | Slot::DeeplKey
+            | Slot::MicrosoftTranslateKey
             | Slot::LibreTranslateKey => Of::App,
             Slot::ProxyPassword => Of::Both,
             Slot::Password
@@ -555,6 +557,7 @@ mod tests {
                 Slot::DeviceSync,
                 Slot::SyncTrial,
                 Slot::DeeplKey,
+                Slot::MicrosoftTranslateKey,
                 Slot::LibreTranslateKey,
             ]
         );
