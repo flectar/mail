@@ -776,6 +776,10 @@ fn operations(
         } => {
             let folder_id = *folder_id;
             let operations = rows
+                .filter(|row| {
+                    let message = row.message(&listed.folder, "");
+                    !move_picker::stays_off_device(&message, *mode, *local, folder_id)
+                })
                 .map(|row| {
                     let other_account = Some(row.account_id) != *local;
                     let operation = match mode {
@@ -1364,6 +1368,13 @@ mod tests {
         draft.rights = RowRights::ALL.for_drafts(false);
         state.whole_list = selected(&[draft.clone(), free]);
         assert_eq!(asks(&state, to_other_account()), ("move", 1, 1));
+        let to_new_folder = Intent::DeviceFolder {
+            mode: PickerMode::Move,
+            local: None,
+            folder_id: 40,
+            name: "New".into(),
+        };
+        assert_eq!(asks(&state, to_new_folder).1, 1);
         state.whole_list = selected(&[draft]);
         let named = |_| "Named".to_owned();
         assert!(operations(&state, &to_other_account(), &named).is_err());

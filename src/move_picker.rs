@@ -762,6 +762,18 @@ pub(super) fn attach(
     });
 }
 
+/// Whether `message` is a draft that a move to the new folder of this device
+/// leaves where it is, with `local` the account of the mail kept here.
+pub(crate) fn stays_off_device(
+    message: &MailMessage,
+    mode: PickerMode,
+    local: Option<i64>,
+    folder_id: i64,
+) -> bool {
+    let account_id = local.and_then(|id| i32::try_from(id).ok()).unwrap_or(-1);
+    mode == PickerMode::Move && draft_stays(message, Scope::Folder(folder_id), account_id)
+}
+
 /// Files the mail of `rows` in a folder just created on this device, which
 /// the sidebar may not list yet: a move goes there as a drop on it would,
 /// within local mail (`local`) or from another account, and a copy from
@@ -777,6 +789,7 @@ fn file_in_device_folder(
         let state = state.borrow();
         let operations = rows
             .iter()
+            .filter(|message| !stays_off_device(message, mode, local, folder_id))
             .map(|message| {
                 let mail = MailTarget::of(message)
                     .ok_or_else(|| "message thread is unavailable".to_owned())?;
