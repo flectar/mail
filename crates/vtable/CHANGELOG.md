@@ -7,6 +7,7 @@ All notable changes to this crate will be documented in this file.
  - Added `VRc::new_with`, which allocates before building the value.
  - Added `VRc::new_in_place`, which lets a function write the value to the heap,
    and `write_default` for the fields of such a value.
+ - Added `VWeakMapped::erased_fn`.
 
 ## [0.5.1] - 2026-11-16
 

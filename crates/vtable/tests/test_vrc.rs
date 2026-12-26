@@ -4,6 +4,7 @@
 // cSpell: ignore vweak
 #![allow(improper_ctypes_definitions)]
 
+use std::pin::Pin;
 use std::rc::Rc;
 use vtable::*;
 #[vtable]
@@ -160,6 +161,31 @@ fn rc_new_in_place_panic_test() {
     assert!(result.is_err());
     // What was written before the panic leaks, and nothing is dropped that was never written.
     assert_eq!(Rc::strong_count(&string), 3);
+}
+
+#[test]
+fn erased_fn_test() {
+    fn small(inner: Pin<&Inner>, add: &u8) -> u8 {
+        inner.small + add
+    }
+    let string = Rc::new("hello".to_string());
+    let rc = unsafe { VRc::<FooVTable, Outer>::new_in_place(|p| Outer::fill(p, &string, false)) };
+    let origin = VRc::downgrade(&rc);
+    let inner = VRc::map(rc, |outer| Outer::FIELD_OFFSETS.inner().apply_pin(outer));
+    let weak = VRcMapped::downgrade(&inner);
+    let from_strong = VRcMapped::erased_fn(&inner, small).downgrade();
+    let from_weak = VWeakMapped::erased_fn(&weak, small).downgrade();
+    assert_eq!(from_strong.upgrade_and_call(&1), Some(8));
+    assert_eq!(from_weak.upgrade_and_call(&2), Some(9));
+    drop(inner);
+    assert_eq!(from_strong.upgrade_and_call(&1), None);
+    assert_eq!(from_weak.upgrade_and_call(&2), None);
+    // Made after the object is gone, and from a reference that never had one.
+    assert_eq!(VWeakMapped::erased_fn(&weak, small).downgrade().upgrade_and_call(&3), None);
+    let never = VWeakMapped::<FooVTable, Inner>::default();
+    assert_eq!(VWeakMapped::erased_fn(&never, small).downgrade().upgrade_and_call(&3), None);
+    assert!(origin.upgrade().is_none());
+    assert_eq!(Rc::strong_count(&string), 1);
 }
 
 #[test]

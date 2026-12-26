@@ -181,7 +181,7 @@ pub unsafe extern "C" fn slint_property_intercept_set_binding(
 /// Returns whether the property behind this handle is marked as dirty
 #[unsafe(no_mangle)]
 pub extern "C" fn slint_property_is_dirty(handle: &PropertyHandleOpaque) -> bool {
-    handle.0.access(|binding| binding.is_some_and(|b| b.dirty.get()))
+    handle.0.is_dirty()
 }
 
 /// Marks the property as dirty and notifies dependencies.
