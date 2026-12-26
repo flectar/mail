@@ -12,6 +12,7 @@
 //! selection.
 
 use super::*;
+use flectar_mail_core::models::ArchiveFrom;
 use move_picker::{MoveTarget, PickerMode};
 
 /// The rows one page of a read takes: the most the core lists at once.
@@ -27,6 +28,9 @@ struct ListedRow {
     starred: bool,
     labels: Box<[i64]>,
     rights: RowRights,
+    in_trash: InTrash,
+    archives: Option<ArchiveFrom>,
+    deletes_for_good: bool,
 }
 
 impl ListedRow {
@@ -40,6 +44,9 @@ impl ListedRow {
             starred: row.starred,
             labels: row.labels.clone().into_boxed_slice(),
             rights: row.rights,
+            in_trash: row.in_trash,
+            archives: row.archives(),
+            deletes_for_good: row.deletes_for_good(),
         })
     }
 
@@ -216,6 +223,37 @@ impl WholeList {
         mail_limits::any_of(loaded.chain(self.rows().map(|row| row.rights)))
     }
 
+    /// Whether Archive has something to do with any of the selected mail, and
+    /// whether the folders of some of that let it go.
+    fn archives(&self, messages: &[MailMessage], checked: &HashSet<i32>) -> (bool, bool) {
+        if self.list.is_some() && self.listed.is_none() {
+            return (true, true);
+        }
+        let loaded = messages
+            .iter()
+            .filter(|message| checked.contains(&message.id))
+            .map(|message| (message.archives(), message.rights));
+        let mut archives = loaded
+            .chain(self.rows().map(|row| (row.archives, row.rights)))
+            .filter_map(|(archives, rights)| archives.map(|_| rights.archive))
+            .peekable();
+        (archives.peek().is_some(), archives.any(|goes| goes))
+    }
+
+    /// Whether Delete is for good for all the selected mail, as nothing of it
+    /// is left to move to Trash. Until the list is read, the loaded rows
+    /// decide.
+    fn deletes_for_good(&self, messages: &[MailMessage], checked: &HashSet<i32>) -> bool {
+        let loaded = messages
+            .iter()
+            .filter(|message| checked.contains(&message.id))
+            .map(MailMessage::deletes_for_good);
+        let mut rows = loaded
+            .chain(self.rows().map(|row| row.deletes_for_good))
+            .peekable();
+        rows.peek().is_some() && rows.all(|deletes| deletes)
+    }
+
     /// The rows `ids` left the list, so they're no longer selected.
     pub(super) fn left(&mut self, ids: &[i32]) {
         if let Some(listed) = &mut self.listed
@@ -254,6 +292,21 @@ impl InboxState {
     /// rows too.
     pub(super) fn selected_rights(&self) -> RowRights {
         self.whole_list.rights(&self.messages, &self.checked_ids)
+    }
+
+    /// What the windows leave out for the selected mail, and what Delete does
+    /// to it.
+    pub(super) fn selected_limits(&self) -> MailLimits {
+        let (archives, goes) = self.whole_list.archives(&self.messages, &self.checked_ids);
+        let chosen = self.whole_list.count(&self.checked_ids) > 0;
+        MailLimits {
+            no_archive: chosen && !goes,
+            archives_nothing: chosen && !archives,
+            deletes_for_good: self
+                .whole_list
+                .deletes_for_good(&self.messages, &self.checked_ids),
+            ..mail_limits::limits(self.selected_rights())
+        }
     }
 
     pub(super) fn check(&mut self, id: i32) {
@@ -743,6 +796,10 @@ fn operations(
         }
     };
     if operations.is_empty() {
+        // Nothing here to archive: the key does nothing.
+        if question.action == "archive" {
+            return Ok(None);
+        }
         return Err("no message is selected".to_owned());
     }
     Ok(Some(Planned {
@@ -770,8 +827,12 @@ fn acting<'a>(
     let action = match action {
         "archive" => "archive",
         "spam" => "spam",
-        "trash" => "trash",
-        "delete_permanently" => "delete_permanently",
+        // The rest of the list can hold mail that isn't in Trash where the
+        // loaded rows, which the button goes by, are.
+        "trash" | "delete_permanently" if rows.iter().all(|row| row.deletes_for_good) => {
+            "delete_permanently"
+        }
+        "trash" | "delete_permanently" => "trash",
         "mark_read" => "mark_read",
         "mark_unread" => "mark_unread",
         "star" => "star",
@@ -785,12 +846,20 @@ fn acting<'a>(
         _ => return None,
     };
     // Local mail has no archive or spam, so a selection that includes some
-    // moves only the rest.
+    // moves only the rest. Nor does Trash take what is there already.
     let needs_roles = matches!(action, "archive" | "spam");
     let operations = rows
         .into_iter()
         .filter(|row| !(needs_roles && Some(row.account_id) == local))
-        .map(|row| (row, mail_work::Operation::Action(action.to_owned())))
+        .filter(|row| !(action == "trash" && row.in_trash == InTrash::All))
+        // And Archive takes only what it has something to do with.
+        .filter_map(|row| {
+            let operation = match action {
+                "archive" => mail_work::Operation::Archive(row.archives?),
+                action => mail_work::Operation::Action(action.to_owned()),
+            };
+            Some((row, operation))
+        })
         .collect();
     let question = Question {
         action,
@@ -1052,6 +1121,68 @@ mod tests {
         let whole = selected(&[row(1), kept]);
         let (question, _) = acting(whole.rows().collect(), "toggle_read", None).unwrap();
         assert_eq!(question.action, "mark_unread");
+    }
+
+    #[test]
+    fn a_selection_is_archived_where_any_of_it_can_be() {
+        use crate::mail::ArchiveList;
+        let sent = |id| MailMessage {
+            archive_list: ArchiveList::InboxPart,
+            ..row(id)
+        };
+        let mut kept = row(4);
+        kept.rights.archive = false;
+        let on_device = MailMessage {
+            archive_list: ArchiveList::Folder(7),
+            archivable: flectar_mail_core::models::Archivable::Never,
+            ..row(5)
+        };
+        let rows = [sent(1), row(2), sent(3), kept, on_device];
+        let checked = |ids: &[i32]| ids.iter().copied().collect::<HashSet<_>>();
+        let by_hand = WholeList::default();
+        let archives = |ids: &[i32]| by_hand.archives(&rows, &checked(ids));
+        assert_eq!(archives(&[1, 3, 5]), (false, false));
+        assert_eq!(archives(&[1, 2]), (true, true));
+        // Something is there to archive, but its folder keeps it.
+        assert_eq!(archives(&[1, 4]), (true, false));
+
+        // The same once the whole list is read, and the rest is left alone.
+        let whole = selected(&rows);
+        assert_eq!(whole.archives(&[], &HashSet::new()), (true, true));
+        let whole_sent = selected(&rows[..1]);
+        assert_eq!(whole_sent.archives(&[], &HashSet::new()), (false, false));
+        let (_, operations) = acting(whole.rows().collect(), "archive", None).unwrap();
+        let ids = operations.iter().map(|(row, _)| row.id);
+        assert_eq!(ids.collect::<Vec<_>>(), [2, 4]);
+    }
+
+    #[test]
+    fn a_selection_is_deleted_for_good_once_all_of_it_is_in_trash() {
+        let thrown_away = |id| MailMessage {
+            in_trash: InTrash::All,
+            ..row(id)
+        };
+        let rows = [thrown_away(1), row(2), thrown_away(3)];
+        let checked = |ids: &[i32]| ids.iter().copied().collect::<HashSet<_>>();
+        let by_hand = WholeList::default();
+        assert!(by_hand.deletes_for_good(&rows, &checked(&[1, 3])));
+        assert!(!by_hand.deletes_for_good(&rows, &checked(&[1, 2])));
+        assert!(!by_hand.deletes_for_good(&rows, &checked(&[])));
+
+        // Row 1 is the only one loaded, so the button deletes for good until
+        // the rest is read. Then what isn't in Trash goes there.
+        let mut whole = selected(&rows);
+        let acts = |whole: &WholeList, action| {
+            let (question, operations) = acting(whole.rows().collect(), action, None).unwrap();
+            let rows = operations.iter().map(|(row, _)| row.id);
+            (question.action, rows.collect::<Vec<_>>())
+        };
+        assert!(!whole.deletes_for_good(&rows[..1], &checked(&[1])));
+        assert_eq!(acts(&whole, "delete_permanently"), ("trash", vec![2]));
+        assert_eq!(acts(&whole, "trash"), ("trash", vec![2]));
+        whole.except.insert(2);
+        assert!(whole.deletes_for_good(&rows[..1], &checked(&[1])));
+        assert_eq!(acts(&whole, "trash"), ("delete_permanently", vec![1, 3]));
     }
 
     /// Mail that its folder keeps.

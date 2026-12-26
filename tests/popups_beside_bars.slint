@@ -1,0 +1,57 @@
+// The page that popups_beside_bars.rs opens in one look after the other.
+import { DateField } from "../ui/components/date-field.slint";
+import { DateGridDay, DateTimeFields } from "../ui/components/date-time-fields.slint";
+import { PopupMenu, PopupMenuSpace } from "../ui/components/popup-menu.slint";
+import { Select } from "../ui/components/select.slint";
+import { TimeField } from "../ui/components/time-field.slint";
+export { DateGridDay, DateTimeFields, PopupMenuSpace }
+
+// A phone's page with a menu, and with fields that open lists.
+export component Page inherits Window {
+    in property <[string]> entries;
+    in-out property <string> chosen;
+    // Where the fields are.
+    in property <length> field-y;
+
+    public function open-below(x: length, y: length) {
+        menu.open-below(x, y, 44px, 44px, false);
+    }
+
+    public function open-at(x: length, y: length) {
+        menu.open-at(x, y, false);
+    }
+
+    public function close-menu() {
+        menu.close();
+    }
+
+    Select {
+        x: 60px;
+        y: root.field-y;
+        width: 90px;
+        compact: true;
+        model: root.entries;
+        accessible-label: "Repeats";
+    }
+    TimeField {
+        x: 160px;
+        y: root.field-y;
+        width: 90px;
+        compact: true;
+        list-label: "Choose a time";
+    }
+    DateField {
+        x: 260px;
+        y: root.field-y;
+        width: 90px;
+        compact: true;
+        picker-label: "Choose a date";
+    }
+
+    menu := PopupMenu {
+        compact: true;
+        label: "Message";
+        model-titles: root.entries;
+        activated(id, index) => { root.chosen = root.entries[index]; }
+    }
+}

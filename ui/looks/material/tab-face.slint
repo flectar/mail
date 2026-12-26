@@ -1,6 +1,7 @@
 import { MotionSettings } from "../../design-system.slint";
 import { TypeScale } from "../../typography.slint";
 import { M3 } from "m3.slint";
+import { Ripple } from "ripple.slint";
 
 // What one tab of a Tabs looks like in the Material look
 // (docs/design-system.md, Looks): Material 3's primary tab, its label in
@@ -20,16 +21,20 @@ export component TabFace inherits Rectangle {
     in property <bool> stacked;
     // The row switches a view.
     in property <bool> view-switch;
+    // The row is as tall as a finger needs. This look draws it as any other.
+    in property <bool> touch;
     in property <bool> hovered;
     in property <bool> pressed;
+    // Where the pointer last went down.
+    in property <length> press-x;
+    in property <length> press-y;
     in property <bool> focus-visible;
 
     // The size of the whole label.
     out property <length> content-width: label.preferred-width;
     out property <length> content-height: label.preferred-height;
 
-    private property <bool> held: root.pressed || root.focus-visible;
-    private property <bool> stirred: root.hovered || root.held;
+    private property <bool> stirred: root.hovered || root.pressed || root.focus-visible;
     private property <bool> segment: root.view-switch && !root.stacked;
     // What is chosen stands on the secondary container.
     private property <bool> filled: root.current && (root.stacked || root.segment);
@@ -38,9 +43,18 @@ export component TabFace inherits Rectangle {
     // at extra large, for a label that wraps.
     border-radius: root.stacked ? min(self.height / 2, M3.corner-extra-large) : 0px;
     background: root.filled
-        ? M3.with-layer(M3.secondary-container, M3.on-secondary-container, root.hovered, root.held)
-        : M3.layer(root.current && !root.segment ? M3.primary : M3.on-surface, root.hovered, root.held);
+        ? M3.with-layer(M3.secondary-container, M3.on-secondary-container, root.hovered, root.focus-visible)
+        : M3.layer(root.current && !root.segment ? M3.primary : M3.on-surface, root.hovered, root.focus-visible);
     animate background { duration: 100ms; enabled: MotionSettings.enabled; }
+
+    Ripple {
+        border-radius: root.border-radius;
+        ink: root.filled ? M3.on-secondary-container
+            : root.current && !root.segment ? M3.primary : M3.on-surface;
+        pressed: root.pressed;
+        press-x: root.press-x;
+        press-y: root.press-y;
+    }
 
     label := Text {
         x: root.padding-x;
@@ -101,6 +115,8 @@ export component TabFace inherits Rectangle {
 export component TabTrackFace inherits Rectangle {
     // The row switches a view.
     in property <bool> view-switch;
+    // The row is as tall as a finger needs. This look draws it as any other.
+    in property <bool> touch;
     // The room the track leaves around its tabs, the room each tab leaves
     // each side of its label, and the weight of the labels, for whoever
     // measures them.

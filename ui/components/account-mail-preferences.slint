@@ -5,6 +5,8 @@ import { Button } from "button.slint";
 import { LineEdit, TextEdit } from "controls.slint";
 import { SettingsPickerRow, SettingsSelectRow, SettingsSwitchRow } from "settings-components.slint";
 import { SearchChoice } from "search-picker.slint";
+import { InputShield } from "input-shield.slint";
+import { WindowChrome, WindowDragArea } from "../window-chrome.slint";
 import { Icons } from "../look.slint";
 
 export struct SignatureChoice { id: string, name: string, text: string }
@@ -53,8 +55,12 @@ export global AccountMailPreferences {
     // "any": the server judges at send time; "wildcard": only addresses inside
     // a server *@domain identity; "never": the provider is authoritative.
     in-out property <string> sender-identity-policy: "never";
+    // The provider is Gmail, whose settings add addresses to send from.
+    in-out property <bool> gmail-sender-identities: false;
     in-out property <string> sender-form-email;
     in-out property <string> sender-form-name;
+    // Shown under the name, or "" while nothing is wrong with it.
+    in-out property <string> sender-form-name-error;
     in-out property <string> sender-form-reply-to;
     in-out property <bool> sender-form-editing: false;
     // The address's own copies (#252). An address the provider gives keeps
@@ -62,6 +68,11 @@ export global AccountMailPreferences {
     in-out property <string> sender-form-cc;
     in-out property <string> sender-form-bcc;
     in-out property <bool> sender-form-provider: false;
+    // The form edits the sign-in address (#1219): the name mail from it goes
+    // out with, and its copies. An empty name uses `sender-form-default-name`,
+    // the name the provider gives it, if any.
+    in-out property <bool> sender-form-sign-in: false;
+    in-out property <string> sender-form-default-name;
     // The copies every message written from the account starts with.
     in-out property <string> copies-cc;
     in-out property <string> copies-bcc;
@@ -316,7 +327,7 @@ export component AccountMailSection inherits VerticalLayout {
                 for identity in AccountMailPreferences.sender-identity-rows : VerticalLayout {
                     spacing: 4px;
                     Text { min-height: self.preferred-height; vertical-stretch: 0; text: identity.name != "" ? identity.name + "  <" + identity.email + ">" : identity.email; color: root.title-color; font-weight: 600; overflow: elide; }
-                    Text { min-height: self.preferred-height; vertical-stretch: 0; text: root.identity-detail(identity); color: identity.delivery == "rejected" ? AppTheme.destructive : root.description-color; font-size: TypeScale.caption; wrap: word-wrap; }
+                    Text { min-height: self.preferred-height; vertical-stretch: 0; text: root.identity-detail(identity); color: identity.delivery == "rejected" ? AppTheme.destructive-text : root.description-color; font-size: TypeScale.caption; wrap: word-wrap; }
                     if root.identity-copies(identity) != "" : Text { min-height: self.preferred-height; vertical-stretch: 0; text: root.identity-copies(identity); color: root.description-color; font-size: TypeScale.caption; wrap: word-wrap; }
                     if !identity.wildcard : HorizontalLayout {
                         spacing: 8px;
@@ -333,8 +344,8 @@ export component AccountMailSection inherits VerticalLayout {
                     min-height: self.preferred-height; vertical-stretch: 0; color: root.description-color; font-size: TypeScale.caption; wrap: word-wrap;
                     text: @tr("No matching addresses");
                 }
-                if AccountMailPreferences.sender-identity-policy == "never" && !AccountMailPreferences.sender-form-provider : Text { min-height: self.preferred-height; vertical-stretch: 0; text: @tr("Gmail decides which addresses you can send from. Add an address in Gmail settings under Accounts › Send mail as, then refresh sender identities."); color: root.description-color; font-size: TypeScale.caption; wrap: word-wrap; }
-                if AccountMailPreferences.sender-identity-policy != "never" || AccountMailPreferences.sender-form-provider : VerticalLayout {
+                if AccountMailPreferences.gmail-sender-identities && !AccountMailPreferences.sender-form-provider && !AccountMailPreferences.sender-form-sign-in : Text { min-height: self.preferred-height; vertical-stretch: 0; text: @tr("Gmail decides which addresses you can send from. Add an address in Gmail settings under Accounts › Send mail as, then refresh sender identities."); color: root.description-color; font-size: TypeScale.caption; wrap: word-wrap; }
+                if AccountMailPreferences.sender-identity-policy != "never" || AccountMailPreferences.sender-form-provider || AccountMailPreferences.sender-form-sign-in : VerticalLayout {
                     spacing: 8px;
                     Text {
                         min-height: self.preferred-height; vertical-stretch: 0; color: root.title-color; font-weight: 600; wrap: word-wrap;
@@ -343,15 +354,37 @@ export component AccountMailSection inherits VerticalLayout {
                     }
                     Text {
                         min-height: self.preferred-height; vertical-stretch: 0; color: root.description-color; font-size: TypeScale.caption; wrap: word-wrap;
-                        text: AccountMailPreferences.sender-form-provider
+                        text: AccountMailPreferences.sender-form-sign-in
+                            ? (AccountMailPreferences.sender-form-default-name != ""
+                                ? @tr("Recipients see this name next to your sign-in address. Leave it empty to use “{}”.", AccountMailPreferences.sender-form-default-name)
+                                : @tr("Recipients see this name next to your sign-in address. Leave it empty to send with the address alone."))
+                            : AccountMailPreferences.sender-form-provider
                             ? @tr("Your provider sets this address's name and reply-to address. Mail you write from it starts with these copies too.")
                             : AccountMailPreferences.sender-identity-policy == "wildcard"
                             ? @tr("Your server lets you send from any address at the domains shown as wildcards. Add the addresses you want to choose from.")
                             : @tr("Add an alias or another address your mail server lets you send from. The server decides when you send; Flectar Mail shows whether it accepted the last message.");
                     }
                     if !AccountMailPreferences.sender-form-provider : LineEdit { text <=> AccountMailPreferences.sender-form-email; input-label: @tr("Email address"); placeholder-text: @tr("alias@example.com"); read-only: AccountMailPreferences.sender-form-editing; enabled: !AccountMailPreferences.busy; }
-                    if !AccountMailPreferences.sender-form-provider : LineEdit { text <=> AccountMailPreferences.sender-form-name; input-label: @tr("Sender name"); placeholder-text: @tr("Name shown to recipients (optional)"); enabled: !AccountMailPreferences.busy; }
-                    if !AccountMailPreferences.sender-form-provider : LineEdit { text <=> AccountMailPreferences.sender-form-reply-to; input-label: @tr("Reply-to address"); placeholder-text: @tr("Where replies should go (optional)"); enabled: !AccountMailPreferences.busy; }
+                    if !AccountMailPreferences.sender-form-provider : LineEdit {
+                        text <=> AccountMailPreferences.sender-form-name;
+                        input-label: @tr("Sender name");
+                        // The sign-in address shows the name it goes out with when this is empty.
+                        placeholder-text: AccountMailPreferences.sender-form-sign-in && AccountMailPreferences.sender-form-default-name != ""
+                            ? AccountMailPreferences.sender-form-default-name : @tr("Name shown to recipients (optional)");
+                        enabled: !AccountMailPreferences.busy;
+                        invalid: AccountMailPreferences.sender-form-name-error != "";
+                        input-description: AccountMailPreferences.sender-form-name-error;
+                        edited => { AccountMailPreferences.sender-form-name-error = ""; }
+                    }
+                    if !AccountMailPreferences.sender-form-provider && AccountMailPreferences.sender-form-name-error != "" : Text {
+                        min-height: self.preferred-height; vertical-stretch: 0;
+                        text: AccountMailPreferences.sender-form-name-error;
+                        color: AppTheme.destructive-text;
+                        font-size: TypeScale.caption;
+                        wrap: word-wrap;
+                        accessible-live-region: polite;
+                    }
+                    if !AccountMailPreferences.sender-form-provider && !AccountMailPreferences.sender-form-sign-in : LineEdit { text <=> AccountMailPreferences.sender-form-reply-to; input-label: @tr("Reply-to address"); placeholder-text: @tr("Where replies should go (optional)"); enabled: !AccountMailPreferences.busy; }
                     CopiesFields { cc <=> AccountMailPreferences.sender-form-cc; bcc <=> AccountMailPreferences.sender-form-bcc; enabled: !AccountMailPreferences.busy; }
                     HorizontalLayout {
                         spacing: 8px;
@@ -383,7 +416,7 @@ export component AccountMailSection inherits VerticalLayout {
             compact: root.compact;
             SettingsSelectRow {
                 compact: root.compact; title: @tr("Signature"); description: @tr("Saved separately for each account.");
-                choices: AccountMailPreferences.signature-names; selected-index: AccountMailPreferences.editing-index;
+                choices: AccountMailPreferences.signature-names; selected-index <=> AccountMailPreferences.editing-index;
                 title-color: root.title-color; description-color: root.description-color;
                 selected(index, value) => { AccountMailPreferences.edit-signature(index); }
             }
@@ -596,7 +629,7 @@ export component AccountMailSection inherits VerticalLayout {
                 spacing: 10px;
                 Text { min-height: self.preferred-height; vertical-stretch: 0; text: @tr("Verified recipient keys"); color: root.title-color; font-weight: 600; }
                 Text { min-height: self.preferred-height; vertical-stretch: 0; text: @tr("Compare fingerprints with recipients through a separate trusted channel, then enter one email=fingerprint per line. Importing a key alone does not verify it."); color: root.description-color; font-size: TypeScale.caption; wrap: word-wrap; }
-                TextEdit { height: 130px; text <=> AccountMailPreferences.recipient-keys; placeholder-text: @tr("person@example.org=FULL_FINGERPRINT"); enabled: !AccountMailPreferences.busy; }
+                TextEdit { height: 130px; text <=> AccountMailPreferences.recipient-keys; input-label: @tr("Verified recipient keys"); placeholder-text: @tr("person@example.org=FULL_FINGERPRINT"); enabled: !AccountMailPreferences.busy; }
                 ActionButton { compact: root.compact; text: @tr("Save OpenPGP settings"); primary: true; enabled: !AccountMailPreferences.busy; clicked => { AccountMailPreferences.save-security(); } }
                 if !root.compact : HorizontalLayout {
                     spacing: 8px;
@@ -630,11 +663,13 @@ export component AccountMailSection inherits VerticalLayout {
 export component OpenPgpReader inherits Rectangle {
     visible: AccountMailPreferences.reader-open;
     background: AppTheme.surface;
+    InputShield { }
+    if WindowChrome.controls-visible : WindowDragArea { y: 0px; width: parent.width; height: WindowChrome.band-height; }
     VerticalBox {
         padding: 24px; spacing: 12px;
         Text { min-height: self.preferred-height; vertical-stretch: 0; text: @tr("OpenPGP message"); color: AppTheme.heading; font-size: TypeScale.subtitle; font-weight: 700; }
         Text { min-height: self.preferred-height; vertical-stretch: 0; text: AccountMailPreferences.reader-status; color: AppTheme.secondary; wrap: word-wrap; }
-        TextEdit { vertical-stretch: 1; read-only: true; flat: true; text: AccountMailPreferences.reader-text; }
+        TextEdit { vertical-stretch: 1; read-only: true; flat: true; input-label: @tr("OpenPGP message"); text: AccountMailPreferences.reader-text; }
         Text { min-height: self.preferred-height; vertical-stretch: 0; text: @tr("Decrypted content is shown as text, without remote content. It is not added to search or saved to the mail database."); color: AppTheme.secondary; wrap: word-wrap; }
         Button { text: @tr("Export decrypted message"); enabled: AccountMailPreferences.reader-text != ""; clicked => { AccountMailPreferences.export-message(); } }
         Button { text: @tr("Close"); clicked => { AccountMailPreferences.close-reader(); AccountMailPreferences.reader-open = false; AccountMailPreferences.reader-text = ""; AccountMailPreferences.reader-status = ""; } }

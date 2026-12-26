@@ -15,7 +15,7 @@ fn prepared(html: &str, appearance: EmailAppearance) -> PreparedEmail {
     prepare_email_html_at(
         &ScannedHtml::new(html),
         None,
-        cpu_layout_size(520, 900, 1.0, 1.0),
+        initial_layout_size(),
         appearance,
     )
     .unwrap()

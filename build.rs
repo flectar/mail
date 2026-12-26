@@ -2,6 +2,7 @@ use cfg_aliases::cfg_aliases;
 
 fn main() {
     generate_notification_words();
+    name_build_commit();
     // Shared code selects behaviour by capability, never by naming a mobile
     // operating system. A new platform joins these groups here (and in the
     // core's build.rs) instead of editing call sites. See platform/README.md.
@@ -30,9 +31,19 @@ fn main() {
         // The build's look shows the system's own symbols as its icons:
         // the Apple-style look, on Apple's systems.
         system_symbols: { all(feature = "look-apple", any(target_os = "macos", target_os = "ios")) },
-        // The build's look stands on a material the system draws behind the
-        // window: the Windows-style look, on Windows.
+        // The build's look has AppKit's sidebar, menus, alerts, colors and
+        // scroll bars: the Apple-style look, on macOS.
+        appkit_look: { all(feature = "look-apple", target_os = "macos") },
+        // The build's look has UIKit's menus, alerts and colors: the
+        // Apple-style look, on iOS.
+        uikit_look: { all(feature = "look-apple", target_os = "ios") },
+        // The build's look has the system's accent and stands on a material
+        // the system draws behind the window: the Windows-style look, on
+        // Windows.
         system_material: { all(feature = "look-windows", target_os = "windows") },
+        // The build's look draws with the colors the system makes from the
+        // user's wallpaper: the Material look, on Android.
+        wallpaper_colors: { all(feature = "look-material", target_os = "android") },
         // The build's look is Flectar Mail's own, ui/looks/flectar: no
         // feature names another.
         look_flectar: {
@@ -161,6 +172,19 @@ fn main() {
     for dependency in tray_dependencies {
         println!("cargo:rerun-if-changed={}", dependency.display());
     }
+    // The words of the Mac's menu bar are a unit of their own for the same
+    // reason (src/menu_bar.rs).
+    if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("macos") {
+        slint_build::compile_with_output_path(
+            manifest_dir.join("ui/menu-bar.slint"),
+            out_dir.join("menu_bar.rs"),
+            config
+                .clone()
+                .with_bundled_translations(manifest_dir.join("lang")),
+        )
+        .expect("failed to compile the menu bar's words");
+        println!("cargo:rerun-if-changed=ui/menu-bar.slint");
+    }
 
     // The UI reaches the look it is drawn with, a folder in ui/looks, as the
     // `look` library (docs/design-system.md, Looks). slint-project.json names
@@ -176,6 +200,50 @@ fn main() {
     };
     slint_build::compile_with_config("slint-project.json", config)
         .expect("failed to compile Slint UI");
+}
+
+/// The commit this build was made from, for Settings → About, so a tester can
+/// tell which build is running. `FLECTAR_MAIL_COMMIT` names it, or git does for
+/// a release build. It stays empty in a source archive and in a debug build,
+/// which would otherwise compile the app again after every commit.
+fn name_build_commit() {
+    println!("cargo:rerun-if-env-changed=FLECTAR_MAIL_COMMIT");
+    let release = std::env::var("PROFILE").as_deref() == Ok("release");
+    let commit = std::env::var("FLECTAR_MAIL_COMMIT")
+        .ok()
+        // A workflow without one gives an empty value.
+        .filter(|commit| !commit.trim().is_empty())
+        .or_else(|| release.then(checked_out_commit).flatten())
+        .unwrap_or_default();
+    // Cut here, as the length git shortens to depends on what else a clone holds.
+    let commit: String = commit.trim().chars().take(8).collect();
+    println!("cargo:rustc-env=FLECTAR_MAIL_COMMIT={commit}");
+}
+
+/// The commit checked out here, or None without git or its repository.
+fn checked_out_commit() -> Option<String> {
+    // A source archive can lie in a repository of something else, such as a
+    // package's, whose commit isn't this one's. In a worktree this is a file.
+    if !std::path::Path::new(".git").exists() {
+        return None;
+    }
+    // A checkout changes HEAD, and its log gets a line for each commit too.
+    // Cargo runs this again at every build for a path that doesn't exist.
+    for path in ["HEAD", "logs/HEAD"] {
+        if let Some(path) = git(&["rev-parse", "--git-path", path])
+            && std::path::Path::new(&path).exists()
+        {
+            println!("cargo:rerun-if-changed={path}");
+        }
+    }
+    git(&["rev-parse", "HEAD"])
+}
+
+/// What git prints for `args` in this repository, or None if it fails.
+fn git(args: &[&str]) -> Option<String> {
+    let output = std::process::Command::new("git").args(args).output().ok()?;
+    let text = String::from_utf8(output.stdout).ok()?;
+    output.status.success().then(|| text.trim().to_owned())
 }
 
 /// The look this build is drawn with, when it isn't Flectar Mail's own. A

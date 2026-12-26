@@ -30,6 +30,7 @@ use winit::event_loop::ActiveEventLoop;
 
 #[cfg(not(target_arch = "wasm32"))]
 mod clipboard;
+mod composed_space;
 mod drag_resize_window;
 mod winit_compat;
 mod winitwindowadapter;
@@ -38,11 +39,17 @@ pub(crate) mod event_loop;
 mod frame_throttle;
 #[cfg(target_os = "ios")]
 mod ios;
+#[cfg(xdg_desktop_settings)]
+mod kde_settings;
 #[cfg(target_os = "macos")]
 mod macos;
 #[cfg(target_os = "macos")]
+mod macos_click;
+#[cfg(target_os = "macos")]
 mod macos_ime;
 mod touch_finger_id;
+#[cfg(any(target_os = "windows", xdg_desktop_settings))]
+mod wheel_step;
 #[cfg(target_os = "windows")]
 mod windows_clipboard;
 #[cfg(target_os = "windows")]
@@ -90,7 +97,10 @@ mod renderer {
         // Got WindowEvent::Occluded
         fn occluded(&self, _: bool) {}
 
-        #[cfg(target_os = "windows")]
+        #[cfg(any(
+            target_os = "windows",
+            all(target_os = "macos", feature = "renderer-software-transparency")
+        ))]
         fn presentation_may_use_transparency(&self) -> bool {
             false
         }
@@ -455,8 +465,6 @@ fn dispatch_mouse_move(window: &Weak<WinitWindowAdapter>, position: LogicalPoint
 
 pub(crate) struct SharedBackendData {
     context: OnceCell<i_slint_core::SlintContextWeak>,
-    #[cfg(all(muda, target_os = "macos"))]
-    default_menu_bar: muda::DefaultMenuBar,
     /// Allow fallback if the desired renderer is not found
     allow_fallback: bool,
     renderer_name: Option<String>,
@@ -575,8 +583,6 @@ impl SharedBackendData {
         );
         Ok(Self {
             context: Default::default(),
-            #[cfg(all(muda, target_os = "macos"))]
-            default_menu_bar: Default::default(),
             allow_fallback,
             renderer_name,
             requested_graphics_api,
@@ -1289,10 +1295,16 @@ pub trait WinitWindowAccessor: private::WinitWindowAccessorSealed {
     /// what is behind the window shows through the pixels that aren't opaque. A window whose
     /// ground is a material the system draws behind it, such as Mica, needs that. The software
     /// renderer presents this way for a window whose background wasn't opaque when it was made.
+    /// On macOS it says whether the renderer can: frames there keep their alpha for as long as
+    /// the background isn't opaque, over the window's own ground, which stays opaque. That is
+    /// how a view of the system's in the window shows, such as a sidebar's material.
     ///
     /// Returns false if this window [isn't backed by winit](Self::has_winit_window),
     /// or has no winit window yet because it was never shown.
-    #[cfg(all(target_os = "windows", feature = "renderer-software-transparency"))]
+    #[cfg(all(
+        any(target_os = "windows", target_os = "macos"),
+        feature = "renderer-software-transparency"
+    ))]
     fn presentation_may_use_transparency(&self) -> bool;
 }
 
@@ -1370,7 +1382,10 @@ impl WinitWindowAccessor for i_slint_core::api::Window {
         }
     }
 
-    #[cfg(all(target_os = "windows", feature = "renderer-software-transparency"))]
+    #[cfg(all(
+        any(target_os = "windows", target_os = "macos"),
+        feature = "renderer-software-transparency"
+    ))]
     fn presentation_may_use_transparency(&self) -> bool {
         i_slint_core::window::WindowInner::from_pub(self)
             .window_adapter()

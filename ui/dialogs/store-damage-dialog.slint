@@ -1,12 +1,14 @@
-import { HorizontalBox, ScrollView, VerticalBox } from "std-widgets.slint";
+import { HorizontalBox, VerticalBox } from "std-widgets.slint";
+import { ScrollView } from "../scroll-view.slint";
 import { ActivitySpinner } from "../components/activity-spinner.slint";
 import { Button } from "../components/button.slint";
 import { ConfirmationDialog } from "../components/confirmation-dialog.slint";
+import { InputShield } from "../components/input-shield.slint";
 import { AppTheme, LayoutMetrics } from "../design-system.slint";
 import { StartOverKept, StoreDamage } from "../store-damage.slint";
 import { TypeScale } from "../typography.slint";
 import { WindowChrome } from "../window-chrome.slint";
-import { Icons } from "../look.slint";
+import { DialogSurface, FormTitle, Icons } from "../look.slint";
 
 // The dialog while a repair runs and once it is done. Neither asks
 // anything, so there is no row of buttons to choose from: a running repair
@@ -32,22 +34,15 @@ component RepairProgress inherits Rectangle {
     init => { panel-focus.focus(); }
 
     // Consume pointer input over the entire scrim.
-    TouchArea { }
+    InputShield { }
 
-    panel := Rectangle {
+    panel := DialogSurface {
         x: (parent.width - self.width) / 2;
         y: (parent.height - self.height) / 2;
         width: min(460px, parent.width - 32px);
         // No taller than the window has room for: what it was given to show
         // scrolls then, and Close stays in reach.
         height: min(parent.height - 32px, max(root.done ? 204px : 172px, panel-content.preferred-height));
-        border-radius: LayoutMetrics.corner-base * 1.2;
-        border-width: 1px;
-        border-color: AppTheme.border;
-        background: AppTheme.surface;
-        drop-shadow-blur: 24px;
-        drop-shadow-offset-y: 8px;
-        drop-shadow-color: #00000055;
 
         panel-focus := FocusScope {
             key-pressed(event) => {
@@ -76,7 +71,7 @@ component RepairProgress inherits Rectangle {
                         if root.done : Image { x: 11px; y: 11px; width: 20px; height: 20px; source: Icons.check; colorize: AppTheme.accent; image-fit: contain; accessible-role: none; }
                         if !root.done : ActivitySpinner { x: 12px; y: 12px; width: 18px; height: 18px; color: AppTheme.accent; }
                     }
-                    panel-title := Text { text: root.title; color: AppTheme.title; font-size: TypeScale.heading; font-weight: 700; vertical-alignment: center; wrap: word-wrap; }
+                    panel-title := FormTitle { text: root.title; color: AppTheme.title; vertical-alignment: center; wrap: word-wrap; }
                 }
 
                 Text { min-height: 42px; text: root.description; color: AppTheme.body; font-size: TypeScale.secondary; wrap: word-wrap; vertical-alignment: center; }
@@ -124,7 +119,6 @@ export component StartOverQuestion inherits ConfirmationDialog {
     confirm-label: root.how == "quit" ? @tr("Quit and start over") : @tr("Start over");
     destructive: true;
     icon: Icons.alert;
-    surface: AppTheme.surface;
     dialog-border-color: AppTheme.border;
     title-color: AppTheme.title;
     body-color: AppTheme.body;
@@ -363,7 +357,6 @@ export component StoreDamageDialog inherits Rectangle {
             confirm-label: root.offers-repair ? @tr("Repair") : root.offers-start-over ? @tr("Start over") : root.copy-label;
             destructive: false;
             icon: Icons.alert;
-            surface: AppTheme.surface;
             dialog-border-color: AppTheme.border;
             title-color: AppTheme.title;
             body-color: AppTheme.body;

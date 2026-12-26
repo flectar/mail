@@ -15,7 +15,8 @@
 
 use crate::error::{CoreError, LimitKind};
 use crate::models::{AccountSettings, CheckInterval, now_ms};
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 use std::time::Duration;
 use tokio::sync::{OwnedSemaphorePermit, Semaphore};
@@ -25,6 +26,14 @@ use tokio::time::Instant;
 const FAILURE_FIRST: Duration = Duration::from_secs(1);
 /// The longest wait after such failures.
 const FAILURE_MOST: Duration = Duration::from_secs(5 * 60);
+/// How soon after a failed try something that wants the server, such as a
+/// queued change or a check someone asks for, may have the next one.
+pub(crate) const SOONEST: Duration = Duration::from_secs(5);
+/// The longest wait before mail that couldn't reach its server is sent again.
+const SEND_MOST: Duration = Duration::from_secs(30);
+/// A message whose last try is longer ago than this starts over with the
+/// first wait, as after a night's sleep. Longer than a try and its wait take.
+const SEND_FORGOTTEN_MS: i64 = 10 * 60 * 1000;
 /// The first wait when a server asked to wait without saying how long.
 const LIMIT_FIRST: Duration = Duration::from_secs(60);
 /// The longest wait for a server that keeps asking to wait.
@@ -137,6 +146,62 @@ impl Backoff {
     }
 }
 
+/// When a worker tries again after its server failed it. The waits grow as
+/// [`Backoff`]'s do. What wants the server meanwhile brings the next try
+/// forward, to [`SOONEST`] after the last at best, and such a try leaves the
+/// waits as they were: they grow with the time the server is away, not with
+/// how much there is to do. Only reaching the server starts them over.
+#[derive(Debug, Default)]
+pub(crate) struct Retry {
+    backoff: Backoff,
+    last: Option<FailedTry>,
+}
+
+#[derive(Debug, Clone, Copy)]
+struct FailedTry {
+    at: Instant,
+    /// When the next try is due, if nothing asks for one sooner.
+    due: Instant,
+    /// The server asked to wait.
+    limited: bool,
+}
+
+impl Retry {
+    /// The worker reached its server: the next failure starts over.
+    pub fn reset(&mut self) {
+        *self = Self::default();
+    }
+
+    /// A try failed with `error`. Returns when the next is due.
+    pub fn failed(&mut self, error: &CoreError) -> Instant {
+        self.failed_with(error, rand::random::<f64>())
+    }
+
+    /// As [`Retry::failed`], with `random` in `[0, 1)` choosing the spread.
+    fn failed_with(&mut self, error: &CoreError, random: f64) -> Instant {
+        let at = Instant::now();
+        let limited = matches!(error, CoreError::RateLimited { .. });
+        let due = match self.last {
+            // This try came before its time, so the wait it cut short goes on.
+            Some(last) if last.due > at && last.limited == limited => last.due.max(at + SOONEST),
+            _ => at + self.backoff.after_with(error, random).duration,
+        };
+        self.last = Some(FailedTry { at, due, limited });
+        due
+    }
+
+    /// Something wants the server before the next try, `planned` for then.
+    /// Returns when to try instead, which is now unless the last try failed
+    /// a moment ago.
+    pub fn sooner(&self, planned: Instant) -> Instant {
+        let now = Instant::now();
+        match self.last {
+            Some(last) => planned.min(now.max(last.at + SOONEST)),
+            None => now,
+        }
+    }
+}
+
 /// `first`, doubled `times` times, at most `most`.
 pub(crate) fn doubled(first: Duration, most: Duration, times: u32) -> Duration {
     first
@@ -239,6 +304,17 @@ pub struct Pace {
     accounts: Mutex<HashMap<i64, Arc<AccountPace>>>,
     /// When the last account started, and how many started with it.
     starts: Mutex<Option<(Instant, usize)>>,
+    /// How many accounts download message bodies ahead right now.
+    body_downloads: Arc<AtomicUsize>,
+}
+
+/// An account downloads message bodies ahead while this is held.
+pub(crate) struct BodyDownload(Arc<AtomicUsize>);
+
+impl Drop for BodyDownload {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::Relaxed);
+    }
 }
 
 impl std::fmt::Debug for Pace {
@@ -253,6 +329,17 @@ impl Pace {
             .entry(account_id)
             .or_insert_with(|| Arc::new(AccountPace::new()))
             .clone()
+    }
+
+    /// An account starts to download message bodies ahead.
+    pub(crate) fn start_body_download(&self) -> BodyDownload {
+        self.body_downloads.fetch_add(1, Ordering::Relaxed);
+        BodyDownload(Arc::clone(&self.body_downloads))
+    }
+
+    /// Whether an account downloads message bodies ahead right now.
+    pub(crate) fn bodies_download(&self) -> bool {
+        self.body_downloads.load(Ordering::Relaxed) > 0
     }
 
     /// The account was removed, or now uses another server.
@@ -288,6 +375,12 @@ struct PaceState {
     /// How waits grow while the server keeps asking to wait.
     limits: Backoff,
     pause: Option<Pause>,
+    /// Messages whose last try reached no server, by action: how many tries
+    /// in a row, and when the last one was by the wall clock, which goes on
+    /// while the device sleeps.
+    unsent: HashMap<i64, (u32, i64)>,
+    /// Messages someone wanted back while a try was under way.
+    wanted_back: HashSet<i64>,
     /// Connections allowed for background work, and permits to retire when
     /// they come back.
     bulk_allowed: usize,
@@ -309,6 +402,8 @@ impl AccountPace {
             state: Mutex::new(PaceState {
                 limits: Backoff::default(),
                 pause: None,
+                unsent: HashMap::new(),
+                wanted_back: HashSet::new(),
                 bulk_allowed: BULK_CONNECTIONS,
                 bulk_owed: 0,
                 start: None,
@@ -380,6 +475,52 @@ impl AccountPace {
             state.pause = None;
         }
         state.pause.clone()
+    }
+
+    /// The message of `action` couldn't reach the server it goes out through:
+    /// how long it waits before it's sent again. Short at first, as the
+    /// network is often back a moment after a device wakes, then longer each
+    /// time.
+    pub(crate) fn send_unreached(&self, action: i64) -> Duration {
+        self.send_unreached_with(action, now_ms(), rand::random::<f64>())
+    }
+
+    pub(crate) fn send_unreached_with(&self, action: i64, now: i64, random: f64) -> Duration {
+        let mut state = lock(&self.state);
+        state
+            .unsent
+            .retain(|_, (_, last)| (0..SEND_FORGOTTEN_MS).contains(&(now - *last)));
+        let (tries, last) = state.unsent.entry(action).or_insert((0, now));
+        let wait = doubled(FAILURE_FIRST, SEND_MOST, *tries);
+        *tries = tries.saturating_add(1);
+        *last = now;
+        // The longest wait doesn't vary, so it's never a shorter one.
+        if wait == SEND_MOST {
+            wait
+        } else {
+            spread(wait, random)
+        }
+    }
+
+    /// The message of `action` reached the server it goes out through,
+    /// whatever came of it, or was taken back: its waits start over.
+    pub(crate) fn forget_send(&self, action: i64) {
+        let mut state = lock(&self.state);
+        state.unsent.remove(&action);
+        state.wanted_back.remove(&action);
+    }
+
+    /// Someone wants the message of `action` back while a try is under way,
+    /// which nothing can stop: it gets no other try.
+    pub(crate) fn want_send_back(&self, action: i64) {
+        lock(&self.state).wanted_back.insert(action);
+    }
+
+    /// Whether the last try of `action` reached no server and it may be tried
+    /// again.
+    pub(crate) fn is_send_unreached(&self, action: i64) -> bool {
+        let state = lock(&self.state);
+        state.unsent.contains_key(&action) && !state.wanted_back.contains(&action)
     }
 
     /// Someone asked for a check: a wait sync chose ends, one the server
@@ -601,6 +742,52 @@ mod tests {
         assert_eq!(backoff.after_with(&failure, 0.5).duration, FAILURE_FIRST);
     }
 
+    #[tokio::test(start_paused = true)]
+    async fn a_try_brought_forward_leaves_the_waits_as_they_were() {
+        let failure = CoreError::Network("connection refused".into());
+        let mut retry = Retry::default();
+        let start = Instant::now();
+        // Nothing failed yet, so whatever wants the server gets it at once.
+        assert_eq!(retry.sooner(start + Duration::from_secs(900)), start);
+        // Seven tries that each came when they were due.
+        for seconds in [1, 2, 4, 8, 16, 32, 64] {
+            let due = retry.failed_with(&failure, 0.5);
+            assert_eq!(due, Instant::now() + Duration::from_secs(seconds));
+            tokio::time::advance(Duration::from_secs(seconds)).await;
+        }
+        let due = retry.failed_with(&failure, 0.5);
+        let failed = Instant::now();
+        assert_eq!(due, failed + Duration::from_secs(128));
+
+        // A command has a try five seconds after the last at best, and what
+        // comes later gets no other.
+        assert_eq!(retry.sooner(due), failed + SOONEST);
+        tokio::time::advance(Duration::from_secs(3)).await;
+        assert_eq!(retry.sooner(due), failed + SOONEST);
+        // Ten commands in a minute, each of whose tries fails: the wait that
+        // was planned goes on.
+        for _ in 0..10 {
+            tokio::time::advance(Duration::from_secs(6)).await;
+            assert_eq!(retry.sooner(due), Instant::now());
+            assert_eq!(retry.failed_with(&failure, 0.5), due);
+        }
+        // Just before it ends, the next try leaves the server a moment too.
+        tokio::time::advance(due - Instant::now() - Duration::from_secs(1)).await;
+        let next = retry.failed_with(&failure, 0.5);
+        assert_eq!(next, Instant::now() + SOONEST);
+        // Once it is over, the next is as long as if nothing had asked.
+        tokio::time::advance(SOONEST).await;
+        let next = retry.failed_with(&failure, 0.5);
+        assert_eq!(next, Instant::now() + Duration::from_secs(256));
+
+        retry.reset();
+        assert_eq!(retry.sooner(next), Instant::now());
+        let next = retry.failed_with(&failure, 0.5);
+        assert_eq!(next, Instant::now() + FAILURE_FIRST);
+        // A command never puts a try off.
+        assert_eq!(retry.sooner(next), next);
+    }
+
     #[test]
     fn waits_vary_by_a_quarter_either_way() {
         let failure = CoreError::Network("connection reset".into());
@@ -615,6 +802,31 @@ mod tests {
             Duration::from_secs(12)
         );
         assert!(high.after_with(&failure, 0.999_999).duration > Duration::from_millis(19_999));
+    }
+
+    #[test]
+    fn sends_that_reach_no_server_wait_from_a_second_to_half_a_minute() {
+        let pace = Pace::default();
+        let account = pace.account(1);
+        let wait = |action, now, random| account.send_unreached_with(action, now, random);
+        for seconds in [1, 2, 4, 8, 16, 30, 30] {
+            assert_eq!(wait(1, 0, 0.5), Duration::from_secs(seconds));
+        }
+        // The longest wait is never cut short.
+        assert_eq!([wait(1, 0, 0.0), wait(1, 0, 1.0)], [SEND_MOST; 2]);
+
+        // Another message has waits of its own.
+        assert!(!account.is_send_unreached(2));
+        assert_eq!(wait(2, 0, 0.5), FAILURE_FIRST);
+        account.forget_send(2);
+        assert!(account.is_send_unreached(1) && !account.is_send_unreached(2));
+        assert_eq!(wait(2, 0, 0.5), FAILURE_FIRST);
+
+        // The waits start over a while after the last try, and when the clock
+        // was set back.
+        assert_eq!(wait(1, SEND_FORGOTTEN_MS - 1, 0.5), SEND_MOST);
+        assert_eq!(wait(1, 2 * SEND_FORGOTTEN_MS, 0.5), FAILURE_FIRST);
+        assert_eq!(wait(1, 0, 0.5), FAILURE_FIRST);
     }
 
     #[test]

@@ -31,7 +31,10 @@ these aliases with [`cfg_aliases`](https://crates.io/crates/cfg_aliases):
 | `app_executable` | The system starts the app by running the `flectar-mail` binary, `src/desktop.rs` (desktop, iOS). Android and OpenHarmony load the library into a host of their own. |
 | `http_agents` | OpenHarmony: the app serves MCP's Streamable HTTP transport itself, since there is no desktop launcher command for `flectar-mail mcp`. Its module provides `serves_agents()`, which the host sets with `configure_agents`, and the app offers agents only where it's true: on 2-in-1 devices, where an agent's app can work beside Flectar Mail. |
 | `system_symbols` | The build's look shows the system's own symbols as its icons: the Apple-style look, `look-apple`, on macOS and iOS. |
+| `appkit_look` | The build's look has AppKit's sidebar, menus, alerts, colors and scroll bars: the Apple-style look, `look-apple`, on macOS. |
+| `uikit_look` | The build's look has UIKit's menus and alerts: the Apple-style look, `look-apple`, on iOS. |
 | `system_material` | The build's look stands on a material the system draws behind the window: the Windows-style look, `look-windows`, on Windows. |
+| `wallpaper_colors` | The build's look draws with the colors the system makes from the user's wallpaper: the Material-style look, `look-material`, on Android. |
 | `look_flectar` | The build's look is Flectar Mail's own, `ui/looks/flectar`: no `look-*` feature names another. |
 | `system_look_windows`, `system_look_apple`, `system_look_material` | The system the build is for has a look of its own, which its package holds beside Flectar Mail's, `src/system_look.rs`: the Windows-style look on Windows, the Apple-style look on macOS and iOS, the Material-style look on Android. |
 | `look_host` | The program can start in the look of its system, which ships beside it as a library (Windows, macOS, iOS). |
@@ -174,9 +177,10 @@ request lints them when it changes Apple code or how every target builds, such
 as the Apple hosts, files named for an Apple system, the manifests, the
 lockfile, build scripts, the toolchain or the lints' own workflow, whose paths
 list in `.github/workflows/apple-lints.yml` says exactly which. Main lints them
-after every merge and release tags before they build, so a break that gets
-past a pull request shows on main and is fixed there. To lint them on a branch,
-run the Apple lints workflow on it by hand.
+after every merge, and a release tag lints them again unless they passed on its
+commit on main, so a break that gets past a pull request shows on main and is
+fixed there. To lint them on a branch, run the Apple lints workflow on it by
+hand.
 
 Android's instrumented tests run its Rust library's Java callbacks on an
 emulator. A pull request runs them when it changes the Android host or the

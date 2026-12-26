@@ -208,7 +208,7 @@ fn mailbox(name: Option<&str>, email: &str) -> Option<Mailbox> {
 /// Bidirectional overrides and other invisible format characters let an
 /// address display as a different one (UTS #39 section 3.3 disallows them in
 /// local parts). Such addresses are dropped; names lose the characters.
-fn is_invisible_format(c: char) -> bool {
+pub(crate) fn is_invisible_format(c: char) -> bool {
     matches!(
         c,
         '\u{00AD}'

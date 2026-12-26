@@ -5,7 +5,8 @@
 //! goes away with its button. A click or an activation keeps it away until
 //! the pointer leaves, a button that moves does not leave it behind, a key
 //! press hides the help under a resting pointer, and keyboard help moves
-//! with a button scrolled into view.
+//! with a button scrolled into view. A popup draws the help of its own
+//! buttons, above what else is in it.
 use slint::platform::{
     Platform, PointerEventButton, WindowAdapter, WindowEvent,
     software_renderer::{MinimalSoftwareWindow, RepaintBufferType},
@@ -48,15 +49,28 @@ slint::slint! {
         ToolbarIconButton { x: 352px; y: 10px; tooltip-text: "More message actions"; }
         // A button that goes away while it is pointed at.
         if root.extra-shown : ToolbarIconButton { x: 280px; y: 10px; tooltip-text: "Snooze"; }
-        // A button in a popup draws its own help, lined up with its trailing
-        // edge so the popup's edge does not cut it off.
-        ToolbarIconButton {
-            x: 352px;
-            y: 70px;
-            tooltip-text: "Edit label";
-            tooltip-above: true;
-            tooltip-in-popup: true;
+        // A popup, which covers the window's help and has a layer of its own.
+        // What comes after its button is where the button's help goes.
+        popup := PopupWindow {
+            x: 200px;
+            y: 60px;
+            width: 190px;
+            height: 120px;
+            Rectangle {
+                background: root.dark ? #202020 : #f4f4f4;
+                ToolbarIconButton { x: 146px; y: 10px; tooltip-text: "Edit label"; tooltip-in-popup: true; }
+                Rectangle {
+                    y: 50px;
+                    height: 60px;
+                    background: root.dark ? #202020 : #f4f4f4;
+                }
+                ActionTooltipLayer {
+                    popup: true;
+                }
+            }
         }
+        public function open-popup() { popup.show(); }
+        public function close-popup() { popup.close(); }
         // A provider that can't be chosen yet, whose help above it says why.
         ProviderButton {
             x: 200px;
@@ -95,9 +109,12 @@ const ROW: f32 = 30.0;
 const STAR_X: f32 = 200.0;
 const MOVED_STAR_X: f32 = 120.0;
 const MOVED_STAR: f32 = 140.0;
-// The popup's button, and a row through the middle of its bubble.
+// The popup's button, its bubble and caret as below, and the popup's edge.
+const POPUP_BUTTON: f32 = 366.0;
 const POPUP_ROW: f32 = 90.0;
-const POPUP_BUBBLE_ROW: usize = 48;
+const POPUP_BUBBLE_Y: usize = 120;
+const POPUP_CARET_Y: usize = 115;
+const POPUP_RIGHT: usize = 390;
 // The disabled provider, and a row through its bubble above it.
 const PROVIDER: f32 = 260.0;
 const PROVIDER_ROW: f32 = 164.0;
@@ -405,16 +422,35 @@ fn window_bubble_follows_the_pointer_and_its_button() {
     harness.hover(MORE);
     harness.leave();
 
-    // In a popup the bubble lines up with the button's trailing edge, so the
-    // popup's edge does not cut it off.
-    harness.hover_at(MORE, POPUP_ROW);
+    // A popup draws its button's help over what follows the button in it, and
+    // inside its own edge, which would cut the help off.
+    harness.ui.invoke_open_popup();
+    harness.hover_at(POPUP_BUTTON, POPUP_ROW);
     let frame = harness.frame();
-    let right = last_dark(&frame, POPUP_BUBBLE_ROW).expect("the popup button shows its help");
     assert!(
-        (MORE as usize + 14..=MORE as usize + 20).contains(&right),
-        "the popup help ends at the button's edge, not centred past it: {right}"
+        dark(&frame, POPUP_BUTTON, POPUP_CARET_Y),
+        "the caret points at the popup's button"
     );
+    let right = last_dark(&frame, POPUP_BUBBLE_Y).expect("the popup's button shows its help");
+    assert!(
+        (POPUP_BUTTON as usize + 8..POPUP_RIGHT - 4).contains(&right),
+        "the help stays inside the popup: {right}"
+    );
+    harness.wait(SETTLE);
+    assert!(
+        dark(&harness.frame(), POPUP_BUTTON, POPUP_BUBBLE_Y),
+        "help stays while the popup's button is pointed at"
+    );
+    // Closed with its help up, the popup comes back without it.
+    harness.ui.invoke_close_popup();
     harness.leave();
+    harness.ui.invoke_open_popup();
+    assert!(
+        !dark(&harness.frame(), POPUP_BUTTON, POPUP_BUBBLE_Y),
+        "a popup opens without the help it closed with"
+    );
+    harness.ui.invoke_close_popup();
+    harness.frame();
 
     // A disabled provider's help says why it is disabled, and a click on it
     // keeps the help up, since the click does nothing else.

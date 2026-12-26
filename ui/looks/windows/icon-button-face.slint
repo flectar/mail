@@ -1,4 +1,5 @@
-import { ThemeUtilities, MotionSettings } from "../../design-system.slint";
+import { MotionSettings } from "../../design-system.slint";
+import { Win } from "win.slint";
 
 // What an IconButton looks like in the Windows look (docs/design-system.md,
 // Looks): a fill that follows the pointer, with the icon centered on it. The
@@ -21,6 +22,9 @@ export component IconButtonFace inherits Rectangle {
     in property <bool> enabled;
     in property <bool> hovered;
     in property <bool> pressed;
+    // Where the pointer last went down.
+    in property <length> press-x;
+    in property <length> press-y;
     in property <bool> focus-visible;
     // A floating button lifts off the page with a shadow under its face.
     in property <length> shadow-blur;
@@ -36,11 +40,14 @@ export component IconButtonFace inherits Rectangle {
     // the name isn't shown.
     out property <length> natural-width: root.height;
 
-    background: root.fill;
+    // The pointer is on it or presses it, or what it opens or switches is on.
+    private property <bool> lit: root.enabled && !root.primary && (root.hovered || root.pressed || root.active);
+
+    background: Win.ground(root.lit, root.fill);
     drop-shadow-blur: root.shadow-blur;
     drop-shadow-offset-y: root.shadow-offset-y;
     drop-shadow-color: root.shadow-color;
-    opacity: root.enabled ? 1 : 0.42;
+    opacity: root.enabled || Win.contrast ? 1 : 0.42;
     animate background { duration: 83ms; enabled: MotionSettings.enabled; }
 
     Image {
@@ -49,7 +56,9 @@ export component IconButtonFace inherits Rectangle {
         width: root.icon-size;
         height: root.icon-size;
         source: root.icon;
-        colorize: root.primary ? ThemeUtilities.contrasting-foreground(root.fill) : root.icon-color;
+        colorize: Win.contrast && !root.enabled ? Win.text-disabled
+            : root.primary ? (root.pressed ? Win.on-accent-pressed : root.hovered ? Win.on-accent-hover : Win.on-accent)
+            : Win.ink(root.lit, root.icon-color);
         image-fit: contain;
         accessible-role: none;
     }

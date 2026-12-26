@@ -1,0 +1,19 @@
+import { TypeScale } from "../../typography.slint";
+
+// The head of a question in the Windows look (docs/design-system.md, Looks): a
+// ContentDialog's title, in the subtitle's size. It has no icon.
+export component QuestionHeading inherits VerticalLayout {
+    in property <string> title;
+    in property <image> icon;
+    // The icon's color, by what the answer does, and what it stands on.
+    in property <color> tone;
+    in property <color> ground: root.tone.with-alpha(0.14);
+    in property <color> title-color;
+    // The card is narrower than a phone's usual one.
+    in property <bool> narrow;
+
+    // ContentDialogTitleMargin.
+    padding-bottom: 12px;
+
+    Text { text: root.title; color: root.title-color; font-size: TypeScale.title-small; font-weight: 600; wrap: word-wrap; }
+}

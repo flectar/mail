@@ -22,12 +22,19 @@ export component ButtonFace inherits Rectangle {
     // The variant.
     in property <bool> primary;
     in property <bool> destructive;
+    // It stands in a toolbar. This look draws it as any other.
+    in property <bool> toolbar;
+    // It answers a question. This look draws it as any other.
+    in property <bool> dialog-answer;
     // The state.
     in property <bool> selected;
     in property <bool> chosen;
     in property <bool> enabled;
     in property <bool> hovered;
     in property <bool> pressed;
+    // Where the pointer last went down.
+    in property <length> press-x;
+    in property <length> press-y;
     in property <bool> focus-visible;
     // The width that shows the whole label, and the height the label needs at
     // the face's width. The label row moves when pressed, so it does not size

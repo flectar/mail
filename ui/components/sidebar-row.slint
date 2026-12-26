@@ -43,6 +43,10 @@ export component SidebarRowSurface inherits Rectangle {
     in property <color> active-background: hover-background;
     in property <bool> hovered: false;
     in property <bool> active: false;
+    in property <bool> pressed: false;
+    // Where the pointer last went down.
+    in property <length> press-x;
+    in property <length> press-y;
     // The chosen row is the accent's, in a look that fills it so. The row
     // then draws its icon and label in that look's ink.
     in property <bool> on-accent: false;
@@ -60,6 +64,9 @@ export component SidebarRowSurface inherits Rectangle {
             : root.hovered ? root.hover-background : root.idle-background;
         hovered: root.hovered;
         active: root.active;
+        pressed: root.pressed;
+        press-x: root.press-x;
+        press-y: root.press-y;
         on-accent: root.on-accent;
         border-width: root.face-border-width;
         border-color: root.face-border-color;

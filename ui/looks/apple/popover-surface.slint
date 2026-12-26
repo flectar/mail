@@ -1,17 +1,59 @@
-import { AppTheme, LayoutMetrics } from "../../design-system.slint";
+import { AppTheme } from "../../design-system.slint";
+import { Apple } from "apple.slint";
 
 // What floats over the window looks like in the Apple-style look
 // (docs/design-system.md, Looks): a menu or a popover, the panel that a
-// select's list and the date and time pickers open in, with 10 px corners, a
-// hairline and a wide soft shadow. It is opaque, as the system draws it with
-// Reduce Transparency on. Whoever opens it puts the contents in.
+// select's list, the date and time pickers and other small panels open in, in
+// the shape of macOS 27's glass. It has a hairline around it, a rim inside that
+// where light catches it in the dark, and a wide soft shadow. The app can't blur
+// what is under it, so its fill is the one that glass comes to over a plain
+// window. Whoever opens it puts the contents in.
 export component PopoverSurface inherits Rectangle {
-    border-radius: LayoutMetrics.container-radius;
+    // It stands in the middle of a dimmed window, as a phone's date picker.
+    in property <bool> modal: false;
+    // All of it is one button, and the pointer is on it.
+    in property <bool> lit: false;
+    // The default look's own.
+    in property <color> ground;
+    in property <color> edge;
+    in property <length> corner;
+    in property <length> shadow-blur;
+    in property <length> shadow-y;
+    in property <color> shadow;
+    in property <color> lit-row;
+    // What a row or a button on it is filled with while it is lit, and the row's
+    // corners.
+    out property <color> row-fill: AppTheme.popover-hover;
+    out property <length> row-corner: Apple.menu-row-corner;
+
+    // The hairline is outside the glass.
+    border-radius: Apple.menu-corner + 1px;
     border-width: 1px;
-    border-color: AppTheme.border;
-    background: AppTheme.popover-bg;
-    drop-shadow-blur: 24px;
-    drop-shadow-offset-y: 8px;
+    border-color: Apple.floating-edge;
+    background: root.lit ? AppTheme.popover-hover : AppTheme.popover-bg;
+    drop-shadow-blur: 22px;
+    drop-shadow-offset-y: 6px;
     drop-shadow-color: AppTheme.popover-shadow;
+
+    // The rim is a line of its own gradient, which a border can't be: the
+    // gradient's shape under the fill's.
+    if Apple.dark : Rectangle {
+        x: 1px;
+        y: 1px;
+        width: parent.width - 2px;
+        height: parent.height - 2px;
+        border-radius: Apple.menu-corner;
+        background: Apple.floating-rim;
+
+        Rectangle {
+            x: 1px;
+            y: 1px;
+            width: parent.width - 2px;
+            height: parent.height - 2px;
+            border-radius: Apple.menu-corner - 1px;
+            background: root.lit ? AppTheme.popover-hover : AppTheme.popover-bg;
+        }
+    }
+
     @children
 }

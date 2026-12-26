@@ -1,0 +1,40 @@
+import { FormTitle } from "../look.slint";
+
+// The title of a form that shares its line with other parts, such as the
+// form's close button. It wraps where every word has room. Where one hasn't,
+// as an address on a phone, it stays on one line and ends in "…" instead of
+// breaking inside the word.
+export component FittingTitle {
+    in property <string> text;
+    in property <color> color;
+
+    min-width: 0px;
+    preferred-width: words.preferred-width;
+    min-height: title.preferred-height;
+    preferred-height: title.preferred-height;
+    // Like a text, it takes no more room than it needs.
+    horizontal-stretch: 0;
+    vertical-stretch: 0;
+
+    title := FormTitle {
+        // With a place of its own it doesn't take part in the size above.
+        x: 0px;
+        y: 0px;
+        width: parent.width;
+        height: parent.height;
+        text: root.text;
+        color: root.color;
+        wrap: words.min-width > self.width ? no-wrap : word-wrap;
+        overflow: elide;
+    }
+
+    // Never drawn. The least width of a wrapping text is its longest word's.
+    words := FormTitle {
+        x: 0px;
+        y: 0px;
+        visible: false;
+        text: root.text;
+        wrap: word-wrap;
+        accessible-role: none;
+    }
+}

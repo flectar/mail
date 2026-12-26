@@ -323,6 +323,9 @@ pub const OH_NATIVEXCOMPONENT_MOVE: c_int = 2;
 pub const OH_NATIVEXCOMPONENT_CANCEL: c_int = 3;
 pub const OH_NATIVEXCOMPONENT_UNKNOWN: c_int = 4;
 
+/// `OH_NativeXComponent_EventSourceType` of a mouse or a touchpad's button.
+pub const OH_NATIVEXCOMPONENT_SOURCE_TYPE_MOUSE: c_int = 1;
+
 pub const OH_NATIVE_XCOMPONENT_MAX_TOUCH_POINTS_NUMBER: usize = 10;
 
 #[repr(C)]
@@ -458,6 +461,12 @@ unsafe extern "C" {
         component: *mut OH_NativeXComponent,
         window: *const c_void,
         touchEvent: *mut OH_NativeXComponent_TouchEvent,
+    ) -> i32;
+    /// What the touch of the current callback came from, by that touch's id.
+    pub fn OH_NativeXComponent_GetTouchEventSourceType(
+        component: *mut OH_NativeXComponent,
+        pointId: i32,
+        sourceType: *mut c_int,
     ) -> i32;
     pub fn OH_NativeXComponent_RegisterCallback(
         component: *mut OH_NativeXComponent,

@@ -3,7 +3,7 @@
 //! fields, address names and Outlook-only properties survive a round trip.
 use crate::carddav::vcard::{self, Card, escape};
 use crate::error::Result;
-use crate::models::ContactRecord;
+use crate::models::{ContactName, ContactRecord};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::borrow::Cow;
@@ -141,6 +141,18 @@ pub(crate) fn overlay(document: &str, remote: &Card) -> Result<Card> {
             }
         }
     }
+    if let (Some(local), Some(remote)) = (before.details.name_parts, &mut after.details.name_parts)
+    {
+        // An Outlook contact can have a display name alone. While that is the
+        // same, the parts are only here (`patch` sends them).
+        if remote.is_empty() && before.name == after.name {
+            *remote = local;
+        // Outlook has one field for both surnames.
+        } else if outlook_name(&local)[3] == remote.surname {
+            remote.surname = local.surname;
+            remote.second_surname = local.second_surname;
+        }
+    }
     let document = vcard::update(document, &after)?;
     let uid = vcard::uid(remote.document()).ok_or_else(|| super::invalid("contact UID"))?;
     Card::parse(with_uid(&document, &uid))
@@ -185,9 +197,31 @@ fn phones(record: &ContactRecord) -> [Vec<&str>; 3] {
     groups
 }
 
+/// The parts of a name as Outlook's title, given name, middle name, surname
+/// and generation, in the order of `ContactName::changes`.
+fn outlook_name(name: &ContactName) -> [String; 5] {
+    let surnames = [name.surname.as_str(), &name.second_surname]
+        .into_iter()
+        .filter(|surname| !surname.is_empty())
+        .collect::<Vec<_>>()
+        .join(" ");
+    [
+        name.prefix.clone(),
+        name.given.clone(),
+        name.middle.clone(),
+        surnames,
+        name.suffix.clone(),
+    ]
+}
+
+/// The changes that make the Outlook contact `current`, or a new one when
+/// it is null, read as `record`. Of the parts of its name only those in
+/// `name_changes` are sent (`ContactName::changes`), and all of them while
+/// Outlook has none.
 pub(super) fn patch(
     record: &ContactRecord,
     current: &Value,
+    name_changes: u8,
 ) -> std::result::Result<Value, &'static str> {
     let previous = card(current, "base").map_err(|_| "Could not read the Outlook contact")?;
     let old = previous.record();
@@ -201,6 +235,19 @@ pub(super) fn patch(
     ] {
         if after != before {
             patch[key] = json!(after);
+        }
+    }
+    if let (Some(before), Some(after)) = (&old.details.name_parts, &record.details.name_parts) {
+        let keys = ["title", "givenName", "middleName", "surname", "generation"];
+        // The whole name in the given name's place is one saved without parts.
+        let has_parts = after.given != record.name;
+        let missing = before.is_empty() && has_parts;
+        let (before, after) = (outlook_name(before), outlook_name(after));
+        for (bit, key) in keys.into_iter().enumerate() {
+            let changed = current.is_null() || missing || name_changes & (1 << bit) != 0;
+            if changed && before[bit] != after[bit] {
+                patch[key] = json!(after[bit]);
+            }
         }
     }
     if old.birthday != record.birthday {

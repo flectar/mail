@@ -1,0 +1,35 @@
+import { ScrollView } from "../scroll-view.slint";
+import { DialogSurface } from "../look.slint";
+
+// The card of a dialog with fields. On a page too low for them, as beside the
+// keyboard of a phone held sideways, it scrolls with its title and its
+// buttons, so there is always room for the field with the cursor.
+export component FormCard inherits DialogSurface {
+    // How tall the form is with all of it showing.
+    in property <length> form-height;
+    // How low it can get before that, where its fields scroll by themselves
+    // between the title and the buttons.
+    in property <length> least-height: root.form-height;
+    // The form's own `foot` (DialogSurface).
+    in property <length> form-foot;
+    // The page is too low, so the card scrolls whole.
+    out property <bool> scrolls: root.height < min(root.least-height, root.form-height);
+    // What the form is laid out in, scrolled or not.
+    out property <length> inner-height: page.content-height;
+
+    foot: max(0px, root.form-foot + root.height - page.content-height - page.content-y);
+
+    page := ScrollView {
+        content-width: self.visible-width;
+        content-height: root.scrolls ? root.form-height : self.visible-height;
+        horizontal-scrollbar-policy: always-off;
+
+        Rectangle {
+            x: 0px;
+            y: 0px;
+            width: page.visible-width;
+            height: root.inner-height;
+            @children
+        }
+    }
+}

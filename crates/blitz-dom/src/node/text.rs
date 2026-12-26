@@ -45,6 +45,8 @@ pub enum GeneratedText {
     /// A `<wbr>`, laid out as U+200B ZERO WIDTH SPACE as in Chromium: a line
     /// break opportunity, even where the text around it doesn't wrap.
     LineBreakOpportunity,
+    /// A directional control for Parley's Unicode bidi algorithm.
+    BidiControl,
 }
 
 /// The placeholder for an inline element's start edge: U+2061 FUNCTION
@@ -62,19 +64,12 @@ pub fn is_inline_edge_char(c: char) -> bool {
     matches!(c, INLINE_START_EDGE | INLINE_END_EDGE)
 }
 
-/// `text` without the placeholders inline edges are laid out as, for text that
-/// people read or copy.
-pub fn without_inline_edges(text: &str) -> std::borrow::Cow<'_, str> {
-    if text.contains(is_inline_edge_char) {
-        text.chars().filter(|c| !is_inline_edge_char(*c)).collect()
-    } else {
-        std::borrow::Cow::Borrowed(text)
-    }
-}
-
 #[derive(Clone, Default)]
 pub struct TextLayout {
     pub text: String,
+    /// Byte positions of placeholders added during inline layout. The same
+    /// characters in the document itself must survive copying and search.
+    pub(crate) generated: thin_vec::ThinVec<usize>,
     pub content_widths: Option<ContentWidths>,
     pub layout: parley::layout::Layout<TextBrush>,
     /// Block-axis offset (in CSS px) of the line boxes from the top of the container's content
@@ -88,6 +83,9 @@ pub struct TextLayout {
     /// nothing in them, so its lines are zero-height line boxes (CSS 2.1
     /// section 9.4.2).
     pub only_collapsible_space: bool,
+    /// The most padding and border an inline element has above or below its
+    /// text, in CSS px. They are painted, but take no room in its lines.
+    pub block_edges: f32,
     /// The byte ranges of `text` where a preserved tab is laid out as the
     /// spaces up to its tab stop, which copied text gives back as the tab.
     pub tabs: Vec<std::ops::Range<usize>>,
@@ -96,6 +94,34 @@ pub struct TextLayout {
 impl TextLayout {
     pub fn new() -> Self {
         Default::default()
+    }
+
+    /// Document characters with their byte offsets in the layout.
+    pub fn document_char_indices(
+        &self,
+        range: std::ops::Range<usize>,
+    ) -> impl Iterator<Item = (usize, char)> + '_ {
+        let start = range.start;
+        let first = self.generated.partition_point(|&i| i < start);
+        let mut generated = self.generated[first..].iter().copied().peekable();
+        self.text[range]
+            .char_indices()
+            .filter_map(move |(offset, c)| {
+                let i = start + offset;
+                generated.next_if_eq(&i).is_none().then_some((i, c))
+            })
+    }
+
+    /// Text for accessibility and rich copy, omitting only generated characters.
+    pub fn document_text(
+        &self,
+        range: std::ops::Range<usize>,
+    ) -> Option<std::borrow::Cow<'_, str>> {
+        let text = self.text.get(range.clone())?;
+        if self.generated.is_empty() {
+            return Some(std::borrow::Cow::Borrowed(text));
+        }
+        Some(self.document_char_indices(range).map(|(_, c)| c).collect())
     }
 
     pub fn content_widths(&mut self) -> ContentWidths {

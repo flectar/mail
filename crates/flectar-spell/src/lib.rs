@@ -16,6 +16,8 @@ use std::fs;
 use std::io;
 use std::ops::Range;
 
+use unicode_segmentation::UnicodeSegmentation;
+
 pub use dictionaries::{Dictionary, find_dictionaries, system_dictionary_dirs};
 pub use index::IndexCache;
 pub use personal::PersonalWords;
@@ -60,8 +62,9 @@ impl Speller {
     }
 
     /// The byte ranges of the words in `text` that all of `dictionaries` reject, so a word in
-    /// any of a message's languages passes. Words overlapping `skip`, such as quoted text and
-    /// code, aren't checked, nor words `ignored` accepts.
+    /// any of a message's languages passes, and so do the parts of a hyphenated compound one of
+    /// them has. Words overlapping `skip`, such as quoted text and code, aren't checked, nor
+    /// words `ignored` accepts.
     pub fn check(
         &self,
         text: &str,
@@ -73,17 +76,25 @@ impl Speller {
             return Ok(Vec::new());
         }
         let opened = self.open(dictionaries)?;
-        Ok(checkable_words(text)
-            .into_iter()
-            .filter(|range| {
+        let words = checkable_words(text);
+        let mut rejected: Vec<bool> = words
+            .iter()
+            .map(|range| {
+                let word = &text[range.clone()];
                 !skip
                     .iter()
                     .any(|skipped| skipped.start < range.end && range.start < skipped.end)
+                    && !ignored(word)
+                    && opened.iter().all(|dictionary| !dictionary.check(word))
             })
-            .filter(|range| {
-                let word = &text[range.clone()];
-                !ignored(word) && opened.iter().all(|dictionary| !dictionary.check(word))
-            })
+            .collect();
+        accept_compounds(text, &words, &mut rejected, |compound| {
+            opened.iter().any(|dictionary| dictionary.check(compound))
+        });
+        Ok(words
+            .into_iter()
+            .zip(rejected)
+            .filter_map(|(range, rejected)| rejected.then_some(range))
             .collect())
     }
 
@@ -134,6 +145,13 @@ impl Speller {
         }
     }
 
+    /// Whether `dictionary` is indexed as installed now, in an index that opens. One left by a
+    /// version with another format, or damaged since, has to be built again.
+    pub fn is_indexed(&self, dictionary: &Dictionary) -> bool {
+        self.cache.is_built(dictionary)
+            && self.open_one(dictionary).is_ok_and(|open| open.is_some())
+    }
+
     /// `dictionary` with its stems mapped from the cache and the user's words added, or `None`
     /// when it needs indexing first.
     fn open_one(&self, dictionary: &Dictionary) -> io::Result<Option<spellbook::Dictionary>> {
@@ -142,7 +160,15 @@ impl Speller {
             fs::read_to_string(&files.aff).and_then(|aff| Ok((aff, fs::File::open(&files.index)?)));
         let (aff, index) = match opened {
             Ok(files) => files,
-            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+            // Rules that aren't text are damaged.
+            Err(error)
+                if matches!(
+                    error.kind(),
+                    io::ErrorKind::NotFound | io::ErrorKind::InvalidData
+                ) =>
+            {
+                return Ok(None);
+            }
             Err(error) => return Err(error),
         };
         // SAFETY: The cache never writes to a file once it is in place: it writes each index
@@ -166,8 +192,55 @@ impl Speller {
     }
 }
 
+/// The most parts of a hyphenated compound looked up together, as many as the longest entries of
+/// LibreOffice's dictionaries have. It bounds the work on a long run of hyphenated words, which
+/// grows steeply with the parts of each lookup.
+const MAX_COMPOUND_PARTS: usize = 7;
+
+/// Clear `rejected` for the `words` of `text` that belong to a hyphenated compound `accepts`
+/// takes. Dictionaries list compounds whose parts aren't words, such as the French "week-end".
+/// Every run of neighboring parts is tried, so "week-end-là" passes, and "best-seller-eror" keeps
+/// only the part that no accepted compound covers. Parts that aren't checked on their own count
+/// too, as in the Dutch "12-daagse".
+fn accept_compounds(
+    text: &str,
+    words: &[Range<usize>],
+    rejected: &mut [bool],
+    accepts: impl Fn(&str) -> bool,
+) {
+    if !rejected.contains(&true) {
+        return;
+    }
+    let parts: Vec<Range<usize>> = text
+        .unicode_word_indices()
+        .map(|(start, part)| start..start + part.len())
+        .collect();
+    for compound in parts.chunk_by(|a, b| is_hyphen(&text[a.end..b.start])) {
+        for count in 2..=compound.len().min(MAX_COMPOUND_PARTS) {
+            for parts in compound.windows(count) {
+                let whole = parts[0].start..parts[count - 1].end;
+                let first = words.partition_point(|word| word.start < whole.start);
+                let end = words.partition_point(|word| word.start < whole.end);
+                let rejected = &mut rejected[first..end];
+                if rejected.contains(&true)
+                    && accepts(&text[whole].replace(['\u{2010}', '\u{2011}'], "-"))
+                {
+                    rejected.fill(false);
+                }
+            }
+        }
+    }
+}
+
+/// Whether `between` two words is one hyphen: the keyboard's, which dictionaries use, Unicode's
+/// own, or the one that lines don't break at.
+fn is_hyphen(between: &str) -> bool {
+    matches!(between, "-" | "\u{2010}" | "\u{2011}")
+}
+
 #[cfg(test)]
 mod tests {
+    use super::index::CachedFiles;
     use super::*;
     use std::path::{Path, PathBuf};
 
@@ -177,6 +250,15 @@ mod tests {
             name: "en_US".into(),
             aff: dir.join("en_US.aff"),
             dic: dir.join("en_US.dic"),
+        }
+    }
+
+    fn vendored_fr_fr() -> Dictionary {
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../spellbook/vendor/fr_FR");
+        Dictionary {
+            name: "fr_FR".into(),
+            aff: dir.join("fr.aff"),
+            dic: dir.join("fr.dic"),
         }
     }
 
@@ -321,5 +403,179 @@ mod tests {
                 .unwrap()
                 .is_empty()
         );
+    }
+
+    #[test]
+    fn an_index_that_does_not_open_counts_as_missing() {
+        let cache = tempfile::tempdir().unwrap();
+        let speller = Speller::new(IndexCache::new(cache.path()), None);
+        let en_us = vendored_en_us();
+        assert!(!speller.is_indexed(&en_us));
+        speller.cache().build(&en_us).unwrap();
+        let CachedFiles { aff, index } = speller.cache().files(&en_us).unwrap();
+        let whole = std::fs::read(&index).unwrap();
+        let mut other_format = whole.clone();
+        other_format[..8].copy_from_slice(b"SBINDEX0");
+        for (file, refused) in [
+            (&index, other_format),
+            (&index, whole[..whole.len() / 2].to_vec()),
+            (&index, Vec::new()),
+            (&aff, vec![0xFF; 64]),
+        ] {
+            // Put in place as the cache does, since the file before may still be mapped.
+            let temporary = cache.path().join("refused");
+            std::fs::write(&temporary, refused).unwrap();
+            std::fs::rename(&temporary, file).unwrap();
+            assert!(speller.cache().is_built(&en_us));
+            assert!(!speller.is_indexed(&en_us));
+            assert!(matches!(
+                speller.check("Teh", std::slice::from_ref(&en_us), &[], |_| false),
+                Err(CheckError::Unindexed(_))
+            ));
+            speller.cache().build(&en_us).unwrap();
+            assert!(speller.is_indexed(&en_us));
+        }
+    }
+
+    #[test]
+    fn compounds_pass_whole_when_their_parts_are_not_words() {
+        let cache = tempfile::tempdir().unwrap();
+        let speller = Speller::new(IndexCache::new(cache.path()), None);
+        let french = vendored_fr_fr();
+        let en_us = vendored_en_us();
+        for dictionary in [&french, &en_us] {
+            speller.cache().build(dictionary).unwrap();
+        }
+        let misspelled = |text: &str, dictionaries: &[Dictionary]| -> Vec<String> {
+            speller
+                .check(text, dictionaries, &[], |_| false)
+                .unwrap()
+                .into_iter()
+                .map(|range| text[range].to_owned())
+                .collect()
+        };
+        let only_french = std::slice::from_ref(&french);
+        for text in [
+            "Le week-end",
+            "un best-seller",
+            "Week-ends",
+            "un bilan socio-économique",
+            // Listed as "week-end" and "là".
+            "ce week-end-là",
+            // With Unicode's own hyphen, and the one that lines don't break at.
+            "ce week\u{2010}end",
+            "ce week\u{2011}end\u{2011}là",
+            // Listed, with a part in capitals.
+            "la RNA-seq",
+        ] {
+            assert!(misspelled(text, only_french).is_empty(), "{text}");
+        }
+
+        // Any of the message's languages may have the compound.
+        let both = [en_us.clone(), french.clone()];
+        assert!(misspelled("socio-économique", &both).is_empty());
+        assert_eq!(
+            misspelled("socio-économique", std::slice::from_ref(&en_us)),
+            ["socio", "économique"]
+        );
+
+        // Parts that no listed compound covers stay marked.
+        assert_eq!(misspelled("un porte-monnai", only_french), ["monnai"]);
+        assert_eq!(misspelled("un best-seller-eror", only_french), ["eror"]);
+        assert_eq!(misspelled("un week-ennd", only_french), ["week", "ennd"]);
+
+        // Quoted text and ignored words stay out of it.
+        let text = "week-end\n> un week-end, week-ennd";
+        let quote = text.find('>').unwrap()..text.len();
+        assert!(
+            speller
+                .check(text, only_french, &[quote], |_| false)
+                .unwrap()
+                .is_empty()
+        );
+        let found = speller
+            .check("week-ennd", only_french, &[], |word| word == "ennd")
+            .unwrap();
+        assert_eq!((found.len(), &found[0]), (1, &(0..4)));
+    }
+
+    #[test]
+    fn compounds_the_user_added_pass() {
+        let cache = tempfile::tempdir().unwrap();
+        let config = tempfile::tempdir().unwrap();
+        let en_us = vendored_en_us();
+        let speller = Speller::new(
+            IndexCache::new(cache.path()),
+            Some(PersonalWords::new(config.path())),
+        );
+        speller.cache().build(&en_us).unwrap();
+        let check = || {
+            speller.check("zorblax-quindle", std::slice::from_ref(&en_us), &[], |_| {
+                false
+            })
+        };
+        assert_eq!(check().unwrap().len(), 2);
+        // Another app that shares the list adds a compound as one word.
+        speller.add_word("zorblax-quindle", &en_us).unwrap();
+        assert!(check().unwrap().is_empty());
+    }
+
+    /// The words of `text` still rejected when all were and `accepts` takes compounds.
+    fn left_rejected(text: &str, accepts: impl Fn(&str) -> bool) -> Vec<&str> {
+        let words = checkable_words(text);
+        let mut rejected = vec![true; words.len()];
+        accept_compounds(text, &words, &mut rejected, accepts);
+        words
+            .into_iter()
+            .zip(rejected)
+            .filter_map(|(range, rejected)| rejected.then_some(&text[range]))
+            .collect()
+    }
+
+    #[test]
+    fn compounds_are_found_anywhere_in_a_run_of_hyphenated_words() {
+        let accepts = |compound: &str| ["aa-bb", "va-comme-je-te-pousse"].contains(&compound);
+        assert!(left_rejected("va-comme-je-te-pousse", accepts).is_empty());
+        assert_eq!(left_rejected("xx aa-bb yy", accepts), ["xx", "yy"]);
+        assert_eq!(left_rejected("aa-bb-xx", accepts), ["xx"]);
+        assert_eq!(left_rejected("xx-aa-bb", accepts), ["xx"]);
+        assert_eq!(left_rejected("xx-aa-bb-yy-aa-bb", accepts), ["xx", "yy"]);
+    }
+
+    #[test]
+    fn parts_that_are_not_checked_alone_still_count_in_a_compound() {
+        let accepts = |compound: &str| ["12-daagse", "ÁVH-val", "pre-COVID-19"].contains(&compound);
+        assert_eq!(left_rejected("een 12-daagse", accepts), ["een"]);
+        assert_eq!(left_rejected("az ÁVH-val", accepts), ["az"]);
+        assert!(left_rejected("pre-COVID-19", accepts).is_empty());
+        assert_eq!(left_rejected("12-daagze", accepts), ["daagze"]);
+    }
+
+    #[test]
+    fn only_a_hyphen_on_its_own_joins_words() {
+        for text in [
+            "aa bb",
+            "aa - bb",
+            "aa--bb",
+            "aa-\nbb",
+            "aa-, bb",
+            "aa/bb",
+            "aa\u{2013}bb",
+        ] {
+            assert_eq!(left_rejected(text, |_| true), ["aa", "bb"], "{text}");
+        }
+    }
+
+    #[test]
+    fn long_runs_of_hyphenated_words_take_few_and_short_lookups() {
+        let text = vec!["zz"; 1000].join("-");
+        let lookups = std::cell::Cell::new(0);
+        let left = left_rejected(&text, |compound| {
+            lookups.set(lookups.get() + 1);
+            assert!(compound.split('-').count() <= 7, "{compound}");
+            false
+        });
+        assert_eq!(left.len(), 1000);
+        assert!(lookups.get() < 6 * 1000, "{} lookups", lookups.get());
     }
 }

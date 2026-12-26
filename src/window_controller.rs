@@ -42,6 +42,9 @@ struct Lifecycle {
     /// read in their own windows; the application ends when the last one
     /// closes.
     quit_after_composers: Cell<bool>,
+    /// The form whose unsaved changes are asked about before the app ends,
+    /// and what ends it once they are discarded.
+    ends_after: Cell<Option<(UnsavedForm, Ending)>>,
     /// When the last click on the tray icon that counted arrived.
     last_tray_click: Cell<Option<Instant>>,
 }
@@ -86,7 +89,7 @@ pub(super) fn create_and_register_window_lifecycle(
         });
         let app_for_tray_quit = app.as_weak();
         tray.on_quit_app(move || match app_for_tray_quit.upgrade() {
-            Some(app) => quit(&app),
+            Some(app) => ask_to_quit(&app),
             None => {
                 let _ = slint::quit_event_loop();
             }
@@ -128,12 +131,11 @@ pub(super) fn create_and_register_window_lifecycle(
     // Settings also offers Quit when there is no tray menu.
     let app_for_quit = app.as_weak();
     app.on_quit_app(move || {
-        if let Some(app) = app_for_quit.upgrade()
-            && !app.get_calendar_editor_open()
-        {
-            quit(&app);
+        if let Some(app) = app_for_quit.upgrade() {
+            ask_to_quit(&app);
         }
     });
+    follow_answers(&app.global::<UnsavedChanges>(), app.as_weak());
 
     let app_for_close = app.as_weak();
     #[cfg(feature = "flatpak")]
@@ -168,6 +170,8 @@ pub(super) fn create_and_register_window_lifecycle(
             #[cfg(feature = "flatpak")]
             describe_background(&app, &runtime);
             slint::CloseRequestResponse::HideWindow
+        } else if ask_about_unsaved_changes(&app, Ending::MainWindow) {
+            slint::CloseRequestResponse::KeepWindowShown
         } else if other_windows() > 0 {
             quit_after_last_window();
             prepare_for_tray(&app);
@@ -181,10 +185,106 @@ pub(super) fn create_and_register_window_lifecycle(
     Ok(tray)
 }
 
-/// End the app from Settings, the tray menu or the desktop.
+/// End the app, whatever is open in it, and ask nothing: the closing work
+/// keeps what it can. This is the way out when the system ends the app.
 pub(super) fn quit(app: &AppWindow) {
     let _ = app.hide();
     let _ = slint::quit_event_loop();
+}
+
+/// End the app from Settings, the tray menu, the keyboard or the desktop, once
+/// the unsaved changes in its forms may go.
+pub(super) fn ask_to_quit(app: &AppWindow) {
+    if !ask_about_unsaved_changes(app, Ending::App) {
+        quit(app);
+    }
+}
+
+/// What the app asks about unsaved changes before.
+#[derive(Clone, Copy, PartialEq)]
+pub(super) enum Ending {
+    /// The main window's close button, which leaves the composers and
+    /// conversations in windows of their own open.
+    MainWindow,
+    App,
+}
+
+impl Ending {
+    fn go_on(self, app: &AppWindow) {
+        match self {
+            Self::MainWindow => app
+                .window()
+                .dispatch_event(slint::platform::WindowEvent::CloseRequested),
+            Self::App => quit(app),
+        }
+    }
+}
+
+/// Before the app ends: show a form with unsaved changes, and ask whether to
+/// discard them. Once they are, the next such form is asked about, and after
+/// the last one `end` goes on, as an app does that asks about its documents.
+/// Returns whether there is such a form. Messages being written go to Drafts
+/// instead.
+pub(super) fn ask_about_unsaved_changes(app: &AppWindow, end: Ending) -> bool {
+    let asked = ask_about_first_form(app, end);
+    if let Some(form) = asked {
+        LIFECYCLE.with(|lifecycle| lifecycle.ends_after.set(Some((form, end))));
+    }
+    asked.is_some()
+}
+
+fn ask_about_first_form(app: &AppWindow, end: Ending) -> Option<UnsavedForm> {
+    if crate::calendar_form::unsaved(app) {
+        activate(app, None);
+        app.set_active_view("calendar".into());
+        app.global::<CalendarEditorForm>().set_confirm_discard(true);
+        return Some(UnsavedForm::Event);
+    }
+    crate::input_method::finish_word(app.window());
+    let contact = app.global::<ContactEditor>();
+    if contact.invoke_unsaved() {
+        activate(app, None);
+        app.set_active_view("contacts".into());
+        app.invoke_show_contact_editor();
+        contact.invoke_ask();
+        return Some(UnsavedForm::Contact);
+    }
+    let profile = app.global::<ProfileEditor>();
+    let rules = app.global::<MailRules>();
+    let form = if profile.invoke_unsaved() {
+        UnsavedForm::Profile
+    } else if rules.invoke_unsaved() {
+        UnsavedForm::Rule
+    } else {
+        return composer::ask_about_unsaved_form(app, end == Ending::App);
+    };
+    activate(app, None);
+    app.invoke_open_settings();
+    app.global::<UnsavedChanges>().invoke_ask(form);
+    Some(form)
+}
+
+/// Follow the answers to those questions, in the main window and in each
+/// composer's own. Changes that are kept keep the app open too.
+pub(super) fn follow_answers(changes: &UnsavedChanges<'_>, app: slint::Weak<AppWindow>) {
+    changes.on_answered(move |form, discarded| {
+        let waiting = LIFECYCLE.with(|lifecycle| lifecycle.ends_after.get());
+        let Some((_, end)) = waiting.filter(|(asked, _)| *asked == form) else {
+            return;
+        };
+        LIFECYCLE.with(|lifecycle| lifecycle.ends_after.set(None));
+        if discarded {
+            let app = app.clone();
+            // Once the question itself is done with its answer.
+            slint::Timer::single_shot(Duration::ZERO, move || {
+                if let Some(app) = app.upgrade()
+                    && !ask_about_unsaved_changes(&app, end)
+                {
+                    end.go_on(&app);
+                }
+            });
+        }
+    });
 }
 
 /// Tell the desktop, in the current language, what the Flatpak does while
@@ -237,7 +337,7 @@ pub(super) fn window_closed() {
 
 pub(super) fn show_from_tray(app: &AppWindow) {
     LIFECYCLE.with(|lifecycle| lifecycle.quit_after_composers.set(false));
-    crate::window_chrome::before_show();
+    crate::window_chrome::before_show(app);
     // A window closed to the background was destroyed. The event loop
     // creates it again, and in GPU mode its device, as at the first start.
     #[cfg(desktop)]
@@ -248,7 +348,7 @@ pub(super) fn show_from_tray(app: &AppWindow) {
         }
     }
     if let Err(error) = app.show() {
-        eprintln!("could not restore window: {error}");
+        tracing::warn!(%error, "could not restore window");
         #[cfg(desktop)]
         crate::gpu_start::abandoned();
         return;
@@ -261,6 +361,7 @@ pub(super) fn show_from_tray(app: &AppWindow) {
         lifecycle.hidden_state.take()
     });
     restore_window_state(app, maximized, fullscreen);
+    crate::composer::tell_what_came_back(app);
     app.invoke_suspend_rendering(false);
     app.window().request_redraw();
     for hook in LIFECYCLE.with(|lifecycle| lifecycle.first_show.take()) {
@@ -313,7 +414,7 @@ fn toggle_from_tray(app: &AppWindow) {
     {
         prepare_for_tray(app);
         if let Err(error) = app.hide() {
-            eprintln!("could not hide window: {error}");
+            tracing::warn!(%error, "could not hide window");
         }
     } else {
         activate(app, None);

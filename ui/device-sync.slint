@@ -1,16 +1,19 @@
 // Flectar Mail Sync: this device's setup kept the same on the user's other
 // devices. Rust keeps `SyncUi` up to date and handles its callbacks.
 
-import { HorizontalBox, ScrollView, VerticalBox } from "std-widgets.slint";
+import { HorizontalBox, VerticalBox } from "std-widgets.slint";
+import { ScrollView } from "scroll-view.slint";
 import { Button } from "components/button.slint";
 import { LineEdit, Switch } from "components/controls.slint";
 import { FocusVisibleScope } from "components/focus-visible-scope.slint";
 import { SettingsCard } from "components/settings-components.slint";
-import { AppTheme, LayoutMetrics, TabStripMetrics } from "design-system.slint";
+import { AppTheme, ControlMetrics, LayoutMetrics, TabStripMetrics } from "design-system.slint";
 import { TypeScale } from "typography.slint";
 import { Badge } from "components/badge.slint";
+import { InputShield } from "components/input-shield.slint";
 import { DialogBack } from "dialog-back.slint";
-import { Icons } from "look.slint";
+import { DialogSurface, FormTitle, Icons } from "look.slint";
+import { FormAnswers } from "look-parts.slint";
 
 export struct SyncDeviceRow {
     id: string,
@@ -296,6 +299,7 @@ component PeriodChoice inherits FocusVisibleScope {
 
     focus-on-click: true;
     accessible-role: radio-button;
+    accessible-checkable: true;
     accessible-label: root.badge == "" ? root.label : root.label + ", " + root.badge;
     accessible-checked: root.selected;
     accessible-action-default => { root.chosen(); }
@@ -332,7 +336,7 @@ component PeriodChoice inherits FocusVisibleScope {
             }
         }
         TouchArea {
-            mouse-cursor: pointer;
+            mouse-cursor: ControlMetrics.press-cursor;
             clicked => {
                 root.pointer-activated();
                 root.chosen();
@@ -387,7 +391,7 @@ component PricingCard inherits Rectangle {
         spacing: 10px;
         Text {
             text: @tr("Flectar Mail Sync");
-            color: AppTheme.accent;
+            color: AppTheme.accent-text;
             font-size: TypeScale.secondary;
             font-weight: 700;
         }
@@ -939,12 +943,13 @@ export component SyncSettingsPage inherits VerticalBox {
 component SyncModal inherits Rectangle {
     in property <bool> open;
     in property <string> title;
-    in property <color> surface;
     in property <color> panel-border-color;
     in property <color> title-color;
     in property <length> panel-width: 480px;
     // Phones pan the content by dragging where it is taller than the screen.
     in property <bool> compact;
+    // How much of its end belongs to the buttons it ends with.
+    in property <length> answers-foot;
     callback dismissed();
 
     // The dialog takes the focus as it opens, so keys don't go to whatever
@@ -972,7 +977,7 @@ component SyncModal inherits Rectangle {
         if root.open { root.dismissed(); }
     }
 
-    TouchArea { enabled: root.open; }
+    InputShield { enabled: root.open; }
 
     // Tab never leaves the dialog for the controls behind it: focus moving
     // back past the first control lands on the end marker, and focus moving
@@ -987,18 +992,14 @@ component SyncModal inherits Rectangle {
         }
     }
 
-    Rectangle {
+    DialogSurface {
         x: (parent.width - self.width) / 2;
         y: (parent.height - self.height) / 2;
         width: min(root.panel-width, parent.width - 32px);
         height: min(content.preferred-height, parent.height - 32px);
-        border-radius: LayoutMetrics.corner-base * 1.2;
-        border-width: 1px;
-        border-color: root.panel-border-color;
-        background: root.surface;
-        drop-shadow-blur: 24px;
-        drop-shadow-offset-y: 8px;
-        drop-shadow-color: #00000055;
+        // It scrolls with them.
+        foot: max(0px, root.answers-foot + self.height - content.preferred-height - scroll.content-y);
+        edge: root.panel-border-color;
 
         // The scope wraps the content so Escape reaches it from any control
         // inside. It takes focus only when the dialog gives it, not as a Tab
@@ -1023,11 +1024,11 @@ component SyncModal inherits Rectangle {
                     width: scroll.visible-width;
                     padding: 22px;
                     spacing: 14px;
-                    Text {
+                    FormTitle {
                         text: root.title;
                         color: root.title-color;
-                        font-size: TypeScale.title;
-                        font-weight: 600;
+                        size: TypeScale.title;
+                        weight: 600;
                         wrap: word-wrap;
                     }
                     @children
@@ -1165,6 +1166,7 @@ export component RedeemCodeDialog inherits SyncModal {
     changed redeemed => { root.take-focus(); }
 
     open: SyncUi.dialog == "redeem";
+    answers-foot: redeem-answers.foot;
     title: root.redeemed ? @tr("Code redeemed") : @tr("Redeem a code");
     panel-width: 440px;
     dismissed => { root.closed(); }
@@ -1204,23 +1206,22 @@ export component RedeemCodeDialog inherits SyncModal {
         font-size: TypeScale.secondary;
         wrap: word-wrap;
     }
-    HorizontalLayout {
-        spacing: 8px;
-        alignment: end;
-        Button {
-            width: max(110px, self.content-width);
-            height: LayoutMetrics.small-control-height;
-            text: root.redeemed ? @tr("Done") : @tr("Cancel");
-            primary: root.redeemed;
-            clicked => { root.closed(); }
-        }
-        if !root.redeemed : Button {
-            width: max(120px, self.content-width);
-            height: LayoutMetrics.small-control-height;
-            text: @tr("Redeem");
-            primary: true;
-            enabled: !SyncUi.busy && root.code != "";
-            clicked => { SyncUi.redeem-code(root.code); }
+    redeem-answers := FormAnswers {
+        above: 14px;
+        below: 22px;
+        button-height: LayoutMetrics.small-control-height;
+        cancel-label: root.redeemed ? "" : @tr("Cancel");
+        cancel-room: 110px;
+        confirm-label: root.redeemed ? @tr("Done") : @tr("Redeem");
+        confirm-room: root.redeemed ? 110px : 120px;
+        can-confirm: root.redeemed || (!SyncUi.busy && root.code != "");
+        cancelled => { root.closed(); }
+        confirmed => {
+            if root.redeemed {
+                root.closed();
+            } else {
+                SyncUi.redeem-code(root.code);
+            }
         }
     }
 }
@@ -1241,6 +1242,7 @@ export component RecoveryWordsDialog inherits SyncModal {
         + @tr("Anyone who has these words can restore your Flectar Mail Sync, with the accounts, passwords and sign-ins it carries. Keep this file somewhere only you can reach, such as a password manager or a USB drive.") + "\n";
 
     open: SyncUi.recovery-words.length > 0;
+    answers-foot: saved-answers.foot;
     title: @tr("Save your recovery code");
     dismissed => { root.done(); }
 
@@ -1305,15 +1307,13 @@ export component RecoveryWordsDialog inherits SyncModal {
         body-text: root.body-text;
         fill: root.fill;
     }
-    HorizontalLayout {
-        alignment: end;
-        Button {
-            width: max(130px, self.content-width);
-            height: LayoutMetrics.small-control-height;
-            text: @tr("I saved it");
-            primary: true;
-            clicked => { root.done(); }
-        }
+    saved-answers := FormAnswers {
+        above: 14px;
+        below: 22px;
+        button-height: LayoutMetrics.small-control-height;
+        confirm-label: @tr("I saved it");
+        confirm-room: 130px;
+        confirmed => { root.done(); }
     }
 }
 
@@ -1334,6 +1334,7 @@ export component InviteDeviceDialog inherits SyncModal {
     changed compact => { root.take-focus(); }
 
     open: SyncUi.dialog == "invite";
+    answers-foot: invite-answers.foot;
     title: SyncUi.pairing-stage == "request" ? @tr("Add this device?")
         : SyncUi.pairing-stage == "added" ? @tr("Device added")
         : @tr("Add a device");
@@ -1428,12 +1429,38 @@ export component InviteDeviceDialog inherits SyncModal {
             }
         }
     }
-    HorizontalLayout {
-        spacing: 8px;
-        alignment: end;
+    invite-answers := FormAnswers {
+        private property <bool> asked: SyncUi.pairing-stage == "request";
+        private property <bool> added: SyncUi.pairing-stage == "added";
+
+        above: 14px;
+        below: 22px;
+        has-others: !root.compact && SyncUi.pairing-stage == "code" && (SyncUi.can-scan || SyncUi.qr-pairing);
+        others-beside: true;
+        button-height: LayoutMetrics.small-control-height;
+        cancel-label: self.asked ? @tr("Decline") : self.added ? "" : root.ended ? @tr("Close") : @tr("Cancel");
+        cancel-room: 110px;
+        confirm-label: self.asked ? @tr("Add device") : self.added ? @tr("Close") : "";
+        confirm-room: self.asked ? 130px : 110px;
+        cancelled => {
+            if self.asked {
+                SyncUi.decline();
+            } else {
+                root.closed();
+            }
+        }
+        confirmed => {
+            if self.asked {
+                SyncUi.accept();
+            } else {
+                root.closed();
+            }
+        }
+
         if !root.compact && SyncUi.pairing-stage == "code" && SyncUi.can-scan : Button {
+            dialog-answer: true;
             width: max(130px, self.content-width);
-            height: LayoutMetrics.small-control-height;
+            height: invite-answers.row-height;
             text: @tr("Scan QR code");
             clicked => {
                 root.with-code = false;
@@ -1441,33 +1468,14 @@ export component InviteDeviceDialog inherits SyncModal {
             }
         }
         if !root.compact && SyncUi.pairing-stage == "code" && SyncUi.qr-pairing : Button {
+            dialog-answer: true;
             width: max(130px, self.content-width);
-            height: LayoutMetrics.small-control-height;
+            height: invite-answers.row-height;
             text: root.with-code ? @tr("Show QR code") : @tr("Use a code");
             clicked => {
                 root.with-code = !root.with-code;
                 SyncUi.invite(root.with-code);
             }
-        }
-        if SyncUi.pairing-stage == "request" : Button {
-            width: max(110px, self.content-width);
-            height: LayoutMetrics.small-control-height;
-            text: @tr("Decline");
-            clicked => { SyncUi.decline(); }
-        }
-        if SyncUi.pairing-stage == "request" : Button {
-            width: max(130px, self.content-width);
-            height: LayoutMetrics.small-control-height;
-            text: @tr("Add device");
-            primary: true;
-            clicked => { SyncUi.accept(); }
-        }
-        if SyncUi.pairing-stage != "request" : Button {
-            width: max(110px, self.content-width);
-            height: LayoutMetrics.small-control-height;
-            text: SyncUi.pairing-stage == "added" || root.ended ? @tr("Close") : @tr("Cancel");
-            primary: SyncUi.pairing-stage == "added";
-            clicked => { root.closed(); }
         }
     }
 }
@@ -1499,6 +1507,7 @@ export component JoinDeviceDialog inherits SyncModal {
     }
 
     open: SyncUi.dialog == "join";
+    answers-foot: join-answers.foot;
     title: SyncUi.pairing-stage == "joined" ? @tr("This device is connected")
         : root.method == "recovery" ? @tr("Use your recovery code")
         : @tr("Connect this device");
@@ -1624,31 +1633,28 @@ export component JoinDeviceDialog inherits SyncModal {
         font-size: TypeScale.secondary;
         wrap: word-wrap;
     }
-    HorizontalLayout {
-        spacing: 8px;
-        alignment: end;
-        Button {
-            width: max(110px, self.content-width);
-            height: LayoutMetrics.small-control-height;
-            text: SyncUi.pairing-stage == "joined" ? @tr("Done") : @tr("Cancel");
-            primary: SyncUi.pairing-stage == "joined";
-            clicked => { root.closed(); }
-        }
-        if root.typing && root.method == "code" : Button {
-            width: max(120px, self.content-width);
-            height: LayoutMetrics.small-control-height;
-            text: @tr("Connect");
-            primary: true;
-            enabled: !SyncUi.busy && root.code != "";
-            clicked => { SyncUi.join-with-code(root.code); }
-        }
-        if root.typing && root.method == "recovery" : Button {
-            width: max(120px, self.content-width);
-            height: LayoutMetrics.small-control-height;
-            text: @tr("Connect");
-            primary: true;
-            enabled: !SyncUi.busy && root.words != "";
-            clicked => { SyncUi.recover(root.words); }
+    join-answers := FormAnswers {
+        private property <bool> joined: SyncUi.pairing-stage == "joined";
+        private property <bool> asks-code: root.typing && root.method == "code";
+        private property <bool> asks-words: root.typing && root.method == "recovery";
+
+        above: 14px;
+        below: 22px;
+        button-height: LayoutMetrics.small-control-height;
+        cancel-label: self.joined ? "" : @tr("Cancel");
+        cancel-room: 110px;
+        confirm-label: self.joined ? @tr("Done") : self.asks-code || self.asks-words ? @tr("Connect") : "";
+        confirm-room: self.joined ? 110px : 120px;
+        can-confirm: self.joined || (!SyncUi.busy && (self.asks-code ? root.code : root.words) != "");
+        cancelled => { root.closed(); }
+        confirmed => {
+            if self.joined {
+                root.closed();
+            } else if self.asks-code {
+                SyncUi.join-with-code(root.code);
+            } else {
+                SyncUi.recover(root.words);
+            }
         }
     }
 }

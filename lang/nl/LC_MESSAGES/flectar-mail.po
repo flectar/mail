@@ -180,7 +180,8 @@ msgstr "Standaardadresboek"
 msgid "Shared"
 msgstr "Gedeeld"
 
-#: ui/address-books.slint ui/calendars.slint ui/views/contacts-view.slint
+#: ui/address-books.slint ui/calendars.slint ui/dialogs/settings-dialog.slint
+#: ui/views/contacts-view.slint
 msgid "Read-only"
 msgstr "Alleen-lezen"
 
@@ -476,6 +477,7 @@ msgstr ""
 "schrijft gaat eruit voordat jij het verzendt."
 
 #: ui/app-icon.slint ui/calendars.slint ui/components/composer-actions.slint
+#: ui/menu-bar.slint
 msgid "Orange"
 msgstr "Oranje"
 
@@ -489,17 +491,19 @@ msgid "Light"
 msgstr "Licht"
 
 #: ui/app-icon.slint ui/calendars.slint ui/components/composer-actions.slint
-#: ui/views/mail-reading-pane.slint
+#: ui/menu-bar.slint ui/views/mail-reading-pane.slint
 msgid "Blue"
 msgstr "Blauw"
 
 #: ui/app-icon.slint ui/calendars.slint ui/components/composer-actions.slint
-#: ui/components/theme-editor.slint ui/views/mail-reading-pane.slint
+#: ui/components/theme-editor.slint ui/menu-bar.slint
+#: ui/views/mail-reading-pane.slint
 msgid "Green"
 msgstr "Groen"
 
 #: ui/app-icon.slint ui/calendars.slint ui/components/composer-actions.slint
-#: ui/components/theme-editor.slint ui/views/mail-reading-pane.slint
+#: ui/components/theme-editor.slint ui/menu-bar.slint
+#: ui/views/mail-reading-pane.slint
 msgid "Purple"
 msgstr "Paars"
 
@@ -916,7 +920,7 @@ msgid_plural "{n} interactions"
 msgstr[0] "{n} interactie"
 msgstr[1] "{n} interacties"
 
-#: ui/app.slint ui/components/composer-fields.slint
+#: ui/app.slint ui/components/composer-fields.slint ui/menu-bar.slint
 msgid "New message"
 msgstr "Nieuw bericht"
 
@@ -942,8 +946,9 @@ msgstr[1] "{0} en {n} meer"
 msgid "Open"
 msgstr "Openen"
 
-#: ui/app.slint ui/components/rule-editor.slint ui/shortcuts.slint
-#: ui/views/mail-list-pane.slint ui/views/mail-reading-pane.slint
+#: ui/app.slint ui/components/rule-editor.slint ui/components/swipe-row.slint
+#: ui/menu-bar.slint ui/shortcuts.slint ui/views/mail-list-pane.slint
+#: ui/views/mail-reading-pane.slint
 msgid "Mark as read"
 msgstr "Markeren als gelezen"
 
@@ -959,16 +964,17 @@ msgid_plural "{n} unread conversations"
 msgstr[0] "{n} ongelezen gesprek"
 msgstr[1] "{n} ongelezen gesprekken"
 
-#: ui/app.slint ui/components/rule-editor.slint
-#: ui/dialogs/unsubscribe-dialog.slint ui/shortcuts.slint
-#: ui/views/mail-list-pane.slint ui/views/mail-reading-pane.slint
+#: ui/app.slint ui/components/rule-editor.slint ui/components/swipe-row.slint
+#: ui/dialogs/settings-dialog.slint ui/dialogs/unsubscribe-dialog.slint
+#: ui/menu-bar.slint ui/shortcuts.slint ui/views/mail-list-pane.slint
+#: ui/views/mail-reading-pane.slint
 msgid "Archive"
 msgstr "Archief"
 
 #: ui/app.slint ui/components/account-mail-preferences.slint
 #: ui/components/email-templates.slint ui/dialogs/calendar-details-dialog.slint
-#: ui/dialogs/folder-dialog.slint ui/dialogs/saved-search-dialog.slint
-#: ui/views/contacts-view.slint ui/views/files-view.slint
+#: ui/dialogs/delete-question.slint ui/views/contacts-view.slint
+#: ui/views/files-view.slint
 msgid "Delete"
 msgstr "Verwijderen"
 
@@ -2398,15 +2404,6 @@ msgid ""
 msgstr "De server deelt geen postbus op {} met dit account. Hij deelt {}."
 
 #: ui/app.slint
-msgid ""
-"The server shares {} with this account but doesn't let it send from that "
-"mailbox. Ask the server's administrator to allow sending from it."
-msgstr ""
-"De server deelt {} met dit account, maar laat het niet vanaf die postbus "
-"verzenden. Vraag de beheerder van de server om verzenden vanaf die postbus "
-"toe te staan."
-
-#: ui/app.slint
 msgid "Connect an account before creating a backup."
 msgstr "Koppel een account voordat je een back-up maakt."
 
@@ -2547,6 +2544,7 @@ msgstr "Lokale agenda"
 #: ui/app.slint ui/components/calendar.slint ui/components/tab-overview.slint
 #: ui/components/workspace-navigation.slint
 #: ui/dialogs/calendar-event-dialog.slint ui/dialogs/settings-dialog.slint
+#: ui/menu-bar.slint
 msgid "Calendar"
 msgstr "Agenda"
 
@@ -3043,6 +3041,14 @@ msgstr ""
 #: ui/app.slint
 msgid "Message action failed: message is no longer available"
 msgstr "Berichtactie mislukt: bericht is niet langer beschikbaar"
+
+#: ui/app.slint
+msgid "You don't have permission to change this mail."
+msgstr "Je hebt geen toestemming voor deze wijziging."
+
+#: ui/app.slint
+msgid "You don't have permission to change some of this mail."
+msgstr "Je hebt geen toestemming om sommige van deze berichten te wijzigen."
 
 #: ui/app.slint
 msgid "Label added."
@@ -4428,7 +4434,7 @@ msgid "WebDAV properties:"
 msgstr "WebDAV-eigenschappen:"
 
 #: ui/app.slint ui/components/workspace-navigation.slint
-#: ui/dialogs/settings-dialog.slint ui/tray.slint
+#: ui/dialogs/settings-dialog.slint ui/menu-bar.slint ui/tray.slint
 #: ui/views/onboarding-view.slint
 msgid "Flectar Mail"
 msgstr "Flectar Mail"
@@ -4440,18 +4446,19 @@ msgstr "Globale labels (alleen lokaal)"
 #. order is the one `src/shortcuts.rs` lists them in.
 #: ui/app.slint ui/components/tab-overview.slint
 #: ui/components/workspace-navigation.slint ui/dialogs/settings-dialog.slint
+#: ui/menu-bar.slint
 msgid "Mail"
 msgstr "E-mail"
 
 #: ui/app.slint ui/components/tab-overview.slint
 #: ui/components/workspace-navigation.slint ui/dialogs/settings-dialog.slint
-#: ui/views/files-view.slint
+#: ui/menu-bar.slint ui/views/files-view.slint
 msgid "Files"
 msgstr "Bestanden"
 
 #: ui/app.slint ui/components/tab-overview.slint
 #: ui/components/workspace-navigation.slint ui/dialogs/settings-dialog.slint
-#: ui/views/contacts-view.slint
+#: ui/menu-bar.slint ui/views/contacts-view.slint
 msgid "Contacts"
 msgstr "Contacten"
 
@@ -4669,18 +4676,21 @@ msgid_plural "This affects {0} messages in {1}."
 msgstr[0] "Dit geldt voor één bericht in {1}."
 msgstr[1] "Dit geldt voor {0} berichten in {1}."
 
-#: ui/app.slint ui/components/rule-editor.slint
-#: ui/dialogs/unsubscribe-dialog.slint ui/shortcuts.slint
-#: ui/views/mail-list-pane.slint ui/views/mail-reading-pane.slint
+#: ui/app.slint ui/components/rule-editor.slint ui/components/swipe-row.slint
+#: ui/dialogs/settings-dialog.slint ui/dialogs/unsubscribe-dialog.slint
+#: ui/menu-bar.slint ui/shortcuts.slint ui/views/mail-list-pane.slint
+#: ui/views/mail-reading-pane.slint
 msgid "Move to trash"
 msgstr "Naar Prullenbak verplaatsen"
 
-#: ui/app.slint ui/components/rule-editor.slint ui/shortcuts.slint
+#: ui/app.slint ui/components/rule-editor.slint ui/components/swipe-row.slint
+#: ui/dialogs/settings-dialog.slint ui/menu-bar.slint ui/shortcuts.slint
 #: ui/views/mail-list-pane.slint ui/views/mail-reading-pane.slint
 msgid "Move to spam"
 msgstr "Naar spam verplaatsen"
 
-#: ui/app.slint ui/shortcuts.slint ui/views/mail-list-pane.slint
+#: ui/app.slint ui/components/swipe-row.slint ui/menu-bar.slint
+#: ui/shortcuts.slint ui/views/mail-list-pane.slint
 #: ui/views/mail-reading-pane.slint
 msgid "Mark as unread"
 msgstr "Markeren als ongelezen"
@@ -4695,7 +4705,7 @@ msgstr "Sterren verwijderen"
 
 #: ui/app.slint ui/components/agent-access-page.slint
 #: ui/components/email-composer.slint ui/components/selectable-text.slint
-#: ui/device-sync.slint ui/dialogs/oauth-setup-dialog.slint
+#: ui/device-sync.slint ui/dialogs/oauth-setup-dialog.slint ui/menu-bar.slint
 #: ui/views/mail-reading-pane.slint
 msgid "Copy"
 msgstr "Kopiëren"
@@ -4962,8 +4972,7 @@ msgstr "Kies de kleur waarin „{}” wordt weergegeven."
 #: ui/components/composer-actions.slint ui/components/confirmation-dialog.slint
 #: ui/components/email-composer.slint ui/components/email-templates.slint
 #: ui/components/notice-toast.slint ui/components/rule-editor.slint
-#: ui/device-sync.slint ui/dialogs/block-sender-dialog.slint
-#: ui/dialogs/calendar-details-dialog.slint
+#: ui/device-sync.slint ui/dialogs/calendar-details-dialog.slint
 #: ui/dialogs/calendar-event-dialog.slint
 #: ui/dialogs/company-directory-dialog.slint
 #: ui/dialogs/contact-import-dialog.slint ui/dialogs/folder-dialog.slint
@@ -5142,6 +5151,13 @@ msgstr[1] "{n} agenda's"
 #: ui/views/onboarding-view.slint
 msgid "JMAP"
 msgstr "JMAP"
+
+#. The longest label, kept whole in one row.
+#: ui/components/account-calendars.slint
+#: ui/dialogs/calendar-details-dialog.slint ui/dialogs/settings-dialog.slint
+#: ui/views/onboarding-view.slint
+msgid "Exchange"
+msgstr "Exchange"
 
 #: ui/components/account-calendars.slint ui/components/calendar.slint
 #: ui/dialogs/settings-dialog.slint
@@ -5326,6 +5342,22 @@ msgstr "Afzenderadres bewerken"
 #: ui/components/account-mail-preferences.slint
 msgid "Add a sender address"
 msgstr "Afzenderadres toevoegen"
+
+#: ui/components/account-mail-preferences.slint
+msgid ""
+"Recipients see this name next to your sign-in address. Leave it empty to use "
+"“{}”."
+msgstr ""
+"Ontvangers zien deze naam naast je aanmeldadres. Laat het veld leeg om „{}” "
+"te gebruiken."
+
+#: ui/components/account-mail-preferences.slint
+msgid ""
+"Recipients see this name next to your sign-in address. Leave it empty to "
+"send with the address alone."
+msgstr ""
+"Ontvangers zien deze naam naast je aanmeldadres. Laat het veld leeg om "
+"zonder naam te verzenden, alleen met het adres."
 
 #: ui/components/account-mail-preferences.slint
 msgid ""
@@ -5963,7 +5995,8 @@ msgstr "Recente activiteit"
 msgid "No agent has read your mail yet."
 msgstr "Nog geen agent heeft je e-mail gelezen."
 
-#: ui/components/agent-access-page.slint ui/components/notice-toast.slint
+#: ui/components/agent-access-page.slint ui/components/composer-actions.slint
+#: ui/components/notice-toast.slint ui/menu-bar.slint
 msgid "Undo"
 msgstr "Ongedaan maken"
 
@@ -6111,7 +6144,8 @@ msgstr "Kies een aantal gebeurtenissen van 1 tot 10.000."
 
 #: ui/components/calendar-editor-extras.slint
 msgid "Choose a valid last repeat date on or after the start date."
-msgstr "Kies een geldige datum van de laatste herhaling op of na de startdatum."
+msgstr ""
+"Kies een geldige datum van de laatste herhaling op of na de startdatum."
 
 #: ui/components/calendar-editor-extras.slint
 msgid "Choose at least one weekday."
@@ -6699,23 +6733,24 @@ msgid "Keep event"
 msgstr "Afspraak behouden"
 
 #. Color names for screen readers, also in the names of their shades.
-#: ui/components/composer-actions.slint ui/views/mail-reading-pane.slint
+#: ui/components/composer-actions.slint ui/menu-bar.slint
+#: ui/views/mail-reading-pane.slint
 msgid "Red"
 msgstr "Rood"
 
-#: ui/components/composer-actions.slint
+#: ui/components/composer-actions.slint ui/menu-bar.slint
 msgid "Yellow"
 msgstr "Geel"
 
-#: ui/components/composer-actions.slint
+#: ui/components/composer-actions.slint ui/menu-bar.slint
 msgid "Cyan"
 msgstr "Cyaan"
 
-#: ui/components/composer-actions.slint
+#: ui/components/composer-actions.slint ui/menu-bar.slint
 msgid "Magenta"
 msgstr "Magenta"
 
-#: ui/components/composer-actions.slint
+#: ui/components/composer-actions.slint ui/menu-bar.slint
 msgid "Black"
 msgstr "Zwart"
 
@@ -6724,7 +6759,7 @@ msgstr "Zwart"
 msgid "Dark gray {0}"
 msgstr "Donkergrijs {0}"
 
-#: ui/components/composer-actions.slint
+#: ui/components/composer-actions.slint ui/menu-bar.slint
 msgid "Gray"
 msgstr "Grijs"
 
@@ -6767,73 +6802,82 @@ msgid "Edit prompts…"
 msgstr "Prompts bewerken…"
 
 #: ui/components/composer-actions.slint ui/dialogs/settings-dialog.slint
+#: ui/menu-bar.slint
 msgid "Font"
 msgstr "Lettertype"
 
 #: ui/components/composer-actions.slint ui/dialogs/settings-dialog.slint
+#: ui/menu-bar.slint
 msgctxt "font"
 msgid "Default"
 msgstr "Standaard"
 
 #: ui/components/composer-actions.slint ui/dialogs/settings-dialog.slint
+#: ui/menu-bar.slint
 msgctxt "font"
 msgid "Serif"
 msgstr "Schreef"
 
 #: ui/components/composer-actions.slint ui/dialogs/settings-dialog.slint
+#: ui/menu-bar.slint
 msgctxt "font"
 msgid "Fixed width"
 msgstr "Vaste breedte"
 
-#: ui/components/composer-actions.slint
+#: ui/components/composer-actions.slint ui/menu-bar.slint
 msgid "Installed fonts…"
 msgstr "Geïnstalleerde lettertypen…"
 
 #: ui/components/composer-actions.slint ui/dialogs/settings-dialog.slint
+#: ui/menu-bar.slint
 msgid "Text size"
 msgstr "Tekstgrootte"
 
 #: ui/components/composer-actions.slint ui/dialogs/settings-dialog.slint
+#: ui/menu-bar.slint
 msgctxt "text size"
 msgid "Small"
 msgstr "Klein"
 
 #: ui/components/composer-actions.slint ui/dialogs/settings-dialog.slint
+#: ui/menu-bar.slint
 msgctxt "text size"
 msgid "Normal"
 msgstr "Normaal"
 
 #: ui/components/composer-actions.slint ui/dialogs/settings-dialog.slint
+#: ui/menu-bar.slint
 msgctxt "text size"
 msgid "Large"
 msgstr "Groot"
 
 #: ui/components/composer-actions.slint ui/dialogs/settings-dialog.slint
+#: ui/menu-bar.slint
 msgctxt "text size"
 msgid "Huge"
 msgstr "Zeer groot"
 
-#: ui/components/composer-actions.slint
-msgid "Bold · Ctrl+B"
-msgstr "Vet · Ctrl+B"
+#: ui/components/composer-actions.slint ui/menu-bar.slint
+msgid "Bold"
+msgstr "Vet"
 
-#: ui/components/composer-actions.slint
-msgid "Italic · Ctrl+I"
-msgstr "Cursief · Ctrl+I"
+#: ui/components/composer-actions.slint ui/menu-bar.slint
+msgid "Italic"
+msgstr "Cursief"
 
-#: ui/components/composer-actions.slint
-msgid "Underline · Ctrl+U"
-msgstr "Onderstrepen · Ctrl+U"
+#: ui/components/composer-actions.slint ui/menu-bar.slint
+msgid "Underline"
+msgstr "Onderstreept"
 
-#: ui/components/composer-actions.slint
+#: ui/components/composer-actions.slint ui/menu-bar.slint
 msgid "Strikethrough"
 msgstr "Doorstrepen"
 
-#: ui/components/composer-actions.slint
+#: ui/components/composer-actions.slint ui/menu-bar.slint
 msgid "Text color"
 msgstr "Tekstkleur"
 
-#: ui/components/composer-actions.slint
+#: ui/components/composer-actions.slint ui/menu-bar.slint
 msgctxt "text color"
 msgid "Automatic"
 msgstr "Automatisch"
@@ -6846,71 +6890,71 @@ msgstr "Markering"
 msgid "No highlight"
 msgstr "Geen markering"
 
-#: ui/components/composer-actions.slint
-msgid "Remove formatting · Ctrl+\\"
-msgstr "Opmaak verwijderen · Ctrl+\\"
+#: ui/components/composer-actions.slint ui/menu-bar.slint
+msgid "Remove formatting"
+msgstr "Opmaak verwijderen"
 
-#: ui/components/composer-actions.slint
+#: ui/components/composer-actions.slint ui/menu-bar.slint
 msgid "Align"
 msgstr "Uitlijnen"
 
-#: ui/components/composer-actions.slint
+#: ui/components/composer-actions.slint ui/menu-bar.slint
 msgid "Align left"
 msgstr "Links uitlijnen"
 
-#: ui/components/composer-actions.slint
+#: ui/components/composer-actions.slint ui/menu-bar.slint
 msgid "Align center"
 msgstr "Centreren"
 
-#: ui/components/composer-actions.slint
+#: ui/components/composer-actions.slint ui/menu-bar.slint
 msgid "Align right"
 msgstr "Rechts uitlijnen"
 
-#: ui/components/composer-actions.slint
+#: ui/components/composer-actions.slint ui/menu-bar.slint
 msgid "Paragraph style"
 msgstr "Alineastijl"
 
-#: ui/components/composer-actions.slint
+#: ui/components/composer-actions.slint ui/menu-bar.slint
 msgid "Normal text"
 msgstr "Normale tekst"
 
-#: ui/components/composer-actions.slint
+#: ui/components/composer-actions.slint ui/menu-bar.slint
 msgid "Heading 1"
 msgstr "Kop 1"
 
-#: ui/components/composer-actions.slint
+#: ui/components/composer-actions.slint ui/menu-bar.slint
 msgid "Heading 2"
 msgstr "Kop 2"
 
-#: ui/components/composer-actions.slint
+#: ui/components/composer-actions.slint ui/menu-bar.slint
 msgid "Heading 3"
 msgstr "Kop 3"
 
-#: ui/components/composer-actions.slint
+#: ui/components/composer-actions.slint ui/menu-bar.slint
 msgid "Decrease indent"
 msgstr "Inspringing verkleinen"
 
-#: ui/components/composer-actions.slint
+#: ui/components/composer-actions.slint ui/menu-bar.slint
 msgid "Increase indent"
 msgstr "Inspringing vergroten"
 
-#: ui/components/composer-actions.slint
+#: ui/components/composer-actions.slint ui/menu-bar.slint
 msgid "Bulleted list"
 msgstr "Lijst met opsommingstekens"
 
-#: ui/components/composer-actions.slint
+#: ui/components/composer-actions.slint ui/menu-bar.slint
 msgid "Numbered list"
 msgstr "Genummerde lijst"
 
-#: ui/components/composer-actions.slint
+#: ui/components/composer-actions.slint ui/menu-bar.slint
 msgid "Quote"
 msgstr "Citaat"
 
-#: ui/components/composer-actions.slint
+#: ui/components/composer-actions.slint ui/menu-bar.slint
 msgid "Inline code"
 msgstr "Inline code"
 
-#: ui/components/composer-actions.slint
+#: ui/components/composer-actions.slint ui/menu-bar.slint
 msgid "Add or edit link"
 msgstr "Link toevoegen of bewerken"
 
@@ -6922,11 +6966,11 @@ msgstr "Selecteer tekst om een link toe te voegen"
 msgid "Insert"
 msgstr "Invoegen"
 
-#: ui/components/composer-actions.slint
+#: ui/components/composer-actions.slint ui/menu-bar.slint
 msgid "Image…"
 msgstr "Afbeelding…"
 
-#: ui/components/composer-actions.slint
+#: ui/components/composer-actions.slint ui/menu-bar.slint
 msgid "Horizontal line"
 msgstr "Horizontale lijn"
 
@@ -6947,22 +6991,6 @@ msgid "More tools"
 msgstr "Meer tools"
 
 #: ui/components/composer-actions.slint
-msgid "Bold"
-msgstr "Vet"
-
-#: ui/components/composer-actions.slint
-msgid "Italic"
-msgstr "Cursief"
-
-#: ui/components/composer-actions.slint
-msgid "Underline"
-msgstr "Onderstreept"
-
-#: ui/components/composer-actions.slint
-msgid "Remove formatting"
-msgstr "Opmaak verwijderen"
-
-#: ui/components/composer-actions.slint
 msgid "Formatted text"
 msgstr "Opgemaakte tekst"
 
@@ -6978,13 +7006,9 @@ msgstr "Dit bericht met opmaak schrijven"
 msgid "Send this message as plain text only"
 msgstr "Dit bericht alleen als platte tekst verzenden"
 
-#: ui/components/composer-actions.slint
-msgid "Undo · Ctrl+Z"
-msgstr "Ongedaan maken · Ctrl+Z"
-
-#: ui/components/composer-actions.slint
-msgid "Redo · Ctrl+Shift+Z"
-msgstr "Opnieuw · Ctrl+Shift+Z"
+#: ui/components/composer-actions.slint ui/menu-bar.slint
+msgid "Redo"
+msgstr "Opnieuw"
 
 #: ui/components/composer-actions.slint
 msgctxt "an attached file's format, such as PDF, then its size"
@@ -7033,6 +7057,7 @@ msgid "Sending…"
 msgstr "Bezig met verzenden…"
 
 #: ui/components/composer-actions.slint ui/dialogs/calendar-event-dialog.slint
+#: ui/menu-bar.slint
 msgid "Send"
 msgstr "Verzenden"
 
@@ -7079,7 +7104,7 @@ msgstr "Hog belang"
 msgid "Low importance"
 msgstr "Laag belang"
 
-#: ui/components/composer-actions.slint
+#: ui/components/composer-actions.slint ui/components/email-composer.slint
 msgid "Discard"
 msgstr "Verwerpen"
 
@@ -7202,27 +7227,6 @@ msgstr "Vertalen naar"
 msgid "Translating…"
 msgstr "Vertalen…"
 
-#: ui/components/composer-actions.slint
-msgid "Discard changes to this signature?"
-msgstr "Wijzigingen aan deze handtekening verwerpen?"
-
-#: ui/components/composer-actions.slint
-msgid "Discard this draft?"
-msgstr "Dit concept verwerpen?"
-
-#: ui/components/composer-actions.slint
-msgid "What you changed since it was last saved won't be kept."
-msgstr ""
-"Wat je hebt gewijzigd sinds de laatste keer opslaan wordt niet bewaard."
-
-#: ui/components/composer-actions.slint
-msgid "The message and its attachments will be removed from this composer."
-msgstr "Het bericht en de bijlagen worden uit dit opstelvenster verwijderd."
-
-#: ui/components/composer-actions.slint
-msgid "Keep"
-msgstr "Behouden"
-
 #: ui/components/composer-contact-menu.slint
 msgid "Directory"
 msgstr "Adresboek"
@@ -7235,17 +7239,17 @@ msgstr "Selecteer {} uit het bedrijfsadresboek"
 msgid "Edit address"
 msgstr "Adres bewerken"
 
-#: ui/components/composer-fields.slint ui/shortcuts.slint
+#: ui/components/composer-fields.slint ui/menu-bar.slint ui/shortcuts.slint
 #: ui/views/mail-reading-pane.slint
 msgid "Reply"
 msgstr "Antwoorden"
 
-#: ui/components/composer-fields.slint ui/shortcuts.slint
+#: ui/components/composer-fields.slint ui/menu-bar.slint ui/shortcuts.slint
 #: ui/views/mail-reading-pane.slint
 msgid "Reply all"
 msgstr "Allen beantwoorden"
 
-#: ui/components/composer-fields.slint ui/shortcuts.slint
+#: ui/components/composer-fields.slint ui/menu-bar.slint ui/shortcuts.slint
 #: ui/views/mail-reading-pane.slint
 msgid "Forward"
 msgstr "Doorsturen"
@@ -7254,11 +7258,12 @@ msgstr "Doorsturen"
 msgid "Edit draft"
 msgstr "Concept bewerken"
 
-#: ui/components/composer-fields.slint ui/views/mail-reading-pane.slint
+#: ui/components/composer-fields.slint ui/menu-bar.slint
+#: ui/views/mail-reading-pane.slint
 msgid "Edit as new"
 msgstr "Bewerken als nieuw"
 
-#: ui/components/composer-fields.slint ui/window-chrome.slint
+#: ui/components/composer-fields.slint ui/menu-bar.slint ui/window-chrome.slint
 msgid "Minimize"
 msgstr "Minimaliseren"
 
@@ -7278,6 +7283,10 @@ msgstr "Openen in een nieuw venster"
 msgid "No signature"
 msgstr "Geen handtekening"
 
+#: ui/components/composer-fields.slint
+msgid "Choose another address…"
+msgstr "Een ander adres kiezen…"
+
 #: ui/components/composer-fields.slint ui/dialogs/unsubscribe-dialog.slint
 #: ui/views/mail-reading-pane.slint
 msgid "From"
@@ -7294,10 +7303,6 @@ msgstr "OpenPGP: versleuteld"
 #: ui/components/composer-fields.slint
 msgid "OpenPGP: digitally signed, not encrypted"
 msgstr "OpenPGP: digitaal ondertekend, niet versleuteld"
-
-#: ui/components/composer-fields.slint
-msgid "Choose another address…"
-msgstr "Een ander adres kiezen…"
 
 #: ui/components/composer-fields.slint ui/dialogs/unsubscribe-dialog.slint
 #: ui/views/mail-reading-pane.slint
@@ -7438,20 +7443,21 @@ msgstr "Afbeeldingsgrootte"
 msgid "Alt text…"
 msgstr "Alt-tekst…"
 
-#: ui/components/email-composer.slint
+#: ui/components/email-composer.slint ui/menu-bar.slint
 msgid "Cut"
 msgstr "Knippen"
 
-#: ui/components/email-composer.slint
+#: ui/components/email-composer.slint ui/menu-bar.slint
 msgid "Paste"
 msgstr "Plakken"
 
-#: ui/components/email-composer.slint
+#: ui/components/email-composer.slint ui/menu-bar.slint
 msgid "Paste as plain text"
 msgstr "Plakken als platte tekst"
 
 #: ui/components/email-composer.slint ui/components/selectable-text.slint
-#: ui/views/mail-list-pane.slint ui/views/mail-reading-pane.slint
+#: ui/menu-bar.slint ui/views/mail-list-pane.slint
+#: ui/views/mail-reading-pane.slint
 msgid "Select all"
 msgstr "Alles selecteren"
 
@@ -7523,9 +7529,30 @@ msgstr "Toch verzenden"
 msgid "Add a subject"
 msgstr "Onderwerp toevoegen"
 
-#: ui/components/email-composer.slint
+#: ui/components/email-composer.slint ui/menu-bar.slint
 msgid "Attach files…"
 msgstr "Bestanden toevoegen…"
+
+#: ui/components/email-composer.slint
+msgid "Discard changes to this signature?"
+msgstr "Wijzigingen aan deze handtekening verwerpen?"
+
+#: ui/components/email-composer.slint
+msgid "Discard this draft?"
+msgstr "Dit concept verwerpen?"
+
+#: ui/components/email-composer.slint
+msgid "What you changed since it was last saved won't be kept."
+msgstr ""
+"Wat je hebt gewijzigd sinds de laatste keer opslaan wordt niet bewaard."
+
+#: ui/components/email-composer.slint
+msgid "The message and its attachments will be removed from this composer."
+msgstr "Het bericht en de bijlagen worden uit dit opstelvenster verwijderd."
+
+#: ui/components/email-composer.slint
+msgid "Keep"
+msgstr "Behouden"
 
 #: ui/components/email-composer.slint
 msgid "Send from"
@@ -8431,7 +8458,8 @@ msgstr "geen"
 msgid "Move to folder"
 msgstr "Naar map verplaatsen"
 
-#: ui/components/rule-editor.slint ui/views/mail-list-pane.slint
+#: ui/components/rule-editor.slint ui/components/swipe-row.slint
+#: ui/menu-bar.slint ui/views/mail-list-pane.slint
 #: ui/views/mail-reading-pane.slint
 msgid "Star message"
 msgstr "Bericht een ster geven"
@@ -8532,7 +8560,8 @@ msgstr "Regel bewerken"
 msgid "Newsletters or Receipts"
 msgstr "Nieuwsbrieven of Bonnen"
 
-#: ui/components/rule-editor.slint ui/views/files-view.slint
+#: ui/components/rule-editor.slint ui/dialogs/company-directory-dialog.slint
+#: ui/views/files-view.slint
 msgid "Account"
 msgstr "Account"
 
@@ -8679,16 +8708,16 @@ msgid "Runs while Flectar Mail is open."
 msgstr "Draait terwijl Flectar Mail open is."
 
 #: ui/components/rule-editor.slint
+msgid "Save rule"
+msgstr "Regel opslaan"
+
+#: ui/components/rule-editor.slint
 msgid "Run on Inbox…"
 msgstr "Op Postvak IN uitvoeren…"
 
 #: ui/components/rule-editor.slint
 msgid "Delete rule"
 msgstr "Regel verwijderen"
-
-#: ui/components/rule-editor.slint
-msgid "Save rule"
-msgstr "Regel opslaan"
 
 #: ui/components/search-picker.slint
 msgid "Search by name or address"
@@ -8796,7 +8825,7 @@ msgstr "Standaardwaarden herstellen"
 msgid "Reset {} to default"
 msgstr "{} naar standaardwaarde herstellen"
 
-#: ui/components/sidebar-controls.slint
+#: ui/components/sidebar-controls.slint ui/menu-bar.slint
 msgid "Mark all as read…"
 msgstr "Alles markeren als gelezen…"
 
@@ -8895,7 +8924,7 @@ msgid "Checking for new mail…"
 msgstr "Controleren op nieuwe e-mail…"
 
 #: ui/components/sidebar-controls.slint ui/dialogs/settings-dialog.slint
-#: ui/shortcuts.slint ui/views/mail-list-pane.slint
+#: ui/menu-bar.slint ui/shortcuts.slint ui/views/mail-list-pane.slint
 msgid "Check for new mail"
 msgstr "Op nieuwe e-mail controleren"
 
@@ -9016,6 +9045,33 @@ msgstr "Nieuw label"
 msgid "No folders found"
 msgstr "Geen mappen gevonden"
 
+#: ui/components/swipe-row.slint ui/menu-bar.slint
+#: ui/views/mail-list-pane.slint ui/views/mail-reading-pane.slint
+msgid "Remove star"
+msgstr "Ster verwijderen"
+
+#: ui/components/swipe-row.slint ui/menu-bar.slint
+#: ui/views/mail-list-pane.slint ui/views/mail-reading-pane.slint
+msgid "Move to…"
+msgstr "Verplaatsen naar…"
+
+#. A row's snooze also takes the loaded rows checked with it.
+#: ui/components/swipe-row.slint ui/views/mail-list-pane.slint
+#: ui/views/mail-reading-pane.slint
+msgid "Snooze…"
+msgstr "Uitstellen…"
+
+#. A row's snooze also takes the loaded rows checked with it.
+#: ui/components/swipe-row.slint ui/views/mail-list-pane.slint
+#: ui/views/mail-reading-pane.slint
+msgid "Unsnooze"
+msgstr "Uitstellen opheffen"
+
+#: ui/components/swipe-row.slint ui/menu-bar.slint
+#: ui/views/mail-list-pane.slint ui/views/mail-reading-pane.slint
+msgid "Delete permanently…"
+msgstr "Definitief verwijderen…"
+
 #: ui/components/tab-overview.slint
 msgid "Show tabs"
 msgstr "Tabbladen tonen"
@@ -9027,7 +9083,7 @@ msgstr[0] "{n} tabblad open"
 msgstr[1] "{n} tabbladen open"
 
 #: ui/components/tab-overview.slint ui/components/workspace-navigation.slint
-#: ui/shortcuts.slint
+#: ui/menu-bar.slint ui/shortcuts.slint
 msgid "Close tab"
 msgstr "Tabblad sluiten"
 
@@ -9043,12 +9099,12 @@ msgstr[0] "{n} tabblad"
 msgstr[1] "{n} tabbladen"
 
 #: ui/components/tab-overview.slint ui/components/workspace-navigation.slint
-#: ui/shortcuts.slint
+#: ui/menu-bar.slint ui/shortcuts.slint
 msgid "Reopen closed tab"
 msgstr "Gesloten tabblad opnieuw openen"
 
 #: ui/components/tab-overview.slint ui/components/workspace-navigation.slint
-#: ui/shortcuts.slint
+#: ui/menu-bar.slint ui/shortcuts.slint
 msgid "New tab"
 msgstr "Nieuw tabblad"
 
@@ -9129,6 +9185,7 @@ msgid "Palette"
 msgstr "Palet"
 
 #: ui/components/theme-editor.slint ui/dialogs/settings-dialog.slint
+#: ui/menu-bar.slint
 msgid "Default"
 msgstr "Standaard"
 
@@ -9228,7 +9285,7 @@ msgstr "Andere tabbladen sluiten"
 msgid "Close tabs to the right"
 msgstr "Tabbladen rechts sluiten"
 
-#: ui/components/zoom-controls.slint ui/shortcuts.slint
+#: ui/components/zoom-controls.slint ui/menu-bar.slint ui/shortcuts.slint
 msgid "Zoom out"
 msgstr "Uitzoomen"
 
@@ -9240,7 +9297,7 @@ msgstr "Zoom herstellen ({}%)"
 msgid "Zoom percentage"
 msgstr "Zoompercentage"
 
-#: ui/components/zoom-controls.slint ui/shortcuts.slint
+#: ui/components/zoom-controls.slint ui/menu-bar.slint ui/shortcuts.slint
 msgid "Zoom in"
 msgstr "Inzoomen"
 
@@ -9958,7 +10015,8 @@ msgstr "De code is verlopen. Vraag een nieuwe op je andere apparaat."
 
 #: ui/device-sync.slint
 msgid "No sync uses these words. Check each word."
-msgstr "Geen enkele synchronisatie gebruikt deze woorden. Controleer elk woord."
+msgstr ""
+"Geen enkele synchronisatie gebruikt deze woorden. Controleer elk woord."
 
 #: ui/device-sync.slint
 msgid "That code didn't work. Check it, or get a new one on your other device."
@@ -10021,10 +10079,6 @@ msgid "Their message in your inbox moves there now."
 msgid_plural "Their {n} messages in your inbox move there now."
 msgstr[0] "Het bericht in je postvak IN wordt er nu naartoe verplaatst."
 msgstr[1] "De {n} berichten in je postvak IN worden er nu naartoe verplaatst."
-
-#: ui/dialogs/block-sender-dialog.slint
-msgid "Blocking…"
-msgstr "Bezig met blokkeren…"
 
 #: ui/dialogs/block-sender-dialog.slint
 msgid "Block"
@@ -10390,12 +10444,12 @@ msgid "Enable directory search"
 msgstr "Adresboekzoeken inschakelen"
 
 #: ui/dialogs/company-directory-dialog.slint
-msgid "Add to contacts"
-msgstr "Aan contacten toevoegen"
-
-#: ui/dialogs/company-directory-dialog.slint
 msgid "Write email"
 msgstr "E-mail schrijven"
+
+#: ui/dialogs/company-directory-dialog.slint
+msgid "Add to contacts"
+msgstr "Aan contacten toevoegen"
 
 #: ui/dialogs/compose-dialog.slint
 msgid "Show the message"
@@ -10452,6 +10506,83 @@ msgstr "Importeren…"
 msgid "Import"
 msgstr "Importeren"
 
+#: ui/dialogs/delete-question.slint
+msgid "Delete label?"
+msgstr "Label verwijderen?"
+
+#: ui/dialogs/delete-question.slint
+msgid "Delete address book?"
+msgstr "Adresboek verwijderen?"
+
+#: ui/dialogs/delete-question.slint
+msgid "Delete calendar?"
+msgstr "Agenda verwijderen?"
+
+#: ui/dialogs/delete-question.slint
+msgid "Delete saved search?"
+msgstr "Opgeslagen zoekopdracht verwijderen?"
+
+#: ui/dialogs/delete-question.slint
+msgid "Delete folder?"
+msgstr "Map verwijderen?"
+
+#: ui/dialogs/delete-question.slint
+msgid ""
+"Delete “{}” and all nested labels from “{}”? Messages will not be deleted."
+msgstr ""
+"„{}” en alle geneste labels uit „{}” verwijderen? Berichten worden niet "
+"verwijderd."
+
+#: ui/dialogs/delete-question.slint
+msgid "Delete “{}” from “{}”? Messages will not be deleted."
+msgstr "„{}” uit „{}” verwijderen? Berichten worden niet verwijderd."
+
+#: ui/dialogs/delete-question.slint
+msgid ""
+"Delete “{}” and its contacts from the server, for everyone it's shared with "
+"too? Contacts also in another address book stay there. This can't be undone."
+msgstr ""
+"„{}” en de contacten ervan van de server verwijderen, ook voor iedereen met "
+"wie het is gedeeld? Contacten die ook in een ander adresboek staan, blijven "
+"daar. Dit kan niet ongedaan worden gemaakt."
+
+#: ui/dialogs/delete-question.slint
+msgid ""
+"Delete “{}” and its contacts from the server? Contacts also in another "
+"address book stay there. This can't be undone."
+msgstr ""
+"„{}” en de contacten ervan van de server verwijderen? Contacten die ook in "
+"een ander adresboek staan, blijven daar. Dit kan niet ongedaan worden "
+"gemaakt."
+
+#: ui/dialogs/delete-question.slint
+msgid ""
+"Delete “{}” and its events from the server, for everyone it's shared with "
+"too? This can't be undone."
+msgstr ""
+"„{}” en de afspraken ervan van de server verwijderen, ook voor iedereen met "
+"wie het is gedeeld? Dit kan niet ongedaan worden gemaakt."
+
+#: ui/dialogs/delete-question.slint
+msgid "Delete “{}” and its events from the server? This can't be undone."
+msgstr ""
+"„{}” en de afspraken ervan van de server verwijderen? Dit kan niet ongedaan "
+"worden gemaakt."
+
+#: ui/dialogs/delete-question.slint
+msgid "“{}” leaves the sidebar. The mail it finds stays where it is."
+msgstr "„{}” verdwijnt uit de zijbalk. De gevonden e-mail blijft waar die is."
+
+#: ui/dialogs/delete-question.slint
+msgid "Delete “{}” and its contents from this device? This can't be undone."
+msgstr ""
+"„{}” en de inhoud ervan van dit apparaat verwijderen? Dit kan niet ongedaan "
+"worden gemaakt."
+
+#: ui/dialogs/delete-question.slint
+msgid "Delete “{}” and its contents from the mail server?"
+msgstr "„{}” en de inhoud ervan verwijderen van de mailserver?"
+
 #: ui/dialogs/folder-dialog.slint
 msgid "Rename label"
 msgstr "Label hernoemen"
@@ -10463,75 +10594,6 @@ msgstr "Adresboek hernoemen"
 #: ui/dialogs/folder-dialog.slint
 msgid "Rename calendar"
 msgstr "Agenda hernoemen"
-
-#: ui/dialogs/folder-dialog.slint
-msgid "Delete label?"
-msgstr "Label verwijderen?"
-
-#: ui/dialogs/folder-dialog.slint
-msgid "Delete address book?"
-msgstr "Adresboek verwijderen?"
-
-#: ui/dialogs/folder-dialog.slint
-msgid "Delete calendar?"
-msgstr "Agenda verwijderen?"
-
-#: ui/dialogs/folder-dialog.slint
-msgid "Delete folder?"
-msgstr "Map verwijderen?"
-
-#: ui/dialogs/folder-dialog.slint
-msgid ""
-"Delete “{}” and all nested labels from “{}”? Messages will not be deleted."
-msgstr ""
-"„{}” en alle geneste labels uit „{}” verwijderen? Berichten worden niet "
-"verwijderd."
-
-#: ui/dialogs/folder-dialog.slint
-msgid "Delete “{}” from “{}”? Messages will not be deleted."
-msgstr "„{}” uit „{}” verwijderen? Berichten worden niet verwijderd."
-
-#: ui/dialogs/folder-dialog.slint
-msgid ""
-"Delete “{}” and its contacts from the server, for everyone it's shared with "
-"too? Contacts also in another address book stay there. This can't be undone."
-msgstr ""
-"„{}” en de contacten ervan van de server verwijderen, ook voor iedereen met "
-"wie het is gedeeld? Contacten die ook in een ander adresboek staan, blijven "
-"daar. Dit kan niet ongedaan worden gemaakt."
-
-#: ui/dialogs/folder-dialog.slint
-msgid ""
-"Delete “{}” and its contacts from the server? Contacts also in another "
-"address book stay there. This can't be undone."
-msgstr ""
-"„{}” en de contacten ervan van de server verwijderen? Contacten die ook in "
-"een ander adresboek staan, blijven daar. Dit kan niet ongedaan worden "
-"gemaakt."
-
-#: ui/dialogs/folder-dialog.slint
-msgid ""
-"Delete “{}” and its events from the server, for everyone it's shared with "
-"too? This can't be undone."
-msgstr ""
-"„{}” en de afspraken ervan van de server verwijderen, ook voor iedereen met "
-"wie het is gedeeld? Dit kan niet ongedaan worden gemaakt."
-
-#: ui/dialogs/folder-dialog.slint
-msgid "Delete “{}” and its events from the server? This can't be undone."
-msgstr ""
-"„{}” en de afspraken ervan van de server verwijderen? Dit kan niet ongedaan "
-"worden gemaakt."
-
-#: ui/dialogs/folder-dialog.slint
-msgid "Delete “{}” and its contents from this device? This can't be undone."
-msgstr ""
-"„{}” en de inhoud ervan van dit apparaat verwijderen? Dit kan niet ongedaan "
-"worden gemaakt."
-
-#: ui/dialogs/folder-dialog.slint
-msgid "Delete “{}” and its contents from the mail server?"
-msgstr "„{}” en de inhoud ervan verwijderen van de mailserver?"
 
 #: ui/dialogs/folder-dialog.slint
 msgid "Rename this label in “{}”."
@@ -10813,8 +10875,8 @@ msgid ""
 "Thunderbird profile export or prefs.js, a Flectar Mail backup, or mail saved "
 "as .mbox, .eml or .msg files."
 msgstr ""
-"Dit is geen ondersteunde export van instellingen of e-mailbestand. Kies een "
-".k9s-bestand, een Thunderbird-profielexport of prefs.js, een back-up van "
+"Dit is geen ondersteunde export van instellingen of e-mailbestand. Kies "
+"een .k9s-bestand, een Thunderbird-profielexport of prefs.js, een back-up van "
 "Flectar Mail, of e-mail opgeslagen als .mbox-, .eml- of .msg-bestanden."
 
 #: ui/dialogs/import-dialog.slint
@@ -10928,14 +10990,7 @@ msgstr "{} importeren"
 msgid "Where to import {}"
 msgstr "Waar {} wordt geïmporteerd"
 
-#: ui/dialogs/import-dialog.slint
-msgid "Stopping…"
-msgstr "Bezig met stoppen…"
-
-#: ui/dialogs/import-dialog.slint
-msgid "Stop"
-msgstr "Stoppen"
-
+#. after the messages being stored.
 #: ui/dialogs/import-dialog.slint
 msgid "Continue in background"
 msgstr "Doorgaan op de achtergrond"
@@ -10944,6 +10999,15 @@ msgstr "Doorgaan op de achtergrond"
 msgid "Choose folder…"
 msgstr "Map kiezen…"
 
+#: ui/dialogs/import-dialog.slint
+msgid "Stopping…"
+msgstr "Bezig met stoppen…"
+
+#: ui/dialogs/import-dialog.slint
+msgid "Stop"
+msgstr "Stoppen"
+
+#. With no folder chosen, the accounts chosen before are imported alone.
 #: ui/dialogs/import-dialog.slint
 msgid "Choose file…"
 msgstr "Bestand kiezen…"
@@ -11510,12 +11574,12 @@ msgstr ""
 "voordat je die indient."
 
 #: ui/dialogs/rendering-info-dialog.slint
-msgid "Copy source"
-msgstr "Bron kopiëren"
-
-#: ui/dialogs/rendering-info-dialog.slint
 msgid "Report issue"
 msgstr "Probleem melden"
+
+#: ui/dialogs/rendering-info-dialog.slint
+msgid "Copy source"
+msgstr "Bron kopiëren"
 
 #: ui/dialogs/saved-search-dialog.slint
 msgid "Save search"
@@ -11524,14 +11588,6 @@ msgstr "Zoekopdracht opslaan"
 #: ui/dialogs/saved-search-dialog.slint
 msgid "Edit saved search"
 msgstr "Opgeslagen zoekopdracht bewerken"
-
-#: ui/dialogs/saved-search-dialog.slint
-msgid "Delete saved search?"
-msgstr "Opgeslagen zoekopdracht verwijderen?"
-
-#: ui/dialogs/saved-search-dialog.slint
-msgid "“{}” leaves the sidebar. The mail it finds stays where it is."
-msgstr "„{}” verdwijnt uit de zijbalk. De gevonden e-mail blijft waar die is."
 
 #: ui/dialogs/saved-search-dialog.slint
 msgid "Search for"
@@ -11758,6 +11814,27 @@ msgstr "Na 2 seconden"
 #: ui/dialogs/settings-dialog.slint
 msgid "After 5 seconds"
 msgstr "Na 5 seconden"
+
+#: ui/dialogs/settings-dialog.slint ui/shortcuts.slint
+msgid "Mark as read or unread"
+msgstr "Als gelezen of ongelezen markeren"
+
+#: ui/dialogs/settings-dialog.slint ui/shortcuts.slint
+msgid "Star or remove star"
+msgstr "Ster toevoegen of verwijderen"
+
+#: ui/dialogs/settings-dialog.slint ui/shortcuts.slint
+msgid "Move to a folder"
+msgstr "Verplaatsen naar een map"
+
+#: ui/dialogs/settings-dialog.slint ui/dialogs/when-dialog.slint
+msgid "Snooze"
+msgstr "Uitstellen"
+
+#: ui/dialogs/settings-dialog.slint
+msgctxt "what a swipe does"
+msgid "None"
+msgstr "Geen actie"
 
 #: ui/dialogs/settings-dialog.slint
 msgctxt "message view"
@@ -12059,7 +12136,7 @@ msgstr "Tekstgrootte van de interface"
 msgid "Corners"
 msgstr "Hoeken"
 
-#: ui/dialogs/settings-dialog.slint
+#: ui/dialogs/settings-dialog.slint ui/menu-bar.slint
 msgid "Workspace layout"
 msgstr "Werkruimte-indeling"
 
@@ -12085,7 +12162,8 @@ msgstr "Spam en Prullenbak meetellen bij ongelezen aantallen van het account"
 
 #: ui/dialogs/settings-dialog.slint
 msgid "spam trash unread count collapsed account badge exclude"
-msgstr "spam prullenbak ongelezen aantal samengevouwen account badge uitsluiten"
+msgstr ""
+"spam prullenbak ongelezen aantal samengevouwen account badge uitsluiten"
 
 #: ui/dialogs/settings-dialog.slint
 msgid "Inbox behavior"
@@ -12126,6 +12204,21 @@ msgstr "Leesbevestigingen"
 #: ui/dialogs/settings-dialog.slint
 msgid "mark read opened delay receipts"
 msgstr "gelezen geopend vertraging bevestigingen"
+
+#: ui/dialogs/settings-dialog.slint
+msgid "Swipe left"
+msgstr "Naar links vegen"
+
+#: ui/dialogs/settings-dialog.slint
+msgid "Swipe right"
+msgstr "Naar rechts vegen"
+
+#: ui/dialogs/settings-dialog.slint
+msgid ""
+"swipe gesture actions archive trash delete read unread star move snooze spam"
+msgstr ""
+"vegen veeg swipen swipe gebaar acties archief archiveren prullenbak "
+"verwijderen gelezen ongelezen ster verplaatsen uitstellen spam"
 
 #: ui/dialogs/settings-dialog.slint
 msgid "Add invitations to my calendar"
@@ -12235,7 +12328,7 @@ msgstr "Systeemintegratie"
 msgid "Keep running in the background"
 msgstr "Doorgaan op de achtergrond"
 
-#: ui/dialogs/settings-dialog.slint ui/shortcuts.slint
+#: ui/dialogs/settings-dialog.slint ui/menu-bar.slint ui/shortcuts.slint
 msgid "Quit Flectar Mail"
 msgstr "Flectar Mail afsluiten"
 
@@ -12300,6 +12393,10 @@ msgstr ""
 #: ui/dialogs/settings-dialog.slint
 msgid "signature separator line dashes --"
 msgstr "handtekening scheidingslijn streepjes --"
+
+#: ui/dialogs/settings-dialog.slint
+msgid "sender name your name display name full name"
+msgstr "afzendernaam je naam weergavenaam volledige naam voornaam achternaam"
 
 #: ui/dialogs/settings-dialog.slint
 msgid "Connect Google Contacts"
@@ -12458,7 +12555,7 @@ msgstr "Meldingen"
 msgid "Shortcuts"
 msgstr "Sneltoetsen"
 
-#: ui/dialogs/settings-dialog.slint
+#: ui/dialogs/settings-dialog.slint ui/views/files-view.slint
 msgid "Storage"
 msgstr "Opslag"
 
@@ -12596,7 +12693,7 @@ msgstr "Recht"
 msgid "Small"
 msgstr "Klein"
 
-#: ui/dialogs/settings-dialog.slint
+#: ui/dialogs/settings-dialog.slint ui/menu-bar.slint
 msgid "Minimal"
 msgstr "Minimaal"
 
@@ -12627,6 +12724,14 @@ msgstr "Combineert inkomende berichten van alle gekoppelde accounts."
 #: ui/dialogs/settings-dialog.slint
 msgid "Show collapsible date sections in the mail list."
 msgstr "Toon inklapbare datumsecties in de e-maillijst."
+
+#: ui/dialogs/settings-dialog.slint
+msgid "What happens to a message you swipe to the left in the list."
+msgstr "Wat er gebeurt met een bericht dat je in de lijst naar links veegt."
+
+#: ui/dialogs/settings-dialog.slint
+msgid "What happens to a message you swipe to the right in the list."
+msgstr "Wat er gebeurt met een bericht dat je in de lijst naar rechts veegt."
 
 #: ui/dialogs/settings-dialog.slint
 msgid ""
@@ -13938,7 +14043,7 @@ msgstr ""
 "Als je op een melding van nieuwe e-mail klikt, wordt het bijbehorende "
 "gesprek in een eigen venster geopend en blijft het hoofdvenster ongewijzigd."
 
-#: ui/dialogs/settings-dialog.slint
+#: ui/dialogs/settings-dialog.slint ui/menu-bar.slint
 msgid "Keyboard shortcuts"
 msgstr "Sneltoetsen"
 
@@ -14185,9 +14290,7 @@ msgstr ""
 
 #: ui/dialogs/settings-dialog.slint ui/views/onboarding-view.slint
 msgid "Email address or DOMAIN\\name"
-msgstr ""
-"E-mailadres of DOMAIN\\n"
-"ame"
+msgstr "E-mailadres of DOMAIN\\name"
 
 #: ui/dialogs/settings-dialog.slint ui/views/onboarding-view.slint
 msgid "Password, app password, or API token"
@@ -14209,11 +14312,6 @@ msgstr "IMAP"
 #: ui/dialogs/settings-dialog.slint ui/views/onboarding-view.slint
 msgid "POP3"
 msgstr "POP3"
-
-#. The longest label, kept whole in one row.
-#: ui/dialogs/settings-dialog.slint ui/views/onboarding-view.slint
-msgid "Exchange"
-msgstr "Exchange"
 
 #: ui/dialogs/settings-dialog.slint
 msgid "Server address · Optional"
@@ -14664,7 +14762,8 @@ msgstr ""
 
 #: ui/dialogs/shortcut-editor.slint
 msgid "Ctrl+1 to Ctrl+9 go to a tab by its place."
-msgstr "Ctrl+1 tot en met Ctrl+9 gaan naar een tabblad op basis van de positie."
+msgstr ""
+"Ctrl+1 tot en met Ctrl+9 gaan naar een tabblad op basis van de positie."
 
 #: ui/dialogs/shortcut-editor.slint
 msgid ""
@@ -15291,10 +15390,6 @@ msgid "Remind me"
 msgstr "Herinner mij"
 
 #: ui/dialogs/when-dialog.slint
-msgid "Snooze"
-msgstr "Uitstellen"
-
-#: ui/dialogs/when-dialog.slint
 msgid "Pick date and time"
 msgstr "Datum en tijd kiezen"
 
@@ -15789,6 +15884,144 @@ msgstr "Uniforme Prullenbak"
 msgid "Unified Drafts"
 msgstr "Uniforme Concepten"
 
+#: ui/menu-bar.slint
+msgid "About Flectar Mail"
+msgstr "Over Flectar Mail"
+
+#: ui/menu-bar.slint
+msgid "Settings…"
+msgstr "Instellingen…"
+
+#: ui/menu-bar.slint
+msgctxt "submenu of the Mac's menu bar with what other apps offer"
+msgid "Services"
+msgstr "Voorzieningen"
+
+#: ui/menu-bar.slint
+msgid "Hide Flectar Mail"
+msgstr "Flectar Mail verbergen"
+
+#: ui/menu-bar.slint
+msgctxt "hide the windows of every other app on a Mac"
+msgid "Hide others"
+msgstr "Andere verbergen"
+
+#: ui/menu-bar.slint
+msgctxt "show the hidden windows of every app on a Mac"
+msgid "Show all"
+msgstr "Alles tonen"
+
+#: ui/menu-bar.slint
+msgctxt "menu in a Mac's menu bar"
+msgid "File"
+msgstr "Archief"
+
+#: ui/menu-bar.slint ui/views/mail-list-pane.slint
+msgid "Open in new window"
+msgstr "Openen in nieuw venster"
+
+#: ui/menu-bar.slint
+msgid "Close window"
+msgstr "Venster sluiten"
+
+#: ui/menu-bar.slint
+msgid "Print…"
+msgstr "Afdrukken…"
+
+#: ui/menu-bar.slint
+msgctxt "menu in a Mac's menu bar"
+msgid "Edit"
+msgstr "Wijzig"
+
+#: ui/menu-bar.slint ui/shortcuts.slint ui/views/mail-reading-pane.slint
+msgid "Find in message"
+msgstr "Zoeken in bericht"
+
+#: ui/menu-bar.slint ui/shortcuts.slint ui/views/mail-list-pane.slint
+msgid "Search mail"
+msgstr "E-mail zoeken"
+
+#: ui/menu-bar.slint
+msgctxt "menu in a Mac's menu bar"
+msgid "Format"
+msgstr "Opmaak"
+
+#: ui/menu-bar.slint
+msgctxt "menu in a Mac's menu bar"
+msgid "View"
+msgstr "Weergave"
+
+#: ui/menu-bar.slint
+msgid "Hide sidebar"
+msgstr "Zijbalk verbergen"
+
+#: ui/menu-bar.slint
+msgid "Show sidebar"
+msgstr "Zijbalk tonen"
+
+#: ui/menu-bar.slint
+msgid "Actual size"
+msgstr "Werkelijke grootte"
+
+#: ui/menu-bar.slint
+msgid "Enter full screen"
+msgstr "Schermvullende weergave inschakelen"
+
+#: ui/menu-bar.slint
+msgctxt "menu in a Mac's menu bar"
+msgid "Mailbox"
+msgstr "Postbus"
+
+#: ui/menu-bar.slint
+msgctxt "menu in a Mac's menu bar"
+msgid "Message"
+msgstr "Bericht"
+
+#: ui/menu-bar.slint ui/views/mail-list-pane.slint
+#: ui/views/mail-reading-pane.slint
+msgid "Forward as attachment"
+msgstr "Doorsturen als bijlage"
+
+#: ui/menu-bar.slint ui/views/mail-list-pane.slint
+#: ui/views/mail-reading-pane.slint
+msgid "Copy to…"
+msgstr "Kopiëren naar…"
+
+#: ui/menu-bar.slint ui/views/mail-reading-pane.slint
+msgid "Show message source"
+msgstr "Bron van het bericht tonen"
+
+#: ui/menu-bar.slint
+msgid "Hide message source"
+msgstr "Bron van het bericht verbergen"
+
+#: ui/menu-bar.slint
+msgctxt "menu in a Mac's menu bar"
+msgid "Window"
+msgstr "Venster"
+
+#: ui/menu-bar.slint
+msgctxt "make a Mac's window as large as its content needs"
+msgid "Zoom"
+msgstr "Vergroten/verkleinen"
+
+#: ui/menu-bar.slint ui/shortcuts.slint
+msgid "Previous tab"
+msgstr "Vorig tabblad"
+
+#: ui/menu-bar.slint ui/shortcuts.slint
+msgid "Next tab"
+msgstr "Volgend tabblad"
+
+#: ui/menu-bar.slint
+msgid "Bring all to front"
+msgstr "Alles naar de voorgrond halen"
+
+#: ui/menu-bar.slint
+msgctxt "menu in a Mac's menu bar"
+msgid "Help"
+msgstr "Help"
+
 #: ui/network.slint
 msgid "Kind of proxy"
 msgstr "Soort proxy"
@@ -16210,6 +16443,10 @@ msgid "Remove all…"
 msgstr "Alles verwijderen…"
 
 #: ui/shared-mailboxes.slint
+msgid "Email address or name"
+msgstr "E-mailadres of naam"
+
+#: ui/shared-mailboxes.slint
 msgid ""
 "Open a mailbox your organization shares with you, such as a team's address. "
 "It signs in with this account."
@@ -16228,12 +16465,13 @@ msgstr ""
 
 #: ui/shared-mailboxes.slint
 msgid ""
-"Type the address your server shares the mailbox under, such as a team's. The "
-"server must let this account change it and send from it."
+"Type the address or name your server shares the mailbox under, such as a "
+"team's. The server decides what you can change in it and whether you can "
+"send from it."
 msgstr ""
-"Voer het adres in waaronder je server de postbus deelt, bijvoorbeeld dat van "
-"een team. De server moet dit account toestaan die postbus te wijzigen en "
-"ervanuit te verzenden."
+"Voer het adres of de naam in waaronder je server de postbus deelt, "
+"bijvoorbeeld die van een team. De server bepaalt wat je erin kunt wijzigen "
+"en of je ervanuit kunt verzenden."
 
 #: ui/shared-mailboxes.slint
 msgid "Adding…"
@@ -16242,22 +16480,6 @@ msgstr "Toevoegen…"
 #: ui/shortcuts.slint
 msgid "Compose a new message"
 msgstr "Nieuw bericht opstellen"
-
-#: ui/shortcuts.slint ui/views/mail-list-pane.slint
-msgid "Search mail"
-msgstr "E-mail zoeken"
-
-#: ui/shortcuts.slint
-msgid "Mark as read or unread"
-msgstr "Als gelezen of ongelezen markeren"
-
-#: ui/shortcuts.slint
-msgid "Star or remove star"
-msgstr "Ster toevoegen of verwijderen"
-
-#: ui/shortcuts.slint
-msgid "Move to a folder"
-msgstr "Verplaatsen naar een map"
 
 #: ui/shortcuts.slint
 msgid "Copy to a folder"
@@ -16303,10 +16525,6 @@ msgstr "Bericht selecteren"
 msgid "Switch between list and message"
 msgstr "Wisselen tussen lijst en bericht"
 
-#: ui/shortcuts.slint ui/views/mail-reading-pane.slint
-msgid "Find in message"
-msgstr "Zoeken in bericht"
-
 #: ui/shortcuts.slint
 msgid "Reset zoom"
 msgstr "Zoom herstellen"
@@ -16314,14 +16532,6 @@ msgstr "Zoom herstellen"
 #: ui/shortcuts.slint ui/views/mail-reading-pane.slint
 msgid "Caret browsing"
 msgstr "Cursornavigatie"
-
-#: ui/shortcuts.slint
-msgid "Next tab"
-msgstr "Volgend tabblad"
-
-#: ui/shortcuts.slint
-msgid "Previous tab"
-msgstr "Vorig tabblad"
 
 #: ui/translation.slint
 msgid "Choose a translation service in Settings to translate messages."
@@ -16928,6 +17138,14 @@ msgid "Clear displayed activity"
 msgstr "Weergegeven activiteit wissen"
 
 #: ui/views/files-view.slint
+msgid ""
+"This permanently deletes “{}” and all of its contents from storage. This "
+"cannot be undone."
+msgstr ""
+"Hiermee worden „{}” en de volledige inhoud ervan definitief uit de opslag "
+"verwijderd. Dit kan niet ongedaan worden gemaakt."
+
+#: ui/views/files-view.slint
 msgid "Share file or folder"
 msgstr "Bestand of map delen"
 
@@ -16948,16 +17166,16 @@ msgid "Manage file"
 msgstr "Bestand beheren"
 
 #: ui/views/files-view.slint
+msgid "Kind"
+msgstr "Type"
+
+#: ui/views/files-view.slint
 msgid "Files and folders"
 msgstr "Bestanden en mappen"
 
 #: ui/views/files-view.slint
 msgid "Size"
 msgstr "Grootte"
-
-#: ui/views/files-view.slint
-msgid "Kind"
-msgstr "Type"
 
 #: ui/views/files-view.slint
 msgid "Descending order"
@@ -17018,14 +17236,6 @@ msgstr "Vergrendelen…"
 #: ui/views/files-view.slint
 msgid "Renew lock for 5 minutes"
 msgstr "Vergrendeling vernieuwen voor 5 minuten"
-
-#: ui/views/files-view.slint
-msgid ""
-"This permanently deletes “{}” and all of its contents from storage. This "
-"cannot be undone."
-msgstr ""
-"Hiermee worden „{}” en de volledige inhoud ervan definitief uit de opslag "
-"verwijderd. Dit kan niet ongedaan worden gemaakt."
 
 #: ui/views/files-view.slint
 msgid ""
@@ -17334,32 +17544,6 @@ msgstr "Openen op nieuwe tabbladen"
 msgid "Open in new tab"
 msgstr "Openen op nieuw tabblad"
 
-#: ui/views/mail-list-pane.slint ui/views/mail-reading-pane.slint
-msgid "Move to…"
-msgstr "Verplaatsen naar…"
-
-#: ui/views/mail-list-pane.slint ui/views/mail-reading-pane.slint
-msgid "Copy to…"
-msgstr "Kopiëren naar…"
-
-#: ui/views/mail-list-pane.slint ui/views/mail-reading-pane.slint
-msgid "Forward as attachment"
-msgstr "Doorsturen als bijlage"
-
-#. A row's snooze also takes the loaded rows checked with it.
-#: ui/views/mail-list-pane.slint ui/views/mail-reading-pane.slint
-msgid "Unsnooze"
-msgstr "Uitstellen opheffen"
-
-#. A row's snooze also takes the loaded rows checked with it.
-#: ui/views/mail-list-pane.slint ui/views/mail-reading-pane.slint
-msgid "Snooze…"
-msgstr "Uitstellen…"
-
-#: ui/views/mail-list-pane.slint ui/views/mail-reading-pane.slint
-msgid "Remove star"
-msgstr "Ster verwijderen"
-
 #. Read out first for an unread message, as its dot comes first in the row.
 #: ui/views/mail-list-pane.slint
 msgctxt "state of one message"
@@ -17398,10 +17582,6 @@ msgstr "Account: {}"
 msgid "No reply"
 msgstr "Geen antwoord"
 
-#: ui/views/mail-list-pane.slint ui/views/mail-reading-pane.slint
-msgid "Delete permanently…"
-msgstr "Definitief verwijderen…"
-
 #: ui/views/mail-list-pane.slint
 msgid "Deselect {}"
 msgstr "{} deselecteren"
@@ -17421,10 +17601,6 @@ msgstr "Probeer een andere map of zoekterm."
 #: ui/views/mail-list-pane.slint
 msgid "No mail on this device matches."
 msgstr "Geen e-mail op dit apparaat komt overeen."
-
-#: ui/views/mail-list-pane.slint
-msgid "Open in new window"
-msgstr "Openen in nieuw venster"
 
 #: ui/views/mail-reading-pane.slint
 msgid "Rendering message…"
@@ -17550,10 +17726,6 @@ msgstr "Weergegeven bericht tonen"
 #: ui/views/mail-reading-pane.slint
 msgid "Show HTML source"
 msgstr "HTML-bron tonen"
-
-#: ui/views/mail-reading-pane.slint
-msgid "Show message source"
-msgstr "Bron van het bericht tonen"
 
 #: ui/views/mail-reading-pane.slint
 msgid "Show formatted message"
@@ -17939,6 +18111,35 @@ msgstr ""
 #: ui/window-chrome.slint
 msgid "Restore"
 msgstr "Herstellen"
+
+#~ msgid "Bold · Ctrl+B"
+#~ msgstr "Vet · Ctrl+B"
+
+#~ msgid "Italic · Ctrl+I"
+#~ msgstr "Cursief · Ctrl+I"
+
+#~ msgid "Underline · Ctrl+U"
+#~ msgstr "Onderstrepen · Ctrl+U"
+
+#~ msgid "Remove formatting · Ctrl+\\"
+#~ msgstr "Opmaak verwijderen · Ctrl+\\"
+
+#~ msgid "Undo · Ctrl+Z"
+#~ msgstr "Ongedaan maken · Ctrl+Z"
+
+#~ msgid "Redo · Ctrl+Shift+Z"
+#~ msgstr "Opnieuw · Ctrl+Shift+Z"
+
+#~ msgid "Blocking…"
+#~ msgstr "Bezig met blokkeren…"
+
+#~ msgid ""
+#~ "The server shares {} with this account but doesn't let it send from that "
+#~ "mailbox. Ask the server's administrator to allow sending from it."
+#~ msgstr ""
+#~ "De server deelt {} met dit account, maar laat het niet vanaf die postbus "
+#~ "verzenden. Vraag de beheerder van de server om verzenden vanaf die "
+#~ "postbus toe te staan."
 
 #~ msgid "Load sender favicons and images embedded in message bodies."
 #~ msgstr ""

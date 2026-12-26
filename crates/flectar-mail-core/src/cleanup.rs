@@ -129,8 +129,9 @@ impl Core {
                             Some(&[message_id]),
                             ActionKind::DeletePermanently,
                             None,
-                        )?
-                        .actions;
+                        )?;
+                        repo::actions::note_automatic(&tx, &queued.ids())?;
+                        let queued = queued.actions;
                         deleted += usize::from(!queued.is_empty());
                         accounts.extend(queued.into_iter().map(|(_, account_id)| account_id));
                     }

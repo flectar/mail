@@ -267,7 +267,7 @@ index 0000000000..aafc07dd15
 +    (start, old.len() - suffix, new.len() - suffix)
 +}
 diff --git a/crates/i-slint-backend-android-activity/java/SlintAndroidJavaHelper.java b/crates/i-slint-backend-android-activity/java/SlintAndroidJavaHelper.java
-index fcb4b77039..f2ac6a62fa 100644
+index fcb4b77039..11e852300a 100644
 --- a/crates/i-slint-backend-android-activity/java/SlintAndroidJavaHelper.java
 +++ b/crates/i-slint-backend-android-activity/java/SlintAndroidJavaHelper.java
 @@ -34,6 +34,9 @@ import android.view.WindowInsetsAnimation;
@@ -300,7 +300,7 @@ index fcb4b77039..f2ac6a62fa 100644
 
      private InputHandle mCursorHandle;
      private InputHandle mLeftHandle;
-@@ -158,55 +160,328 @@ class SlintInputView extends View {
+@@ -158,55 +160,337 @@ class SlintInputView extends View {
      private static final int MENU_PASTE = 2;
      private static final int MENU_SELECT_ALL = 3;
 
@@ -478,6 +478,7 @@ index fcb4b77039..f2ac6a62fa 100644
 +        private CursorAnchorInfo.Builder mCursorAnchorInfoBuilder;
 +        private final ExtractedText mExtractedText = new ExtractedText();
 +        private int mBatchEditNestDepth = 0;
++        private boolean mClosed = false;
 +
 +        SlintInputConnection() {
 +            super(SlintInputView.this, true);
@@ -485,9 +486,16 @@ index fcb4b77039..f2ac6a62fa 100644
 +            mImm = getContext().getSystemService(InputMethodManager.class);
 +        }
 +
-+        // A restart can replace the connection even when the field and its text stay the same.
++        // A restart can replace the connection even when the field and its text stay the same, and
++        // Android closes the old one then. After it has bound a keyboard, it also asks for one that
++        // it drops, so the newest isn't always in use.
 +        private boolean isCurrent() {
-+            return mHasClient && mInputConnection == this && mConnectionEditable == mEditable;
++            if (!mHasClient || mClosed || mConnectionEditable != mEditable) {
++                return false;
++            }
++            // The keyboard calls the one in use, which has to report to it.
++            mInputConnection = this;
++            return true;
 +        }
 +
 +        private ExtractedText getExtractedText(ExtractedTextRequest request) {
@@ -601,13 +609,14 @@ index fcb4b77039..f2ac6a62fa 100644
 +
 +        @Override
 +        public void closeConnection() {
++            SlintInputConnection latest = mInputConnection;
++            // Ends the composition, like a call of the keyboard.
 +            super.closeConnection();
 +            for (; mBatchEditNestDepth > 0; mBatchEditNestDepth--) {
 +                mConnectionEditable.endBatchEdit();
 +            }
-+            if (mInputConnection == this) {
-+                mInputConnection = null;
-+            }
++            mClosed = true;
++            mInputConnection = latest == this ? null : latest;
 +        }
 +
 +        @Override
@@ -665,7 +674,7 @@ index fcb4b77039..f2ac6a62fa 100644
          }
      }
 
-@@ -224,79 +499,86 @@ class SlintInputView extends View {
+@@ -224,79 +508,86 @@ class SlintInputView extends View {
 
      @Override
      public InputConnection onCreateInputConnection(EditorInfo outAttrs) {
@@ -812,7 +821,7 @@ index fcb4b77039..f2ac6a62fa 100644
      }
 
      @Override
-@@ -604,9 +886,7 @@ public class SlintAndroidJavaHelper {
+@@ -604,9 +895,7 @@ public class SlintAndroidJavaHelper {
      }
 
      public static native void updateText(String text, int cursorPosition, int anchorPosition, int preeditStart,
@@ -823,7 +832,7 @@ index fcb4b77039..f2ac6a62fa 100644
 
      public static native void setNightMode(int nightMode);
 
-@@ -624,11 +904,16 @@ public class SlintAndroidJavaHelper {
+@@ -624,11 +913,16 @@ public class SlintAndroidJavaHelper {
 
      public void set_imm_data(String text, int cursorPosition, int anchorPosition, int preeditStart, int preeditEnd,
              int curX, int curY, int anchorX, int anchorY, int cursorHeight, int inputType,
@@ -844,7 +853,7 @@ index fcb4b77039..f2ac6a62fa 100644
              int numHandles = 0;
              if (showCursorHandles) {
                  numHandles = cursorPosition == anchorPosition ? 1 : 2;
-@@ -734,6 +1019,10 @@ public class SlintAndroidJavaHelper {
+@@ -734,6 +1028,10 @@ public class SlintAndroidJavaHelper {
          mActivity.runOnUiThread(mInputView::finishActionMenu);
      }
 

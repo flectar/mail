@@ -367,7 +367,10 @@ impl Stream {
                     ));
                 }
                 Ok(Some(Err(error))) => {
-                    return Err(CoreError::Network(format!("JMAP push failed: {error}")));
+                    return Err(CoreError::Network(format!(
+                        "JMAP push failed: {}",
+                        error.without_url()
+                    )));
                 }
             };
             heard_any = true;

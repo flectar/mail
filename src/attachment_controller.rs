@@ -587,15 +587,12 @@ pub(crate) fn register(
                 let check = check.clone();
                 watch.start(slint::TimerMode::Repeated, WATCH_EVERY, move || check());
             }
+            // As the list names it. Only this thread has the words for a message
+            // without a name.
+            let name = file_name(&selected).into_owned();
             if action != "page" {
                 core.ask_for_credentials_again();
-                ui.set_name(
-                    selected
-                        .filename
-                        .clone()
-                        .unwrap_or_else(|| "attachment".into())
-                        .into(),
-                );
+                ui.set_name(name.as_str().into());
                 ui.set_pages(0);
                 ui.set_image(Default::default());
                 ui.set_text("".into());
@@ -647,9 +644,7 @@ pub(crate) fn register(
                         documents
                             .export_with(
                                 path.into(),
-                                crate::documents::safe_name(
-                                    selected.filename.as_deref().unwrap_or("attachment"),
-                                ),
+                                crate::documents::safe_name(&name, selected.mime_type.as_deref()),
                                 dialog,
                             )
                             .await?;

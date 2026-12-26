@@ -12,6 +12,7 @@ use blitz_dom::{
 use blitz_html::HtmlDocument;
 use blitz_traits::{node_id::NodeId, shell::ColorScheme};
 use std::fmt::Write;
+use std::hash::{DefaultHasher, Hash, Hasher};
 use style::{
     color::{AbsoluteColor, ColorSpace},
     properties::style_structs::InheritedText,
@@ -64,6 +65,17 @@ impl EmailAppearance {
             foreground: convert(colors.get_foreground()),
             link: convert(colors.get_link()),
         }
+    }
+
+    /// Tells the look of adapted messages from another one. Whether they show
+    /// adapted at all isn't part of it.
+    pub fn number(self) -> u64 {
+        let mut hasher = DefaultHasher::new();
+        self.dark.hash(&mut hasher);
+        for color in [self.background, self.foreground, self.link] {
+            color.components.map(f32::to_bits).hash(&mut hasher);
+        }
+        hasher.finish()
     }
 
     pub fn scheme(self) -> ColorScheme {
@@ -232,9 +244,14 @@ impl AppearanceDocument {
             self.base = base;
         }
         document.resolve(0.0);
-        if self.colors.original {
-            return;
+        if !self.colors.original && self.adapt_styles(document) {
+            document.resolve(0.0);
         }
+    }
+
+    /// Adapt the sender's styles, once they are worked out. Returns whether
+    /// that changes any, which shows once they are worked out again.
+    pub fn adapt_styles(&mut self, document: &mut HtmlDocument) -> bool {
         let mut css = String::new();
         let mut changed = Vec::new();
         self.adapt(document, |id, _, declarations| {
@@ -248,7 +265,7 @@ impl AppearanceDocument {
             }
         });
         if changed.is_empty() {
-            return;
+            return false;
         }
         // Set without a mutation, which would lay the message out again. The
         // sheet has every element styled again, and colors change no layout.
@@ -268,7 +285,7 @@ impl AppearanceDocument {
         let sheet = UserAgentStylesheet::parse(&css);
         document.add_user_agent_stylesheet(sheet.clone());
         self.overrides = Some(sheet);
-        document.resolve(0.0);
+        true
     }
 
     /// Give `each` every element of a message as its sender styled it, with the
@@ -469,7 +486,7 @@ fn has_image(image: &Image) -> bool {
     !matches!(image, GenericImage::None | GenericImage::Gradient(_))
 }
 
-fn neutral(color: Color) -> bool {
+pub(crate) fn neutral(color: Color) -> bool {
     let [r, g, b, _] = color.components;
     r.max(g).max(b) - r.min(g).min(b) < 0.13
 }
@@ -485,7 +502,7 @@ fn luminance(color: Color) -> f32 {
     color.split().0.relative_luminance()
 }
 
-fn contrast(a: Color, b: Color) -> f32 {
+pub(crate) fn contrast(a: Color, b: Color) -> f32 {
     let (a, b) = (luminance(a), luminance(b));
     (a.max(b) + 0.05) / (a.min(b) + 0.05)
 }
@@ -494,7 +511,7 @@ fn mix(a: Color, b: Color, amount: f32) -> Color {
     a.lerp_rect(b.with_alpha(a.components[3]), amount)
 }
 
-fn composite(color: Color, background: Color) -> Color {
+pub(crate) fn composite(color: Color, background: Color) -> Color {
     let alpha = color.components[3];
     let mut result = mix(background, color, alpha);
     result.components[3] = 1.0;

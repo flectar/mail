@@ -147,7 +147,10 @@ impl Mail {
 
     /// The folder each message is in. A mailbox-wide lookup distinguishes a
     /// move from a deletion.
-    async fn message_parents(&self, ids: &[String]) -> Result<Vec<Result<Option<String>>>> {
+    pub(crate) async fn message_parents(
+        &self,
+        ids: &[String],
+    ) -> Result<Vec<Result<Option<String>>>> {
         let mut requests = Vec::with_capacity(ids.len());
         for id in ids {
             let mut url = self.endpoint(&["messages", id])?;

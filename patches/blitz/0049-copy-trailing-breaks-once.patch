@@ -1,0 +1,18 @@
+diff --git a/crates/blitz-dom/src/document.rs b/crates/blitz-dom/src/document.rs
+index 9cb967f80..6e2a55b65 100644
+--- a/crates/blitz-dom/src/document.rs
++++ b/crates/blitz-dom/src/document.rs
+@@ -2903,7 +2903,12 @@ impl BaseDocument {
+                 continue;
+             }
+             if let Some(previous) = previous {
+-                result.push_str(self.selection_separator(previous, *node_id));
++                let separator = self.selection_separator(previous, *node_id);
++                // A trailing <br> or preserved newline already ends the block.
++                // Keep paragraph spacing and the tab between table cells.
++                if separator != "\n" || !result.ends_with('\n') {
++                    result.push_str(separator);
++                }
+             }
+             result.push_str(&text);
+             previous = Some(*node_id);

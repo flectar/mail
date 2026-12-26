@@ -12,7 +12,8 @@ use crate::error::{CoreError, Result};
 const WALL: &str = "%Y%m%dT%H%M%S";
 const MAX_TRANSITIONS: usize = 32_000;
 
-pub(super) fn local_zone() -> Result<(String, jiff::tz::TimeZone)> {
+/// This device's time zone, with its IANA name.
+pub(crate) fn local_zone() -> Result<(String, jiff::tz::TimeZone)> {
     let bad = || CoreError::Other(super::editor::LOCAL_TIME_ZONE_ERROR.into());
     #[cfg(test)]
     if let Some(id) = test_zone::current() {

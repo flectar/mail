@@ -3,6 +3,7 @@ import { TypeScale } from "../../typography.slint";
 import { FocusRing } from "focus-ring.slint";
 import { Icons } from "icons.slint";
 import { M3 } from "m3.slint";
+import { Ripple } from "ripple.slint";
 
 // What a TextLink looks like in the Material look (docs/design-system.md,
 // Looks): Material 3's text button, a label in the primary color ending in
@@ -14,6 +15,9 @@ export component TextLinkFace inherits Rectangle {
     // The state.
     in property <bool> hovered;
     in property <bool> pressed;
+    // Where the pointer last went down.
+    in property <length> press-x;
+    in property <length> press-y;
     in property <bool> focus-visible;
 
     // The size that shows the whole link.
@@ -21,8 +25,16 @@ export component TextLinkFace inherits Rectangle {
     public pure function content-height() -> length { content.preferred-height }
 
     border-radius: self.height / 2;
-    background: M3.layer(M3.primary, root.hovered, root.pressed || root.focus-visible);
+    background: M3.layer(M3.primary, root.hovered, root.focus-visible);
     animate background { duration: 100ms; enabled: MotionSettings.enabled; }
+
+    Ripple {
+        border-radius: root.border-radius;
+        ink: M3.primary;
+        pressed: root.pressed;
+        press-x: root.press-x;
+        press-y: root.press-y;
+    }
 
     content := HorizontalLayout {
         padding-left: 8px;

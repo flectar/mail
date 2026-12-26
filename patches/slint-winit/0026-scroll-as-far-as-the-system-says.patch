@@ -1,0 +1,220 @@
+diff --git a/crates/i-slint-backend-winit/kde_settings.rs b/crates/i-slint-backend-winit/kde_settings.rs
+index 276d7b7ba..a034042e0 100644
+--- a/crates/i-slint-backend-winit/kde_settings.rs
++++ b/crates/i-slint-backend-winit/kde_settings.rs
+@@ -15,3 +15,8 @@ pub fn cursor_blink_time(entry: &str) -> Option<Duration> {
+     }
+     Some(Duration::from_millis(ms.clamp(200, 2000) as u64))
+ }
++
++/// How many lines a step of the wheel scrolls, from `WheelScrollLines`.
++pub fn wheel_lines(entry: &str) -> Option<u32> {
++    entry.trim().parse().ok()
++}
+diff --git a/crates/i-slint-backend-winit/lib.rs b/crates/i-slint-backend-winit/lib.rs
+index 860cdc588..afb94b35b 100644
+--- a/crates/i-slint-backend-winit/lib.rs
++++ b/crates/i-slint-backend-winit/lib.rs
+@@ -48,6 +48,8 @@ mod macos_click;
+ #[cfg(target_os = "macos")]
+ mod macos_ime;
+ mod touch_finger_id;
++#[cfg(any(target_os = "windows", xdg_desktop_settings))]
++mod wheel_step;
+ #[cfg(target_os = "windows")]
+ mod windows_clipboard;
+ #[cfg(target_os = "windows")]
+diff --git a/crates/i-slint-backend-winit/wheel_step.rs b/crates/i-slint-backend-winit/wheel_step.rs
+new file mode 100644
+index 000000000..9f44849ac
+--- /dev/null
++++ b/crates/i-slint-backend-winit/wheel_step.rs
+@@ -0,0 +1,36 @@
++// Copyright © SixtyFPS GmbH <info@slint.dev>
++// SPDX-License-Identifier: GPL-3.0-only OR LicenseRef-Slint-Royalty-free-2.0 OR LicenseRef-Slint-Software-3.0
++
++//! How far one step of a mouse wheel scrolls.
++
++/// The height of a line, in logical pixels. Three lines, which is what systems start with, are
++/// then 100 pixels, as on web pages.
++const LINE: f32 = 100. / 3.;
++
++/// What the system says that a step of the wheel scrolls.
++#[derive(Clone, Copy, Debug, PartialEq)]
++pub enum WheelStep {
++    Lines(u32),
++    /// One screen at a time.
++    #[cfg_attr(not(target_os = "windows"), allow(dead_code))]
++    Page,
++}
++
++impl Default for WheelStep {
++    fn default() -> Self {
++        Self::Lines(3)
++    }
++}
++
++impl WheelStep {
++    /// The distance in logical pixels for `steps`, which a wheel with finer steps gives in parts.
++    /// `window` is the window's size in the same direction. The Flickable that scrolls goes no
++    /// further than its own at a time, so a whole step for a page is a page of the list. Parts of
++    /// one can add up to more in a list that is lower than the window.
++    pub fn distance(self, steps: f32, window: f32) -> f32 {
++        match self {
++            Self::Lines(lines) => steps * lines as f32 * LINE,
++            Self::Page => steps * window,
++        }
++    }
++}
+diff --git a/crates/i-slint-backend-winit/windows_settings.rs b/crates/i-slint-backend-winit/windows_settings.rs
+index 9d4914b02..c26069159 100644
+--- a/crates/i-slint-backend-winit/windows_settings.rs
++++ b/crates/i-slint-backend-winit/windows_settings.rs
+@@ -1,15 +1,18 @@
+ // Copyright © SixtyFPS GmbH <info@slint.dev>
+ // SPDX-License-Identifier: GPL-3.0-only OR LicenseRef-Slint-Royalty-free-2.0 OR LicenseRef-Slint-Software-3.0
+ 
+-// cSpell: ignore GETCLIENTAREAANIMATION SETTINGCHANGE
++// cSpell: ignore GETCLIENTAREAANIMATION GETWHEELSCROLLCHARS GETWHEELSCROLLLINES PAGESCROLL SETTINGCHANGE
+ 
+ //! Windows settings that the backend mirrors into the `SlintContext`.
+ 
+ use i_slint_core::MotionPreference;
+ use windows::Win32::UI::WindowsAndMessaging::{
+-    SPI_GETCLIENTAREAANIMATION, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, SystemParametersInfoW,
++    SPI_GETCLIENTAREAANIMATION, SPI_GETWHEELSCROLLCHARS, SPI_GETWHEELSCROLLLINES,
++    SYSTEM_PARAMETERS_INFO_ACTION, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, SystemParametersInfoW,
+ };
+ 
++use crate::wheel_step::WheelStep;
++
+ /// The "Animation effects" switch under Settings > Accessibility > Visual effects.
+ /// Defaults to animations on when the setting cannot be read.
+ ///
+@@ -32,3 +35,28 @@ pub fn motion_preference() -> MotionPreference {
+         MotionPreference::Reduced
+     }
+ }
++
++/// How far a step of the wheel scrolls, sideways and down, from the mouse settings. Read for each
++/// step, so that a change counts at once.
++pub fn wheel_steps() -> (WheelStep, WheelStep) {
++    (wheel_step(SPI_GETWHEELSCROLLCHARS), wheel_step(SPI_GETWHEELSCROLLLINES))
++}
++
++fn wheel_step(action: SYSTEM_PARAMETERS_INFO_ACTION) -> WheelStep {
++    /// `WHEEL_PAGESCROLL`, for "One screen at a time".
++    const PAGE: u32 = u32::MAX;
++    let mut lines = 0u32;
++    let read = unsafe {
++        SystemParametersInfoW(
++            action,
++            0,
++            Some(&mut lines as *mut _ as *mut core::ffi::c_void),
++            SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0),
++        )
++    };
++    match lines {
++        _ if read.is_err() => WheelStep::default(),
++        PAGE => WheelStep::Page,
++        lines => WheelStep::Lines(lines),
++    }
++}
+diff --git a/crates/i-slint-backend-winit/winitwindowadapter.rs b/crates/i-slint-backend-winit/winitwindowadapter.rs
+index e2bc5c196..d5e70dc26 100644
+--- a/crates/i-slint-backend-winit/winitwindowadapter.rs
++++ b/crates/i-slint-backend-winit/winitwindowadapter.rs
+@@ -1753,6 +1753,25 @@ impl WinitWindowAdapter {
+         self.window().dispatch_event(WindowEvent::internal(event));
+     }
+ 
++    /// How far steps of the mouse wheel scroll, in logical pixels.
++    fn wheel_distance(&self, x: f32, y: f32) -> (f32, f32) {
++        core::cfg_select! {
++            any(target_os = "windows", xdg_desktop_settings) => {
++                #[cfg(target_os = "windows")]
++                let (across, down) = crate::windows_settings::wheel_steps();
++                #[cfg(xdg_desktop_settings)]
++                let (across, down) = {
++                    let step = self.shared_backend_data.desktop_settings.wheel_step.get();
++                    (step, step)
++                };
++                let window = self.size.get().to_logical(self.window().scale_factor());
++                (across.distance(x, window.width), down.distance(y, window.height))
++            }
++            // A Mac sends more lines the faster the wheel turns.
++            _ => (x * 60., y * 60.),
++        }
++    }
++
+     /// Handles a winit window event for this window: applies the window event filter, feeds
+     /// accesskit, updates the cursor and dispatches the corresponding Slint event.
+     /// The event loop is needed to create the custom cursor.
+@@ -2036,7 +2055,9 @@ impl WinitWindowAdapter {
+             }
+             WinitWindowEvent::MouseWheel { delta, phase, .. } => {
+                 let (delta_x, delta_y) = match delta {
+-                    winit::event::MouseScrollDelta::LineDelta(lx, ly) => (lx * 60., ly * 60.),
++                    winit::event::MouseScrollDelta::LineDelta(lx, ly) => {
++                        self.wheel_distance(*lx, *ly)
++                    }
+                     winit::event::MouseScrollDelta::PixelDelta(d) => {
+                         let d = d.to_logical(runtime_window.scale_factor() as f64);
+                         (d.x, d.y)
+diff --git a/crates/i-slint-backend-winit/xdg_desktop_settings.rs b/crates/i-slint-backend-winit/xdg_desktop_settings.rs
+index 322129b0d..f66da13ae 100644
+--- a/crates/i-slint-backend-winit/xdg_desktop_settings.rs
++++ b/crates/i-slint-backend-winit/xdg_desktop_settings.rs
+@@ -11,6 +11,7 @@ use i_slint_core::items::ColorScheme;
+ use i_slint_core::lengths::LogicalLength;
+ 
+ use crate::SharedBackendData;
++use crate::wheel_step::WheelStep;
+ 
+ /// How long the first windows wait for the appearance query before mapping with
+ /// defaults. Keep it above portal activation time; a missing portal fails fast.
+@@ -27,6 +28,8 @@ pub(crate) struct DesktopSettings {
+     /// the user changed it, so it goes before the two above, which another portal may answer.
+     kde_cursor_blink_time: Cell<Option<Duration>>,
+     pub(crate) click_interval: Cell<Duration>,
++    /// How far a step of the mouse wheel scrolls.
++    pub(crate) wheel_step: Cell<WheelStep>,
+     /// True while the appearance query is in flight; the backend holds the first
+     /// windows in `inactive_windows` until it clears, to avoid a default flash.
+     appearance_pending: Cell<bool>,
+@@ -39,6 +42,7 @@ impl DesktopSettings {
+             cursor_blink_time: Cell::new(crate::DEFAULT_CURSOR_FLASH_CYCLE),
+             kde_cursor_blink_time: Cell::new(None),
+             click_interval: Cell::new(i_slint_core::input::DEFAULT_CLICK_INTERVAL),
++            wheel_step: Default::default(),
+             appearance_pending: Cell::new(false),
+         }
+     }
+@@ -112,6 +116,11 @@ static SETTINGS: &[SettingDescriptor] = &[
+         key: "CursorBlinkRate",
+         apply: apply_kde_cursor_blink_rate,
+     },
++    SettingDescriptor {
++        namespace: KDE_GLOBALS,
++        key: "WheelScrollLines",
++        apply: apply_kde_wheel_lines,
++    },
+ ];
+ 
+ /// Parses the trailing point size from a GNOME font description such as
+@@ -210,6 +219,15 @@ fn apply_kde_cursor_blink_rate(value: zbus::zvariant::OwnedValue, cx: &SettingsC
+     }
+ }
+ 
++fn apply_kde_wheel_lines(value: zbus::zvariant::OwnedValue, cx: &SettingsContext) {
++    if let Ok(entry) = value.downcast_ref::<&str>()
++        && let Some(lines) = crate::kde_settings::wheel_lines(entry)
++        && let Some(shared) = cx.shared.upgrade()
++    {
++        shared.desktop_settings.wheel_step.set(WheelStep::Lines(lines));
++    }
++}
++
+ fn apply_click_interval(value: zbus::zvariant::OwnedValue, cx: &SettingsContext) {
+     if let Some(interval) = positive_millis(&value)
+         && let Some(shared) = cx.shared.upgrade()

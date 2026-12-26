@@ -93,6 +93,7 @@ fn paint(
         ),
         build_email_font_ctx(),
         colors,
+        &super::Repeated::default(),
     )?;
     // The pictures it holds came in as it was read.
     email.document.drain_pending_updates();

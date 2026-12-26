@@ -1,5 +1,6 @@
 import { ScrollFade } from "scroll-fade.slint";
-import { ListView, VerticalBox } from "std-widgets.slint";
+import { VerticalBox } from "std-widgets.slint";
+import { ListView } from "../scroll-view.slint";
 import { LabelListing, MailboxRole, MailProfileRow, SidebarRow, SidebarRowKind } from "../models.slint";
 import { MailboxWords } from "../mailbox-words.slint";
 import { DrawerSettingsItem, SidebarGroupLabel, SidebarItem, SidebarSearch, SidebarSectionHeader } from "sidebar-controls.slint";
@@ -7,10 +8,11 @@ import { SidebarStyle } from "sidebar-row.slint";
 import { IconButton } from "controls.slint";
 import { ProfileSwitcher } from "profile-switcher.slint";
 import { CollapsibleWorkspaceSidebar } from "workspace-layout.slint";
-import { LayoutMetrics, MailIconPalette, MailListMetrics, MotionSettings, SidebarMetrics, TabStripMetrics } from "../design-system.slint";
+import { ControlMetrics, LayoutMetrics, MailIconPalette, MailListMetrics, MotionSettings, RailMetrics, SidebarMetrics } from "../design-system.slint";
 import { LocalMailUi } from "../local-mail.slint";
 import { SavedSearchUi } from "../saved-searches.slint";
 import { Updates } from "../updates.slint";
+import { WindowChrome } from "../window-chrome.slint";
 import { TypeScale } from "../typography.slint";
 import { Icons } from "../look.slint";
 import { SidebarAction } from "../look-parts.slint";
@@ -88,7 +90,7 @@ component UpdateNotice inherits Rectangle {
         accessible-role: button;
         accessible-label: @tr("Flectar Mail {} is out. Open its release page.", Updates.version);
         accessible-action-default => { Updates.open-release(); }
-        mouse-cursor: pointer;
+        mouse-cursor: ControlMetrics.press-cursor;
         clicked => { Updates.open-release(); }
     }
     IconButton {
@@ -183,17 +185,26 @@ export component MailSidebar inherits CollapsibleWorkspaceSidebar {
     account-name-probe := Text { visible: false; text: "Ag"; font-size: SidebarStyle.label-size; font-weight: SidebarStyle.selected-weight; }
     account-detail-probe := Text { visible: false; text: "Ag"; font-size: TypeScale.caption; }
 
+    // The main action folds away where a look has it in the list's head
+    // (ui/look-parts.slint), and leaves its spacing over what follows it.
+    private property <bool> action-folded: MailListMetrics.titled-head && !root.touch-mode && LocalMailUi.can-send;
+    private property <length> content-top: MailListMetrics.titled-head && root.action-folded
+        ? LayoutMetrics.sidebar-action-top - 8px : LayoutMetrics.sidebar-action-top;
+
     if !root.collapsed: VerticalBox {
         x: SidebarMetrics.action-inset;
-        y: LayoutMetrics.sidebar-action-top;
+        y: root.content-top;
         // Inside the panel and under its head, where the look's sidebar is
         // one that floats.
         width: (SidebarMetrics.floating && !root.flat ? parent.width - 2 * SidebarMetrics.panel-margin : parent.width)
             - 2 * SidebarMetrics.action-inset;
         height: (SidebarMetrics.floating && !root.flat
                 ? parent.height - 2 * SidebarMetrics.panel-margin - SidebarMetrics.head-room : parent.height)
-            - LayoutMetrics.sidebar-action-top;
+            - root.content-top;
         padding: 0px;
+        // Under a drawer's list stands the way to Settings. A tablet's list runs
+        // on to the screen's end, and its last row keeps clear of the system's bar.
+        padding-bottom: root.touch-mode ? WindowChrome.end-inset : 0px;
         spacing: 8px;
 
         // The phone drawer opens on the profile, once there are profiles.
@@ -208,11 +219,9 @@ export component MailSidebar inherits CollapsibleWorkspaceSidebar {
         }
 
         // With only local mail, nothing could send; adding an account comes
-        // first. A look that titles the list has the new email's button in the
-        // list's head (ui/look-parts.slint) and folds this one away beside it.
+        // first.
         SidebarAction {
-            height: MailListMetrics.titled-head && !root.touch-mode && LocalMailUi.can-send ? 0px
-                : LayoutMetrics.sidebar-action-height;
+            height: MailListMetrics.titled-head && root.action-folded ? 0px : LayoutMetrics.sidebar-action-height;
             horizontal-stretch: 1;
             text: LocalMailUi.can-send ? @tr("New email") : @tr("Add an account");
             icon: LocalMailUi.can-send ? Icons.compose-filled : Icons.person-add-filled;
@@ -258,11 +267,11 @@ export component MailSidebar inherits CollapsibleWorkspaceSidebar {
                 // virtualize through a wrapper or inherited ListView.
                 content-width: self.visible-width;
                 horizontal-scrollbar-policy: always-off;
-                // The rows start at the sidebar's inset, whatever the button's.
-                x: LayoutMetrics.sidebar-inset - SidebarMetrics.action-inset;
+                // Into the sidebar's margins, where a finger beside the rows
+                // scrolls them too and the scroll bar goes.
+                x: -SidebarMetrics.action-inset;
                 y: 0px;
-                // Into the sidebar's margin, where the scroll bar goes.
-                width: parent.width + (2 * SidebarMetrics.action-inset - LayoutMetrics.sidebar-inset);
+                width: parent.width + 2 * SidebarMetrics.action-inset;
                 height: parent.height;
                 content-y <=> root.scroll-y;
 
@@ -270,16 +279,22 @@ export component MailSidebar inherits CollapsibleWorkspaceSidebar {
 
                 // The repeater must be a direct ListView child: nesting it in
                 // a layout disables virtualization. Rust supplies only expanded rows.
-                for entry in root.rows: Rectangle {
+                for entry[index] in root.rows: Rectangle {
                     private property <bool> reveal-ready: !entry.reveal_row;
-                    width: max(0px, mailbox-scroll.visible-width - LayoutMetrics.sidebar-scrollbar-gutter);
-                    height: !entry.show_row || (entry.reveal_row && !self.reveal-ready && MotionSettings.movement) ? 0px
-                        : entry.kind == SidebarRowKind.unified-heading ? SidebarStyle.group-label-height
+                    private property <length> open-height: entry.kind == SidebarRowKind.unified-heading ? SidebarStyle.group-label-height
                         : entry.kind == SidebarRowKind.accounts-heading ? root.accounts-heading-height
                         : entry.kind == SidebarRowKind.account && entry.mailbox.detail != "" ? root.account-row-height
                         : root.touch-row + SidebarStyle.row-gap;
+                    private property <length> end-room: root.touch-mode || index < root.rows.length - 1 ? 0px : WindowChrome.end-inset;
+                    // At the sidebar's inset, whatever the button's.
+                    x: LayoutMetrics.sidebar-inset;
+                    width: max(0px, mailbox-scroll.visible-width - self.x - LayoutMetrics.sidebar-scrollbar-gutter);
+                    height: !entry.show_row || (entry.reveal_row && !self.reveal-ready && MotionSettings.movement) ? 0px
+                        : self.open-height + self.end-room;
                     background: transparent;
-                    clip: true;
+                    // A mark that slides passes over the rows, which hold
+                    // back only what is in them while they open and close.
+                    clip: !SidebarMetrics.mark-slides || self.height != self.open-height;
                     animate height { duration: 230ms; easing: spring(0); enabled: MotionSettings.movement; }
 
                     Timer {
@@ -929,11 +944,11 @@ export component MailSidebar inherits CollapsibleWorkspaceSidebar {
             }
 
             ScrollFade {
-                x: mailbox-scroll.x;
+                x: mailbox-scroll.x + LayoutMetrics.sidebar-inset;
                 y: mailbox-scroll.y;
-                width: mailbox-scroll.visible-width;
-                // No fade to a color where a look's own layer shows in the pane.
-                height: TabStripMetrics.layered ? 0px : mailbox-scroll.visible-height;
+                width: mailbox-scroll.visible-width - LayoutMetrics.sidebar-inset;
+                height: mailbox-scroll.visible-height;
+                under-controls: RailMetrics.compact-bar-floats && root.flat;
                 surface-color: root.background-color;
                 content-y: mailbox-scroll.content-y;
                 content-height: mailbox-scroll.content-height;

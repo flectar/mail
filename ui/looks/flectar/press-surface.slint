@@ -1,0 +1,11 @@
+// A row that draws its own fill and shows where it is pressed, in the default look
+// (docs/design-system.md, Looks): the fill alone. Whoever uses it draws the
+// fill, puts the row in and says where its touch area is pressed.
+export component PressSurface inherits Rectangle {
+    in property <bool> pressed;
+    // Where the pointer last went down.
+    in property <length> press-x;
+    in property <length> press-y;
+
+    @children
+}

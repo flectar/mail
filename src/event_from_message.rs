@@ -94,19 +94,8 @@ impl Controller {
             return;
         };
         let key = host.key();
-        let Some(row) = crate::reader_host::row(&self.state, key)
-            .as_ref()
-            .and_then(MailTarget::of)
-        else {
+        let Some(target) = crate::reader_host::shown_target(&self.state, key) else {
             return;
-        };
-        // The message shown, or while its conversation loads, the newest.
-        let target = match crate::reader_host::shown_conversation_message(&self.state, key) {
-            Some(id) => MailTarget::Message {
-                id,
-                thread_id: row.thread_id(),
-            },
-            None => row,
         };
         let host = host.clone();
         let task = self
@@ -138,8 +127,7 @@ impl Controller {
     fn show(&self, reader: &ReaderRef, found: EventFromMessage) {
         let app = reader.app();
         reader.raise_main();
-        if app.get_calendar_editor_open() && !app.global::<CalendarEditorForm>().invoke_unchanged()
-        {
+        if crate::calendar_form::unsaved(app) {
             app.set_active_view("calendar".into());
             crate::undo::tell(
                 app,
@@ -266,13 +254,7 @@ impl Controller {
         };
         let rows = contacts
             .iter()
-            .map(|contact| ComposeContact {
-                name: contact.name.clone().unwrap_or_default().into(),
-                email: contact.email.clone().into(),
-                initials: crate::compose_controller::contact_initials(contact).into(),
-                avatar_tone: crate::avatar_tone::avatar_tone(&contact.email),
-                directory: false,
-            })
+            .map(|contact| crate::compose_controller::suggested_contact(contact, false))
             .collect::<Vec<_>>();
         *self.suggestions.borrow_mut() = contacts;
         app.global::<CalendarEditorForm>()

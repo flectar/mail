@@ -126,7 +126,7 @@ impl Scope {
 /// the sync share.
 #[derive(Debug, Default)]
 pub(super) struct Pushed {
-    changes: Changes,
+    pub(super) changes: Changes,
     /// The sync must look at everything, as events may be missing.
     everything: bool,
 }

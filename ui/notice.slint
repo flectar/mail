@@ -14,7 +14,11 @@ export global Notice {
     // It tells of something that went wrong.
     in property <bool> error;
     // Ctrl+Z (Command-Z on a Mac) takes back what it tells of.
-    out property <bool> can-undo: shown && action == "undo";
+    out property <bool> can-undo: shown && !covered && action == "undo";
+    // A narrow window's composer hides it, minimized too.
+    in property <bool> covered;
+    // Counts the times the mail view takes the keys, as nothing had them.
+    in-out property <int> keys-back;
     callback act();
     callback dismiss();
 }

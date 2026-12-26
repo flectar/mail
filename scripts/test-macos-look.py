@@ -15,6 +15,10 @@ reports as it loads the library and calls undefined, so that fails the test.
 The app is signed when this runs, so it also shows that the hardened runtime
 lets the program load the library.
 
+macOS gives a program the controls of the SDK it was built with: one built
+with macOS 15's still gets that release's window buttons, menus and dialogs on
+a newer system. So the program must be built with macOS 26's or a later one.
+
 Starts the app with the current user's profile (a fresh one on CI), waits
 until its local data is ready and its window has drawn, then looks at the
 files the process has mapped and stops it.
@@ -34,12 +38,23 @@ READY_EVENT = "core_ready_frame"
 READY_SECONDS = 180
 SETTLE_SECONDS = 2
 EXIT_SECONDS = 15
+OLDEST_SDK = 26
 PROGRAM = "Contents/MacOS/flectar-mail"
 LIBRARY = "Contents/Frameworks/libflectar-mail-look.dylib"
 # The look each start asks for, and whether it must run from the library.
 STARTS = (("flectar", False), ("apple", True))
 # What the Objective-C runtime prints for a class two loaded files define.
 DUPLICATE_CLASS = "is implemented in both"
+
+
+def built_with(program):
+    """The version of the macOS SDK the program was built with."""
+    result = subprocess.run(["otool", "-l", str(program)], capture_output=True, text=True, check=True)
+    for command in result.stdout.split("Load command "):
+        words = command.split()
+        if "LC_BUILD_VERSION" in words:
+            return words[words.index("sdk") + 1]
+    sys.exit(f"{program} does not say which SDK it was built with")
 
 
 def read_lines(stream, lines):
@@ -149,6 +164,10 @@ def main(app):
     for name in (PROGRAM, LIBRARY):
         if not (app / name).is_file():
             sys.exit(f"{app / name} is missing")
+    sdk = built_with(app / PROGRAM)
+    if int(sdk.split(".")[0]) < OLDEST_SDK:
+        sys.exit(f"the program is built with the macOS {sdk} SDK, not with macOS {OLDEST_SDK}'s or a later one")
+    print(f"PASS (SDK): built with macOS {sdk}")
     for look, from_library in STARTS:
         start(app, look, from_library)
 

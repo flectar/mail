@@ -236,6 +236,31 @@ mod tests {
         );
     }
 
+    /// macOS shows its own parts of the app, such as the About window and
+    /// Services, in the languages the bundle declares, and offers them for
+    /// the app in System Settings.
+    #[test]
+    fn macos_declares_every_ui_language() {
+        let plist = std::fs::read_to_string(
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("platform/macos/Info.plist.in"),
+        )
+        .unwrap();
+        let declared: Vec<&str> = plist
+            .split_once("<key>CFBundleLocalizations</key>")
+            .and_then(|(_, rest)| rest.split_once("</array>"))
+            .expect("platform/macos/Info.plist.in declares CFBundleLocalizations")
+            .0
+            .split("<string>")
+            .skip(1)
+            .filter_map(|entry| Some(entry.split_once("</string>")?.0))
+            .collect();
+        let languages: Vec<String> = UI_LANGUAGES
+            .iter()
+            .map(|code| code.replace('_', "-"))
+            .collect();
+        assert_eq!(declared, languages);
+    }
+
     #[test]
     fn every_ui_language_is_bundled_and_named_in_itself() {
         use slint::Model;

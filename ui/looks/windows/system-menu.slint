@@ -1,0 +1,21 @@
+import { MenuRequest } from "../../components/menu-entry.slint";
+
+// What a menu is built on, for the systems that show it themselves
+// (docs/design-system.md, Looks). In the Windows look the app draws every menu,
+// so there is nothing to it.
+export component SystemMenu {
+    // The system shows this window's menus.
+    out property <bool> system-menus: false;
+    out property <bool> system-menu-open: false;
+    // As PopupMenu's `activated`.
+    callback system-menu-chosen(id: string, index: int);
+
+    public function show-system-menu(menu: MenuRequest) { }
+
+    // A select's values, over what is in this part.
+    public function show-system-list(values: [string], current: int) { }
+
+    public function close-system-menu() { }
+
+    @children
+}

@@ -232,7 +232,11 @@ pub(super) fn parse_jscomps(text: &str) -> Option<(Option<String>, Vec<Jscomp>)>
 
 /// Whether JSCOMPS entries fit a structured value: every position names
 /// a value, and each value is named once (RFC 9555 section 3.3.1).
-fn jscomps_valid(entries: &[Jscomp], components: &[Vec<String>], structure: Structure) -> bool {
+pub(super) fn jscomps_valid(
+    entries: &[Jscomp],
+    components: &[Vec<String>],
+    structure: Structure,
+) -> bool {
     let value = |position: usize, index: usize| {
         components
             .get(position)
@@ -262,7 +266,7 @@ fn non_empty(values: Option<&Vec<String>>) -> impl Iterator<Item = &String> {
 /// honorific suffixes (RFC 9554 section 2.2). Each designated value
 /// cancels one equal value, so a surname that equals a secondary surname
 /// still counts.
-fn n_copies(components: &[Vec<String>]) -> HashSet<(usize, usize)> {
+pub(super) fn n_copies(components: &[Vec<String>]) -> HashSet<(usize, usize)> {
     let mut copies = HashSet::new();
     for (copy, designated, from_end) in [(0, 5, true), (4, 6, false)] {
         let Some(values) = components.get(copy) else {
@@ -346,7 +350,8 @@ fn adr_group(position: usize) -> usize {
 pub(crate) fn converted_path(line: &str) -> Option<Vec<String>> {
     let line = crate::jsconvert::line::parse_line(line)?;
     match line.name.as_str() {
-        "FN" | "N" => Some(vec!["name".into()]),
+        "FN" => Some(vec!["name".into(), "full".into()]),
+        "N" => Some(vec!["name".into()]),
         "CATEGORIES" => Some(vec!["keywords".into()]),
         name => {
             let id = line.param("PROP-ID")?.text();

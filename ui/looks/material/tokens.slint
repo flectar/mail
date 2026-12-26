@@ -1,7 +1,7 @@
 // The Material look's values: the sizes of things and the colors, from
 // Material 3's own (docs/design-system.md, Looks). Controls and views read
 // them from ui/design-system.slint.
-import { M3 } from "m3.slint";
+import { M3, MaterialSchemes } from "m3.slint";
 
 // One geometry contract for every workspace, in Material 3's measures:
 // controls 40 px tall, and 48 px under a finger, 24 px icons, an 80 px
@@ -14,7 +14,7 @@ export global LayoutMetrics {
     out property <length> detail-pane-min-width: 300px;
     out property <length> pane-resize-hit-width: 9px;
     out property <length> pane-resize-keyboard-step: 16px;
-    out property <length> compact-navigation-height: 80px;
+    out property <length> compact-navigation-height: 64px;
     out property <length> compact-header-height: 64px;
     out property <length> touch-target: 48px;
     out property <length> desktop-icon-button-size: medium-control-height;
@@ -86,21 +86,21 @@ export global AppTheme {
 
     // Both schemes are exposed for message appearance independent of the UI:
     // a message's paper, its text and its links.
-    out property <color> light-primary: #6750a4;
-    out property <color> dark-primary: #6750a4;
-    out property <color> light-surface: #fef7ff;
-    out property <color> dark-surface: #211f26;
-    out property <color> light-text: #1d1b20;
-    out property <color> dark-text: #e6e0e9;
+    out property <color> light-link: MaterialSchemes.light.primary;
+    out property <color> dark-link: MaterialSchemes.dark.primary;
+    out property <color> light-surface: MaterialSchemes.light.surface;
+    out property <color> dark-surface: MaterialSchemes.dark.surface;
+    out property <color> light-text: MaterialSchemes.light.on-surface;
+    out property <color> dark-text: MaterialSchemes.dark.on-surface;
 
-    // The window is the tinted one of the two surfaces the app stands on,
-    // and the layer its content is on the other: SurfaceContainer under
-    // Surface in the light theme, Surface under SurfaceContainer in the dark.
+    // What holds the app's navigation is SurfaceContainer and what holds its
+    // content is Surface, in both themes, as NavigationBarTokens and
+    // ListTokens have it: in the dark theme the content is the darker one.
     // What the app calls its raised surface, the reader's pane, is the
-    // window's tint too, so that a message's card stands on it as a filled
-    // card does.
-    out property <color> page-bg: dark ? M3.surface : M3.surface-container;
-    out property <color> surface: dark ? M3.surface-container : M3.surface;
+    // navigation's tint too, so that a message's card stands on it as a
+    // filled card does.
+    out property <color> page-bg: M3.surface-container;
+    out property <color> surface: M3.surface;
     out property <color> surface-raised: root.page-bg;
     out property <color> sidebar-tint: root.page-bg;
     out property <color> sidebar-bg: root.page-bg;
@@ -119,10 +119,18 @@ export global AppTheme {
     out property <color> accent: root.primary;
     out property <color> accent-hover: root.primary-hover;
     out property <color> accent-pressed: root.primary-pressed;
+    out property <color> accent-text <=> root.accent;
+    out property <color> on-accent: M3.on-primary;
+    // Text that is selected keeps its color on a wash of the primary one
+    // (TextSelectionColors).
+    out property <color> text-selection: M3.primary.with-alpha(0.4);
+    out property <color> on-text-selection: root.title;
+    out property <color> editor-selection <=> root.text-selection;
     // What is chosen stands on SecondaryContainer.
     out property <color> accent-soft: M3.secondary-container;
     out property <color> accent-pale: M3.primary.with-alpha(0.08);
     out property <color> selected-row: M3.secondary-container;
+    out property <color> selected-file: M3.secondary-container;
     out property <color> avatar-bg: M3.primary-container;
     out property <color> avatar-selected-bg: M3.primary;
     // OutlineVariant divides, and Outline is the edge of a control.
@@ -153,11 +161,11 @@ export global AppTheme {
     // elevation level 1.
     out property <color> control-shadow: transparent;
     out property <color> raised-shadow: dark ? #00000066 : #00000040;
-    // A menu: SurfaceContainer at elevation level 2, and a row under the
+    // A menu: SurfaceContainerLow at elevation level 2, and a row under the
     // pointer.
-    out property <color> popover-bg: M3.surface-container;
+    out property <color> popover-bg: M3.surface-container-low;
     out property <color> popover-shadow: M3.shadow-2;
-    out property <color> popover-hover: M3.surface-container.mix(M3.on-surface, 0.92);
+    out property <color> popover-hover: M3.surface-container-low.mix(M3.on-surface, 0.92);
     out property <color> primary-shadow: transparent;
     out property <color> destructive-shadow: transparent;
     // The focus indicator, one solid line in Secondary.
@@ -169,33 +177,35 @@ export global AppTheme {
     out property <color> destructive-text: M3.error;
     out property <color> destructive-hover: M3.error.mix(M3.on-error, 0.92);
     out property <color> destructive-pressed: M3.error.mix(M3.on-error, 0.9);
+    // A dialog's container (DialogTokens).
+    out property <color> dialog-bg: M3.surface-container-high;
     // Material's scrim, black at 32 %, behind a dialog.
     out property <color> scrim: #00000052;
 }
 
-// Material 3's type scale over the font size reported by the OS: label small
-// 11 px, label medium and body small 12, body medium, label large and title
-// small 14, body large and title medium 16, title large 22, headline small 24
-// and headline medium 28 at the 12 px base, each of the app's sizes on the
-// nearest of them. Keeping these values relative means platform accessibility
-// text settings scale the application instead of being bypassed by fixed
-// pixel sizes.
+// Material 3's type scale: label small 11 px, label medium and body small 12,
+// body medium, label large and title small 14, body large and title medium 16,
+// title large 22, headline small 24 and headline medium 28, each of the app's
+// sizes on the nearest of them. They are relative to the text size the system
+// reports, which is 14 px on Android and 12 on a desktop, so its accessibility
+// setting scales them.
 export global TypeScale {
-    out property <relative-font-size> micro: 0.9167rem;
-    out property <relative-font-size> overline: 0.9167rem;
-    out property <relative-font-size> caption: 1rem;
-    out property <relative-font-size> secondary: 1.1667rem;
-    out property <relative-font-size> body: 1.1667rem;
-    out property <relative-font-size> body-large: 1.3333rem;
-    out property <relative-font-size> subtitle: 1.3333rem;
-    out property <relative-font-size> heading-small: 1.3333rem;
-    out property <relative-font-size> heading: 1.8333rem;
-    out property <relative-font-size> heading-large: 1.8333rem;
-    out property <relative-font-size> title-small: 1.8333rem;
-    out property <relative-font-size> title: 1.8333rem;
-    out property <relative-font-size> title-large: 1.8333rem;
-    out property <relative-font-size> display: 2rem;
-    out property <relative-font-size> display-large: 2.3333rem;
+    private property <relative-font-size> point: 1rem / (Platform.os == OperatingSystemType.android ? 14 : 12);
+    out property <relative-font-size> micro: 11 * root.point;
+    out property <relative-font-size> overline: 11 * root.point;
+    out property <relative-font-size> caption: 12 * root.point;
+    out property <relative-font-size> secondary: 14 * root.point;
+    out property <relative-font-size> body: 14 * root.point;
+    out property <relative-font-size> body-large: 16 * root.point;
+    out property <relative-font-size> subtitle: 16 * root.point;
+    out property <relative-font-size> heading-small: 16 * root.point;
+    out property <relative-font-size> heading: 22 * root.point;
+    out property <relative-font-size> heading-large: 22 * root.point;
+    out property <relative-font-size> title-small: 22 * root.point;
+    out property <relative-font-size> title: 22 * root.point;
+    out property <relative-font-size> title-large: 22 * root.point;
+    out property <relative-font-size> display: 24 * root.point;
+    out property <relative-font-size> display-large: 28 * root.point;
 }
 
 // A sidebar's rows, labels and counts in Mail, Calendar, Contacts, Files and
@@ -215,6 +225,9 @@ export global SidebarMetrics {
     // A look whose panel has a head over the sidebar says how tall the head
     // is: the sidebar starts under it.
     out property <length> head-room: 0px;
+    // A workspace paints its own ground under its sidebar. A look whose
+    // sidebar shows what is behind the workspaces has that ground clear.
+    out property <bool> see-through: false;
     out property <length> search-height: LayoutMetrics.medium-control-height;
     // Where a row's icon starts, and its label after the icon: 16 px in, and
     // 12 px after the 24 px icon.
@@ -227,11 +240,14 @@ export global SidebarMetrics {
     out property <int> label-weight: 500;
     // The chosen row's label is semibold.
     out property <int> selected-label-weight: 600;
+    // The chosen row has no mark that slides.
+    out property <bool> mark-slides: false;
     // Icons are Material Symbols in the text color, and in the accent on the
     // selected row. The sidebar icons setting doesn't apply.
     out property <bool> plain-icons: true;
-    // A sidebar's icons aren't all in the accent.
-    out property <bool> icons-in-accent: false;
+    // A sidebar's icons aren't all in one tint.
+    out property <bool> icons-tinted: false;
+    out property <color> icon-tint: transparent;
     // A folder's chevron stands before its icon.
     out property <bool> chevron-at-end: false;
     out property <length> chevron-room: 0px;
@@ -285,11 +301,12 @@ export global RailMetrics {
     out property <length> spacing: 4px;
     // Each destination has its name under it, so the strip draws no help.
     out property <bool> names-shown: true;
-    // A destination's help starts this far below the top of its row.
-    out property <length> tooltip-offset: 14px;
     // The bar at the bottom of a phone runs across the window, and a view's
     // list and its floating button end above it.
     out property <bool> compact-bar-floats: false;
+    // How far that bar stands into the system's own at the end of the screen.
+    // Only its ground goes on under this one's.
+    out property <length> compact-bar-sinks: 0px;
     // The destinations stand in the rail, a column beside every workspace.
     // A look that shows them in a place of its own in a pointer layout
     // (switcher.slint) draws them there; the rail and its column are gone
@@ -321,10 +338,13 @@ export global TabStripMetrics {
     out property <length> label-end: 40px;
     out property <bool> centered: false;
     // Every label has one weight.
+    out property <int> label-weight: 500;
     out property <bool> bold-active-label: false;
+    out property <color> title-ink <=> AppTheme.title;
     // The close button shows on the active tab and under the pointer, 8 px
     // from the tab's end.
     out property <bool> close-always-shown: false;
+    out property <bool> close-on-active: true;
     out property <bool> close-at-start: false;
     out property <length> close-inset: 8px;
     out property <length> close-width: 24px;
@@ -336,6 +356,10 @@ export global TabStripMetrics {
     out property <length> new-tab-height: 32px;
     out property <length> new-tab-corner-inset: 0px;
     out property <length> new-tab-gap: 4px;
+    // The tabs start after the profile switcher. A look whose sidebar reaches
+    // the window's top has them start beside it, and says where it ends.
+    out property <bool> beside-sidebar: false;
+    out property <length> sidebar-end: 0px;
     // The profile switcher before the tabs is a chip, 32 px tall
     // (FilterChipTokens.ContainerHeight).
     out property <length> profile-height: LayoutMetrics.small-control-height;
@@ -400,10 +424,17 @@ export global MailListMetrics {
     out property <bool> round-chips: true;
     // A row's star on a starred message is primary, as the reader's is.
     out property <bool> accent-star: true;
+    // Whether a contact's or a file's row stays filled where its list has the
+    // window to itself, as on a phone, once one comes back from what it opened. A
+    // list of Android's marks it only beside what it opened, as Google's own
+    // sample does (Now in Android, InterestsListDetailScreen). A message's never
+    // stays.
+    out property <bool> opened-row-stays: false;
     // The chosen row stands on a fill of its own, under the row's colors. A
     // look that fills it with the accent gives what stands on it these
     // inks: its text and marks, the quieter of them, and a chip's fill.
     out property <bool> accent-selection: false;
+    out property <color> selected-fill <=> AppTheme.accent;
     out property <color> selected-ink: #ffffff;
     out property <color> selected-soft-ink: #ffffffcc;
     out property <color> selected-chip-fill: #ffffff38;
@@ -480,17 +511,28 @@ export global ReaderMetrics {
     // The toolbar's star on a starred message is primary, as an icon button
     // that is switched on is.
     out property <bool> accent-star: true;
-    // The toolbar is a top app bar, which has no line under it.
-    out property <length> toolbar-line-width: 0px;
-    // The toolbar's buttons stand 6 px apart in every layout. A look that
-    // draws a pointer layout's groups of buttons as shapes says how far
-    // apart the buttons stand there, for the room the shapes take.
-    out property <bool> spaced-toolbar: false;
-    out property <length> toolbar-spacing: 6px;
     // The reader's canvas is the raised surface, which frames a message's
     // card. A look that frames the card with its edge alone stands it,
     // and the toolbar over it, on the list's surface.
     out property <bool> plain-canvas: false;
+}
+
+// The toolbar over a pane: the reader's, the calendar's, and those over the
+// lists of Mail, Contacts and Files.
+export global ToolbarMetrics {
+    // A top app bar has no line under it.
+    out property <length> line-width: 0px;
+    // The buttons stand 6 px apart in every layout. A look that draws the
+    // groups a pointer layout's buttons stand in as shapes says so, and how
+    // far apart the buttons are there and how far a shape reaches past its
+    // buttons.
+    out property <bool> capsules: false;
+    out property <length> spacing: 6px;
+    out property <length> reach: 0px;
+    // A list's search field is as tall as a control.
+    out property <length> search-height: LayoutMetrics.medium-control-height;
+    // What names the place under it.
+    out property <color> title-ink <=> AppTheme.title;
 }
 
 // Settings: its headings, its cards and their rows
@@ -538,6 +580,136 @@ export global SettingsMetrics {
     out property <bool> sidebar-on-page: false;
 }
 
+// The help of a control, its name in a small box
+// (ui/components/tooltip-bubble.slint). `TooltipFace` draws the box.
+export global TooltipMetrics {
+    // The pointer or the keyboard focus rests on a control this long before its
+    // help shows, and for `next-wait` where other help shows or went less than
+    // `next-within` ago.
+    out property <duration> wait: 0ms;
+    out property <duration> next-wait: 0ms;
+    out property <duration> next-within: 0ms;
+    // The help stands `gap` from its control, or `pointer-gap` from where the
+    // pointer is as it shows, in the middle over that or starting there.
+    out property <bool> at-pointer: false;
+    out property <bool> starts-at-pointer: false;
+    out property <length> gap: 4px;
+    out property <length> pointer-gap: 0px;
+    // It is above rather than below, and on the other side where there is no
+    // room for it.
+    out property <bool> above: true;
+    out property <bool> finds-room: true;
+}
+
+// A menu, as Material 3's DropdownMenuPopup has it, with each group of entries
+// in a container of its own (ui/components/popup-menu.slint). `MenuRowFace`
+// draws a row's fill and the gap between two groups.
+export global MenuMetrics {
+    // The room beside the rows, and above the first and under the last
+    // (DropdownMenuGroupContentPadding).
+    out property <length> side: 4px;
+    out property <length> ends: 2px;
+    // A row (SegmentedMenuTokens.Item), which Compose gives 48 px for a finger
+    // to press, and the room it keeps above and under itself.
+    out property <length> row-height: 44px;
+    out property <length> compact-row-height: LayoutMetrics.touch-target;
+    out property <length> row-margin: 0px;
+    // Where a row's title starts: alone, after a check, an icon or a dot, and
+    // after a check and one of those. And where the two of them start, and how
+    // large they are.
+    out property <length> title-x: 12px;
+    out property <length> title-x-marked: 40px;
+    out property <length> title-x-twice-marked: 68px;
+    out property <length> mark-x: 12px;
+    out property <length> second-mark-x: 40px;
+    out property <length> mark-size: 20px;
+    // Once an entry has a mark, all of the menu's titles stand after it.
+    out property <bool> titles-line-up: true;
+    // What ends a row, such as its key, stands this far from the row's end and
+    // at least `gap` after the title.
+    out property <length> end-inset: 12px;
+    out property <length> gap: 16px;
+    // Two groups are `line-room` apart: 2 px inside each of the two containers
+    // and SegmentedGap, 2 px, between them. The gap starts `line-y` below the
+    // first group's rows, less the corners it is drawn with.
+    out property <length> line-room: 6px;
+    out property <length> line-y: -6px;
+    out property <bool> line-from-title: false;
+    out property <length> line-end: -4px;
+    // Entries show their icons.
+    out property <bool> icons: true;
+    // The row a menu points at stands on the popover's hover fill, under its
+    // own colors. A look that fills it with the accent gives the ink of what
+    // stands on it.
+    out property <bool> accent-highlight: false;
+    out property <color> highlight-ink: #ffffff;
+    // A title's weight (LabelLarge), and the size and color of the key at a
+    // row's end and of the arrow of an entry that opens a page.
+    out property <int> title-weight: 500;
+    out property <relative-font-size> key-size: TypeScale.caption;
+    out property <length> key-tracking: 0px;
+    out property <color> key-ink: M3.on-surface-variant;
+    out property <color> chevron-ink: M3.on-surface-variant;
+    // A right click's menu shows the keys too, and what can't be chosen now.
+    out property <bool> context-keys: true;
+    out property <bool> context-leaves-out: false;
+    out property <bool> context-keeps-rename: false;
+    // A checked entry stands on the tertiary container, in its ink
+    // (StandardMenuTokens.ItemSelectedContainerColor).
+    out property <bool> fills-checked: true;
+    out property <color> checked-ink: M3.on-tertiary-container;
+    // How strong an entry is that can't be chosen now
+    // (ItemDisabledLabelTextOpacity).
+    out property <float> off-strength: 0.38;
+    // Its icon and its key are then in the title's ink too.
+    out property <bool> off-in-one-ink: true;
+    // Material's menus have no color for an entry that destroys something.
+    out property <bool> red: false;
+    out property <bool> compact-red: false;
+    // An entry's own menu takes this one's place, with a row that leads back.
+    out property <bool> second-beside: false;
+    out property <duration> second-after: 0ms;
+    // The least room the contents of a floating card keep to its edges, where they
+    // aren't rows of their own.
+    out property <length> card-inset: 8px;
+    // The room a menu keeps to the window's sides, and to its top and bottom.
+    out property <length> edge-room-x: 8px;
+    out property <length> edge-room-y: 48px;
+    // A select's list and a time field's: the room beside the values, and above
+    // the first and under the last, a value's height in a pointer layout and the
+    // most the list takes of the window.
+    out property <length> list-side: 4px;
+    out property <length> list-ends: 2px;
+    out property <length> list-row-height: 44px;
+    out property <length> list-max-height: 320px;
+    out property <bool> list-over: false;
+}
+
+// A question in the middle of a dimmed window
+// (ui/components/confirmation-dialog.slint). Its card is the look's
+// DialogSurface, its words are QuestionWords and its answers QuestionAnswers.
+export global DialogMetrics {
+    // The room around its words and its answers, and what is between two parts.
+    // Over twice that, the answers keep `answers-gap` from the words: 24 dp on
+    // every side and between those two (AlertDialog.kt).
+    out property <length> top: 24px;
+    out property <length> side: 24px;
+    out property <length> bottom: 24px;
+    out property <length> spacing: 8px;
+    out property <length> answers-gap: 8px;
+    out property <length> min-height: 0px;
+    // The button for a step before the answers is as wide as its label.
+    out property <bool> action-fills: false;
+    // How tall that button is, and a form's own, in a row and in a stack.
+    // Compose gives each 48 dp for a finger and draws it 40 dp tall.
+    out property <length> button-height: LayoutMetrics.touch-target;
+    out property <length> stacked-button-height: LayoutMetrics.touch-target;
+    // A form's buttons stand on the same ground as the form.
+    out property <length> form-foot: 0px;
+    // What a form stands on that fills a phone's page.
+    out property <color> page-ground <=> AppTheme.surface;
+}
+
 // What a control is in every view, where its face alone can't say it
 // (ui/components/controls.slint).
 export global ControlMetrics {
@@ -549,9 +721,36 @@ export global ControlMetrics {
     // The faces of a button, an icon button and a select draw keyboard focus
     // themselves, each in its own shape, so the control leaves its ring out.
     out property <bool> faces-draw-focus: true;
-    // The row a menu points at stands on the popover's hover fill, under its
-    // own colors. A look that fills it with the accent gives the ink of what
-    // stands on it.
-    out property <bool> accent-menu-highlight: false;
-    out property <color> menu-highlight-ink: #ffffff;
+    // In a contrast theme what is chosen or lit stands on one color of the
+    // theme's, with what is on it in another, and what is off is in a third.
+    // Only Windows has these.
+    out property <bool> contrast: false;
+    out property <color> contrast-fill: transparent;
+    out property <color> contrast-ink: transparent;
+    out property <color> contrast-disabled: transparent;
+    // The text of a field that can't be used and its hint, in a look that keeps
+    // the field around them as it is. The others fade the whole field.
+    out property <bool> inks-disabled: false;
+    out property <color> disabled-ink: transparent;
+    out property <color> disabled-hint: transparent;
+    // The outline of a dialog.
+    out property <length> dialog-line-width: 1px;
+    // The pointer of a mouse stays an arrow over what can be pressed, as in
+    // Compose. Links have the hand in every look.
+    out property <MouseCursor> press-cursor: MouseCursor.default;
+    // A button opens its menu with a click. Where the system shows the menus, a
+    // look may open it as the button goes down.
+    out property <bool> menus-on-press: false;
+    // A list ends at its pane's edge as it is. Compose draws nothing there,
+    // and Android's own views fade only where an app asks for it.
+    out property <bool> list-fades: false;
+    out property <bool> list-head-line: false;
+    // An app bar has no line under its title.
+    out property <bool> header-line: false;
+    // The button a page's form ends with fills the form's width, and so do the
+    // ones that add a field to it. Otherwise each is as wide as its label.
+    out property <LayoutAlignment> form-answer: LayoutAlignment.stretch;
+    // How much room a scroll view's bar takes across: its 8 px thumb with
+    // 2 px each side.
+    out property <length> scroll-bar-size: 12px;
 }

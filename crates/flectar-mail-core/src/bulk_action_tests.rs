@@ -10,6 +10,7 @@ async fn start() -> (tempfile::TempDir, Core) {
     let core = Core::start_mail_ui(Paths::for_tests(temp.path()))
         .await
         .unwrap();
+    testutil::sorted_after_start(&core).await;
     core.db
         .write(|conn| {
             testutil::seed_account(conn);

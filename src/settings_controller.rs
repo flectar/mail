@@ -1279,6 +1279,22 @@ pub(super) fn register_settings_preference_callbacks(
         profile.id.into()
     });
 
+    let checked = |app: &AppWindow| {
+        app.get_profile_members()
+            .iter()
+            .filter(|member| member.checked)
+            .map(|member| member.id)
+            .collect::<Vec<_>>()
+    };
+    let prepared = Rc::new(RefCell::new(Vec::new()));
+    let app_weak = app.as_weak();
+    let members_opened = Rc::clone(&prepared);
+    app.global::<ProfileEditor>().on_members_changed(move || {
+        app_weak
+            .upgrade()
+            .is_some_and(|app| checked(&app) != *members_opened.borrow())
+    });
+
     let app_weak = app.as_weak();
     app.on_prepare_profile_members(move |profile_id, checked_account| {
         let Some(app) = app_weak.upgrade() else {
@@ -1306,6 +1322,7 @@ pub(super) fn register_settings_preference_callbacks(
             })
             .collect::<Vec<_>>();
         app.set_profile_members(ModelRc::new(VecModel::from(rows)));
+        *prepared.borrow_mut() = checked(&app);
     });
 
     let app_weak = app.as_weak();

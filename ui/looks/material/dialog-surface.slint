@@ -1,0 +1,35 @@
+import { AppTheme, DialogMetrics } from "../../design-system.slint";
+import { M3 } from "m3.slint";
+
+// What a dialog stands on in the Material look (docs/design-system.md, Looks):
+// Material 3's dialog, the high surface container with extra large corners at
+// elevation level 3 (DialogTokens), in the middle of a dimmed window. One that
+// fills a phone's window has no corners and is on the page's own color
+// (Material's tokens for a full-screen dialog). Whoever opens it puts the
+// contents in.
+export component DialogSurface inherits Rectangle {
+    // It asks something and has answers alone, no form. Both look alike here.
+    in property <bool> question: false;
+    // It fills a phone's window, and then has no edges.
+    in property <bool> fills-window: false;
+    // How much of its end belongs to its buttons. They stand on the same
+    // ground as the rest here.
+    in property <length> foot: 0px;
+    // The system shows the dialog itself, so this one shows nothing.
+    in property <bool> elsewhere: false;
+    // The default look's own.
+    in property <color> edge;
+    in property <length> corner;
+    in property <bool> picker: false;
+    in property <bool> flat: false;
+    // What a row on it is filled with while it is lit: its state layer.
+    out property <color> row-fill: AppTheme.fill-hover;
+    out property <color> row-muted: AppTheme.muted;
+
+    border-radius: root.fills-window ? 0px : M3.corner-extra-large;
+    background: root.fills-window ? DialogMetrics.page-ground : AppTheme.dialog-bg;
+    drop-shadow-blur: 12px;
+    drop-shadow-offset-y: 4px;
+    drop-shadow-color: root.fills-window ? transparent : M3.shadow-3;
+    @children
+}

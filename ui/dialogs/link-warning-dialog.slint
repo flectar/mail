@@ -4,9 +4,8 @@ import { LinkWarning } from "../link-warning.slint";
 import { Icons } from "../look.slint";
 
 // Asks before a link of a message opens, when its text names another site
-// than the one it opens or its site's name could pass for another (#257).
-// The choices are Thunderbird's: the site the text names, or the link's
-// own anyway. Cancel is the default, as for every question here.
+// than the one it opens or its site's name could pass for another (#257). It
+// offers the site the text names and, below it, the link's own anyway.
 export component LinkWarningDialog inherits Rectangle {
     ConfirmationDialog {
         open <=> LinkWarning.open;
@@ -35,7 +34,6 @@ export component LinkWarningDialog inherits Rectangle {
         // going anyway sits just above Cancel.
         alternative-first: true;
         icon: Icons.alert;
-        surface: AppTheme.surface;
         dialog-border-color: AppTheme.border;
         title-color: AppTheme.title;
         body-color: AppTheme.body;

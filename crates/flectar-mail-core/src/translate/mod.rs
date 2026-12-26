@@ -26,6 +26,7 @@ mod detect;
 pub(crate) mod document;
 pub(crate) use detect::own_text;
 mod languages;
+mod parts;
 mod service;
 #[cfg(test)]
 mod test_server;

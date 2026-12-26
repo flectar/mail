@@ -4,7 +4,7 @@
 
 mod drive;
 mod nextcloud;
-mod onedrive;
+pub(crate) mod onedrive;
 #[cfg(test)]
 mod tests;
 

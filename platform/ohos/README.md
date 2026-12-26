@@ -224,7 +224,9 @@ handled (and asserted) in the script, do not "simplify" them away:
 ## Runtime notes
 
 - **Logs**: `hdc shell "hilog -T slint-ohos,flectar-mail"` for the backend and
-  application, `-T JSAPP` for the ArkTS console.
+  application, `-T JSAPP` for the ArkTS console. A debug build shows the app's
+  own messages in full. For those of a library, add it to `OWN_CRATES` in
+  `src/app_log.rs`.
 - **GPU rendering**: the femtovg/wgpu path (EGL/GLES) is attempted by default
   and falls back to the software renderer automatically — before the surface
   exists, after a failed attach, and permanently once an attach failed. Local
@@ -263,7 +265,9 @@ handled (and asserted) in the script, do not "simplify" them away:
   keyboard events are translated (key codes to text, modifiers, auto-repeat)
   in `backend/src/xcomponent.rs`, and wheel/touchpad axis events reach the
   same module through the XComponent UI input callback (Slint's flickables
-  then scroll without any application-side change).
+  then scroll without any application-side change). ArkUI reports the left
+  button of a mouse as a touch and again as a mouse event, so the module passes
+  it on once, as the mouse's.
 - **Privacy**: Flectar publishes the app-specific policy at
   `https://flectar.com/mail/privacy/`. The shared app links it from the
   welcome screen and Settings > About, in the UI language. The port also shows
@@ -366,6 +370,12 @@ handled (and asserted) in the script, do not "simplify" them away:
   message or at the foot of the window (`dropFailed`). Files dropped on an
   open message attach (or insert as pictures in rich text); files dropped on
   the main window start a new message with them.
+- **Selection magnifier**: while a finger drags a selection in the compose
+  editor, the host shows ArkUI's native magnifier (`UIContext.getMagnifier()`,
+  API 22 and later) bound to the XComponent, as ArkUI's text fields do for
+  touch. It appears once the finger has moved off where it pressed, at the
+  finger's x on the line being selected, and goes when the finger lifts or the
+  page disappears. A mouse or touchpad drag shows none.
 - **Spell checking**: OpenHarmony has no system spell-checking service for
   third-party apps, so the app bundles the `en_US` Hunspell dictionary from
   `resources/spelling/en_US` and checks with `flectar-spell`. The host names
@@ -440,6 +450,13 @@ HarmonyOS 7.0.0.111 (API 26), 2-in-1 (HUAWEI MateBook Pro):
 - NetStack's system certificate checks on API 26 (`backend=system`), the
   foreground state flipping on Home and return, and a custom-scheme callback
   reaching the broker (a callback with no waiting sign-in is rejected).
+
+OpenHarmony 6.0.2.130 (API 22), foldable phone (HUAWEI Mate X7):
+
+- Native text-selection magnifier: once a finger dragging the selection in the
+  composer moves past the touch slop, the magnifier shows the selected line at
+  the finger's x, and it goes when the finger lifts while the selection stays
+  highlighted. A long press, a smaller move or a mouse drag shows none.
 
 ## Known limitations
 

@@ -1,0 +1,359 @@
+diff --git a/crates/i-slint-backend-android-activity/androidwindowadapter.rs b/crates/i-slint-backend-android-activity/androidwindowadapter.rs
+index f9138fb14..e2e597d74 100644
+--- a/crates/i-slint-backend-android-activity/androidwindowadapter.rs
++++ b/crates/i-slint-backend-android-activity/androidwindowadapter.rs
+@@ -62,6 +62,7 @@ pub struct AndroidWindowAdapter {
+ 
+     /// Whether the cursor handle should be shown.
+     /// They are shown when taping, but hidden whenever keys are pressed
++    /// The cursor's own waits for a tap on the text, see `show_cursor_handle`.
+     pub(crate) show_cursor_handles: Cell<bool>,
+     /// The color last given to the handles.
+     #[cfg(feature = "native-activity")]
+@@ -616,7 +617,6 @@ impl AndroidWindowAdapter {
+                             InputStatus::Handled
+                         }
+                         MotionAction::Up => {
+-                            self.long_press.take();
+                             let held = self.held_touch.take();
+                             if let Some(p) = motion_event.pointers().next() {
+                                 // A touch held back comes as the tap it was, if a popup is
+@@ -646,12 +646,37 @@ impl AndroidWindowAdapter {
+                                     ));
+                                 }
+                             }
+-                            if self.show_menu_on_release.get() {
++                            // A held text input without the focus has only got it now.
++                            if self
++                                .long_press
++                                .borrow()
++                                .as_ref()
++                                .is_some_and(|press| press.waits_for_text.get())
++                            {
++                                long_press_timeout();
++                            }
++                            let menu = self.show_menu_on_release.get();
++                            if menu {
+                                 self.cancel_menu_on_release();
+                                 self.java_helper
+                                     .show_action_menu()
+                                     .unwrap_or_else(|e| print_jni_error(&self.app, e));
+                             }
++                            // A quick tap has only got to the text now that the finger lifted.
++                            #[cfg(feature = "native-activity")]
++                            if menu
++                                || self
++                                    .long_press
++                                    .borrow()
++                                    .as_ref()
++                                    .is_some_and(|press| press.reached_text.get())
++                            {
++                                self.flush_ime_update();
++                                self.java_helper
++                                    .show_cursor_handle()
++                                    .unwrap_or_else(|e| print_jni_error(&self.app, e));
++                            }
++                            self.long_press.take();
+                             InputStatus::Handled
+                         }
+                         MotionAction::Move if !from_pressed_mouse => {
+diff --git a/crates/i-slint-backend-android-activity/java/SlintAndroidJavaHelper.java b/crates/i-slint-backend-android-activity/java/SlintAndroidJavaHelper.java
+index 7f76cdbaf..1de3e7da7 100644
+--- a/crates/i-slint-backend-android-activity/java/SlintAndroidJavaHelper.java
++++ b/crates/i-slint-backend-android-activity/java/SlintAndroidJavaHelper.java
+@@ -60,8 +60,14 @@ class InputHandle extends ImageView {
+     private final int mOffsetX;
+     private int mCursorX;
+     private int mCursorY;
++    private float mDownX;
++    private float mDownY;
++    private int mDownOffset;
+     private float mPressedX;
+     private float mPressedY;
++    private boolean mHeld;
++    private boolean mOutOfView;
++    private boolean mHadMenu;
+ 
+     public InputHandle(SlintInputView rootView, int id) {
+         super(rootView.getContext());
+@@ -102,21 +108,76 @@ class InputHandle extends ImageView {
+     public boolean onTouchEvent(MotionEvent ev) {
+         switch (ev.getActionMasked()) {
+             case MotionEvent.ACTION_DOWN:
+-                mPressedX = ev.getRawX() - mCursorX;
+-                mPressedY = ev.getRawY() - mCursorY;
++                mDownX = ev.getRawX();
++                mDownY = ev.getRawY();
++                mDownOffset = mRootView.getCursorOffset();
++                mPressedX = mDownX - mCursorX;
++                mPressedY = mDownY - mCursorY;
++                mHeld = true;
++                mHadMenu = mRootView.hasActionMenu();
++                if (mId == CURSOR) {
++                    mRootView.holdCursorHandle();
++                }
+                 break;
+             case MotionEvent.ACTION_MOVE:
+                 mRootView.finishActionMenu();
+                 SlintAndroidJavaHelper.moveCursorHandle(mId, Math.round(ev.getRawX() - mPressedX),
+                         Math.round(ev.getRawY() - mPressedY));
+                 break;
++            case MotionEvent.ACTION_UP:
++                if (mId == CURSOR && isTap(ev)) {
++                    if (mHadMenu) {
++                        mRootView.finishActionMenu();
++                    } else {
++                        mRootView.showActionMenu();
++                    }
++                }
++                release();
++                break;
++            case MotionEvent.ACTION_CANCEL:
++                release();
++                break;
+         }
+         return true;
+     }
+ 
++    // A drag to the next letter can be as short as a tap.
++    private boolean isTap(MotionEvent ev) {
++        int slop = ViewConfiguration.get(getContext()).getScaledTouchSlop();
++        return mRootView.getCursorOffset() == mDownOffset
++                && Math.hypot(ev.getRawX() - mDownX, ev.getRawY() - mDownY) <= slop;
++    }
++
++    private void release() {
++        boolean held = mHeld;
++        mHeld = false;
++        if (mId == CURSOR) {
++            mRootView.showCursorHandle();
++        } else if (held) {
++            mRootView.showActionMenu();
++        }
++        if (mOutOfView) {
++            hide();
++        }
++    }
++
++    // The place in the text went out of view. As with Android's own handles, one that a
++    // finger holds stays until it lifts, since the drag would end with its window.
++    public void leaveView() {
++        mOutOfView = true;
++        if (!mHeld) {
++            hide();
++        }
++    }
++
++    static boolean isHeld(InputHandle handle) {
++        return handle != null && handle.mHeld;
++    }
++
+     public void setPosition(int x, int y) {
+         mCursorX = x;
+         mCursorY = y;
++        mOutOfView = false;
+         x -= mOffsetX;
+ 
+         if (mPopupWindow.isShowing()) {
+@@ -127,6 +188,7 @@ class InputHandle extends ImageView {
+     }
+ 
+     public void hide() {
++        mHeld = false;
+         mPopupWindow.dismiss();
+     }
+ 
+@@ -150,6 +212,15 @@ class SlintInputView extends View {
+     private InputHandle mLeftHandle;
+     private InputHandle mRightHandle;
+     private Integer mHandleColor;
++    // As in Android's own text fields, the cursor's handle comes with a tap on the text, and goes
++    // with the next change of the text or this long after a finger has last touched either.
++    private static final int CURSOR_HANDLE_STAYS_MS = 4000;
++    private boolean mCursorHandleWanted = false;
++    private final Runnable mHideCursorHandle = this::hideCursorHandle;
++    // Where the last update has put the only handle there is, the cursor's.
++    private int mCursorHandleX;
++    private int mCursorHandleY;
++    private boolean mCursorHandlePlaced = false;
+     private final Rect mSelectionRect = new Rect();
+     private ActionMode mCurrentActionMode;
+     private boolean mActionMenuDeferred = false;
+@@ -616,7 +687,9 @@ class SlintInputView extends View {
+ 
+     private InputHandle updateHandle(InputHandle handle, int id, int x, int y) {
+         if (x == -1) {
+-            hideHandle(handle);
++            if (handle != null) {
++                handle.leaveView();
++            }
+             return handle;
+         }
+         if (handle == null) {
+@@ -639,18 +712,48 @@ class SlintInputView extends View {
+         setCursorPos(0, 0, 0, 0, 0, 0);
+     }
+ 
++    void showCursorHandle() {
++        holdCursorHandle();
++        mCursorHandleWanted = true;
++        postDelayed(mHideCursorHandle, CURSOR_HANDLE_STAYS_MS);
++        updateCursorHandle();
++    }
++
++    // Under a finger the handle stays.
++    void holdCursorHandle() {
++        removeCallbacks(mHideCursorHandle);
++    }
++
++    private void hideCursorHandle() {
++        holdCursorHandle();
++        mCursorHandleWanted = false;
++        hideHandle(mCursorHandle);
++    }
++
++    private void updateCursorHandle() {
++        // In an empty text it only comes with the menu of a long press.
++        if (mCursorHandlePlaced && mCursorHandleWanted && (mEditable.length() > 0 || hasActionMenu())) {
++            mCursorHandle = updateHandle(mCursorHandle, InputHandle.CURSOR, mCursorHandleX, mCursorHandleY);
++        } else {
++            hideHandle(mCursorHandle);
++        }
++    }
++
+     // numHandles: 0=hidden, 1=cursor handle, 2=selection handles
+     public void setCursorPos(int leftX, int leftY, int rightX, int rightY, int cursorHeight, int numHandles) {
+         int handleHeight = 0;
++        mCursorHandleX = leftX;
++        mCursorHandleY = leftY;
++        mCursorHandlePlaced = numHandles == 1;
+         if (numHandles == 1) {
++            updateCursorHandle();
+             hideHandle(mLeftHandle);
+             hideHandle(mRightHandle);
+-            mCursorHandle = updateHandle(mCursorHandle, InputHandle.CURSOR, leftX, leftY);
+-            if (leftX != -1) {
++            if (leftX != -1 && mCursorHandle != null) {
+                 handleHeight = mCursorHandle.getHeight();
+             }
+         } else if (numHandles == 2) {
+-            hideHandle(mCursorHandle);
++            hideCursorHandle();
+             mLeftHandle = updateHandle(mLeftHandle, InputHandle.SELECTION_START, leftX, leftY);
+             if (leftX != -1) {
+                 handleHeight = mLeftHandle.getHeight();
+@@ -659,14 +762,15 @@ class SlintInputView extends View {
+             if (rightX != -1) {
+                 handleHeight = mRightHandle.getHeight();
+             }
+-            if (!mActionMenuDeferred) {
++            // While a finger drags one of them, the menu would come and go with each letter.
++            if (!mActionMenuDeferred && !InputHandle.isHeld(mLeftHandle) && !InputHandle.isHeld(mRightHandle)) {
+                 showActionMenu();
+             }
+         } else {
+             if (mCursorHandle != null) {
+                 handleHeight = mCursorHandle.getHeight();
+             }
+-            hideHandle(mCursorHandle);
++            hideCursorHandle();
+             hideHandle(mLeftHandle);
+             hideHandle(mRightHandle);
+             finishActionMenu();
+@@ -786,6 +890,14 @@ class SlintInputView extends View {
+             mCurrentActionMode = null;
+         }
+     }
++
++    boolean hasActionMenu() {
++        return mCurrentActionMode != null;
++    }
++
++    int getCursorOffset() {
++        return mEditable.getSelectionEnd();
++    }
+ }
+ 
+ public class SlintAndroidJavaHelper {
+@@ -1134,6 +1246,10 @@ public class SlintAndroidJavaHelper {
+         mActivity.runOnUiThread(mInputView::finishActionMenu);
+     }
+ 
++    public void show_cursor_handle() {
++        mActivity.runOnUiThread(mInputView::showCursorHandle);
++    }
++
+     public void clear_text_input_client() {
+         mActivity.runOnUiThread(mInputView::clearTextInputClient);
+     }
+diff --git a/crates/i-slint-backend-android-activity/javahelper.rs b/crates/i-slint-backend-android-activity/javahelper.rs
+index 3f6540271..6d784078e 100644
+--- a/crates/i-slint-backend-android-activity/javahelper.rs
++++ b/crates/i-slint-backend-android-activity/javahelper.rs
+@@ -138,6 +138,10 @@ bind_java_type! {
+             name = "hide_action_menu",
+             sig = (),
+         },
++        fn show_cursor_handle {
++            name = "show_cursor_handle",
++            sig = (),
++        },
+         fn defer_action_menu {
+             name = "defer_action_menu",
+             sig = (deferred: jboolean),
+@@ -585,17 +589,17 @@ impl JavaHelper {
+             // the max edge counts as visible.
+             let clip_rect = data.clip_rect.map(|r| r.inflate(1., 1.));
+ 
++            // A handle hangs from the bottom of its line. Like Android's own, it shows as long
++            // as that place does.
++            let cursor_size = i_slint_core::lengths::logical_size_from_api(data.cursor_rect_size);
+             let cur_visible = clip_rect.map_or(true, |r| {
+-                r.contains(i_slint_core::lengths::logical_point_from_api(data.cursor_rect_origin))
++                let origin = i_slint_core::lengths::logical_point_from_api(data.cursor_rect_origin);
++                r.contains(origin + euclid::vec2(0., cursor_size.height))
+             });
+             let anchor_visible = clip_rect.map_or(true, |r| {
+-                // anchor_point is `origin + cursor_size` for handle placement; check the anchor
+-                // cursor's origin instead.
+-                let anchor_origin =
+-                    i_slint_core::lengths::logical_point_from_api(data.anchor_point)
+-                        - i_slint_core::lengths::logical_size_from_api(data.cursor_rect_size)
+-                            .to_vector();
+-                r.contains(anchor_origin)
++                // anchor_point is `origin + cursor_size`.
++                let end = i_slint_core::lengths::logical_point_from_api(data.anchor_point);
++                r.contains(end - euclid::vec2(cursor_size.width, 0.))
+             });
+ 
+             // Add 2*cur_size.width to the y position to be a bit under the cursor
+@@ -716,6 +720,11 @@ impl JavaHelper {
+         self.with_jni_env(|env, helper| helper.hide_action_menu(env))
+     }
+ 
++    /// Shows the cursor's handle for a while, once a finger has tapped the text.
++    pub fn show_cursor_handle(&self) -> Result<(), jni::errors::Error> {
++        self.with_jni_env(|env, helper| helper.show_cursor_handle(env))
++    }
++
+     /// Keeps the text selection menu from showing for a new selection while `deferred` is set.
+     pub fn defer_action_menu(&self, deferred: bool) -> Result<(), jni::errors::Error> {
+         self.with_jni_env(|env, helper| helper.defer_action_menu(env, deferred))
+@@ -851,11 +860,12 @@ fn callback_move_cursor_handle<'local>(
+                         .pixel_size
+                         .unwrap_or_default()
+                         .get();
+-                    let pos =
+-                        euclid::point2(
+-                            pos_x as f32 / scale_factor,
+-                            pos_y as f32 / scale_factor - size / 2.,
+-                        ) - focus_item.map_to_window(focus_item.geometry().origin).to_vector();
++                    let pos = euclid::point2(
++                        pos_x as f32 / scale_factor,
++                        pos_y as f32 / scale_factor - size / 2.,
++                    ) - focus_item
++                        .map_to_native_window(focus_item.geometry().origin)
++                        .to_vector();
+                     let (text_pos, affinity) = text_input.as_pin_ref().byte_offset_for_position(
+                         pos,
+                         &adaptor,

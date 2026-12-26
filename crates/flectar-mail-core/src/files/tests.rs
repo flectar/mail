@@ -192,6 +192,37 @@ fn attachment_index_tracks_unicode_names_metadata_and_deletion_with_untrusted_sc
 }
 
 #[test]
+fn files_are_found_by_a_word_inside_their_name() {
+    use crate::db::testutil;
+    let conn = testutil::conn();
+    testutil::seed_account(&conn);
+    let (_, message) = testutil::seed_message(&conn, "maria@example.com", "Forecast", false);
+    for name in [
+        "十二月会议安排.pdf",
+        "รายงานการประชุม.pdf",
+        "report_final.pdf",
+    ] {
+        conn.execute(
+            "INSERT INTO attachments (message_id, filename) VALUES (?1, ?2)",
+            rusqlite::params![message, name],
+        )
+        .unwrap();
+    }
+    let files = |query: &str| {
+        super::attachment_page(&conn, None, &super::attachment_match_query(query), None)
+            .unwrap()
+            .into_iter()
+            .map(|file| file.filename)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(files("会议"), ["十二月会议安排.pdf"]);
+    assert_eq!(files("安排.pdf"), ["十二月会议安排.pdf"]);
+    assert_eq!(files("ประชุม"), ["รายงานการประชุม.pdf"]);
+    assert_eq!(files("report.pdf"), ["report_final.pdf"]);
+    assert!(files("port").is_empty());
+}
+
+#[test]
 fn attachment_pages_are_scoped_stable_and_do_not_mark_mail_read() {
     use crate::db::testutil;
     let conn = testutil::conn();

@@ -360,7 +360,9 @@ fn gmail_part(expr: &Expr, nested: bool) -> String {
             phrase,
             ..
         }) => {
-            let words = if *phrase {
+            // Quoted, punctuation in a word is no operator or group to Gmail.
+            let plain = |c: char| c.is_alphanumeric() || matches!(c, '@' | '.' | '-' | '_');
+            let words = if *phrase || !words.chars().all(plain) {
                 format!("\"{}\"", words.replace('"', ""))
             } else {
                 gmail_word(words)
@@ -580,6 +582,10 @@ mod tests {
         assert_eq!(
             gmail(&tree("invoice from:ana has:attachment")),
             "invoice from:ana has:attachment"
+        );
+        assert_eq!(
+            gmail(&tree("l'offre subject:a:b")),
+            "\"l'offre\" subject:\"a:b\""
         );
         assert_eq!(
             gmail(&tree("subject:\"next week\" body:plan \"two words\"")),

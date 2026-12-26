@@ -344,28 +344,76 @@ fn only_https_or_this_device_over_http() {
     );
 }
 
-#[test]
-fn long_texts_are_cut_at_sentence_ends() {
-    assert_eq!(
-        cut(
-            "First sentence here. Second one is longer than that. Third.",
-            25
-        ),
-        [
-            "First sentence here.",
-            "Second one is longer",
-            "than that. Third."
-        ]
-    );
-    assert_eq!(cut("short", 25), ["short"]);
+/// A service with the model's answer to each text: the text, or what
+/// `answer` makes of it.
+fn model_answers(request: &crate::translate::test_server::Request) -> Vec<(u64, String)> {
+    let body = request.json();
+    let user: Value =
+        serde_json::from_str(body["messages"][1]["content"].as_str().unwrap()).unwrap();
+    let texts = user["texts"].as_array().unwrap().iter();
+    texts
+        .map(|item| {
+            let text = item["text"].as_str().unwrap();
+            (item["id"].as_u64().unwrap(), text.to_owned())
+        })
+        .collect()
 }
 
-#[test]
-fn too_long_a_piece_is_refused() {
-    let big = "a".repeat(DEEPL_BYTES + 1);
-    let all = pieces(&[&big]);
-    assert_eq!(
-        batches(&[0], &all, DEEPL_TEXTS, DEEPL_BYTES).unwrap_err(),
-        TranslationError::TooLong
-    );
+/// A long paragraph used to make the whole message too long (#1487).
+#[tokio::test]
+async fn a_long_paragraph_goes_to_a_model_in_parts_that_fit() {
+    let (origin, requests) = server(|_, request| {
+        let texts: Vec<Value> = model_answers(request)
+            .into_iter()
+            .map(|(id, text)| json!({ "id": id, "text": text }))
+            .collect();
+        let content = json!({ "texts": texts }).to_string();
+        ok(json!({ "choices": [{ "message": { "content": content } }] }))
+    })
+    .await;
+    let service = Service::Model {
+        url: origin,
+        model: "m".into(),
+        key: String::new(),
+    };
+    // 2,400 characters, about 7,200 bytes, within one link.
+    let long = format!("<g1>{}</g1>", "我们明天上午十点开会。".repeat(218));
+    let out = service
+        .translate(&pieces(&["短。", &long, "完。"]), "ja", "Japanese", "")
+        .await
+        .unwrap();
+    assert_eq!(out.texts, ["短。", &long, "完。"]);
+    let requests = requests.lock().unwrap();
+    assert!(requests.len() >= 3, "{}", requests.len());
+    for request in requests.iter() {
+        let texts = model_answers(request);
+        let bytes: usize = texts.iter().map(|(_, text)| text.len()).sum();
+        assert!(bytes <= MODEL_BYTES, "{bytes}");
+        assert!(texts.iter().all(|(_, text)| {
+            text.trim_end_matches("</g1>").ends_with('。')
+                && text.matches("<g1>").count() == text.matches("</g1>").count()
+        }));
+    }
+}
+
+#[tokio::test]
+async fn a_text_over_deepls_limit_goes_out_in_parts() {
+    let (origin, requests) = server(|_, request| {
+        let texts = request.json()["text"].as_array().unwrap().clone();
+        ok(json!({ "translations": texts.iter().map(|text| json!({ "text": text })).collect::<Vec<_>>() }))
+    })
+    .await;
+    let service = Service::DeepL {
+        key: "k".into(),
+        base: origin,
+    };
+    let long = "Ein Satz steht hier. ".repeat(6_000);
+    let out = service
+        .translate(&pieces(&[long.trim()]), "en", "English", "")
+        .await
+        .unwrap();
+    assert_eq!(out.texts, [long.trim()]);
+    let requests = requests.lock().unwrap();
+    assert_eq!(requests.len(), 2);
+    assert!(requests.iter().all(|it| it.body.len() <= 128 * 1024));
 }

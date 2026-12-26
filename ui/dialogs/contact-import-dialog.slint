@@ -1,11 +1,14 @@
 import { VerticalBox, HorizontalBox } from "std-widgets.slint";
-import { AppTheme, LayoutMetrics } from "../design-system.slint";
+import { AppTheme, DialogMetrics, LayoutMetrics } from "../design-system.slint";
 import { Button } from "../components/button.slint";
+import { FormCard } from "../components/form-card.slint";
+import { InputShield } from "../components/input-shield.slint";
 import { SettingsSelect } from "../components/settings-components.slint";
 import { TypeScale } from "../typography.slint";
 import { ContactImport } from "../contact-import.slint";
 import { DialogBack } from "../dialog-back.slint";
-import { Icons } from "../look.slint";
+import { FormTitle, Icons } from "../look.slint";
+import { FormAnswers } from "../look-parts.slint";
 
 // Tells what a vCard file holds before its contacts are saved, and what to
 // do with those already saved (src/contact_import.rs).
@@ -40,20 +43,15 @@ export component ContactImportDialog inherits Rectangle {
     }
 
     // Consume pointer input over the scrim.
-    TouchArea { }
+    InputShield { }
 
-    panel := Rectangle {
+    panel := FormCard {
         x: (parent.width - self.width) / 2;
         y: (parent.height - self.height) / 2;
         width: min(460px, parent.width - 32px);
-        height: max(196px, dialog-content.preferred-height);
-        border-radius: LayoutMetrics.corner-base * 1.2;
-        border-width: 1px;
-        border-color: AppTheme.border;
-        background: AppTheme.surface;
-        drop-shadow-blur: 24px;
-        drop-shadow-offset-y: 8px;
-        drop-shadow-color: #00000055;
+        height: min(self.form-height, parent.height - 16px);
+        form-height: max(196px, dialog-content.preferred-height);
+        form-foot: root.narrow ? 0px : DialogMetrics.form-foot;
 
         dialog-focus := FocusScope {
             key-pressed(event) => {
@@ -91,11 +89,9 @@ export component ContactImportDialog inherits Rectangle {
                             accessible-role: none;
                         }
                     }
-                    dialog-title := Text {
+                    dialog-title := FormTitle {
                         text: @tr("Import contacts");
                         color: AppTheme.title;
-                        font-size: TypeScale.heading;
-                        font-weight: 700;
                         vertical-alignment: center;
                         wrap: word-wrap;
                     }
@@ -134,6 +130,7 @@ export component ContactImportDialog inherits Rectangle {
                         wrap: word-wrap;
                     }
                     SettingsSelect {
+                        accessible-label: @tr("Contacts you already have");
                         enabled: !root.working;
                         choices: [
                             @tr("Leave them as they are"),
@@ -157,25 +154,17 @@ export component ContactImportDialog inherits Rectangle {
                 // Wide panels put the buttons in a row, the main one last;
                 // narrow ones stack them, the main one first. Each keeps its
                 // order for Tab and screen readers too.
-                if !root.narrow : GridLayout {
-                    spacing: 8px;
-                    Button {
-                        row: 0;
-                        col: 0;
-                        height: LayoutMetrics.medium-control-height;
-                        enabled: !root.working;
-                        text: @tr("Cancel");
-                        clicked => { ContactImport.close(); }
-                    }
-                    Button {
-                        row: 0;
-                        col: 1;
-                        height: LayoutMetrics.medium-control-height;
-                        primary: true;
-                        enabled: !root.working && !root.idle;
-                        text: root.working ? @tr("Importing…") : @tr("Import");
-                        clicked => { ContactImport.confirm(root.choice); }
-                    }
+                if !root.narrow : FormAnswers {
+                    above: 24px;
+                    below: 20px;
+                    fills: true;
+                    even: true;
+                    cancel-label: @tr("Cancel");
+                    can-cancel: !root.working;
+                    confirm-label: root.working ? @tr("Importing…") : @tr("Import");
+                    can-confirm: !root.working && !root.idle;
+                    cancelled => { ContactImport.close(); }
+                    confirmed => { ContactImport.confirm(root.choice); }
                 }
                 if root.narrow : VerticalLayout {
                     spacing: 8px;

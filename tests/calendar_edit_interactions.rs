@@ -17,8 +17,20 @@ slint::slint! {
     import { Palette } from "std-widgets.slint";
     import { CalendarEventRow } from "../ui/models.slint";
     import { FunctionalCalendarView } from "../ui/components/calendar.slint";
+    import { InvitationCard } from "../ui/components/invitation-card.slint";
     import { AppTheme } from "../ui/design-system.slint";
+    export { Invitation } from "../ui/invitation.slint";
     export { MotionSettings } from "../ui/design-system.slint";
+    // The card above a message that carries an invitation.
+    export component InvitationHarness inherits Window {
+        preferred-width: 640px;
+        preferred-height: 480px;
+        init => { Palette.color-scheme = ColorScheme.light; }
+        VerticalLayout {
+            alignment: start;
+            InvitationCard { }
+        }
+    }
     export component CalendarEditHarness inherits Window {
         preferred-width: 800px;
         preferred-height: 720px;
@@ -185,7 +197,7 @@ fn event_details_offer_the_actions_the_event_allows() {
 
 /// The labels of the shown elements with `role`, in tree order. Assistive
 /// technology is told that the others are hidden.
-fn shown_with_role(ui: &CalendarEditHarness, role: AccessibleRole) -> Vec<String> {
+fn shown_with_role(ui: &impl ComponentHandle, role: AccessibleRole) -> Vec<String> {
     let inner = WindowInner::from_pub(ui.window());
     let mut labels = Vec::new();
     ItemRc::new_root(inner.component()).visit_descendants(|item| {
@@ -198,12 +210,13 @@ fn shown_with_role(ui: &CalendarEditHarness, role: AccessibleRole) -> Vec<String
     labels
 }
 
-/// The shown tab labelled `label`.
-fn tab(ui: &CalendarEditHarness, label: &str) -> ItemRc {
+/// Activates the shown element with `role` labelled `label`, as assistive
+/// technology does.
+fn activate(ui: &impl ComponentHandle, role: AccessibleRole, label: &str) {
     let inner = WindowInner::from_pub(ui.window());
     ItemRc::new_root(inner.component())
         .visit_descendants(|item| {
-            if item.accessible_role() == AccessibleRole::Tab
+            if item.accessible_role() == role
                 && item.is_visible()
                 && item
                     .accessible_string_property(AccessibleStringProperty::Label)
@@ -215,7 +228,126 @@ fn tab(ui: &CalendarEditHarness, label: &str) -> ItemRc {
                 ControlFlow::Continue(())
             }
         })
-        .unwrap_or_else(|| panic!("no shown tab {label:?}"))
+        .unwrap_or_else(|| panic!("no shown {label:?}"))
+        .accessible_action(&AccessibilityAction::Default);
+}
+
+/// The answer to an invitation in a shared mailbox is its owner's, as are the
+/// calendars its events leave.
+#[test]
+fn event_details_say_whose_answer_and_calendar_it_is() {
+    let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
+    slint::platform::set_platform(Box::new(Headless(window.clone()))).unwrap();
+    let ui = CalendarEditHarness::new().unwrap();
+    // Tall enough to show the details whole.
+    ui.window().set_size(slint::PhysicalSize::new(800, 1400));
+    ui.global::<MotionSettings>().set_enabled(false);
+    ui.show().unwrap();
+    let from_theirs = "This event will be removed from the shared calendar.";
+    let from_mine = "This event will be removed from your calendar.";
+    for (someone_elses, in_shared_calendar, answer, removal) in [
+        (false, false, "MY RESPONSE", from_mine),
+        (true, true, "RESPONSE", from_theirs),
+        // One known from the mail there is on this device alone.
+        (true, false, "RESPONSE", from_mine),
+    ] {
+        for answerable in [true, false] {
+            ui.set_event(CalendarEventRow {
+                id: 42,
+                editable: true,
+                deletable: true,
+                answerable,
+                someone_elses,
+                in_shared_calendar,
+                rsvp_status: "ACCEPTED".into(),
+                title: "Review".into(),
+                source: "provider".into(),
+                provider: "jmap".into(),
+                calendar: "Planning (JMAP)".into(),
+                account: "team@calendar.example".into(),
+                date_label: "10 December 2026".into(),
+                detail: "09:00 – 10:00".into(),
+                ..Default::default()
+            });
+            ui.set_reveal(ui.get_reveal() + 1);
+            let shot = format!("{someone_elses}-{in_shared_calendar}-{answerable}");
+            render(&window, &format!("answer-{shot}"));
+            let responses = shown_with_role(&ui, AccessibleRole::Text)
+                .into_iter()
+                .filter(|text| text.ends_with("RESPONSE"))
+                .collect::<Vec<_>>();
+            assert_eq!(responses, [answer]);
+            let buttons = shown_with_role(&ui, AccessibleRole::Button);
+            assert_eq!(
+                buttons.iter().any(|button| button == "Accept"),
+                answerable,
+                "{buttons:?}"
+            );
+        }
+        activate(&ui, AccessibleRole::Button, "Delete");
+        let shot = format!("{someone_elses}-{in_shared_calendar}");
+        render(&window, &format!("removal-{shot}"));
+        let texts = shown_with_role(&ui, AccessibleRole::Text);
+        assert!(texts.iter().any(|text| text == removal), "{texts:?}");
+        activate(&ui, AccessibleRole::Button, "Keep event");
+        render(&window, &format!("kept-{shot}"));
+    }
+    ui.hide().unwrap();
+}
+
+/// So is an invitation in its mail, and the card says so where the user can't
+/// answer it.
+#[test]
+fn an_invitation_says_whose_it_is() {
+    let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
+    slint::platform::set_platform(Box::new(Headless(window.clone()))).unwrap();
+    let ui = InvitationHarness::new().unwrap();
+    ui.window().set_size(slint::PhysicalSize::new(640, 480));
+    ui.global::<MotionSettings>().set_enabled(false);
+    let card = ui.global::<Invitation>();
+    card.set_kind("request".into());
+    card.set_title("Review".into());
+    card.set_organizer("Carol".into());
+    card.set_invited(true);
+    card.set_answerable(true);
+    ui.show().unwrap();
+    let texts = |name: &str| {
+        render(&window, name);
+        shown_with_role(&ui, AccessibleRole::Text)
+    };
+    let says = |texts: &[String], text: &str| texts.iter().any(|shown| shown == text);
+
+    let shown = texts("invitation-own");
+    assert!(says(&shown, "Carol invited you"), "{shown:?}");
+    card.set_owner("Alice".into());
+    let shown = texts("invitation-shared");
+    assert!(says(&shown, "Invitation from Carol"), "{shown:?}");
+    assert!(shown_with_role(&ui, AccessibleRole::Button).contains(&"Accept".to_owned()));
+    let unanswerable = "You can't answer this invitation for Alice.";
+    assert!(!says(&shown, unanswerable), "{shown:?}");
+
+    // Who isn't on its guest list may answer, for themselves or its owner.
+    card.set_invited(false);
+    let shown = texts("invitation-shared-unlisted");
+    let unlisted = "Alice isn't on the guest list, so the organizer may not count the answer.";
+    assert!(says(&shown, unlisted), "{shown:?}");
+    card.set_invited(true);
+
+    card.set_answerable(false);
+    card.set_owners_alone(true);
+    let shown = texts("invitation-owners-alone");
+    assert!(says(&shown, unanswerable), "{shown:?}");
+    assert!(shown_with_role(&ui, AccessibleRole::Button).is_empty());
+
+    // Their answer is theirs too.
+    card.set_owners_alone(false);
+    card.set_my_answer("ACCEPTED".into());
+    let shown = texts("invitation-answered");
+    assert!(says(&shown, "Alice accepted the invitation"), "{shown:?}");
+    card.set_owner("".into());
+    let shown = texts("invitation-own-answered");
+    assert!(says(&shown, "You accepted"), "{shown:?}");
+    ui.hide().unwrap();
 }
 
 /// The view tabs on desktops and phones are named, and what they show is
@@ -237,7 +369,7 @@ fn view_tabs_name_their_list_and_the_panel_they_show() {
     );
     assert_eq!(shown_with_role(&ui, AccessibleRole::TabPanel), ["Week"]);
     for (label, mode) in [("Month", "month"), ("Agenda", "agenda"), ("Week", "week")] {
-        tab(&ui, label).accessible_action(&AccessibilityAction::Default);
+        activate(&ui, AccessibleRole::Tab, label);
         render(&window, &format!("view-tabs-{mode}"));
         assert_eq!(ui.get_view_mode(), mode);
         assert_eq!(shown_with_role(&ui, AccessibleRole::TabPanel), [label]);
@@ -253,7 +385,7 @@ fn view_tabs_name_their_list_and_the_panel_they_show() {
         ["Month", "Agenda"]
     );
     assert_eq!(shown_with_role(&ui, AccessibleRole::TabPanel), ["Month"]);
-    tab(&ui, "Agenda").accessible_action(&AccessibilityAction::Default);
+    activate(&ui, AccessibleRole::Tab, "Agenda");
     render(&window, "view-tabs-phone-agenda");
     assert_eq!(ui.get_view_mode(), "agenda");
     assert_eq!(shown_with_role(&ui, AccessibleRole::TabPanel), ["Agenda"]);

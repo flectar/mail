@@ -1,4 +1,4 @@
-# A proxy, TLS settings, uncompressed responses, null removals, one crypto library and capability fields for jmap-client
+# A proxy, TLS settings, uncompressed responses, null removals, one crypto library, capability fields and existing ids for jmap-client
 
 Flectar Mail sends its JMAP requests through its own HTTP client, which goes
 through the proxy chosen in Settings (Mail #250). jmap-client 0.4.2 builds a
@@ -39,10 +39,16 @@ variant for a capability with no fields and loses its own. Flectar Mail reads
 that capability's `mayCreateAddressBook` to offer a new address book only
 where the server allows one.
 
+A server that takes only one Email with a Message-ID refuses a second with
+`alreadyExists` and names the first in `existingId` (RFC 8621 section 4.8).
+The crate drops that id. Flectar Mail needs it to tell whether the draft's own
+earlier version is in the way of the new one, or another Email that removing
+the version wouldn't help with.
+
 ## Sources and adaptation
 
 `crates/jmap-client` is the published 0.4.2 archive, revision
-`aaed913153c4eb1b9a47a0a65311d4203b147109`, plus six patches, which are ours.
+`aaed913153c4eb1b9a47a0a65311d4203b147109`, plus seven patches, which are ours.
 `0001-proxy.patch` adds `ClientBuilder::proxy`, keeps the proxy in the
 `Client`, and gives it to every HTTP client the crate builds: the session
 request, `send`, `refresh_session`, blob upload and download, and the event
@@ -59,7 +65,8 @@ default features build what they did and a build with `ring` has one crypto
 library. `0006-unknown-capabilities.patch` lets the variant for a
 capability with no fields take only an empty object, so a capability with
 fields the crate doesn't model comes through as `Capabilities::Other`, with
-them. The latest release, 0.4.5, still needs all six.
+them. `0007-existing-id.patch` keeps the `existingId` of a refused object. The
+latest release, 0.4.5, still needs all seven.
 
 The standalone lockfile is omitted, and the application lockfiles resolve the
 patched crate.
@@ -77,8 +84,9 @@ the crate and that their lockfiles resolve it locally.
 
 When a jmap-client release lets callers choose the proxy, the TLS
 configuration and whether responses come compressed, removes keywords and
-mailboxes with null, builds without aws-lc when ring is chosen, and keeps
-the fields of capabilities it doesn't model, remove
+mailboxes with null, builds without aws-lc when ring is chosen, keeps the
+fields of capabilities it doesn't model, and gives the `existingId` of a
+refused object, remove
 the vendored crate, this directory, the three manifest
 patches, the root workspace exclusion, the `.gitignore` and `.gitattributes`
 entries, the verifier, its CI step, and its paragraph in

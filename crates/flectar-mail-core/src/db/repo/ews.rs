@@ -532,6 +532,8 @@ pub struct KeptMessage {
     pub is_starred: bool,
     pub is_draft: bool,
     pub graph_draft_key: Option<String>,
+    /// It is a draft written on this device.
+    pub edited_here: bool,
     pub has_attachments: bool,
     /// What the server said the message takes, attachments included.
     pub size: Option<i64>,
@@ -541,7 +543,9 @@ pub fn message(conn: &Connection, account_id: i64, ews_id: &str) -> Result<Optio
     Ok(conn
         .prepare_cached(
             "SELECT id, folder_id, thread_id, raw_path, subject, is_read, is_starred, is_draft,
-                    has_attachments, size, graph_draft_key
+                    has_attachments, size, graph_draft_key,
+                    is_draft = 1 AND EXISTS (SELECT 1 FROM drafts_meta d
+                                             WHERE d.message_id = messages.id)
              FROM messages WHERE account_id = ?1 AND ews_id = ?2",
         )?
         .query_row(params![account_id, ews_id], |row| {
@@ -557,6 +561,7 @@ pub fn message(conn: &Connection, account_id: i64, ews_id: &str) -> Result<Optio
                 has_attachments: row.get(8)?,
                 size: row.get(9)?,
                 graph_draft_key: row.get(10)?,
+                edited_here: row.get(11)?,
             })
         })
         .optional()?)
@@ -612,13 +617,16 @@ pub fn set_read(conn: &Connection, message: &KeptMessage, is_read: bool) -> Resu
 }
 
 /// A server draft edited on this device has a drafts_meta row. If Outlook
-/// changes or deletes its copy, leave the user's work as a local draft.
+/// changes or deletes its copy, leave the user's work as a local draft, unless
+/// it was thrown away.
 fn detach_edited_draft(conn: &Connection, id: i64) -> Result<bool> {
     Ok(conn
         .prepare_cached(
             "UPDATE messages SET ews_id = NULL, graph_draft_key = NULL, ews_unlisted = 0
-         WHERE id = ?1 AND is_draft = 1 AND graph_draft_key IS NOT NULL
-           AND EXISTS (SELECT 1 FROM drafts_meta WHERE message_id = ?1)",
+         WHERE id = ?1 AND is_draft = 1 AND ews_id IS NOT NULL
+           AND EXISTS (SELECT 1 FROM drafts_meta WHERE message_id = ?1)
+           AND NOT EXISTS (SELECT 1 FROM folders f
+                           WHERE f.id = messages.folder_id AND f.role = 'trash')",
         )?
         .execute([id])?
         == 1)
@@ -897,6 +905,64 @@ pub fn moved(
         }
     }
     forget(conn, id)
+}
+
+/// What tells the message `id` from others on the server, wherever it is.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Identity {
+    pub message_id: String,
+    pub from: String,
+    pub subject: String,
+    /// In milliseconds.
+    pub date: i64,
+}
+
+/// See [`Identity`]. None for a message without a Message-ID.
+pub fn identity(conn: &Connection, id: i64) -> Result<Option<Identity>> {
+    Ok(conn
+        .prepare_cached(
+            "SELECT message_id, COALESCE(from_addr, ''), subject, date FROM messages
+             WHERE id = ?1 AND COALESCE(message_id, '') <> ''",
+        )?
+        .query_row(params![id], |row| {
+            Ok(Identity {
+                message_id: row.get(0)?,
+                from: row.get(1)?,
+                subject: row.get(2)?,
+                date: row.get(3)?,
+            })
+        })
+        .optional()?)
+}
+
+/// The server has the message `id` as its item `new` now, which a move made
+/// whose answer never came. A sync may have found that item before, as mail
+/// new here. The message that was here all along takes its place, as Undo
+/// knows that one. Returns what that removed; threads are the caller's to
+/// recompute.
+pub fn found_again(conn: &Connection, account_id: i64, id: i64, new: &str) -> Result<Removed> {
+    let mut removed = Removed::default();
+    if let Some(other) = message(conn, account_id, new)?.filter(|other| other.id != id) {
+        removed = forget(conn, other.id)?;
+    }
+    set_message_id(conn, id, new)?;
+    Ok(removed)
+}
+
+/// Lists the folder `folder_id` again with its next sync, which then shows
+/// what is in it.
+pub fn list_again(conn: &Connection, folder_id: i64) -> Result<()> {
+    let history_from: Option<Option<i64>> = conn
+        .query_row(
+            "SELECT ews_history_from FROM folders WHERE id = ?1 AND ews_id IS NOT NULL",
+            params![folder_id],
+            |row| row.get(0),
+        )
+        .optional()?;
+    match history_from {
+        Some(history_from) => begin_listing(conn, folder_id, history_from),
+        None => Ok(()),
+    }
 }
 
 /// Which of the server's ids `ids` the account's messages here have.

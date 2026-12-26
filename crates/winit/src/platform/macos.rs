@@ -171,6 +171,15 @@ pub trait WindowExtMacOS {
     /// Getter for the [`WindowExtMacOS::set_borderless_game`].
     fn is_borderless_game(&self) -> bool;
 
+    /// Makes the titlebar bigger, effectively adding more space around the
+    /// window controls if the titlebar is invisible.
+    ///
+    /// In fullscreen the titlebar hides and shows with the menu bar.
+    fn set_unified_titlebar(&self, unified_titlebar: bool);
+
+    /// Getter for the [`WindowExtMacOS::set_unified_titlebar`].
+    fn unified_titlebar(&self) -> bool;
+
     /// Sets the text of the focused text input around the cursor, without preedit, for input
     /// methods that read or replace it, such as a held key's accent menu.
     ///
@@ -261,6 +270,16 @@ impl WindowExtMacOS for Window {
     }
 
     #[inline]
+    fn set_unified_titlebar(&self, unified_titlebar: bool) {
+        self.window.maybe_wait_on_main(|w| w.set_unified_titlebar(unified_titlebar))
+    }
+
+    #[inline]
+    fn unified_titlebar(&self) -> bool {
+        self.window.maybe_wait_on_main(|w| w.unified_titlebar())
+    }
+
+    #[inline]
     fn set_ime_surrounding_text(&self, text: String, cursor: usize, anchor: usize) {
         self.window.maybe_queue_on_main(move |w| w.set_ime_surrounding_text(text, cursor, anchor))
     }
@@ -316,6 +335,8 @@ pub trait WindowAttributesExtMacOS {
     fn with_option_as_alt(self, option_as_alt: OptionAsAlt) -> Self;
     /// See [`WindowExtMacOS::set_borderless_game`] for details on what this means if set.
     fn with_borderless_game(self, borderless_game: bool) -> Self;
+    /// See [`WindowExtMacOS::set_unified_titlebar`] for details on what this means if set.
+    fn with_unified_titlebar(self, unified_titlebar: bool) -> Self;
 }
 
 impl WindowAttributesExtMacOS for WindowAttributes {
@@ -388,6 +409,12 @@ impl WindowAttributesExtMacOS for WindowAttributes {
     #[inline]
     fn with_borderless_game(mut self, borderless_game: bool) -> Self {
         self.platform_specific.borderless_game = borderless_game;
+        self
+    }
+
+    #[inline]
+    fn with_unified_titlebar(mut self, unified_titlebar: bool) -> Self {
+        self.platform_specific.unified_titlebar = unified_titlebar;
         self
     }
 }

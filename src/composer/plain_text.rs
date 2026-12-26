@@ -133,11 +133,19 @@ pub(super) fn plain_quote_html(plain: &str) -> String {
         ""
     };
     let mut html = format!(
-        "<body style=\"margin:8px 0;{font}font-size:{}px\"><div style=\"white-space:pre-wrap\">",
+        "<body style=\"margin:8px 0;{font}font-size:{}px;white-space:pre-wrap\">",
         crate::compose_editor::FONT_SIZE_LOGICAL
     );
-    crate::email_document::append_escaped(&mut html, plain);
-    html.push_str("</div></body>");
+    for line in plain.lines() {
+        html.push_str("<div dir=\"auto\">");
+        if line.is_empty() {
+            html.push_str("<br>");
+        } else {
+            crate::email_document::append_escaped(&mut html, line);
+        }
+        html.push_str("</div>");
+    }
+    html.push_str("</body>");
     html
 }
 
@@ -146,6 +154,15 @@ mod tests {
     use super::super::tests::{Setup, setup};
     use super::*;
     use flectar_mail_core::models::{ConnectionSecurity, MailConnectionSettings};
+
+    #[test]
+    fn plain_quote_preview_keeps_line_directions_separate_without_consuming_marks() {
+        let html = plain_quote_html("Maya wrote:\r\n> שלום\r\n\r\n>> hi & bye");
+        assert!(html.ends_with(
+            "<div dir=\"auto\">Maya wrote:</div><div dir=\"auto\">&gt; שלום</div>\
+             <div dir=\"auto\"><br></div><div dir=\"auto\">&gt;&gt; hi &amp; bye</div></body>"
+        ));
+    }
 
     fn unformatted(session: &ComposeSession) -> bool {
         session

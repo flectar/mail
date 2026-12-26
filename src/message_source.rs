@@ -1,6 +1,6 @@
 //! Message source (#253): the open message as it arrived, every header field
 //! included, as mail clients show a message's source. A conversation shows
-//! its newest message, as the OpenPGP reader opens it.
+//! the source of the message open in it.
 
 use super::*;
 use crate::mail::MailTarget;
@@ -15,9 +15,10 @@ struct Source {
     /// Bumped each time an original is asked for, so an older answer that
     /// comes late goes nowhere.
     asked: u64,
-    /// The message the reader shows the original of, with its subject and
-    /// its bytes, which Save writes.
-    shown: Option<(i64, String, Vec<u8>)>,
+    /// The message asked for, once that is known.
+    message_id: Option<i64>,
+    /// The subject and the bytes of the original shown, which Save writes.
+    shown: Option<(String, Vec<u8>)>,
 }
 
 struct Env {
@@ -81,7 +82,7 @@ pub(super) fn attach(reader: &ReaderRef) {
         };
         let (window, documents) = (host.clone(), Arc::clone(&env.documents));
         let request: documents::DocumentFuture<bool> = Box::pin(async move {
-            let (_, subject, bytes) = shown;
+            let (subject, bytes) = shown;
             let file = tempfile::Builder::new()
                 .prefix("original-")
                 .suffix(".eml")
@@ -91,7 +92,7 @@ pub(super) fn attach(reader: &ReaderRef) {
                 .await
                 .map_err(|error| error.to_string())?;
             let path = file.into_temp_path();
-            let name = format!("{}.eml", documents::safe_name(file_stem(&subject)));
+            let name = saved_name(&subject);
             // Where downloads go, as attachments save.
             let dialog = documents::download_dialog_for(&core).await;
             let saved = documents
@@ -104,7 +105,7 @@ pub(super) fn attach(reader: &ReaderRef) {
             if let (Err(error), Some(reader)) = (saved, window.upgrade()) {
                 reader
                     .app()
-                    .set_render_status(UiMessage::detail("Could not save the message: {}", error));
+                    .set_render_status(UiMessage::failed("Could not save the message: {}", error));
             }
         });
     });
@@ -116,33 +117,38 @@ pub(super) fn forget(key: ReaderKey) {
     SOURCES.with(|sources| sources.remove(key));
 }
 
-/// The name a saved message's file starts with.
-fn file_stem(subject: &str) -> &str {
-    let subject = subject.trim();
-    if subject.is_empty() {
-        "message"
-    } else {
-        subject
-    }
+/// The file a message with `subject` saves as, named as a message forwarded
+/// as a file is.
+fn saved_name(subject: &str) -> String {
+    use flectar_mail_core::mime::{message_file_name, without_bidi_controls};
+    let name = message_file_name(&without_bidi_controls(subject));
+    documents::safe_name(name.as_deref().unwrap_or("message.eml"), None)
 }
 
 /// Show the open message's original in place of the message.
 fn show(reader: &ReaderRef, state: &Rc<RefCell<InboxState>>, runtime: &tokio::runtime::Handle) {
     let ui = reader.global::<MessageSource>();
     let key = reader.key();
-    let selected = crate::reader_host::row(state, key)
-        .and_then(|row| MailTarget::of(&row).map(|target| (row.id, target, row.subject.clone())));
+    let selected =
+        crate::reader_host::row(state, key).zip(crate::reader_host::shown_target(state, key));
     let core = state
         .borrow()
         .core
         .as_ref()
         .map(CoreMailSource::account_preferences_core);
-    let (Some((selected_id, target, subject)), Some(core)) = (selected, core) else {
+    let (Some((row, target)), Some(core)) = (selected, core) else {
         return;
     };
+    let (selected_id, subject) = (row.id, row.subject);
     let asked = source(key).asked.wrapping_add(1);
     SOURCES.with(|sources| {
-        sources.set(key, Source { asked, shown: None });
+        sources.set(
+            key,
+            Source {
+                asked,
+                ..Default::default()
+            },
+        );
     });
     ui.set_text(SharedString::default());
     ui.set_error(SharedString::default());
@@ -161,11 +167,8 @@ fn show(reader: &ReaderRef, state: &Rc<RefCell<InboxState>>, runtime: &tokio::ru
                     .id
             }
         };
-        let bytes = core
-            .message_original(message_id)
-            .await
-            .map_err(|error| error.to_string())?;
-        Ok::<_, String>((message_id, bytes))
+        let original = core.message_original(message_id).await;
+        Ok::<_, String>((message_id, original.map_err(|error| error.to_string())))
     });
     if slint::spawn_local(async move {
         let result = task.await.unwrap_or_else(|error| Err(error.to_string()));
@@ -178,10 +181,31 @@ fn show(reader: &ReaderRef, state: &Rc<RefCell<InboxState>>, runtime: &tokio::ru
         {
             return;
         }
+        let (message_id, original) = match result {
+            Ok((message_id, original)) => (Some(message_id), original),
+            Err(error) => (None, Err(error)),
+        };
+        SOURCES.with(|sources| {
+            sources.set(
+                key,
+                Source {
+                    asked,
+                    message_id,
+                    shown: None,
+                },
+            );
+        });
+        // Asked for while the conversation loaded, which has opened on
+        // another message since.
+        if let Some(shown) = crate::reader_host::shown_conversation_message(&state, key)
+            && !opened(&reader, shown)
+        {
+            return;
+        }
         let ui = reader.global::<MessageSource>();
         ui.set_loading(false);
-        match result {
-            Ok((message_id, bytes)) => {
+        match original {
+            Ok(bytes) => {
                 let (text, partial) = shown_text(&bytes);
                 ui.set_text(text.as_str().into());
                 ui.set_partial(partial);
@@ -190,7 +214,8 @@ fn show(reader: &ReaderRef, state: &Rc<RefCell<InboxState>>, runtime: &tokio::ru
                         key,
                         Source {
                             asked,
-                            shown: Some((message_id, subject.to_string(), bytes)),
+                            message_id,
+                            shown: Some((subject.to_string(), bytes)),
                         },
                     );
                 });
@@ -212,11 +237,35 @@ fn reset(ui: &MessageSource<'_>) {
     ui.set_shown(false);
 }
 
+/// `reader` shows message `id` of its conversation, so the original of
+/// another goes. Returns whether what it shows stays.
+pub(super) fn opened(reader: &ReaderRef, id: i64) -> bool {
+    let stays = SOURCES.with(|sources| {
+        sources.with(reader.key(), |source| {
+            source
+                .and_then(|source| source.message_id)
+                .is_none_or(|message_id| message_id == id)
+        })
+    });
+    if !stays {
+        hide(reader);
+    }
+    stays
+}
+
 /// Stop showing an original, as when another message opens.
 pub(super) fn hide(reader: &ReaderRef) {
     let key = reader.key();
     let asked = source(key).asked.wrapping_add(1);
-    SOURCES.with(|sources| sources.set(key, Source { asked, shown: None }));
+    SOURCES.with(|sources| {
+        sources.set(
+            key,
+            Source {
+                asked,
+                ..Default::default()
+            },
+        );
+    });
     let ui = reader.global::<MessageSource>();
     reset(&ui);
     ui.set_text(SharedString::default());
@@ -252,7 +301,15 @@ mod tests {
 
     #[test]
     fn a_message_without_a_subject_saves_as_message() {
-        assert_eq!(file_stem("  "), "message");
-        assert_eq!(file_stem(" Invoice "), "Invoice");
+        assert_eq!(saved_name("  "), "message.eml");
+        assert_eq!(saved_name("\u{202E}"), "message.eml");
+        assert_eq!(saved_name(" Invoice "), "Invoice.eml");
+    }
+
+    #[test]
+    fn a_saved_message_stays_a_message() {
+        assert_eq!(saved_name("Re: FT 2026/00123"), "Re FT 2026 00123.eml");
+        let long = saved_name(&"\u{1F4C4}".repeat(300));
+        assert!(long.len() <= 255 && long.ends_with(".eml"), "{long}");
     }
 }

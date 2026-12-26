@@ -50,30 +50,35 @@ pub(super) enum Sent {
 impl Connection {
     pub(super) async fn open(server: &Server, connector: &TlsConnector) -> Result<Self> {
         let timeout = net::timeouts::scaled(CONNECT_TIMEOUT);
-        let tls = tokio::time::timeout(timeout, async {
-            let tcp = net::proxy::connect_http(server.owner, &server.url)
+        let deadline = tokio::time::Instant::now() + timeout;
+        let timed_out = || {
+            CoreError::Network(format!(
+                "connect {}: timed out after {}s",
+                server.authority,
+                timeout.as_secs()
+            ))
+        };
+        let tcp = tokio::time::timeout_at(
+            deadline,
+            net::proxy::connect_http(server.owner, &server.url),
+        )
+        .await
+        .map_err(|_| CoreError::NotConnected(Box::new(timed_out())))?
+        .map_err(|error| {
+            let told = CoreError::Network(format!("connect {}: {error}", server.authority));
+            net::proxy::not_connected(&error, told)
+        })?;
+        let tls =
+            tokio::time::timeout_at(deadline, net::tls::handshake(connector, tcp, &server.host))
                 .await
-                .map_err(|error| {
-                    CoreError::Network(format!("connect {}: {error}", server.authority))
-                })?;
-            net::tls::handshake(connector, tcp, &server.host)
-                .await
+                .map_err(|_| timed_out())?
                 .map_err(|error| {
                     CoreError::Tls(format!(
                         "Exchange {}: {error}. {}",
                         server.authority,
                         net::tls::https_handshake_advice(&error)
                     ))
-                })
-        })
-        .await
-        .map_err(|_| {
-            CoreError::Network(format!(
-                "connect {}: timed out after {}s",
-                server.authority,
-                timeout.as_secs()
-            ))
-        })??;
+                })?;
         // Sign-ins bind to the certificate the server sent, which rustls
         // keeps for resumed sessions too.
         let certificate = tls.get_ref().1.peer_certificates().and_then(<[_]>::first);

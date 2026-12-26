@@ -14,10 +14,12 @@ look_library="${4:-}"
 case "$architecture" in
   arm64|aarch64)
     asset_architecture="arm64"
+    mach_architecture="arm64"
     pdfium_target="mac-arm64"
     ;;
   x64|x86_64|amd64)
     asset_architecture="x64"
+    mach_architecture="x86_64"
     pdfium_target="mac-x64"
     ;;
   *)
@@ -36,6 +38,15 @@ if [[ -n "$look_library" && ! -f "$look_library" ]]; then
   printf 'Missing library of the Apple-style look: %s\n' "$look_library" >&2
   exit 1
 fi
+# One kind of Mac may build for the other, and Rosetta would run an Intel app
+# on Apple silicon without a word.
+for built in "$binary_path" ${look_library:+"$look_library"}; do
+  built_architecture="$(lipo -archs "$built")"
+  if [[ "$built_architecture" != "$mach_architecture" ]]; then
+    printf '%s is built for %s, not %s.\n' "$built" "$built_architecture" "$mach_architecture" >&2
+    exit 1
+  fi
+done
 
 rm -rf "$app_dir"
 mkdir -p \
@@ -119,15 +130,24 @@ if [[ ! "$signature" =~ $runtime_flag ]]; then
   printf 'The app is not signed with the hardened runtime:\n%s\n' "$signature" >&2
   exit 1
 fi
-# The PDF preview test runs the signed app, so it also shows that the
-# hardened runtime still lets the worker load PDFium.
-python3 "$project_dir/scripts/test-pdf-preview.py" "$app_dir/Contents/MacOS/flectar-mail"
-if [[ -n "$look_library" ]]; then
-  # Each look starts from its own code, and the hardened runtime lets the
-  # program load the library.
-  python3 "$project_dir/scripts/test-macos-look.py" "$app_dir"
-  # A start in the look that doesn't finish goes back to Flectar Mail's own.
-  python3 "$project_dir/scripts/test-look-start-guard.py" "$app_dir"
+# An Intel Mac can package the Apple silicon app but not run it. The
+# macos-release-check job of native-platforms.yml runs the same tests on Apple
+# silicon. `uname -m` also says x86_64 in a shell under Rosetta, so ask the
+# system what the Mac is. Only an Apple silicon one answers 1.
+tested=true
+if [[ "$mach_architecture" == arm64 && "$(sysctl -n hw.optional.arm64 2>/dev/null)" != 1 ]]; then
+  tested=false
+else
+  # The PDF preview test runs the signed app, so it also shows that the
+  # hardened runtime still lets the worker load PDFium.
+  python3 "$project_dir/scripts/test-pdf-preview.py" "$app_dir/Contents/MacOS/flectar-mail"
+  if [[ -n "$look_library" ]]; then
+    # Each look starts from its own code, and the hardened runtime lets the
+    # program load the library.
+    python3 "$project_dir/scripts/test-macos-look.py" "$app_dir"
+    # A start in the look that doesn't finish goes back to Flectar Mail's own.
+    python3 "$project_dir/scripts/test-look-start-guard.py" "$app_dir"
+  fi
 fi
 
 mkdir -p "$output_dir"
@@ -137,3 +157,6 @@ printf 'Built %s\n' "$archive_path.zip"
 bash "$project_dir/scripts/macos-disk-image.sh" "$app_dir" "$archive_path.dmg"
 codesign --verify --deep --strict "$app_dir"
 printf 'Built %s\n' "$archive_path.dmg"
+if [[ "$tested" == false ]]; then
+  printf 'NOT TESTED: this Mac cannot run the %s app. Test it on Apple silicon.\n' "$mach_architecture"
+fi

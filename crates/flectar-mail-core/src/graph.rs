@@ -542,8 +542,10 @@ async fn reminder_action(
         200..=299 => Ok(true),
         400..=499 => {
             tracing::info!(
-                "graph {action} turned down ({status}): {}",
-                response_excerpt(&text)
+                operation = action,
+                status,
+                reply = %response_excerpt(&text),
+                "graph turned a change down"
             );
             Ok(false)
         }
@@ -992,7 +994,7 @@ pub async fn delta_page(owner: Owner, access_token: &str, url: &str) -> Result<O
         access_token,
         url,
         None,
-        Some(r#"outlook.body-content-type="html""#),
+        Some(r#"outlook.body-content-type="html", odata.maxpagesize=50"#),
     )
     .await?;
     if status == 410 {

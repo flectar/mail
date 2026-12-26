@@ -9,15 +9,16 @@ use std::collections::HashMap;
 
 /// What the search index holds of each message: its subject, who it is from
 /// and to, and its text, or its snippet while it has no text, with the text
-/// of the messages inside its files.
+/// of the messages inside its files. `search_text` cuts up what has no spaces
+/// between words ([`crate::search::unspaced`]).
 macro_rules! search_rows {
     () => {
         "INSERT INTO messages_fts (rowid, subject, from_text, to_text, body)
          SELECT m.id,
-                m.subject,
-                COALESCE(m.from_name,'') || ' ' || COALESCE(m.from_addr,''),
-                m.to_json || ' ' || m.cc_json,
-                CASE
+                search_text(m.subject),
+                search_text(COALESCE(m.from_name,'') || ' ' || COALESCE(m.from_addr,'')),
+                search_text(m.to_json || ' ' || m.cc_json),
+                search_text(CASE
                   WHEN b.text_body IS NULL
                     OR TRIM(b.text_body, char(9) || char(10) || char(11) || char(12) || char(13) || char(32)) = ''
                   THEN COALESCE(m.snippet, '')
@@ -27,7 +28,7 @@ macro_rules! search_rows {
                 || COALESCE((SELECT char(10) || group_concat(am.text, char(10))
                              FROM attachments a
                              JOIN attachment_messages am ON am.attachment_id = a.id
-                             WHERE a.message_id = m.id AND a.unpacked = 1), '')
+                             WHERE a.message_id = m.id AND a.unpacked = 1), ''))
          FROM messages m LEFT JOIN message_bodies b ON b.message_id = m.id"
     };
 }
@@ -36,6 +37,67 @@ macro_rules! search_rows {
 /// rebuilt makes its index anew with this ([`crate::db::repair`]).
 pub(crate) const INDEX_MESSAGES_UP_TO: &str =
     concat!(search_rows!(), " WHERE m.id > ?1 AND m.id <= ?2");
+
+/// What the file library's search holds of each attachment, as its triggers
+/// have it.
+macro_rules! file_rows {
+    () => {
+        "INSERT INTO attachment_files_fts(rowid, filename, media_type, sender, subject)
+         SELECT a.id, search_text(a.filename), a.mime_type,
+                search_text(COALESCE(m.from_name,'') || ' ' || COALESCE(m.from_addr,'')),
+                search_text(m.subject)
+         FROM attachments a JOIN messages m ON m.id = a.message_id"
+    };
+}
+
+/// Every row of it, for a store that is rebuilt.
+pub(crate) const FILE_ROWS: &str = file_rows!();
+
+/// Whether message `id`, a file of it or the text of one has text that
+/// `search_text` cuts up, and how much text that is.
+pub(crate) fn indexed_another_way(conn: &Connection, id: i64) -> Result<(bool, i64)> {
+    // Whatever of it is cut up, it is indexed again whole.
+    Ok(conn
+        .prepare_cached(
+            "WITH parts(text) AS (
+               SELECT COALESCE(subject,'') || ' ' || COALESCE(from_name,'') || ' '
+                      || COALESCE(from_addr,'') || ' ' || to_json || ' ' || cc_json || ' ' || COALESCE(snippet,'')
+               FROM messages WHERE id = ?1
+               UNION ALL
+               SELECT text_body FROM message_bodies WHERE message_id = ?1
+               UNION ALL
+               SELECT am.text FROM attachments a
+               JOIN attachment_messages am ON am.attachment_id = a.id WHERE a.message_id = ?1
+               UNION ALL
+               SELECT filename FROM attachments WHERE message_id = ?1
+               UNION ALL
+               SELECT content FROM attachment_text_fts
+               WHERE rowid IN (SELECT id FROM attachments WHERE message_id = ?1))
+             SELECT COALESCE(MAX(search_text(text) IS NOT text), 0),
+                    COALESCE(SUM(LENGTH(text)), 0)
+             FROM parts",
+        )?
+        .query_row([id], |row| Ok((row.get(0)?, row.get(1)?)))?)
+}
+
+/// Index (or re-index) the names of message `message_id`'s files, and what
+/// the index has of their text. That stays as it is when it was cut up.
+pub(crate) fn index_files(conn: &Connection, message_id: i64) -> Result<()> {
+    conn.prepare_cached(
+        "DELETE FROM attachment_files_fts
+         WHERE rowid IN (SELECT id FROM attachments WHERE message_id = ?1)",
+    )?
+    .execute([message_id])?;
+    conn.prepare_cached(concat!(file_rows!(), " WHERE a.message_id = ?1"))?
+        .execute([message_id])?;
+    conn.prepare_cached(
+        "UPDATE attachment_text_fts SET content = search_text(content)
+         WHERE rowid IN (SELECT id FROM attachments WHERE message_id = ?1)
+           AND search_text(content) IS NOT content",
+    )?
+    .execute([message_id])?;
+    Ok(())
+}
 
 /// Index (or re-index) a message into the contentless FTS table.
 pub fn index_message(conn: &Connection, message_id: i64) -> Result<()> {
@@ -182,6 +244,7 @@ fn filter_clause(filter: &Filter, bind: &mut Vec<Box<dyn rusqlite::types::ToSql>
             bind.push(Box::new(containing(&to.to_lowercase())));
             format!("LOWER(m.to_json) LIKE ?{} ESCAPE '\\'", bind.len())
         }
+        Filter::In(role @ (roles::TRASH | roles::SPAM)) => in_away_folders(&[role]),
         Filter::In(role) => {
             bind.push(Box::new(*role));
             format!(
@@ -347,10 +410,15 @@ fn match_clause(
 }
 
 fn outside_trash_and_spam() -> String {
+    format!("NOT {}", in_away_folders(&[roles::TRASH, roles::SPAM]))
+}
+
+/// Whether message `m` is in Trash or Spam, as `away` names them, or in a
+/// folder inside. Mail in no folder isn't, rather than NULL.
+fn in_away_folders(away: &[&str]) -> String {
     format!(
-        "NOT EXISTS (SELECT 1 FROM folders f WHERE f.id = m.folder_id AND f.role IN ('{}','{}'))",
-        roles::TRASH,
-        roles::SPAM
+        "COALESCE(m.folder_id IN ({}), 0)",
+        super::folders::ids_with_role_sql(away)
     )
 }
 
@@ -1255,6 +1323,48 @@ mod tests {
         assert_eq!(ids("in:trash from:sender"), vec![thread_id]);
     }
 
+    /// Mail in a folder that was moved into Trash as a whole is in Trash for
+    /// a search too (#1622).
+    #[test]
+    fn folders_inside_trash_and_spam_are_searched_as_trash_and_spam() {
+        let c = testutil::conn();
+        testutil::seed_account(&c);
+        testutil::seed_folders_inside_trash(&c);
+        let mail = (2..=11)
+            .map(|folder: i64| {
+                let (thread, message) = testutil::seed_message(&c, "a@test.dev", "Hello", false);
+                c.execute(
+                    "UPDATE messages SET folder_id = ?1 WHERE id = ?2",
+                    [folder, message],
+                )
+                .unwrap();
+                (thread, folder)
+            })
+            .collect::<std::collections::HashMap<_, _>>();
+        let folders = |q: &str| {
+            let found = search(&c, &crate::search::parse(q), 20).unwrap();
+            let mut folders = found.iter().map(|t| mail[&t.id]).collect::<Vec<_>>();
+            folders.sort_unstable();
+            folders
+        };
+        assert_eq!(folders("from:a@test.dev"), [7, 8, 9, 10]);
+        assert_eq!(folders("in:trash from:a@test.dev"), [2, 3, 4]);
+        assert_eq!(folders("in:spam from:a@test.dev"), [5, 6, 11]);
+        assert_eq!(folders("in:archive from:a@test.dev"), [8]);
+        assert_eq!(folders("in:anywhere from:a@test.dev").len(), 10);
+        // Mail in no folder is in neither.
+        c.execute(
+            "UPDATE messages SET folder_id = NULL WHERE folder_id = 7",
+            [],
+        )
+        .unwrap();
+        assert_eq!(folders("from:a@test.dev"), [7, 8, 9, 10]);
+        assert_eq!(
+            folders("-in:trash from:a@test.dev"),
+            [5, 6, 7, 8, 9, 10, 11]
+        );
+    }
+
     #[test]
     fn a_message_id_finds_its_message_in_any_folder_it_names() {
         let c = testutil::conn();
@@ -1438,6 +1548,185 @@ mod tests {
         // ...and misses when the word lives in the other column.
         assert!(ids("subject:budgetnumbers").is_empty());
         assert!(ids("body:quarterlyplan").is_empty());
+    }
+
+    /// Words the index cuts at punctuation or at a mark are found as typed.
+    #[test]
+    fn words_with_punctuation_and_marks_are_found_as_written() {
+        let c = testutil::conn();
+        testutil::seed_account(&c);
+        let ids = |query: &str| {
+            chronological(&c, &crate::search::parse(query), 20)
+                .unwrap()
+                .iter()
+                .map(|thread| thread.id)
+                .collect::<Vec<_>>()
+        };
+        for (word, typed, other) in [
+            ("l'offre", "l'offre", "loffre"),
+            ("l\u{2019}offre", "l'offre", "loffre"),
+            ("don't", "don\u{2019}t", "dont"),
+            ("TCP/IP", "tcp/ip", "tcpip"),
+            ("1,000", "1,000", "1000"),
+            ("24/12/2026", "24/12/2026", "24122026"),
+            // Marks the index cuts at: Hindi's virama, and a joiner in Persian.
+            (
+                "ह\u{93f}न\u{94d}द\u{940}",
+                "ह\u{93f}न\u{94d}द\u{940}",
+                "मर\u{93e}ठ\u{940}",
+            ),
+            (
+                "م\u{6cc}\u{200c}خواهم",
+                "م\u{6cc}\u{200c}خواهم",
+                "م\u{6cc}خواهم",
+            ),
+            // And one it drops.
+            ("cafe\u{301}", "cafe", "cafes"),
+        ] {
+            let (in_subject, subject) =
+                testutil::seed_message(&c, "sender@test.dev", &format!("About {word} now"), false);
+            index_message(&c, subject).unwrap();
+            let (in_body, body) = testutil::seed_message(&c, "sender@test.dev", "Hello", false);
+            let text = format!("Please see {word}, thanks");
+            messages::store_body(&c, body, Some(&text), None, None, false, Some(&text)).unwrap();
+            index_message(&c, body).unwrap();
+
+            let mut both = ids(typed);
+            both.sort_unstable();
+            assert_eq!(both, [in_subject, in_body], "{word}");
+            assert_eq!(ids(&format!("\"{typed}\"")).len(), 2, "{word}");
+            assert_eq!(ids(&format!("\"{typed} now\"")), [in_subject], "{word}");
+            assert_eq!(ids(&format!("subject:{typed}")), [in_subject], "{word}");
+            assert_eq!(ids(&format!("body:{typed}")), [in_body], "{word}");
+            assert_eq!(ids(&format!("thanks {typed}")), [in_body], "{word}");
+            assert!(
+                !ids(&format!("from:sender -{typed}")).contains(&in_body),
+                "{word}"
+            );
+            assert!(ids(other).is_empty(), "{word}");
+            c.execute("DELETE FROM messages", []).unwrap();
+            c.execute("DELETE FROM messages_fts", []).unwrap();
+        }
+    }
+
+    /// Words of scripts without spaces are found wherever they stand, in
+    /// every part of a query, and those of others only where one starts.
+    #[test]
+    fn words_inside_a_sentence_are_found_in_scripts_without_spaces() {
+        let c = testutil::conn();
+        testutil::seed_account(&c);
+        let mut kept: Vec<(&str, i64)> = Vec::new();
+        for subject in [
+            "十二月会议安排",
+            "年会。议程",
+            "来週の会議の資料データ",
+            "การประชุมที่สำนักงาน",
+            "주간회의를 합니다",
+            "회의 자료",
+            "2026年会议",
+            "Quarterly Verabredung mit Köln",
+            "Bé Dọn Dẹp nhà",
+            "مرحبا بالعالم",
+            "Sales report",
+            "a＂b",
+            "说＂会场＂日程",
+            "đ文件",
+            "D文件",
+            "ดื่มน\u{e4d}\u{e49}\u{e32}กัน",
+            "ເບິ່ງ\u{edc}ັງສື",
+            "ປຶ້ມ\u{eab}\u{ea1}າຍ",
+            "မြန\u{103a}\u{1037}မြန\u{103a}\u{1037}",
+        ] {
+            let (thread, message) = testutil::seed_message(&c, "sender@test.dev", subject, false);
+            index_message(&c, message).unwrap();
+            kept.push((subject, thread));
+        }
+        let (in_body, message) = testutil::seed_message(&c, "sender@test.dev", "Hello", false);
+        let text = "请看本周的会\r\n议安排";
+        messages::store_body(&c, message, Some(text), None, None, false, Some(text)).unwrap();
+        index_message(&c, message).unwrap();
+        kept.push(("body", in_body));
+        let found = |query: &str| {
+            let q = crate::search::parse(query);
+            let ids = chronological(&c, &q, 20).unwrap();
+            let mut ids = ids.iter().map(|thread| thread.id).collect::<Vec<_>>();
+            ids.sort_unstable();
+            let mut ranked = structured_thread_ids(&c, &q, 20).unwrap();
+            ranked.sort_unstable();
+            assert_eq!(ids, ranked, "{query}");
+            kept.iter()
+                .filter(|(_, thread)| ids.contains(thread))
+                .map(|(subject, _)| *subject)
+                .collect::<Vec<_>>()
+        };
+        let meetings = ["十二月会议安排", "2026年会议", "body"];
+        for (query, expected) in [
+            // Chinese, one character too, and not across a full stop.
+            ("会议", &meetings[..]),
+            ("安排", &["十二月会议安排", "body"]),
+            ("排", &["十二月会议安排", "body"]),
+            ("subject:会议", &meetings[..2]),
+            ("body:会议", &["body"]),
+            ("\"会议安排\"", &["十二月会议安排", "body"]),
+            ("会议 -安排", &["2026年会议"]),
+            ("会议 exclude:2026", &["十二月会议安排", "body"]),
+            ("会议 (subject:2026 OR body:本周)", &["2026年会议", "body"]),
+            ("2026年会议", &["2026年会议"]),
+            ("年会", &["年会。议程", "2026年会议"]),
+            // Japanese, in half-width kana too.
+            ("会議", &["来週の会議の資料データ"]),
+            ("資料データ", &["来週の会議の資料データ"]),
+            ("ﾃﾞｰﾀ", &["来週の会議の資料データ"]),
+            ("ー", &["来週の会議の資料データ"]),
+            ("\"会議の\"", &["来週の会議の資料データ"]),
+            ("デタ", &[]),
+            // Thai, with its vowels and tones.
+            ("ประชุม", &["การประชุมที่สำนักงาน"]),
+            ("สำนักงาน", &["การประชุมที่สำนักงาน"]),
+            ("ที่", &["การประชุมที่สำนักงาน"]),
+            ("ประชิม", &[]),
+            // Korean, whose spaces part words.
+            ("회의", &["주간회의를 합니다", "회의 자료"]),
+            ("의자", &[]),
+            ("\"회의 자료\"", &["회의 자료"]),
+            // Others as before: where a word starts, accents aside.
+            ("verab", &["Quarterly Verabredung mit Köln"]),
+            ("koln", &["Quarterly Verabredung mit Köln"]),
+            ("redung", &[]),
+            ("don dep", &["Bé Dọn Dẹp nhà"]),
+            ("ep", &[]),
+            ("بالعالم", &["مرحبا بالعالم"]),
+            ("عالم", &[]),
+            // A full-width quote cuts, in every part of a query.
+            ("a＂b", &["a＂b"]),
+            ("会场＂日程", &["说＂会场＂日程"]),
+            ("\"会场＂日程\"", &["说＂会场＂日程"]),
+            ("subject:会场＂日程", &["说＂会场＂日程"]),
+            ("subject:\"a＂b\"", &["a＂b"]),
+            ("日程 -会场＂日程", &[]),
+            ("日程 -会场＂安排", &["说＂会场＂日程"]),
+            ("\"会＂a OR report OR b＂议\"", &[]),
+            // A d also finds the Vietnamese one, before such text too.
+            ("d文件", &["đ文件", "D文件"]),
+            ("đ文件", &["đ文件"]),
+            ("subject:d文", &["đ文件", "D文件"]),
+            ("文件 -d文件", &[]),
+            // Thai's am in one character and in two, and Burmese marks in
+            // either order.
+            ("น\u{e49}\u{e33}", &["ดื่มน\u{e4d}\u{e49}\u{e32}กัน"]),
+            ("น\u{e4d}\u{e49}\u{e32}", &["ดื่มน\u{e4d}\u{e49}\u{e32}กัน"]),
+            (
+                "မြန\u{1037}\u{103a}",
+                &["မြန\u{103a}\u{1037}မြန\u{103a}\u{1037}"],
+            ),
+            // Two Lao letters that are also typed as two each.
+            ("\u{edc}ັງ", &["ເບິ່ງ\u{edc}ັງສື"]),
+            ("\u{eab}\u{e99}ັງ", &["ເບິ່ງ\u{edc}ັງສື"]),
+            ("\u{edd}າຍ", &["ປຶ້ມ\u{eab}\u{ea1}າຍ"]),
+            ("\u{eab}\u{ea1}າຍ", &["ປຶ້ມ\u{eab}\u{ea1}າຍ"]),
+        ] {
+            assert_eq!(found(query), expected, "{query}");
+        }
     }
 
     #[test]

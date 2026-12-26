@@ -83,8 +83,16 @@ bind_java_type! {
             name = "finish_activity",
             sig = (),
         },
+        fn focus_input_view {
+            name = "focus_input_view",
+            sig = (),
+        },
         fn hide_keyboard {
             name = "hide_keyboard",
+            sig = (),
+        },
+        fn hide_cursor_handles {
+            name = "hide_cursor_handles",
             sig = (),
         },
         fn set_clipboard {
@@ -128,6 +136,10 @@ bind_java_type! {
         },
         fn hide_action_menu {
             name = "hide_action_menu",
+            sig = (),
+        },
+        fn show_cursor_handle {
+            name = "show_cursor_handle",
             sig = (),
         },
         fn defer_action_menu {
@@ -187,8 +199,6 @@ bind_java_type! {
                     text: JString,
                     cursor_position: jint,
                     anchor_position: jint,
-                    preedit_start: jint,
-                    preedit_end: jint,
                     text_changed: jboolean
             ) -> (),
             fn = callback_update_text,
@@ -464,6 +474,17 @@ impl JavaHelper {
         )
     }
 
+    /// Gives the input view the focus and with it the connection to the input method, but
+    /// doesn't show the keyboard.
+    pub fn focus_input_view(&self) -> Result<(), jni::errors::Error> {
+        self.with_jni_env(|env, helper| helper.focus_input_view(env))
+    }
+
+    /// Hides the handles of the cursor and the selection, and leaves the keyboard as it is.
+    pub fn hide_cursor_handles(&self) -> Result<(), jni::errors::Error> {
+        self.with_jni_env(|env, helper| helper.hide_cursor_handles(env))
+    }
+
     pub fn set_imm_data(
         &self,
         data: &i_slint_core::window::InputMethodProperties,
@@ -487,32 +508,21 @@ impl JavaHelper {
             }
 
             let to_utf16 = |x| byte_offset_to_utf16_offset(&text, x as usize) as i32;
-            let mut last_known = self.3.borrow_mut();
-            // Slint doesn't track the composition, which input methods keep in the text, so their
-            // composing region is kept until the text changes.
-            let composing = if !data.preedit_text.is_empty() {
+            let (preedit_start, preedit_end) = if data.preedit_text.is_empty() {
+                (-1, -1)
+            } else {
                 (
                     to_utf16(data.preedit_offset),
                     to_utf16(data.preedit_offset + data.preedit_text.len()),
                 )
-            } else {
-                last_known
-                    .as_ref()
-                    .filter(|known| !new_client && known.text == text)
-                    .map_or((-1, -1), |known| known.composing)
             };
             let state = ImeEditState::new(
                 text.clone(),
                 to_utf16(cursor_position),
                 to_utf16(anchor_position),
-                composing.0,
-                composing.1,
             );
+            let last_known = self.3.replace(Some(state.clone()));
             let update_editing_state = new_client || last_known.as_ref() != Some(&state);
-            if update_editing_state {
-                *last_known = Some(state.clone());
-            }
-            drop(last_known);
             let text = JString::new(env, text.as_str())?;
 
             let input_type = match data.input_type {
@@ -579,17 +589,17 @@ impl JavaHelper {
             // the max edge counts as visible.
             let clip_rect = data.clip_rect.map(|r| r.inflate(1., 1.));
 
+            // A handle hangs from the bottom of its line. Like Android's own, it shows as long
+            // as that place does.
+            let cursor_size = i_slint_core::lengths::logical_size_from_api(data.cursor_rect_size);
             let cur_visible = clip_rect.map_or(true, |r| {
-                r.contains(i_slint_core::lengths::logical_point_from_api(data.cursor_rect_origin))
+                let origin = i_slint_core::lengths::logical_point_from_api(data.cursor_rect_origin);
+                r.contains(origin + euclid::vec2(0., cursor_size.height))
             });
             let anchor_visible = clip_rect.map_or(true, |r| {
-                // anchor_point is `origin + cursor_size` for handle placement; check the anchor
-                // cursor's origin instead.
-                let anchor_origin =
-                    i_slint_core::lengths::logical_point_from_api(data.anchor_point)
-                        - i_slint_core::lengths::logical_size_from_api(data.cursor_rect_size)
-                            .to_vector();
-                r.contains(anchor_origin)
+                // anchor_point is `origin + cursor_size`.
+                let end = i_slint_core::lengths::logical_point_from_api(data.anchor_point);
+                r.contains(end - euclid::vec2(cursor_size.width, 0.))
             });
 
             // Add 2*cur_size.width to the y position to be a bit under the cursor
@@ -607,8 +617,8 @@ impl JavaHelper {
                 &text,
                 state.cursor,
                 state.anchor,
-                state.composing.0,
-                state.composing.1,
+                preedit_start,
+                preedit_end,
                 cur_x,
                 cur_y,
                 anchor_x,
@@ -710,6 +720,11 @@ impl JavaHelper {
         self.with_jni_env(|env, helper| helper.hide_action_menu(env))
     }
 
+    /// Shows the cursor's handle for a while, once a finger has tapped the text.
+    pub fn show_cursor_handle(&self) -> Result<(), jni::errors::Error> {
+        self.with_jni_env(|env, helper| helper.show_cursor_handle(env))
+    }
+
     /// Keeps the text selection menu from showing for a new selection while `deferred` is set.
     pub fn defer_action_menu(&self, deferred: bool) -> Result<(), jni::errors::Error> {
         self.with_jni_env(|env, helper| helper.defer_action_menu(env, deferred))
@@ -772,30 +787,14 @@ fn callback_update_text<'local>(
     text: JString<'local>,
     cursor_position: jint,
     anchor_position: jint,
-    preedit_start: jint,
-    preedit_end: jint,
     text_changed: bool,
 ) -> Result<(), jni::errors::Error> {
-    let remote_state = ImeEditState::new(
-        text.to_string(),
-        cursor_position,
-        anchor_position,
-        preedit_start,
-        preedit_end,
-    );
+    let remote_state = ImeEditState::new(text.to_string(), cursor_position, anchor_position);
 
     i_slint_core::api::invoke_from_event_loop(move || {
         if let Some(adaptor) = CURRENT_WINDOW.with_borrow(|x| x.upgrade()) {
-            // Input methods also move the composing region when the user taps or selects, which
-            // mustn't hide the handles.
-            let previous = adaptor.java_helper.3.replace(Some(remote_state.clone()));
-            if previous.is_none_or(|previous| {
-                (&previous.text, previous.cursor, previous.anchor)
-                    != (&remote_state.text, remote_state.cursor, remote_state.anchor)
-            }) {
-                adaptor.show_cursor_handles.set(false);
-            }
-
+            adaptor.show_cursor_handles.set(false);
+            adaptor.java_helper.3.replace(Some(remote_state.clone()));
             remote_state.apply(&adaptor.window, text_changed);
         }
     })
@@ -861,16 +860,15 @@ fn callback_move_cursor_handle<'local>(
                         .pixel_size
                         .unwrap_or_default()
                         .get();
-                    let pos =
-                        euclid::point2(
-                            pos_x as f32 / scale_factor,
-                            pos_y as f32 / scale_factor - size / 2.,
-                        ) - focus_item.map_to_window(focus_item.geometry().origin).to_vector();
-                    let (text_pos, affinity) = text_input.as_pin_ref().byte_offset_for_position(
-                        pos,
-                        &adaptor,
-                        &focus_item,
-                    );
+                    let pos = euclid::point2(
+                        pos_x as f32 / scale_factor,
+                        pos_y as f32 / scale_factor - size / 2.,
+                    ) - focus_item
+                        .map_to_native_window(focus_item.geometry().origin)
+                        .to_vector();
+                    let (text_pos, affinity) = text_input
+                        .as_pin_ref()
+                        .byte_offset_for_shown_position(pos, &adaptor, &focus_item);
 
                     let (cur_pos, cur_affinity) = if id == 0 {
                         text_input.anchor_position_byte_offset.set(text_pos as i32);

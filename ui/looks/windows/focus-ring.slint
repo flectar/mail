@@ -1,4 +1,5 @@
 import { AppTheme, LayoutMetrics } from "../../design-system.slint";
+import { Win } from "win.slint";
 
 // What keyboard focus looks like in the Windows look (docs/design-system.md,
 // Looks): WinUI's focus rectangle, a solid line around the control and a
@@ -29,6 +30,6 @@ export component FocusRing inherits Rectangle {
         height: parent.height - 2 * LayoutMetrics.focus-ring-width;
         border-radius: root.radius + 1px;
         border-width: root.field ? 0px : 1px;
-        border-color: AppTheme.dark ? #000000b3 : #ffffffb3;
+        border-color: Win.contrast ? AppTheme.page-bg : AppTheme.dark ? #000000b3 : #ffffffb3;
     }
 }

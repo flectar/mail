@@ -59,6 +59,40 @@ pub(crate) fn input_reason() -> i32 {
     INPUT_REASON.load(Ordering::Relaxed) as i32
 }
 
+/// The left button of a mouse, by the callback that reported it. ArkUI sends
+/// it as a touch and right after as a mouse event, or turns it into a touch
+/// alone (`ConvertMouseToTouchIfNeeded`). So the first report counts, and the
+/// touch has no further part once the mouse event is there.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum LeftButton {
+    Up,
+    DownByTouch,
+    DownByMouse,
+}
+
+static LEFT_BUTTON: Mutex<LeftButton> = Mutex::new(LeftButton::Up);
+
+impl LeftButton {
+    /// Take in a mouse event. Returns whether the window has it already.
+    fn repeats(&mut self, action: MouseAction, button: MouseButton, by_touch: bool) -> bool {
+        match action {
+            MouseAction::Press | MouseAction::Release if button != MouseButton::Left => false,
+            MouseAction::Press if by_touch => {
+                *self = Self::DownByTouch;
+                false
+            }
+            MouseAction::Press => std::mem::replace(self, Self::DownByMouse) == Self::DownByTouch,
+            _ if by_touch && *self == Self::DownByMouse => true,
+            MouseAction::Release => std::mem::replace(self, Self::Up) == Self::Up,
+            MouseAction::Cancel => {
+                *self = Self::Up;
+                false
+            }
+            MouseAction::Move => false,
+        }
+    }
+}
+
 /// Key codes currently held down, for auto-repeat detection.
 static KEYS_DOWN: OnceLock<Mutex<Vec<i32>>> = OnceLock::new();
 
@@ -345,6 +379,21 @@ unsafe extern "C" fn dispatch_touch_event(
         ffi::OH_NATIVEXCOMPONENT_CANCEL => TouchPhase::Cancel,
         _ => return,
     };
+    let mut source = 0;
+    // SAFETY: pointers provided by the callback contract.
+    let rc = unsafe {
+        ffi::OH_NativeXComponent_GetTouchEventSourceType(component, touch.id, &mut source)
+    };
+    if rc == 0 && source == ffi::OH_NATIVEXCOMPONENT_SOURCE_TYPE_MOUSE {
+        let action = match phase {
+            TouchPhase::Down => MouseAction::Press,
+            TouchPhase::Up => MouseAction::Release,
+            TouchPhase::Move => MouseAction::Move,
+            TouchPhase::Cancel => MouseAction::Cancel,
+        };
+        send_mouse(touch.x, touch.y, action, MouseButton::Left, true);
+        return;
+    }
     INPUT_REASON.store(INPUT_REASON_TOUCH, Ordering::Relaxed);
     let seen = TOUCH_LOGGED.fetch_add(1, Ordering::Relaxed);
     let id = touch.id.max(0);
@@ -387,10 +436,21 @@ unsafe extern "C" fn dispatch_mouse_event(
         ffi::OH_NATIVEXCOMPONENT_MIDDLE_BUTTON => MouseButton::Middle,
         _ => MouseButton::Other,
     };
+    send_mouse(mouse.x, mouse.y, action, button, false);
+}
+
+/// Pass on a mouse event that the window doesn't have yet.
+fn send_mouse(x: f32, y: f32, action: MouseAction, button: MouseButton, by_touch: bool) {
+    if LEFT_BUTTON
+        .lock()
+        .is_ok_and(|mut left| left.repeats(action, button, by_touch))
+    {
+        return;
+    }
     INPUT_REASON.store(INPUT_REASON_MOUSE, Ordering::Relaxed);
     send(BackendEvent::Mouse {
-        x: mouse.x,
-        y: mouse.y,
+        x,
+        y,
         action,
         button,
     });
@@ -564,4 +624,58 @@ fn translate_key(code: i32) -> Option<slint::SharedString> {
         _ => return None,
     };
     Some(text)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use MouseAction::{Cancel, Move, Press, Release};
+
+    const TOUCH: bool = true;
+    const MOUSE: bool = false;
+
+    /// The left button's reports that reach the window, each by its callback.
+    fn passed(reports: &[(MouseAction, bool)]) -> Vec<MouseAction> {
+        let mut left = LeftButton::Up;
+        let mut passed = reports.to_vec();
+        passed.retain(|&(action, by_touch)| !left.repeats(action, MouseButton::Left, by_touch));
+        passed.into_iter().map(|(action, _)| action).collect()
+    }
+
+    #[test]
+    fn a_mouse_reported_as_a_touch_too_counts_once() {
+        let both = |action| [(action, TOUCH), (action, MOUSE)];
+        let click = [both(Press), both(Release)].concat();
+        assert_eq!(passed(&click), [Press, Release]);
+        assert_eq!(
+            passed(&[click.clone(), click].concat()),
+            [Press, Release, Press, Release],
+            "a double click is two"
+        );
+        let drag = [both(Press), both(Move), both(Move), both(Release)].concat();
+        assert_eq!(passed(&drag), [Press, Move, Move, Release]);
+        let taken = [both(Press), both(Cancel), both(Press), both(Release)].concat();
+        assert_eq!(passed(&taken), [Press, Cancel, Press, Release]);
+    }
+
+    #[test]
+    fn a_mouse_reported_one_way_counts_as_well() {
+        for by in [TOUCH, MOUSE] {
+            let click = [(Press, by), (Move, by), (Release, by)];
+            assert_eq!(passed(&click), [Press, Move, Release]);
+            let lost = [(Press, by), (Press, by), (Release, by)];
+            assert_eq!(
+                passed(&lost),
+                [Press, Press, Release],
+                "after a lost release"
+            );
+        }
+        assert_eq!(passed(&[(Move, MOUSE)]), [Move], "a hovering mouse");
+
+        let mut left = LeftButton::DownByTouch;
+        for action in [Press, Release] {
+            assert!(!left.repeats(action, MouseButton::Right, MOUSE));
+        }
+        assert_eq!(left, LeftButton::DownByTouch, "another button is its own");
+    }
 }

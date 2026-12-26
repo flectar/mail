@@ -36,8 +36,8 @@ msgid ""
 "These settings for {} came over an unencrypted connection and could have "
 "been changed on the way. Check the server names before connecting."
 msgstr ""
-"{} 的這些設定是透過未加密的連線取得，途中可能已被變更。連線前請檢查伺服器名稱"
-"。"
+"{} 的這些設定是透過未加密的連線取得，途中可能已被變更。連線前請檢查伺服器名"
+"稱。"
 
 #: ui/account-discovery.slint
 msgid ""
@@ -86,14 +86,15 @@ msgid ""
 "{0}'s DNS records point to a server at {1}. DNS answers can be forged, so "
 "check the address before connecting."
 msgstr ""
-"{0} 的 DNS 記錄指向位於 {1} 的伺服器。DNS 回應可能遭到偽造，連線前請檢查位址"
-"。"
+"{0} 的 DNS 記錄指向位於 {1} 的伺服器。DNS 回應可能遭到偽造，連線前請檢查位"
+"址。"
 
 #: ui/account-discovery.slint
 msgid ""
 "This server address for {} came over an unencrypted connection and could "
 "have been changed on the way. Check it before connecting."
-msgstr "{} 的這個伺服器位址是透過未加密的連線取得，途中可能已被變更。連線前請檢查。"
+msgstr ""
+"{} 的這個伺服器位址是透過未加密的連線取得，途中可能已被變更。連線前請檢查。"
 
 #: ui/account-discovery.slint
 msgid ""
@@ -164,7 +165,8 @@ msgstr "預設"
 msgid "Shared"
 msgstr "共用"
 
-#: ui/address-books.slint ui/calendars.slint ui/views/contacts-view.slint
+#: ui/address-books.slint ui/calendars.slint ui/dialogs/settings-dialog.slint
+#: ui/views/contacts-view.slint
 msgid "Read-only"
 msgstr "唯讀"
 
@@ -293,8 +295,8 @@ msgid ""
 "The server address has to start with https://, or with http://localhost for "
 "a server on this computer."
 msgstr ""
-"伺服器位址必須以 https:// 開頭，若是本機上的伺服器則以 http://localhost 開頭"
-"。"
+"伺服器位址必須以 https:// 開頭，若是本機上的伺服器則以 http://localhost 開"
+"頭。"
 
 #: ui/ai.slint
 msgid "Choose a model first."
@@ -331,8 +333,8 @@ msgid ""
 "Any server with the OpenAI chat API works. Ollama and LM Studio run models "
 "on this computer, so what you send stays here."
 msgstr ""
-"任何支援 OpenAI 聊天 API 的伺服器皆可。Ollama 與 LM Studio 在此電腦上執行模型"
-"，因此您傳送的內容會留在本機。"
+"任何支援 OpenAI 聊天 API 的伺服器皆可。Ollama 與 LM Studio 在此電腦上執行模"
+"型，因此您傳送的內容會留在本機。"
 
 #: ui/ai.slint ui/dialogs/settings-dialog.slint ui/link-services.slint
 #: ui/translation.slint
@@ -454,6 +456,7 @@ msgstr ""
 "寄出。"
 
 #: ui/app-icon.slint ui/calendars.slint ui/components/composer-actions.slint
+#: ui/menu-bar.slint
 msgid "Orange"
 msgstr "橘色"
 
@@ -467,17 +470,19 @@ msgid "Light"
 msgstr "淺色"
 
 #: ui/app-icon.slint ui/calendars.slint ui/components/composer-actions.slint
-#: ui/views/mail-reading-pane.slint
+#: ui/menu-bar.slint ui/views/mail-reading-pane.slint
 msgid "Blue"
 msgstr "藍色"
 
 #: ui/app-icon.slint ui/calendars.slint ui/components/composer-actions.slint
-#: ui/components/theme-editor.slint ui/views/mail-reading-pane.slint
+#: ui/components/theme-editor.slint ui/menu-bar.slint
+#: ui/views/mail-reading-pane.slint
 msgid "Green"
 msgstr "綠色"
 
 #: ui/app-icon.slint ui/calendars.slint ui/components/composer-actions.slint
-#: ui/components/theme-editor.slint ui/views/mail-reading-pane.slint
+#: ui/components/theme-editor.slint ui/menu-bar.slint
+#: ui/views/mail-reading-pane.slint
 msgid "Purple"
 msgstr "紫色"
 
@@ -893,7 +898,7 @@ msgid "{n} interaction"
 msgid_plural "{n} interactions"
 msgstr[0] "{n} 次互動"
 
-#: ui/app.slint ui/components/composer-fields.slint
+#: ui/app.slint ui/components/composer-fields.slint ui/menu-bar.slint
 msgid "New message"
 msgstr "新郵件"
 
@@ -917,8 +922,9 @@ msgstr[0] "{0} 及其他 {n} 人"
 msgid "Open"
 msgstr "開啟"
 
-#: ui/app.slint ui/components/rule-editor.slint ui/shortcuts.slint
-#: ui/views/mail-list-pane.slint ui/views/mail-reading-pane.slint
+#: ui/app.slint ui/components/rule-editor.slint ui/components/swipe-row.slint
+#: ui/menu-bar.slint ui/shortcuts.slint ui/views/mail-list-pane.slint
+#: ui/views/mail-reading-pane.slint
 msgid "Mark as read"
 msgstr "標示為已讀"
 
@@ -932,16 +938,17 @@ msgid "{n} unread conversation"
 msgid_plural "{n} unread conversations"
 msgstr[0] "{n} 個未讀會話"
 
-#: ui/app.slint ui/components/rule-editor.slint
-#: ui/dialogs/unsubscribe-dialog.slint ui/shortcuts.slint
-#: ui/views/mail-list-pane.slint ui/views/mail-reading-pane.slint
+#: ui/app.slint ui/components/rule-editor.slint ui/components/swipe-row.slint
+#: ui/dialogs/settings-dialog.slint ui/dialogs/unsubscribe-dialog.slint
+#: ui/menu-bar.slint ui/shortcuts.slint ui/views/mail-list-pane.slint
+#: ui/views/mail-reading-pane.slint
 msgid "Archive"
 msgstr "封存"
 
 #: ui/app.slint ui/components/account-mail-preferences.slint
 #: ui/components/email-templates.slint ui/dialogs/calendar-details-dialog.slint
-#: ui/dialogs/folder-dialog.slint ui/dialogs/saved-search-dialog.slint
-#: ui/views/contacts-view.slint ui/views/files-view.slint
+#: ui/dialogs/delete-question.slint ui/views/contacts-view.slint
+#: ui/views/files-view.slint
 msgid "Delete"
 msgstr "刪除"
 
@@ -1283,7 +1290,8 @@ msgstr "將此內容加入 ~/.codex/config.toml。"
 msgid ""
 "Apps that use local MCP servers ask for the command that starts one. Give "
 "them this one."
-msgstr "使用本機 MCP 伺服器的應用程式會要求提供啟動伺服器的命令。請提供這一項。"
+msgstr ""
+"使用本機 MCP 伺服器的應用程式會要求提供啟動伺服器的命令。請提供這一項。"
 
 #: ui/app.slint
 msgid "Add to VS Code"
@@ -2314,20 +2322,13 @@ msgstr "無法新增共用信箱：{}"
 msgid ""
 "The server doesn't share a mailbox at {} with {}. Check the address, or ask "
 "the server's administrator to share it."
-msgstr "伺服器未將 {} 上的信箱共用給 {}。請檢查地址，或請伺服器管理員共用該信箱。"
+msgstr ""
+"伺服器未將 {} 上的信箱共用給 {}。請檢查地址，或請伺服器管理員共用該信箱。"
 
 #: ui/app.slint
 msgid ""
 "The server doesn't share a mailbox at {} with this account. It shares {}."
 msgstr "伺服器未將 {} 上的信箱共用給此帳號。它共用的是 {}。"
-
-#: ui/app.slint
-msgid ""
-"The server shares {} with this account but doesn't let it send from that "
-"mailbox. Ask the server's administrator to allow sending from it."
-msgstr ""
-"伺服器已將 {} 共用給此帳號，但不允許此帳號從該信箱傳送郵件。請聯絡伺服器管理"
-"員，允許從此信箱傳送郵件。"
 
 #: ui/app.slint
 msgid "Connect an account before creating a backup."
@@ -2468,6 +2469,7 @@ msgstr "本機行事曆"
 #: ui/app.slint ui/components/calendar.slint ui/components/tab-overview.slint
 #: ui/components/workspace-navigation.slint
 #: ui/dialogs/calendar-event-dialog.slint ui/dialogs/settings-dialog.slint
+#: ui/menu-bar.slint
 msgid "Calendar"
 msgstr "行事曆"
 
@@ -2685,7 +2687,8 @@ msgstr "訊息載入失敗：{}"
 msgid ""
 "Your local mailbox could not be opened. No account operation was started. "
 "Retry, or copy the diagnostics for support."
-msgstr "無法開啟您的本機信箱。未啟動任何帳號操作。請重試，或複製診斷資訊以尋求支援。"
+msgstr ""
+"無法開啟您的本機信箱。未啟動任何帳號操作。請重試，或複製診斷資訊以尋求支援。"
 
 #: ui/app.slint
 msgid ""
@@ -2939,6 +2942,16 @@ msgstr "您的訊息可能已寄出，但郵件伺服器未確認。重新傳送
 #: ui/app.slint
 msgid "Message action failed: message is no longer available"
 msgstr "訊息動作失敗：訊息已不存在"
+
+#: ui/app.slint
+#, fuzzy
+#| msgid "No other folder to move this mail to."
+msgid "You don't have permission to change this mail."
+msgstr "沒有其他可移動此郵件的資料夾。"
+
+#: ui/app.slint
+msgid "You don't have permission to change some of this mail."
+msgstr ""
 
 #: ui/app.slint
 msgid "Label added."
@@ -3732,8 +3745,8 @@ msgid ""
 "CV, résumé, cover "
 "letter, .pdf, .doc, .docx, .xls, .xlsx, .ppt, .pptx, .odt, .ods, .odp, .rtf, .zip"
 msgstr ""
-"附件, 附上, 附加, 夾帶, 隨附, 履歷, 自傳, 求職信, .pdf, .doc, .docx, .xls, "
-".xlsx, .ppt, .pptx, .odt, .ods, .odp, .rtf, .zip"
+"附件, 附上, 附加, 夾帶, 隨附, 履歷, 自傳, 求職"
+"信, .pdf, .doc, .docx, .xls, .xlsx, .ppt, .pptx, .odt, .ods, .odp, .rtf, .zip"
 
 #: ui/app.slint
 msgid "Email template inserted, but its usage could not be saved: {}"
@@ -3811,8 +3824,8 @@ msgid ""
 "Your edited signature was preserved. Choose No signature to keep it as "
 "message text before inserting another."
 msgstr ""
-"您編輯過的簽名已保留。在插入其他簽名前，請選擇「無簽名」以將其保留為訊息內文"
-"。"
+"您編輯過的簽名已保留。在插入其他簽名前，請選擇「無簽名」以將其保留為訊息內"
+"文。"
 
 #: ui/app.slint
 msgid "Certificate import failed: {}"
@@ -3870,7 +3883,8 @@ msgstr ""
 msgid ""
 "Flectar Mail can't set this account's automatic replies yet. Your provider's "
 "webmail can."
-msgstr "Flectar Mail 尚無法設定此帳號的自動回覆。您的服務供應商網頁信箱可以設定。"
+msgstr ""
+"Flectar Mail 尚無法設定此帳號的自動回覆。您的服務供應商網頁信箱可以設定。"
 
 #: ui/app.slint
 msgid ""
@@ -4241,7 +4255,7 @@ msgid "WebDAV properties:"
 msgstr "WebDAV 屬性："
 
 #: ui/app.slint ui/components/workspace-navigation.slint
-#: ui/dialogs/settings-dialog.slint ui/tray.slint
+#: ui/dialogs/settings-dialog.slint ui/menu-bar.slint ui/tray.slint
 #: ui/views/onboarding-view.slint
 msgid "Flectar Mail"
 msgstr "Flectar Mail"
@@ -4253,18 +4267,19 @@ msgstr "全域標籤（僅限本機）"
 #. order is the one `src/shortcuts.rs` lists them in.
 #: ui/app.slint ui/components/tab-overview.slint
 #: ui/components/workspace-navigation.slint ui/dialogs/settings-dialog.slint
+#: ui/menu-bar.slint
 msgid "Mail"
 msgstr "郵件"
 
 #: ui/app.slint ui/components/tab-overview.slint
 #: ui/components/workspace-navigation.slint ui/dialogs/settings-dialog.slint
-#: ui/views/files-view.slint
+#: ui/menu-bar.slint ui/views/files-view.slint
 msgid "Files"
 msgstr "檔案"
 
 #: ui/app.slint ui/components/tab-overview.slint
 #: ui/components/workspace-navigation.slint ui/dialogs/settings-dialog.slint
-#: ui/views/contacts-view.slint
+#: ui/menu-bar.slint ui/views/contacts-view.slint
 msgid "Contacts"
 msgstr "聯絡人"
 
@@ -4345,7 +4360,8 @@ msgid ""
 msgid_plural ""
 "The selected mail has {n} scheduled messages. Moving it to Trash cancels "
 "their sends."
-msgstr[0] "選取的郵件中有 {n} 封已排定傳送的訊息。將其移至垃圾桶會取消這些傳送。"
+msgstr[0] ""
+"選取的郵件中有 {n} 封已排定傳送的訊息。將其移至垃圾桶會取消這些傳送。"
 
 #: ui/app.slint
 msgid "Undo brings the mail back, but the send stays cancelled."
@@ -4454,18 +4470,21 @@ msgid "This affects one message in {1}."
 msgid_plural "This affects {0} messages in {1}."
 msgstr[0] "這會影響 {1} 中的 {0} 封郵件。"
 
-#: ui/app.slint ui/components/rule-editor.slint
-#: ui/dialogs/unsubscribe-dialog.slint ui/shortcuts.slint
-#: ui/views/mail-list-pane.slint ui/views/mail-reading-pane.slint
+#: ui/app.slint ui/components/rule-editor.slint ui/components/swipe-row.slint
+#: ui/dialogs/settings-dialog.slint ui/dialogs/unsubscribe-dialog.slint
+#: ui/menu-bar.slint ui/shortcuts.slint ui/views/mail-list-pane.slint
+#: ui/views/mail-reading-pane.slint
 msgid "Move to trash"
 msgstr "移至垃圾桶"
 
-#: ui/app.slint ui/components/rule-editor.slint ui/shortcuts.slint
+#: ui/app.slint ui/components/rule-editor.slint ui/components/swipe-row.slint
+#: ui/dialogs/settings-dialog.slint ui/menu-bar.slint ui/shortcuts.slint
 #: ui/views/mail-list-pane.slint ui/views/mail-reading-pane.slint
 msgid "Move to spam"
 msgstr "移至垃圾郵件"
 
-#: ui/app.slint ui/shortcuts.slint ui/views/mail-list-pane.slint
+#: ui/app.slint ui/components/swipe-row.slint ui/menu-bar.slint
+#: ui/shortcuts.slint ui/views/mail-list-pane.slint
 #: ui/views/mail-reading-pane.slint
 msgid "Mark as unread"
 msgstr "標示為未讀"
@@ -4480,7 +4499,7 @@ msgstr "移除星號"
 
 #: ui/app.slint ui/components/agent-access-page.slint
 #: ui/components/email-composer.slint ui/components/selectable-text.slint
-#: ui/device-sync.slint ui/dialogs/oauth-setup-dialog.slint
+#: ui/device-sync.slint ui/dialogs/oauth-setup-dialog.slint ui/menu-bar.slint
 #: ui/views/mail-reading-pane.slint
 msgid "Copy"
 msgstr "複製"
@@ -4505,7 +4524,8 @@ msgstr "要在篩選器之前執行自動回覆嗎？"
 msgid ""
 "The automatic replies script Flectar Mail keeps on your server was changed "
 "outside Flectar Mail."
-msgstr "Flectar Mail 儲存在您伺服器上的自動回覆指令碼已在 Flectar Mail 之外被變更。"
+msgstr ""
+"Flectar Mail 儲存在您伺服器上的自動回覆指令碼已在 Flectar Mail 之外被變更。"
 
 #: ui/app.slint
 msgid ""
@@ -4735,8 +4755,7 @@ msgstr "選擇「{}」的顯示顏色。"
 #: ui/components/composer-actions.slint ui/components/confirmation-dialog.slint
 #: ui/components/email-composer.slint ui/components/email-templates.slint
 #: ui/components/notice-toast.slint ui/components/rule-editor.slint
-#: ui/device-sync.slint ui/dialogs/block-sender-dialog.slint
-#: ui/dialogs/calendar-details-dialog.slint
+#: ui/device-sync.slint ui/dialogs/calendar-details-dialog.slint
 #: ui/dialogs/calendar-event-dialog.slint
 #: ui/dialogs/company-directory-dialog.slint
 #: ui/dialogs/contact-import-dialog.slint ui/dialogs/folder-dialog.slint
@@ -4781,9 +4800,9 @@ msgid ""
 "impersonating the server to read your mail and password. Trust it only if "
 "your provider confirms that its servers use it."
 msgstr ""
-"伺服器提供的憑證與您信任的憑證不同，且並非核發給 {}。您的服務商可能已續訂憑證"
-"，也可能有人正在冒充該伺服器以讀取您的郵件和密碼。僅當您的服務商確認其伺服器"
-"使用此憑證時，才應信任它。"
+"伺服器提供的憑證與您信任的憑證不同，且並非核發給 {}。您的服務商可能已續訂憑"
+"證，也可能有人正在冒充該伺服器以讀取您的郵件和密碼。僅當您的服務商確認其伺服"
+"器使用此憑證時，才應信任它。"
 
 #: ui/certificate-trust.slint
 msgid ""
@@ -4867,8 +4886,8 @@ msgid ""
 "for other names, so their identity rests on your decision. A new certificate "
 "has to be trusted again here."
 msgstr ""
-"這些伺服器的連線已加密，但其憑證核發給其他名稱，因此它們的身分取決於您的決定"
-"。新憑證需要在此處重新信任。"
+"這些伺服器的連線已加密，但其憑證核發給其他名稱，因此它們的身分取決於您的決"
+"定。新憑證需要在此處重新信任。"
 
 #: ui/certificate-trust.slint
 msgid "Issued for {}"
@@ -4908,6 +4927,13 @@ msgstr[0] "{n} 個行事曆"
 #: ui/views/onboarding-view.slint
 msgid "JMAP"
 msgstr "JMAP"
+
+#. The longest label, kept whole in one row.
+#: ui/components/account-calendars.slint
+#: ui/dialogs/calendar-details-dialog.slint ui/dialogs/settings-dialog.slint
+#: ui/views/onboarding-view.slint
+msgid "Exchange"
+msgstr "Exchange"
 
 #: ui/components/account-calendars.slint ui/components/calendar.slint
 #: ui/dialogs/settings-dialog.slint
@@ -5073,8 +5099,8 @@ msgid ""
 "Gmail decides which addresses you can send from. Add an address in Gmail "
 "settings under Accounts › Send mail as, then refresh sender identities."
 msgstr ""
-"Gmail 決定您可以使用哪些地址寄信。請在 Gmail 設定的「帳戶」›「以別名寄送郵件"
-"」中新增地址，然後重新整理寄件者身分。"
+"Gmail 決定您可以使用哪些地址寄信。請在 Gmail 設定的「帳戶」›「以別名寄送郵"
+"件」中新增地址，然後重新整理寄件者身分。"
 
 #: ui/components/account-mail-preferences.slint
 msgid "Copies of mail from {}"
@@ -5090,6 +5116,18 @@ msgstr "新增寄件者地址"
 
 #: ui/components/account-mail-preferences.slint
 msgid ""
+"Recipients see this name next to your sign-in address. Leave it empty to use "
+"“{}”."
+msgstr ""
+
+#: ui/components/account-mail-preferences.slint
+msgid ""
+"Recipients see this name next to your sign-in address. Leave it empty to "
+"send with the address alone."
+msgstr ""
+
+#: ui/components/account-mail-preferences.slint
+msgid ""
 "Your provider sets this address's name and reply-to address. Mail you write "
 "from it starts with these copies too."
 msgstr ""
@@ -5101,8 +5139,8 @@ msgid ""
 "Your server lets you send from any address at the domains shown as "
 "wildcards. Add the addresses you want to choose from."
 msgstr ""
-"您的伺服器允許您從顯示為萬用字元的網域中的任何地址寄信。請新增您想選用的地址"
-"。"
+"您的伺服器允許您從顯示為萬用字元的網域中的任何地址寄信。請新增您想選用的地"
+"址。"
 
 #: ui/components/account-mail-preferences.slint
 msgid ""
@@ -5110,8 +5148,8 @@ msgid ""
 "server decides when you send; Flectar Mail shows whether it accepted the "
 "last message."
 msgstr ""
-"新增別名或郵件伺服器允許您用來寄信的其他地址。伺服器會在您寄信時決定是否接受"
-"；Flectar Mail 會顯示它是否接受了上一封訊息。"
+"新增別名或郵件伺服器允許您用來寄信的其他地址。伺服器會在您寄信時決定是否接"
+"受；Flectar Mail 會顯示它是否接受了上一封訊息。"
 
 #: ui/components/account-mail-preferences.slint
 #: ui/dialogs/settings-dialog.slint ui/remote-images.slint
@@ -5220,7 +5258,8 @@ msgstr "簽名上方的分隔線"
 msgid ""
 "Adds the standard “-- ” line, which lets mail apps leave your signature out "
 "when they quote your message."
-msgstr "新增標準的「-- 」分隔線，讓郵件應用程式在引用您的訊息時可略過您的簽名。"
+msgstr ""
+"新增標準的「-- 」分隔線，讓郵件應用程式在引用您的訊息時可略過您的簽名。"
 
 #: ui/components/account-mail-preferences.slint
 msgid "Message format"
@@ -5515,8 +5554,8 @@ msgid ""
 "mail through the Model Context Protocol (MCP). Flectar Mail runs no AI "
 "itself."
 msgstr ""
-"允許此裝置上的 AI 應用程式（如助理或本機模型）透過 Model Context Protocol（"
-"MCP）讀取您的郵件。Flectar Mail 本身不執行 AI。"
+"允許此裝置上的 AI 應用程式（如助理或本機模型）透過 Model Context Protocol"
+"（MCP）讀取您的郵件。Flectar Mail 本身不執行 AI。"
 
 #: ui/components/agent-access-page.slint
 msgid ""
@@ -5683,7 +5722,8 @@ msgstr "近期活動"
 msgid "No agent has read your mail yet."
 msgstr "尚無代理讀取過您的郵件。"
 
-#: ui/components/agent-access-page.slint ui/components/notice-toast.slint
+#: ui/components/agent-access-page.slint ui/components/composer-actions.slint
+#: ui/components/notice-toast.slint ui/menu-bar.slint
 msgid "Undo"
 msgstr "復原"
 
@@ -5886,8 +5926,8 @@ msgid ""
 "This series has events with their own clock times or durations. Keep its "
 "current timed or all-day mode to preserve them."
 msgstr ""
-"此系列中有活動擁有各自的時間或時長。請保留目前的定時或全天模式以保留這些設定"
-"。"
+"此系列中有活動擁有各自的時間或時長。請保留目前的定時或全天模式以保留這些設"
+"定。"
 
 #: ui/components/calendar-editor-extras.slint
 msgid "REPEAT"
@@ -6264,7 +6304,8 @@ msgstr "顯示 {}"
 msgid ""
 "No calendars yet. Connect Google Calendar, Outlook or any CalDAV server in "
 "Settings."
-msgstr "尚無行事曆。請在設定中連線 Google 行事曆、Outlook 或任何 CalDAV 伺服器。"
+msgstr ""
+"尚無行事曆。請在設定中連線 Google 行事曆、Outlook 或任何 CalDAV 伺服器。"
 
 #: ui/components/calendar.slint
 msgid "Read only"
@@ -6385,23 +6426,24 @@ msgid "Keep event"
 msgstr "保留活動"
 
 #. Color names for screen readers, also in the names of their shades.
-#: ui/components/composer-actions.slint ui/views/mail-reading-pane.slint
+#: ui/components/composer-actions.slint ui/menu-bar.slint
+#: ui/views/mail-reading-pane.slint
 msgid "Red"
 msgstr "紅色"
 
-#: ui/components/composer-actions.slint
+#: ui/components/composer-actions.slint ui/menu-bar.slint
 msgid "Yellow"
 msgstr "黃色"
 
-#: ui/components/composer-actions.slint
+#: ui/components/composer-actions.slint ui/menu-bar.slint
 msgid "Cyan"
 msgstr "青色"
 
-#: ui/components/composer-actions.slint
+#: ui/components/composer-actions.slint ui/menu-bar.slint
 msgid "Magenta"
 msgstr "洋紅色"
 
-#: ui/components/composer-actions.slint
+#: ui/components/composer-actions.slint ui/menu-bar.slint
 msgid "Black"
 msgstr "黑色"
 
@@ -6410,7 +6452,7 @@ msgstr "黑色"
 msgid "Dark gray {0}"
 msgstr "深灰色 {0}"
 
-#: ui/components/composer-actions.slint
+#: ui/components/composer-actions.slint ui/menu-bar.slint
 msgid "Gray"
 msgstr "灰色"
 
@@ -6453,73 +6495,82 @@ msgid "Edit prompts…"
 msgstr "編輯提示詞…"
 
 #: ui/components/composer-actions.slint ui/dialogs/settings-dialog.slint
+#: ui/menu-bar.slint
 msgid "Font"
 msgstr "字型"
 
 #: ui/components/composer-actions.slint ui/dialogs/settings-dialog.slint
+#: ui/menu-bar.slint
 msgctxt "font"
 msgid "Default"
 msgstr "預設"
 
 #: ui/components/composer-actions.slint ui/dialogs/settings-dialog.slint
+#: ui/menu-bar.slint
 msgctxt "font"
 msgid "Serif"
 msgstr "襯線"
 
 #: ui/components/composer-actions.slint ui/dialogs/settings-dialog.slint
+#: ui/menu-bar.slint
 msgctxt "font"
 msgid "Fixed width"
 msgstr "等寬"
 
-#: ui/components/composer-actions.slint
+#: ui/components/composer-actions.slint ui/menu-bar.slint
 msgid "Installed fonts…"
 msgstr "已安裝的字型…"
 
 #: ui/components/composer-actions.slint ui/dialogs/settings-dialog.slint
+#: ui/menu-bar.slint
 msgid "Text size"
 msgstr "文字大小"
 
 #: ui/components/composer-actions.slint ui/dialogs/settings-dialog.slint
+#: ui/menu-bar.slint
 msgctxt "text size"
 msgid "Small"
 msgstr "小"
 
 #: ui/components/composer-actions.slint ui/dialogs/settings-dialog.slint
+#: ui/menu-bar.slint
 msgctxt "text size"
 msgid "Normal"
 msgstr "標準"
 
 #: ui/components/composer-actions.slint ui/dialogs/settings-dialog.slint
+#: ui/menu-bar.slint
 msgctxt "text size"
 msgid "Large"
 msgstr "大"
 
 #: ui/components/composer-actions.slint ui/dialogs/settings-dialog.slint
+#: ui/menu-bar.slint
 msgctxt "text size"
 msgid "Huge"
 msgstr "特大"
 
-#: ui/components/composer-actions.slint
-msgid "Bold · Ctrl+B"
-msgstr "粗體 · Ctrl+B"
+#: ui/components/composer-actions.slint ui/menu-bar.slint
+msgid "Bold"
+msgstr "粗體"
 
-#: ui/components/composer-actions.slint
-msgid "Italic · Ctrl+I"
-msgstr "斜體 · Ctrl+I"
+#: ui/components/composer-actions.slint ui/menu-bar.slint
+msgid "Italic"
+msgstr "斜體"
 
-#: ui/components/composer-actions.slint
-msgid "Underline · Ctrl+U"
-msgstr "底線 · Ctrl+U"
+#: ui/components/composer-actions.slint ui/menu-bar.slint
+msgid "Underline"
+msgstr "底線"
 
-#: ui/components/composer-actions.slint
+#: ui/components/composer-actions.slint ui/menu-bar.slint
 msgid "Strikethrough"
 msgstr "刪除線"
 
-#: ui/components/composer-actions.slint
+#: ui/components/composer-actions.slint ui/menu-bar.slint
 msgid "Text color"
 msgstr "文字顏色"
 
-#: ui/components/composer-actions.slint
+#: ui/components/composer-actions.slint ui/menu-bar.slint
 msgctxt "text color"
 msgid "Automatic"
 msgstr "自動"
@@ -6532,71 +6583,71 @@ msgstr "醒目提示"
 msgid "No highlight"
 msgstr "無醒目提示"
 
-#: ui/components/composer-actions.slint
-msgid "Remove formatting · Ctrl+\\"
-msgstr "移除格式 · Ctrl+\\"
+#: ui/components/composer-actions.slint ui/menu-bar.slint
+msgid "Remove formatting"
+msgstr "清除格式"
 
-#: ui/components/composer-actions.slint
+#: ui/components/composer-actions.slint ui/menu-bar.slint
 msgid "Align"
 msgstr "對齊"
 
-#: ui/components/composer-actions.slint
+#: ui/components/composer-actions.slint ui/menu-bar.slint
 msgid "Align left"
 msgstr "靠左對齊"
 
-#: ui/components/composer-actions.slint
+#: ui/components/composer-actions.slint ui/menu-bar.slint
 msgid "Align center"
 msgstr "置中對齊"
 
-#: ui/components/composer-actions.slint
+#: ui/components/composer-actions.slint ui/menu-bar.slint
 msgid "Align right"
 msgstr "靠右對齊"
 
-#: ui/components/composer-actions.slint
+#: ui/components/composer-actions.slint ui/menu-bar.slint
 msgid "Paragraph style"
 msgstr "段落樣式"
 
-#: ui/components/composer-actions.slint
+#: ui/components/composer-actions.slint ui/menu-bar.slint
 msgid "Normal text"
 msgstr "內文"
 
-#: ui/components/composer-actions.slint
+#: ui/components/composer-actions.slint ui/menu-bar.slint
 msgid "Heading 1"
 msgstr "標題 1"
 
-#: ui/components/composer-actions.slint
+#: ui/components/composer-actions.slint ui/menu-bar.slint
 msgid "Heading 2"
 msgstr "標題 2"
 
-#: ui/components/composer-actions.slint
+#: ui/components/composer-actions.slint ui/menu-bar.slint
 msgid "Heading 3"
 msgstr "標題 3"
 
-#: ui/components/composer-actions.slint
+#: ui/components/composer-actions.slint ui/menu-bar.slint
 msgid "Decrease indent"
 msgstr "減少縮排"
 
-#: ui/components/composer-actions.slint
+#: ui/components/composer-actions.slint ui/menu-bar.slint
 msgid "Increase indent"
 msgstr "增加縮排"
 
-#: ui/components/composer-actions.slint
+#: ui/components/composer-actions.slint ui/menu-bar.slint
 msgid "Bulleted list"
 msgstr "項目符號清單"
 
-#: ui/components/composer-actions.slint
+#: ui/components/composer-actions.slint ui/menu-bar.slint
 msgid "Numbered list"
 msgstr "編號清單"
 
-#: ui/components/composer-actions.slint
+#: ui/components/composer-actions.slint ui/menu-bar.slint
 msgid "Quote"
 msgstr "引用"
 
-#: ui/components/composer-actions.slint
+#: ui/components/composer-actions.slint ui/menu-bar.slint
 msgid "Inline code"
 msgstr "行內程式碼"
 
-#: ui/components/composer-actions.slint
+#: ui/components/composer-actions.slint ui/menu-bar.slint
 msgid "Add or edit link"
 msgstr "新增或編輯連結"
 
@@ -6608,11 +6659,11 @@ msgstr "請選取文字以新增連結"
 msgid "Insert"
 msgstr "插入"
 
-#: ui/components/composer-actions.slint
+#: ui/components/composer-actions.slint ui/menu-bar.slint
 msgid "Image…"
 msgstr "圖片…"
 
-#: ui/components/composer-actions.slint
+#: ui/components/composer-actions.slint ui/menu-bar.slint
 msgid "Horizontal line"
 msgstr "水平線"
 
@@ -6633,22 +6684,6 @@ msgid "More tools"
 msgstr "更多工具"
 
 #: ui/components/composer-actions.slint
-msgid "Bold"
-msgstr "粗體"
-
-#: ui/components/composer-actions.slint
-msgid "Italic"
-msgstr "斜體"
-
-#: ui/components/composer-actions.slint
-msgid "Underline"
-msgstr "底線"
-
-#: ui/components/composer-actions.slint
-msgid "Remove formatting"
-msgstr "清除格式"
-
-#: ui/components/composer-actions.slint
 msgid "Formatted text"
 msgstr "格式化文字"
 
@@ -6664,13 +6699,9 @@ msgstr "以格式撰寫此郵件"
 msgid "Send this message as plain text only"
 msgstr "僅以純文字傳送此郵件"
 
-#: ui/components/composer-actions.slint
-msgid "Undo · Ctrl+Z"
-msgstr "復原 · Ctrl+Z"
-
-#: ui/components/composer-actions.slint
-msgid "Redo · Ctrl+Shift+Z"
-msgstr "重做 · Ctrl+Shift+Z"
+#: ui/components/composer-actions.slint ui/menu-bar.slint
+msgid "Redo"
+msgstr ""
 
 #: ui/components/composer-actions.slint
 msgctxt "an attached file's format, such as PDF, then its size"
@@ -6717,6 +6748,7 @@ msgid "Sending…"
 msgstr "正在傳送…"
 
 #: ui/components/composer-actions.slint ui/dialogs/calendar-event-dialog.slint
+#: ui/menu-bar.slint
 msgid "Send"
 msgstr "傳送"
 
@@ -6762,7 +6794,7 @@ msgstr "高重要性"
 msgid "Low importance"
 msgstr "低重要性"
 
-#: ui/components/composer-actions.slint
+#: ui/components/composer-actions.slint ui/components/email-composer.slint
 msgid "Discard"
 msgstr "捨棄"
 
@@ -6827,8 +6859,8 @@ msgid ""
 "web are downloaded into it when you save, and scripts and anything else that "
 "would load from the web are left out."
 msgstr ""
-"其本身的圖片會顯示為 cid:picture 參照。從網路連結的圖片會在您儲存時下載並嵌入"
-"，而指令碼及其他會從網路載入的內容則會略過。"
+"其本身的圖片會顯示為 cid:picture 參照。從網路連結的圖片會在您儲存時下載並嵌"
+"入，而指令碼及其他會從網路載入的內容則會略過。"
 
 #: ui/components/composer-actions.slint
 msgid "Edit link"
@@ -6878,26 +6910,6 @@ msgstr "翻譯成"
 msgid "Translating…"
 msgstr "正在翻譯…"
 
-#: ui/components/composer-actions.slint
-msgid "Discard changes to this signature?"
-msgstr "要捨棄對此簽名的變更嗎？"
-
-#: ui/components/composer-actions.slint
-msgid "Discard this draft?"
-msgstr "要捨棄此草稿嗎？"
-
-#: ui/components/composer-actions.slint
-msgid "What you changed since it was last saved won't be kept."
-msgstr "上次儲存後所做的變更將不會保留。"
-
-#: ui/components/composer-actions.slint
-msgid "The message and its attachments will be removed from this composer."
-msgstr "郵件及其附件將從此撰寫視窗移除。"
-
-#: ui/components/composer-actions.slint
-msgid "Keep"
-msgstr "保留"
-
 #: ui/components/composer-contact-menu.slint
 msgid "Directory"
 msgstr "目錄"
@@ -6910,17 +6922,17 @@ msgstr "從公司目錄中選擇 {}"
 msgid "Edit address"
 msgstr "編輯地址"
 
-#: ui/components/composer-fields.slint ui/shortcuts.slint
+#: ui/components/composer-fields.slint ui/menu-bar.slint ui/shortcuts.slint
 #: ui/views/mail-reading-pane.slint
 msgid "Reply"
 msgstr "回覆"
 
-#: ui/components/composer-fields.slint ui/shortcuts.slint
+#: ui/components/composer-fields.slint ui/menu-bar.slint ui/shortcuts.slint
 #: ui/views/mail-reading-pane.slint
 msgid "Reply all"
 msgstr "全部回覆"
 
-#: ui/components/composer-fields.slint ui/shortcuts.slint
+#: ui/components/composer-fields.slint ui/menu-bar.slint ui/shortcuts.slint
 #: ui/views/mail-reading-pane.slint
 msgid "Forward"
 msgstr "轉寄"
@@ -6929,11 +6941,12 @@ msgstr "轉寄"
 msgid "Edit draft"
 msgstr "編輯草稿"
 
-#: ui/components/composer-fields.slint ui/views/mail-reading-pane.slint
+#: ui/components/composer-fields.slint ui/menu-bar.slint
+#: ui/views/mail-reading-pane.slint
 msgid "Edit as new"
 msgstr "作為新郵件編輯"
 
-#: ui/components/composer-fields.slint ui/window-chrome.slint
+#: ui/components/composer-fields.slint ui/menu-bar.slint ui/window-chrome.slint
 msgid "Minimize"
 msgstr "最小化"
 
@@ -6953,6 +6966,10 @@ msgstr "在新視窗中開啟"
 msgid "No signature"
 msgstr "無簽名"
 
+#: ui/components/composer-fields.slint
+msgid "Choose another address…"
+msgstr "選擇其他地址…"
+
 #: ui/components/composer-fields.slint ui/dialogs/unsubscribe-dialog.slint
 #: ui/views/mail-reading-pane.slint
 msgid "From"
@@ -6969,10 +6986,6 @@ msgstr "OpenPGP：已加密"
 #: ui/components/composer-fields.slint
 msgid "OpenPGP: digitally signed, not encrypted"
 msgstr "OpenPGP：已加數位簽章，未加密"
-
-#: ui/components/composer-fields.slint
-msgid "Choose another address…"
-msgstr "選擇其他地址…"
 
 #: ui/components/composer-fields.slint ui/dialogs/unsubscribe-dialog.slint
 #: ui/views/mail-reading-pane.slint
@@ -7113,20 +7126,21 @@ msgstr "圖片大小"
 msgid "Alt text…"
 msgstr "替代文字…"
 
-#: ui/components/email-composer.slint
+#: ui/components/email-composer.slint ui/menu-bar.slint
 msgid "Cut"
 msgstr "剪下"
 
-#: ui/components/email-composer.slint
+#: ui/components/email-composer.slint ui/menu-bar.slint
 msgid "Paste"
 msgstr "貼上"
 
-#: ui/components/email-composer.slint
+#: ui/components/email-composer.slint ui/menu-bar.slint
 msgid "Paste as plain text"
 msgstr "貼為純文字"
 
 #: ui/components/email-composer.slint ui/components/selectable-text.slint
-#: ui/views/mail-list-pane.slint ui/views/mail-reading-pane.slint
+#: ui/menu-bar.slint ui/views/mail-list-pane.slint
+#: ui/views/mail-reading-pane.slint
 msgid "Select all"
 msgstr "全選"
 
@@ -7198,9 +7212,29 @@ msgstr "仍要傳送"
 msgid "Add a subject"
 msgstr "新增主旨"
 
-#: ui/components/email-composer.slint
+#: ui/components/email-composer.slint ui/menu-bar.slint
 msgid "Attach files…"
 msgstr "附加檔案…"
+
+#: ui/components/email-composer.slint
+msgid "Discard changes to this signature?"
+msgstr "要捨棄對此簽名的變更嗎？"
+
+#: ui/components/email-composer.slint
+msgid "Discard this draft?"
+msgstr "要捨棄此草稿嗎？"
+
+#: ui/components/email-composer.slint
+msgid "What you changed since it was last saved won't be kept."
+msgstr "上次儲存後所做的變更將不會保留。"
+
+#: ui/components/email-composer.slint
+msgid "The message and its attachments will be removed from this composer."
+msgstr "郵件及其附件將從此撰寫視窗移除。"
+
+#: ui/components/email-composer.slint
+msgid "Keep"
+msgstr "保留"
 
 #: ui/components/email-composer.slint
 msgid "Send from"
@@ -7517,13 +7551,15 @@ msgstr "在行事曆中顯示"
 msgid ""
 "Invitations in Spam or Trash, and from blocked senders, stay out of your "
 "calendar."
-msgstr "垃圾郵件或垃圾桶中的邀請，以及來自封鎖寄件者的邀請，不會進入您的行事曆。"
+msgstr ""
+"垃圾郵件或垃圾桶中的邀請，以及來自封鎖寄件者的邀請，不會進入您的行事曆。"
 
 #: ui/components/invitation-card.slint
 msgid ""
 "Flectar Mail couldn't confirm that {} sent this cancellation, so the event "
 "stays in your calendar."
-msgstr "Flectar Mail 無法確認 {} 傳送了此取消通知，因此該活動會保留在您的行事曆中。"
+msgstr ""
+"Flectar Mail 無法確認 {} 傳送了此取消通知，因此該活動會保留在您的行事曆中。"
 
 #: ui/components/invitation-card.slint
 msgid ""
@@ -7844,7 +7880,8 @@ msgstr "複製登入連結"
 msgid ""
 "If the final browser page says localhost can’t be reached, copy its full "
 "address and paste it below."
-msgstr "若瀏覽器最後的頁面顯示無法連線至 localhost，請複製其完整網址並貼在下方。"
+msgstr ""
+"若瀏覽器最後的頁面顯示無法連線至 localhost，請複製其完整網址並貼在下方。"
 
 #: ui/components/oauth-browser-help.slint
 msgid "Final browser address"
@@ -7892,7 +7929,8 @@ msgstr "選擇設定檔"
 msgid ""
 "Profiles group accounts, color them in the mail list and can focus the mail "
 "view on them."
-msgstr "設定檔可將帳號分組、在郵件清單中為其標示顏色，並可將郵件檢視聚焦於這些帳號。"
+msgstr ""
+"設定檔可將帳號分組、在郵件清單中為其標示顏色，並可將郵件檢視聚焦於這些帳號。"
 
 #: ui/components/profile-controls.slint ui/dialogs/settings-dialog.slint
 msgid "Profiles"
@@ -8082,7 +8120,8 @@ msgstr "沒有任何"
 msgid "Move to folder"
 msgstr "移至資料夾"
 
-#: ui/components/rule-editor.slint ui/views/mail-list-pane.slint
+#: ui/components/rule-editor.slint ui/components/swipe-row.slint
+#: ui/menu-bar.slint ui/views/mail-list-pane.slint
 #: ui/views/mail-reading-pane.slint
 msgid "Star message"
 msgstr "為訊息加上星號"
@@ -8183,7 +8222,8 @@ msgstr "編輯規則"
 msgid "Newsletters or Receipts"
 msgstr "電子報或收據"
 
-#: ui/components/rule-editor.slint ui/views/files-view.slint
+#: ui/components/rule-editor.slint ui/dialogs/company-directory-dialog.slint
+#: ui/views/files-view.slint
 msgid "Account"
 msgstr "帳號"
 
@@ -8207,7 +8247,8 @@ msgstr "在此停止"
 msgid ""
 "Later rules leave mail this rule matched alone. Moving mail out of the Inbox "
 "always stops them."
-msgstr "此規則符合的郵件將不會再由後續規則處理。將郵件移出收件匣一律會停止後續規則。"
+msgstr ""
+"此規則符合的郵件將不會再由後續規則處理。將郵件移出收件匣一律會停止後續規則。"
 
 #: ui/components/rule-editor.slint
 msgid "Runs on the server, so it works while Flectar Mail is closed."
@@ -8223,13 +8264,15 @@ msgstr "對部分帳號會在伺服器上執行，其他帳號則在 Flectar Mai
 msgid ""
 "Runs while Flectar Mail is open, as the server can't look for patterns the "
 "way Flectar Mail does."
-msgstr "在 Flectar Mail 開啟時執行，因為伺服器無法像 Flectar Mail 那樣比對模式。"
+msgstr ""
+"在 Flectar Mail 開啟時執行，因為伺服器無法像 Flectar Mail 那樣比對模式。"
 
 #: ui/components/rule-editor.slint
 msgid ""
 "Runs while Flectar Mail is open, as the server can't tell attachments the "
 "way Flectar Mail does."
-msgstr "在 Flectar Mail 開啟時執行，因為伺服器無法像 Flectar Mail 那樣辨識附件。"
+msgstr ""
+"在 Flectar Mail 開啟時執行，因為伺服器無法像 Flectar Mail 那樣辨識附件。"
 
 #: ui/components/rule-editor.slint
 msgid ""
@@ -8272,7 +8315,8 @@ msgstr ""
 msgid ""
 "Runs while Flectar Mail is open, as the server doesn't compare text the way "
 "Flectar Mail does."
-msgstr "在 Flectar Mail 開啟時執行，因為伺服器比對文字的方式與 Flectar Mail 不同。"
+msgstr ""
+"在 Flectar Mail 開啟時執行，因為伺服器比對文字的方式與 Flectar Mail 不同。"
 
 #: ui/components/rule-editor.slint
 msgid ""
@@ -8286,7 +8330,8 @@ msgstr ""
 msgid ""
 "Runs while Flectar Mail is open, as the server can't combine its conditions "
 "the way Flectar Mail does."
-msgstr "在 Flectar Mail 開啟時執行，因為伺服器無法像 Flectar Mail 那樣組合條件。"
+msgstr ""
+"在 Flectar Mail 開啟時執行，因為伺服器無法像 Flectar Mail 那樣組合條件。"
 
 #: ui/components/rule-editor.slint
 msgid ""
@@ -8307,16 +8352,16 @@ msgid "Runs while Flectar Mail is open."
 msgstr "在 Flectar Mail 開啟時執行。"
 
 #: ui/components/rule-editor.slint
+msgid "Save rule"
+msgstr "儲存規則"
+
+#: ui/components/rule-editor.slint
 msgid "Run on Inbox…"
 msgstr "在收件匣上執行…"
 
 #: ui/components/rule-editor.slint
 msgid "Delete rule"
 msgstr "刪除規則"
-
-#: ui/components/rule-editor.slint
-msgid "Save rule"
-msgstr "儲存規則"
 
 #: ui/components/search-picker.slint
 msgid "Search by name or address"
@@ -8421,7 +8466,7 @@ msgstr "重設為預設"
 msgid "Reset {} to default"
 msgstr "將 {} 重設為預設"
 
-#: ui/components/sidebar-controls.slint
+#: ui/components/sidebar-controls.slint ui/menu-bar.slint
 msgid "Mark all as read…"
 msgstr "全部標示為已讀…"
 
@@ -8520,7 +8565,7 @@ msgid "Checking for new mail…"
 msgstr "正在檢查新郵件…"
 
 #: ui/components/sidebar-controls.slint ui/dialogs/settings-dialog.slint
-#: ui/shortcuts.slint ui/views/mail-list-pane.slint
+#: ui/menu-bar.slint ui/shortcuts.slint ui/views/mail-list-pane.slint
 msgid "Check for new mail"
 msgstr "檢查新郵件"
 
@@ -8641,6 +8686,33 @@ msgstr "新增標籤"
 msgid "No folders found"
 msgstr "找不到資料夾"
 
+#: ui/components/swipe-row.slint ui/menu-bar.slint
+#: ui/views/mail-list-pane.slint ui/views/mail-reading-pane.slint
+msgid "Remove star"
+msgstr "移除星號"
+
+#: ui/components/swipe-row.slint ui/menu-bar.slint
+#: ui/views/mail-list-pane.slint ui/views/mail-reading-pane.slint
+msgid "Move to…"
+msgstr "移至…"
+
+#. A row's snooze also takes the loaded rows checked with it.
+#: ui/components/swipe-row.slint ui/views/mail-list-pane.slint
+#: ui/views/mail-reading-pane.slint
+msgid "Snooze…"
+msgstr "延後…"
+
+#. A row's snooze also takes the loaded rows checked with it.
+#: ui/components/swipe-row.slint ui/views/mail-list-pane.slint
+#: ui/views/mail-reading-pane.slint
+msgid "Unsnooze"
+msgstr "取消延後"
+
+#: ui/components/swipe-row.slint ui/menu-bar.slint
+#: ui/views/mail-list-pane.slint ui/views/mail-reading-pane.slint
+msgid "Delete permanently…"
+msgstr "永久刪除…"
+
 #: ui/components/tab-overview.slint
 msgid "Show tabs"
 msgstr "顯示分頁"
@@ -8651,7 +8723,7 @@ msgid_plural "{n} tabs open"
 msgstr[0] "開啟 {n} 個分頁"
 
 #: ui/components/tab-overview.slint ui/components/workspace-navigation.slint
-#: ui/shortcuts.slint
+#: ui/menu-bar.slint ui/shortcuts.slint
 msgid "Close tab"
 msgstr "關閉分頁"
 
@@ -8666,12 +8738,12 @@ msgid_plural "{n} tabs"
 msgstr[0] "{n} 個分頁"
 
 #: ui/components/tab-overview.slint ui/components/workspace-navigation.slint
-#: ui/shortcuts.slint
+#: ui/menu-bar.slint ui/shortcuts.slint
 msgid "Reopen closed tab"
 msgstr "重新開啟關閉的分頁"
 
 #: ui/components/tab-overview.slint ui/components/workspace-navigation.slint
-#: ui/shortcuts.slint
+#: ui/menu-bar.slint ui/shortcuts.slint
 msgid "New tab"
 msgstr "新增分頁"
 
@@ -8752,6 +8824,7 @@ msgid "Palette"
 msgstr "調色盤"
 
 #: ui/components/theme-editor.slint ui/dialogs/settings-dialog.slint
+#: ui/menu-bar.slint
 msgid "Default"
 msgstr "預設"
 
@@ -8849,7 +8922,7 @@ msgstr "關閉其他分頁"
 msgid "Close tabs to the right"
 msgstr "關閉右側分頁"
 
-#: ui/components/zoom-controls.slint ui/shortcuts.slint
+#: ui/components/zoom-controls.slint ui/menu-bar.slint ui/shortcuts.slint
 msgid "Zoom out"
 msgstr "縮小"
 
@@ -8861,7 +8934,7 @@ msgstr "重設縮放（{}%）"
 msgid "Zoom percentage"
 msgstr "縮放百分比"
 
-#: ui/components/zoom-controls.slint ui/shortcuts.slint
+#: ui/components/zoom-controls.slint ui/menu-bar.slint ui/shortcuts.slint
 msgid "Zoom in"
 msgstr "放大"
 
@@ -8974,8 +9047,8 @@ msgid ""
 "Your mail, contacts and calendars keep syncing with your mail provider."
 msgstr ""
 "讓您的帳號、偏好設定、範本、延後項目與回覆提醒在所有裝置上保持一致，並可從任"
-"一裝置寄出排定傳送的郵件。所有內容皆經端對端加密，連 Flectar Mail 也無法讀取"
-"。您的郵件、聯絡人與行事曆仍會與郵件服務供應商同步。"
+"一裝置寄出排定傳送的郵件。所有內容皆經端對端加密，連 Flectar Mail 也無法讀"
+"取。您的郵件、聯絡人與行事曆仍會與郵件服務供應商同步。"
 
 #: ui/device-sync.slint
 msgid ""
@@ -8989,7 +9062,8 @@ msgstr ""
 msgid ""
 "Sync was deleted on another device. This device keeps its accounts and "
 "settings. Turn sync on again to start over."
-msgstr "另一部裝置已刪除同步。此裝置會保留其帳號與設定。請再次開啟同步以重新開始。"
+msgstr ""
+"另一部裝置已刪除同步。此裝置會保留其帳號與設定。請再次開啟同步以重新開始。"
 
 #: ui/device-sync.slint
 msgid "Could not turn on sync: {}"
@@ -9387,8 +9461,8 @@ msgid ""
 "cannot show them again."
 msgstr ""
 "如果您遺失所有裝置，這 24 個字詞可以還原您的同步。任何擁有這些字詞的人都能讀"
-"取您同步的設定，因此請抄寫下來，或儲存在只有您能存取的地方，例如密碼管理工具"
-"。Flectar Mail 無法再次顯示這些字詞。"
+"取您同步的設定，因此請抄寫下來，或儲存在只有您能存取的地方，例如密碼管理工"
+"具。Flectar Mail 無法再次顯示這些字詞。"
 
 #: ui/device-sync.slint
 msgid "Save as file"
@@ -9426,8 +9500,8 @@ msgid ""
 "On your phone or other device, open Flectar Mail, go to Settings → Sync → "
 "Connect this device, and scan this code."
 msgstr ""
-"在您的手機或其他裝置上，開啟 Flectar Mail，前往「設定」→「同步」→「連接此裝置"
-"」，然後掃描此代碼。"
+"在您的手機或其他裝置上，開啟 Flectar Mail，前往「設定」→「同步」→「連接此裝"
+"置」，然後掃描此代碼。"
 
 #: ui/device-sync.slint
 msgid "QR code for adding a device"
@@ -9438,8 +9512,8 @@ msgid ""
 "On your other device, choose Sync with another device on the welcome screen "
 "or go to Settings → Sync. Choose Enter code and type the code below."
 msgstr ""
-"在您的另一台裝置上，於歡迎畫面選擇「與另一台裝置同步」，或前往「設定」→「同步"
-"」。選擇「輸入代碼」，然後輸入下方代碼。"
+"在您的另一台裝置上，於歡迎畫面選擇「與另一台裝置同步」，或前往「設定」→「同"
+"步」。選擇「輸入代碼」，然後輸入下方代碼。"
 
 #: ui/device-sync.slint
 msgid ""
@@ -9491,7 +9565,8 @@ msgstr "使用您的復原碼"
 msgid ""
 "On your other device, open Flectar Mail and go to Settings → Sync → Add a "
 "device."
-msgstr "在您的另一台裝置上，開啟 Flectar Mail 並前往「設定」→「同步」→「新增裝置」。"
+msgstr ""
+"在您的另一台裝置上，開啟 Flectar Mail 並前往「設定」→「同步」→「新增裝置」。"
 
 #: ui/device-sync.slint
 msgid ""
@@ -9560,8 +9635,8 @@ msgid ""
 "Your accounts, signatures and preferences arrive in a moment. Accounts added "
 "on other devices ask you to sign in once."
 msgstr ""
-"您的帳號、簽名與偏好設定很快就會送達。在其他裝置上新增的帳號會要求您登入一次"
-"。"
+"您的帳號、簽名與偏好設定很快就會送達。在其他裝置上新增的帳號會要求您登入一"
+"次。"
 
 #: ui/device-sync.slint ui/dialogs/settings-dialog.slint ui/link-services.slint
 #: ui/views/files-view.slint
@@ -9589,10 +9664,6 @@ msgstr "來自 {} 的未來郵件將移至垃圾郵件。"
 msgid "Their message in your inbox moves there now."
 msgid_plural "Their {n} messages in your inbox move there now."
 msgstr[0] "他們在您收件匣中的 {n} 封郵件現在會移至該處。"
-
-#: ui/dialogs/block-sender-dialog.slint
-msgid "Blocking…"
-msgstr "正在封鎖…"
 
 #: ui/dialogs/block-sender-dialog.slint
 msgid "Block"
@@ -9946,12 +10017,12 @@ msgid "Enable directory search"
 msgstr "啟用目錄搜尋"
 
 #: ui/dialogs/company-directory-dialog.slint
-msgid "Add to contacts"
-msgstr "新增至聯絡人"
-
-#: ui/dialogs/company-directory-dialog.slint
 msgid "Write email"
 msgstr "撰寫郵件"
+
+#: ui/dialogs/company-directory-dialog.slint
+msgid "Add to contacts"
+msgstr "新增至聯絡人"
 
 #: ui/dialogs/compose-dialog.slint
 msgid "Show the message"
@@ -10005,6 +10076,73 @@ msgstr "正在匯入…"
 msgid "Import"
 msgstr "匯入"
 
+#: ui/dialogs/delete-question.slint
+msgid "Delete label?"
+msgstr "要刪除標籤嗎？"
+
+#: ui/dialogs/delete-question.slint
+msgid "Delete address book?"
+msgstr "刪除通訊錄？"
+
+#: ui/dialogs/delete-question.slint
+msgid "Delete calendar?"
+msgstr "刪除行事曆？"
+
+#: ui/dialogs/delete-question.slint
+msgid "Delete saved search?"
+msgstr "要刪除已儲存的搜尋嗎？"
+
+#: ui/dialogs/delete-question.slint
+msgid "Delete folder?"
+msgstr "要刪除資料夾嗎？"
+
+#: ui/dialogs/delete-question.slint
+msgid ""
+"Delete “{}” and all nested labels from “{}”? Messages will not be deleted."
+msgstr "要將「{}」及所有巢狀標籤自「{}」中刪除嗎？郵件不會被刪除。"
+
+#: ui/dialogs/delete-question.slint
+msgid "Delete “{}” from “{}”? Messages will not be deleted."
+msgstr "要將「{}」自「{}」中刪除嗎？郵件不會被刪除。"
+
+#: ui/dialogs/delete-question.slint
+msgid ""
+"Delete “{}” and its contacts from the server, for everyone it's shared with "
+"too? Contacts also in another address book stay there. This can't be undone."
+msgstr ""
+"從伺服器刪除「{}」及其聯絡人，包括所有與之共用的人？同時位於其他通訊錄中的聯"
+"絡人會保留在那裡。此操作無法復原。"
+
+#: ui/dialogs/delete-question.slint
+msgid ""
+"Delete “{}” and its contacts from the server? Contacts also in another "
+"address book stay there. This can't be undone."
+msgstr ""
+"從伺服器刪除「{}」及其聯絡人？同時位於其他通訊錄中的聯絡人會保留在那裡。此操"
+"作無法復原。"
+
+#: ui/dialogs/delete-question.slint
+msgid ""
+"Delete “{}” and its events from the server, for everyone it's shared with "
+"too? This can't be undone."
+msgstr "從伺服器刪除「{}」及其活動，包括所有與之共用的人？此操作無法復原。"
+
+#: ui/dialogs/delete-question.slint
+msgid "Delete “{}” and its events from the server? This can't be undone."
+msgstr "從伺服器刪除「{}」及其活動？此操作無法復原。"
+
+#: ui/dialogs/delete-question.slint
+msgid "“{}” leaves the sidebar. The mail it finds stays where it is."
+msgstr "「{}」會從側邊欄移除。它找到的郵件仍會留在原處。"
+
+#: ui/dialogs/delete-question.slint
+msgid "Delete “{}” and its contents from this device? This can't be undone."
+msgstr "要從此裝置刪除「{}」及其內容嗎？此操作無法復原。"
+
+#: ui/dialogs/delete-question.slint
+msgid "Delete “{}” and its contents from the mail server?"
+msgstr "要從郵件伺服器刪除「{}」及其內容嗎？"
+
 #: ui/dialogs/folder-dialog.slint
 msgid "Rename label"
 msgstr "重新命名標籤"
@@ -10016,65 +10154,6 @@ msgstr "重新命名通訊錄"
 #: ui/dialogs/folder-dialog.slint
 msgid "Rename calendar"
 msgstr "重新命名行事曆"
-
-#: ui/dialogs/folder-dialog.slint
-msgid "Delete label?"
-msgstr "要刪除標籤嗎？"
-
-#: ui/dialogs/folder-dialog.slint
-msgid "Delete address book?"
-msgstr "刪除通訊錄？"
-
-#: ui/dialogs/folder-dialog.slint
-msgid "Delete calendar?"
-msgstr "刪除行事曆？"
-
-#: ui/dialogs/folder-dialog.slint
-msgid "Delete folder?"
-msgstr "要刪除資料夾嗎？"
-
-#: ui/dialogs/folder-dialog.slint
-msgid ""
-"Delete “{}” and all nested labels from “{}”? Messages will not be deleted."
-msgstr "要將「{}」及所有巢狀標籤自「{}」中刪除嗎？郵件不會被刪除。"
-
-#: ui/dialogs/folder-dialog.slint
-msgid "Delete “{}” from “{}”? Messages will not be deleted."
-msgstr "要將「{}」自「{}」中刪除嗎？郵件不會被刪除。"
-
-#: ui/dialogs/folder-dialog.slint
-msgid ""
-"Delete “{}” and its contacts from the server, for everyone it's shared with "
-"too? Contacts also in another address book stay there. This can't be undone."
-msgstr ""
-"從伺服器刪除「{}」及其聯絡人，包括所有與之共用的人？同時位於其他通訊錄中的聯"
-"絡人會保留在那裡。此操作無法復原。"
-
-#: ui/dialogs/folder-dialog.slint
-msgid ""
-"Delete “{}” and its contacts from the server? Contacts also in another "
-"address book stay there. This can't be undone."
-msgstr ""
-"從伺服器刪除「{}」及其聯絡人？同時位於其他通訊錄中的聯絡人會保留在那裡。此操"
-"作無法復原。"
-
-#: ui/dialogs/folder-dialog.slint
-msgid ""
-"Delete “{}” and its events from the server, for everyone it's shared with "
-"too? This can't be undone."
-msgstr "從伺服器刪除「{}」及其活動，包括所有與之共用的人？此操作無法復原。"
-
-#: ui/dialogs/folder-dialog.slint
-msgid "Delete “{}” and its events from the server? This can't be undone."
-msgstr "從伺服器刪除「{}」及其活動？此操作無法復原。"
-
-#: ui/dialogs/folder-dialog.slint
-msgid "Delete “{}” and its contents from this device? This can't be undone."
-msgstr "要從此裝置刪除「{}」及其內容嗎？此操作無法復原。"
-
-#: ui/dialogs/folder-dialog.slint
-msgid "Delete “{}” and its contents from the mail server?"
-msgstr "要從郵件伺服器刪除「{}」及其內容嗎？"
 
 #: ui/dialogs/folder-dialog.slint
 msgid "Rename this label in “{}”."
@@ -10157,13 +10236,15 @@ msgstr "寄件伺服器 {} 使用的協定不受 Flectar Mail 支援。"
 msgid ""
 "The incoming server {} is not encrypted, so your password and mail cross the "
 "network unprotected."
-msgstr "收件伺服器 {} 未加密，因此您的密碼與郵件會以未受保護的方式通過網路傳輸。"
+msgstr ""
+"收件伺服器 {} 未加密，因此您的密碼與郵件會以未受保護的方式通過網路傳輸。"
 
 #: ui/dialogs/import-dialog.slint
 msgid ""
 "The outgoing server {} is not encrypted, so your password and mail cross the "
 "network unprotected."
-msgstr "寄件伺服器 {} 未加密，因此您的密碼與郵件會以未受保護的方式通過網路傳輸。"
+msgstr ""
+"寄件伺服器 {} 未加密，因此您的密碼與郵件會以未受保護的方式通過網路傳輸。"
 
 #: ui/dialogs/import-dialog.slint
 msgid ""
@@ -10359,7 +10440,8 @@ msgstr "無法還原備份：{}"
 msgid ""
 "The import stopped: {}. The mail imported until then was kept, and importing "
 "the same mail again adds the rest."
-msgstr "匯入已停止：{}。先前已匯入的郵件會保留，再次匯入相同郵件會補上其餘部分。"
+msgstr ""
+"匯入已停止：{}。先前已匯入的郵件會保留，再次匯入相同郵件會補上其餘部分。"
 
 #: ui/dialogs/import-dialog.slint
 msgid "Import failed: {}"
@@ -10419,14 +10501,7 @@ msgstr "匯入 {}"
 msgid "Where to import {}"
 msgstr "要將 {} 匯入何處"
 
-#: ui/dialogs/import-dialog.slint
-msgid "Stopping…"
-msgstr "正在停止…"
-
-#: ui/dialogs/import-dialog.slint
-msgid "Stop"
-msgstr "停止"
-
+#. after the messages being stored.
 #: ui/dialogs/import-dialog.slint
 msgid "Continue in background"
 msgstr "在背景繼續"
@@ -10435,6 +10510,15 @@ msgstr "在背景繼續"
 msgid "Choose folder…"
 msgstr "選擇資料夾…"
 
+#: ui/dialogs/import-dialog.slint
+msgid "Stopping…"
+msgstr "正在停止…"
+
+#: ui/dialogs/import-dialog.slint
+msgid "Stop"
+msgstr "停止"
+
+#. With no folder chosen, the accounts chosen before are imported alone.
 #: ui/dialogs/import-dialog.slint
 msgid "Choose file…"
 msgstr "選擇檔案…"
@@ -10502,8 +10586,9 @@ msgid ""
 "in ZIP archives of them."
 msgstr ""
 "支援：Thunderbird for Android 和 K-9 Mail 設定（.k9s）、Thunderbird 設定檔匯"
-"出（.zip）、設定檔資料夾和 prefs.js、Flectar Mail 備份（.json），以及儲存為 "
-".mbox、.eml 或 .msg 檔案的郵件、maildir 資料夾中的郵件或它們的 ZIP 壓縮檔。"
+"出（.zip）、設定檔資料夾和 prefs.js、Flectar Mail 備份（.json），以及儲存"
+"為 .mbox、.eml 或 .msg 檔案的郵件、maildir 資料夾中的郵件或它們的 ZIP 壓縮"
+"檔。"
 
 #: ui/dialogs/import-dialog.slint
 msgid ""
@@ -10512,8 +10597,8 @@ msgid ""
 "saved as .mbox, .eml or .msg files or in ZIP archives of them."
 msgstr ""
 "支援：Thunderbird for Android 和 K-9 Mail 設定（.k9s）、Thunderbird 設定檔匯"
-"出（.zip）和 prefs.js、Flectar Mail 備份（.json），以及儲存為 .mbox、.eml 或 "
-".msg 檔案的郵件或它們的 ZIP 壓縮檔。"
+"出（.zip）和 prefs.js、Flectar Mail 備份（.json），以及儲存為 .mbox、.eml "
+"或 .msg 檔案的郵件或它們的 ZIP 壓縮檔。"
 
 #: ui/dialogs/import-dialog.slint
 msgid "Looking for accounts and mail…"
@@ -10888,7 +10973,8 @@ msgstr ""
 msgid ""
 "In Microsoft Entra, add an iOS platform for the bundle ID {}. No client "
 "secret is needed."
-msgstr "在 Microsoft Entra 中，為 Bundle ID {} 新增 iOS 平台。不需要用戶端密碼。"
+msgstr ""
+"在 Microsoft Entra 中，為 Bundle ID {} 新增 iOS 平台。不需要用戶端密碼。"
 
 #: ui/dialogs/oauth-setup-dialog.slint
 msgid ""
@@ -10932,7 +11018,8 @@ msgstr "將用戶端 ID 留空即可使用預設金鑰（若有）。這些金�
 msgid ""
 "With Flectar Mail Sync, the keys you save here go to your other devices of "
 "this kind too."
-msgstr "使用 Flectar Mail Sync 時，您在此儲存的金鑰也會同步到您的其他同類型裝置。"
+msgstr ""
+"使用 Flectar Mail Sync 時，您在此儲存的金鑰也會同步到您的其他同類型裝置。"
 
 #: ui/dialogs/oauth-setup-dialog.slint
 msgid "Save settings"
@@ -10959,12 +11046,12 @@ msgstr ""
 "前請移除私人或敏感資訊。"
 
 #: ui/dialogs/rendering-info-dialog.slint
-msgid "Copy source"
-msgstr "複製原始碼"
-
-#: ui/dialogs/rendering-info-dialog.slint
 msgid "Report issue"
 msgstr "回報問題"
+
+#: ui/dialogs/rendering-info-dialog.slint
+msgid "Copy source"
+msgstr "複製原始碼"
 
 #: ui/dialogs/saved-search-dialog.slint
 msgid "Save search"
@@ -10973,14 +11060,6 @@ msgstr "儲存搜尋"
 #: ui/dialogs/saved-search-dialog.slint
 msgid "Edit saved search"
 msgstr "編輯已儲存的搜尋"
-
-#: ui/dialogs/saved-search-dialog.slint
-msgid "Delete saved search?"
-msgstr "要刪除已儲存的搜尋嗎？"
-
-#: ui/dialogs/saved-search-dialog.slint
-msgid "“{}” leaves the sidebar. The mail it finds stays where it is."
-msgstr "「{}」會從側邊欄移除。它找到的郵件仍會留在原處。"
 
 #: ui/dialogs/saved-search-dialog.slint
 msgid "Search for"
@@ -11204,6 +11283,29 @@ msgstr "2 秒後"
 msgid "After 5 seconds"
 msgstr "5 秒後"
 
+#: ui/dialogs/settings-dialog.slint ui/shortcuts.slint
+msgid "Mark as read or unread"
+msgstr "標示為已讀或未讀"
+
+#: ui/dialogs/settings-dialog.slint ui/shortcuts.slint
+msgid "Star or remove star"
+msgstr "加星號或移除星號"
+
+#: ui/dialogs/settings-dialog.slint ui/shortcuts.slint
+msgid "Move to a folder"
+msgstr "移至資料夾"
+
+#: ui/dialogs/settings-dialog.slint ui/dialogs/when-dialog.slint
+msgid "Snooze"
+msgstr "延後"
+
+#: ui/dialogs/settings-dialog.slint
+#, fuzzy
+#| msgid "None"
+msgctxt "what a swipe does"
+msgid "None"
+msgstr "無"
+
 #: ui/dialogs/settings-dialog.slint
 msgctxt "message view"
 msgid "Original"
@@ -11404,7 +11506,8 @@ msgstr "Flectar Mail 會在啟動後不久檢查更新。"
 msgid ""
 "Android restricts Flectar Mail in the background, so new mail shows up only "
 "while the app is open."
-msgstr "Android 會限制 Flectar Mail 在背景執行，因此新郵件只會在應用程式開啟時顯示。"
+msgstr ""
+"Android 會限制 Flectar Mail 在背景執行，因此新郵件只會在應用程式開啟時顯示。"
 
 #: ui/dialogs/settings-dialog.slint
 msgid ""
@@ -11416,7 +11519,8 @@ msgstr "省電模式會暫停 Flectar Mail 在背景時檢查新郵件。"
 msgid ""
 "Flectar Mail checks for new mail about every 15 minutes in the background, "
 "and less often while your phone is idle."
-msgstr "Flectar Mail 在背景時大約每 15 分鐘檢查一次新郵件，手機閒置時頻率會更低。"
+msgstr ""
+"Flectar Mail 在背景時大約每 15 分鐘檢查一次新郵件，手機閒置時頻率會更低。"
 
 #: ui/dialogs/settings-dialog.slint
 msgid ""
@@ -11442,7 +11546,8 @@ msgstr "低耗電模式會暫停 Flectar Mail 在背景時檢查新郵件。"
 msgid ""
 "iOS decides how often Flectar Mail checks for new mail in the background, so "
 "notifications can arrive late."
-msgstr "iOS 會決定 Flectar Mail 在背景檢查新郵件的頻率，因此通知可能會延遲送達。"
+msgstr ""
+"iOS 會決定 Flectar Mail 在背景檢查新郵件的頻率，因此通知可能會延遲送達。"
 
 #: ui/dialogs/settings-dialog.slint
 msgid "Message appearance"
@@ -11489,7 +11594,7 @@ msgstr "介面文字大小"
 msgid "Corners"
 msgstr "圓角"
 
-#: ui/dialogs/settings-dialog.slint
+#: ui/dialogs/settings-dialog.slint ui/menu-bar.slint
 msgid "Workspace layout"
 msgstr "工作區版面配置"
 
@@ -11556,6 +11661,23 @@ msgstr "讀取回條"
 #: ui/dialogs/settings-dialog.slint
 msgid "mark read opened delay receipts"
 msgstr "標示已讀 已開啟 延遲 回條"
+
+#: ui/dialogs/settings-dialog.slint
+#, fuzzy
+#| msgid "Align left"
+msgid "Swipe left"
+msgstr "靠左對齊"
+
+#: ui/dialogs/settings-dialog.slint
+#, fuzzy
+#| msgid "Align right"
+msgid "Swipe right"
+msgstr "靠右對齊"
+
+#: ui/dialogs/settings-dialog.slint
+msgid ""
+"swipe gesture actions archive trash delete read unread star move snooze spam"
+msgstr ""
 
 #: ui/dialogs/settings-dialog.slint
 msgid "Add invitations to my calendar"
@@ -11663,7 +11785,7 @@ msgstr "系統整合"
 msgid "Keep running in the background"
 msgstr "在背景保持執行"
 
-#: ui/dialogs/settings-dialog.slint ui/shortcuts.slint
+#: ui/dialogs/settings-dialog.slint ui/menu-bar.slint ui/shortcuts.slint
 msgid "Quit Flectar Mail"
 msgstr "結束 Flectar Mail"
 
@@ -11726,6 +11848,10 @@ msgid "signature separator line dashes --"
 msgstr "簽名 分隔線 破折號 --"
 
 #: ui/dialogs/settings-dialog.slint
+msgid "sender name your name display name full name"
+msgstr ""
+
+#: ui/dialogs/settings-dialog.slint
 msgid "Connect Google Contacts"
 msgstr "連接 Google 聯絡人"
 
@@ -11759,7 +11885,8 @@ msgstr ""
 msgid ""
 "translation translate languages foreign deepl libretranslate ai model ollama "
 "lm studio always never"
-msgstr "翻譯 翻譯 語言 外文 DeepL LibreTranslate AI 模型 Ollama LM Studio 總是 永不"
+msgstr ""
+"翻譯 翻譯 語言 外文 DeepL LibreTranslate AI 模型 Ollama LM Studio 總是 永不"
 
 #: ui/dialogs/settings-dialog.slint
 msgid ""
@@ -11812,7 +11939,8 @@ msgstr ""
 msgid ""
 "services flectar base account sign in subscription paid sync devices "
 "business email custom domain mailbox"
-msgstr "服務 Flectar 基礎帳號 登入 訂閱 已付費 同步 裝置 商務電子郵件 自訂網域 信箱"
+msgstr ""
+"服務 Flectar 基礎帳號 登入 訂閱 已付費 同步 裝置 商務電子郵件 自訂網域 信箱"
 
 #: ui/dialogs/settings-dialog.slint
 msgid "about version credits contributors license flectar"
@@ -11870,7 +11998,7 @@ msgstr "通知"
 msgid "Shortcuts"
 msgstr "快速鍵"
 
-#: ui/dialogs/settings-dialog.slint
+#: ui/dialogs/settings-dialog.slint ui/views/files-view.slint
 msgid "Storage"
 msgstr "儲存空間"
 
@@ -11998,7 +12126,7 @@ msgstr "方形"
 msgid "Small"
 msgstr "小"
 
-#: ui/dialogs/settings-dialog.slint
+#: ui/dialogs/settings-dialog.slint ui/menu-bar.slint
 msgid "Minimal"
 msgstr "極簡"
 
@@ -12029,12 +12157,20 @@ msgid "Show collapsible date sections in the mail list."
 msgstr "在郵件清單中顯示可折疊的日期區段。"
 
 #: ui/dialogs/settings-dialog.slint
+msgid "What happens to a message you swipe to the left in the list."
+msgstr ""
+
+#: ui/dialogs/settings-dialog.slint
+msgid "What happens to a message you swipe to the right in the list."
+msgstr ""
+
+#: ui/dialogs/settings-dialog.slint
 msgid ""
 "Group replies with the messages they answer. Turn this off to list, open and "
 "act on each message on its own."
 msgstr ""
-"將回覆與其回覆的郵件歸為同一組。關閉此選項後，每封郵件會各自列出、開啟及操作"
-"。"
+"將回覆與其回覆的郵件歸為同一組。關閉此選項後，每封郵件會各自列出、開啟及操"
+"作。"
 
 #: ui/dialogs/settings-dialog.slint
 msgid ""
@@ -12049,8 +12185,8 @@ msgid ""
 "When an unread message you open counts as read. With a delay, messages you "
 "only pass over stay unread. Never leaves them for you to mark."
 msgstr ""
-"您開啟的未讀訊息何時算已讀。若設為延遲，只是略過的訊息會保持未讀。設為「永不"
-"」則由您自行標示。"
+"您開啟的未讀訊息何時算已讀。若設為延遲，只是略過的訊息會保持未讀。設為「永"
+"不」則由您自行標示。"
 
 #: ui/dialogs/settings-dialog.slint
 msgid ""
@@ -12100,7 +12236,8 @@ msgstr "此精簡版本不提供。"
 msgid ""
 "Includes sender icons and tracking pixels. When off, images load "
 "automatically only in mail from your allowed senders."
-msgstr "包括寄件者圖示和追蹤像素。關閉時，僅來自您允許的寄件者的郵件會自動載入圖片。"
+msgstr ""
+"包括寄件者圖示和追蹤像素。關閉時，僅來自您允許的寄件者的郵件會自動載入圖片。"
 
 #. "utm_source" is part of web addresses; it stays as it is.
 #: ui/dialogs/settings-dialog.slint
@@ -12373,8 +12510,8 @@ msgid ""
 "Remember human senders from new mail. Automated, spam, trash, and existing "
 "mail are excluded."
 msgstr ""
-"記住新郵件中由真人寄出的寄件者。自動化郵件、垃圾郵件、垃圾桶及既有郵件不列入"
-"。"
+"記住新郵件中由真人寄出的寄件者。自動化郵件、垃圾郵件、垃圾桶及既有郵件不列"
+"入。"
 
 #: ui/dialogs/settings-dialog.slint
 msgid "Use suggestions from all accounts"
@@ -12384,7 +12521,8 @@ msgstr "使用所有帳號的建議"
 msgid ""
 "Include people emailed from any connected account. Turn off to keep learned "
 "recipients account-specific."
-msgstr "包含從任何已連接帳號寄信過的對象。關閉後，學習到的收件者會依帳號分開保存。"
+msgstr ""
+"包含從任何已連接帳號寄信過的對象。關閉後，學習到的收件者會依帳號分開保存。"
 
 #: ui/dialogs/settings-dialog.slint
 msgid "Use suggestions when composing"
@@ -12394,7 +12532,8 @@ msgstr "撰寫時使用建議"
 msgid ""
 "Include learned people in recipient autocomplete. Saved and CardDAV contacts "
 "are always available."
-msgstr "在收件者自動完成中包含學習到的人員。已儲存的聯絡人與 CardDAV 聯絡人一律可用。"
+msgstr ""
+"在收件者自動完成中包含學習到的人員。已儲存的聯絡人與 CardDAV 聯絡人一律可用。"
 
 #: ui/dialogs/settings-dialog.slint
 msgid "Suggested people"
@@ -12456,8 +12595,8 @@ msgid ""
 "rules there too, before that script, so they work while Flectar Mail is "
 "closed."
 msgstr ""
-"{} 的伺服器會執行您的篩選指令碼「{}」。Flectar Mail 也可以在那裡先執行其規則"
-"，因此 Flectar Mail 關閉時仍會生效。"
+"{} 的伺服器會執行您的篩選指令碼「{}」。Flectar Mail 也可以在那裡先執行其規"
+"則，因此 Flectar Mail 關閉時仍會生效。"
 
 #: ui/dialogs/settings-dialog.slint
 msgid ""
@@ -12855,7 +12994,8 @@ msgstr "寄件備份"
 msgid ""
 "Choose who saves sent mail. Use Flectar Mail if your server does not save a "
 "copy."
-msgstr "選擇由誰儲存已寄出的郵件。如果您的伺服器不儲存備份，請使用 Flectar Mail。"
+msgstr ""
+"選擇由誰儲存已寄出的郵件。如果您的伺服器不儲存備份，請使用 Flectar Mail。"
 
 #: ui/dialogs/settings-dialog.slint
 msgid "Provider default"
@@ -12877,7 +13017,8 @@ msgstr "僅限已訂閱的資料夾"
 msgid ""
 "Show and sync only the folders you subscribed to on the server, plus Inbox "
 "and the folders mail is filed into."
-msgstr "僅顯示並同步您在伺服器上訂閱的資料夾，以及收件匣和郵件歸檔所在的資料夾。"
+msgstr ""
+"僅顯示並同步您在伺服器上訂閱的資料夾，以及收件匣和郵件歸檔所在的資料夾。"
 
 #: ui/dialogs/settings-dialog.slint ui/folder-roles.slint
 msgid "Special folders"
@@ -12917,8 +13058,8 @@ msgid ""
 "Mail removed from the server is kept only on this device. Database snapshots "
 "in Storage include it."
 msgstr ""
-"從伺服器移除的郵件僅保留在此裝置上。「儲存空間」中的資料庫快照會包含這些郵件"
-"。"
+"從伺服器移除的郵件僅保留在此裝置上。「儲存空間」中的資料庫快照會包含這些郵"
+"件。"
 
 #: ui/dialogs/settings-dialog.slint
 msgid "Which folders show in the sidebar and sync"
@@ -13083,7 +13224,8 @@ msgstr "檢視 Flectar Mail 在本機儲存的內容，並管理此裝置上的�
 msgid ""
 "Mail you imported or moved to this device. It is kept only here, so export "
 "it to keep a copy elsewhere."
-msgstr "您匯入或移至本裝置的郵件。這些郵件僅保留在此處，請匯出以在其他地方保留備份。"
+msgstr ""
+"您匯入或移至本裝置的郵件。這些郵件僅保留在此處，請匯出以在其他地方保留備份。"
 
 #: ui/dialogs/settings-dialog.slint
 msgid "One message"
@@ -13133,7 +13275,8 @@ msgstr[0] ""
 msgid ""
 "Passwords and OAuth tokens stay in the system keyring. A restored device "
 "asks you to sign in securely."
-msgstr "密碼與 OAuth 權杖會保留在系統金鑰圈中。還原後的裝置會要求您安全地登入。"
+msgstr ""
+"密碼與 OAuth 權杖會保留在系統金鑰圈中。還原後的裝置會要求您安全地登入。"
 
 #: ui/dialogs/settings-dialog.slint
 msgid "Export"
@@ -13161,7 +13304,8 @@ msgstr ""
 msgid ""
 "POP3 mail is stored only on this device. Nothing is deleted from Gmail, "
 "Outlook, or IMAP servers."
-msgstr "POP3 郵件僅儲存在此裝置上。不會從 Gmail、Outlook 或 IMAP 伺服器刪除任何內容。"
+msgstr ""
+"POP3 郵件僅儲存在此裝置上。不會從 Gmail、Outlook 或 IMAP 伺服器刪除任何內容。"
 
 #: ui/dialogs/settings-dialog.slint
 msgid "This does not delete anything from Gmail, Outlook, or your IMAP server."
@@ -13216,7 +13360,7 @@ msgid ""
 "own, leaving the main window as it is."
 msgstr "點選新郵件通知會在獨立視窗中開啟對應的會話，主視窗保持不變。"
 
-#: ui/dialogs/settings-dialog.slint
+#: ui/dialogs/settings-dialog.slint ui/menu-bar.slint
 msgid "Keyboard shortcuts"
 msgstr "鍵盤快速鍵"
 
@@ -13258,7 +13402,8 @@ msgstr "重設所有快速鍵…"
 msgid ""
 "Optional paid services from Flectar. Flectar Mail stays free and works "
 "without them."
-msgstr "Flectar 提供的選用付費服務。Flectar Mail 保持免費，不使用這些服務也能運作。"
+msgstr ""
+"Flectar 提供的選用付費服務。Flectar Mail 保持免費，不使用這些服務也能運作。"
 
 #: ui/dialogs/settings-dialog.slint
 msgid "Flectar Mail, its makers, and its community."
@@ -13449,9 +13594,7 @@ msgstr "使用獨立的 IMAP 與 SMTP 伺服器進行郵件同步與傳送。"
 
 #: ui/dialogs/settings-dialog.slint ui/views/onboarding-view.slint
 msgid "Email address or DOMAIN\\name"
-msgstr ""
-"電子郵件地址或 DOMAIN\\n"
-"ame"
+msgstr "電子郵件地址或 DOMAIN\\name"
 
 #: ui/dialogs/settings-dialog.slint ui/views/onboarding-view.slint
 msgid "Password, app password, or API token"
@@ -13473,11 +13616,6 @@ msgstr "IMAP"
 #: ui/dialogs/settings-dialog.slint ui/views/onboarding-view.slint
 msgid "POP3"
 msgstr "POP3"
-
-#. The longest label, kept whole in one row.
-#: ui/dialogs/settings-dialog.slint ui/views/onboarding-view.slint
-msgid "Exchange"
-msgstr "Exchange"
 
 #: ui/dialogs/settings-dialog.slint
 msgid "Server address · Optional"
@@ -13615,8 +13753,8 @@ msgid ""
 "This removes every account, downloaded message, calendar, contact, "
 "preference, and credential stored by Flectar Mail on this device."
 msgstr ""
-"這會移除 Flectar Mail 在此裝置上儲存的所有帳號、已下載的訊息、行事曆、聯絡人"
-"、偏好設定與認證資訊。"
+"這會移除 Flectar Mail 在此裝置上儲存的所有帳號、已下載的訊息、行事曆、聯絡"
+"人、偏好設定與認證資訊。"
 
 #: ui/dialogs/settings-dialog.slint
 msgid ""
@@ -13835,8 +13973,8 @@ msgid ""
 "Gmail can’t sign in with Google in this copy of the app. To use this account "
 "here, remove it and add it again with a Google app password."
 msgstr ""
-"此版本的應用程式無法使用 Google 登入 Gmail。若要在這裡使用此帳號，請移除帳號"
-"，再以 Google 應用程式密碼重新新增。"
+"此版本的應用程式無法使用 Google 登入 Gmail。若要在這裡使用此帳號，請移除帳"
+"號，再以 Google 應用程式密碼重新新增。"
 
 #: ui/dialogs/shortcut-editor.slint
 msgid "Remove {0}"
@@ -13896,8 +14034,8 @@ msgid ""
 "This works while you type, so it needs Command, Option or Control, or a "
 "function key such as F2."
 msgstr ""
-"此操作在您輸入時生效，因此需要 Command、Option 或 Control，或 F2 之類的功能鍵"
-"。"
+"此操作在您輸入時生效，因此需要 Command、Option 或 Control，或 F2 之類的功能"
+"鍵。"
 
 #: ui/dialogs/shortcut-editor.slint
 msgid ""
@@ -14012,7 +14150,8 @@ msgid ""
 msgid_plural ""
 "{n} messages were drafts or were waiting to be sent. They are in the folder "
 "{} and this device will not send them."
-msgstr[0] "{n} 封郵件是草稿或正在等待傳送。它位於資料夾 {} 中，且此裝置不會傳送它。"
+msgstr[0] ""
+"{n} 封郵件是草稿或正在等待傳送。它位於資料夾 {} 中，且此裝置不會傳送它。"
 
 #: ui/dialogs/store-damage-dialog.slint
 msgid ""
@@ -14117,7 +14256,8 @@ msgstr "此裝置上的其他程式正在開啟郵件資料庫，因此 Flectar 
 msgid ""
 "Starting over writes a new mail database before it replaces the damaged one, "
 "and this device has no room for it."
-msgstr "重新開始會在替換受損資料庫之前寫入新的郵件資料庫，而此裝置沒有足夠空間。"
+msgstr ""
+"重新開始會在替換受損資料庫之前寫入新的郵件資料庫，而此裝置沒有足夠空間。"
 
 #: ui/dialogs/store-damage-dialog.slint
 msgid ""
@@ -14145,7 +14285,8 @@ msgstr "某些原因阻止了修復。Flectar Mail 已保持資料庫原樣。"
 msgid ""
 "Part of the database cannot be read, and a repair would lose what is in it. "
 "Flectar Mail left the database as it is."
-msgstr "資料庫的一部分無法讀取，修復會遺失其中的內容。Flectar Mail 已保持資料庫原樣。"
+msgstr ""
+"資料庫的一部分無法讀取，修復會遺失其中的內容。Flectar Mail 已保持資料庫原樣。"
 
 #: ui/dialogs/store-damage-dialog.slint
 msgid ""
@@ -14188,7 +14329,8 @@ msgstr "您郵件伺服器上的郵件不受影響。請複製診斷資訊以聯
 msgid ""
 "Mail on your mail servers is not affected. Starting over makes a new "
 "database from what can still be read."
-msgstr "您郵件伺服器上的郵件不受影響。重新開始會根據仍可讀取的內容建立新資料庫。"
+msgstr ""
+"您郵件伺服器上的郵件不受影響。重新開始會根據仍可讀取的內容建立新資料庫。"
 
 #: ui/dialogs/store-damage-dialog.slint
 msgid "Close other apps that use Flectar Mail's data, then repair again."
@@ -14238,7 +14380,8 @@ msgstr "Flectar Mail 會在下次開啟時重新開始"
 msgid ""
 "Close Flectar Mail and open it again. It makes the new mail database before "
 "it shows your mail."
-msgstr "請關閉 Flectar Mail 並再次開啟。它會在顯示您的郵件之前建立新的郵件資料庫。"
+msgstr ""
+"請關閉 Flectar Mail 並再次開啟。它會在顯示您的郵件之前建立新的郵件資料庫。"
 
 #: ui/dialogs/store-damage-dialog.slint
 msgid ""
@@ -14274,7 +14417,8 @@ msgstr "正在修復檔案資料庫"
 msgid ""
 "Flectar Mail is rebuilding the database from everything it holds. Keep the "
 "app open until it is done."
-msgstr "Flectar Mail 正在根據其中的全部內容重建資料庫。請保持應用程式開啟，直到完成。"
+msgstr ""
+"Flectar Mail 正在根據其中的全部內容重建資料庫。請保持應用程式開啟，直到完成。"
 
 #: ui/dialogs/store-damage-dialog.slint
 msgid "No mail was lost. Search is reading the text inside attachments again."
@@ -14425,10 +14569,6 @@ msgstr "排程"
 #: ui/dialogs/when-dialog.slint
 msgid "Remind me"
 msgstr "提醒我"
-
-#: ui/dialogs/when-dialog.slint
-msgid "Snooze"
-msgstr "延後"
 
 #: ui/dialogs/when-dialog.slint
 msgid "Pick date and time"
@@ -14754,8 +14894,8 @@ msgid ""
 "server otherwise."
 msgstr ""
 "超過郵件大小限制的檔案，以及您以連結分享的檔案，會存放到雲端儲存空間，郵件中"
-"則包含這些檔案的連結。若帳號已啟用 Google Drive 或 OneDrive，郵件會使用該服務"
-"；否則會使用您的 Nextcloud 或 ownCloud 伺服器。"
+"則包含這些檔案的連結。若帳號已啟用 Google Drive 或 OneDrive，郵件會使用該服"
+"務；否則會使用您的 Nextcloud 或 ownCloud 伺服器。"
 
 #: ui/link-services.slint
 msgid "Remove {} ({})"
@@ -14916,6 +15056,180 @@ msgstr "統一垃圾桶"
 msgid "Unified Drafts"
 msgstr "統一草稿"
 
+#: ui/menu-bar.slint
+#, fuzzy
+#| msgid "Quit Flectar Mail"
+msgid "About Flectar Mail"
+msgstr "結束 Flectar Mail"
+
+#: ui/menu-bar.slint
+#, fuzzy
+#| msgid "Settings"
+msgid "Settings…"
+msgstr "設定"
+
+#: ui/menu-bar.slint
+#, fuzzy
+#| msgid "Services"
+msgctxt "submenu of the Mac's menu bar with what other apps offer"
+msgid "Services"
+msgstr "服務"
+
+#: ui/menu-bar.slint
+#, fuzzy
+#| msgid "Flectar Mail"
+msgid "Hide Flectar Mail"
+msgstr "Flectar Mail"
+
+#: ui/menu-bar.slint
+#, fuzzy
+#| msgid "Hide folders"
+msgctxt "hide the windows of every other app on a Mac"
+msgid "Hide others"
+msgstr "隱藏資料夾"
+
+#: ui/menu-bar.slint
+#, fuzzy
+#| msgid "Show mail"
+msgctxt "show the hidden windows of every app on a Mac"
+msgid "Show all"
+msgstr "顯示郵件"
+
+#: ui/menu-bar.slint
+#, fuzzy
+#| msgctxt "kind of file"
+#| msgid "File"
+msgctxt "menu in a Mac's menu bar"
+msgid "File"
+msgstr "檔案"
+
+#: ui/menu-bar.slint ui/views/mail-list-pane.slint
+msgid "Open in new window"
+msgstr "在新視窗中開啟"
+
+#: ui/menu-bar.slint
+#, fuzzy
+#| msgid "Close find"
+msgid "Close window"
+msgstr "關閉尋找"
+
+#: ui/menu-bar.slint
+msgid "Print…"
+msgstr ""
+
+#: ui/menu-bar.slint
+#, fuzzy
+#| msgid "Edit"
+msgctxt "menu in a Mac's menu bar"
+msgid "Edit"
+msgstr "編輯"
+
+#: ui/menu-bar.slint ui/shortcuts.slint ui/views/mail-reading-pane.slint
+msgid "Find in message"
+msgstr "在訊息中尋找"
+
+#: ui/menu-bar.slint ui/shortcuts.slint ui/views/mail-list-pane.slint
+msgid "Search mail"
+msgstr "搜尋郵件"
+
+#: ui/menu-bar.slint
+#, fuzzy
+#| msgctxt "text size"
+#| msgid "Normal"
+msgctxt "menu in a Mac's menu bar"
+msgid "Format"
+msgstr "標準"
+
+#: ui/menu-bar.slint
+msgctxt "menu in a Mac's menu bar"
+msgid "View"
+msgstr ""
+
+#: ui/menu-bar.slint
+#, fuzzy
+#| msgid "Hide folder"
+msgid "Hide sidebar"
+msgstr "隱藏資料夾"
+
+#: ui/menu-bar.slint
+#, fuzzy
+#| msgid "Show in sidebar"
+msgid "Show sidebar"
+msgstr "在側邊欄中顯示"
+
+#: ui/menu-bar.slint
+#, fuzzy
+#| msgid "Text size"
+msgid "Actual size"
+msgstr "文字大小"
+
+#: ui/menu-bar.slint
+msgid "Enter full screen"
+msgstr ""
+
+#: ui/menu-bar.slint
+#, fuzzy
+#| msgid "Mail"
+msgctxt "menu in a Mac's menu bar"
+msgid "Mailbox"
+msgstr "郵件"
+
+#: ui/menu-bar.slint
+#, fuzzy
+#| msgid "Messages"
+msgctxt "menu in a Mac's menu bar"
+msgid "Message"
+msgstr "訊息"
+
+#: ui/menu-bar.slint ui/views/mail-list-pane.slint
+#: ui/views/mail-reading-pane.slint
+msgid "Forward as attachment"
+msgstr "以附件轉寄"
+
+#: ui/menu-bar.slint ui/views/mail-list-pane.slint
+#: ui/views/mail-reading-pane.slint
+msgid "Copy to…"
+msgstr "複製到…"
+
+#: ui/menu-bar.slint ui/views/mail-reading-pane.slint
+msgid "Show message source"
+msgstr "顯示訊息原始碼"
+
+#: ui/menu-bar.slint
+#, fuzzy
+#| msgid "Copied the message source"
+msgid "Hide message source"
+msgstr "已複製訊息原始碼"
+
+#: ui/menu-bar.slint
+msgctxt "menu in a Mac's menu bar"
+msgid "Window"
+msgstr ""
+
+#: ui/menu-bar.slint
+#, fuzzy
+#| msgid "Zoom in"
+msgctxt "make a Mac's window as large as its content needs"
+msgid "Zoom"
+msgstr "放大"
+
+#: ui/menu-bar.slint ui/shortcuts.slint
+msgid "Previous tab"
+msgstr "上一個分頁"
+
+#: ui/menu-bar.slint ui/shortcuts.slint
+msgid "Next tab"
+msgstr "下一個分頁"
+
+#: ui/menu-bar.slint
+msgid "Bring all to front"
+msgstr ""
+
+#: ui/menu-bar.slint
+msgctxt "menu in a Mac's menu bar"
+msgid "Help"
+msgstr ""
+
 #: ui/network.slint
 msgid "Kind of proxy"
 msgstr "代理伺服器類型"
@@ -15066,7 +15380,8 @@ msgstr "不使用代理伺服器的對象"
 msgid ""
 "Separate names and addresses with commas. A name covers its subdomains. "
 "Servers on this computer never use the proxy."
-msgstr "名稱與地址以逗號分隔。名稱涵蓋其子網域。此電腦上的伺服器永不使用代理伺服器。"
+msgstr ""
+"名稱與地址以逗號分隔。名稱涵蓋其子網域。此電腦上的伺服器永不使用代理伺服器。"
 
 #: ui/network.slint
 msgid ""
@@ -15143,11 +15458,11 @@ msgid ""
 "only for this server. Flectar Mail switches back to current encryption by "
 "itself once the server supports it."
 msgstr ""
-"此伺服器不支援 Flectar Mail 通常要求的加密方式。它提供一種較舊的 DHE 金鑰交換"
-"，現行標準已不再允許，因為用戶端通常無法檢查其參數。Flectar Mail 已提前檢查了"
-"此伺服器的參數。您的郵件和密碼仍會保持加密，即使有人日後取得伺服器的私鑰也一"
-"樣，但該連線缺少現行加密的部分保護。僅為此伺服器允許此方式。一旦伺服器支援，"
-"Flectar Mail 會自動切換回現行加密。"
+"此伺服器不支援 Flectar Mail 通常要求的加密方式。它提供一種較舊的 DHE 金鑰交"
+"換，現行標準已不再允許，因為用戶端通常無法檢查其參數。Flectar Mail 已提前檢查"
+"了此伺服器的參數。您的郵件和密碼仍會保持加密，即使有人日後取得伺服器的私鑰也"
+"一樣，但該連線缺少現行加密的部分保護。僅為此伺服器允許此方式。一旦伺服器支"
+"援，Flectar Mail 會自動切換回現行加密。"
 
 #: ui/older-encryption.slint
 msgid "Allow for this server"
@@ -15254,7 +15569,8 @@ msgstr[0] "要將這 {n} 項新增到允許的寄件者中？"
 msgid ""
 "Allowed senders apply across all your accounts, and a domain allows every "
 "address there."
-msgstr "允許的寄件者適用於您的所有帳號，而允許某個網域即允許該網域下的所有地址。"
+msgstr ""
+"允許的寄件者適用於您的所有帳號，而允許某個網域即允許該網域下的所有地址。"
 
 #: ui/remote-images.slint ui/shared-mailboxes.slint
 msgid "Add"
@@ -15304,6 +15620,12 @@ msgid "Remove all…"
 msgstr "全部移除…"
 
 #: ui/shared-mailboxes.slint
+#, fuzzy
+#| msgid "Email address or DOMAIN\\name"
+msgid "Email address or name"
+msgstr "電子郵件地址或 DOMAIN\\name"
+
+#: ui/shared-mailboxes.slint
 msgid ""
 "Open a mailbox your organization shares with you, such as a team's address. "
 "It signs in with this account."
@@ -15318,9 +15640,14 @@ msgstr ""
 "最多可能需要一小時才會生效。"
 
 #: ui/shared-mailboxes.slint
+#, fuzzy
+#| msgid ""
+#| "Type the address your server shares the mailbox under, such as a team's. "
+#| "The server must let this account change it and send from it."
 msgid ""
-"Type the address your server shares the mailbox under, such as a team's. The "
-"server must let this account change it and send from it."
+"Type the address or name your server shares the mailbox under, such as a "
+"team's. The server decides what you can change in it and whether you can "
+"send from it."
 msgstr ""
 "請輸入伺服器共用信箱所用的地址，例如團隊信箱地址。伺服器必須允許此帳號變更該"
 "信箱並從中傳送郵件。"
@@ -15332,22 +15659,6 @@ msgstr "正在新增…"
 #: ui/shortcuts.slint
 msgid "Compose a new message"
 msgstr "撰寫新訊息"
-
-#: ui/shortcuts.slint ui/views/mail-list-pane.slint
-msgid "Search mail"
-msgstr "搜尋郵件"
-
-#: ui/shortcuts.slint
-msgid "Mark as read or unread"
-msgstr "標示為已讀或未讀"
-
-#: ui/shortcuts.slint
-msgid "Star or remove star"
-msgstr "加星號或移除星號"
-
-#: ui/shortcuts.slint
-msgid "Move to a folder"
-msgstr "移至資料夾"
 
 #: ui/shortcuts.slint
 msgid "Copy to a folder"
@@ -15393,10 +15704,6 @@ msgstr "選取訊息"
 msgid "Switch between list and message"
 msgstr "在清單與訊息之間切換"
 
-#: ui/shortcuts.slint ui/views/mail-reading-pane.slint
-msgid "Find in message"
-msgstr "在訊息中尋找"
-
 #: ui/shortcuts.slint
 msgid "Reset zoom"
 msgstr "重設縮放"
@@ -15404,14 +15711,6 @@ msgstr "重設縮放"
 #: ui/shortcuts.slint ui/views/mail-reading-pane.slint
 msgid "Caret browsing"
 msgstr "游標瀏覽"
-
-#: ui/shortcuts.slint
-msgid "Next tab"
-msgstr "下一個分頁"
-
-#: ui/shortcuts.slint
-msgid "Previous tab"
-msgstr "上一個分頁"
 
 #: ui/translation.slint
 msgid "Choose a translation service in Settings to translate messages."
@@ -15522,9 +15821,9 @@ msgid ""
 "a paid key, DeepL keeps the text only as long as it needs to translate it "
 "and doesn't use it to improve its services."
 msgstr ""
-"DeepL 會使用您的 API 金鑰進行翻譯。使用免費金鑰時，DeepL 的條款允許其保留文字"
-"，且不允許個人資料（郵件通常含有個人資料）。使用付費金鑰時，DeepL 僅在翻譯所"
-"需期間保留文字，且不會用於改善其服務。"
+"DeepL 會使用您的 API 金鑰進行翻譯。使用免費金鑰時，DeepL 的條款允許其保留文"
+"字，且不允許個人資料（郵件通常含有個人資料）。使用付費金鑰時，DeepL 僅在翻譯"
+"所需期間保留文字，且不會用於改善其服務。"
 
 #: ui/translation.slint
 msgid ""
@@ -15995,6 +16294,12 @@ msgid "Clear displayed activity"
 msgstr "清除顯示的活動"
 
 #: ui/views/files-view.slint
+msgid ""
+"This permanently deletes “{}” and all of its contents from storage. This "
+"cannot be undone."
+msgstr "這會從儲存空間永久刪除「{}」及其所有內容。此操作無法復原。"
+
+#: ui/views/files-view.slint
 msgid "Share file or folder"
 msgstr "分享檔案或資料夾"
 
@@ -16015,16 +16320,16 @@ msgid "Manage file"
 msgstr "管理檔案"
 
 #: ui/views/files-view.slint
+msgid "Kind"
+msgstr "類型"
+
+#: ui/views/files-view.slint
 msgid "Files and folders"
 msgstr "檔案與資料夾"
 
 #: ui/views/files-view.slint
 msgid "Size"
 msgstr "大小"
-
-#: ui/views/files-view.slint
-msgid "Kind"
-msgstr "類型"
 
 #: ui/views/files-view.slint
 msgid "Descending order"
@@ -16085,12 +16390,6 @@ msgstr "鎖定…"
 #: ui/views/files-view.slint
 msgid "Renew lock for 5 minutes"
 msgstr "將鎖定續期 5 分鐘"
-
-#: ui/views/files-view.slint
-msgid ""
-"This permanently deletes “{}” and all of its contents from storage. This "
-"cannot be undone."
-msgstr "這會從儲存空間永久刪除「{}」及其所有內容。此操作無法復原。"
 
 #: ui/views/files-view.slint
 msgid ""
@@ -16389,32 +16688,6 @@ msgstr "在新分頁中開啟"
 msgid "Open in new tab"
 msgstr "在新分頁中開啟"
 
-#: ui/views/mail-list-pane.slint ui/views/mail-reading-pane.slint
-msgid "Move to…"
-msgstr "移至…"
-
-#: ui/views/mail-list-pane.slint ui/views/mail-reading-pane.slint
-msgid "Copy to…"
-msgstr "複製到…"
-
-#: ui/views/mail-list-pane.slint ui/views/mail-reading-pane.slint
-msgid "Forward as attachment"
-msgstr "以附件轉寄"
-
-#. A row's snooze also takes the loaded rows checked with it.
-#: ui/views/mail-list-pane.slint ui/views/mail-reading-pane.slint
-msgid "Unsnooze"
-msgstr "取消延後"
-
-#. A row's snooze also takes the loaded rows checked with it.
-#: ui/views/mail-list-pane.slint ui/views/mail-reading-pane.slint
-msgid "Snooze…"
-msgstr "延後…"
-
-#: ui/views/mail-list-pane.slint ui/views/mail-reading-pane.slint
-msgid "Remove star"
-msgstr "移除星號"
-
 #. Read out first for an unread message, as its dot comes first in the row.
 #: ui/views/mail-list-pane.slint
 msgctxt "state of one message"
@@ -16453,10 +16726,6 @@ msgstr "帳號：{}"
 msgid "No reply"
 msgstr "未回覆"
 
-#: ui/views/mail-list-pane.slint ui/views/mail-reading-pane.slint
-msgid "Delete permanently…"
-msgstr "永久刪除…"
-
 #: ui/views/mail-list-pane.slint
 msgid "Deselect {}"
 msgstr "取消選取 {}"
@@ -16476,10 +16745,6 @@ msgstr "請嘗試其他資料夾或搜尋字詞。"
 #: ui/views/mail-list-pane.slint
 msgid "No mail on this device matches."
 msgstr "此裝置上沒有符合的郵件。"
-
-#: ui/views/mail-list-pane.slint
-msgid "Open in new window"
-msgstr "在新視窗中開啟"
 
 #: ui/views/mail-reading-pane.slint
 msgid "Rendering message…"
@@ -16603,10 +16868,6 @@ msgstr "顯示呈現後的訊息"
 #: ui/views/mail-reading-pane.slint
 msgid "Show HTML source"
 msgstr "顯示 HTML 原始碼"
-
-#: ui/views/mail-reading-pane.slint
-msgid "Show message source"
-msgstr "顯示訊息原始碼"
 
 #: ui/views/mail-reading-pane.slint
 msgid "Show formatted message"
@@ -16937,7 +17198,8 @@ msgstr "連結 Gmail"
 msgid ""
 "Use an app password created in your Google Account. Keep your regular Google "
 "password private."
-msgstr "使用在您的 Google 帳號中建立的應用程式密碼。請勿洩露您常用的 Google 密碼。"
+msgstr ""
+"使用在您的 Google 帳號中建立的應用程式密碼。請勿洩露您常用的 Google 密碼。"
 
 #: ui/views/onboarding-view.slint
 msgid "Connect using JMAP for mail sync and sending."
@@ -16984,3 +17246,31 @@ msgstr "留空即可從您的電子郵件網域透過自動探索尋找。"
 #: ui/window-chrome.slint
 msgid "Restore"
 msgstr "還原"
+
+#~ msgid "Bold · Ctrl+B"
+#~ msgstr "粗體 · Ctrl+B"
+
+#~ msgid "Italic · Ctrl+I"
+#~ msgstr "斜體 · Ctrl+I"
+
+#~ msgid "Underline · Ctrl+U"
+#~ msgstr "底線 · Ctrl+U"
+
+#~ msgid "Remove formatting · Ctrl+\\"
+#~ msgstr "移除格式 · Ctrl+\\"
+
+#~ msgid "Undo · Ctrl+Z"
+#~ msgstr "復原 · Ctrl+Z"
+
+#~ msgid "Redo · Ctrl+Shift+Z"
+#~ msgstr "重做 · Ctrl+Shift+Z"
+
+#~ msgid "Blocking…"
+#~ msgstr "正在封鎖…"
+
+#~ msgid ""
+#~ "The server shares {} with this account but doesn't let it send from that "
+#~ "mailbox. Ask the server's administrator to allow sending from it."
+#~ msgstr ""
+#~ "伺服器已將 {} 共用給此帳號，但不允許此帳號從該信箱傳送郵件。請聯絡伺服器管"
+#~ "理員，允許從此信箱傳送郵件。"

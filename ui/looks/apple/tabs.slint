@@ -4,14 +4,17 @@ import { Glass } from "glass.slint";
 
 // The slot around the tabs of the tab strip in the Apple-style look
 // (docs/design-system.md, Looks): the track of a Mac's tab bar, a gray capsule
-// the tabs stand in. It is 2 px taller than a tab's pill on each side, 28 px,
-// as macOS 26 draws it. The active tab is a pill inside it (active-tab.slint),
-// and the pointer's fill on another tab is one too.
+// with a hairline around it, which the tabs stand in. It is 2 px taller than a
+// tab's pill on each side, 28 px, as macOS 27 draws it. The active tab is a
+// pill inside it (active-tab.slint), and the pointer's fill on another tab is
+// one too.
 export component TabsSlot inherits Rectangle {
     Rectangle {
         y: (parent.height - self.height) / 2;
         height: TabStripMetrics.hover-height + 4px;
         border-radius: self.height / 2;
+        border-width: 1px;
+        border-color: Apple.tab-track-edge;
         background: Apple.tab-track;
     }
 

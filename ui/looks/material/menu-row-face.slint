@@ -1,0 +1,76 @@
+import { M3 } from "m3.slint";
+import { Ripple } from "ripple.slint";
+import { MenuMetrics } from "tokens.slint";
+
+// A row of a menu in the Material look (docs/design-system.md, Looks):
+// Material 3's menu item, with the extra small corners of
+// SegmentedMenuTokens.ItemShape, or the medium ones where the row ends its
+// group and where its entry is checked. A checked entry stands on the
+// tertiary container. The state layer and the ripple are on-surface's. The
+// menu puts the row's content in, and says whether the row is the first or
+// the last of its group. On a phone the row is taller than the item drawn in
+// it, by the room a finger needs.
+export component MenuRowFace inherits Rectangle {
+    // The menu points at the row, by pointer or by key.
+    in property <bool> highlighted;
+    // The entry has its check.
+    in property <bool> checked;
+    in property <bool> pressed;
+    // Where the pointer last went down.
+    in property <length> press-x;
+    in property <length> press-y;
+    in property <bool> first;
+    in property <bool> last;
+
+    private property <color> ground: root.checked ? M3.tertiary-container : M3.surface-container-low;
+    private property <color> ink: root.checked ? M3.on-tertiary-container : M3.on-surface;
+
+    Rectangle {
+        height: MenuMetrics.row-height;
+        border-top-left-radius: root.checked || root.first ? M3.corner-medium : M3.corner-extra-small;
+        border-top-right-radius: self.border-top-left-radius;
+        border-bottom-left-radius: root.checked || root.last ? M3.corner-medium : M3.corner-extra-small;
+        border-bottom-right-radius: self.border-bottom-left-radius;
+        background: root.highlighted ? root.ground.mix(root.ink, 0.92)
+            : root.checked ? root.ground : transparent;
+
+        Ripple {
+            width: parent.width;
+            height: parent.height;
+            border-radius: M3.corner-extra-small;
+            ink: root.ink;
+            pressed: root.pressed;
+            press-x: root.press-x;
+            press-y: root.press-y - parent.y;
+        }
+    }
+
+    @children
+}
+
+// The gap between two groups of a menu's entries. Each group is a container
+// of its own with small corners, SegmentedMenuTokens.SegmentedGap apart. The
+// menu is one surface here, which casts one shadow, and this is what shows
+// between two of its groups: a strip of the page in the menu's shadow, with
+// the corners of both groups at its ends.
+export component MenuLine inherits Path {
+    private property <float> w: self.width / 1px;
+    private property <float> r: M3.corner-small / 1px;
+    private property <float> gap: 2;
+
+    height: 2 * M3.corner-small + 2px;
+    viewbox-width: root.w;
+    viewbox-height: root.height / 1px;
+    fill: M3.dark ? M3.surface-container-lowest : M3.surface-dim;
+    accessible-role: none;
+
+    MoveTo { x: 0; y: 0; }
+    ArcTo { x: root.r; y: root.r; radius-x: root.r; radius-y: root.r; sweep: false; }
+    LineTo { x: root.w - root.r; y: root.r; }
+    ArcTo { x: root.w; y: 0; radius-x: root.r; radius-y: root.r; sweep: false; }
+    LineTo { x: root.w; y: 2 * root.r + root.gap; }
+    ArcTo { x: root.w - root.r; y: root.r + root.gap; radius-x: root.r; radius-y: root.r; sweep: false; }
+    LineTo { x: root.r; y: root.r + root.gap; }
+    ArcTo { x: 0; y: 2 * root.r + root.gap; radius-x: root.r; radius-y: root.r; sweep: false; }
+    Close { }
+}

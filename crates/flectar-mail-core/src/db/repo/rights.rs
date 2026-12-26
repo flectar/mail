@@ -123,10 +123,10 @@ fn limit_rows<T>(
     }
     let ids = limited.iter().map(|(_, id, _)| *id).collect::<Vec<_>>();
     // Mail thrown away leaves every folder it is in, and archived mail the
-    // Inbox or Drafts. Which folder a move takes it out of depends on the list
-    // it is shown in, so there any that lets it go will do. Unread mail is
-    // what gets marked read. Mail in no folder yet, such as a new draft, has
-    // nothing to limit it.
+    // Inbox or Drafts, or where it is in neither, the folder it is in. Which
+    // folder a move takes it out of depends on the list it is shown in, so
+    // there any that lets it go will do. Unread mail is what gets marked read.
+    // Mail in no folder yet, such as a new draft, has nothing to limit it.
     let folders = conn
         .prepare_cached(&format!(
             "WITH filed(item, message, is_read, goes, role, mark_read, set_keywords) AS (

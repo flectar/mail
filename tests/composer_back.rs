@@ -9,9 +9,12 @@ use slint::platform::{
     software_renderer::{MinimalSoftwareWindow, RepaintBufferType},
 };
 use slint::{ComponentHandle, ModelRc, VecModel};
+use std::cell::RefCell;
 use std::ops::ControlFlow;
 use std::rc::Rc;
 
+#[path = "../src/keyboard_keys.rs"]
+mod keyboard_keys;
 #[path = "../src/recipient_chips.rs"]
 #[allow(dead_code)]
 mod recipient_chips;
@@ -26,8 +29,11 @@ slint::slint! {
     import { ComposeContact, EmailTemplateRow, RecipientChip, RecipientChips } from "../ui/models.slint";
     import { AccountMailPreferences } from "../ui/components/account-mail-preferences.slint";
     import { InstalledFonts } from "../ui/components/font-picker.slint";
+    export { KeyChord, KeyboardKeys } from "../ui/components/kbd.slint";
     export { MotionSettings } from "../ui/design-system.slint";
     export { AccountMailPreferences, InstalledFonts, RecipientChip, RecipientChips }
+    export { TemplateForm } from "../ui/template-form.slint";
+    export { UnsavedChanges, UnsavedForm } from "../ui/unsaved-changes.slint";
 
     // The composer as a phone shows it, and the app's Back.
     export component BackComposer inherits Window {
@@ -43,8 +49,16 @@ slint::slint! {
         out property <string> send-check-answer;
         in-out property <bool> translate-open;
         out property <int> closings;
+        in property <int> openings;
+        in property <string> mode: "new";
+        in property <bool> signature-edited;
+        in property <int> discard-asks;
 
         composer := EmailComposer {
+            openings: root.openings;
+            mode: root.mode;
+            signature-edited: root.signature-edited;
+            discard-asks: root.discard-asks;
             width: parent.width;
             height: parent.height;
             open: true;
@@ -84,6 +98,7 @@ fn composer() -> (BackComposer, impl Fn()) {
     let ui = BackComposer::new().unwrap();
     ui.window().set_size(slint::PhysicalSize::new(400, 760));
     ui.global::<MotionSettings>().set_enabled(false);
+    ui.global::<KeyboardKeys>().on_chord(keyboard_keys::chord);
     // The chips' Rust side is the app's own, so To splits as sending does.
     recipient_chips::install(&ui.global::<RecipientChips>());
     ui.show().unwrap();
@@ -303,6 +318,23 @@ fn back_on_the_question_keeps_the_message() {
     assert_eq!(ui.get_to(), "ann@example.com");
 }
 
+/// An email link saves the message that is open and puts another one in its
+/// place, with `open` true all along.
+#[test]
+fn a_question_goes_with_the_message_it_is_about() {
+    let (ui, draw) = composer();
+    ui.set_to("ann@example.com".into());
+    draw();
+    ui.invoke_back();
+    draw();
+    assert!(shown(&ui, ASKED).is_some());
+
+    ui.set_openings(1);
+    draw();
+    assert!(shown(&ui, ASKED).is_none());
+    assert_eq!(ui.get_closings(), 0, "the new message stays");
+}
+
 /// Back closes the link editor and leaves the message as it was.
 #[test]
 fn back_closes_the_link_editor() {
@@ -372,6 +404,66 @@ fn back_steps_out_of_the_templates_one_step_at_a_time() {
     ui.invoke_back();
     draw();
     assert_eq!(ui.get_closings(), 1, "and then the empty message");
+}
+
+/// A template with something written asks before Back closes it, and one
+/// left as it opened doesn't.
+#[test]
+fn a_changed_template_asks_before_it_closes() {
+    const ASKED: &str = "Discard changes to this template?";
+    let (ui, draw) = composer();
+    scroll_toolbar(&ui, &draw);
+    tap_label(&ui, &draw, "Insert");
+    choose_in_menu(&ui, &draw, "Email template…");
+    tap_label(&ui, &draw, "New template");
+    ui.global::<TemplateForm>().set_name("Thanks".into());
+
+    ui.invoke_back();
+    draw();
+    assert!(shown(&ui, ASKED).is_some());
+    ui.invoke_back();
+    draw();
+    assert!(shown(&ui, ASKED).is_none(), "Back keeps the template");
+    assert_eq!(ui.global::<TemplateForm>().get_name(), "Thanks");
+
+    tap_label(&ui, &draw, "Cancel");
+    assert!(shown(&ui, ASKED).is_some());
+    tap_label(&ui, &draw, "Discard changes");
+    assert!(shown(&ui, "New email template").is_none());
+    assert!(shown(&ui, "New template").is_some(), "the list is back");
+    assert_eq!(ui.get_closings(), 0);
+}
+
+/// The app asks about a signature with changes before it ends, and hears the
+/// answer.
+#[test]
+fn a_signature_answers_the_app_that_ends() {
+    const ASKED: &str = "Discard changes to this signature?";
+    let (ui, draw) = composer();
+    let answers = Rc::new(RefCell::new(Vec::new()));
+    let log = answers.clone();
+    ui.global::<UnsavedChanges>()
+        .on_answered(move |form, discarded| log.borrow_mut().push((form, discarded)));
+    ui.set_mode("signature".into());
+    ui.set_signature_edited(true);
+    draw();
+    for ask in 1..=2 {
+        ui.set_discard_asks(ask);
+        draw();
+        draw();
+        assert!(shown(&ui, ASKED).is_some());
+        assert!(answers.borrow().is_empty());
+        tap_label(
+            &ui,
+            &draw,
+            ["Keep editing", "Discard changes"][ask as usize - 1],
+        );
+        assert_eq!(
+            answers.borrow_mut().pop(),
+            Some((UnsavedForm::Signature, ask == 2))
+        );
+        assert_eq!(ui.get_closings(), ask - 1);
+    }
 }
 
 /// Back answers the check before sending as its Cancel does.

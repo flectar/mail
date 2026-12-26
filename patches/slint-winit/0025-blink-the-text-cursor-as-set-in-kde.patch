@@ -1,0 +1,101 @@
+diff --git a/crates/i-slint-backend-winit/kde_settings.rs b/crates/i-slint-backend-winit/kde_settings.rs
+new file mode 100644
+index 000000000..276d7b7ba
+--- /dev/null
++++ b/crates/i-slint-backend-winit/kde_settings.rs
+@@ -0,0 +1,17 @@
++// Copyright © SixtyFPS GmbH <info@slint.dev>
++// SPDX-License-Identifier: GPL-3.0-only OR LicenseRef-Slint-Royalty-free-2.0 OR LicenseRef-Slint-Software-3.0
++
++//! What the entries in the `[KDE]` group of `kdeglobals` mean, as KDE's own platform theme reads
++//! them (`khintssettings.cpp` in plasma-integration). The settings portal hands them out as text.
++
++use std::time::Duration;
++
++/// The blink period of the text cursor from `CursorBlinkRate`: a whole cycle in milliseconds.
++/// Zero, for a cursor that stays still, when it is 0 or less.
++pub fn cursor_blink_time(entry: &str) -> Option<Duration> {
++    let ms = entry.trim().parse::<i32>().ok()?;
++    if ms <= 0 {
++        return Some(Duration::ZERO);
++    }
++    Some(Duration::from_millis(ms.clamp(200, 2000) as u64))
++}
+diff --git a/crates/i-slint-backend-winit/lib.rs b/crates/i-slint-backend-winit/lib.rs
+index 3465860b4..860cdc588 100644
+--- a/crates/i-slint-backend-winit/lib.rs
++++ b/crates/i-slint-backend-winit/lib.rs
+@@ -39,6 +39,8 @@ pub(crate) mod event_loop;
+ mod frame_throttle;
+ #[cfg(target_os = "ios")]
+ mod ios;
++#[cfg(xdg_desktop_settings)]
++mod kde_settings;
+ #[cfg(target_os = "macos")]
+ mod macos;
+ #[cfg(target_os = "macos")]
+diff --git a/crates/i-slint-backend-winit/xdg_desktop_settings.rs b/crates/i-slint-backend-winit/xdg_desktop_settings.rs
+index 522010cdb..322129b0d 100644
+--- a/crates/i-slint-backend-winit/xdg_desktop_settings.rs
++++ b/crates/i-slint-backend-winit/xdg_desktop_settings.rs
+@@ -23,6 +23,9 @@ pub(crate) struct DesktopSettings {
+     cursor_blink_enabled: Cell<bool>,
+     /// The cursor blink period, used when blinking is enabled.
+     cursor_blink_time: Cell<Duration>,
++    /// KDE's blink period, zero when blinking is disabled. Only KDE's portal has it, and only when
++    /// the user changed it, so it goes before the two above, which another portal may answer.
++    kde_cursor_blink_time: Cell<Option<Duration>>,
+     pub(crate) click_interval: Cell<Duration>,
+     /// True while the appearance query is in flight; the backend holds the first
+     /// windows in `inactive_windows` until it clears, to avoid a default flash.
+@@ -34,6 +37,7 @@ impl DesktopSettings {
+         Self {
+             cursor_blink_enabled: Cell::new(true),
+             cursor_blink_time: Cell::new(crate::DEFAULT_CURSOR_FLASH_CYCLE),
++            kde_cursor_blink_time: Cell::new(None),
+             click_interval: Cell::new(i_slint_core::input::DEFAULT_CLICK_INTERVAL),
+             appearance_pending: Cell::new(false),
+         }
+@@ -41,7 +45,13 @@ impl DesktopSettings {
+ 
+     /// The cursor blink period, or zero when blinking is disabled.
+     pub(crate) fn cursor_flash_cycle(&self) -> Duration {
+-        if self.cursor_blink_enabled.get() { self.cursor_blink_time.get() } else { Duration::ZERO }
++        self.kde_cursor_blink_time.get().unwrap_or_else(|| {
++            if self.cursor_blink_enabled.get() {
++                self.cursor_blink_time.get()
++            } else {
++                Duration::ZERO
++            }
++        })
+     }
+ 
+     /// Whether the first windows must still wait for the appearance query.
+@@ -97,6 +107,11 @@ static SETTINGS: &[SettingDescriptor] = &[
+         key: "DoubleClickInterval",
+         apply: apply_click_interval,
+     },
++    SettingDescriptor {
++        namespace: KDE_GLOBALS,
++        key: "CursorBlinkRate",
++        apply: apply_kde_cursor_blink_rate,
++    },
+ ];
+ 
+ /// Parses the trailing point size from a GNOME font description such as
+@@ -186,6 +201,15 @@ fn apply_cursor_blink_time_value(value: zbus::zvariant::OwnedValue, cx: &Setting
+     }
+ }
+ 
++fn apply_kde_cursor_blink_rate(value: zbus::zvariant::OwnedValue, cx: &SettingsContext) {
++    if let Ok(entry) = value.downcast_ref::<&str>()
++        && let Some(time) = crate::kde_settings::cursor_blink_time(entry)
++        && let Some(shared) = cx.shared.upgrade()
++    {
++        shared.desktop_settings.kde_cursor_blink_time.set(Some(time));
++    }
++}
++
+ fn apply_click_interval(value: zbus::zvariant::OwnedValue, cx: &SettingsContext) {
+     if let Some(interval) = positive_millis(&value)
+         && let Some(shared) = cx.shared.upgrade()

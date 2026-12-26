@@ -220,6 +220,10 @@ pub struct Source {
     pub microsoft: bool,
     /// Its calendar's server has it, so its reminders are the ones there.
     pub on_server: bool,
+    /// It is in a shared mailbox's calendar on a JMAP server. A team's
+    /// members share its reminders, and whoever dismisses or snoozes one
+    /// does so for themselves, whatever the server's copy says.
+    pub shared: bool,
     /// The reminders chosen for it here, in minutes before it starts, while
     /// its calendar's server doesn't have them, or for good when it is on no
     /// server.
@@ -235,7 +239,10 @@ pub fn sources(conn: &Connection, event_ids: &[i64]) -> Result<HashMap<i64, Sour
                         JOIN calendar_connections k ON k.id = c.connection_id
                         WHERE c.id = e.calendar_id AND k.kind = 'microsoft'),
                 e.calendar_id IS NOT NULL AND e.caldav_href IS NOT NULL,
-                e.chosen_reminders
+                e.chosen_reminders,
+                EXISTS (SELECT 1 FROM calendars c
+                        JOIN calendar_connections k ON k.id = c.connection_id
+                        WHERE c.id = e.calendar_id AND k.kind = 'jmap' AND c.shared_in = 1)
          FROM calendar_events e
          WHERE e.id IN (SELECT value FROM json_each(?1))",
     )?;
@@ -249,6 +256,7 @@ pub fn sources(conn: &Connection, event_ids: &[i64]) -> Result<HashMap<i64, Sour
                     instance_minutes: HashMap::new(),
                     microsoft: row.get(3)?,
                     on_server: row.get(4)?,
+                    shared: row.get(6)?,
                     chosen: minutes_column(row.get(5)?),
                 },
             ))

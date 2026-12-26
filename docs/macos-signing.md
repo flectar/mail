@@ -1,19 +1,23 @@
 # macOS signing and notarization
 
-Release builds of the macOS app are signed with Flectar's Developer ID and
-notarized by Apple once the credentials below are in GitHub. Until then, the
-app keeps the ad-hoc signature that `scripts/package-macos.sh` gives it, and so
-do forks and runs dispatched on other branches, which can't see the
-credentials. Pull requests and nightly runs build no macOS app. The release
-notes say which signing shipped.
+From 0.1.0-beta.2 on, release builds of the macOS app are signed with Flectar's
+Developer ID and notarized by Apple. Forks and runs dispatched on other
+branches can't see the credentials below, so their app keeps the ad-hoc
+signature that `scripts/package-macos.sh` gives it. Pull requests build no macOS
+app, and of the nightly runs only Sunday's does, without signing it.
 
 ## How a release is signed
 
-The `macos` job in `.github/workflows/native-platforms.yml` builds the app and
-packages it with an ad-hoc signature, as before. It then signs that app again
-with a throwaway self-signed identity, using the same scripts as a release, so
-every packaging run checks the signing path. Apple rejects such an identity, so
-only notarization and the Gatekeeper checks are left out there.
+In `.github/workflows/native-platforms.yml`, the `macos-build` jobs build the
+app for Apple silicon and for Intel, both on Intel Macs. The `macos` job
+packages each with an ad-hoc signature, on an Intel Mac too. It then signs that
+app again with a throwaway self-signed identity, using the same scripts as a
+release, so every packaging run checks the signing path. Apple rejects such an
+identity, so only notarization and the Gatekeeper checks are left out there.
+The job runs the Intel app before and after that. It can't run the Apple
+silicon app, so nothing has run that one when the signing asks for its
+approval: `macos-release-check` is its first test, before anything is
+published. Waiting for an Apple silicon Mac here would hold up the approval.
 
 The `macos-release` job runs for release tags and for runs dispatched on
 `main` with macOS included. It uses the `macos-release` environment, which
@@ -29,8 +33,9 @@ dependency. For each architecture, `scripts/sign-macos-release.sh`:
    every nested code item first, deepest first, then the app, with the
    hardened runtime and a secure timestamp (`scripts/sign-macos-app.sh`). It
    doesn't use `codesign --deep` to sign;
-3. notarizes the app with `xcrun notarytool submit --wait`, prints the notary
-   log, and staples the ticket to the app;
+3. uploads the app with `xcrun notarytool submit`, waits for Apple's answer with
+   `xcrun notarytool wait`, prints the notary log, and staples the ticket to the
+   app;
 4. builds the ZIP and the disk image from the stapled app, signs the disk
    image, notarizes it and staples it;
 5. checks both downloads: `codesign --verify --strict`, `xcrun stapler
@@ -38,14 +43,67 @@ dependency. For each architecture, `scripts/sign-macos-release.sh`:
    the ZIP, type open with the primary signature for the disk image). Any
    failure fails the job, and the release with it.
 
+Fetching a timestamp or checking a ticket can fail when the connection to Apple
+drops. The script tries again for about eight minutes, and any other failure
+stops it at once (`scripts/retry-apple-service.sh`). It also starts an upload
+to the notary service again, up to six times within 15 minutes, unless Apple
+refused it. Then it waits up to 60 minutes for Apple's answer.
+
 A ticket can't be stapled to a ZIP, which is why the app is stapled before it
 is zipped. The two notarizations usually take a few minutes each.
 
 Then the `macos-release-check` job, which can't see any secret, unpacks each
-ZIP as people get it and runs the PDF preview test on the app inside. No job
-that holds the secrets runs the app. A release publishes only when both
+ZIP as people get it, checks the ticket and asks Gatekeeper again on the kind
+of Mac the app is for, and runs the PDF preview and look tests on the app
+inside. In a run that signs nothing it runs them on the ad-hoc app. No job that
+holds the secrets runs the app. A release publishes only when both
 architectures pass. These jobs must stay on GitHub-hosted runners, which
 start clean for every job.
+
+### Which Mac jobs go first
+
+GitHub gives the organization five Macs at once
+([Actions limits](https://docs.github.com/en/actions/reference/limits#job-concurrency-limits-for-github-hosted-runners))
+and promises no order for the jobs that wait. A release starts the four Mac
+builds and the iPhone app first. The `first-macs` job holds back the iPhone
+app's Apple-style look and the Apple lints until each of those five has a Mac
+or is over (`scripts/wait-for-first-macs.py`). It also lets them go once two of
+the five are over, because the three that are left and these two then have a Mac
+each. As a last resort it gives up after three hours. If it fails, only the
+order is lost. Runs without a tag have no such job.
+
+The lints don't run at all when they have passed on the tagged commit on
+`main`, in the push's own run or in an **Apple lints** run started by hand on
+`main` (`scripts/apple-lints-passed.py`). A release asks that when `first-macs`
+is done.
+
+So before tagging, let the lints of the commit's own run on `main` finish. If
+that run was cancelled, start **Actions › Apple lints › Run workflow** on `main`
+while the commit is still its newest, and tag when it has passed. A tag without
+them still works and has its Mac apps as early, but it lints after the first
+builds, where a warning costs the release. Don't tag while other runs hold Macs,
+Sunday's packaging run included.
+
+### The Intel Macs
+
+Building on Intel Macs is a bridge until autumn 2027. GitHub
+[ends Intel on macOS](https://github.blog/changelog/2025-09-19-github-actions-macos-13-runner-image-is-closing-down/)
+when it retires its macOS 15 images, and it removes those on November 29, 2027
+([actions/runner-images#15456](https://github.com/actions/runner-images/issues/15456)).
+Jobs on macOS 15 already fail in announced windows from November 1, 2027. The
+label `macos-26-intel`, which the iOS builds use, came after that notice, and
+GitHub has published no later end for it, so plan for it to go as well.
+
+Before then:
+
+- The builds, the lints and the signing have to be back on Apple silicon. Rust
+  builds for either kind of Mac on both, so that takes a change of `runs-on`,
+  and for the lints one compiler at a time again, since GitHub's Apple silicon
+  Macs have half the memory.
+- The `macos` job has to package the Apple silicon app on Apple silicon again,
+  and can then test it as well.
+- The jobs that run the Intel app, `macos` and `macos-release-check`, need
+  another way to test it, because GitHub will have no Intel Mac left.
 
 ### Library validation
 
@@ -164,7 +222,7 @@ outside the checkout.
 
    Apple usually answers within 15 minutes, but it can hold the first
    submissions of a new team or a new app for a day or two. The job then stops
-   after 45 minutes with "Apple has not finished with submission …". Nothing
+   after 60 minutes with "Apple has not finished with submission …". Nothing
    is wrong with the setup. Wait a day before you start it again.
 
    If the notary service answers 403 with "A required agreement is missing or

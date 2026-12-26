@@ -245,6 +245,8 @@ export struct EmailRow {
     has_replied: bool,
     // Nobody replied in time to mail the user asked to be reminded about.
     reply_due: bool,
+    // The user ignores the conversation (src/ignored_mail.rs).
+    ignored: bool,
     // Sent with high importance (#236), for a marker in the list.
     high_importance: bool,
     message_count: int,
@@ -319,11 +321,23 @@ export struct ProfileMemberRow {
 // Messages remain separate inside a conversation. The native side keeps the
 // bodies and renderer state; this lightweight model is safe to virtualize even
 // for long threads.
+// Someone a message is from or to, as the reader's details list them.
+export struct MessagePerson {
+    name: string,
+    address: string,
+    // Their name and address, or the address alone when they have no name.
+    text: string,
+    // They can be saved as a contact (src/sender_contact.rs).
+    offered: bool,
+    // A saved contact has their address.
+    saved: bool,
+}
+
 // Who a message is from and to, and when, as the reader's details list them.
 export struct MessageDetails {
-    from: string,
-    to: [string],
-    cc: [string],
+    from: MessagePerson,
+    to: [MessagePerson],
+    cc: [MessagePerson],
     date: string,
     // Where Reply sends an answer, when the header shows it (#1111): each
     // address as the details list it, and the addresses on one line.
@@ -388,7 +402,7 @@ export global OpenMessages {
 // flectar_mail_core::models::CalendarConnection.
 export struct CalendarConnectionRow {
     id: int,
-    // google | generic | microsoft
+    // google | generic | microsoft | jmap | exchange
     kind: string,
     base_url: string,
     host: string,
@@ -614,8 +628,12 @@ export struct CalendarEventRow {
     // An invitation the user can answer: they are among its guests, don't
     // organize it, and it isn't cancelled.
     answerable: bool,
+    // It's a shared mailbox's, whose owner the answer is from.
+    someone_elses: bool,
+    // It's in a calendar of the shared mailbox, not known from its mail alone.
+    in_shared_calendar: bool,
     // A cancelled event from someone else, which the user can take out of
-    // their calendar.
+    // its calendar.
     removable: bool,
     // An event of the user's own made here, which they can delete.
     deletable: bool,
@@ -743,11 +761,13 @@ export struct ComposeAttachment {
     size: string,
 }
 
-// A file the message sends by link: its name, and how its upload went.
+// A file the message sends by link: its name, and how its upload went. Or an
+// `attached` file of the forwarded message, which couldn't be fetched.
 export struct ComposeLink {
     name: string,
     detail: string,
     failed: bool,
+    attached: bool,
 }
 
 // A deliberately small contact shape for compose autocomplete. The core
@@ -763,10 +783,13 @@ export struct ComposeContact {
 }
 
 // One entry of a recipient row: its name, or its address when it has none,
-// the entry as typed, and whether sending can't read it as an address.
+// the entry as typed, which is what is sent and edited, the entry to show,
+// with its address as an open message shows it, and whether sending can't
+// read it as an address.
 export struct RecipientChip {
     label: string,
     raw: string,
+    shown: string,
     invalid: bool,
 }
 
@@ -843,10 +866,13 @@ export struct ContactSidebarRow {
 // A row of the reader view. A "section" row is the summary of a collapsible
 // section of the message: `section` counts the message's sections in document
 // order, and `open` tells whether it shows its content.
-export struct ReaderItem { name: string, url: string, kind: string, y: float, section: int, open: bool }
+export struct ReaderItem { name: string, url: string, kind: string, y: float, section: int, open: bool, rtl: bool }
 export struct ReaderImage { x: float, y: float, width: float, height: float, alt: string, state: string }
 export struct ReaderCaret { x: float, y: float, height: float, valid: bool }
 export struct ReaderRect { x: float, y: float, width: float, height: float }
+// The button that opens the end of a message that repeats an earlier one, in
+// the body's coordinates. The body draws it, the interface makes it a button.
+export struct ReaderQuote { shown: bool, open: bool, section: int, x: float, y: float, width: float, height: float }
 export global EmailReader {
     in-out property <bool> available: false;
     in-out property <bool> body-pending: false;
@@ -860,11 +886,22 @@ export global EmailReader {
     in-out property <[ReaderImage]> images;
     in-out property <int> revision: -1;
     in-out property <int> message-id: -1;
+    // The mailing list's address that Reply to list writes to, or none while
+    // that isn't offered. Menus name it before the choice is made.
+    in property <string> reply-list;
+    // An address as the reader shows it, shortened to take `room` at most and
+    // still say where mail to it goes (shown_email_within in link_safety.rs).
+    pure callback email-within(address: string, room: int) -> string;
+    // That entry's title with `room` for the address.
+    public pure function reply-list-title(room: int) -> string {
+        return @tr("Reply to {}", root.email-within(root.reply-list, room));
+    }
     callback ensure-body(int);
     // Ask again for the body of the message with this id.
     callback retry-body(int);
     callback retry-images();
     in-out property <int> failed-images;
+    in-out property <int> limited-images;
     pure callback link-at(float, float) -> string;
     // What the link at a point shows.
     pure callback link-text-at(float, float) -> string;
@@ -880,6 +917,9 @@ export global EmailReader {
     // The attachment the image at a point shows, as its id, or "" when no
     // image of the message's own is there.
     pure callback image-at(float, float) -> string;
+    // The web address of the image at a point that was loaded and can't be
+    // shown, or "" when none is there.
+    pure callback missing-image-url-at(float, float) -> string;
     // A name and address as one mailbox, quoted as a header would quote it.
     pure callback mailbox-text(string, string) -> string;
     callback command(string);
@@ -889,6 +929,7 @@ export global EmailReader {
     callback find-closed();
     // Opens or closes the section that a "section" row of `items` stands for.
     callback toggle-section(int);
+    in-out property <ReaderQuote> quote;
     // Native touch selection magnifier (Android API 28+), in window logical pixels.
     callback show-magnifier(float, float);
     callback dismiss-magnifier();
@@ -901,6 +942,8 @@ export global EmailReader {
     in-out property <string> context-link-text;
     // The attachment the image under the body's menu shows.
     in-out property <string> context-image;
+    // The address of the one it can't show.
+    in-out property <string> context-image-url;
     in-out property <string> query;
     in-out property <string> find-status;
     in-out property <string> notice;

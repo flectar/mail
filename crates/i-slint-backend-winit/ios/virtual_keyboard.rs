@@ -59,7 +59,7 @@ pub(crate) fn register_keyboard_notifications(
     })
 }
 
-fn rect_intersects(r1: NSRect, r2: NSRect) -> bool {
+pub(super) fn rect_intersects(r1: NSRect, r2: NSRect) -> bool {
     r1.origin.x < r2.origin.x + r2.size.width
         && r1.origin.x + r1.size.width > r2.origin.x
         && r1.origin.y < r2.origin.y + r2.size.height

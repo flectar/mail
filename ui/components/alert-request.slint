@@ -1,0 +1,17 @@
+// All that a system needs to ask a question itself (SystemAlert in
+// ui/look.slint). An empty text or label is left out.
+export struct AlertRequest {
+    title: string,
+    subject: string,
+    description: string,
+    detail: string,
+    confirm-label: string,
+    alternative-label: string,
+    cancel-label: string,
+    // The answer that confirms destroys something.
+    destructive: bool,
+    // Return doesn't confirm it, although it destroys nothing.
+    safe-default: bool,
+    // The alternative is the safe way on and goes first.
+    alternative-first: bool,
+}

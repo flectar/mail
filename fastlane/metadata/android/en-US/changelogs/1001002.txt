@@ -1,0 +1,9 @@
+• Material look, under Look in Settings › General › Appearance
+• On phones, swipe a message to archive it or mark it read
+• Event reminders, even while the app is closed
+• A fuller event editor with guests, repeats and formatted descriptions
+• Built-in sign-in for Outlook and Microsoft 365
+• Contacts and calendars over JMAP
+• Better text selection, with a magnifier
+• Bars that hide as you scroll, and pull to refresh for calendar, contacts and files
+• Many fixes in reading, writing and syncing

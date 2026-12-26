@@ -5,6 +5,7 @@ use crate::caldav::origins::Origins;
 use crate::error::{CoreError, Result};
 use crate::http_body;
 use crate::net::proxy::Owner;
+use crate::net::retry_after::NamedWait;
 
 const MAX_BODY_BYTES: usize = 32 * 1024 * 1024;
 const MAX_URL_BYTES: usize = 16 * 1024;
@@ -75,6 +76,7 @@ pub struct HttpTransport {
     client: reqwest::Client,
     auth: DavAuth,
     origins: Origins,
+    wait: NamedWait,
 }
 
 impl HttpTransport {
@@ -105,6 +107,7 @@ impl HttpTransport {
             client,
             auth,
             origins: Origins::new(base_url),
+            wait: NamedWait::default(),
         })
     }
 
@@ -152,6 +155,9 @@ impl Transport for HttpTransport {
                 "CardDAV URL changed origin; refusing to forward credentials",
             ));
         }
+        if let Some(wait) = self.wait.goes_on() {
+            return Err(wait);
+        }
         let mut request = match &self.auth {
             DavAuth::Bearer(token) => self.client.request(method, url).bearer_auth(token),
             DavAuth::Basic(username, password) => self
@@ -177,12 +183,16 @@ impl Transport for HttpTransport {
             if e.is_connect() || e.is_timeout() {
                 CoreError::Offline
             } else {
-                super::err(format!("request failed: {e}"))
+                // The address holds the contact's path.
+                super::err(format!("request failed: {}", e.without_url()))
             }
         })?;
         let status = response.status().as_u16();
         if status == 401 {
             return Err(CoreError::NeedsReauth);
+        }
+        if let Some(wait) = self.wait.asked_by(&response) {
+            return Err(wait);
         }
         let header = |name: &str| {
             response
@@ -301,6 +311,19 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_failed_request_keeps_its_address_out_of_the_error() {
+        let (url, _server, _other) = servers("").await;
+        let auth = DavAuth::Basic("me".into(), "secret".into());
+        let transport = HttpTransport::new(Owner::App, auth, &url).unwrap();
+        let contact = format!("{url}books/me/ada.vcf?sync=hidden");
+        let request = transport.request("GET", &contact, None, &[], None, None);
+        assert_eq!(
+            request.await.err().unwrap().to_string(),
+            "carddav error: request failed: error sending request"
+        );
+    }
+
+    #[tokio::test]
     async fn the_password_stays_with_the_server_and_its_home_set() {
         let (url, _server, other) = servers("").await;
         let refused = format!("http://{}/", other.local_addr().unwrap());
@@ -343,5 +366,35 @@ mod tests {
         );
         server.await.unwrap();
         assert!(nothing_arrived(&other).await);
+    }
+
+    /// The wait a server names holds for every request that follows.
+    #[tokio::test]
+    async fn a_server_that_named_a_wait_gets_no_further_request() {
+        let (url, server, _other) = servers(
+            "HTTP/1.1 503 Busy\r\nRetry-After: 60\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+        )
+        .await;
+        let auth = DavAuth::Basic("me".into(), "secret".into());
+        let transport = HttpTransport::new(Owner::App, auth, &url).unwrap();
+        for _ in 0..2 {
+            let answer = transport.request("PROPFIND", &url, None, &[], None, None);
+            let Err(CoreError::RateLimited { retry_after, .. }) = answer.await else {
+                panic!("the server asked to wait");
+            };
+            let wait = retry_after.unwrap().as_secs_f64();
+            assert!((50.0..=60.0).contains(&wait), "{wait}");
+        }
+        server.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_server_error_without_a_wait_is_an_answer() {
+        let (url, _server, _other) =
+            servers("HTTP/1.1 503 Busy\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").await;
+        let auth = DavAuth::Basic("me".into(), "secret".into());
+        let transport = HttpTransport::new(Owner::App, auth, &url).unwrap();
+        let answer = transport.request("PROPFIND", &url, None, &[], None, None);
+        assert_eq!(answer.await.unwrap().status, 503);
     }
 }

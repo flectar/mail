@@ -2079,7 +2079,7 @@ fn organizer_line(address: Option<&str>) -> Option<String> {
 
 fn attendee_line(attendee: &EditAttendee<'_>) -> String {
     let mut line = String::from("ATTENDEE");
-    if let Some(name) = attendee.name.filter(|name| !name.is_empty()) {
+    if let Some(name) = attendee.name.filter(|name| !name.trim().is_empty()) {
         line.push_str(";CN=");
         line.push_str(&param_value(name));
     }

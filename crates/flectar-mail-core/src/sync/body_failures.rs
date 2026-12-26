@@ -41,7 +41,7 @@ impl BodyFailure {
     /// nothing came in time.
     pub fn of(error: &CoreError) -> Self {
         match error {
-            CoreError::Offline => Self::Unreachable,
+            CoreError::Offline | CoreError::NotConnected(_) => Self::Unreachable,
             CoreError::Network(reason) if never_answered(reason) => Self::Unreachable,
             CoreError::Imap(reason) | CoreError::Jmap(reason)
                 if crate::queue::is_connection_failure(reason) =>
@@ -229,7 +229,50 @@ impl BodyFailures {
         self.asked_map().remove(&message_id);
     }
 
-    /// Forget the failures of an account, whose worker is replaced.
+    /// Forget the failures of an account whose worker is replaced: the new
+    /// one may well download what the old one couldn't. Its readers still
+    /// wait for what they asked for (see [`Self::asked_threads`]).
+    pub fn forget_failures(&self, account_id: i64) {
+        self.map().retain(|_, entry| entry.account_id != account_id);
+    }
+
+    /// Whether a reader asked for a body of the account.
+    pub fn asked_any(&self, account_id: i64) -> bool {
+        self.asked_map()
+            .values()
+            .any(|asked| asked.account_id == account_id)
+    }
+
+    /// The conversations a reader asked for a body of that isn't stored yet
+    /// and didn't fail.
+    pub fn asked_threads(&self, conn: &Connection, account_id: i64) -> rusqlite::Result<Vec<i64>> {
+        let asked: Vec<(i64, String)> = self
+            .asked_map()
+            .iter()
+            .filter(|(_, asked)| asked.account_id == account_id)
+            .map(|(message_id, asked)| (*message_id, asked.identity.clone()))
+            .collect();
+        let mut thread_ids = Vec::new();
+        for (message_id, identity) in asked {
+            if asked_identity(conn, message_id)?.as_ref() != Some(&identity) {
+                continue;
+            }
+            let waits: Option<i64> = conn
+                .query_row(
+                    "SELECT thread_id FROM messages WHERE id = ?1 AND body_state <> 'cached'",
+                    [message_id],
+                    |row| row.get(0),
+                )
+                .optional()?
+                .flatten();
+            thread_ids.extend(waits);
+        }
+        thread_ids.sort_unstable();
+        thread_ids.dedup();
+        Ok(thread_ids)
+    }
+
+    /// Forget all about an account, which is removed.
     pub fn forget_account(&self, account_id: i64) {
         self.map().retain(|_, entry| entry.account_id != account_id);
         self.asked_map()
@@ -291,6 +334,24 @@ pub(crate) fn announce(ctx: &SyncCtx, thread_ids: Vec<i64>) {
     if !thread_ids.is_empty() {
         ctx.bus.emit(CoreEvent::MailUpdated { thread_ids });
     }
+}
+
+/// Those of `message_ids` that are still claimed after a request for them
+/// that ended well. Such a message moved while it downloaded, so what came
+/// wasn't stored. It is asked for once more, where it is now, and then
+/// released: a claim left open would count against what the account's worker
+/// is asked for at once until that worker ends.
+pub(crate) async fn still_claimed(ctx: &SyncCtx, message_ids: Vec<i64>) -> Vec<i64> {
+    let asked = message_ids.clone();
+    let through = ctx
+        .db
+        .read(move |conn| repo::messages::not_fetching(conn, asked))
+        .await
+        .unwrap_or_default();
+    message_ids
+        .into_iter()
+        .filter(|message_id| !through.contains(message_id))
+        .collect()
 }
 
 /// Release `message_ids`, which all failed as `failure` says.
@@ -459,8 +520,7 @@ mod tests {
             CoreError::Network("connect mail.test.dev: timed out after 30s".into()),
             CoreError::Network("Exchange didn't answer within 60s".into()),
             CoreError::Network(
-                "JMAP request failed: could not connect (https://mail.test.dev/jmap/): refused"
-                    .into(),
+                "JMAP discovery at mail.test.dev failed: could not connect: refused".into(),
             ),
             CoreError::Network(
                 "JMAP message download failed: the server did not answer in time".into(),
@@ -515,9 +575,8 @@ mod tests {
         assert_eq!(failures.recorded(20), Some(BodyFailure::Failed));
     }
 
-    /// A deleted message's id can go to the next one stored. The new
-    /// message doesn't take the old one's failure, while the old one, as
-    /// long as it is there, keeps it.
+    /// A message stored under a deleted one's id doesn't take the old one's
+    /// failure, while the old one, as long as it is there, keeps it.
     #[tokio::test]
     async fn a_failure_stays_with_its_message_not_its_id() {
         let fixture = testing::refused("imap", true).await;

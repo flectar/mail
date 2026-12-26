@@ -2,10 +2,11 @@ import { HorizontalBox, StyleMetrics, VerticalBox } from "std-widgets.slint";
 import { MailAttachments } from "../models.slint";
 import { DocumentPreview, TextPreview } from "../components/document-preview.slint";
 import { ToolbarIconButton } from "../components/controls.slint";
-import { AppTheme, LayoutMetrics } from "../design-system.slint";
+import { InputShield } from "../components/input-shield.slint";
+import { AppTheme } from "../design-system.slint";
 import { TypeScale } from "../typography.slint";
 import { WindowChrome, WindowControlsClearance } from "../window-chrome.slint";
-import { Icons } from "../look.slint";
+import { DialogSurface, Icons } from "../look.slint";
 
 export component AttachmentPreviewDialog inherits Rectangle {
     in property <bool> compact: false;
@@ -13,15 +14,18 @@ export component AttachmentPreviewDialog inherits Rectangle {
     background: AppTheme.scrim; z: 2000;
     accessible-role: groupbox; accessible-label: MailAttachments.name;
     changed visible => { if root.visible { keys.focus(); } }
-    TouchArea {}
+    InputShield {}
     // The desktop panel stays below integrated window controls.
     private property <length> controls-inset: WindowChrome.controls-visible && !root.compact ? WindowChrome.band-height : 0px;
-    panel := Rectangle {
+    panel := DialogSurface {
         x: (parent.width - self.width) / 2;
         y: root.controls-inset + (parent.height - root.controls-inset - self.height) / 2;
         width: root.compact ? parent.width : min(1000px, parent.width - 48px);
         height: root.compact ? parent.height : parent.height - root.controls-inset - 48px;
-        background: AppTheme.surface; border-radius: root.compact ? 0px : LayoutMetrics.corner-base * 1.2;
+        fills-window: root.compact;
+        // Its ground alone tells it from the window.
+        edge: AppTheme.dialog-bg;
+        flat: true;
         keys := FocusScope {
             key-pressed(event) => {
                 if event.text == Key.Escape { MailAttachments.command("close", ""); return accept; }

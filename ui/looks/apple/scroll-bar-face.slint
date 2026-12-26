@@ -1,0 +1,65 @@
+import { MotionSettings } from "../../design-system.slint";
+import { Apple } from "apple.slint";
+
+// A bar of a scroll view as AppKit draws it on macOS 27, 3 px inside the
+// view's edges. Over the content it is a slim round knob with nothing under it.
+// As the pointer comes to it a track shows at once, and the knob grows to the
+// width of one that stays in view. It keeps both until it hides.
+export component ScrollBarFace inherits Rectangle {
+    in property <bool> horizontal;
+    in property <bool> enabled;
+    in property <bool> shown;
+    in property <bool> fixed;
+    in property <bool> hovered;
+    in property <bool> thumb-hovered;
+    in property <bool> pressed;
+    in property <bool> used;
+    // The bar's button under the pointer and the one that is held, -1 at the
+    // bar's start and 1 at its end.
+    in property <int> button;
+    in property <int> button-pressed;
+    in property <length> thumb-start;
+    in property <length> thumb-length;
+    out property <length> end-inset: 3px;
+    out property <length> least-thumb: root.fixed ? 20px : 26px;
+    out property <float> most-thumb: 1;
+    out property <duration> linger: 500ms;
+    out property <bool> greets: true;
+    out property <bool> wakes: false;
+    out property <bool> jumps: false;
+    out property <bool> fingers: false;
+    out property <bool> follows-pointer: false;
+    out property <length> steps: 0px;
+    out property <duration> step-delay: 250ms;
+
+    // It is there at once and fades away.
+    opacity: root.shown ? 1 : 0;
+    animate opacity {
+        duration: root.shown || !MotionSettings.enabled ? 0ms : 250ms;
+        easing: ease-in-out;
+    }
+
+    private property <bool> wide: root.fixed || root.used;
+    private property <length> across: root.wide ? 11px : 6px;
+    animate across { duration: 110ms; easing: ease-in-out; enabled: MotionSettings.movement && root.shown && !root.fixed; }
+
+    // The track.
+    Rectangle {
+        visible: root.wide;
+        x: root.horizontal ? root.end-inset : parent.width - 14px;
+        y: root.horizontal ? parent.height - 14px : root.end-inset;
+        width: root.horizontal ? parent.width - 2 * root.end-inset : 11px;
+        height: root.horizontal ? 11px : parent.height - 2 * root.end-inset;
+        border-radius: min(self.width, self.height) / 2;
+        background: Apple.scroll-track;
+    }
+
+    Rectangle {
+        x: root.horizontal ? root.thumb-start : parent.width - 3px - root.across;
+        y: root.horizontal ? parent.height - 3px - root.across : root.thumb-start;
+        width: root.horizontal ? root.thumb-length : root.across;
+        height: root.horizontal ? root.across : root.thumb-length;
+        border-radius: min(self.width, self.height) / 2;
+        background: Apple.scroll-knob;
+    }
+}

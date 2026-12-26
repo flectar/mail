@@ -305,7 +305,7 @@ fn item_id(item: &Value) -> Result<String> {
 
 /// `name` as OneDrive takes it, which refuses some characters in names, and names that end in
 /// a dot or a space.
-fn file_name(name: &str) -> String {
+pub(crate) fn file_name(name: &str) -> String {
     let name = name
         .chars()
         .map(|character| match character {

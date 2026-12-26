@@ -171,6 +171,9 @@ impl Marks {
     }
 }
 
+/// The most messages [`Client::with_message_id`] returns.
+pub(crate) const SAME_ID_MOST: usize = 16;
+
 impl Client {
     /// Gives each of `items`, by its id, its marks, in that order. An item
     /// whose update needs its change key gets it read and is updated again.
@@ -371,7 +374,7 @@ impl Client {
             ),
             id = xml::escape(message_id)
         );
-        self.find(folder, &restriction, 16).await
+        self.find(folder, &restriction, SAME_ID_MOST).await
     }
 
     /// The first `limit` items of `folder` that `restriction` keeps, by
@@ -680,10 +683,9 @@ impl Client {
     /// to wait, as a busy server asks, to try again, for a failure that
     /// passes, or that asking again gets the same answer.
     pub(crate) fn refusal(&self, problem: Problem) -> CoreError {
-        if TRANSIENT.contains(&problem.code()) {
-            return CoreError::Network(self.error(problem).to_string());
-        }
+        let passes = TRANSIENT.contains(&problem.code());
         match self.error(problem) {
+            CoreError::Exchange(message) if passes => CoreError::Network(message),
             CoreError::Exchange(message) => CoreError::ExchangeRefused(message),
             other => other,
         }

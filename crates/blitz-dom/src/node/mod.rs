@@ -29,5 +29,5 @@ pub use stylo_data::ComputedStyleRef;
 pub use svg::{SvgImageData, SvgIntrinsicDimensions};
 pub use text::{
     GeneratedText, GeneratedTextInputEvent, INLINE_END_EDGE, INLINE_START_EDGE, TextBrush,
-    TextInputData, TextLayout, is_inline_edge_char, without_inline_edges,
+    TextInputData, TextLayout, is_inline_edge_char,
 };

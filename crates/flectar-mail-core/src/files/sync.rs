@@ -1,11 +1,15 @@
 //! Rebuildable disk projections. A scan stages pages in SQLite, then publishes
 //! the complete tree and cursor atomically. Readers keep the last good tree
 //! throughout a failed scan; memory is bounded to a protocol page.
-use super::{FileClient, FileNode, store};
+use super::{FileClient, FileNode, onedrive::Change, store};
 use crate::{Core, error::Result};
 use rusqlite::{OptionalExtension, params};
 
 pub async fn account(core: &Core, account: i64) -> Result<()> {
+    let settings = core.file_connection_settings(account).await?;
+    if settings.onedrive {
+        return onedrive(core, account, &settings).await;
+    }
     let _guard = core.file_work_lock.lock().await;
     let settings = core.file_connection_settings(account).await?;
     let mut client = core.connect_files(account, &settings).await?;
@@ -134,10 +138,167 @@ pub async fn account(core: &Core, account: i64) -> Result<()> {
             }
             publish(core, space, None).await?;
         }
+        // Connected in the meantime. The next turn reads it.
+        FileClient::OneDrive(_) => return Ok(()),
     }
     super::cache::sweep(core, account).await?;
     Ok(())
 }
+/// Brings the kept list of a OneDrive up to date. Reading a large drive takes
+/// many requests, so the view goes on working until the changes are put in.
+async fn onedrive(core: &Core, account: i64, settings: &super::ConnectionSettings) -> Result<()> {
+    let FileClient::OneDrive(client) = core.connect_files(account, settings).await? else {
+        return Ok(());
+    };
+    let space = store::space(
+        &core.files_db,
+        account,
+        client.drive_id.clone(),
+        client.drive_name.clone(),
+        "onedrive",
+    )
+    .await?;
+    let saved = store::cursor(&core.files_db, space).await?;
+    let mut state = None;
+    if saved.is_some() {
+        state = stage_onedrive(core, &client, space, saved.clone()).await?;
+    }
+    let full = state.is_none();
+    if full {
+        state = stage_onedrive(core, &client, space, None).await?;
+    }
+    let state = state.ok_or_else(|| super::err("OneDrive changed while it was read."))?;
+    tag_kept_files(core, &client, space).await?;
+    let _guard = core.file_work_lock.lock().await;
+    publish_onedrive(core, space, full, state).await?;
+    super::cache::sweep(core, account).await
+}
+
+/// Stages the changes since `cursor`, or the whole drive without one, and
+/// returns where the next ones start. There is nothing to return when OneDrive
+/// can't go on from `cursor`.
+async fn stage_onedrive(
+    core: &Core,
+    client: &super::onedrive::OneDriveClient,
+    space: i64,
+    mut cursor: Option<String>,
+) -> Result<Option<String>> {
+    begin(core, space).await?;
+    let mut seen = std::collections::HashSet::new();
+    loop {
+        let Some(page) = client.delta_page(cursor.as_deref()).await? else {
+            return Ok(None);
+        };
+        // An item can come more than once, and the last time counts.
+        core.files_db
+            .write(move |db| {
+                let tx = db.transaction()?;
+                {
+                    let mut insert = tx.prepare("INSERT INTO scan_nodes(space_id,remote_id,node_json) VALUES(?1,?2,?3) ON CONFLICT(space_id,remote_id) DO UPDATE SET node_json=excluded.node_json")?;
+                    for change in page.changes {
+                        match change {
+                            Change::Here(node) => insert.execute(params![space, node.id, serde_json::to_string(&node)?])?,
+                            Change::Gone(id) => insert.execute(params![space, id, GONE])?,
+                        };
+                    }
+                }
+                tx.commit()?;
+                Ok(())
+            })
+            .await?;
+        cursor = match (page.next_link, page.delta_link) {
+            (Some(next), _) if seen.insert(next.clone()) => Some(next),
+            (None, Some(delta)) => return Ok(Some(delta)),
+            _ => {
+                return Err(super::err(
+                    "OneDrive returned an incomplete list of changes.",
+                ));
+            }
+        };
+    }
+}
+
+/// Gives the staged files that have a copy on this device the tag of their
+/// content where the changes leave it out, as a OneDrive for work does. Else a
+/// copy that is still right couldn't be told from an old one.
+async fn tag_kept_files(
+    core: &Core,
+    client: &super::onedrive::OneDriveClient,
+    space: i64,
+) -> Result<()> {
+    let untagged = core
+        .files_db
+        .write(move |db| {
+            let same = "FROM nodes n WHERE n.space_id=s.space_id AND n.remote_id=s.remote_id
+                AND json_extract(n.node_json,'$.etag')=json_extract(s.node_json,'$.etag')
+                AND json_extract(n.node_json,'$.blobId') IS NOT NULL";
+            let kept = "space_id=?1 AND json_extract(node_json,'$.blobId')=json_extract(node_json,'$.etag')
+                AND EXISTS(SELECT 1 FROM content_cache c WHERE c.space_id=s.space_id AND c.remote_id=s.remote_id)";
+            let tx = db.transaction()?;
+            tx.execute(&format!("UPDATE scan_nodes AS s SET node_json=json_set(node_json,'$.blobId',(SELECT json_extract(n.node_json,'$.blobId') {same})) WHERE {kept} AND EXISTS(SELECT 1 {same})"), [space])?;
+            let rows = tx
+                .prepare(&format!("SELECT node_json FROM scan_nodes s WHERE {kept} AND NOT EXISTS(SELECT 1 {same})"))?
+                .query_map([space], |r| r.get::<_, String>(0))?
+                .collect::<rusqlite::Result<Vec<_>>>()?;
+            tx.commit()?;
+            rows.iter()
+                .map(|row| Ok(serde_json::from_str(row)?))
+                .collect::<Result<Vec<FileNode>>>()
+        })
+        .await?;
+    let mut tagged = Vec::new();
+    for node in untagged {
+        // What OneDrive refuses stays as the changes told it. When it can't be
+        // reached, the next turn reads these changes again.
+        tagged.extend(client.tagged(&node).await?);
+    }
+    stage(core, space, tagged).await
+}
+
+/// What a deleted item is staged as.
+const GONE: &str = "null";
+
+/// Puts the staged changes in, or the whole drive with `full`.
+async fn publish_onedrive(core: &Core, space: i64, full: bool, state: String) -> Result<()> {
+    core.files_db
+        .write(move |db| {
+            let tx = db.transaction()?;
+            if full {
+                // What someone else's folders hold isn't in the scan.
+                for table in ["content_cache", "nodes"] {
+                    tx.execute(&format!("DELETE FROM {table} WHERE space_id=?1 AND remote_id NOT GLOB 'drive:*' AND remote_id NOT IN (SELECT remote_id FROM scan_nodes WHERE space_id=?1 AND node_json<>'{GONE}')"), [space])?;
+                }
+            }
+            // Moves first, so that what left a deleted folder stays.
+            tx.execute(&format!("INSERT INTO nodes(space_id,remote_id,parent_id,name,media_type,node_json) SELECT space_id,remote_id,json_extract(node_json,'$.parentId'),json_extract(node_json,'$.name'),json_extract(node_json,'$.type'),node_json FROM scan_nodes WHERE space_id=?1 AND node_json<>'{GONE}' ON CONFLICT(space_id,remote_id) DO UPDATE SET parent_id=excluded.parent_id,name=excluded.name,media_type=excluded.media_type,node_json=excluded.node_json"), [space])?;
+            // A deleted folder doesn't always name what was in it.
+            let removed = format!("WITH RECURSIVE removed(remote_id) AS (
+                SELECT remote_id FROM scan_nodes WHERE space_id=?1 AND node_json='{GONE}'
+                UNION
+                SELECT n.remote_id FROM removed r JOIN nodes n ON n.space_id=?1 AND n.parent_id=r.remote_id
+            )");
+            for (table, key) in [("content_cache", "remote_id"), ("collections", "parent_id"), ("nodes", "remote_id")] {
+                tx.execute(&format!("{removed} DELETE FROM {table} WHERE space_id=?1 AND {key} IN (SELECT remote_id FROM removed)"), [space])?;
+            }
+            let shared: bool = tx.query_row("SELECT EXISTS(SELECT 1 FROM nodes WHERE space_id=?1 AND remote_id>='drive:' AND remote_id<'drive;')", [space], |r| r.get(0))?;
+            if shared {
+                // Nor does a deleted shortcut name what it led to.
+                let reached = "WITH RECURSIVE reached(place) AS (
+                    SELECT json_extract(node_json,'$.target') FROM nodes WHERE space_id=?1 AND json_extract(node_json,'$.target') IS NOT NULL
+                    UNION
+                    SELECT n.remote_id FROM reached r JOIN nodes n ON n.space_id=?1 AND n.parent_id=r.place
+                )";
+                tx.execute(&format!("{reached} DELETE FROM nodes WHERE space_id=?1 AND remote_id>='drive:' AND remote_id<'drive;' AND remote_id NOT IN (SELECT place FROM reached)"), [space])?;
+                tx.execute("DELETE FROM content_cache WHERE space_id=?1 AND remote_id>='drive:' AND remote_id<'drive;' AND remote_id NOT IN (SELECT remote_id FROM nodes WHERE space_id=?1)", [space])?;
+            }
+            tx.execute("UPDATE spaces SET state=?2,last_synced_at=?3 WHERE id=?1", params![space, state, chrono::Utc::now().timestamp_millis()])?;
+            tx.execute("DELETE FROM scan_nodes WHERE space_id=?1", [space])?;
+            tx.commit()?;
+            Ok(())
+        })
+        .await
+}
+
 async fn apply_jmap_delta(
     core: &Core,
     client: &mut super::jmap::FileClient,
@@ -262,6 +423,7 @@ pub async fn run(core: Core) {
                                 loop {
                                     let result=async {
                                         let settings=core.file_connection_settings(id).await?;
+                                        if settings.onedrive {return Err(super::err("OneDrive is asked for its changes."));}
                                         let FileClient::Jmap(client)=core.connect_files(id,&settings).await? else {return Err(super::err("WebDAV uses collection polling."));};
                                         client.wait_for_change().await
                                     }.await;

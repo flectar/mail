@@ -43,6 +43,7 @@ actions! {
     "compose" => get_compose set_compose,
     "reply" => get_reply set_reply,
     "reply-all" => get_reply_all set_reply_all,
+    "reply-list" => get_reply_list set_reply_list,
     "forward" => get_forward set_forward,
     "edit-as-new" => get_edit_as_new set_edit_as_new,
     "message-source" => get_message_source set_message_source,
@@ -172,22 +173,26 @@ pub(crate) struct Press {
 
 /// A key and its modifiers, from `Keys::to_parts`.
 #[derive(Clone, Debug, Default, PartialEq)]
-struct Chord {
-    key: String,
-    control: bool,
-    alt: bool,
-    shift: bool,
-    meta: bool,
+pub(crate) struct Chord {
+    pub(crate) key: String,
+    pub(crate) control: bool,
+    pub(crate) alt: bool,
+    pub(crate) shift: bool,
+    pub(crate) meta: bool,
     /// Shift may be held or not, for keys whose character moves with the
     /// layout, such as + or 1.
-    any_shift: bool,
-    any_alt: bool,
+    pub(crate) any_shift: bool,
+    pub(crate) any_alt: bool,
 }
 
 impl Chord {
     fn of(keys: &Keys) -> Self {
+        Self::from_parts(keys.to_parts())
+    }
+
+    pub(crate) fn from_parts<'a>(parts: impl IntoIterator<Item = &'a str>) -> Self {
         let mut chord = Self::default();
-        for part in keys.to_parts() {
+        for part in parts {
             match part {
                 "Control" => chord.control = true,
                 "Alt" => chord.alt = true,
@@ -202,7 +207,7 @@ impl Chord {
     }
 
     /// Whether one press would run both.
-    fn overlaps(&self, other: &Self) -> bool {
+    pub(crate) fn overlaps(&self, other: &Self) -> bool {
         self.key == other.key
             && self.control == other.control
             && self.meta == other.meta
@@ -213,7 +218,7 @@ impl Chord {
     /// Whether a press runs it, as Slint's `KeyBinding` matches: the text
     /// lowercased, and the same modifiers but those that may be either.
     #[cfg(any(desktop, test))]
-    fn matches(&self, press: &Press) -> bool {
+    pub(crate) fn matches(&self, press: &Press) -> bool {
         !self.key.is_empty()
             && press
                 .text
@@ -785,6 +790,7 @@ pub(crate) fn install(
         )
     });
     shortcuts.on_recording(|on| RECORDING.set(on));
+    shortcuts.on_types(|text| text.chars().next().is_some_and(printable));
 
     let connect = |make: fn(slint::SharedString, Shortcut, i32) -> Option<Edit>| {
         let weak = app.as_weak();
@@ -880,6 +886,24 @@ pub(crate) fn use_listed_defaults() -> listed::ShortcutList {
     list
 }
 
+/// The keys an action has now that work while text is typed, for the Mac's
+/// menu bar: with Command or Control, and then function keys, which a menu
+/// there shows only for want of another.
+#[cfg(any(target_os = "macos", all(test, desktop)))]
+pub(crate) fn command_keys(action: &str) -> Vec<Chord> {
+    STATE.with_borrow(|state| {
+        let keys = state.as_ref().zip(index_of(action));
+        let mut keys: Vec<_> = keys
+            .map_or(&[][..], |(state, index)| &state.keys[index])
+            .iter()
+            .map(Chord::of)
+            .filter(|chord| chord.control || chord.meta || function_key(&chord.key))
+            .collect();
+        keys.sort_by_key(|chord| function_key(&chord.key));
+        keys
+    })
+}
+
 /// The action among `actions` a press runs, for the keys Rust handles,
 /// which only desktop systems have.
 #[cfg(any(desktop, test))]
@@ -892,6 +916,21 @@ pub(crate) fn pressed<'a>(press: &Press, actions: &[&'a str]) -> Option<&'a str>
                     .iter()
                     .any(|key| Chord::of(key).matches(press))
             })
+        })
+    })
+}
+
+/// Whether a press runs `action` as its key bindings would: a key that types
+/// a character waits for the Single-key switch, `single_keys`.
+#[cfg(desktop)]
+pub(crate) fn runs(press: &Press, action: &str, single_keys: bool) -> bool {
+    STATE.with_borrow(|state| {
+        let keys = state.as_ref().zip(index_of(action));
+        keys.is_some_and(|(state, index)| {
+            state.keys[index]
+                .iter()
+                .map(Chord::of)
+                .any(|chord| chord.matches(press) && (single_keys || !chord.types_character()))
         })
     })
 }

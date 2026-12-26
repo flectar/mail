@@ -1,0 +1,27 @@
+import { HorizontalBox } from "std-widgets.slint";
+import { TypeScale } from "../../typography.slint";
+
+// The head of a question in the default look (docs/design-system.md, Looks):
+// its icon in a circle of its color, with the title beside it.
+export component QuestionHeading inherits HorizontalBox {
+    in property <string> title;
+    in property <image> icon;
+    // The icon's color, by what the answer does, and what it stands on.
+    in property <color> tone;
+    in property <color> ground: root.tone.with-alpha(0.14);
+    in property <color> title-color;
+    // The card is narrower than a phone's usual one.
+    in property <bool> narrow;
+
+    height: max(root.narrow ? 56px : 42px, title-text.preferred-height + 16px);
+    spacing: 12px;
+
+    Rectangle {
+        width: 42px;
+        height: 42px;
+        border-radius: self.height / 2;
+        background: root.ground;
+        Image { x: 11px; y: 11px; width: 20px; height: 20px; source: root.icon; colorize: root.tone; image-fit: contain; accessible-role: none; }
+    }
+    title-text := Text { text: root.title; color: root.title-color; font-size: TypeScale.heading; font-weight: 700; vertical-alignment: center; wrap: word-wrap; }
+}

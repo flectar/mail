@@ -120,17 +120,12 @@ impl Importer {
             .unwrap_or_default();
         let is_outgoing =
             self.own_addresses.contains(&from_email) || delivery.folder_role == Some(roles::SENT);
-        // Mail the account received tells whether its server stamps what it
-        // receives, and so whether the sender's verification can be trusted.
-        if !is_outgoing {
-            repo::messages::note_authentication_results(
-                conn,
-                self.account_id,
-                headers.authentication_results,
-            )?;
-        }
-        let sender_verification =
-            repo::messages::vouched(conn, self.account_id, headers.sender_verification)?;
+        let sender_verification = repo::messages::vouched(
+            conn,
+            self.account_id,
+            headers.authentication_stamp.as_ref(),
+            headers.sender_verification,
+        )?;
         let thread_id = super::threading::resolve_thread(conn, self.account_id, headers)?;
         let message = NewMessage {
             account_id: self.account_id,
@@ -159,6 +154,7 @@ impl Importer {
             list_unsubscribe: headers.list_unsubscribe.clone(),
             list_unsubscribe_post: headers.list_unsubscribe_post.clone(),
             list_id: headers.list_id.clone(),
+            list_post: headers.list_post.clone(),
             sender_addr: headers.via.clone(),
             sender_verification,
             receipt_to: headers.receipt_to.clone(),
@@ -353,8 +349,12 @@ pub(crate) fn store_body(
     parsed: &ParsedBody,
 ) -> Result<Vec<i64>> {
     // First, as a code in the body is offered only from a confirmed sender.
-    let verification =
-        repo::messages::vouched_for_message(conn, message_id, parsed.headers.sender_verification)?;
+    let verification = repo::messages::vouched_for_message(
+        conn,
+        message_id,
+        parsed.headers.authentication_stamp.as_ref(),
+        parsed.headers.sender_verification,
+    )?;
     repo::messages::set_sender_verification(conn, message_id, verification)?;
     repo::messages::store_body(
         conn,
@@ -379,6 +379,7 @@ pub(crate) fn store_body(
         parsed.headers.list_unsubscribe.as_deref(),
         parsed.headers.list_unsubscribe_post.as_deref(),
         parsed.headers.list_id.as_deref(),
+        parsed.headers.list_post.as_deref(),
     )?;
     repo::messages::fill_reply_to(conn, message_id, &parsed.headers.reply_to)?;
     let attachments: Vec<_> = parsed
@@ -744,5 +745,79 @@ mod tests {
             vec![50]
         );
         assert_eq!(count(&conn), 1);
+    }
+
+    /// A sender can add an Authentication-Results field to every message it
+    /// sends, so how many of an account's messages carry one says nothing
+    /// of who wrote the one on top. Only the field of a provider known to
+    /// put its own there verifies a sender.
+    #[test]
+    fn a_sender_cannot_stamp_its_way_to_a_verified_badge() {
+        let conn = crate::db::testutil::conn();
+        crate::db::testutil::seed_account(&conn);
+        let mut importer = super::Importer::new(&conn, 1).unwrap();
+        let mut n = 0u32;
+        let mut deliver = |importer: &mut super::Importer, field: &str, from: &str| -> String {
+            n += 1;
+            let raw = format!(
+                "Authentication-Results: {field}\r\n\
+                 From: {from}\r\nTo: Me <me@test.dev>\r\nSubject: m{n}\r\n\
+                 Message-ID: <m{n}@example.net>\r\n\
+                 Date: Tue, 08 Dec 2026 10:35:06 +0000\r\n\r\nTest\r\n"
+            );
+            let parsed = crate::mime::parse_message(raw.as_bytes()).unwrap();
+            let imported = importer
+                .insert(
+                    &conn,
+                    &parsed.headers,
+                    &super::Delivery {
+                        folder_id: 1,
+                        folder_role: Some("inbox"),
+                        uid: None,
+                        received_ms: Some(1_800_000_000_000),
+                        seen: false,
+                        flagged: false,
+                        draft: false,
+                        has_attachments: false,
+                        size: None,
+                        receipt_handled: true,
+                    },
+                )
+                .unwrap();
+            conn.query_row(
+                "SELECT sender_verification FROM messages WHERE id = ?1",
+                [imported.message_id],
+                |row| row.get(0),
+            )
+            .unwrap()
+        };
+        let passed =
+            "dkim=pass header.i=@example.com header.s=s1; dmarc=pass header.from=example.com";
+        let forged = format!("mx.attacker.example; {passed}");
+        let spoofed = "Pretend Im Verified <test@example.com>";
+        for _ in 0..40 {
+            deliver(
+                &mut importer,
+                "mx.attacker.example; dkim=none",
+                "Junk <junk@attacker.example>",
+            );
+        }
+        assert_eq!(deliver(&mut importer, &forged, spoofed), "");
+
+        // On Gmail, its own field is the one on top.
+        conn.execute(
+            "UPDATE accounts SET incoming_host = 'imap.gmail.com' WHERE id = 1",
+            [],
+        )
+        .unwrap();
+        assert_eq!(deliver(&mut importer, &forged, spoofed), "");
+        assert_eq!(
+            deliver(
+                &mut importer,
+                &format!("mx.google.com; {passed}"),
+                "Shop <shop@example.com>"
+            ),
+            "domain"
+        );
     }
 }

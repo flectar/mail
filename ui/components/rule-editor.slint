@@ -1,14 +1,16 @@
 // The editor of a rule that sorts new mail (#238): its name and account,
 // the conditions mail must meet, and what to do with it (src/rules.rs).
-import { ScrollView } from "std-widgets.slint";
+import { UnsavedChanges } from "../unsaved-changes.slint";
+import { ScrollView } from "../scroll-view.slint";
 import { Select } from "select.slint";
-import { AppTheme, LayoutMetrics } from "../design-system.slint";
+import { AppTheme, DialogMetrics, LayoutMetrics } from "../design-system.slint";
 import { TypeScale } from "../typography.slint";
 import { MailRules } from "../rules.slint";
 import { Button } from "button.slint";
 import { IconButton, LineEdit, Switch } from "controls.slint";
 import { FormField } from "settings-components.slint";
-import { Icons } from "../look.slint";
+import { DialogSurface, FormTitle, Icons } from "../look.slint";
+import { FormAnswers } from "../look-parts.slint";
 
 // The parts of a message a condition tests, in MailRules' order.
 export global RuleChoices {
@@ -292,7 +294,7 @@ component RuleAction inherits Rectangle {
     }
 }
 
-export component RuleEditor inherits Rectangle {
+export component RuleEditor inherits DialogSurface {
     in property <bool> compact;
     callback close;
     // A phone, or a window too narrow for a condition on one line.
@@ -304,17 +306,17 @@ export component RuleEditor inherits Rectangle {
     private property <string> meets: @tr("When new mail meets");
     private property <[string]> match-choices: [@tr("all of these conditions"), @tr("any of these conditions")];
 
-    background: AppTheme.surface;
-    border-radius: LayoutMetrics.corner-base * 1.2;
-    border-width: 1px;
-    border-color: AppTheme.border-subtle;
-    drop-shadow-blur: 24px;
-    drop-shadow-offset-y: 8px;
-    drop-shadow-color: #00000055;
+    // It scrolls with the buttons.
+    foot: root.stack-buttons ? 0px : max(0px, DialogMetrics.form-foot + root.height - content.height - scroll.content-y);
+    edge: AppTheme.border-subtle;
     clip: true;
     out property <length> content-height: content.preferred-height;
 
-    FocusScope {
+    // The question about its changes takes the focus with it as it closes.
+    private property <bool> asked: UnsavedChanges.asking;
+    changed asked => { if !root.asked { keys.focus(); } }
+
+    keys := FocusScope {
         forward-focus: name-field;
         key-pressed(event) => {
             if event.text == Key.Escape {
@@ -323,7 +325,7 @@ export component RuleEditor inherits Rectangle {
             }
             reject
         }
-        ScrollView {
+        scroll := ScrollView {
             width: parent.width;
             height: parent.height;
             content-width: self.visible-width;
@@ -335,12 +337,10 @@ export component RuleEditor inherits Rectangle {
                 spacing: 14px;
                 HorizontalLayout {
                     spacing: 12px;
-                    Text {
+                    FormTitle {
                         horizontal-stretch: 1;
                         text: MailRules.editing-id == 0 ? @tr("New rule") : @tr("Edit rule");
                         color: AppTheme.heading;
-                        font-size: TypeScale.heading;
-                        font-weight: 700;
                         vertical-alignment: center;
                         overflow: elide;
                     }
@@ -496,7 +496,7 @@ export component RuleEditor inherits Rectangle {
                 }
                 if MailRules.error != "" : Text {
                     text: MailRules.error;
-                    color: AppTheme.destructive;
+                    color: AppTheme.destructive-text;
                     font-size: TypeScale.caption;
                     wrap: word-wrap;
                 }
@@ -505,10 +505,21 @@ export component RuleEditor inherits Rectangle {
                 // full-width buttons whose labels wrap. Save rule goes first
                 // and Cancel last, with Delete rule just above Cancel, away
                 // from Save rule.
-                if !root.stack-buttons : HorizontalLayout {
-                    spacing: 8px;
-                    padding-top: 2px;
+                if !root.stack-buttons : FormAnswers {
+                    above: 14px;
+                    lead: 2px;
+                    below: 18px;
+                    has-others: true;
+                    cancel-label: @tr("Cancel");
+                    cancel-room: 0px;
+                    confirm-label: @tr("Save rule");
+                    confirm-room: 0px;
+                    can-confirm: !MailRules.busy && MailRules.name != "";
+                    cancelled => { root.close(); }
+                    confirmed => { MailRules.save(); }
+
                     Button {
+                        dialog-answer: true;
                         height: LayoutMetrics.medium-control-height;
                         width: self.content-width;
                         text: @tr("Run on Inbox…");
@@ -516,27 +527,13 @@ export component RuleEditor inherits Rectangle {
                         clicked => { MailRules.run(); }
                     }
                     if MailRules.editing-id != 0 : Button {
+                        dialog-answer: true;
                         height: LayoutMetrics.medium-control-height;
                         width: self.content-width;
                         text: @tr("Delete rule");
                         destructive: true;
                         enabled: !MailRules.busy;
                         clicked => { MailRules.delete(); }
-                    }
-                    Rectangle { horizontal-stretch: 1; }
-                    Button {
-                        height: LayoutMetrics.medium-control-height;
-                        width: self.content-width;
-                        text: @tr("Cancel");
-                        clicked => { root.close(); }
-                    }
-                    Button {
-                        height: LayoutMetrics.medium-control-height;
-                        width: self.content-width;
-                        text: @tr("Save rule");
-                        primary: true;
-                        enabled: !MailRules.busy && MailRules.name != "";
-                        clicked => { MailRules.save(); }
                     }
                 }
                 if root.stack-buttons : VerticalLayout {

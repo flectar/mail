@@ -13,6 +13,10 @@ export global BlockSender {
     // Whom the dialog is about.
     in property <string> name;
     in property <string> address;
+    // An address as the open message shows it. What is blocked and unblocked
+    // stays the address itself.
+    pure callback shown-address(address: string) -> string;
+    shown-address(address) => { address }
     // How many of their messages are in an inbox now.
     in property <int> inbox-count;
     // Every blocked address, for Settings.

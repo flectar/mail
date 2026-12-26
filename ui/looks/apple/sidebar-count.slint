@@ -1,5 +1,6 @@
 import { AppTheme } from "../../design-system.slint";
 import { TypeScale } from "../../typography.slint";
+import { Apple } from "apple.slint";
 
 // A sidebar row's unread count in the Apple-style look
 // (docs/design-system.md, Looks): a plain number in secondaryLabelColor at
@@ -8,7 +9,9 @@ export component SidebarCount inherits Text {
     // `neutral`, or `accent` on the selected row. This look draws both alike.
     in property <string> tone;
 
-    color: AppTheme.secondary;
+    // In a window that isn't in front the whole sidebar fades, and a count
+    // has all but the strength it had.
+    color: Apple.in-front ? AppTheme.secondary : Apple.label;
     font-size: TypeScale.body;
     font-weight: 400;
     horizontal-alignment: right;

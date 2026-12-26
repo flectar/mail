@@ -323,6 +323,7 @@ impl<T: 'static> EventLoop<T> {
             active_window: None,
             modifiers: Default::default(),
             is_composing: false,
+            ime_spots: Default::default(),
         };
 
         // Register for device hotplug events
@@ -457,15 +458,22 @@ impl<T: 'static> EventLoop<T> {
             min_timeout(control_flow_timeout, timeout)
         };
 
+        // A waiting IME spot wakes the loop up once.
+        let dispatch_timeout = min_timeout(timeout, self.event_processor.ime_spots.timeout(start));
+
         self.state.x11_readiness = Readiness::EMPTY;
-        if let Err(error) =
-            self.event_loop.dispatch(timeout, &mut self.state).map_err(std::io::Error::from)
+        if let Err(error) = self
+            .event_loop
+            .dispatch(dispatch_timeout, &mut self.state)
+            .map_err(std::io::Error::from)
         {
             tracing::error!("Failed to poll for events: {error:?}");
             let exit_code = error.raw_os_error().unwrap_or(1);
             self.set_exit_code(exit_code);
             return;
         }
+
+        self.event_processor.send_due_ime_spots();
 
         // NB: `StartCause::Init` is handled as a special case and doesn't need
         // to be considered here

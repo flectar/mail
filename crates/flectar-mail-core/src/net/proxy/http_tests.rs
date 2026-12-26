@@ -90,3 +90,26 @@ async fn requests_go_through_an_http_proxy_that_signs_in() {
     server.await.unwrap();
     set_account(9_102, None);
 }
+
+/// A proxy that turned the app away was reached, and trying again a moment
+/// later changes nothing. One that can't reach the server may do so then.
+#[test]
+fn a_proxy_that_turned_the_app_away_was_reached() {
+    let proxy = || "proxy.test.dev:3128".to_owned();
+    let never_connected = |error: ProxyError| {
+        not_connected(&error.into(), CoreError::Network("connect".into())).never_connected()
+    };
+    assert!(never_connected(ProxyError::TimedOut { proxy: proxy() }));
+    assert!(never_connected(ProxyError::Refused {
+        proxy: proxy(),
+        target: "mail.test.dev:587".into(),
+        reason: "host unreachable".into(),
+    }));
+    assert!(!never_connected(ProxyError::CredentialsNeeded {
+        proxy: proxy()
+    }));
+    assert!(!never_connected(ProxyError::CredentialsRejected {
+        proxy: proxy()
+    }));
+    assert!(!never_connected(ProxyError::Settings("no server".into())));
+}

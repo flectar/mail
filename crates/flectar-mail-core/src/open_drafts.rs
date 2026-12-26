@@ -25,7 +25,7 @@ struct OpenDraft {
 }
 
 impl OpenDrafts {
-    fn hold(self: &Arc<Self>, draft_id: i64, staging_root: PathBuf) -> DraftHold {
+    pub(crate) fn hold(self: &Arc<Self>, draft_id: i64, staging_root: PathBuf) -> DraftHold {
         self.lock().entry(draft_id).or_default().holds += 1;
         DraftHold {
             drafts: Arc::clone(self),
@@ -45,6 +45,11 @@ impl OpenDrafts {
             }
             None => replaced,
         }
+    }
+
+    /// Whether someone has draft `draft_id` open.
+    pub(crate) fn is_open(&self, draft_id: i64) -> bool {
+        self.lock().contains_key(&draft_id)
     }
 
     fn lock(&self) -> MutexGuard<'_, HashMap<i64, OpenDraft>> {

@@ -1,6 +1,10 @@
 // What this look hands the app's Rust code (docs/design-system.md, Looks):
-// the material of the window's ground. On Windows 11 the app asks Windows to
-// draw it behind the window and says here while it shows; anywhere else the
-// ground stays the color it starts as. The look's icons are its own drawings,
-// fixed when the app is built.
-export { WindowMaterial } from "tokens.slint";
+// the shades of the accent chosen in Windows, the colors of a contrast theme,
+// the way of the scroll bars and the material of the window's ground. On
+// Windows the app reads the first three and follows them, and anywhere else
+// they stay as Windows has them at first. On Windows 11 it asks Windows to
+// draw the material behind the window and says here while it shows; anywhere
+// else the ground stays the color it starts as. The look's icons are its own
+// drawings, fixed when the app is built.
+export { ScrollBars } from "../../components/scroll-view.slint";
+export { WindowMaterial, WindowsAccent, WindowsContrast, WindowsMenus } from "tokens.slint";

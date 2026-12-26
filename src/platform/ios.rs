@@ -1,14 +1,22 @@
 //! iOS integration. The Objective-C bridges in platform/ios are compiled by
 //! build.rs; this module owns their Rust side.
 mod documents;
+mod edge_swipe;
 mod fonts;
 mod oauth;
 mod qr_scanner;
 mod security;
 mod spelling;
+mod window;
 
+#[cfg(uikit_look)]
+pub(crate) use edge_swipe::system_menu_closes;
+pub(crate) use edge_swipe::watch_edge_swipes;
 pub(crate) use fonts::bundled_chinese_font;
 pub(crate) use spelling::spell_checker;
+pub(crate) use window::appearance_changed;
+#[cfg(uikit_look)]
+pub(crate) use window::ui_view;
 
 use flectar_mail_core::models::AppIcon;
 use std::{
@@ -53,6 +61,13 @@ extern "C" fn flectar_suspend_pdf_preview() {
 extern "C" fn flectar_memory_pressure(critical: bool) {
     if !critical {
         crate::notifications::app_left_the_front();
+        // iOS may suspend the app as soon as this returns, before the event
+        // loop gets to it.
+        let awake = stay_awake();
+        let _ = slint::invoke_from_event_loop(move || {
+            crate::composer::app_was_hidden();
+            drop(awake);
+        });
     }
     crate::memory::memory_pressure(if critical {
         crate::memory::MemoryPressure::Critical
@@ -120,6 +135,15 @@ extern "C" fn flectar_app_became_active() {
     crate::motion::system_changed();
     crate::notifications::app_became_active();
     let _ = slint::invoke_from_event_loop(crate::notifications::ui::came_to_front);
+    let _ = slint::invoke_from_event_loop(crate::composer::app_came_back);
+}
+
+/// Called by BackgroundChecks.m on the main thread when the app is about to
+/// leave the front, as for a call or the Control Center, and each time before
+/// it goes to the background, which flectar_memory_pressure hears of.
+#[unsafe(no_mangle)]
+extern "C" fn flectar_app_leaves_the_front() {
+    let _ = slint::invoke_from_event_loop(crate::composer::app_left_the_front);
 }
 
 /// Called by BackgroundChecks.m on the main thread when Background App

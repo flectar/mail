@@ -1,0 +1,58 @@
+import { Button } from "button.slint";
+
+// One of the buttons, as wide as its label at the end of its row or filling it.
+component StackedAnswer inherits HorizontalLayout {
+    in property <string> label;
+    in property <bool> primary;
+    in property <bool> destructive;
+    in property <bool> enabled: true;
+    in property <bool> as-answer;
+    in property <length> button-height;
+    in property <length> label-room;
+    callback answered(by-pointer: bool);
+
+    alignment: root.as-answer ? end : stretch;
+    Button {
+        dialog-answer: root.as-answer;
+        height: max(root.button-height, self.label-height + root.label-room);
+        wrap-label: true;
+        label-overflow: elide;
+        text: root.label;
+        primary: root.primary;
+        destructive: root.destructive;
+        enabled: root.enabled;
+        clicked => { root.answered(!self.focus-visible); }
+    }
+}
+
+// The buttons a form ends with, one under another, for a look that stacks them
+// where their labels don't fit side by side (FormAnswers and ThreeAnswers in
+// ui/looks). The one that confirms is on top and the one that leaves last, and
+// a label that is still too long wraps. Tab reaches each of them in that order.
+export component StackedAnswers inherits VerticalLayout {
+    // One without a label is left out.
+    in property <string> confirm-label;
+    in property <string> other-label;
+    in property <string> cancel-label;
+    in property <bool> can-confirm: true;
+    in property <bool> can-other: true;
+    in property <bool> can-cancel: true;
+    // The third one destroys something.
+    in property <bool> other-destroys;
+    // The look draws them as a question's answers, each as wide as its label
+    // at the end of the row, or as buttons that fill it.
+    in property <bool> as-answers;
+    // How tall each is, or taller with this much room around several lines, and
+    // what is between two of them. A layout's own `spacing`, set where it is
+    // used, would make Slint copy all of this into every form.
+    in property <length> button-height;
+    in property <length> label-room: 8px;
+    in property <length> gap: 8px;
+    // 0 leaves, 1 is the third one and 2 confirms.
+    callback answered(answer: int, by-pointer: bool);
+
+    spacing: root.gap;
+    if root.confirm-label != "" : StackedAnswer { label: root.confirm-label; primary: true; enabled: root.can-confirm; as-answer: root.as-answers; button-height: root.button-height; label-room: root.label-room; answered(by-pointer) => { root.answered(2, by-pointer); } }
+    if root.other-label != "" : StackedAnswer { label: root.other-label; destructive: root.other-destroys; enabled: root.can-other; as-answer: root.as-answers; button-height: root.button-height; label-room: root.label-room; answered(by-pointer) => { root.answered(1, by-pointer); } }
+    if root.cancel-label != "" : StackedAnswer { label: root.cancel-label; enabled: root.can-cancel; as-answer: root.as-answers; button-height: root.button-height; label-room: root.label-room; answered(by-pointer) => { root.answered(0, by-pointer); } }
+}

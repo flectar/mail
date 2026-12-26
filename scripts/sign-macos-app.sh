@@ -30,7 +30,8 @@ main_executable="$app/Contents/MacOS/$(/usr/libexec/PlistBuddy -c 'Print :CFBund
 
 # Every option Apple's notary service requires: the hardened runtime and a
 # secure timestamp from Apple's timestamp server.
-sign=(codesign --force --options runtime --timestamp --sign "$identity")
+sign=(bash "$project_dir/scripts/retry-apple-service.sh"
+  codesign --force --options runtime --timestamp --sign "$identity")
 
 is_macho() {
   [[ -f "$1" && ! -L "$1" ]] && file -b "$1" | grep -q '^Mach-O'

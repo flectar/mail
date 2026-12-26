@@ -63,9 +63,17 @@ pub(crate) mod windows_install;
 #[cfg(target_os = "windows")]
 pub(crate) mod windows_security;
 
+/// What AppKit asks the app's delegate.
+#[cfg(target_os = "macos")]
+pub(crate) mod app_delegate;
+
 /// The system's own symbols, which the Apple-style look shows as its icons.
 #[cfg(system_symbols)]
 pub(crate) mod system_symbols;
+/// The sidebar AppKit draws, which the Apple-style look puts under a window's
+/// own pixels.
+#[cfg(appkit_look)]
+pub(crate) mod system_sidebar;
 /// The material the system draws behind a window, which the Windows-style
 /// look stands on.
 #[cfg(system_material)]

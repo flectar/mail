@@ -275,6 +275,8 @@ impl winit::application::ApplicationHandler<SlintEvent> for EventLoopState {
 
     fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
         self.shared_backend_data.flush_pending_mouse_move();
+        // What the events changed can have change handlers, and winit may sleep now.
+        corelib::properties::ChangeTracker::run_change_handlers();
         // For the windows hidden outside of a window event, from a timer for example.
         self.shared_backend_data.warn_about_windows_kept_alive();
 

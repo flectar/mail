@@ -1,6 +1,8 @@
 // Rules that sort new mail as it arrives in an Inbox (#238): the list in
 // Settings and the editor (src/mail_rules.rs).
 
+import { UnsavedChanges, UnsavedForm } from "unsaved-changes.slint";
+
 // A rule in the list, in the order rules are tried.
 export struct RuleRow {
     id: int,
@@ -99,6 +101,17 @@ export global MailRules {
     callback create();
     callback edit(int);
     callback close();
+    // Whether the rule in the editor differs from how it opened there.
+    pure callback unsaved() -> bool;
+    // Closes the editor, once changes may go.
+    public function leave() {
+        if root.busy { return; }
+        if root.unsaved() {
+            UnsavedChanges.ask(UnsavedForm.rule);
+        } else {
+            root.close();
+        }
+    }
     callback save();
     callback delete();
     callback toggle(int, bool);

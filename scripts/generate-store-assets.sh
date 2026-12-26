@@ -134,10 +134,14 @@ shot() {
   sed \
     -e "s/preferred-width: 1320px/preferred-width: 400px/" \
     -e "s/preferred-height: 800px/preferred-height: 820px/" \
-    -e "s/private property <string> mail-compact-page: \"list\";/private property <string> mail-compact-page: \"${page}\";/" \
+    -e "s/out property <string> mail-compact-page: \"list\";/out property <string> mail-compact-page: \"${page}\";/" \
     -e "s/in-out property <string> theme_mode: \"system\";/in-out property <string> theme_mode: \"${theme}\";/" \
     -e 's/    changed theme-mode => {/    init => {\n        Palette.color-scheme = root.theme-mode == "dark" ? ColorScheme.dark\n            : root.theme-mode == "light" ? ColorScheme.light\n            : ColorScheme.unknown;\n    }\n\n    changed theme-mode => {/' \
     "$ui" > "$temporary_ui"
+  grep -qF "mail-compact-page: \"${page}\";" "$temporary_ui" || {
+    echo "ui/app.slint no longer opens on the page mail-compact-page names" >&2
+    exit 1
+  }
 
   echo "Rendering $name"
   SLINT_SCALE_FACTOR=2 slint-viewer \

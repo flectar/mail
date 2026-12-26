@@ -1,5 +1,15 @@
-// What this look hands the app's Rust code (docs/design-system.md, Looks):
-// its icons by role. On an Apple system the app sets each to the system's own
-// symbol when a window opens; anywhere else they stay the drawings they
-// start as.
+// What this look hands the app's Rust code (docs/design-system.md, Looks).
+// On every Apple system the app sets the icons to the system's own symbols when
+// a window opens, and shows its menus and asks its questions with the system's.
+// On a Mac it also puts AppKit's own sidebar under the window's, and sets the
+// colors and the way of the scroll bars to what the user chose in System
+// Settings. Anywhere else each stays what it starts as.
+import { AlertRequest } from "../../components/alert-request.slint";
+import { MenuPlace, MenuRequest } from "../../components/menu-entry.slint";
+import { ScrollBars } from "../../components/scroll-view.slint";
+import { SystemColors, AppleColors, PhoneColors } from "apple.slint";
+import { AlertAnswer, SystemAlerts } from "system-alert.slint";
+import { MenuAnswer, SystemMenus } from "system-menu.slint";
+import { SidebarMaterial } from "tokens.slint";
+export { AlertAnswer, AlertRequest, AppleColors, MenuAnswer, MenuPlace, MenuRequest, PhoneColors, ScrollBars, SidebarMaterial, SystemAlerts, SystemColors, SystemMenus }
 export { Icons } from "icons.slint";

@@ -4,7 +4,7 @@ import { Button } from "button.slint";
 import { Switch, TextEdit } from "controls.slint";
 import { FocusVisibleScope } from "focus-visible-scope.slint";
 import { FormField } from "settings-components.slint";
-import { AppTheme, LayoutMetrics } from "../design-system.slint";
+import { AppTheme, ControlMetrics, LayoutMetrics } from "../design-system.slint";
 import { TypeScale } from "../typography.slint";
 import { Icons } from "../look.slint";
 
@@ -56,7 +56,7 @@ export component TrustedCertificateFields inherits VerticalBox {
             color: AppTheme.secondary; font-size: TypeScale.caption; wrap: word-wrap; height: self.preferred-height;
         }
         Button { height: LayoutMetrics.medium-control-height; text: @tr("Import certificate file"); label-overflow: elide; enabled: root.enabled; clicked => { root.import-certificate(); } }
-        TextEdit { height: 90px; enabled: root.enabled; text <=> root.certificate-pem; }
+        TextEdit { height: 90px; enabled: root.enabled; input-label: @tr("PEM certificate only. Do not paste a private key."); text <=> root.certificate-pem; }
         Text { text: @tr("PEM certificate only. Do not paste a private key."); color: AppTheme.secondary; font-size: TypeScale.caption; wrap: word-wrap; height: self.preferred-height; }
         if root.certificate-pem != "" : Button { height: LayoutMetrics.medium-control-height; text: @tr("Remove certificate"); label-overflow: elide; enabled: root.enabled; clicked => { root.certificate-pem = ""; } }
     }
@@ -119,7 +119,7 @@ export component MailSecurityFields inherits VerticalBox {
 
     Text { text: @tr("Connection security"); color: AppTheme.heading; font-size: TypeScale.secondary; font-weight: 600; }
     HorizontalBox {
-        height: 58px;
+        height: LayoutMetrics.medium-control-height + 22px;
         min-width: 0px;
         padding: 0px;
         spacing: 8px;
@@ -135,6 +135,7 @@ export component MailSecurityFields inherits VerticalBox {
                 height: LayoutMetrics.medium-control-height;
                 min-width: 0px;
                 enabled: root.enabled;
+                accessible-label: root.incoming-protocol == "pop3" ? @tr("POP3 encryption") : @tr("IMAP encryption");
                 model: ["SSL/TLS", "STARTTLS", @tr("None (unencrypted)")];
                 current-index: root.security-index(root.incoming-security);
                 selected(value) => { root.choose-incoming-security(root.security-at(self.current-index)); }
@@ -153,6 +154,7 @@ export component MailSecurityFields inherits VerticalBox {
                 height: LayoutMetrics.medium-control-height;
                 min-width: 0px;
                 enabled: root.enabled;
+                accessible-label: @tr("SMTP encryption");
                 model: ["SSL/TLS", "STARTTLS", @tr("None (unencrypted)")];
                 current-index: root.security-index(root.smtp-security);
                 selected(value) => { root.choose-smtp-security(root.security-at(self.current-index)); }
@@ -161,7 +163,7 @@ export component MailSecurityFields inherits VerticalBox {
     }
     if root.incoming-security == "none" || (root.sends-mail && root.smtp-security == "none") : Text {
         text: @tr("Without encryption, anyone on the network can read your password and mail. Use this only with a server on a network you trust.");
-        color: AppTheme.destructive; font-size: TypeScale.caption; wrap: word-wrap; height: self.preferred-height;
+        color: AppTheme.destructive-text; font-size: TypeScale.caption; wrap: word-wrap; height: self.preferred-height;
     }
     if root.uses-tls : TrustedCertificateFields {
         certificate-pem <=> root.certificate-pem;
@@ -259,7 +261,7 @@ export component MailAdvancedFields inherits VerticalBox {
         }
         header-hit := TouchArea {
             enabled: root.enabled;
-            mouse-cursor: pointer;
+            mouse-cursor: ControlMetrics.press-cursor;
             clicked => { header-focus.focus(); header-focus.pointer-activated(); root.expanded = !root.expanded; }
         }
     }
@@ -297,7 +299,7 @@ export component MailAdvancedFields inherits VerticalBox {
             }
         }
         HorizontalBox {
-            height: 58px;
+            height: LayoutMetrics.medium-control-height + 22px;
             min-width: 0px;
             padding: 0px;
             spacing: 8px;
@@ -312,6 +314,7 @@ export component MailAdvancedFields inherits VerticalBox {
                     height: LayoutMetrics.medium-control-height;
                     min-width: 0px;
                     enabled: root.enabled;
+                    accessible-label: root.incoming-protocol == "pop3" ? @tr("POP3 sign-in") : @tr("IMAP sign-in");
                     model: root.incoming-protocol == "pop3"
                         ? [@tr("Automatic"), "PLAIN", "USER/PASS"]
                         : [@tr("Automatic"), "PLAIN", "LOGIN"];
@@ -331,6 +334,7 @@ export component MailAdvancedFields inherits VerticalBox {
                     height: LayoutMetrics.medium-control-height;
                     min-width: 0px;
                     enabled: root.enabled;
+                    accessible-label: @tr("SMTP sign-in");
                     model: [@tr("Automatic"), "PLAIN", "LOGIN", @tr("No sign-in")];
                     current-index <=> root.smtp-index;
                     selected(value) => { root.smtp-login = root.login-at(root.smtp-index); }

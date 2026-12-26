@@ -1,6 +1,6 @@
 import { ConfirmationDialog } from "components/confirmation-dialog.slint";
 import { AppTheme, LayoutMetrics } from "design-system.slint";
-import { ListView } from "std-widgets.slint";
+import { ListView } from "scroll-view.slint";
 import { Button } from "components/button.slint";
 import { LineEdit } from "components/controls.slint";
 import { TypeScale } from "typography.slint";
@@ -40,6 +40,7 @@ export global RemoteImages {
 export component RemoteImageDialog inherits ConfirmationDialog {
     open <=> RemoteImages.choosing;
     destructive: false;
+    safe-default: true;
     stacked-buttons: true;
     title: @tr("Always load images?");
     subject: RemoteImages.sender;
@@ -55,7 +56,6 @@ export component RemoteImageDialog inherits ConfirmationDialog {
     confirmed => { RemoteImages.allow(RemoteImages.sender); }
     alternative-confirmed => { RemoteImages.allow(RemoteImages.domain); }
     icon: Icons.shield;
-    surface: AppTheme.surface;
     dialog-border-color: AppTheme.border;
     title-color: AppTheme.title;
     body-color: AppTheme.body;

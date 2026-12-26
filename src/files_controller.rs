@@ -11,7 +11,7 @@ use flectar_mail_core::files::{
     self, FileClient,
     service::{
         Description, Entry, FilesService as Directory, Output as ServiceOutput,
-        Preview as ServicePreview, Status,
+        Preview as ServicePreview, Selection, Status,
     },
 };
 use slint::{
@@ -43,6 +43,7 @@ pub(crate) fn register(
     runtime: &tokio::runtime::Handle,
     documents: Arc<dyn crate::documents::DocumentProvider>,
     scratch_root: std::path::PathBuf,
+    opener: crate::ExternalUrlOpener,
 ) {
     app.global::<FilesUi>().set_pdf_supported(true);
     #[cfg(mobile)]
@@ -227,8 +228,16 @@ pub(crate) fn register(
             if let Some(task) = pending.borrow_mut().take() {
                 task.abort();
             }
+            let signing_in = end_sign_in(&app);
+            if signing_in && let Some(core) = inbox.borrow().core.as_ref() {
+                core.cancel_oauth();
+            }
             ui.set_busy(false);
             ui.set_list_loading(false);
+            if signing_in {
+                ui.set_status("".into());
+                return;
+            }
             if preview_pending.swap(false, std::sync::atomic::Ordering::SeqCst) {
                 ui.set_status("".into());
                 return;
@@ -245,7 +254,20 @@ pub(crate) fn register(
             return;
         }
         if ui.get_busy() {
-            return;
+            // Double-clicking a folder fires `clicked` ("details") immediately
+            // before `double-clicked` ("enter"). Let navigation preempt an
+            // in-flight preview or details read instead of dropping it.
+            if matches!(action.as_str(), "enter" | "up")
+                && preview_pending.swap(false, std::sync::atomic::Ordering::SeqCst)
+            {
+                generation.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                if let Some(task) = pending.borrow_mut().take() {
+                    task.abort();
+                }
+                ui.set_busy(false);
+            } else {
+                return;
+            }
         }
         let Some(core) = inbox.borrow().core.as_ref().map(|c| c.file_core()) else {
             ui.set_status(translated(
@@ -286,7 +308,17 @@ pub(crate) fn register(
         }
         let pdf_source = pdf_document.lock().unwrap().clone();
         let pdf_document = pdf_document.clone();
-        let selected = ui.get_selected();
+        let selected = if action.as_str() == "enter" {
+            a.parse::<i32>().unwrap_or_else(|_| ui.get_selected())
+        } else {
+            ui.get_selected()
+        };
+        // The file goes along: the row may hold another one by the time the
+        // action gets there.
+        let selected = usize::try_from(selected).ok().and_then(|index| {
+            let row = ui.get_rows().row_data(index)?;
+            Some(Selection { index, identity: row.identity.into() })
+        });
         let collision = ui.get_collision();
         let case_insensitive = ui.get_case_insensitive();
         let action = action.to_string();
@@ -304,7 +336,7 @@ pub(crate) fn register(
                 | "up"
                 | "attachment-source"
                 | "connect"
-        );
+        ) && b.as_str() != "onedrive";
         let a = if action.as_str()=="filter" {
             let size = |s:slint::SharedString|->Option<u32> {s.parse().ok()};
             let min=ui.get_min_size();let max=ui.get_max_size();
@@ -314,8 +346,22 @@ pub(crate) fn register(
             serde_json::json!({"nodeType":match ui.get_file_kind(){1=>Some("file"),2=>Some("directory"),_=>None},"minSize":size(min),"maxSize":size(max),"sort":match ui.get_file_sort(){1=>"size",2=>"nodeType",_=>"name"},"descending":ui.get_descending()}).to_string()
         } else {a.to_string()};
         let b = b.to_string();
+        let onedrive_oauth = action == "connect" && b == "onedrive";
+        if onedrive_oauth {
+            if app.get_oauth_in_progress() || app.get_oauth_settings_saving() {
+                ui.set_status(translated(&app, &UiMessage::plain(
+                    "Another browser authorization is already in progress; finish it or choose Cancel.",
+                )));
+                return;
+            }
+            app.set_oauth_authorization_url("".into());
+            app.set_oauth_browser_error(false);
+            app.set_oauth_in_progress(true);
+            ui.set_signing_in(true);
+        }
         let documents = documents.clone();
         let scratch_root = scratch_root.clone();
+        let opener = opener.clone();
         let directory = Arc::clone(&directory);
         let weak = weak.clone();
         progress.reset();
@@ -367,35 +413,58 @@ pub(crate) fn register(
                     _ => Err("Select a PDF to preview.".into()),
                 },
                 Ok(document) => {
-                    let name = document
-                        .as_ref()
-                        .filter(|_| matches!(action.as_str(), "upload" | "replace"))
-                        .and_then(|document| document.name());
-                    let path = document.as_ref().map(|document| document.path().to_owned());
-                    match files::progress::track(progress, dir.execute(&core, &action, &a, &b, selected, path, name.as_deref())).await {
-                        Ok(ServiceOutput::Operations(rows)) => Ok(Output::Operations(rows)),
-                        Ok(ServiceOutput::Status(status)) => Ok(Output::Status(status_message(status))),
-                        Ok(ServiceOutput::Preview(ServicePreview::Described(description))) => {
-                            Ok(Output::Described(description))
+                    let auth_error = if onedrive_oauth {
+                        match dir.account_id() {
+                            Some(id) => {
+                                let browser_app = weak.clone();
+                                let opener = opener.clone();
+                                core.authorize_onedrive_files(id, move |url| {
+                                    crate::oauth_browser::begin(browser_app, url, opener)
+                                })
+                                .await
+                                .err()
+                                .map(|e| e.to_string())
+                            }
+                            None => Some("Select a Microsoft account first.".into()),
                         }
-                        Ok(ServiceOutput::Preview(ServicePreview::Data { data, media, name })) => {
-                            preview(data, &media, &name).await.map(Output::Preview)
+                    } else {
+                        None
+                    };
+                    if let Some(error) = auth_error {
+                        Err(error)
+                    } else {
+                        let name = document
+                            .as_ref()
+                            .filter(|_| matches!(action.as_str(), "upload" | "replace"))
+                            .and_then(|document| document.name());
+                        let path = document.as_ref().map(|document| document.path().to_owned());
+                        match files::progress::track(progress, dir.execute(&core, &action, &a, &b, selected.as_ref(), path, name.as_deref())).await {
+                            Ok(ServiceOutput::Operations(rows)) => Ok(Output::Operations(rows)),
+                            Ok(ServiceOutput::Waiting(changes)) => Ok(Output::Waiting(changes)),
+                            Ok(ServiceOutput::Status(Status::LinkCreated(link))) => Ok(Output::Link(link)),
+                            Ok(ServiceOutput::Status(status)) => Ok(Output::Status(status_message(status))),
+                            Ok(ServiceOutput::Preview(ServicePreview::Described(description))) => {
+                                Ok(Output::Described(description))
+                            }
+                            Ok(ServiceOutput::Preview(ServicePreview::Data { data, media, name })) => {
+                                preview(data, &media, &name).await.map(Output::Preview)
+                            }
+                            Err(e) => Err(e),
                         }
-                        Err(e) => Err(e),
                     }
                 }
             };
             if action == "download" && result.is_ok()
                 && let Some(path) = export_path {
-                    let name = dir
-                        .selected(selected)
+                    let (name, media) = dir
+                        .selected(selected.as_ref())
                         .map(|e| match e {
-                            Entry::Attachment(a) => a.filename,
-                            Entry::Remote(n) => n.name,
+                            Entry::Attachment(a) => (a.filename, Some(a.media_type)),
+                            Entry::Remote(n) => (n.name, None),
                         })
-                        .unwrap_or_else(|_| "download".into());
+                        .unwrap_or_else(|_| ("download".into(), None));
                     let dialog = crate::documents::download_dialog_for(&core).await;
-                    result = documents.export_with(path, safe_name(&name), dialog).await.map(|saved| {
+                    result = documents.export_with(path, safe_name(&name, media.as_deref()), dialog).await.map(|saved| {
                         Output::Status(if saved {
                             UiMessage::plain("File downloaded.")
                         } else {
@@ -419,6 +488,9 @@ pub(crate) fn register(
                 if generation.load(std::sync::atomic::Ordering::SeqCst) != current_generation {
                     return;
                 }
+                if onedrive_oauth {
+                    end_sign_in(&app);
+                }
                 let ui = app.global::<FilesUi>();
                 if app.get_active_view() != "files" {
                     ui.set_busy(false);
@@ -426,16 +498,13 @@ pub(crate) fn register(
                     preview_pending.store(false, std::sync::atomic::Ordering::SeqCst);
                     return;
                 }
-                snapshot.apply(&app);
+                snapshot.apply(&app, !reset_selection);
                 if action == "connect" && result.is_ok() { ui.set_connection_revision(ui.get_connection_revision().wrapping_add(1)); }
                 if action == "more" || result.is_ok() {
                     ui.set_pagination_failed(action == "more" && result.is_err());
                 }
                 if result.is_ok() && !matches!(action.as_str(), "preview" | "pdf-page" | "details" | "download" | "notifications" | "clear-notifications" | "transfers") {
                     ui.set_content_revision(ui.get_content_revision().wrapping_add(1));
-                }
-                if reset_selection {
-                    ui.set_selected(-1);
                 }
                 let show_preview = |preview: Preview| {
                     ui.set_activity_open(matches!(
@@ -484,6 +553,10 @@ pub(crate) fn register(
                         )));
                         ui.set_transfers_open(true);
                     }
+                    Ok(Output::Waiting(changes)) => {
+                        ui.set_waiting(changes.try_into().unwrap_or(i32::MAX));
+                        ui.set_dialog("disconnect".into());
+                    }
                     Ok(Output::Preview(preview)) => show_preview(preview),
                     // What the storage described is written out here, where
                     // the UI language is known.
@@ -491,6 +564,15 @@ pub(crate) fn register(
                         show_preview(Preview::Text(described(&app, description)))
                     }
                     Ok(Output::Status(message)) => ui.set_status(translated(&app, &message)),
+                    Ok(Output::Link(link)) => {
+                        ui.set_link(link.into());
+                        ui.set_link_revision(ui.get_link_revision().wrapping_add(1));
+                        ui.set_status(translated(&app, &UiMessage::plain("Copied link")));
+                    }
+                    Err(error) if onedrive_oauth && error.ends_with("sign-in cancelled") => {}
+                    Err(error) if onedrive_oauth && error.ends_with("access_denied") => {
+                        ui.set_status(translated(&app, &declined()));
+                    }
                     // Errors stay in English, as elsewhere in the app.
                     Err(error) => ui.set_status(error.into()),
                 }
@@ -504,7 +586,11 @@ pub(crate) fn register(
 }
 enum Output {
     Operations(Vec<files::store::Operation>),
+    /// Disconnecting would drop this many waiting changes.
+    Waiting(u32),
     Status(UiMessage),
+    /// A new link to a file, for the clipboard.
+    Link(String),
     Preview(Preview),
     /// A preview the UI thread writes out in the UI language.
     Described(Description),
@@ -527,6 +613,13 @@ fn progress_message(progress: files::progress::Snapshot) -> UiMessage {
     }
 }
 
+/// The user or an administrator didn't allow the app to use OneDrive.
+fn declined() -> UiMessage {
+    UiMessage::detail(
+        "Microsoft did not grant permission for {}. Try again or contact your administrator.",
+        "OneDrive",
+    )
+}
 /// What a finished action says, in the catalog's words.
 fn status_message(status: Status) -> UiMessage {
     match status {
@@ -555,6 +648,10 @@ fn status_message(status: Status) -> UiMessage {
         Status::Uploaded => UiMessage::plain("File uploaded."),
         Status::CopiedToSpace => UiMessage::plain("File copied to the selected storage space."),
         Status::Updated => UiMessage::plain("File updated."),
+        Status::ListNotRead => UiMessage::plain(
+            "The change was made, but the list couldn't be read again. Refresh to see it.",
+        ),
+        Status::LinkCreated(_) => UiMessage::plain("Copied link"),
     }
 }
 
@@ -671,7 +768,22 @@ fn all_accounts(app: &AppWindow) -> SharedString {
     translated(app, &UiMessage::plain("All accounts"))
 }
 
+/// Ends the sign-in that connecting OneDrive began, and says whether there was
+/// one. Another part of the app may have one of its own under way.
+fn end_sign_in(app: &AppWindow) -> bool {
+    let ui = app.global::<FilesUi>();
+    if !ui.get_signing_in() {
+        return false;
+    }
+    ui.set_signing_in(false);
+    app.set_oauth_in_progress(false);
+    app.set_oauth_authorization_url("".into());
+    app.set_oauth_browser_error(false);
+    true
+}
+
 fn reset_profile(app: &AppWindow) {
+    end_sign_in(app);
     let ui = app.global::<FilesUi>();
     ui.set_rows(ModelRc::new(VecModel::from(Vec::<FileRow>::new())));
     ui.set_operations(ModelRc::new(VecModel::from(Vec::<OperationRow>::new())));
@@ -701,6 +813,9 @@ fn reset_profile(app: &AppWindow) {
     ui.set_server_attachments(false);
     ui.set_query("".into());
     ui.set_endpoint("".into());
+    ui.set_webdav(false);
+    ui.set_onedrive(false);
+    ui.set_account_is_microsoft(false);
     ui.set_quota("".into());
     ui.set_quota_fraction(-1.0);
     ui.set_status("".into());
@@ -718,6 +833,8 @@ struct Snapshot {
     connected: bool,
     endpoint: String,
     webdav: bool,
+    onedrive: bool,
+    account_is_microsoft: bool,
     can_create: bool,
     can_lock: bool,
     can_more: bool,
@@ -826,14 +943,7 @@ impl Snapshot {
             .iter()
             .map(|entry| match entry {
                 Entry::Attachment(a) => FileRow {
-                    identity: match &a.remote {
-                        Some(remote) => format!(
-                            "mail:{}:{}:{}:{}",
-                            a.account_id, remote.account, remote.email, remote.blob
-                        ),
-                        None => format!("cached:{}:{}", a.account_id, a.id),
-                    }
-                    .into(),
+                    identity: dir.identity(entry).into(),
                     name: a.filename.clone().into(),
                     detail: format!("{} · {}", a.sender, a.subject).into(),
                     bytes: a.size.to_string().into(),
@@ -849,11 +959,7 @@ impl Snapshot {
                     let (kind, format) =
                         stored_kind(n.is_directory(), &n.name, n.media_type.as_deref());
                     FileRow {
-                        identity: format!(
-                            "storage:{}:{}:{}",
-                            dir.account, dir.settings.endpoint, n.id
-                        )
-                        .into(),
+                        identity: dir.identity(entry).into(),
                         created: n.created.clone().unwrap_or_default().into(),
                         modified: n.modified.clone().unwrap_or_default().into(),
                         accessed: n.accessed.clone().unwrap_or_default().into(),
@@ -874,6 +980,8 @@ impl Snapshot {
                             .unwrap_or_default()
                             .into(),
                         directory: n.is_directory(),
+                        shortcut: n.target.is_some(),
+                        foreign: n.is_foreign(),
                         readable: n.my_rights.may_read,
                         writable: n.my_rights.modify(),
                         renameable: n.my_rights.rename(),
@@ -926,6 +1034,8 @@ impl Snapshot {
             connected: dir.client.is_some() || dir.cached_space.is_some(),
             endpoint: dir.settings.endpoint.clone(),
             webdav: dir.settings.webdav,
+            onedrive: dir.settings.onedrive,
+            account_is_microsoft: dir.account_is_microsoft,
             can_create: dir.can_create,
             can_lock: matches!(&dir.client,Some(FileClient::Dav(c)) if c.supports_locks),
             can_more: dir.next.is_some(),
@@ -948,8 +1058,23 @@ impl Snapshot {
             quota_total: dir.quota_total,
         }
     }
-    fn apply(mut self, app: &AppWindow) {
+    /// Shows the list. The chosen file stays chosen when `keep` is set, in
+    /// whichever row it is now.
+    fn apply(mut self, app: &AppWindow, keep: bool) {
         let ui = app.global::<FilesUi>();
+        let chosen = usize::try_from(ui.get_selected())
+            .ok()
+            .and_then(|index| ui.get_rows().row_data(index));
+        let row = chosen.as_ref().filter(|_| keep).and_then(|chosen| {
+            let row = self
+                .rows
+                .iter()
+                .position(|row| row.identity == chosen.identity)?;
+            i32::try_from(row).ok()
+        });
+        if keep && chosen.is_some() && row.is_none() {
+            ui.set_dialog("".into());
+        }
         let formats = date_format::current();
         let today = chrono::Local::now().date_naive();
         for row in &mut self.rows {
@@ -969,6 +1094,7 @@ impl Snapshot {
         } else {
             ui.set_rows(ModelRc::new(VecModel::from(self.rows)));
         }
+        ui.set_selected(row.unwrap_or(-1));
         ui.set_accounts(ModelRc::new(VecModel::from(
             std::iter::once(all_accounts(app))
                 .chain(self.accounts.into_iter().map(Into::into))
@@ -984,6 +1110,8 @@ impl Snapshot {
         ui.set_connected(self.connected);
         ui.set_endpoint(self.endpoint.into());
         ui.set_webdav(self.webdav);
+        ui.set_onedrive(self.onedrive);
+        ui.set_account_is_microsoft(self.account_is_microsoft);
         ui.set_can_create(self.can_create);
         ui.set_can_lock(self.can_lock);
         ui.set_can_more(self.can_more);
@@ -1144,6 +1272,41 @@ mod tests {
         let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
         slint::platform::set_platform(Box::new(Headless(window))).unwrap();
         AppWindow::new().unwrap()
+    }
+
+    /// Another page can sort before the rows that are there.
+    #[test]
+    fn the_chosen_file_stays_chosen_when_its_row_moves() {
+        let app = headless_app();
+        let ui = app.global::<FilesUi>();
+        let show = |ids: &[&str], keep| {
+            let entries = ids
+                .iter()
+                .map(|id| {
+                    Entry::Remote(files::FileNode {
+                        id: (*id).into(),
+                        name: (*id).into(),
+                        ..Default::default()
+                    })
+                })
+                .collect();
+            let dir = Directory {
+                entries,
+                ..Default::default()
+            };
+            Snapshot::new(&dir).apply(&app, keep);
+        };
+        show(&["b", "d"], false);
+        ui.set_selected(1);
+        ui.set_dialog("delete".into());
+        show(&["a", "b", "d"], true);
+        assert_eq!((ui.get_selected(), ui.get_dialog().as_str()), (2, "delete"));
+        // It is gone, and so is what was asked about it.
+        show(&["a", "b"], true);
+        assert_eq!((ui.get_selected(), ui.get_dialog().as_str()), (-1, ""));
+        ui.set_selected(0);
+        show(&["a", "b"], false);
+        assert_eq!(ui.get_selected(), -1);
     }
 
     /// A row keeps its size in bytes, to write it in the UI language again

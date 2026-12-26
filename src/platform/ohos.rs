@@ -60,10 +60,18 @@ pub fn set_app_active(active: bool) {
             crate::notifications::app_became_active();
             let _ = slint::invoke_from_event_loop(crate::notifications::ui::came_to_front);
         }
+        let _ = slint::invoke_from_event_loop(crate::composer::app_came_back);
     } else {
         #[cfg(background_checks)]
         crate::notifications::app_left_the_front();
+        let _ = slint::invoke_from_event_loop(crate::composer::app_left_the_front);
     }
+}
+
+/// The app went to the background: it isn't on the screen any more, where the
+/// system may end it without a word.
+pub fn app_was_hidden() {
+    let _ = slint::invoke_from_event_loop(crate::composer::app_was_hidden);
 }
 
 /// Whether the app is in front of the user.
@@ -349,3 +357,9 @@ pub(crate) fn reduce_motion() -> bool {
 
 /// Changes arrive through `set_reduce_motion`.
 pub(crate) fn watch_reduce_motion() {}
+
+/// The host draws nothing in the window that is light or dark as the app is.
+pub(crate) fn appearance_changed(_app: &crate::AppWindow) {}
+
+/// The system has a Back of its own, which takes the swipes from its edges.
+pub(crate) fn watch_edge_swipes(_app: &crate::AppWindow) {}

@@ -22,6 +22,7 @@ use crate::error::{CoreError, Result};
 use crate::events::CoreEvent;
 use crate::models::{AccountConfig, Address as MailAddress, now_ms, roles};
 use crate::sync::engine::SyncCtx;
+use jmap_client::core::error::MethodErrorType;
 use jmap_client::core::response::{
     EmailSetResponse, EmailSubmissionGetResponse, EmailSubmissionSetResponse,
 };
@@ -153,18 +154,28 @@ pub(super) async fn live_submission(c: &ConnectedClient, email_id: &str) -> Resu
 
 /// The account's EmailSubmission state, for a submission that must fail if
 /// another one was made since (RFC 8620 `ifInState`): two of the user's
-/// devices then can't both submit the same Email. `None` where the server
-/// keeps no submissions to compare.
-pub(super) async fn submission_state(c: &ConnectedClient) -> Option<String> {
+/// devices then can't both submit the same Email, nor can a worker beside a
+/// request of the one before it that the server still works on. `None` where
+/// the server can't tell it.
+pub(super) async fn submission_state(c: &ConnectedClient) -> Result<Option<String>> {
     let mut request = c.request();
     request
         .get_email_submission()
         .account_id(&c.account_id)
         .ids(std::iter::empty::<&str>());
-    c.send_single::<EmailSubmissionGetResponse>(request)
-        .await
-        .ok()
-        .map(|response| response.state().to_owned())
+    match c.send_single::<EmailSubmissionGetResponse>(request).await {
+        Ok(response) => Ok(Some(response.state().to_owned())),
+        Err(jmap_client::Error::Method(error))
+            if matches!(
+                error.error(),
+                MethodErrorType::UnknownMethod | MethodErrorType::InvalidArguments
+            ) =>
+        {
+            Ok(None)
+        }
+        // Unknown for now: the send waits rather than go out unguarded.
+        Err(error) => Err(client::map_error(error)),
+    }
 }
 
 /// Where the server keeps an Email.
@@ -294,7 +305,9 @@ async fn hold(
     };
     let remote_email = prepared_email(ctx, config, c, action, draft_id, false).await?;
 
-    // A lost response must not hand it over twice.
+    // A lost response must not hand it over twice. The state comes first, so
+    // a submission made after this check makes the server refuse this one.
+    let state = submission_state(c).await?;
     let submission_id = match live_submission(c, &remote_email).await? {
         Some(id) => id,
         None => {
@@ -308,6 +321,9 @@ async fn hold(
             let hold_for = ((send_at - now_ms()) / 1000).max(1);
             let mut request = c.request();
             let set = request.set_email_submission().account_id(&c.account_id);
+            if let Some(state) = &state {
+                set.if_in_state(state);
+            }
             let create_id = set
                 .create()
                 .email_id(&remote_email)

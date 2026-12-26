@@ -2,10 +2,12 @@ import { FormField } from "../components/settings-components.slint";
 import { AppIcon } from "../app-icon.slint";
 import { MailAdvancedFields, MailPorts, MailSecurityFields, TrustedCertificateFields } from "../components/mail-security-fields.slint";
 import { OAuthBrowserHelp } from "../components/oauth-browser-help.slint";
-import { HorizontalBox, ScrollView, VerticalBox } from "std-widgets.slint";
+import { HorizontalBox, VerticalBox } from "std-widgets.slint";
+import { ScrollView } from "../scroll-view.slint";
 import { Button } from "../components/button.slint";
 import { CopyableDiagnostic } from "../components/copyable-diagnostic.slint";
 import { AccountDiscovery, AccountDiscoveryNotice } from "../account-discovery.slint";
+import { NewSenderName, NewSenderNameField } from "../new-sender-name.slint";
 import { LineEdit, TextLink, ToolbarIconButton } from "../components/controls.slint";
 import { GmailProviderButton, MailProviders, OtherProviderButton, OutlookProviderButton } from "../components/provider-button.slint";
 import { OAuthSetupDialog } from "../dialogs/oauth-setup-dialog.slint";
@@ -17,6 +19,7 @@ import { ExchangeSetup } from "../exchange-setup.slint";
 import { WindowChrome } from "../window-chrome.slint";
 import { CertificateExceptionList, CertificateTrust, CertificateTrustPanel } from "../certificate-trust.slint";
 import { OlderEncryption, OlderEncryptionList, OlderEncryptionPanel } from "../older-encryption.slint";
+import { AccountFormStatus, AccountFormSuccess } from "../account-form-status.slint";
 
 // Secondary setup actions share the provider rows' label alignment. Their
 // single glyph is drawn in the current look's normal icon color.
@@ -92,6 +95,9 @@ export component OnboardingView inherits Rectangle {
     in-out property <string> smtp-port: "465";
     in-out property <bool> account-form-open: false;
     private property <bool> show-account-status: false;
+    private property <int> certificate-imports: AccountFormStatus.imports;
+    changed certificate-imports => { root.show-account-status = true; }
+    private property <bool> shows-success: AccountFormStatus.good && !root.account-setup-in-progress;
     callback add-password-account(string, string, string, string, string, string, string, string, string);
     // Adds the Exchange account at the form's address, which signs in
     // through its organization's sign-in page (#809).
@@ -131,6 +137,7 @@ export component OnboardingView inherits Rectangle {
     function open-new-mail-account(gmail: bool) {
         root.gmail-app-password = gmail;
         root.account-email = "";
+        NewSenderName.start();
         AccountDiscovery.state = "";
         AccountDiscovery.confirmed = false;
         root.account-username = "";
@@ -437,6 +444,15 @@ export component OnboardingView inherits Rectangle {
                         clicked => { root.choose-protocol("exchange"); }
                     }
                 }
+                if root.has-servers && root.account-sends-mail : NewSenderNameField {
+                    enabled: !root.account-setup-in-progress;
+                    height: max(60px, self.preferred-height);
+                    label-color: root.muted-text;
+                    refused => {
+                        setup-scroll.content-y = clamp(setup-scroll.content-y - self.absolute-position.y + setup-scroll.absolute-position.y + 12px,
+                            min(0px, setup-scroll.visible-height - setup-scroll.content-height), 0px);
+                    }
+                }
                 if root.account-protocol == "jmap" : LineEdit {
                     height: root.button-height;
                     text <=> root.jmap-url;
@@ -578,7 +594,10 @@ export component OnboardingView inherits Rectangle {
                         );
                     }
                 }
-                if root.show-account-status && root.status != "" : Rectangle {
+                if root.show-account-status && root.status != "" && root.shows-success : AccountFormSuccess {
+                    text: root.status;
+                }
+                if root.show-account-status && root.status != "" && !root.shows-success : Rectangle {
                     height: max(36px, setup-status.preferred-height + 16px);
                     background: root.account-setup-in-progress ? root.hover-surface : AppTheme.destructive.transparentize(0.9);
                     border-radius: LayoutMetrics.corner-radius;
@@ -590,7 +609,7 @@ export component OnboardingView inherits Rectangle {
                         y: 8px;
                         width: parent.width - 20px;
                         text: root.status;
-                        text-color: root.account-setup-in-progress ? root.body-text : AppTheme.destructive;
+                        text-color: root.account-setup-in-progress ? root.body-text : AppTheme.destructive-text;
                         font-size: TypeScale.caption;
                     }
                 }

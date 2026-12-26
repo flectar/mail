@@ -543,20 +543,35 @@ async fn connect(
             "OAuth sign-in needs an encrypted connection.".into(),
         ));
     }
-    let open = async {
-        let scheme = if security == ConnectionSecurity::Tls {
-            "smtps"
-        } else {
-            "smtp"
-        };
-        let tcp = net::proxy::connect_for(cfg.proxy_owner(), scheme, &cfg.smtp_host, cfg.smtp_port)
-            .await
-            .map_err(|error| {
-                CoreError::Smtp(format!(
-                    "could not connect to {}:{}: {error}",
-                    cfg.smtp_host, cfg.smtp_port
-                ))
-            })?;
+    let timeout = net::timeouts::stretch(SMTP_TIMEOUT, cfg.settings.connection.server_timeout());
+    let deadline = tokio::time::Instant::now() + timeout;
+    let timed_out = || {
+        CoreError::Smtp(format!(
+            "SMTP {}:{} connection timed out after {}s",
+            cfg.smtp_host,
+            cfg.smtp_port,
+            timeout.as_secs()
+        ))
+    };
+    let scheme = if security == ConnectionSecurity::Tls {
+        "smtps"
+    } else {
+        "smtp"
+    };
+    let tcp = tokio::time::timeout_at(
+        deadline,
+        net::proxy::connect_for(cfg.proxy_owner(), scheme, &cfg.smtp_host, cfg.smtp_port),
+    )
+    .await
+    .map_err(|_| CoreError::NotConnected(Box::new(timed_out())))?
+    .map_err(|error| {
+        let told = CoreError::Smtp(format!(
+            "could not connect to {}:{}: {error}",
+            cfg.smtp_host, cfg.smtp_port
+        ));
+        net::proxy::not_connected(&error, told)
+    })?;
+    let sign_in = async {
         let (stream, greeting) = match security {
             ConnectionSecurity::Tls => (tls_handshake(cfg, tcp).await?, b"".as_slice()),
             ConnectionSecurity::Starttls => (
@@ -606,15 +621,9 @@ async fn connect(
         Ok(connection)
     };
 
-    let timeout = net::timeouts::stretch(SMTP_TIMEOUT, cfg.settings.connection.server_timeout());
-    tokio::time::timeout(timeout, open).await.map_err(|_| {
-        CoreError::Smtp(format!(
-            "SMTP {}:{} connection timed out after {}s",
-            cfg.smtp_host,
-            cfg.smtp_port,
-            timeout.as_secs()
-        ))
-    })?
+    tokio::time::timeout_at(deadline, sign_in)
+        .await
+        .map_err(|_| timed_out())?
 }
 
 /// Send a fully built RFC 5322 message.

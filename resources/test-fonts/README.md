@@ -1,3 +1,28 @@
+# Arabic shaping fixture
+
+`NotoSansArabic-joining.ttf` is a test-only subset of [Noto Sans Arabic
+Regular 2.009](https://github.com/notofonts/noto-fonts/blob/ffebf8c1ee449e544955a7e813c54f9b73848eac/hinted/ttf/NotoSansArabic/NotoSansArabic-Regular.ttf).
+The original font is copyright 2015–2021 Google LLC. Its name and copyright
+records are retained. The [SIL Open Font License 1.1](OFL-NotoSansArabic.txt)
+covers this subset. The app does not ship it.
+
+The [reader and composer tests](../../crates/renderer-probe/tests/arabic_fonts.rs)
+use this face without relying on installed Arabic fonts. Keep the
+OpenType layout tables so the subset preserves joining forms, lam–alef
+and mark positioning. The tests also exercise the effect of a zero-width
+non-joiner between two meem letters.
+
+Reproduce the fixture from this directory with FontTools 4.59.1.
+
+```sh
+curl -fLO https://raw.githubusercontent.com/notofonts/noto-fonts/ffebf8c1ee449e544955a7e813c54f9b73848eac/hinted/ttf/NotoSansArabic/NotoSansArabic-Regular.ttf
+echo 'ceea25b464a656dc3b26849bab9356740401af62aedf1bfa8b7f0d9b75925b1b  NotoSansArabic-Regular.ttf' | sha256sum --check
+python3 -m fontTools.subset NotoSansArabic-Regular.ttf \
+  --unicodes=U+0020,U+0627,U+0628,U+0633,U+0639,U+0643-0645,U+064A,U+064E-0652,U+0660-0669,U+200C-200D \
+  --layout-features='*' --output-file=NotoSansArabic-joining.ttf
+echo '861452f925161ff8d4ad489e22f1ee9966b7158bbe00e01daeae3f1fdf8fe659  NotoSansArabic-joining.ttf' | sha256sum --check
+```
+
 # Color emoji regression fixture
 
 `NotoColorEmoji-digits.ttf` is a test-only subset of Google's Noto Color Emoji,

@@ -36,9 +36,10 @@ pub enum CoreError {
     ImapParse(String),
     #[error("jmap error: {0}")]
     Jmap(String),
-    /// The server doesn't let this account make the change (RFC 8620
-    /// section 5.3, `forbidden`). Asking again mostly gets the same answer,
-    /// though Stalwart also gives it to a change that meets another one.
+    /// The server doesn't let this account make the change, or can't take it
+    /// as it is (RFC 8620 section 5.3, such as `forbidden` and `overQuota`).
+    /// Asking again mostly gets the same answer, though Stalwart also gives
+    /// it to a change that meets another one.
     #[error("jmap error: {0}")]
     JmapRefused(String),
     #[error("pop3 error: {0}")]
@@ -88,12 +89,19 @@ pub enum CoreError {
     CardDav(String),
     #[error("not found: {0}")]
     NotFound(String),
+    /// The account with this address has no folder that archived mail goes to.
+    #[error("not found: no archive folder")]
+    NoArchive(String),
     /// The folders the mail is in, or was to go to, don't allow the action
     /// (see [`crate::repo::rights`]). Nothing changed.
     #[error("{}", .0.not_allowed())]
     NotAllowed(crate::models::ActionKind),
     #[error("offline")]
     Offline,
+    /// No connection to the server came about, through a proxy or without
+    /// one, so it saw nothing of the request. Reads like the error inside.
+    #[error("{0}")]
+    NotConnected(Box<CoreError>),
     /// The server asked to slow down or wait: a rate limit or quota for now,
     /// too many open connections, or a delay between sign-ins. Sync waits
     /// before it asks again, as long as the server said if it said.
@@ -142,9 +150,10 @@ impl CoreError {
             CoreError::Mime(_) => "mime",
             CoreError::CalDav(_) => "caldav",
             CoreError::CardDav(_) => "carddav",
-            CoreError::NotFound(_) => "not_found",
+            CoreError::NotFound(_) | CoreError::NoArchive(_) => "not_found",
             CoreError::NotAllowed(_) => "not_allowed",
             CoreError::Offline => "offline",
+            CoreError::NotConnected(error) => error.code(),
             CoreError::RateLimited { .. } => "rate_limited",
             CoreError::AiNotConfigured => "ai_not_configured",
             CoreError::Translation(_) => "translation",
@@ -158,6 +167,12 @@ impl CoreError {
             CoreError::StoreDamaged { store, .. } => Some(*store),
             _ => None,
         }
+    }
+
+    /// Whether the server was never reached. A connection that opened and then
+    /// failed, or a server that turned the app down, is another matter.
+    pub(crate) fn never_connected(&self) -> bool {
+        matches!(self, CoreError::NotConnected(_) | CoreError::Offline)
     }
 
     /// Serialize the stable code and fallback message for a UI-facing result.

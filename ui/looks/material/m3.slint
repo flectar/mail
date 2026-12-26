@@ -1,8 +1,119 @@
-// Material 3's own values for the Material look: the color roles of its
-// baseline scheme, its shapes, the shadows of its elevation levels and its
-// state layers. tokens.slint maps the app's colors onto the roles, and the
-// faces of this look draw with them; nothing else imports this file.
+// Material 3's own values for the Material look: the color roles of a scheme,
+// its shapes, the shadows of its elevation levels and its state layers.
+// tokens.slint maps the app's colors onto the roles, and the faces of this
+// look draw with them; nothing else imports this file but host.slint.
 import { Palette } from "std-widgets.slint";
+
+// The color roles of one scheme, by their names in Material's ColorScheme.
+export struct MaterialScheme {
+    primary: color,
+    on-primary: color,
+    primary-container: color,
+    on-primary-container: color,
+    secondary: color,
+    on-secondary: color,
+    secondary-container: color,
+    on-secondary-container: color,
+    tertiary: color,
+    on-tertiary: color,
+    tertiary-container: color,
+    on-tertiary-container: color,
+    error: color,
+    on-error: color,
+    error-container: color,
+    on-error-container: color,
+    surface: color,
+    surface-dim: color,
+    surface-bright: color,
+    surface-container-lowest: color,
+    surface-container-low: color,
+    surface-container: color,
+    surface-container-high: color,
+    surface-container-highest: color,
+    surface-variant: color,
+    on-surface: color,
+    on-surface-variant: color,
+    outline: color,
+    outline-variant: color,
+    inverse-surface: color,
+    inverse-on-surface: color,
+    inverse-primary: color,
+}
+
+// The light and the dark scheme. They start as Material's baseline ones
+// (ColorLightTokens and ColorDarkTokens). On Android 12 and later the app
+// sets them to the ones Android makes from the wallpaper
+// (src/look/material.rs).
+export global MaterialSchemes {
+    in property <MaterialScheme> light: {
+        primary: #6750a4,
+        on-primary: #ffffff,
+        primary-container: #eaddff,
+        on-primary-container: #21005d,
+        secondary: #625b71,
+        on-secondary: #ffffff,
+        secondary-container: #e8def8,
+        on-secondary-container: #1d192b,
+        tertiary: #7d5260,
+        on-tertiary: #ffffff,
+        tertiary-container: #ffd8e4,
+        on-tertiary-container: #31111d,
+        error: #b3261e,
+        on-error: #ffffff,
+        error-container: #f9dedc,
+        on-error-container: #410e0b,
+        surface: #fef7ff,
+        surface-dim: #ded8e1,
+        surface-bright: #fef7ff,
+        surface-container-lowest: #ffffff,
+        surface-container-low: #f7f2fa,
+        surface-container: #f3edf7,
+        surface-container-high: #ece6f0,
+        surface-container-highest: #e6e0e9,
+        surface-variant: #e7e0ec,
+        on-surface: #1d1b20,
+        on-surface-variant: #49454f,
+        outline: #79747e,
+        outline-variant: #cac4d0,
+        inverse-surface: #322f35,
+        inverse-on-surface: #f5eff7,
+        inverse-primary: #d0bcff,
+    };
+    in property <MaterialScheme> dark: {
+        primary: #d0bcff,
+        on-primary: #381e72,
+        primary-container: #4f378b,
+        on-primary-container: #eaddff,
+        secondary: #ccc2dc,
+        on-secondary: #332d41,
+        secondary-container: #4a4458,
+        on-secondary-container: #e8def8,
+        tertiary: #efb8c8,
+        on-tertiary: #492532,
+        tertiary-container: #633b48,
+        on-tertiary-container: #ffd8e4,
+        error: #f2b8b5,
+        on-error: #601410,
+        error-container: #8c1d18,
+        on-error-container: #f9dedc,
+        surface: #141218,
+        surface-dim: #141218,
+        surface-bright: #3b383e,
+        surface-container-lowest: #0f0d13,
+        surface-container-low: #1d1b20,
+        surface-container: #211f26,
+        surface-container-high: #2b2930,
+        surface-container-highest: #36343b,
+        surface-variant: #49454f,
+        on-surface: #e6e0e9,
+        on-surface-variant: #cac4d0,
+        outline: #938f99,
+        outline-variant: #49454f,
+        inverse-surface: #e6e0e9,
+        inverse-on-surface: #322f35,
+        inverse-primary: #6750a4,
+    };
+}
 
 export global M3 {
     // "System" sets Palette.color-scheme to unknown, and Slint's style then
@@ -13,40 +124,40 @@ export global M3 {
         ? Palette.background.to-oklch().lightness < 0.5
         : Palette.color-scheme == ColorScheme.dark;
 
-    // The roles of the baseline scheme (ColorLightTokens and ColorDarkTokens).
-    // The scheme is fixed: this look doesn't follow the system's accent.
-    out property <color> primary: dark ? #d0bcff : #6750a4;
-    out property <color> on-primary: dark ? #381e72 : #ffffff;
-    out property <color> primary-container: dark ? #4f378b : #eaddff;
-    out property <color> on-primary-container: dark ? #eaddff : #21005d;
-    out property <color> secondary: dark ? #ccc2dc : #625b71;
-    out property <color> on-secondary: dark ? #332d41 : #ffffff;
-    out property <color> secondary-container: dark ? #4a4458 : #e8def8;
-    out property <color> on-secondary-container: dark ? #e8def8 : #1d192b;
-    out property <color> tertiary: dark ? #efb8c8 : #7d5260;
-    out property <color> on-tertiary: dark ? #492532 : #ffffff;
-    out property <color> tertiary-container: dark ? #633b48 : #ffd8e4;
-    out property <color> on-tertiary-container: dark ? #ffd8e4 : #31111d;
-    out property <color> error: dark ? #f2b8b5 : #b3261e;
-    out property <color> on-error: dark ? #601410 : #ffffff;
-    out property <color> error-container: dark ? #8c1d18 : #f9dedc;
-    out property <color> on-error-container: dark ? #f9dedc : #410e0b;
-    out property <color> surface: dark ? #141218 : #fef7ff;
-    out property <color> surface-dim: dark ? #141218 : #ded8e1;
-    out property <color> surface-bright: dark ? #3b383e : #fef7ff;
-    out property <color> surface-container-lowest: dark ? #0f0d13 : #ffffff;
-    out property <color> surface-container-low: dark ? #1d1b20 : #f7f2fa;
-    out property <color> surface-container: dark ? #211f26 : #f3edf7;
-    out property <color> surface-container-high: dark ? #2b2930 : #ece6f0;
-    out property <color> surface-container-highest: dark ? #36343b : #e6e0e9;
-    out property <color> surface-variant: dark ? #49454f : #e7e0ec;
-    out property <color> on-surface: dark ? #e6e0e9 : #1d1b20;
-    out property <color> on-surface-variant: dark ? #cac4d0 : #49454f;
-    out property <color> outline: dark ? #938f99 : #79747e;
-    out property <color> outline-variant: dark ? #49454f : #cac4d0;
-    out property <color> inverse-surface: dark ? #e6e0e9 : #322f35;
-    out property <color> inverse-on-surface: dark ? #322f35 : #f5eff7;
-    out property <color> inverse-primary: dark ? #6750a4 : #d0bcff;
+    // The roles of the scheme that shows.
+    private property <MaterialScheme> scheme: root.dark ? MaterialSchemes.dark : MaterialSchemes.light;
+    out property <color> primary: root.scheme.primary;
+    out property <color> on-primary: root.scheme.on-primary;
+    out property <color> primary-container: root.scheme.primary-container;
+    out property <color> on-primary-container: root.scheme.on-primary-container;
+    out property <color> secondary: root.scheme.secondary;
+    out property <color> on-secondary: root.scheme.on-secondary;
+    out property <color> secondary-container: root.scheme.secondary-container;
+    out property <color> on-secondary-container: root.scheme.on-secondary-container;
+    out property <color> tertiary: root.scheme.tertiary;
+    out property <color> on-tertiary: root.scheme.on-tertiary;
+    out property <color> tertiary-container: root.scheme.tertiary-container;
+    out property <color> on-tertiary-container: root.scheme.on-tertiary-container;
+    out property <color> error: root.scheme.error;
+    out property <color> on-error: root.scheme.on-error;
+    out property <color> error-container: root.scheme.error-container;
+    out property <color> on-error-container: root.scheme.on-error-container;
+    out property <color> surface: root.scheme.surface;
+    out property <color> surface-dim: root.scheme.surface-dim;
+    out property <color> surface-bright: root.scheme.surface-bright;
+    out property <color> surface-container-lowest: root.scheme.surface-container-lowest;
+    out property <color> surface-container-low: root.scheme.surface-container-low;
+    out property <color> surface-container: root.scheme.surface-container;
+    out property <color> surface-container-high: root.scheme.surface-container-high;
+    out property <color> surface-container-highest: root.scheme.surface-container-highest;
+    out property <color> surface-variant: root.scheme.surface-variant;
+    out property <color> on-surface: root.scheme.on-surface;
+    out property <color> on-surface-variant: root.scheme.on-surface-variant;
+    out property <color> outline: root.scheme.outline;
+    out property <color> outline-variant: root.scheme.outline-variant;
+    out property <color> inverse-surface: root.scheme.inverse-surface;
+    out property <color> inverse-on-surface: root.scheme.inverse-on-surface;
+    out property <color> inverse-primary: root.scheme.inverse-primary;
 
     // What a disabled control stands on and is drawn in: OnSurface at 10 %
     // and at 38 % (DisabledContainerOpacity, DisabledLabelTextOpacity).
@@ -69,10 +180,10 @@ export global M3 {
     out property <color> shadow-2: dark ? #00000080 : #00000047;
     out property <color> shadow-3: dark ? #00000099 : #00000052;
 
-    // This look draws no ripple. A control shows the pointer, a press and the
-    // keyboard's focus with Material's state layer instead: its content color
-    // over its container, at 8 % under the pointer and at 10 % while pressed
-    // or focused (StateTokens). `with-layer` is a container under its layer,
+    // A control shows the pointer and the keyboard's focus with Material's
+    // state layer: its content color over its container, at 8 % under the
+    // pointer and at 10 % while focused (StateLayerTokens). A press is the
+    // ripple's (ripple.slint). `with-layer` is a container under its layer,
     // and `layer` the layer alone, for what has no container of its own.
     public pure function with-layer(container: color, content: color, hovered: bool, held: bool) -> color {
         return container.mix(content, held ? 0.9 : hovered ? 0.92 : 1);

@@ -27,6 +27,7 @@ pub(crate) use config::{account_in_force, app_in_force, test_turns};
 pub use settings::{AccountProxy, ManualProxy, ProxyMode, ProxySettings};
 pub use system::{Environment, SystemProxies};
 
+use crate::error::CoreError;
 use serde::{Deserialize, Serialize};
 use std::fmt;
 use std::io;
@@ -216,6 +217,28 @@ pub fn check_server_name(host: &str) -> Result<(), ProxyError> {
 /// The proxy error behind an I/O error, if a proxy caused it.
 pub fn proxy_error(error: &io::Error) -> Option<&ProxyError> {
     error.get_ref()?.downcast_ref()
+}
+
+/// `told`, the error a caller reports for `error`, marked as
+/// [`CoreError::NotConnected`] unless a proxy answered and turned the app
+/// away, or the proxy settings can't be used: neither passes by itself.
+pub(crate) fn not_connected(error: &io::Error, told: CoreError) -> CoreError {
+    match proxy_error(error) {
+        None
+        | Some(
+            ProxyError::Unreachable { .. }
+            | ProxyError::TimedOut { .. }
+            | ProxyError::Refused { .. }
+            | ProxyError::Io { .. },
+        ) => CoreError::NotConnected(Box::new(told)),
+        Some(
+            ProxyError::CredentialsNeeded { .. }
+            | ProxyError::CredentialsRejected { .. }
+            | ProxyError::UnsupportedSignIn { .. }
+            | ProxyError::Protocol { .. }
+            | ProxyError::Settings(_),
+        ) => told,
+    }
 }
 
 /// Open a TCP connection to `host`:`port` along `route`. Through a proxy,

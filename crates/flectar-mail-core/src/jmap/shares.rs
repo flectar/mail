@@ -14,7 +14,7 @@ use crate::error::{CoreError, Result};
 use crate::models::{AccountConfig, now_ms};
 use crate::sync::engine::SyncCtx;
 use rusqlite::OptionalExtension;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::sync::PoisonError;
 
 /// Into how many parts mail is divided at a time to find where it differs.
@@ -343,16 +343,19 @@ async fn count(c: &ConnectedClient, filters: &[serde_json::Value]) -> Result<Vec
     Ok(totals)
 }
 
-/// Adds to `mailboxes`, each with whether an Email goes there, the others it
-/// is in, for it to leave. It may be in some that aren't shared with the user
-/// too, which the server keeps to itself: Stalwart takes a new set of
-/// mailboxes for a try to take it out of those, and refuses it.
+/// Adds to the mailboxes of each Email in `mail`, each with whether it goes
+/// there, the others it is in, for it to leave. It may be in some that aren't
+/// shared with the user too, which the server keeps to itself: Stalwart takes
+/// a new set of mailboxes for a try to take it out of those, and refuses it.
 pub(super) async fn leave_the_rest(
     c: &ConnectedClient,
-    remote_id: &str,
-    mailboxes: &mut Vec<(String, bool)>,
+    mut mail: HashMap<&str, &mut Vec<(String, bool)>>,
 ) -> Result<()> {
-    for email in fetch_filing(c, &[remote_id.to_owned()]).await? {
+    let ids = mail.keys().map(|id| (*id).to_owned()).collect::<Vec<_>>();
+    for mut email in fetch_filing(c, &ids).await? {
+        let Some(mailboxes) = mail.get_mut(&*email.take_id()) else {
+            continue;
+        };
         for there in email.mailbox_ids() {
             if !mailboxes.iter().any(|(mailbox, _)| mailbox == there) {
                 mailboxes.push((there.to_owned(), false));

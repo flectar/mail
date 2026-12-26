@@ -1,4 +1,4 @@
-import { AppTheme, LayoutMetrics, MotionSettings } from "../../design-system.slint";
+import { AppTheme, MotionSettings } from "../../design-system.slint";
 import { TypeScale } from "../../typography.slint";
 import { Apple, CheckMark, PopUpChevrons } from "apple.slint";
 import { FocusRing } from "focus-ring.slint";
@@ -14,17 +14,19 @@ export component SelectFace inherits Rectangle {
     in property <bool> enabled;
     in property <bool> hovered;
     in property <bool> pressed;
+    // Where the pointer last went down.
+    in property <length> press-x;
+    in property <length> press-y;
     in property <bool> focus-visible;
     in property <bool> open;
 
     private property <bool> held: root.pressed || root.open;
 
-    opacity: root.enabled ? 1 : 0.4;
-
     // The face, with a push button's corners (button-face.slint).
     Rectangle {
         border-radius: Apple.grown(root.border-radius, root.height);
-        background: root.held ? Apple.control-pressed : root.hovered ? Apple.control-hover : Apple.control;
+        background: !root.enabled ? Apple.control.transparentize(1 - Apple.off-strength)
+            : root.held ? Apple.control-pressed : root.hovered ? Apple.control-hover : Apple.control;
         animate background { duration: 100ms; easing: ease-out; enabled: MotionSettings.enabled; }
     }
 
@@ -36,14 +38,14 @@ export component SelectFace inherits Rectangle {
     }
 
     HorizontalLayout {
-        padding-left: 9px;
-        padding-right: 6px;
+        padding-left: Apple.pop-up-text-x;
+        padding-right: Apple.pop-up-end;
         spacing: 6px;
 
         Text {
             horizontal-stretch: 1;
             text: root.text;
-            color: root.has-value ? AppTheme.heading : AppTheme.placeholder;
+            color: !root.enabled ? Apple.disabled-label : root.has-value ? AppTheme.heading : AppTheme.placeholder;
             font-size: TypeScale.body;
             vertical-alignment: center;
             overflow: elide;
@@ -56,7 +58,7 @@ export component SelectFace inherits Rectangle {
             PopUpChevrons {
                 width: 12px;
                 height: 12px;
-                ink: AppTheme.secondary;
+                ink: root.enabled ? AppTheme.heading : Apple.disabled-label;
             }
         }
     }
@@ -72,26 +74,30 @@ export component SelectOptionFace inherits Rectangle {
     in property <bool> current;
     in property <bool> highlighted;
     in property <bool> pressed;
+    // Where the pointer last went down.
+    in property <length> press-x;
+    in property <length> press-y;
 
+    private property <bool> phone: Platform.os == OperatingSystemType.ios;
     private property <bool> lit: root.highlighted || root.pressed;
-    private property <color> ink: root.lit ? Apple.on-accent : AppTheme.heading;
+    private property <color> ink: root.lit && !root.phone ? Apple.on-accent : AppTheme.heading;
 
-    border-radius: LayoutMetrics.small-radius;
-    background: root.lit ? AppTheme.accent : transparent;
+    border-radius: Apple.menu-row-corner;
+    background: root.lit ? Apple.menu-row : transparent;
 
     CheckMark {
         visible: root.current;
-        x: 5px;
+        x: root.phone ? 5px : 6px;
         y: (parent.height - self.height) / 2;
-        width: 14px;
-        height: 14px;
+        width: root.phone ? 24px : 14px;
+        height: self.width;
         ink: root.ink;
     }
 
     // Every row leaves the check's room, so the values line up.
     Text {
-        x: 24px;
-        width: parent.width - 32px;
+        x: root.phone ? 32px : 24px;
+        width: parent.width - self.x - (root.phone ? 16px : 8px);
         height: parent.height;
         text: root.text;
         color: root.ink;

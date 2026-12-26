@@ -4,6 +4,7 @@
 use crate::error::{CoreError, Result};
 use crate::http_body;
 use crate::net::proxy::Owner;
+use crate::net::retry_after::NamedWait;
 
 use super::origins::Origins;
 
@@ -103,6 +104,7 @@ pub struct HttpTransport {
     auth: DavAuth,
     /// Boxed, as it is several times the size of the others.
     origins: Box<Origins>,
+    wait: NamedWait,
 }
 
 impl HttpTransport {
@@ -134,6 +136,7 @@ impl HttpTransport {
             client,
             auth,
             origins: Box::new(Origins::new(base_url)),
+            wait: NamedWait::default(),
         })
     }
 
@@ -144,6 +147,12 @@ impl HttpTransport {
             self.origins.follow_home_set(&home_set);
         }
         self
+    }
+
+    /// The server's word to wait, while the wait it named goes on. No
+    /// request goes out until it is over.
+    pub(crate) fn asked_to_wait(&self) -> Option<CoreError> {
+        self.wait.goes_on()
     }
 
     /// Whether a request to `url` would go out.
@@ -183,6 +192,9 @@ impl Transport for HttpTransport {
                 "calendar URL changed origin; refusing to forward credentials".into(),
             ));
         }
+        if let Some(wait) = self.wait.goes_on() {
+            return Err(wait);
+        }
         // A calendar object is stored as iCalendar (RFC 4791 §5.3.2); every
         // other body is a WebDAV XML request.
         let content_type = if method == reqwest::Method::PUT {
@@ -214,6 +226,9 @@ impl Transport for HttpTransport {
         let status = resp.status().as_u16();
         if status == 401 {
             return Err(CoreError::NeedsReauth);
+        }
+        if let Some(wait) = self.wait.asked_by(&resp) {
+            return Err(wait);
         }
         let etag = resp
             .headers()

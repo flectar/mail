@@ -50,7 +50,7 @@ export component OlderEncryptionPanel inherits VerticalLayout {
             }
             Text {
                 text: @tr("This server doesn't support the encryption Flectar Mail normally requires. It offers an older kind, DHE key exchange, which current standards no longer allow because a client usually can't check its parameters. Flectar Mail has checked this server's parameters in advance. Your mail and password stay encrypted, also against someone who later obtains the server's private key, but the connection lacks some protections of current encryption. Allow it only for this server. Flectar Mail switches back to current encryption by itself once the server supports it.");
-                color: AppTheme.destructive;
+                color: AppTheme.destructive-text;
                 font-size: TypeScale.caption;
                 wrap: word-wrap;
             }

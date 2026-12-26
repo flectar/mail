@@ -504,11 +504,16 @@ fn name_for_sort(calendar: &GoogleCalendar) -> String {
         .to_lowercase()
 }
 
+/// The address stays out of the error: it holds the calendar's id, which is
+/// often an email address, and sync tokens.
 fn network_error(error: reqwest::Error) -> CoreError {
     if error.is_connect() || error.is_timeout() {
         CoreError::Offline
     } else {
-        CoreError::Network(format!("Google Calendar request failed: {error}"))
+        CoreError::Network(format!(
+            "Google Calendar request failed: {}",
+            error.without_url()
+        ))
     }
 }
 
@@ -601,6 +606,16 @@ fn parse_calendar(value: &serde_json::Value) -> Option<GoogleCalendar> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn a_failed_request_keeps_its_address_out_of_the_error() {
+        let request = "calendar/v3/calendars/me@example.com/events?syncToken=hidden";
+        let error = network_error(crate::net::unanswered_request(request).await).to_string();
+        assert_eq!(
+            error,
+            "network error: Google Calendar request failed: error sending request"
+        );
+    }
 
     #[test]
     fn one_occurrence_is_the_instance_with_its_original_start() {

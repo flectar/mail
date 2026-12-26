@@ -22,11 +22,17 @@ export component Button inherits Rectangle {
     // button, and `shows-focus` puts the focus ring on it once Tab moved.
     in property <bool> chosen: false;
     in property <bool> shows-focus: false;
+    // An answer to a question (answer-button.slint), which some looks draw in
+    // a form of its own.
+    in property <bool> dialog-answer: false;
     private property <bool> focus-shown: keyboard.focus-visible || root.shows-focus;
     // A button that is on or off, such as one of a set of choices: it
     // reads as checked while selected.
     in property <bool> checkable: false;
     in property <bool> enabled: true;
+    // The button stands in a pointer layout's toolbar, beside its icon
+    // buttons, alone in its group (controls.slint).
+    in property <bool> toolbar: false;
     // A button that fills a fixed-width column may elide a label that does
     // not fit there; other buttons are given room for the whole label.
     in property <TextOverflow> label-overflow: clip;
@@ -35,6 +41,9 @@ export component Button inherits Rectangle {
     // room around them, and `label-overflow: elide` so a word too long for a
     // line, such as a site's name, breaks inside the button.
     in property <bool> wrap-label: false;
+    // It opens a menu, which some looks do as the button goes down
+    // (`ControlMetrics.menus-on-press`).
+    in property <bool> opens-menu: false;
     // The width that shows the whole label, for buttons sized to it. The
     // label row moves when pressed, so it does not size the button itself.
     out property <length> content-width: face.content-width();
@@ -76,11 +85,15 @@ export component Button inherits Rectangle {
         wrap-label: root.wrap-label;
         primary: root.primary;
         destructive: root.destructive;
+        toolbar: root.toolbar;
         selected: root.selected;
         chosen: root.chosen;
+        dialog-answer: root.dialog-answer;
         enabled: root.enabled;
         hovered: button-area.has-hover && root.enabled;
         pressed: button-area.pressed;
+        press-x: button-area.pressed-x;
+        press-y: button-area.pressed-y;
         focus-visible: root.focus-shown;
     }
 
@@ -101,7 +114,25 @@ export component Button inherits Rectangle {
     }
     button-area := TouchArea {
         enabled: root.enabled;
-        clicked => { keyboard.focus(); keyboard.pointer-activated(); root.clicked(); }
-        mouse-cursor: pointer;
+        pointer-event(event) => {
+            if ControlMetrics.menus-on-press && root.opens-menu && event.kind == PointerEventKind.down && event.button == PointerEventButton.left {
+                button-area.activate();
+            }
+        }
+        clicked => {
+            if !(ControlMetrics.menus-on-press && root.opens-menu) {
+                button-area.activate();
+            }
+        }
+        mouse-cursor: ControlMetrics.press-cursor;
+
+        function activate() {
+            // A menu that opens on the press leaves the cursor where it is.
+            if !(ControlMetrics.menus-on-press && root.opens-menu) {
+                keyboard.focus();
+            }
+            keyboard.pointer-activated();
+            root.clicked();
+        }
     }
 }

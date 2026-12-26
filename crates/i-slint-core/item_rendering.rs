@@ -136,9 +136,19 @@ impl<T> ItemCache<T> {
         }
     }
 
-    /// free the whole cache
+    /// Removes every entry, and marks dirty whatever read one,
+    /// so that it reads the cache again.
     pub fn clear_all(&self) {
-        self.map.borrow_mut().clear();
+        let map = core::mem::take(&mut *self.map.borrow_mut());
+        map.values()
+            .flat_map(|per_component| per_component.values())
+            .for_each(Self::mark_readers_dirty);
+    }
+
+    fn mark_readers_dirty(entry: &crate::graphics::CachedGraphicsData<T>) {
+        if let Some(tracker) = &entry.dependency_tracker {
+            tracker.mark_dependents_dirty();
+        }
     }
 
     /// Function that must be called when a component is destroyed.
