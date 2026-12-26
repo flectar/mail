@@ -17,7 +17,7 @@
 use super::*;
 use crate::mail::{MailConversation, SavedMail, WindowReads};
 use crate::reader_host::ChangedMail;
-use flectar_mail_core::saved_message::{Encryption, SavedHold};
+use flectar_mail_core::saved_message::{SavedHold, Sealed};
 use slint::winit_030::{EventResult, WinitWindowAccessor, winit};
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -403,13 +403,11 @@ fn new_window(
     crate::date_fields_ui::set_today(&window, chrono::Local::now().date_naive());
     let ui = window.global::<MessageFile>();
     ui.set_shown(file.is_some());
-    ui.set_encryption(
-        match file
-            .as_ref()
-            .and_then(|file| file.hold.message().encryption)
-        {
-            Some(Encryption::OpenPgp) => "openpgp",
-            Some(Encryption::Smime) => "smime",
+    ui.set_sealed(
+        match file.as_ref().and_then(|file| file.hold.message().sealed) {
+            Some(Sealed::OpenPgp) => "openpgp",
+            Some(Sealed::Smime) => "smime",
+            Some(Sealed::SmimeSigned) => "smime-signed",
             None => "",
         }
         .into(),
@@ -1318,6 +1316,10 @@ pub(crate) fn change_labels(id: u64, operations: crate::label_keys::LabelOperati
     let Some(app) = windows.app.upgrade() else {
         return;
     };
+    // A file's message has no labels.
+    if reader.file.is_some() {
+        return;
+    }
     let result = crate::label_keys::enqueue(&windows.state, operations.clone());
     if result.is_err() {
         return crate::label_keys::show(&app, result);

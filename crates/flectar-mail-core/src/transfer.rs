@@ -437,17 +437,16 @@ impl crate::Core {
         run: &mut Run,
         message_id: i64,
     ) -> Result<tempfile::TempPath> {
-        let raw = match self.saved_message(message_id) {
-            Some(message) => crate::mime::without_bcc(&message.raw),
-            None => {
-                let source = self
-                    .db
-                    .read(move |conn| Source::get(conn, message_id))
-                    .await?
-                    .ok_or_else(|| CoreError::NotFound("the message".into()))?;
-                crate::mime::without_bcc(&self.original_bytes(run, message_id, &source).await?)
-            }
-        };
+        if let Some(message) = self.saved_message(message_id) {
+            return self.saved_original(&message).await;
+        }
+        let source = self
+            .db
+            .read(move |conn| Source::get(conn, message_id))
+            .await?
+            .ok_or_else(|| CoreError::NotFound("the message".into()))?;
+        let raw = self.original_bytes(run, message_id, &source).await?;
+        let raw = crate::mime::without_bcc(&raw);
         self.temporary_file("forward-", ".eml", &raw).await
     }
 

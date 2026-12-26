@@ -2568,8 +2568,9 @@ impl CoreMailSource {
     }
 
     /// Read the message in the file at `path`, to show it in a window of its
-    /// own. Nothing is stored. Reading goes on when this is dropped, on a
-    /// thread of its own that nothing waits for, not even the app's end.
+    /// own. Nothing is stored. It's read on a thread of its own that nothing
+    /// waits for, not even the app's end, and that stops once this is dropped
+    /// and the disk answers.
     #[cfg(desktop)]
     pub async fn open_saved_message(&self, path: PathBuf) -> Result<SavedMail, Refused> {
         let failed = |error: String| Refused::Unreadable(error);
@@ -2578,7 +2579,10 @@ impl CoreMailSource {
             .name("message-file".to_owned())
             .spawn(move || {
                 // Nobody waits any more once it took too long.
-                let _ = read.send(SavedMessage::open(&path));
+                let message = SavedMessage::open(&path, || !read.is_closed());
+                if let Some(message) = message.transpose() {
+                    let _ = read.send(message);
+                }
             })
             .map_err(|error| failed(error.to_string()))?;
         let message = message.await.map_err(|error| failed(error.to_string()))??;

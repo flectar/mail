@@ -2504,7 +2504,9 @@ mailbox…** in its menu puts it in a folder. Nothing in a file proves who wrote
 it, so the window says that the sender isn't confirmed, offers no unsubscribing
 and no answer to an invitation, and loads pictures from the web only when you
 choose **Load images** there. A file can take up to 128 MB. Mail encrypted
-with OpenPGP can be decrypted there, and mail encrypted with S/MIME can't.
+with OpenPGP can be decrypted there. Mail that S/MIME encrypted, or signed in a
+form that holds the text inside the signature, can't be opened, and the window
+says so.
 
 ## HTML rendering
 

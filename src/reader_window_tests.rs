@@ -2849,16 +2849,35 @@ fn a_message_file_confirms_nothing_and_asks_for_nothing() {
             "{action}"
         );
     }
+    // Nor by the keys for labels, of which this one is no account's.
+    inbox.state.borrow_mut().labels = vec![flectar_mail_core::models::Label {
+        id: 7,
+        name: "Receipts".into(),
+        color: "#6b7280".into(),
+        keyword: "Receipts".into(),
+        position: 0,
+        owner_account_id: None,
+        is_auto: false,
+        list_visibility: Default::default(),
+    }];
+    shown.global::<LabelKeys>().invoke_press_shown(1);
+    assert!(!mail_work::actions_pending(&inbox.state.borrow()));
+    shown.invoke_toggle_mail_label(7, true);
+    assert!(!mail_work::actions_pending(&inbox.state.borrow()));
 }
 
 #[test]
-fn an_encrypted_message_file_says_so() {
+fn a_message_file_says_why_its_text_does_not_show() {
     let inbox = inbox();
-    let secret = "From: anna@example.com\r\nSubject: Secret\r\nMIME-Version: 1.0\r\n\
-        Content-Type: application/pkcs7-mime; smime-type=enveloped-data; name=smime.p7m\r\n\
-        Content-Transfer-Encoding: base64\r\n\r\nMIIB\r\n";
-    let shown = open_message_file(&inbox, secret);
-    assert_eq!(shown.global::<MessageFile>().get_encryption(), "smime");
+    for (id, kind, says) in [(1, "enveloped", "smime"), (2, "signed", "smime-signed")] {
+        let sealed = format!(
+            "From: anna@example.com\r\nSubject: Secret\r\nMIME-Version: 1.0\r\n\
+             Content-Type: application/pkcs7-mime; smime-type={kind}-data; name=smime.p7m\r\n\
+             Content-Transfer-Encoding: base64\r\n\r\nMIIB\r\n"
+        );
+        open_message_file(&inbox, &sealed);
+        assert_eq!(window(id).global::<MessageFile>().get_sealed(), says);
+    }
 }
 
 /// Stores a message from Ben and what Ana sent back about it, and gives the

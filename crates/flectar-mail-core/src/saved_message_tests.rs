@@ -8,7 +8,7 @@ const MESSAGE: &[u8] =
     b"Authentication-Results: mx.example.com; dmarc=pass header.from=example.com\r\n\
     From: Anna <anna@example.com>\r\nTo: ben@example.org\r\nCc: Cleo <cleo@example.org>\r\n\
     Reply-To: desk@example.com\r\nDate: Mon, 2 Mar 2026 10:00:00 +0000\r\nSubject: Offer\r\n\
-    Message-ID: <offer@example.com>\r\nReferences: <first@example.org>\r\n\
+    Message-ID: <offer@example.com>\r\n\
     List-Unsubscribe: <https://example.com/leave>\r\n\
     List-Unsubscribe-Post: List-Unsubscribe=One-Click\r\n\
     Disposition-Notification-To: anna@example.com\r\n\
@@ -35,8 +35,7 @@ fn a_saved_message_reads_as_the_reader_shows_mail() {
     assert_eq!(detail.subject, "Offer");
     assert_eq!(detail.date, 1_772_445_600_000);
     assert_eq!(message.message_id.as_deref(), Some("offer@example.com"));
-    assert_eq!(message.references, ["first@example.org"]);
-    assert_eq!(message.encryption, None);
+    assert_eq!(message.sealed, None);
 
     let html = detail.html_body.as_deref().unwrap();
     assert!(html.contains("<b>Ben</b>"), "{html}");
@@ -193,12 +192,12 @@ fn a_mark_or_a_mailbox_line_before_the_message_is_skipped() {
 }
 
 #[test]
-fn encrypted_messages_say_how() {
+fn messages_whose_text_does_not_show_say_why() {
     let of = |content_type: &str, body: &str| {
         let raw = format!(
             "From: anna@example.com\r\nMIME-Version: 1.0\r\nContent-Type: {content_type}\r\n\r\n{body}"
         );
-        read(raw.as_bytes()).encryption
+        read(raw.as_bytes()).sealed
     };
     let armor = "-----BEGIN PGP MESSAGE-----\r\n\r\nAAAA\r\n-----END PGP MESSAGE-----\r\n";
     let parts = format!(
@@ -206,15 +205,70 @@ fn encrypted_messages_say_how() {
         --b\r\nContent-Type: application/octet-stream\r\n\r\n{armor}--b--\r\n"
     );
     let pgp = "multipart/encrypted; protocol=\"application/pgp-encrypted\"; boundary=b";
-    assert_eq!(of(pgp, &parts), Some(Encryption::OpenPgp));
-    assert_eq!(of("text/plain", armor), Some(Encryption::OpenPgp));
+    assert_eq!(of(pgp, &parts), Some(Sealed::OpenPgp));
+    // The block shows in the text, as in other mail.
+    assert_eq!(of("text/plain", armor), None);
     let smime = "application/pkcs7-mime; name=smime.p7m";
-    assert_eq!(of(smime, "AAAA"), Some(Encryption::Smime));
+    // Without a type the data tells the two apart.
+    let data = |cms: &str| {
+        of(
+            &format!("{smime}\r\nContent-Transfer-Encoding: base64"),
+            cms,
+        )
+    };
+    assert_eq!(data("MIAGCSqGSIb3DQEHA6A="), Some(Sealed::Smime));
+    assert_eq!(data("MIAGCSqGSIb3DQEHAqA="), Some(Sealed::SmimeSigned));
     let enveloped = format!("{smime}; smime-type=enveloped-data");
-    assert_eq!(of(&enveloped, "AAAA"), Some(Encryption::Smime));
+    assert_eq!(of(&enveloped, "AAAA"), Some(Sealed::Smime));
     let signed = format!("{smime}; smime-type=signed-data");
-    assert_eq!(of(&signed, "AAAA"), None);
+    assert_eq!(of(&signed, "AAAA"), Some(Sealed::SmimeSigned));
+    let certificates = format!("{smime}; smime-type=certs-only");
+    assert_eq!(of(&certificates, "AAAA"), None);
     assert_eq!(of("text/plain", "Hello"), None);
+}
+
+#[test]
+fn openpgp_gets_the_part_that_is_encrypted() {
+    let armor = "-----BEGIN PGP MESSAGE-----\r\n\r\nAAAA\r\n-----END PGP MESSAGE-----";
+    let message = |kind: &str, control: &str, file: &str| {
+        let raw = format!(
+            "From: anna@example.com\r\nMIME-Version: 1.0\r\n\
+             Content-Type: multipart/{kind}; boundary=b\r\n\r\n\
+             --b\r\nContent-Type: {control}\r\n\r\nVersion: 1\r\n\
+             --b\r\nContent-Type: application/octet-stream; name=encrypted.asc\r\n\
+             Content-Disposition: attachment; filename=encrypted.asc\r\n\r\n{file}\r\n--b--\r\n"
+        );
+        read(raw.as_bytes())
+    };
+    let control = "application/pgp-encrypted";
+    let whole = message(
+        "encrypted; protocol=\"application/pgp-encrypted\"",
+        control,
+        armor,
+    );
+    assert_eq!(whole.sealed, Some(Sealed::OpenPgp));
+    assert_eq!(whole.openpgp_data().unwrap(), whole.raw);
+
+    // A server made the two parts files.
+    let files = message("mixed", control, &format!("\r\n{armor}"));
+    assert_eq!(files.sealed, Some(Sealed::OpenPgp));
+    assert_eq!(
+        files.openpgp_data().unwrap().trim_ascii_end(),
+        armor.as_bytes()
+    );
+
+    // Somebody attached a file of that name.
+    assert_eq!(message("mixed", "text/plain", armor).sealed, None);
+    assert_eq!(message("mixed", control, "Hello").sealed, None);
+
+    // What is signed is checked whole, whatever files it carries.
+    let signed = message(
+        "signed; protocol=\"application/pgp-signature\"",
+        "text/plain",
+        armor,
+    );
+    assert_eq!(signed.sealed, None);
+    assert_eq!(signed.openpgp_data().unwrap(), signed.raw);
 }
 
 #[test]
@@ -222,12 +276,38 @@ fn a_file_is_read_from_the_disk() {
     let folder = tempfile::tempdir().unwrap();
     let path = folder.path().join("offer.eml");
     std::fs::write(&path, MESSAGE).unwrap();
-    assert_eq!(SavedMessage::open(&path).unwrap().detail.subject, "Offer");
-    let missing = SavedMessage::open(&folder.path().join("none.eml"));
+    let open = |path: &Path| SavedMessage::open(path, || true);
+    assert_eq!(open(&path).unwrap().unwrap().detail.subject, "Offer");
+    let missing = open(&folder.path().join("none.eml"));
     assert!(matches!(missing, Err(Refused::Unreadable(_))));
     let large = std::fs::File::create(&path).unwrap();
     large.set_len(MAX_BYTES as u64 + 1).unwrap();
-    assert_eq!(SavedMessage::open(&path).unwrap_err(), Refused::TooLarge);
+    assert_eq!(open(&path).unwrap_err(), Refused::TooLarge);
+}
+
+#[test]
+fn a_file_nobody_waits_for_is_not_read_to_its_end() {
+    let folder = tempfile::tempdir().unwrap();
+    let path = folder.path().join("offer.eml");
+    let long = [MESSAGE, &vec![b'a'; 3 * 1024 * 1024]].concat();
+    std::fs::write(&path, long).unwrap();
+    let asked = std::cell::Cell::new(0);
+    let open_until = |last: usize| {
+        asked.set(0);
+        SavedMessage::open(&path, || {
+            asked.set(asked.get() + 1);
+            asked.get() < last
+        })
+        .unwrap()
+    };
+    assert!(open_until(usize::MAX).is_some());
+    let times = asked.get();
+    assert!(times > 3, "{times}");
+    // The last time is when all of it is read and none of it parsed.
+    for last in 1..=times {
+        assert!(open_until(last).is_none(), "read on after {last}");
+        assert_eq!(asked.get(), last);
+    }
 }
 
 #[tokio::test]
@@ -264,8 +344,21 @@ async fn an_open_message_answers_for_its_files_until_its_window_closes() {
         panic!("both are here");
     };
 
-    // What a forward took stays when the window closes, and nothing else.
+    // The window closes while a forward still gets its files.
+    let mut fetching = Box::pin(core.fetch_missing_files(vec![
+        missing(Some(prices)),
+        missing(Some(prices)),
+        missing(None),
+    ]));
+    let started = std::future::poll_fn(|context| {
+        std::task::Poll::Ready(fetching.as_mut().poll(context).is_pending())
+    });
+    assert!(started.await);
     drop(hold);
+    let left = fetching.await;
+    assert!(left.iter().all(|(_, file)| file.is_ok()));
+
+    // What a forward took stays then, and nothing else.
     assert_eq!(std::fs::read(&file[0].path).unwrap().trim_ascii(), b"Tea 3");
     assert_eq!(std::fs::read(&whole[0].path).unwrap(), MESSAGE);
     assert!(!std::path::Path::new(&path).exists());

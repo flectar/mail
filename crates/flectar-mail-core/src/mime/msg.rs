@@ -1084,7 +1084,7 @@ fn signed_entity(data: &[u8]) -> Option<Vec<u8>> {
 /// The smime-type of a message signed or encrypted whole (RFC 8551
 /// section 3.2.2), from the content type its CMS data starts with: the OID
 /// of id-signedData, or else enveloped data.
-fn smime_type(data: &[u8]) -> &'static str {
+pub(super) fn smime_type(data: &[u8]) -> &'static str {
     const SIGNED_DATA: [u8; 11] = [
         0x06, 0x09, 0x2A, 0x86, 0x48, 0x86, 0xF7, 0x0D, 0x01, 0x07, 0x02,
     ];

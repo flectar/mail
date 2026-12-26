@@ -20,6 +20,9 @@ use std::sync::{Arc, LazyLock, Mutex, MutexGuard, PoisonError};
 /// The largest file read, the most a message of an account takes too.
 pub const MAX_BYTES: usize = MAX_CACHED_MESSAGE_BYTES;
 
+/// How much of a file is read before looking whether anybody still waits.
+const READ_AT_ONCE: u64 = 1024 * 1024;
+
 /// Why a file doesn't show as a message.
 #[derive(Debug, PartialEq, Eq)]
 pub enum Refused {
@@ -31,11 +34,15 @@ pub enum Refused {
     Unreadable(String),
 }
 
-/// How a message is encrypted.
+/// Why a message's own text doesn't show.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Encryption {
+pub enum Sealed {
+    /// It's encrypted with OpenPGP.
     OpenPgp,
+    /// It's encrypted with S/MIME.
     Smime,
+    /// It's inside of what S/MIME signed (RFC 8551 section 3.5.2).
+    SmimeSigned,
 }
 
 /// A message read from a file.
@@ -50,10 +57,8 @@ pub struct SavedMessage {
     pub detail: MessageDetail,
     /// Its Message-ID, which a reply names.
     pub message_id: Option<String>,
-    /// The Message-IDs a reply passes on, oldest first.
-    pub references: Vec<String>,
-    /// Set when its text can't show until it's decrypted.
-    pub encryption: Option<Encryption>,
+    /// Set when its text can't show as it is.
+    pub sealed: Option<Sealed>,
     /// The body as it was written, when it shows messages it carries below
     /// its text.
     written: Option<WrittenBody>,
@@ -174,6 +179,15 @@ impl Core {
         Ok(path.to_string_lossy().into_owned())
     }
 
+    /// All of `message` on disk, to forward as a file.
+    pub(crate) async fn saved_original(
+        &self,
+        message: &SavedMessage,
+    ) -> Result<tempfile::TempPath> {
+        let raw = mime::without_bcc(&message.raw);
+        self.temporary_file("forward-", ".eml", &raw).await
+    }
+
     /// The file numbered `id` of `message`, on disk for as long as whoever
     /// asked needs it.
     pub(crate) async fn saved_file_copy(
@@ -188,8 +202,12 @@ impl Core {
 
 impl SavedMessage {
     /// Read the message in the file at `path`. It takes as long as the disk
-    /// and the message need, so not on a thread others wait for.
-    pub fn open(path: &Path) -> std::result::Result<Self, Refused> {
+    /// and the message need, so not on a thread others wait for. Gives `None`
+    /// once `wanted` says that nobody waits for it any more.
+    pub fn open(
+        path: &Path,
+        wanted: impl Fn() -> bool,
+    ) -> std::result::Result<Option<Self>, Refused> {
         use std::io::Read;
 
         let unreadable = |error: std::io::Error| Refused::Unreadable(error.to_string());
@@ -204,10 +222,17 @@ impl SavedMessage {
         }
         let mut raw = Vec::with_capacity(usize::try_from(size).unwrap_or_default());
         // The file may have grown since.
-        file.take(MAX_BYTES as u64 + 1)
-            .read_to_end(&mut raw)
-            .map_err(unreadable)?;
-        Self::read(raw)
+        let mut file = file.take(MAX_BYTES as u64 + 1);
+        loop {
+            if !wanted() {
+                return Ok(None);
+            }
+            let piece = file.by_ref().take(READ_AT_ONCE).read_to_end(&mut raw);
+            if piece.map_err(unreadable)? == 0 {
+                break;
+            }
+        }
+        Self::read(raw).map(Some)
     }
 
     /// Read a message from what a file holds: an Internet message (RFC 5322)
@@ -298,8 +323,7 @@ impl SavedMessage {
                 text_repair: TextRepair::None,
             },
             message_id: headers.message_id,
-            references: headers.reference_chain,
-            encryption: None,
+            sealed: None,
             written: parsed.written,
             plain_html: parsed.html,
             parts,
@@ -311,12 +335,11 @@ impl SavedMessage {
                 file.in_body = shown.contains(&file.id);
             }
         }
-        message.encryption = if mime::is_smime_encrypted(&message.raw) {
-            Some(Encryption::Smime)
-        } else if message.has_openpgp() {
-            Some(Encryption::OpenPgp)
-        } else {
-            None
+        message.sealed = match mime::smime_type(&message.raw).as_deref() {
+            Some("signed-data") => Some(Sealed::SmimeSigned),
+            Some("certs-only" | "compressed-data") => None,
+            Some(_) => Some(Sealed::Smime),
+            None => message.has_openpgp().then_some(Sealed::OpenPgp),
         };
         Ok(message)
     }
@@ -353,28 +376,50 @@ impl SavedMessage {
             .ok_or_else(|| CoreError::NotFound("attachment".into()))
     }
 
-    /// Whether its own text is encrypted with OpenPGP: as RFC 3156 section 4
-    /// has it, also once a server made its parts files, or in the text.
+    /// Whether its own text is encrypted with OpenPGP in a form that
+    /// [`Self::openpgp_data`] opens: as RFC 3156 section 4 has it, also once a
+    /// server made its two parts files.
     fn has_openpgp(&self) -> bool {
-        const ARMOR: &str = "-----BEGIN PGP MESSAGE-----";
-        let (text, html) = match &self.written {
-            Some(written) => (&written.text, &written.html),
-            None => (&self.detail.text_body, &self.plain_html),
-        };
-        [text, html]
-            .into_iter()
-            .flatten()
-            .any(|body| body.contains(ARMOR))
-            || self.detail.attachments.iter().any(|file| {
-                let is_named = |name: &str| {
-                    let filename = file.filename.as_deref().unwrap_or_default();
-                    filename.eq_ignore_ascii_case(name)
-                };
-                let mime_type = file.mime_type.as_deref().unwrap_or_default();
-                !file.inside_message
-                    && (mime_type.eq_ignore_ascii_case("application/pgp-encrypted")
-                        || is_named("encrypted.asc"))
-            })
+        if mime::is_openpgp_multipart(&self.raw, "encrypted", "application/pgp-encrypted") {
+            return true;
+        }
+        // A file of that name alone may be anything somebody attached.
+        let has_control = self.detail.attachments.iter().any(|file| {
+            let mime_type = file.mime_type.as_deref().unwrap_or_default();
+            !file.inside_message && mime_type.eq_ignore_ascii_case("application/pgp-encrypted")
+        });
+        has_control
+            && self
+                .encrypted_file()
+                .and_then(|id| self.file(id).ok())
+                .is_some_and(|data| {
+                    data.trim_ascii_start()
+                        .starts_with(b"-----BEGIN PGP MESSAGE-----")
+                })
+    }
+
+    /// The number of the file a server made of the encrypted part.
+    fn encrypted_file(&self) -> Option<i64> {
+        let file = self.detail.attachments.iter().find(|file| {
+            let name = file.filename.as_deref().unwrap_or_default();
+            !file.inside_message && name.eq_ignore_ascii_case("encrypted.asc")
+        })?;
+        Some(file.id)
+    }
+
+    /// What OpenPGP opens of it: the whole message where that is encrypted or
+    /// signed, else the encrypted part a server made a file.
+    pub(crate) fn openpgp_data(&self) -> Result<Vec<u8>> {
+        let whole = [
+            ("encrypted", "application/pgp-encrypted"),
+            ("signed", "application/pgp-signature"),
+        ]
+        .into_iter()
+        .any(|(kind, protocol)| mime::is_openpgp_multipart(&self.raw, kind, protocol));
+        match self.encrypted_file().filter(|_| !whole) {
+            Some(id) => Ok(self.file(id)?.trim_ascii_start().to_vec()),
+            None => Ok(self.raw.clone()),
+        }
     }
 
     /// `html` with the images it names by Content-ID drawn in, up to

@@ -889,7 +889,10 @@ impl Core {
     pub async fn open_openpgp_message(&self, message_id: i64) -> Result<OpenedMessage> {
         if let Some(message) = self.saved_message(message_id) {
             // No account expects a key of its sender.
-            return Gpg::default().open_message(&message.raw, None).await;
+            let data = tokio::task::spawn_blocking(move || message.openpgp_data())
+                .await
+                .map_err(|failed| error(&failed.to_string()))??;
+            return Gpg::default().open_message(&data, None).await;
         }
         self.credentials.ask_again();
         let (detail, path, expected) = self
