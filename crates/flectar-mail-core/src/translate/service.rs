@@ -51,6 +51,11 @@ const MODEL_BYTES: usize = 3_000;
 /// A model too slow for a request gets half as much on the next try, down to
 /// this.
 const MODEL_BYTES_LEAST: usize = MODEL_BYTES / 8;
+/// A request in JSON mode with no more text than this that a gateway gave up
+/// on is asked once more without it, as some models get stuck in JSON mode.
+/// A larger one may only need longer, and its model may still be at it. One
+/// this small can add a quarter of a usual request to a slow model's work.
+const MODEL_BYTES_SMALL: usize = MODEL_BYTES / 4;
 const MODEL_TEXTS: usize = 40;
 /// How long one request to a model may take. A server on the user's device
 /// may load the model first, which Ollama gives up on only when it stalls for
@@ -131,7 +136,7 @@ struct SoFar {
     /// The languages the service found the texts in.
     found: Found,
     /// The model is asked without JSON mode: its server has none, or it wrote
-    /// damaged JSON in it.
+    /// damaged JSON or got stuck in it.
     plain: bool,
     /// The bytes of text in one request to the model.
     model_bytes: usize,
@@ -1154,15 +1159,20 @@ async fn model_translate(
                 progress.ask_for_less();
             }
         })?;
-        if GAVE_UP.contains(&status) {
-            progress.ask_for_less();
-            return Err(TranslationError::TooMany);
-        }
-        if status == 400 && json_mode && text.contains("response_format") {
-            // A server without JSON mode: ask again without it.
+        let gave_up = GAVE_UP.contains(&status);
+        let bytes: usize = group.iter().map(|&index| texts[index].len()).sum();
+        let stuck = gave_up && bytes <= MODEL_BYTES_SMALL;
+        let refused = status == 400 && text.contains("response_format");
+        if json_mode && (stuck || refused) {
+            // A server without JSON mode, or a model that gets stuck in it:
+            // ask again without it.
             progress.so_far().plain = true;
             queue.push(group);
             continue;
+        }
+        if gave_up {
+            progress.ask_for_less();
+            return Err(TranslationError::TooMany);
         }
         if status != 200 {
             return Err(status_error(status, &text));

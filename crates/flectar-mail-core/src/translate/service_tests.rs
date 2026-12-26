@@ -685,6 +685,85 @@ async fn a_model_too_slow_for_its_gateway_gets_smaller_requests() {
     assert_eq!(sizes, [10, 5, 5]);
 }
 
+/// Whether each request asked for JSON mode, and for how many texts.
+fn asked_for(requests: &Mutex<Vec<crate::translate::test_server::Request>>) -> Vec<(bool, usize)> {
+    let requests = requests.lock().unwrap();
+    let asked = requests.iter().map(|request| {
+        let json_mode = request.json().get("response_format").is_some();
+        (json_mode, model_answers(request).len())
+    });
+    asked.collect()
+}
+
+/// `count` texts of 100 bytes.
+fn hundred_bytes_each(count: usize) -> Vec<Piece> {
+    let texts: Vec<String> = (0..count).map(|n| format!("Satz {n:095}")).collect();
+    pieces(&texts.iter().map(String::as_str).collect::<Vec<_>>())
+}
+
+/// The last texts of a message never come in JSON mode, though they are few.
+/// Without it they come at once, and what is left goes the same way.
+#[tokio::test]
+async fn a_small_request_stuck_in_json_mode_is_asked_again_without_it() {
+    let (origin, requests) = server(|_, request| {
+        if request.json().get("response_format").is_some() {
+            return (504, Vec::new(), "{}".to_owned());
+        }
+        says(&shouted(&model_answers(request)).to_string())
+    })
+    .await;
+    let service = small_model(origin);
+    let progress = Progress::default();
+    let few = hundred_bytes_each(MODEL_BYTES_SMALL / 100);
+    let out = service
+        .translate_rest(&few, "en", "English", "", &progress)
+        .await
+        .unwrap();
+    assert!(out.texts.iter().all(|text| text.starts_with("SATZ")));
+    assert_eq!(asked_for(&requests), [(true, 7), (false, 7)]);
+    let more = hundred_bytes_each(50);
+    let out = service
+        .translate_rest(&more, "en", "English", "", &progress)
+        .await
+        .unwrap();
+    assert!(out.texts.iter().all(|text| text.starts_with("SATZ")));
+    // As large as before, since the size wasn't what held it up.
+    assert_eq!(
+        asked_for(&requests)[2..],
+        [(false, MODEL_BYTES / 100), (false, 13)]
+    );
+}
+
+/// The model is slow and not stuck. It is asked twice in the first try, and
+/// from then on once.
+#[tokio::test]
+async fn a_small_request_too_slow_without_json_mode_too_ends_the_try() {
+    let (origin, requests) = server(|_, _| (524, Vec::new(), "{}".to_owned())).await;
+    let service = small_model(origin);
+    let progress = Progress::default();
+    let few = hundred_bytes_each(5);
+    for tries in 1..=2 {
+        let got = service
+            .translate_rest(&few, "en", "English", "", &progress)
+            .await;
+        assert_eq!(got.unwrap_err(), TranslationError::TooMany);
+        assert_eq!(requests.lock().unwrap().len(), 1 + tries);
+        assert_eq!(progress.so_far().model_bytes, MODEL_BYTES >> tries);
+    }
+    assert_eq!(asked_for(&requests), [(true, 5), (false, 5), (false, 5)]);
+}
+
+/// The model may still be busy with a large request.
+#[tokio::test]
+async fn a_large_request_that_took_too_long_is_not_asked_twice() {
+    let (origin, requests) = server(|_, _| (504, Vec::new(), "{}".to_owned())).await;
+    let service = small_model(origin);
+    let many = hundred_bytes_each(MODEL_BYTES_SMALL / 100 + 1);
+    let got = service.translate(&many, "en", "English", "").await;
+    assert_eq!(got.unwrap_err(), TranslationError::TooMany);
+    assert_eq!(asked_for(&requests), [(true, 8)]);
+}
+
 /// A paragraph that came whole isn't cut for the smaller requests after it,
 /// which would ask for all of it again.
 #[tokio::test]
