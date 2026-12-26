@@ -4871,6 +4871,10 @@ impl Core {
             .await?;
         // New credentials: work in the background may sign in at once.
         self.pace.account(account_id).signed_in();
+        self.cal_tasks.nudge(Some(account_id)).await;
+        if let Some(card) = self.card_handles.read().await.get(&account_id) {
+            card.nudge();
+        }
         let has_handle = self.handles.read().await.contains_key(&account_id);
         if has_handle {
             if let Some(handle) = self.handles.read().await.get(&account_id) {
@@ -11913,7 +11917,14 @@ impl Core {
             carddav::http::DavAuth::Basic(args.username.clone(), args.password.clone()),
             &base_url,
         )?;
-        let discovered = carddav::discovery::discover(&transport, &base_url).await?;
+        let kept = self
+            .db
+            .read(move |conn| repo::carddav::get_config(conn, account_id))
+            .await?
+            .filter(|config| config.base_url == base_url)
+            .map(|config| config.home_set_url);
+        let discovered =
+            carddav::discovery::discover_again(&transport, &base_url, kept.as_deref()).await?;
 
         let previous_password =
             credentials::load_async(self.credentials.clone(), account_id, Slot::CarddavPassword)
@@ -11936,12 +11947,13 @@ impl Core {
             enabled: true,
             last_error: None,
         };
-        let books = discovered.addressbooks;
+        let (books, unread) = (discovered.addressbooks, discovered.unread);
+        let is_own = discovered.is_own;
         let persisted = self
             .db
             .write(move |conn| {
                 let tx = conn.transaction()?;
-                repo::carddav::save_discovery(&tx, &config, &books)?;
+                repo::carddav::save_discovery(&tx, &config, &books, &unread, is_own)?;
                 let result = repo::carddav::list_addressbooks(&tx, Some(account_id))?;
                 tx.commit()?;
                 Ok(result)
@@ -12210,7 +12222,7 @@ impl Core {
             &base_url,
         )?);
         let discovered =
-            carddav::discovery::discover_for(CardDavKind::Google, &transport, &base_url)
+            carddav::discovery::discover_for(CardDavKind::Google, &transport, &base_url, None)
                 .await
                 .map_err(|error| match error {
                     // Right after consent, a refused token means contacts
@@ -12235,7 +12247,7 @@ impl Core {
             .db
             .write(move |conn| {
                 let tx = conn.transaction()?;
-                repo::carddav::save_discovery(&tx, &config, &found)?;
+                repo::carddav::save_discovery(&tx, &config, &found, &[], false)?;
                 let books = repo::carddav::list_addressbooks(&tx, Some(account_id))?;
                 tx.commit()?;
                 Ok(books)
@@ -13780,25 +13792,42 @@ impl Core {
     /// goes up, when that schedules for the organizer: a CalDAV one of itself
     /// (RFC 6638 section 3.2.1.3), and a JMAP one as it's asked to, unless
     /// the meeting is over (see [`event_edit::is_over`]). With `notify` they
-    /// hear of it in any case, otherwise by mail from here (see
-    /// [`Self::mail_cancellation`]). CalDAV-backed rows become tombstones
+    /// hear of it in any case, those no server tells by mail from here (see
+    /// [`guests_of`] and [`Self::mail_cancellation`]). CalDAV-backed rows become tombstones
     /// deleted at the next push, purely local rows disappear immediately.
     pub async fn delete_event(&self, event_id: i64, notify: bool) -> Result<()> {
         let (row, calendar, scheduling) = self.edit_context(event_id).await?;
-        let raw = row.ical_raw;
-        let ev = row.event;
-        event_edit::check_deletion(&ev, calendar.as_ref())?;
-        let tell = notify || (ev.is_local && !event_edit::is_over(&ev, raw.as_deref(), now_ms()));
+        let ev = &row.event;
+        event_edit::check_deletion(ev, calendar.as_ref())?;
+        let tell =
+            notify || (ev.is_local && !event_edit::is_over(ev, row.ical_raw.as_deref(), now_ms()));
         let server_tells =
-            tell && event_edit::server_schedules(&ev, calendar.as_ref(), scheduling.as_ref(), true);
-        if notify && !server_tells && ev.is_local && !ev.attendees.is_empty() {
-            let (uid, sequence) = self
-                .calendar_db
-                .read(move |conn| repo::calendar::uid_and_sequence(conn, event_id))
-                .await?
-                .ok_or_else(|| CoreError::NotFound("event".into()))?;
-            let meeting = calendar_mail::Cancelled::of(&ev, &uid, sequence);
-            self.mail_cancellation(ev.account_id, &meeting).await?;
+            tell && event_edit::server_schedules(ev, calendar.as_ref(), scheduling.as_ref(), true);
+        if notify && ev.is_local && !ev.attendees.is_empty() {
+            let account_id = ev.account_id;
+            let (account, own) = self
+                .db
+                .read(move |conn| {
+                    Ok((
+                        repo::accounts::get(conn, account_id)?,
+                        repo::sender_identities::own_addresses(conn, account_id)?,
+                    ))
+                })
+                .await?;
+            let account = account.ok_or_else(|| CoreError::NotFound("account".into()))?;
+            let attendees = guests_of(
+                &row,
+                calendar.as_ref(),
+                scheduling.as_ref(),
+                server_tells,
+                &own,
+                &account.email,
+            );
+            let meeting = calendar_mail::Cancelled {
+                attendees,
+                ..calendar_mail::Cancelled::of(ev, &row.ical_uid, row.sequence)
+            };
+            self.mail_cancellation(account_id, &meeting).await?;
         }
 
         // CalDAV rows need the server-side DELETE; keep a tombstone and let
@@ -13826,21 +13855,32 @@ impl Core {
     }
 
     /// Mail the guests of the meeting `meeting`, which the account
-    /// `account_id` organizes, its cancellation (iMIP, RFC 6047).
+    /// `account_id` organizes, its cancellation (iMIP, RFC 6047). The user is
+    /// no guest to tell.
     async fn mail_cancellation(
         &self,
         account_id: i64,
         meeting: &calendar_mail::Cancelled,
     ) -> Result<()> {
-        let (account, identities) = self
+        let (account, identities, own) = self
             .db
             .read(move |conn| {
                 Ok((
                     repo::accounts::get(conn, account_id)?,
                     repo::sender_identities::list(conn, account_id)?,
+                    repo::sender_identities::own_addresses(conn, account_id)?,
                 ))
             })
             .await?;
+        let guests: Vec<Address> = meeting
+            .attendees
+            .iter()
+            .filter(|guest| !own.contains_exactly(&guest.email))
+            .cloned()
+            .collect();
+        if guests.is_empty() {
+            return Ok(());
+        }
         let account = account.ok_or_else(|| CoreError::NotFound("account".into()))?;
         let organizer = Address {
             name: sender_identities::sign_in_name(&identities, account.display_name.as_deref()),
@@ -13858,7 +13898,7 @@ impl Core {
             location: meeting.location.as_deref(),
             join_url: None,
             organizer: &organizer,
-            attendees: &meeting.attendees,
+            attendees: &guests,
             starts_at_ms: meeting.starts_at,
             ends_at_ms: meeting.ends_at.unwrap_or(meeting.starts_at + 1_800_000),
             dtstamp_ms: now_ms(),
@@ -13866,7 +13906,7 @@ impl Core {
         self.send_calendar_mail(CalendarMail {
             account_id,
             from: None,
-            to: meeting.attendees.clone(),
+            to: guests.clone(),
             subject: format!("Cancelled: {title}"),
             body_text: format!("{title} has been cancelled."),
             ics: &ics,
@@ -13948,7 +13988,11 @@ impl Core {
         let discovery = if caldav::google_calendar_id(&url).is_some() {
             caldav::discovery::discover_known_collection(&transport, &url).await?
         } else {
-            caldav::discovery::discover(&transport, &url).await?
+            let kept = existing
+                .as_ref()
+                .filter(|connection| connection.base_url == url)
+                .and_then(|connection| connection.home_set_url.as_deref());
+            caldav::discovery::discover_again(&transport, &url, kept).await?
         };
 
         let editing = existing.as_ref().map(|connection| connection.id);
@@ -13960,6 +14004,7 @@ impl Core {
             .filter(|calendar| Some(calendar.connection_id) != editing)
             .map(|calendar| caldav::collection_identity(&calendar.url))
             .collect();
+        let (unread, is_own) = (discovery.unread, discovery.is_own);
         let calendars: Vec<caldav::discovery::DiscoveredCalendar> = discovery
             .calendars
             .into_iter()
@@ -13998,7 +14043,13 @@ impl Core {
                     .write(move |conn| {
                         let tx = conn.transaction()?;
                         repo::caldav::update_connection(&tx, &connection)?;
-                        store_discovered_calendars(&tx, &connection, &calendars)?;
+                        store_discovered_calendars(&tx, &connection, &calendars, &unread)?;
+                        if let Some(before) = existing
+                            .filter(|_| is_own)
+                            .and_then(|before| before.home_set_url)
+                        {
+                            repo::caldav::leave_home_set(&tx, &connection, &before)?;
+                        }
                         jmap::calendars::give_way(&tx, &connection, &logins)?;
                         tx.commit()?;
                         Ok(())
@@ -14015,7 +14066,7 @@ impl Core {
                     .write(move |conn| {
                         let tx = conn.transaction()?;
                         connection.id = repo::caldav::insert_connection(&tx, &connection)?;
-                        store_discovered_calendars(&tx, &connection, &calendars)?;
+                        store_discovered_calendars(&tx, &connection, &calendars, &unread)?;
                         tx.commit()?;
                         Ok(connection.id)
                     })
@@ -14790,6 +14841,15 @@ impl Core {
         self.credentials.ask_again();
         let handles = self.cal_tasks.handles().await;
         futures::future::join_all(handles.iter().map(caldav::task::CalTaskHandle::sync_now)).await;
+    }
+
+    /// As [`Self::sync_calendars_now`], but a sync that runs already counts
+    /// unless something nudged it since: calendars that began to sync as the
+    /// app started for a check in the background sync once for it.
+    pub async fn check_calendars_now(&self) {
+        self.credentials.ask_again();
+        let handles = self.cal_tasks.handles().await;
+        futures::future::join_all(handles.iter().map(caldav::task::CalTaskHandle::synced)).await;
     }
 
     /// Check every account's address books with their servers now, and
@@ -18533,8 +18593,14 @@ fn store_discovered_calendars(
     conn: &rusqlite::Connection,
     connection: &repo::caldav::ConnectionConfig,
     calendars: &[caldav::discovery::DiscoveredCalendar],
+    unread: &[String],
 ) -> Result<()> {
-    let mut urls = HashSet::new();
+    // Those in a home set that didn't say what it has stay.
+    let mut urls: HashSet<String> = repo::caldav::connection_calendars(conn, connection.id)?
+        .into_iter()
+        .map(|calendar| calendar.url)
+        .filter(|url| unread.iter().any(|home| caldav::lies_in(url, home)))
+        .collect();
     let mut first = None;
     for calendar in calendars {
         let id = repo::caldav::upsert_calendar(
@@ -29024,6 +29090,40 @@ mod invitation_tests {
             .await
             .unwrap();
         stays_here(&core).await;
+    }
+
+    /// Its calendar went before the change reached the server, so that it is
+    /// on this device alone. The message it was added from still finds it.
+    #[tokio::test]
+    async fn an_added_event_that_outlived_its_calendar_is_not_added_twice() {
+        let (core, _temp, _) = invited().await;
+        let calendar = connect_calendar(&core, CalendarConnectionKind::Generic).await;
+        let file = bookings("desk@hotel.example");
+        let id = arriving(&core, "desk@hotel.example", &file, true).await;
+        let event = core.add_invitation(id).await.unwrap();
+        went_up(&core, calendar).await;
+        let first = december(&core)
+            .await
+            .into_iter()
+            .find(|added| added.id == event)
+            .unwrap();
+        retitle(&core, &first, "Dinner").await;
+        core.calendar_db
+            .write(move |conn| repo::caldav::forget_calendar(conn, calendar))
+            .await
+            .unwrap();
+        let kept = card(&core, id).await;
+        assert_eq!(kept.event_id, Some(event));
+        assert!(kept.conflicts.is_empty(), "it is no conflict with itself");
+        assert_eq!(core.add_invitation(id).await.unwrap(), event);
+        let mut titles: Vec<_> = december(&core)
+            .await
+            .into_iter()
+            .map(|event| event.summary.unwrap_or_default())
+            .collect();
+        titles.sort();
+        // The second, which nobody changed, went with the calendar.
+        assert_eq!(titles, ["Booking 2", "Dinner"]);
     }
 
     #[tokio::test]
