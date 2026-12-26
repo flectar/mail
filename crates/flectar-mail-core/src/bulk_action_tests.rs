@@ -342,8 +342,23 @@ async fn a_scheduled_draft_that_may_not_be_deleted_keeps_its_send() {
         .write(|conn| {
             conn.execute_batch(
                 "UPDATE accounts SET mail_protocol = 'jmap' WHERE id = 1;
-                 UPDATE messages SET jmap_id = 'mail-' || id;
-                 UPDATE folders SET can_remove_mail = 0 WHERE id IN (4, 5);",
+                 UPDATE folders SET jmap_id = 'folder-' || id WHERE account_id = 1;
+                 UPDATE messages SET jmap_id = 'mail-' || id WHERE account_id = 1;
+                 INSERT INTO message_folders (message_id, folder_id)
+                   SELECT id, folder_id FROM messages WHERE account_id = 1;",
+            )?;
+            Ok(())
+        })
+        .await
+        .unwrap();
+    for (kind, draft) in cases {
+        assert_eq!(kept(kind, draft).await, Some(vec![draft]), "{kind:?}");
+    }
+    core.db
+        .write(|conn| {
+            conn.execute(
+                "UPDATE folders SET can_remove_mail = 0 WHERE id IN (4, 5)",
+                [],
             )?;
             Ok(())
         })
