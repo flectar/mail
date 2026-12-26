@@ -127,6 +127,8 @@ impl EmailAppearance {
         if color.components[3] == 0.0 || background.image {
             return color;
         }
+        // What the sender's color needs to stay. One that has to change goes
+        // to the contrast of ordinary text, so no heading gets paler.
         let minimum = if large { READABLE_LARGE } else { READABLE };
         if neutral(color) {
             let l = luminance(color);
@@ -148,15 +150,17 @@ impl EmailAppearance {
                 if self.dark && l > 0.08 {
                     text = mix(text, background.low, 0.2);
                 }
-                return ensure_contrast(text, background, minimum);
+                return ensure_contrast(text, background, READABLE);
             }
         }
         let candidate = if same_color(color, Color::from_rgb8(9, 105, 218)) {
             self.link.with_alpha(color.components[3])
+        } else if background.contrast(color) >= minimum {
+            return color;
         } else {
             color
         };
-        ensure_contrast(candidate, background, minimum)
+        ensure_contrast(candidate, background, READABLE)
     }
 
     /// Whether `surface` has no hue of its own. A theme's background may have
