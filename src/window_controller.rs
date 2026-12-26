@@ -345,7 +345,8 @@ fn release_hidden(app: &AppWindow) {
     if app.window().is_visible() || other_windows() > 0 {
         return;
     }
-    if app.get_view_releasable() {
+    // A menu that was open goes with the view it belongs to.
+    if app.get_view_releasable() && !crate::popup_back::popup_open(app.window()) {
         app.invoke_release_view();
         instantiate(app);
         app.invoke_product_changed("".into());

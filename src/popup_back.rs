@@ -34,3 +34,12 @@ pub(crate) fn close_top_popup(window: &slint::Window) -> bool {
     inner.close_popup(popup_id);
     true
 }
+
+/// Whether a menu or another popup is open over the window. Tooltips don't
+/// count.
+pub(crate) fn popup_open(window: &slint::Window) -> bool {
+    WindowInner::from_pub(window)
+        .active_popups()
+        .iter()
+        .any(|popup| !matches!(popup.window_kind, WindowKind::ToolTip))
+}
