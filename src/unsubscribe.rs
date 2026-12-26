@@ -306,6 +306,7 @@ impl Controller {
                         // One action moves one message.
                         count: action_ids.len(),
                         partly,
+                        labels: Vec::new(),
                     };
                     crate::undo::gesture(reader.app(), action_ids, batch);
                 }
