@@ -26,7 +26,7 @@ on:
           - debug
         default: release
       scan_kit:
-        description: Flavour to build (only harmony has the QR code scanner)
+        description: Flavour to build (harmony scans QR codes with Scan Kit)
         type: choice
         options:
           - harmony

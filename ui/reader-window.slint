@@ -30,6 +30,7 @@ export component ReaderWindow inherits Window {
     // The main window's interface text size (src/text_size.rs).
     in property <length> interface-text-size: 0px;
     in property <bool> print-supported: true;
+    in property <bool> browser-supported: true;
     // Minimized: the reader keeps no pixels until it is shown again.
     in-out property <bool> render-suspended: false;
 
@@ -110,6 +111,7 @@ export component ReaderWindow inherits Window {
             window-width: root.width;
             list-navigation: false;
             print_supported: root.print-supported;
+            browser_supported: root.browser-supported;
             accent: AppTheme.accent;
             accent-soft: AppTheme.accent-soft;
             border: AppTheme.border;

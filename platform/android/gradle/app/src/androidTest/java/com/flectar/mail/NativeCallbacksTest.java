@@ -119,6 +119,20 @@ public final class NativeCallbacksTest {
     }
 
     @Test
+    public void networkChangesResolve() throws Throwable {
+        // No window follows the network, so Rust ignores what Android tells.
+        Method changed = NetworkWatch.class.getDeclaredMethod(
+                "nativeChanged", boolean.class, boolean.class, long.class);
+        changed.setAccessible(true);
+        try {
+            changed.invoke(null, true, false, 1L);
+            changed.invoke(null, false, false, 0L);
+        } catch (InvocationTargetException error) {
+            throw error.getCause();
+        }
+    }
+
+    @Test
     public void everyNativeDeclarationHasACallbackTest() {
         Set<String> declarations = new HashSet<>();
         for (Method method : FlectarActivity.class.getDeclaredMethods()) {

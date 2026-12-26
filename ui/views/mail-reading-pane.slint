@@ -26,6 +26,7 @@ import { AppTheme, ControlMetrics, LayoutMetrics, MailIconPalette, MenuMetrics, 
 import { MessageColors } from "../message-colors.slint";
 import { WindowChrome, WindowControlsClearance } from "../window-chrome.slint";
 import { MenuCommands, Shortcut, Shortcuts } from "../shortcuts.slint";
+import { LabelKeys } from "../label-keys.slint";
 import { LocalMailUi } from "../local-mail.slint";
 import { MailLimits, MailLimitsUi } from "../mail-limits.slint";
 import { Unsubscribe } from "../unsubscribe.slint";
@@ -45,6 +46,8 @@ import { MailRules } from "../rules.slint";
 import { Invitation } from "../invitation.slint";
 import { InvitationCard } from "../components/invitation-card.slint";
 import { MessageSource } from "../message-source.slint";
+import { TextEncoding } from "../text-encoding.slint";
+import { MessageFiles } from "../message-files.slint";
 import { FormCard } from "../components/form-card.slint";
 import { FocusRing, FormTitle, Icons, PopoverSurface, PressSurface } from "../look.slint";
 import { FormAnswers } from "../look-parts.slint";
@@ -1175,17 +1178,20 @@ export component MailReadingPane inherits FocusScope {
     in property <bool> selected_starred: false;
     in property <bool> selected_unread: false;
     in property <bool> selected_is_draft: false;
+    in property <bool> selected_draft_moves: false;
     // The open draft waits to go out at a time the user chose.
     private property <bool> scheduled: root.selected_is_draft && SendLaterUi.open-send-time != "";
+    // The open draft may have been sent already.
+    private property <bool> may-be-out: root.selected_is_draft && SendLaterUi.open-send-uncertain;
     // The open conversation waits for a reply the user asked to be reminded
     // of.
     private property <bool> reminding: !root.scheduled && ReminderUi.open-remind-time != "";
     // What the open scheduled draft or reply reminder is waiting for. Beside
     // the message actions on wide layouts; on phones, on a line above them.
-    private property <string> waiting-text: root.scheduled
-        ? (SendLaterUi.open-send-uncertain
-            ? @tr("May have gone out. Check Sent first.")
-            : SendLaterUi.open-send-waiting && SendLaterUi.open-send-error != ""
+    private property <string> waiting-text: root.may-be-out
+        ? @tr("May already have been sent")
+        : root.scheduled
+        ? (SendLaterUi.open-send-waiting && SendLaterUi.open-send-error != ""
             // The send is tried again later. {} says why it hasn't gone out yet.
             ? @tr("Not sent yet: {}", SendLaterUi.open-send-error)
             : SendLaterUi.open-send-error != ""
@@ -1200,7 +1206,7 @@ export component MailReadingPane inherits FocusScope {
                     ? @tr("Reminds you {} if nobody replies", ReminderUi.open-remind-time)
                     : @tr("Reminds you {}", ReminderUi.open-remind-time))
             : "";
-    private property <color> waiting-color: root.scheduled && SendLaterUi.open-send-error != "" ? AppTheme.destructive-text
+    private property <color> waiting-color: root.may-be-out || (root.scheduled && SendLaterUi.open-send-error != "") ? AppTheme.destructive-text
         : root.reminding && ReminderUi.open-due ? AppTheme.accent-text
         : root.secondary-text;
     private property <bool> waiting-line: root.compact && root.waiting-text != "";
@@ -1211,6 +1217,7 @@ export component MailReadingPane inherits FocusScope {
     in property <string> selected_sender_verification: "";
     in property <bool> remote-images-blocked: false;
     in property <bool> print_supported: true;
+    in property <bool> browser_supported: true;
     // What the open conversation's folders allow. Local mail has no archive
     // or spam.
     private property <bool> can-archive: !LocalMailUi.selected && !MailLimitsUi.selected.no_archive;
@@ -1223,6 +1230,8 @@ export component MailReadingPane inherits FocusScope {
     // The More menu. Drafts get their own few actions, and local mail has
     // no snooze or reminders.
     private property <bool> menu-draft: root.selected_is_draft;
+    // A draft stays in Drafts, but one in another folder can move.
+    private property <bool> can-refile: !root.selected_is_draft || root.selected_draft_moves;
     private property <bool> menu-local: LocalMailUi.selected && !root.selected_is_draft;
     private property <bool> menu-send-off: root.menu-local && !LocalMailUi.can-send;
     // Wide enough in a pointer layout for a mailing list's address and its key.
@@ -1251,23 +1260,25 @@ export component MailReadingPane inherits FocusScope {
         { id: "star", title: root.selected_starred ? @tr("Remove star") : @tr("Star message"), icon: root.selected_starred ? Icons.star-filled : Icons.star, shortcut: Shortcuts.menu-text(Shortcuts.toggle-star), group: 1, hidden: root.menu-draft || !root.can-star },
         { id: "labels", title: @tr("Manage labels"), icon: root.selected-account-uses-labels ? Icons.tag-filled : Icons.file-directory-filled, group: 1, hidden: root.menu-draft },
         { id: "openpgp", title: @tr("Decrypt / verify OpenPGP"), icon: Icons.lock, group: 1, hidden: root.menu-draft },
+        { id: "save_eml", title: @tr("Save as .eml…"), icon: Icons.download, group: 2, hidden: root.menu-draft },
         { id: "print", title: @tr("Print message"), icon: Icons.printer, group: 2, hidden: root.menu-draft || !root.print_supported },
-        { id: "browser", title: @tr("Open in browser"), icon: Icons.browser, group: 2, hidden: root.menu-draft },
+        { id: "browser", title: @tr("Open in browser"), icon: Icons.browser, group: 2, hidden: root.menu-draft || !root.browser_supported },
         { id: "rendering_info", title: @tr("About email rendering"), icon: Icons.info, group: 2 },
         { id: "source", title: root.source_mode ? @tr("Show rendered message") : @tr("Show HTML source"), icon: root.source_mode ? Icons.browser : Icons.code, group: 2 },
         { id: "message_source", title: @tr("Show message source"), icon: Icons.mail-open, shortcut: Shortcuts.menu-text(Shortcuts.message-source), group: 2 },
         { id: "plain_text", title: EmailReader.plain-text && EmailReader.html-part ? @tr("Show formatted message") : @tr("View plain text"), icon: EmailReader.plain-text && EmailReader.html-part ? Icons.browser : Icons.file, group: 2, disabled: !EmailReader.html-part },
+        { id: "text_encoding", title: TextEncoding.repaired ? @tr("Undo text encoding repair") : @tr("Repair text encoding"), icon: Icons.languages, group: 2, hidden: root.menu-draft || !TextEncoding.offered, disabled: root.body-missing || TextEncoding.working },
         { id: "find", title: @tr("Find in message"), icon: Icons.search, shortcut: Shortcuts.menu-text(Shortcuts.find), group: 2, disabled: root.body-missing },
         { id: "original_colors", title: MessageColors.original ? @tr("Use message appearance") : @tr("Show original colors"), icon: Icons.contrast, group: 2 },
         { id: "reader_mode", title: EmailReader.reader-mode ? @tr("Show original layout") : @tr("Reader mode"), icon: Icons.book, group: 2 },
-        { id: "translate", title: Translation.state == "shown" ? @tr("Show original") : @tr("Translate message"), icon: Icons.languages, group: 3, hidden: root.menu-draft },
+        { id: "translate", title: Translation.state == "shown" || Translation.partial ? @tr("Show original") : @tr("Translate message"), icon: Icons.languages, group: 3, hidden: root.menu-draft },
         { id: "summarize", title: @tr("Summarize conversation"), icon: Icons.sparkles, group: 3, hidden: root.menu-draft },
         { id: "read", title: root.selected_unread ? @tr("Mark as read") : @tr("Mark as unread"), icon: root.selected_unread ? Icons.mail-open : Icons.mail, shortcut: Shortcuts.menu-text(Shortcuts.toggle-read), group: 4, hidden: root.menu-draft || !root.can-mark },
         { id: "archive", title: @tr("Archive"), icon: Icons.archive, shortcut: Shortcuts.menu-text(Shortcuts.archive), group: 4, hidden: root.menu-draft || !root.can-archive },
         { id: SnoozeUi.view ? "unsnooze" : "snooze", title: SnoozeUi.view ? @tr("Unsnooze") : @tr("Snooze…"), icon: Icons.alarm-clock, group: 4, hidden: root.menu-draft || root.menu-local },
         { id: "remind", title: ReminderUi.open-remind-time != "" ? @tr("Change reminder…") : @tr("Remind me if no reply…"), icon: Icons.bell, group: 4, hidden: root.menu-draft || root.menu-local, disabled: !ReminderUi.can-remind },
         { id: "event", title: @tr("Create event…"), icon: Icons.calendar-plus, group: 4, hidden: root.menu-draft },
-        { id: "move", title: @tr("Move to…"), icon: Icons.folder-move, shortcut: Shortcuts.menu-text(Shortcuts.move-to), group: 4, hidden: root.menu-draft || MailLimitsUi.selected.no_moving },
+        { id: "move", title: @tr("Move to…"), icon: Icons.folder-move, shortcut: Shortcuts.menu-text(Shortcuts.move-to), group: 4, hidden: !root.can-refile || MailLimitsUi.selected.no_moving },
         { id: "copy", title: @tr("Copy to…"), icon: Icons.copy, shortcut: Shortcuts.menu-text(Shortcuts.copy-to), group: 4, hidden: root.menu-draft },
         { id: "unsubscribe", title: @tr("Unsubscribe…"), icon: Icons.mail-x, group: 5, hidden: root.menu-draft || root.menu-local, disabled: !Unsubscribe.available },
         { id: "spam", title: @tr("Move to spam"), icon: Icons.alert, shortcut: Shortcuts.menu-text(Shortcuts.spam), group: 5, hidden: root.menu-draft || !root.can-spam },
@@ -1617,7 +1628,7 @@ export component MailReadingPane inherits FocusScope {
     }
     for shortcut in Shortcuts.move-to : KeyBinding {
         keys: shortcut.keys;
-        enabled: root.message-keys && !root.selected_is_draft && root.message-key(shortcut);
+        enabled: root.message-keys && root.can-refile && root.message-key(shortcut);
         activated => {
             MovePickerUi.return-to = "reader";
             MovePickerUi.request("move", "open", -1);
@@ -1703,6 +1714,18 @@ export component MailReadingPane inherits FocusScope {
         keys: shortcut.keys;
         enabled: root.mark-keys && root.message-key(shortcut);
         activated => { root.message_action(root.selected_starred ? "unstar" : "star"); }
+    }
+    for key in Shortcuts.label-keys : KeyBinding {
+        keys: key.shortcut.keys;
+        enabled: root.mark-keys && root.message-key(key.shortcut);
+        activated => { LabelKeys.press-shown(key.number); }
+    }
+    key-pressed(event) => {
+        if !root.mark-keys { return reject; }
+        let digit = LabelKeys.digit-pressed(event);
+        if !digit.found { return reject; }
+        LabelKeys.press-shown(digit.number);
+        accept
     }
 
     // `changed` misses the size a new pane starts with, so it's told as well.
@@ -2058,7 +2081,7 @@ export component MailReadingPane inherits FocusScope {
                                 } else if action == "summarize" {
                                     AiSummary.summarize();
                                 } else if action == "translate" {
-                                    if Translation.state == "shown" {
+                                    if Translation.state == "shown" || Translation.partial {
                                         Translation.show-original();
                                     } else {
                                         Translation.translate();
@@ -2081,6 +2104,8 @@ export component MailReadingPane inherits FocusScope {
                                     MailRules.create-from-message();
                                 } else if action == "event" {
                                     MessageEvent.create();
+                                } else if action == "save_eml" {
+                                    MessageFiles.save();
                                 } else if action == "print" {
                                     root.print_message();
                                 } else if action == "browser" {
@@ -2092,6 +2117,8 @@ export component MailReadingPane inherits FocusScope {
                                     if root.source_mode { root.text_mode = false; EmailReader.reader-mode = false; MessageSource.shown = false; }
                                 } else if action == "message_source" {
                                     MessageSource.show();
+                                } else if action == "text_encoding" {
+                                    TextEncoding.change();
                                 } else if action == "plain_text" {
                                     root.text_mode = false; root.source_mode = false; EmailReader.reader-mode = false; MessageSource.shown = false;
                                     EmailReader.command("plain-text");
@@ -3169,6 +3196,53 @@ export component MailReadingPane inherits FocusScope {
                                                     key-released(event) => { reject }
                                                 }
 
+                                                // The body draws this button, so that it moves and
+                                                // scales with the message. Here it gets its name, its
+                                                // state, the keyboard and room for a finger.
+                                                quote-button := FocusVisibleScope {
+                                                    private property <length> room: root.compact ? LayoutMetrics.touch-target : LayoutMetrics.desktop-icon-button-size;
+                                                    visible: EmailReader.quote.shown && root.has_selected && !root.alternate-body-active;
+                                                    enabled: self.visible;
+                                                    width: max(self.room, EmailReader.quote.width * 1px);
+                                                    height: max(self.room, EmailReader.quote.height * 1px);
+                                                    x: (EmailReader.quote.x + EmailReader.quote.width / 2) * 1px - self.width / 2;
+                                                    y: (EmailReader.quote.y + EmailReader.quote.height / 2) * 1px - self.height / 2 + root.banner-offset;
+                                                    focus-on-click: false;
+                                                    focus-on-tab-navigation: true;
+                                                    accessible-role: button;
+                                                    accessible-label: @tr("Quoted text");
+                                                    accessible-expandable: true;
+                                                    accessible-expanded: EmailReader.quote.open;
+                                                    accessible-action-default => { self.toggle(); }
+                                                    accessible-action-expand => { if !EmailReader.quote.open { self.toggle(); } }
+
+                                                    function toggle() { EmailReader.toggle-section(EmailReader.quote.section); }
+
+                                                    key-pressed(event) => {
+                                                        if event.text == Key.Return || event.text == Key.Space {
+                                                            self.toggle();
+                                                            return accept;
+                                                        }
+                                                        reject
+                                                    }
+
+                                                    TouchArea {
+                                                        enabled: quote-button.enabled;
+                                                        mouse-cursor: pointer;
+                                                        clicked => { quote-button.toggle(); }
+                                                    }
+
+                                                    Rectangle {
+                                                        visible: quote-button.focus-visible;
+                                                        width: EmailReader.quote.width * 1px + 8px;
+                                                        height: EmailReader.quote.height * 1px + 8px;
+                                                        border-radius: self.height / 2;
+                                                        border-width: 2px;
+                                                        border-color: root.accent;
+                                                        accessible-role: none;
+                                                    }
+                                                }
+
                                                 if EmailReader.caret-mode && EmailReader.selection-end.valid && !root.has_selection && !root.text_mode && !root.source_mode : Rectangle {
                                                     x: EmailReader.selection-end.x * 1px;
                                                     y: EmailReader.selection-end.y * 1px + root.banner-offset;
@@ -3179,9 +3253,9 @@ export component MailReadingPane inherits FocusScope {
                                                 plain-text-editor := TextEdit {
                                                     visible: root.text_mode;
                                                     x: 16px;
-                                                    y: 54px;
+                                                    y: rendered-button.y + rendered-button.height + 6px;
                                                     width: parent.width - 32px;
-                                                    height: parent.height - 70px;
+                                                    height: parent.height - self.y - 16px;
                                                     // A hidden editor still lays out all of its
                                                     // text, so it gets the message only when shown.
                                                     text: !root.text_mode ? ""
@@ -3192,11 +3266,15 @@ export component MailReadingPane inherits FocusScope {
                                                     font-size: TypeScale.body-large;
                                                 }
 
-                                                if root.text_mode : Button {
+                                                // Shown and hidden rather than built when needed, so
+                                                // the plain text can start below it.
+                                                rendered-button := Button {
+                                                    visible: root.text_mode;
                                                     x: 16px;
                                                     y: 16px;
                                                     width: parent.width - 32px;
-                                                    height: LayoutMetrics.medium-control-height;
+                                                    height: max(LayoutMetrics.medium-control-height, self.label-height + 8px);
+                                                    wrap-label: true;
                                                     text: @tr("Show rendered email");
                                                     clicked => { root.text_mode = false; }
                                                 }
@@ -3680,7 +3758,7 @@ export component MailReadingPane inherits FocusScope {
                                                         enabled: root.has_selected;
                                                         clicked => { SendLaterUi.cancel(); }
                                                     }
-                                                    if root.scheduled && !root.waiting-line : Text {
+                                                    if (root.scheduled || root.may-be-out) && !root.waiting-line : Text {
                                                         text: root.waiting-text;
                                                         color: root.waiting-color;
                                                         font-size: TypeScale.secondary;
@@ -3697,7 +3775,7 @@ export component MailReadingPane inherits FocusScope {
                                                         enabled: root.has_selected;
                                                         clicked => { ReminderUi.dismiss(); }
                                                     }
-                                                    if root.reminding && !root.waiting-line : Text {
+                                                    if root.reminding && !root.may-be-out && !root.waiting-line : Text {
                                                         text: root.waiting-text;
                                                         color: root.waiting-color;
                                                         font-size: TypeScale.secondary;
@@ -3722,7 +3800,7 @@ export component MailReadingPane inherits FocusScope {
                                                         clicked => { Unsubscribe.start(); }
                                                     }
 
-                                                    if !root.compact && !root.selected_is_draft : ReaderControl {
+                                                    if root.browser_supported && !root.compact && !root.selected_is_draft : ReaderControl {
                                                         interactive: root.has_selected;
                                                         icon: Icons.browser;
                                                         tooltip-text: @tr("Open in browser");
@@ -4089,102 +4167,96 @@ export component MailReadingPane inherits FocusScope {
                         clicked => { root.label-editor-open = false; }
                     }
 
-                    FocusScope {
-                        init => { self.focus(); }
-                        key-pressed(event) => {
-                            if event.text == Key.Escape {
-                                root.label-editor-open = false;
-                                return accept;
+                    label-card := FormCard {
+                        name: root.label-editor-id < 0 ? @tr("Create label") : @tr("Edit label");
+                        enter => { self.enter-first(); }
+                        leave => { root.label-editor-open = false; }
+                        property <int> swatches-in-a-row: self.width < 322px ? 4 : 8;
+
+                        x: (parent.width - self.width) / 2;
+                        y: (parent.height - self.height) / 2;
+                        width: min(360px, parent.width - 32px);
+                        height: min(self.form-height, parent.height - 16px);
+                        form-height: label-form.preferred-height;
+                        form-foot: label-answers.foot;
+                        edge: root.border;
+                        corner: LayoutMetrics.container-radius;
+                        picker: true;
+                        flat: true;
+
+                        label-form := VerticalBox {
+                            // An input method is still at a word in the name.
+                            property <bool> composing: false;
+
+                            padding: 20px;
+                            spacing: 12px;
+                            FormTitle {
+                                text: root.label-editor-id < 0 ? @tr("Create label") : @tr("Edit label");
+                                color: root.title-color;
                             }
-                            reject
-                        }
-
-                        label-card := FormCard {
-                            property <int> swatches-in-a-row: self.width < 322px ? 4 : 8;
-
-                            x: (parent.width - self.width) / 2;
-                            y: (parent.height - self.height) / 2;
-                            width: min(360px, parent.width - 32px);
-                            height: min(self.form-height, parent.height - 16px);
-                            form-height: label-form.preferred-height;
-                            form-foot: label-answers.foot;
-                            edge: root.border;
-                            corner: LayoutMetrics.container-radius;
-                            picker: true;
-                            flat: true;
-
-                            label-form := VerticalBox {
-                                padding: 20px;
-                                spacing: 12px;
-                                FormTitle {
-                                    text: root.label-editor-id < 0 ? @tr("Create label") : @tr("Edit label");
-                                    color: root.title-color;
+                            // A category's name can't be changed here, so the name the
+                            // window shows for it stays out of what Save sends.
+                            if root.label-editor-role != MailboxRole.none : LineEdit {
+                                text: MailboxWords.name(root.label-editor-role);
+                                placeholder-text: @tr("Label name");
+                                enabled: false;
+                            }
+                            if root.label-editor-role == MailboxRole.none : LineEdit {
+                                text <=> root.new-label-name;
+                                placeholder-text: @tr("Label name");
+                                enabled: !root.label-editor-is-auto;
+                                changed composing => { label-form.composing = self.composing; }
+                                accepted => { root.save-label(); }
+                            }
+                            VerticalLayout {
+                                spacing: 6px;
+                                label-color-heading := Text {
+                                    height: max(16px, self.preferred-height);
+                                    text: @tr("Color");
+                                    color: root.muted-text;
+                                    font-size: TypeScale.caption;
+                                    font-weight: 600;
+                                    vertical-alignment: center;
                                 }
-                                // A category's name can't be changed here, so the name the
-                                // window shows for it stays out of what Save sends.
-                                if root.label-editor-role != MailboxRole.none : LineEdit {
-                                    text: MailboxWords.name(root.label-editor-role);
-                                    placeholder-text: @tr("Label name");
-                                    enabled: false;
-                                }
-                                if root.label-editor-role == MailboxRole.none : LineEdit {
-                                    text <=> root.new-label-name;
-                                    placeholder-text: @tr("Label name");
-                                    enabled: !root.label-editor-is-auto;
-                                    accepted => { root.save-label(); }
-                                    // A new label needs its name first.
-                                    init => { if root.label-editor-id < 0 { self.focus(); } }
-                                }
-                                VerticalLayout {
-                                    spacing: 6px;
-                                    label-color-heading := Text {
-                                        height: max(16px, self.preferred-height);
-                                        text: @tr("Color");
-                                        color: root.muted-text;
-                                        font-size: TypeScale.caption;
-                                        font-weight: 600;
-                                        vertical-alignment: center;
-                                    }
-                                    HorizontalLayout {
-                                        alignment: start;
-                                        // Two rows of four where eight don't fit beside each other.
-                                        GridLayout {
-                                            spacing: 6px;
-                                            for swatch[index] in [
-                                                { color: #4a86e8, name: @tr("Blue") },
-                                                { color: #a479e2, name: @tr("Purple") },
-                                                { color: #f691b3, name: @tr("Pink") },
-                                                { color: #fb4c2f, name: @tr("Red") },
-                                                { color: #ffad46, name: @tr("Amber") },
-                                                { color: #16a765, name: @tr("Green") },
-                                                { color: #43d692, name: @tr("Teal") },
-                                                { color: #666666, name: @tr("Slate") },
-                                            ] : LabelColorSwatch {
-                                                row: floor(index / label-card.swatches-in-a-row);
-                                                col: mod(index, label-card.swatches-in-a-row);
-                                                swatch-color: swatch.color;
-                                                selected: root.new-label-color == swatch.color;
-                                                accessible-name: swatch.name;
-                                                chosen => { root.new-label-color = swatch.color; }
-                                            }
+                                HorizontalLayout {
+                                    alignment: start;
+                                    // Two rows of four where eight don't fit beside each other.
+                                    GridLayout {
+                                        spacing: 6px;
+                                        for swatch[index] in [
+                                            { color: #4a86e8, name: @tr("Blue") },
+                                            { color: #a479e2, name: @tr("Purple") },
+                                            { color: #f691b3, name: @tr("Pink") },
+                                            { color: #fb4c2f, name: @tr("Red") },
+                                            { color: #ffad46, name: @tr("Amber") },
+                                            { color: #16a765, name: @tr("Green") },
+                                            { color: #43d692, name: @tr("Teal") },
+                                            { color: #666666, name: @tr("Slate") },
+                                        ] : LabelColorSwatch {
+                                            row: floor(index / label-card.swatches-in-a-row);
+                                            col: mod(index, label-card.swatches-in-a-row);
+                                            swatch-color: swatch.color;
+                                            selected: root.new-label-color == swatch.color;
+                                            accessible-name: swatch.name;
+                                            chosen => { root.new-label-color = swatch.color; }
                                         }
                                     }
                                 }
-                                if root.label-editor-id < 0 : CheckBox {
-                                    height: 32px;
-                                    text: @tr("Use across all accounts (local only)");
-                                    enabled: !MailLimitsUi.selected.no_starring;
-                                    checked <=> root.label-editor-is-global;
-                                }
-                                label-answers := FormAnswers {
-                                    above: 12px;
-                                    below: 20px;
-                                    cancel-label: @tr("Cancel");
-                                    confirm-label: root.label-editor-id < 0 ? @tr("Create") : @tr("Save");
-                                    can-confirm: root.new-label-name != "";
-                                    cancelled => { root.label-editor-open = false; }
-                                    confirmed => { root.save-label(); }
-                                }
+                            }
+                            if root.label-editor-id < 0 : CheckBox {
+                                height: 32px;
+                                text: @tr("Use across all accounts (local only)");
+                                enabled: !MailLimitsUi.selected.no_starring;
+                                checked <=> root.label-editor-is-global;
+                            }
+                            label-answers := FormAnswers {
+                                above: 12px;
+                                below: 20px;
+                                cancel-label: @tr("Cancel");
+                                confirm-label: root.label-editor-id < 0 ? @tr("Create") : @tr("Save");
+                                can-confirm: root.new-label-name != "" || label-form.composing;
+                                cancelled => { root.label-editor-open = false; }
+                                confirmed => { root.save-label(); }
                             }
                         }
                     }

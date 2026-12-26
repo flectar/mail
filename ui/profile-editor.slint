@@ -1,4 +1,5 @@
 import { UnsavedChanges, UnsavedForm } from "unsaved-changes.slint";
+import { FormFocus } from "form-focus.slint";
 
 // The profile being created or edited in Settings. It stays while another
 // view shows, as a rule does. Its accounts are the app's `profile_members`.
@@ -43,6 +44,8 @@ export global ProfileEditor {
 
     // Closes it, once changes may go.
     public function leave() {
+        // A click beside it or Back can come in the middle of a word.
+        FormFocus.finish-word();
         if root.unsaved() {
             UnsavedChanges.ask(UnsavedForm.profile);
         } else {

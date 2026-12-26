@@ -19,7 +19,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
-use flectar_mail::flectar_mail_core::accounts::credentials::{CredentialStore, Slot};
+use flectar_mail::flectar_mail_core::accounts::credentials::{CredentialStore, Slot, WITHOUT_ID};
 use flectar_mail::flectar_mail_core::error::{CoreError, Result as CoreResult};
 use slint_ohos_backend::ffi::{self, napi_env, napi_value};
 
@@ -29,7 +29,13 @@ mod documents;
 mod metered;
 mod oauth;
 mod proxy;
+#[cfg(not(feature = "scan-kit"))]
+mod qr;
 mod trust;
+
+// HarmonyOS scans with Scan Kit, and a feature can't take a dependency away.
+#[cfg(feature = "scan-kit")]
+use rqrr as _;
 
 /// NAPI module name; must match the XComponent `libraryname` in the ArkTS page
 /// (the loader resolves it to `libflectar_mail_ohos.so`).
@@ -340,6 +346,11 @@ unsafe fn register_module_functions(env: napi_env, exports: napi_value) {
                 &b"dropFailed\0"[..],
                 bridge::drop_failed_napi as ffi::napi_callback,
             ),
+            #[cfg(not(feature = "scan-kit"))]
+            (
+                &b"findQrCode\0"[..],
+                bridge::find_qr_code as ffi::napi_callback,
+            ),
         ] {
             let mut function: napi_value = core::ptr::null_mut();
             let rc = ffi::napi_create_function(
@@ -423,22 +434,22 @@ fn configure_native_libraries() -> std::result::Result<(), String> {
     flectar_mail::platform::configure_pdfium(directory.to_path_buf())
 }
 
-/// Scans with Scan Kit's scanner through the page (`bridge::scan_qr`), which
-/// needs no camera permission.
+/// Scans through the page (`bridge::scan_qr`), which needs no camera
+/// permission: with Scan Kit's scanner on HarmonyOS, and in a picture from the
+/// system's camera or gallery on OpenHarmony.
 struct PageQrScanner;
 
 impl flectar_mail::QrScannerHost for PageQrScanner {
     fn available(&self) -> bool {
-        cfg!(feature = "scan-kit") && device::scans_qr()
+        if cfg!(feature = "scan-kit") {
+            device::scans_qr()
+        } else {
+            device::scans_qr_in_pictures()
+        }
     }
 
-    /// Scan Kit's scanner has words of its own.
-    fn scan(&self, _texts: flectar_mail::ScanTexts) -> flectar_mail::ScanFuture {
-        Box::pin(async {
-            bridge::scan_qr()
-                .await
-                .map_err(flectar_mail::ScanError::Unavailable)
-        })
+    fn scan(&self, texts: flectar_mail::ScanTexts) -> flectar_mail::ScanFuture {
+        Box::pin(bridge::scan_qr(texts))
     }
 }
 
@@ -975,21 +986,6 @@ impl CredentialStore for OhosFileCredentialStore {
 /// (see `slint_ohos_backend::asset`). No per-app permission is required.
 struct OhosAssetCredentialStore;
 
-const ALL_SLOTS: [Slot; 12] = [
-    Slot::Password,
-    Slot::RefreshToken,
-    Slot::AccessToken,
-    Slot::OAuthClientId,
-    Slot::OAuthClientSecret,
-    Slot::OAuthBundle,
-    Slot::AiApiKey,
-    Slot::AccountCaldavPassword,
-    Slot::CarddavPassword,
-    Slot::DeviceSync,
-    Slot::SyncTrial,
-    Slot::ProxyPassword,
-];
-
 impl OhosAssetCredentialStore {
     fn alias(account_id: i64, slot: Slot) -> String {
         format!("flectar:{account_id}:{}", slot.key())
@@ -1017,7 +1013,7 @@ impl CredentialStore for OhosAssetCredentialStore {
     }
 
     fn delete_all(&self, account_id: i64) -> CoreResult<()> {
-        for slot in ALL_SLOTS {
+        for slot in WITHOUT_ID {
             self.delete(account_id, slot)?;
         }
         Ok(())

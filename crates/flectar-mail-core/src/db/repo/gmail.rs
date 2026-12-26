@@ -34,11 +34,19 @@ pub fn state(conn: &Connection, account_id: i64) -> Result<SyncState> {
         .unwrap_or_default())
 }
 
+/// The number of the last full sync that found any of the messages here.
+const NEWEST_GENERATION: &str = "SELECT MAX(gmail_sync_generation) FROM messages
+     WHERE account_id = ?1 AND gm_msgid IS NOT NULL";
+
 /// Start a new authoritative scan. The profile watermark is captured before
 /// message listing so history reconciliation closes the race with live mail.
+/// Its number is one that no message here has yet, also after
+/// [`expire_history`], as those that keep another one are gone from Gmail.
 pub fn begin_full_sync(conn: &Connection, account_id: i64, history_id: &str) -> Result<i64> {
     let previous = state(conn, account_id)?;
-    let generation = previous.generation.saturating_add(1).max(1);
+    let newest: Option<i64> = conn.query_row(NEWEST_GENERATION, [account_id], |row| row.get(0))?;
+    let newest = newest.unwrap_or_default().max(previous.generation);
+    let generation = newest.saturating_add(1).max(1);
     conn.execute(
         "INSERT INTO gmail_sync_state (
              account_id, sync_cursor, history_id, history_page_token,
@@ -57,18 +65,78 @@ pub fn begin_full_sync(conn: &Connection, account_id: i64, history_id: &str) -> 
     Ok(generation)
 }
 
+/// No change to a message is on its way to Gmail.
+const NOTHING_WAITS: &str = "NOT EXISTS (
+    SELECT 1 FROM pending_actions pa
+    WHERE pa.message_id = messages.id AND pa.state IN ('pending','inflight'))";
+
+/// The ids on Gmail of the mail here that the full sync with the number
+/// `generation` didn't find, each once, of what it looks at: mail from before
+/// it began and since `cutoff`. Mail with a change on its way to Gmail stays
+/// out.
+pub fn unlisted(
+    conn: &Connection,
+    account_id: i64,
+    generation: i64,
+    started_at: i64,
+    cutoff: Option<i64>,
+) -> Result<Vec<String>> {
+    let mut stmt = conn.prepare(&format!(
+        "SELECT gm_msgid FROM messages
+         WHERE account_id = ?1 AND gm_msgid IS NOT NULL
+           AND COALESCE(gmail_sync_generation, 0) <> ?2
+           AND COALESCE(internal_date, date) < ?3
+           AND (?4 IS NULL OR COALESCE(internal_date, date) >= ?4)
+           AND {NOTHING_WAITS}
+         GROUP BY gm_msgid ORDER BY MIN(id)"
+    ))?;
+    let rows = stmt.query_map(params![account_id, generation, started_at, cutoff], |row| {
+        row.get(0)
+    })?;
+    Ok(rows.collect::<rusqlite::Result<_>>()?)
+}
+
+/// Takes away the messages with the `ids` on Gmail, which no longer has them,
+/// but for those that the user changed meanwhile. A draft that was saved
+/// meanwhile has another id by now. Returns their conversations.
+pub fn remove_gone(conn: &Connection, account_id: i64, ids: &[String]) -> Result<Vec<i64>> {
+    let gone = conn
+        .prepare(&format!(
+            "SELECT id, thread_id FROM messages
+             WHERE account_id = ?1 AND gm_msgid IN (SELECT value FROM json_each(?2))
+               AND {NOTHING_WAITS}"
+        ))?
+        .query_map(params![account_id, serde_json::to_string(ids)?], |row| {
+            Ok((row.get(0)?, row.get(1)?))
+        })?
+        .collect::<rusqlite::Result<Vec<(i64, Option<i64>)>>>()?;
+    let mut threads = std::collections::BTreeSet::new();
+    for (id, thread_id) in gone {
+        super::messages::delete(conn, id)?;
+        threads.extend(thread_id);
+    }
+    for thread_id in &threads {
+        super::threads::recompute(conn, *thread_id)?;
+    }
+    Ok(threads.into_iter().collect())
+}
+
+/// A page of the full sync with the number `generation` is stored, the last
+/// one without `next_cursor`. Returns whether that full sync still counts: a
+/// change of how much mail to keep starts another.
 pub fn checkpoint_full_page(
     conn: &Connection,
     account_id: i64,
+    generation: i64,
     next_cursor: Option<&str>,
-) -> Result<()> {
-    conn.execute(
+) -> Result<bool> {
+    let changed = conn.execute(
         "UPDATE gmail_sync_state
-         SET sync_cursor = ?2, backfill_done = (?2 IS NULL), updated_at = ?3
-         WHERE account_id = ?1",
-        params![account_id, next_cursor, now_ms()],
+         SET sync_cursor = ?3, backfill_done = (?3 IS NULL), updated_at = ?4
+         WHERE account_id = ?1 AND generation = ?2",
+        params![account_id, generation, next_cursor, now_ms()],
     )?;
-    Ok(())
+    Ok(changed > 0)
 }
 
 pub fn checkpoint_history_page(
@@ -423,12 +491,12 @@ mod tests {
         .unwrap();
         let generation = begin_full_sync(&conn, 1, "100").unwrap();
         assert_eq!(generation, 1);
-        checkpoint_full_page(&conn, 1, Some("page-2")).unwrap();
+        assert!(checkpoint_full_page(&conn, 1, generation, Some("page-2")).unwrap());
         let current = state(&conn, 1).unwrap();
         assert_eq!(current.sync_cursor.as_deref(), Some("page-2"));
         assert!(!current.backfill_done);
 
-        checkpoint_full_page(&conn, 1, None).unwrap();
+        checkpoint_full_page(&conn, 1, generation, None).unwrap();
         checkpoint_history_page(&conn, 1, Some("history-2"), None).unwrap();
         let current = state(&conn, 1).unwrap();
         assert!(current.backfill_done);
@@ -445,9 +513,62 @@ mod tests {
         // after the reset. Its stale checkpoint must not prevent the next
         // cycle from recognizing that a new full generation is required.
         checkpoint_history_page(&conn, 1, None, Some("stale-history")).unwrap();
+        // Nor must that of the full sync before.
+        assert!(!checkpoint_full_page(&conn, 1, generation, None).unwrap());
         let expired = state(&conn, 1).unwrap();
         assert_eq!(expired.generation, 0);
         assert!(!expired.backfill_done);
+    }
+
+    /// What the user did while Gmail was asked for a message counts: one with
+    /// a change on its way stays, and so does a draft that was saved, which
+    /// has another id by then (#1648).
+    #[test]
+    fn only_mail_as_gmail_was_asked_for_it_goes() {
+        let conn = testutil::conn();
+        testutil::seed_account(&conn);
+        let ids = ["gone", "changed", "saved"].map(|id| {
+            let (_, message) = testutil::seed_message(&conn, "ana@example.com", id, false);
+            let sql = "UPDATE messages SET gm_msgid = ?2, internal_date = 1 WHERE id = ?1";
+            conn.execute(sql, params![message, id]).unwrap();
+            message
+        });
+        let asked = unlisted(&conn, 1, 7, 2, None).unwrap();
+        assert_eq!(asked, ["gone", "changed", "saved"]);
+        conn.execute(
+            "INSERT INTO pending_actions (account_id, kind, message_id, created_at)
+             VALUES (1, 'star', ?1, 0)",
+            [ids[1]],
+        )
+        .unwrap();
+        conn.execute(
+            "UPDATE messages SET gm_msgid = 'saved again' WHERE id = ?1",
+            [ids[2]],
+        )
+        .unwrap();
+        assert_eq!(remove_gone(&conn, 1, &asked).unwrap().len(), 1);
+        let left = conn
+            .prepare("SELECT id FROM messages ORDER BY id")
+            .unwrap()
+            .query_map([], |row| row.get::<_, i64>(0))
+            .unwrap()
+            .collect::<rusqlite::Result<Vec<_>>>()
+            .unwrap();
+        assert_eq!(left, ids[1..]);
+    }
+
+    /// A new full sync gets its number at once, however much mail is here.
+    #[test]
+    fn the_newest_generation_comes_from_its_index() {
+        let conn = testutil::conn();
+        let plan: String = conn
+            .query_row(
+                &format!("EXPLAIN QUERY PLAN {NEWEST_GENERATION}"),
+                [1],
+                |row| row.get(3),
+            )
+            .unwrap();
+        assert!(plan.contains("idx_messages_gmail_generation"), "{plan}");
     }
 
     /// A page's conversations are listed as the cursor moves past the page,
@@ -456,8 +577,8 @@ mod tests {
     fn the_historys_conversations_stay_listed_until_read() {
         let mut conn = testutil::conn();
         testutil::seed_account(&conn);
-        begin_full_sync(&conn, 1, "100").unwrap();
-        checkpoint_full_page(&conn, 1, None).unwrap();
+        let generation = begin_full_sync(&conn, 1, "100").unwrap();
+        checkpoint_full_page(&conn, 1, generation, None).unwrap();
         let (a, b, c) = ("a".to_owned(), "b".to_owned(), "c".to_owned());
         let page = [(&b, vec!["m2".to_owned()]), (&a, vec![]), (&c, vec![])];
         queue_history_page(
@@ -517,9 +638,9 @@ mod tests {
         let (_, kept) = testutil::seed_message(&conn, "a@test.dev", "Kept", false);
         let due = |conn: &Connection| inbox_count_due(conn, 1).unwrap();
 
-        begin_full_sync(&conn, 1, "100").unwrap();
+        let generation = begin_full_sync(&conn, 1, "100").unwrap();
         assert_eq!(due(&conn), None, "history still downloading");
-        checkpoint_full_page(&conn, 1, None).unwrap();
+        checkpoint_full_page(&conn, 1, generation, None).unwrap();
         checkpoint_history_page(&conn, 1, Some("history-2"), None).unwrap();
         assert_eq!(due(&conn), None, "history pages left");
         checkpoint_history_page(&conn, 1, None, Some("200")).unwrap();
@@ -555,8 +676,8 @@ mod tests {
         // A full scan reads it again once done, even unchanged.
         set_inbox_count(&conn, 1, 1, "300", 5).unwrap();
         expire_history(&conn, 1).unwrap();
-        begin_full_sync(&conn, 1, "300").unwrap();
-        checkpoint_full_page(&conn, 1, None).unwrap();
+        let generation = begin_full_sync(&conn, 1, "300").unwrap();
+        checkpoint_full_page(&conn, 1, generation, None).unwrap();
         assert_eq!(due(&conn), Some((1, "300".to_owned())));
     }
 }

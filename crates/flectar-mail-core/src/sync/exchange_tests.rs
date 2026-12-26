@@ -10,6 +10,8 @@ use crate::models::{
     AccountSettings, ActionKind, ActionParams, AuthKind, CheckInterval, ConnectionSecurity,
     MailConnectionSettings, MailHistory, Provider,
 };
+use crate::sync::outage::{A_LONG_TIME, at_this_moment};
+use rusqlite::functions::FunctionFlags;
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::sync::broadcast;
@@ -308,6 +310,27 @@ impl<T> Fixture<T> {
             .unwrap();
     }
 
+    /// The draft `id`, written on here as `here`, is a draft of this device
+    /// alone, beside the server's, which says `there`.
+    async fn has_both_drafts(&self, id: i64, here: &'static str, there: &'static str) {
+        let drafts = self.ctx.db.read(|conn| {
+            let mut stmt = conn.prepare(
+                "SELECT id, subject, ews_id IS NOT NULL FROM messages WHERE is_draft = 1",
+            )?;
+            let rows = stmt.query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))?;
+            Ok(rows.collect::<rusqlite::Result<Vec<(i64, String, bool)>>>()?)
+        });
+        let drafts = drafts.await.unwrap();
+        assert_eq!(drafts.len(), 2, "{drafts:?}");
+        assert!(drafts.contains(&(id, here.into(), false)), "{drafts:?}");
+        assert!(
+            drafts
+                .iter()
+                .any(|draft| draft.0 != id && draft.1 == there && draft.2),
+            "{drafts:?}"
+        );
+    }
+
     /// Carries out the queued work, as the worker does around each pass.
     async fn actions(&self) {
         match run_actions(&self.ctx, &self.config, &self.session.client, &mut false).await {
@@ -335,18 +358,107 @@ impl<T> Fixture<T> {
             Ok::<_, CoreError>(misplaced)
         };
         let mut work = std::pin::pin!(work);
-        loop {
-            // It only goes on while it is polled.
-            assert!(futures::poll!(work.as_mut()).is_pending());
-            // What it asked to be written until now is.
-            self.ctx.db.write(|_| Ok(())).await.unwrap();
-            let states = self.unfinished().await;
-            if states.iter().any(|(_, state, _)| state == "inflight") {
-                break;
-            }
-        }
+        self.has_one_in_hand(work.as_mut()).await;
         assert!(self.undo().await);
         work.await
+    }
+
+    /// Goes on with `work` until it has a queued action in hand.
+    async fn has_one_in_hand(&self, mut work: Pin<&mut impl Future>) {
+        let (claimed, mut in_hand) = mpsc::unbounded_channel();
+        let (go_on, held) = std::sync::mpsc::channel::<()>();
+        // The database stands still as the worker claims the action, so that
+        // the worker gets no further until this has heard of it.
+        let hold = self.ctx.db.write(|conn| {
+            let flags = FunctionFlags::SQLITE_UTF8;
+            conn.create_scalar_function("hold", 0, flags, move |_| {
+                let _ = claimed.send(());
+                let _ = held.recv();
+                Ok(0)
+            })?;
+            Ok(conn.execute_batch(
+                "CREATE TEMP TRIGGER IF NOT EXISTS claimed AFTER UPDATE OF state ON pending_actions
+                 WHEN NEW.state = 'inflight' BEGIN SELECT hold(); END",
+            )?)
+        });
+        hold.await.unwrap();
+        tokio::select! {
+            _ = &mut work => panic!("the worker had nothing in hand"),
+            _ = in_hand.recv() => {}
+        }
+        // From here on nothing is held. The worker only goes on while it is
+        // polled, so what the test does next comes first.
+        drop(go_on);
+        // The claim is committed when this returns.
+        self.ctx.db.write(|_| Ok(())).await.unwrap();
+    }
+
+    /// The user sends the draft `id`.
+    async fn send_draft(&self, id: i64) {
+        let thread_id = self.thread_of(id).await;
+        let account_id = self.config.id;
+        let queued = self.ctx.db.write(move |conn| {
+            conn.execute(
+                "UPDATE messages SET from_addr = 'ana@example.com', body_state = 'cached',
+                                     to_json = '[{\"name\":\"Jo\",\"email\":\"jo@example.com\"}]'
+                 WHERE id = ?1",
+                [id],
+            )?;
+            conn.execute(
+                "INSERT OR REPLACE INTO message_bodies (message_id, text_body) VALUES (?1, 'Hi Jo')",
+                [id],
+            )?;
+            let payload = serde_json::json!({ "draftId": id });
+            let thread_id = Some(thread_id);
+            repo::actions::enqueue(conn, account_id, "send", Some(id), thread_id, &payload, None)
+        });
+        queued.await.unwrap();
+    }
+
+    /// Carries out the queued sends, as the submission worker does. Returns
+    /// how many it got to.
+    async fn sends(&self) -> usize {
+        let sent = crate::queue::execute_due_sends(&self.ctx, &self.config);
+        sent.await.unwrap().processed
+    }
+
+    /// Sends a draft whose move to Drafts is queued, while that goes out. Or
+    /// the move comes due while the draft is being sent.
+    async fn send_beside_the_move(&self, id: i64, move_first: bool) {
+        if move_first {
+            self.send_draft(id).await;
+            let mut moves = std::pin::pin!(self.actions());
+            self.has_one_in_hand(moves.as_mut()).await;
+            self.sends().await;
+            moves.await;
+        } else {
+            self.moves_wait_until(Some(now_ms() + 3_600_000)).await;
+            self.send_draft(id).await;
+            let mut sends = std::pin::pin!(self.sends());
+            self.has_one_in_hand(sends.as_mut()).await;
+            self.moves_wait_until(None).await;
+            self.actions().await;
+            sends.await;
+        }
+        // The workers wake each other.
+        self.sends().await;
+        self.actions().await;
+        let left = self.unfinished().await;
+        let left = left.iter().filter(|(_, state, _)| state != "cancelled");
+        assert_eq!(left.count(), 0);
+    }
+
+    /// Lets the waiting moves go out only from `at` on.
+    async fn moves_wait_until(&self, at: Option<i64>) {
+        let write = self.ctx.db.write(move |conn| {
+            conn.execute(
+                "UPDATE pending_actions SET not_before = ?1
+                 WHERE kind = 'move' AND state = 'pending'",
+                [at],
+            )?;
+            Ok(())
+        });
+        write.await.unwrap();
     }
 
     /// The queued work not done, as (kind, state, error).
@@ -1261,6 +1373,7 @@ async fn pushed_mail_comes_in_without_a_check() {
         body_rx,
         settings_rx,
         FolderChecks::default(),
+        mpsc::channel(1).0.downgrade(),
     );
     let patience = std::time::Duration::from_secs(20);
     // The first pass, the subscription, and the pass of everything after it.
@@ -1353,36 +1466,51 @@ async fn an_exchange_account_is_back_soon_after_its_server() {
         body_rx,
         settings_rx,
         FolderChecks::default(),
+        mpsc::channel(1).0.downgrade(),
     );
     server
-        .passes(|| commands.try_send(SyncCmd::RunActions).unwrap())
+        .passes(&fixture.ctx.db, || {
+            commands.try_send(SyncCmd::RunActions).unwrap()
+        })
         .await;
     for task in tasks {
         task.abort();
     }
 }
 
-/// More than a busy machine takes for anything here.
-const A_LONG_TIME: Duration = Duration::from_secs(60);
-
-/// What `work` gives, while the paused clock stands still: it only goes on by
-/// itself when nothing runs.
-async fn at_this_moment<T>(work: impl Future<Output = T>) -> T {
-    let started = std::time::Instant::now();
-    let mut work = std::pin::pin!(work);
-    loop {
-        assert!(started.elapsed() < A_LONG_TIME, "it never came");
-        if let Some(done) = work.as_mut().now_or_never() {
-            return done;
-        }
-        std::thread::sleep(Duration::from_micros(200));
-        tokio::task::yield_now().await;
+#[tokio::test]
+async fn an_exchange_account_tries_once_the_network_is_back() {
+    let server = crate::sync::outage::Outage::start().await;
+    let fixture = fixture(&Mailbox::new()).await;
+    let config = at_port(&fixture.config, server.port);
+    let (commands, rx) = mpsc::channel(8);
+    let (_bodies, body_rx) = mpsc::channel(8);
+    let (_settings, settings_rx) = watch::channel(config.settings.clone());
+    let tasks = spawn(
+        fixture.ctx.clone(),
+        config,
+        rx,
+        body_rx,
+        settings_rx,
+        FolderChecks::default(),
+        mpsc::channel(1).0.downgrade(),
+    );
+    server
+        .is_tried_once_the_network_is_back(&fixture.ctx.db, || {
+            commands.try_send(SyncCmd::NetworkBack).unwrap()
+        })
+        .await;
+    for task in tasks {
+        task.abort();
     }
 }
 
 /// The account's worker until it is dropped, which checks only when asked.
 struct Worker {
     commands: mpsc::Sender<SyncCmd>,
+    /// Hears when the submission worker is to look for sends.
+    sends: mpsc::Receiver<()>,
+    _wake: mpsc::Sender<()>,
     tasks: Vec<tokio::task::JoinHandle<()>>,
     _bodies: mpsc::Sender<PriorityFetchCmd>,
     _settings: watch::Sender<AccountSettings>,
@@ -1398,9 +1526,20 @@ impl Worker {
         let (_settings, settings_rx) = watch::channel(config.settings.clone());
         let ctx = fixture.ctx.clone();
         let checks = FolderChecks::default();
+        let (wake, sends) = mpsc::channel(1);
         Self {
             commands,
-            tasks: spawn(ctx, config, rx, body_rx, settings_rx, checks),
+            sends,
+            tasks: spawn(
+                ctx,
+                config,
+                rx,
+                body_rx,
+                settings_rx,
+                checks,
+                wake.downgrade(),
+            ),
+            _wake: wake,
             _bodies,
             _settings,
         }
@@ -1608,6 +1747,7 @@ async fn a_pass_widened_to_every_folder_stays_so_after_a_wait() {
         signed_in: watch::channel(false).0,
         woken,
         pushed: Arc::clone(&pushed),
+        sends: mpsc::channel(1).0.downgrade(),
     };
     let mut events = fixture.ctx.bus.subscribe();
     // A stand-in for the calendars' task, which would take the refusal below.
@@ -1685,9 +1825,7 @@ async fn changes_outlast_an_exchange_server_out_of_reach() {
     let id = fixture.message_id("m-1").await.unwrap();
     fixture.act(id, ActionKind::Archive, None).await;
 
-    let closed = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-    let port = closed.local_addr().unwrap().port();
-    drop(closed);
+    let (port, _port_in_use) = crate::net::closed_loopback_port();
     let config = at_port(&fixture.config, port);
     let away = super::Mailbox::open(&fixture.ctx, &config).await.unwrap();
     for _ in 0..10 {

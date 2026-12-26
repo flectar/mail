@@ -157,6 +157,7 @@ pub(super) fn clear_reader_projection(host: &ReaderRef) {
     reader.set_context_link("".into());
     reader.set_width_ratio(1.0);
     reader.set_failed_images(0);
+    reader.set_quote(ReaderQuote::default());
     reader.set_limited_images(0);
     reader.set_items(ModelRc::default());
     reader.set_images(ModelRc::default());
@@ -343,6 +344,7 @@ pub(super) fn apply_email(
     ui.set_selected_details(message_details(&email, withheld, &own));
     ui.set_selected_label(email.label.clone().into());
     ui.set_selected_is_draft(email.opens_as_draft());
+    ui.set_selected_draft_moves(email.is_draft_elsewhere());
     project_send_later(host, &email);
     ui.set_selected_initials(email.initials.clone().into());
     ui.set_selected_avatar_tone(crate::avatar_tone::avatar_tone(&email.address));
@@ -357,6 +359,7 @@ pub(super) fn apply_email(
     block.set_offered(email.sender_blocked || !email.in_shared_mailbox);
     block.set_blocked(email.sender_blocked);
     crate::sender_contact::project(host, &email, withheld, &own);
+    crate::text_encoding::project(host, &email);
     crate::invitation::project(host, &email);
     crate::read_receipts::project(host, &email);
     crate::translation::project(host, &email);
@@ -442,6 +445,21 @@ pub(super) fn apply_email(
     email_renderer
         .borrow_mut()
         .prepare_for(viewport_width, viewport_height, scale);
+    // An earlier message can arrive while this one is read. What shows by then
+    // stays where it is.
+    let loaded = email.html.is_some() && !email.body_pending;
+    let repeated_end = email_renderer
+        .borrow()
+        .repeated_end
+        .clone()
+        .filter(|_| same_message)
+        .unwrap_or_else(|| email.repeated_end.clone());
+    let look = email_renderer.borrow().appearance();
+    let repeated = renderer::Repeated {
+        end: kept_messages::shown_end(&email, &repeated_end, look),
+        open: renderer::quote_is_opened(email.id),
+    };
+    email_renderer.borrow_mut().repeated_end = loaded.then_some(repeated_end);
     let bookmark = if same_message {
         email_renderer.borrow().selection_bookmark()
     } else {
@@ -464,9 +482,11 @@ pub(super) fn apply_email(
     ui.set_email_links(ModelRc::default());
     reader.set_items(ModelRc::default());
     reader.set_images(ModelRc::default());
-    let prepare_result = email_renderer
-        .borrow()
-        .prepare_scanned_html(&scanned, allow_remote_images);
+    reader.set_quote(ReaderQuote::default());
+    let prepare_result =
+        email_renderer
+            .borrow()
+            .prepare_scanned_html(&scanned, allow_remote_images, &repeated);
     let prepared = match prepare_result {
         Ok(prepared) => prepared,
         Err(error) => {
@@ -509,6 +529,7 @@ pub(super) fn apply_email(
             ui.set_selected_plain_text(renderer.plain_text().into());
         }
         publish_reader_items(host, &renderer);
+        publish_quote(host, &renderer);
         reader.set_images(ModelRc::new(VecModel::from(renderer.image_placeholders())));
         let missing_images = renderer.missing_image_counts();
         reader.set_failed_images(missing_images.failed);
@@ -652,6 +673,18 @@ pub(super) fn publish_reader_items(host: &ReaderRef, renderer: &GpuEmailRenderer
     });
 }
 
+/// Show the button of what the message repeats where the body draws it, and
+/// remember whether it is open, however that came: by the button, by find in
+/// page or by a link within the message.
+fn publish_quote(host: &ReaderRef, renderer: &GpuEmailRenderer) {
+    let reader = host.email();
+    let quote = renderer.quote_button();
+    if let Some(quote) = &quote {
+        renderer::set_quote_opened(reader.get_message_id(), quote.open);
+    }
+    reader.set_quote(quote.unwrap_or_default());
+}
+
 pub(super) fn sync_reader_metadata(host: &ReaderRef, renderer: &Rc<RefCell<GpuEmailRenderer>>) {
     let ui = host.ui();
     let renderer = renderer.borrow();
@@ -688,6 +721,7 @@ pub(super) fn sync_reader_metadata(host: &ReaderRef, renderer: &Rc<RefCell<GpuEm
     reader.set_failed_images(missing_images.failed);
     reader.set_limited_images(missing_images.limited);
     publish_reader_items(host, &renderer);
+    publish_quote(host, &renderer);
     reader.set_images(ModelRc::new(VecModel::from(renderer.image_placeholders())));
     if let Some(notice) = &renderer.notice {
         reader.set_notice(notice.clone().into());

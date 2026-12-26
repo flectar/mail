@@ -170,6 +170,8 @@ struct Target {
     unread: bool,
     starred: bool,
     draft: bool,
+    /// A draft in another folder than Drafts, which can move.
+    draft_moves: bool,
     /// Mail kept on this device, which has no archive or spam.
     local: bool,
     /// What its folders don't allow, as in a mailbox shared to be read, and
@@ -184,6 +186,9 @@ impl Target {
             unread: rows.iter().any(|row| row.unread),
             starred: rows.iter().all(|row| row.starred),
             draft: rows.iter().all(|row| is_draft(row)),
+            draft_moves: rows
+                .iter()
+                .all(|row| row.is_draft_elsewhere() && !row.rights.unsent),
             local: rows.iter().all(|row| row.account_id == i64::from(local)),
             limits,
             reader: None,
@@ -197,6 +202,7 @@ impl Target {
             unread: ui.get_selected_unread(),
             starred: ui.get_selected_starred(),
             draft: ui.get_selected_is_draft(),
+            draft_moves: ui.get_selected_draft_moves(),
             local: reader.global::<LocalMailUi>().get_selected(),
             limits: reader.global::<MailLimitsUi>().get_selected(),
             app: reader.app().clone_strong(),
@@ -210,6 +216,7 @@ impl Target {
         let can = match id {
             "trash" if limits.deletes_for_good => !limits.no_moving,
             "trash" => !limits.no_trash,
+            "move-to" if self.draft => self.draft_moves && !limits.no_moving,
             _ if self.draft => false,
             "archive" => !self.local && !limits.no_archive,
             "spam" => !self.local && !limits.no_spam,
@@ -351,6 +358,24 @@ impl Menus {
             "attach" => {
                 let message = front?.message()?;
                 when(true, move || message.ui().invoke_pick_attachments())
+            }
+            "save-eml" if app.get_mail_selection_count() > 0 && front?.main().is_some() => {
+                let all = app.global::<WholeListUi>().get_past_loaded();
+                let mail = self.mail.borrow().upgrade()?;
+                let mail = mail.try_borrow().ok()?;
+                let any = mail
+                    .messages
+                    .iter()
+                    .any(|row| mail.checked_ids.contains(&row.id) && !is_draft(row));
+                when(!all && any, move || {
+                    app.invoke_bulk_message_action("save_eml".into());
+                })
+            }
+            "save-eml" => {
+                let reader = front?.reader()?;
+                when(!reader.ui().get_selected_is_draft(), move || {
+                    reader.global::<MessageFiles>().invoke_save();
+                })
             }
             "print" => {
                 let reader = front?.reader()?;
@@ -620,7 +645,7 @@ impl Menus {
 
 /// Whether a list row is a message still to be sent.
 fn is_draft(row: &MailMessage) -> bool {
-    row.folder == "Drafts" || row.send_at.is_some() || row.label == "DRAFT"
+    row.in_drafts || row.send_at.is_some() || row.is_draft()
 }
 
 /// A tool of the composer's toolbar, which plain-text messages don't have.

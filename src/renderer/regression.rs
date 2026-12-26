@@ -348,6 +348,72 @@ fn issue_23_gpu_paints_text_digits_with_color_emoji_installed() {
     assert!(dark_pixels > 100);
 }
 
+/// A message in 24-pixel text, painted on the CPU with a font whose emoji are pictures, as those of
+/// Linux and Apple's systems are.
+fn with_emoji_pictures(body: &str) -> slint::SharedPixelBuffer<slint::Rgba8Pixel> {
+    let (ctx, _) = font_ctx_with_color_emoji();
+    let mut prepared = prepare_email_html_with_font_ctx(
+        &format!(
+            r#"<body style="margin:0;background:#fff;color:#000;font-size:24px">{body}</body>"#
+        ),
+        ctx,
+    )
+    .unwrap();
+    render_prepared_cpu(&mut prepared, 120, 80, 1.0)
+        .unwrap()
+        .picture()
+}
+
+fn colored_pixels(pixels: &[slint::Rgba8Pixel]) -> usize {
+    let colored = |p: &&slint::Rgba8Pixel| p.r.max(p.g).max(p.b) - p.r.min(p.g).min(p.b) > 60;
+    pixels.iter().filter(colored).count()
+}
+
+#[test]
+fn emoji_that_are_pictures_are_in_color() {
+    let upright = colored_pixels(with_emoji_pictures("<div>😀</div>").as_slice());
+    assert!(upright > 200, "{upright} pixels in color");
+    for (what, style, times) in [
+        ("large", "font-size:48px", 4.0),
+        (
+            "turned",
+            "transform:rotate(30deg);width:30px;margin:20px",
+            1.0,
+        ),
+        ("scaled", "transform:scale(2);transform-origin:0 0", 4.0),
+        ("in italics", "font-style:italic", 1.0),
+        ("on black", "background:#000", 1.0),
+    ] {
+        let picture = with_emoji_pictures(&format!(
+            r#"<div style="height:80px"><div style="{style}">😀</div></div>"#
+        ));
+        let count = colored_pixels(picture.as_slice());
+        let share = count as f64 / upright as f64 / times;
+        assert!(
+            (0.75..1.33).contains(&share),
+            "{what}: {count} pixels in color, upright {upright}"
+        );
+    }
+    let hidden = with_emoji_pictures(r#"<div style="color:transparent">😀</div>"#);
+    assert_eq!(colored_pixels(hidden.as_slice()), 0, "text without a color");
+}
+
+/// Neighbouring tiles are painted in passes, each with a scene of its own.
+#[test]
+fn an_emoji_between_two_passes_is_whole() {
+    let seam = CPU_TILE_ROWS * CPU_TILES_PER_PASS;
+    let rows = |above: u32| {
+        let picture = with_emoji_pictures(&format!(
+            r#"<div style="height:{above}px"></div><div>😀</div>"#
+        ));
+        let width = picture.width() as usize;
+        picture.as_slice()[above as usize * width..][..width * 28].to_vec()
+    };
+    let whole = rows(seam - 100);
+    assert!(colored_pixels(&whole) > 200);
+    assert!(rows(seam - 14) == whole);
+}
+
 /// Fonts built like Calibri, whose outlines come with monochrome bitmap
 /// strikes. See resources/test-fonts/README.md.
 fn bitmap_strike_fonts() -> [(parley::fontique::Blob<u8>, &'static str); 2] {
@@ -1015,6 +1081,188 @@ fn image_updates_preserve_fixed_layout_and_invalidate_only_affected_tiles() {
     );
 }
 
+fn png(width: u32, height: u32) -> Vec<u8> {
+    png_of([0, 180, 0, 255], width, height)
+}
+
+fn png_of(color: [u8; 4], width: u32, height: u32) -> Vec<u8> {
+    let mut png = std::io::Cursor::new(Vec::new());
+    image::RgbaImage::from_pixel(width, height, image::Rgba(color))
+        .write_to(&mut png, image::ImageFormat::Png)
+        .unwrap();
+    png.into_inner()
+}
+
+/// A message whose images arrive when `deliver` says so, shown `width` wide.
+fn deferred(html: &str, width: u32, scale: f32) -> (GpuEmailRenderer, Arc<DeferredImages>) {
+    let provider = Arc::new(DeferredImages::default());
+    let mut r = GpuEmailRenderer::default();
+    r.set_email(prepare_email_html_with_provider(html, Some(provider.clone())).unwrap());
+    r.render_cpu_if_needed(width, 400, scale).unwrap();
+    (r, provider)
+}
+
+fn size_of(r: &GpuEmailRenderer, id: &str) -> (f32, f32) {
+    let doc = &r.email.as_ref().unwrap().document;
+    let node = doc.get_node(doc.get_element_by_id(id).unwrap()).unwrap();
+    let size = node.final_layout().size;
+    (size.width, size.height)
+}
+
+#[test]
+fn a_css_image_takes_the_place_of_the_text_in_a_box_of_fixed_size() {
+    let html = "<style>#logo{width:200px;height:40px;content:url(https://example.com/logo.png)}</style><body style='margin:0'><div id='logo'>Brand</div></body>";
+    let (mut r, images) = deferred(html, 520, 1.0);
+    // Until the image is here, and if it never comes, the text stays.
+    assert!(r.text_at(10.0, 10.0));
+    images.deliver("logo.png", png(200, 40));
+    r.render_cpu_if_needed(520, 400, 1.0).unwrap().unwrap();
+    assert!(!r.text_at(10.0, 10.0));
+    assert_eq!(size_of(&r, "logo"), (200.0, 40.0));
+    let pixels = r.tiles[&0].image.to_rgba8().unwrap();
+    let mut logo = (0..40).flat_map(|y| &pixels.as_slice()[y * 520..y * 520 + 200]);
+    assert!(logo.all(|p| p.r < 10 && p.g > 150 && p.b < 10));
+
+    let (mut r, _) = deferred(html, 520, 1.0);
+    let document = &mut r.email.as_mut().unwrap().document;
+    document.fail_image("https://example.com/logo.png");
+    r.render_cpu_if_needed(520, 400, 1.0).unwrap();
+    assert!(r.text_at(10.0, 10.0));
+}
+
+#[test]
+fn css_images_for_dense_screens_load_only_there() {
+    for (css, dense_size) in [
+        (
+            "@media (-webkit-min-device-pixel-ratio: 2) { #logo { content: url(https://example.com/2x.png) } }",
+            (200.0, 80.0),
+        ),
+        (
+            "@media (min-resolution: 2dppx) { #logo { content: url(https://example.com/2x.png) } }",
+            (200.0, 80.0),
+        ),
+        // The set says how dense each is, so both show at the same size.
+        (
+            "#logo { content: image-set(url(https://example.com/1x.png) 1x, 'https://example.com/2x.png' 2x) }",
+            (100.0, 40.0),
+        ),
+        (
+            "#logo { content: -webkit-image-set(url(https://example.com/1x.png) 1x, url(https://example.com/2x.png) 2x) }",
+            (100.0, 40.0),
+        ),
+    ] {
+        let html = format!(
+            "<style>{css}</style><body style='margin:0'><img id='logo' src='https://example.com/1x.png'></body>"
+        );
+        let asked = |images: &DeferredImages, name: &str| {
+            let queued = images.0.lock().unwrap();
+            queued.iter().any(|(url, _)| url.ends_with(name))
+        };
+        let (mut r, images) = deferred(&html, 520, 1.0);
+        assert!(!asked(&images, "2x.png"), "{css}");
+        images.deliver("1x.png", png(100, 40));
+        r.render_cpu_if_needed(520, 400, 1.0).unwrap();
+        assert_eq!(size_of(&r, "logo"), (100.0, 40.0), "{css}");
+
+        let (mut r, images) = deferred(&html, 520, 2.0);
+        assert!(asked(&images, "2x.png"), "{css}");
+        images.deliver("2x.png", png(200, 80));
+        r.render_cpu_if_needed(520, 400, 2.0).unwrap();
+        assert_eq!(size_of(&r, "logo"), dense_size, "{css}");
+    }
+}
+
+#[test]
+fn a_css_image_with_an_absurd_density_keeps_its_size() {
+    let logo = |density: &str| {
+        let html = format!(
+            "<style>#logo{{content:image-set(url(https://example.com/logo.png) {density})}}</style><body style='margin:0'><div id='logo'>Brand</div></body>"
+        );
+        deferred(&html, 520, 1.0)
+    };
+    let (mut r, images) = logo("1e-38x");
+    images.deliver("logo.png", png(100, 40));
+    r.render_cpu_if_needed(520, 400, 1.0).unwrap();
+    assert_eq!(size_of(&r, "logo"), (100.0, 40.0));
+    // One of zero is no image, so none is asked for and the text stays.
+    let (r, images) = logo("0x");
+    assert!(images.0.lock().unwrap().is_empty());
+    assert!(r.text_at(10.0, 10.0));
+}
+
+#[test]
+fn a_table_gives_way_to_a_css_image_that_arrives_late() {
+    // Its borders would show over the image, and the row's color behind it.
+    let html = "<style>#logo{border-collapse:collapse;content:url(https://example.com/logo.png)}tr{background:#00f}td{border:6px solid #f00}</style><body style='margin:0'><table id='logo'><tr><td>Brand</td><td>Name</td></tr></table></body>";
+    for (color, shown) in [
+        ([0, 180, 0, 255], [0, 180, 0]),
+        ([0, 0, 0, 0], [255, 255, 255]),
+    ] {
+        let (mut r, images) = deferred(html, 520, 1.0);
+        assert!(r.text_at(12.0, 12.0));
+        images.deliver("logo.png", png_of(color, 200, 40));
+        r.render_cpu_if_needed(520, 400, 1.0).unwrap().unwrap();
+        assert!(!r.text_at(12.0, 12.0));
+        assert_eq!(size_of(&r, "logo"), (200.0, 40.0));
+        let pixels = r.tiles[&0].image.to_rgba8().unwrap();
+        let mut logo = (0..40).flat_map(|y| &pixels.as_slice()[y * 520..y * 520 + 200]);
+        let other = logo.find(|p| {
+            let near = |a: u8, b: u8| a.abs_diff(b) < 10;
+            !(near(p.r, shown[0]) && near(p.g, shown[1]) && near(p.b, shown[2]))
+        });
+        assert_eq!(other, None, "{color:?}");
+    }
+}
+
+#[test]
+fn a_css_image_keeps_its_table_cell_as_wide_as_an_ordinary_one() {
+    let cell = |css: &str, content: &str| {
+        let html = format!(
+            "<style>{css}</style><body style='margin:0'><table cellpadding='0' cellspacing='0'><tr><td id='cell'>{content}</td><td>{}</td></tr></table></body>",
+            "word".repeat(60)
+        );
+        let (mut r, images) = deferred(&html, 300, 1.0);
+        images.deliver("logo.png", png(180, 40));
+        r.render_cpu_if_needed(300, 400, 1.0).unwrap();
+        size_of(&r, "cell").0
+    };
+    // The reader lets its images shrink to their cell, a CSS image doesn't.
+    let ordinary = cell(
+        "img{max-width:none}",
+        "<img src='https://example.com/logo.png'>",
+    );
+    assert!(ordinary >= 180.0);
+    let url = "content:url(https://example.com/logo.png)";
+    assert_eq!(
+        cell(&format!("#logo{{{url}}}"), "<span id='logo'>Brand</span>"),
+        ordinary
+    );
+    for side in ["before", "after"] {
+        assert_eq!(
+            cell(&format!("#logo::{side}{{{url}}}"), "<span id='logo'></span>"),
+            ordinary,
+            "{side}"
+        );
+    }
+}
+
+#[test]
+fn css_images_in_view_load_first() {
+    let html = "<style>#top{content:url(https://example.com/top.png)}#badge::before{content:url(https://example.com/badge.png)}#far{content:url(https://example.com/far.png)}</style><body style='margin:0'><div id='top'>Top</div><p id='badge'>Badge</p><div style='height:9000px'></div><div id='far'>Far</div></body>";
+    let (mut r, _) = deferred(html, 520, 1.0);
+    r.set_visible_region(0.0, 400.0);
+    r.render_cpu_if_needed(520, 400, 1.0).unwrap();
+    r.update_image_priorities();
+    let id = r.email.as_ref().unwrap().document.id();
+    let first = r.resource_priorities.lock().unwrap();
+    let is_first = |name: &str| {
+        let url = format!("https://example.com/{name}.png");
+        first.contains(&crate::remote::resource_key(id, &url))
+    };
+    assert!(is_first("top") && is_first("badge"));
+    assert!(!is_first("far"));
+}
+
 #[test]
 fn fixed_image_delivery_retains_intrinsic_size_for_later_responsive_layout() {
     let provider = Arc::new(DeferredImages::default());
@@ -1156,9 +1404,10 @@ fn culled_text_tiles_match_a_full_surface() {
             if name == "cached-lines" {
                 assert!(email.paint_cache.line_count() >= 16);
             }
+            let mut emoji = Default::default();
             let full = render_to_buffer::<VelloCpuImageRenderer, _>(
                 |scene| {
-                    let mut scene = cpu_scene::CpuScene(scene);
+                    let mut scene = cpu_scene::CpuScene(scene, &mut emoji);
                     paint_canvas(&mut scene, canvas, tiled.width, tiled.height);
                     paint_scene(
                         &mut scene,

@@ -671,6 +671,17 @@ pub struct AccountSettings {
     /// message as text to answer between its lines (#544).
     #[serde(default)]
     pub reply_below_quote: bool,
+    /// Archived mail goes to folders by its date, inside the Archive.
+    #[serde(default)]
+    pub archive_by: crate::archive_by_date::ArchiveBy,
+    /// Archived mail went to folders by its date at some time, so the Archive
+    /// lists what is in those too.
+    #[serde(default)]
+    pub archived_by_date: bool,
+    /// Why the server refused this device one of those folders, until it
+    /// makes one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub archive_refused: Option<String>,
     /// A signature goes into a message under the standard `-- ` line, which
     /// lets mail apps tell it from the message and leave it out of quotes.
     #[serde(default = "signature_separator_default")]
@@ -802,6 +813,9 @@ impl AccountSettings {
             message_format: MessageFormat::Formatted,
             plain_text_replies: plain_text_replies_default(),
             reply_below_quote: false,
+            archive_by: Default::default(),
+            archived_by_date: false,
+            archive_refused: None,
             signature_separator: signature_separator_default(),
             request_read_receipts: false,
             subscribed_folders_only: false,
@@ -1511,6 +1525,7 @@ impl From<&AccountConfig> for PortableAccountConfig {
             settings: {
                 let mut settings = config.settings.clone();
                 settings.company_directory = false;
+                settings.archive_refused = None;
                 // A proxy belongs to the network a device is on, so an
                 // account moving to another device leaves its own behind.
                 settings.connection.proxy = crate::net::proxy::AccountProxy::App;
@@ -2144,6 +2159,27 @@ pub struct ContactImportPreview {
     pub problem: Option<ContactFileProblem>,
 }
 
+/// What importing a calendar file would do.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct EventImportPreview {
+    /// Events the file has.
+    pub events: usize,
+    /// Events that can't be read (see `calendar::collection`).
+    pub unreadable: usize,
+    /// Events that can't go to an Outlook calendar and stay on this device.
+    pub not_in_outlook: usize,
+    /// The file is larger than [`crate::calendar_files::MAX_FILE_BYTES`].
+    pub too_large: bool,
+}
+
+/// What an import of events did.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct EventImport {
+    /// The events that are new here.
+    pub added: Vec<i64>,
+    pub unreadable: usize,
+}
+
 /// What importing does with a contact that is already saved.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ImportedDuplicates {
@@ -2253,6 +2289,11 @@ pub struct RowRights {
     /// Edit a draft, which a shared mailbox the user can't send from only
     /// shows.
     pub edit_drafts: bool,
+    /// All of it, but for drafts in Trash, is drafts in Drafts. Nobody sent
+    /// those, so they go neither to Archive nor to Spam, whatever the folders
+    /// allow.
+    #[serde(default)]
+    pub unsent: bool,
 }
 
 impl RowRights {
@@ -2264,7 +2305,20 @@ impl RowRights {
         mark_read: true,
         set_keywords: true,
         edit_drafts: true,
+        unsent: false,
     };
+
+    /// Those of drafts in Drafts. A folder is a label in Gmail, and a draft
+    /// there has no other than Drafts (Gmail API, "Create and send drafts").
+    pub fn for_drafts(self, uses_labels: bool) -> Self {
+        Self {
+            archive: false,
+            spam: false,
+            remove: self.remove && !uses_labels,
+            unsent: true,
+            ..self
+        }
+    }
 }
 
 impl Default for RowRights {
@@ -2305,13 +2359,13 @@ pub enum Archivable {
 
 /// The mail Archive takes from a conversation: that of the list it was chosen
 /// in. The rest of the conversation stays where it is. A message chosen on
-/// its own goes from the Inbox and from Drafts with any of these.
+/// its own goes from the Inbox with any of these, and from Drafts unless it is
+/// a draft.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum ArchiveFrom {
     #[default]
     Inbox,
-    Drafts,
     /// A folder of the user's own.
     Folder(i64),
     /// From a list of no folder, such as a search: its mail in the Inbox or,
@@ -2513,6 +2567,9 @@ pub struct MessageDetail {
     pub send_error: Option<String>,
     /// It is in its account's spam folder, as a folder or a label.
     pub in_spam: bool,
+    /// Its home folder is its account's drafts folder. A draft in Trash is not in
+    /// it, though Gmail keeps the label on it.
+    pub in_drafts: bool,
     /// Its account is a shared mailbox, whose mail blocking a sender leaves
     /// alone, as others use it too.
     pub in_shared_mailbox: bool,
@@ -2528,6 +2585,21 @@ pub struct MessageDetail {
     /// forward sent as an attachment or the messages of a digest (#455,
     /// #257). Their senders wrote those, not its own.
     pub shows_messages_inside: bool,
+    /// What can be done about the encoding of its text (#883).
+    pub text_repair: TextRepair,
+}
+
+/// What a message's menu offers for the encoding of its text.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum TextRepair {
+    /// Nothing: its text can't be read another way.
+    #[default]
+    None,
+    /// To repair it.
+    Offered,
+    /// To take the repair back.
+    Repaired,
 }
 
 /// A read receipt a received message asks for (RFC 8098), which this client
@@ -3270,12 +3342,12 @@ impl ActionKind {
             }
             ActionKind::Copy => "the folder does not allow adding mail to it",
             ActionKind::DeletePermanently => "the folder does not allow deleting its mail",
-            ActionKind::Archive
-            | ActionKind::Unarchive
-            | ActionKind::Trash
-            | ActionKind::Spam
-            | ActionKind::NotSpam
-            | ActionKind::Move => "the folders do not allow this move",
+            ActionKind::Archive | ActionKind::Spam | ActionKind::Move => {
+                "the folders do not allow this move, or it is a draft that stays in Drafts"
+            }
+            ActionKind::Unarchive | ActionKind::Trash | ActionKind::NotSpam => {
+                "the folders do not allow this move"
+            }
             ActionKind::Snooze | ActionKind::Unsnooze | ActionKind::Send => {
                 "the folder does not allow this"
             }
@@ -3330,15 +3402,19 @@ pub struct ForwardedMessage {
     pub account_id: i64,
     pub thread_id: Option<i64>,
     pub subject: String,
+    /// When it's from, in milliseconds.
+    pub date: i64,
 }
 
-/// What an action applies to: whole conversations, or single messages, as a
-/// mail list without conversations shows them.
+/// What an action applies to: whole conversations, single messages, as a
+/// mail list without conversations shows them, or what Drafts has of
+/// conversations, given by their ids.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum ActionTarget {
     Threads(Vec<i64>),
     Messages(Vec<i64>),
+    Drafts(Vec<i64>),
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -3499,6 +3575,15 @@ pub struct ScheduledSend {
     /// it, so it isn't sent again by itself.
     pub state: String,
     pub error: Option<String>,
+}
+
+/// A send that may have gone out, as the mail server never confirmed it. Its
+/// message is still in Drafts.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UncertainSend {
+    pub action_id: i64,
+    pub draft_id: i64,
+    pub subject: String,
 }
 
 /// What stopping a draft's scheduled send did.
@@ -3836,7 +3921,8 @@ pub struct MailboxBadgeCounts {
     pub non_empty: NonEmptyMailboxes,
 }
 
-/// Items listed in these mailboxes but unread only in Spam or Trash.
+/// Items listed in these mailboxes but unread only in Spam or Trash, and all
+/// of those listed in the folders inside Spam and Trash.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct SpamTrashOverlap {
     pub inbox: i64,
@@ -4744,6 +4830,10 @@ pub struct Settings {
     /// The established layout width remains the default and hard minimum.
     #[serde(default = "default_workspace_list_pane_width")]
     pub workspace_list_pane_width: i64,
+    /// The width somebody dragged the sidebar of Mail, Calendar, Contacts and
+    /// Files to on a computer. `None` is the look's own width.
+    #[serde(default)]
+    pub workspace_sidebar_width: Option<i64>,
     /// Desktop window frame: "system" keeps the platform title bar, while
     /// "integrated" draws the title bar and window controls in the app.
     #[serde(default = "default_window_frame")]
@@ -5062,8 +5152,8 @@ pub struct AiAnswer {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct TranslationSettings {
-    /// "deepl", "libretranslate" or "model", the AI server in `Settings::ai`,
-    /// or "" while none is set up.
+    /// "deepl", "microsoft", "libretranslate" or "model", the AI server in
+    /// `Settings::ai`, or "" while none is set up.
     pub service: String,
     /// The language messages are translated into, as a language tag such as
     /// "de" or "pt-BR". "" follows the app's language.
@@ -5077,6 +5167,9 @@ pub struct TranslationSettings {
     pub never: Vec<String>,
     /// The LibreTranslate server's address.
     pub libretranslate_url: String,
+    /// The Azure resource region for Microsoft Translator, or "" for a global
+    /// resource.
+    pub microsoft_region: String,
     /// The language a message being written was last translated into.
     pub compose_target: String,
 }
@@ -5090,6 +5183,7 @@ impl Default for TranslationSettings {
             always: Vec::new(),
             never: Vec::new(),
             libretranslate_url: String::new(),
+            microsoft_region: String::new(),
             compose_target: String::new(),
         }
     }
@@ -5200,6 +5294,9 @@ fn default_workspace_layout() -> String {
 }
 pub const MIN_WORKSPACE_LIST_PANE_WIDTH: i64 = 390;
 pub const MAX_WORKSPACE_LIST_PANE_WIDTH: i64 = 8192;
+/// The narrowest a look lets it be, and the widest (ui/components/sidebar-pane.slint).
+pub const MIN_WORKSPACE_SIDEBAR_WIDTH: i64 = 200;
+pub const MAX_WORKSPACE_SIDEBAR_WIDTH: i64 = 560;
 
 fn default_workspace_list_pane_width() -> i64 {
     MIN_WORKSPACE_LIST_PANE_WIDTH
@@ -5207,6 +5304,10 @@ fn default_workspace_list_pane_width() -> i64 {
 
 pub fn normalized_workspace_list_pane_width(width: i64) -> i64 {
     width.clamp(MIN_WORKSPACE_LIST_PANE_WIDTH, MAX_WORKSPACE_LIST_PANE_WIDTH)
+}
+
+pub fn normalized_workspace_sidebar_width(width: i64) -> i64 {
+    width.clamp(MIN_WORKSPACE_SIDEBAR_WIDTH, MAX_WORKSPACE_SIDEBAR_WIDTH)
 }
 
 /// New installs draw the window frame themselves; a saved choice is kept.
@@ -5238,6 +5339,7 @@ pub fn normalized_window_frame(frame: &str) -> &'static str {
 #[derive(Debug, Default, Clone)]
 pub struct StartupPresentation {
     pub workspace_list_pane_width: Option<i64>,
+    pub workspace_sidebar_width: Option<i64>,
     pub window_frame: Option<String>,
     /// Resolved before the tray or the main window is shown.
     pub background: BackgroundSettings,
@@ -5294,6 +5396,7 @@ impl Default for Settings {
             keep_messages_open: false,
             workspace_layout: default_workspace_layout(),
             workspace_list_pane_width: default_workspace_list_pane_width(),
+            workspace_sidebar_width: None,
             window_frame: default_window_frame(),
             monochrome_sidebar_icons: false,
             sidebar_views: SidebarViews::default(),
@@ -6055,6 +6158,7 @@ mod tests {
         assert_eq!(saved.window_frame, "system");
         assert_eq!(s.workspace_layout, "default");
         assert_eq!(s.workspace_list_pane_width, MIN_WORKSPACE_LIST_PANE_WIDTH);
+        assert_eq!(s.workspace_sidebar_width, None);
         assert_eq!(s.time_format, TimeFormat::Automatic);
         // Spelling is checked in the system's languages until the user picks theirs.
         assert!(s.spelling_enabled);
@@ -6200,6 +6304,19 @@ mod tests {
         assert_eq!(
             normalized_workspace_list_pane_width(i64::MAX),
             MAX_WORKSPACE_LIST_PANE_WIDTH
+        );
+    }
+
+    #[test]
+    fn workspace_sidebar_width_is_bounded() {
+        assert_eq!(
+            normalized_workspace_sidebar_width(120),
+            MIN_WORKSPACE_SIDEBAR_WIDTH
+        );
+        assert_eq!(normalized_workspace_sidebar_width(300), 300);
+        assert_eq!(
+            normalized_workspace_sidebar_width(i64::MAX),
+            MAX_WORKSPACE_SIDEBAR_WIDTH
         );
     }
 

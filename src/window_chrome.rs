@@ -327,6 +327,7 @@ fn register_desktop_events(app: &AppWindow) {
         if let winit::event::WindowEvent::KeyboardInput { event, .. } = event
             && event.state.is_pressed()
         {
+            crate::label_keys::note_key(event, modifiers.get());
             app.global::<crate::ActionTooltip>().set_keyboard(true);
         }
         #[cfg(linux_desktop)]
