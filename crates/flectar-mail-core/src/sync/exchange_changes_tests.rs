@@ -301,6 +301,14 @@ async fn mail_sent_here_is_found_in_sent_items_before_it_changes() {
     assert_eq!(waiting[0].0, 1);
 }
 
+/// A message as Outlook files it in Sent Items, which is read there.
+fn in_sent(id: &str, subject: &str, days: i64) -> Mail {
+    Mail {
+        is_read: true,
+        ..Mail::message(id, "f-sent", subject, &ago(days))
+    }
+}
+
 /// The server filed a message in Sent Items whose send ended without an
 /// answer. Its draft goes, with the copy Outlook keeps of it, and the send
 /// ends (#1621).
@@ -315,7 +323,7 @@ async fn a_copy_in_sent_items_ends_a_send_that_may_be_out() {
     fixture.pass().await;
     let draft = fixture.message_id("d-1").await.unwrap();
     let account_id = fixture.config.id;
-    mailbox.add_item(Mail::message("s-1", "f-sent", "Plans", &ago(0)));
+    mailbox.add_item(in_sent("s-1", "Plans", 0));
     let copy_id = mailbox.item("s-1").unwrap().message_id;
     let sent = fixture.ctx.db.write(move |conn| {
         conn.execute(
@@ -333,7 +341,7 @@ async fn a_copy_in_sent_items_ends_a_send_that_may_be_out() {
     fixture.pass().await;
     assert_eq!(
         fixture.messages().await,
-        [kept("Sent Items", "Plans", false, false)]
+        [kept("Sent Items", "Plans", true, false)]
     );
     let state = fixture
         .ctx
