@@ -282,7 +282,7 @@ pub enum WindowEvent {
         ///
         /// ## Platform-specific
         ///
-        /// Only Wayland reports it.
+        /// Only Wayland reports it, and not for a wheel.
         time: Option<Duration>,
     },
 

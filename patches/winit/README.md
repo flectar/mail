@@ -214,12 +214,16 @@ for 0.30. A wheel that arrives as presses of a mouse button, as from tools that
 send input, scrolled at the press and again at the release.
 
 `0017-wayland-when-a-scroll-event-happened.patch` passes on the time that Wayland
-gives with a scroll event. Slint's glide after a swipe on a touchpad starts at
+gives with a scroll event of a touchpad. Slint's glide after a swipe starts at
 the speed of the fingers, and takes it from these times (slint-winit's patch 0033
-and slint-core's patch 0032). Upstream has no such field.
+and slint-core's patch 0032). The events of a wheel get none. Upstream has
+[winit#4696](https://github.com/rust-windowing/winit/pull/4696), merged on 16
+December 2026 for 0.31, which gives every such event an `event_time` and also
+handles the wrap of Wayland's 32 bits.
 
-`0018-wayland-start-a-swipe-after-the-wheel.patch` keeps a step of the wheel out
-of the phase of a swipe. The first swipe on a touchpad after the wheel had no
+`0018-wayland-start-a-swipe-after-the-wheel.patch` keeps the wheel out of the
+phase of a swipe, also the parts of a step that compositors built on smithay send
+in pixels. The first swipe on a touchpad after the wheel had no
 start, so Slint took it for steps of the wheel and the content didn't glide on.
 
 `Cargo.toml.orig` is kept unchanged for provenance. The standalone lockfile is
@@ -255,7 +259,7 @@ tables on demand. Patch 0005 can go once such a release has winit#3960 and both
 additions, or once `src/window_chrome/macos.rs` makes them itself on the
 window's toolbar and delegate. Patches 0006, 0008, 0011 and 0012 can go once
 such a release has winit#4453, winit#4745, winit#4887 and winit commit 03dad26c,
-patch 0017 with Slint core patch 0032, patch 0018 once winit starts such a swipe
+patch 0017 with winit 0.31, patch 0018 once winit starts such a swipe
 itself, patch 0007 once winit announces a window's new state after the change,
 as winit#2334 asks, patch 0009 once winit ends a composition
 itself when an input method is no longer allowed,

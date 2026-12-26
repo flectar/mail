@@ -1,5 +1,5 @@
 diff --git a/crates/winit/src/event.rs b/crates/winit/src/event.rs
-index 937d5c465..a49e2bdd0 100644
+index 937d5c465..83100fb59 100644
 --- a/crates/winit/src/event.rs
 +++ b/crates/winit/src/event.rs
 @@ -36,6 +36,7 @@
@@ -24,7 +24,7 @@ index 937d5c465..a49e2bdd0 100644
 +        ///
 +        /// ## Platform-specific
 +        ///
-+        /// Only Wayland reports it.
++        /// Only Wayland reports it, and not for a wheel.
 +        time: Option<Duration>,
 +    },
  
@@ -39,24 +39,35 @@ index 937d5c465..a49e2bdd0 100644
                  with_window_event(MouseInput {
                      device_id: did,
 diff --git a/crates/winit/src/platform_impl/linux/wayland/seat/pointer/mod.rs b/crates/winit/src/platform_impl/linux/wayland/seat/pointer/mod.rs
-index 3dcb00b26..94c4fdb4f 100644
+index 3dcb00b26..e9640805a 100644
 --- a/crates/winit/src/platform_impl/linux/wayland/seat/pointer/mod.rs
 +++ b/crates/winit/src/platform_impl/linux/wayland/seat/pointer/mod.rs
+@@ -7,7 +7,7 @@ use std::time::Duration;
+ use tracing::warn;
+ 
+ use sctk::reexports::client::delegate_dispatch;
+-use sctk::reexports::client::protocol::wl_pointer::WlPointer;
++use sctk::reexports::client::protocol::wl_pointer::{AxisSource, WlPointer};
+ use sctk::reexports::client::protocol::wl_seat::WlSeat;
+ use sctk::reexports::client::protocol::wl_surface::WlSurface;
+ use sctk::reexports::client::{Connection, Proxy, QueueHandle, Dispatch};
 @@ -169,7 +169,7 @@ impl PointerHandler for WinitState {
                          window_id,
                      );
                  },
 -                PointerEventKind::Axis { horizontal, vertical, .. } => {
-+                PointerEventKind::Axis { horizontal, vertical, time, .. } => {
++                PointerEventKind::Axis { horizontal, vertical, time, source } => {
                      // Get the current phase.
                      let mut pointer_data = pointer.winit_data().inner.lock().unwrap();
  
-@@ -209,8 +209,11 @@ impl PointerHandler for WinitState {
+@@ -209,8 +209,13 @@ impl PointerHandler for WinitState {
                          )
                      };
  
++                    let wheel = has_discrete_scroll
++                        || matches!(source, Some(AxisSource::Wheel | AxisSource::WheelTilt));
 +                    // SCTK has 0 where the compositor didn't say.
-+                    let time = (time != 0).then(|| Duration::from_millis(time.into()));
++                    let time = (time != 0 && !wheel).then(|| Duration::from_millis(time.into()));
 +
                      self.events_sink.push_window_event(
 -                        WindowEvent::MouseWheel { device_id, delta, phase },
