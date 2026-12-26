@@ -179,6 +179,7 @@ mod renderer;
 mod renderer_input_controller;
 mod renderer_preferences;
 mod rendering_report;
+mod repeated_ends;
 mod retained_model;
 mod rich_compose;
 mod saved_searches;
@@ -1634,6 +1635,7 @@ fn apply_language(app: &AppWindow, preference: &str) {
     sidebar_model::reload_mailbox_names(app);
     show_profile_menu(app);
     renderer::set_default_summary(&app.global::<I18n>().invoke_details_summary());
+    renderer::set_quote_name(&app.global::<I18n>().invoke_quoted_text());
     let line = |message: UiMessage| translated(app, &message).to_string();
     renderer::set_header_lines(renderer::HeaderLines {
         from: line(UiMessage::detail("From: {}", renderer::HEADER_VALUE)),

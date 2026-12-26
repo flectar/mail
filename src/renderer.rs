@@ -7,6 +7,7 @@ mod details_tests;
 mod embedded;
 mod interaction;
 mod layout_block;
+mod quotes;
 #[cfg(test)]
 mod regression;
 mod semantics;
@@ -31,6 +32,10 @@ pub(crate) use embedded::{HEADER_VALUE, HeaderLines, set_header_lines};
 use keyboard_types::{Key, NamedKey};
 pub(crate) use layout_block::{LayoutPicture, paint_layout_block};
 use parley::layout::PositionedLayoutItem;
+pub(crate) use quotes::{
+    Repeated, forget_messages as forget_opened_quotes, is_opened as quote_is_opened,
+    set_name as set_quote_name, set_opened as set_quote_opened, shows_alike,
+};
 use semantics::*;
 #[cfg(feature = "gpu-renderer")]
 use slint::wgpu_30::wgpu;
@@ -105,6 +110,24 @@ const EMAIL_USER_AGENT_STYLE: &str = r#"
      the sender names wins, as it does in a browser. */
   html, body {
     font-family: Arial, "Liberation Sans", "Noto Sans", sans-serif;
+  }
+  /* The button that opens what a message repeats (renderer/quotes.rs) is the
+     reader's, so no rule of the sender's changes it. */
+  details[data-repeated], details[data-repeated] > summary:first-of-type,
+  details[data-repeated] > summary:first-of-type > i {
+    all: unset !important;
+    display: block !important;
+  }
+  details[data-repeated] > summary:first-of-type {
+    display: flex !important; align-items: center !important;
+    justify-content: center !important; box-sizing: border-box !important;
+    width: 36px !important; height: 18px !important;
+    margin: 12px 0 !important; border-radius: 9px !important;
+    background-color: #dfe2e9 !important; cursor: pointer !important;
+  }
+  details[data-repeated] > summary:first-of-type > i {
+    width: 4px !important; height: 4px !important; margin: 0 2px !important;
+    border-radius: 2px !important; background-color: #4a5064 !important;
   }
 "#;
 
@@ -271,6 +294,8 @@ pub struct GpuEmailRenderer {
     preparation_size: (u32, u32, u32, u32, u32),
     appearance: EmailAppearance,
     pub loaded_key: Option<(u64, bool)>,
+    /// What the message shown repeats, once its body is in.
+    pub repeated_end: Option<flectar_mail_core::repeated_text::RepeatedEnd>,
     pub zoom: f32,
     pub auto_fit: bool,
     fit_viewport: Option<(f32, f32)>,
@@ -363,6 +388,7 @@ impl GpuEmailRenderer {
             preparation_size: initial_layout_size(),
             appearance: EmailAppearance::default(),
             loaded_key: None,
+            repeated_end: None,
             zoom: 1.0,
             auto_fit: false,
             fit_viewport: None,
@@ -504,13 +530,18 @@ impl GpuEmailRenderer {
         html: &str,
         allow_remote_override: bool,
     ) -> Result<PreparedEmail, String> {
-        self.prepare_scanned_html(&ScannedHtml::new(html), allow_remote_override)
+        self.prepare_scanned_html(
+            &ScannedHtml::new(html),
+            allow_remote_override,
+            &Repeated::default(),
+        )
     }
 
     pub fn prepare_scanned_html(
         &self,
         html: &ScannedHtml<'_>,
         allow_remote_override: bool,
+        repeated: &Repeated,
     ) -> Result<PreparedEmail, String> {
         let _runtime = self
             .resource_runtime
@@ -532,7 +563,14 @@ impl GpuEmailRenderer {
             self.net_provider.clone()
         };
         std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            prepare_email_html_at(html, provider, self.preparation_size, self.appearance)
+            prepare_email_html_at_with_font_ctx(
+                html,
+                provider,
+                self.preparation_size,
+                build_email_font_ctx(),
+                self.appearance,
+                repeated,
+            )
         }))
         .unwrap_or_else(|_| {
             Err("This message could not be laid out. Use the plain text view.".into())
@@ -663,14 +701,22 @@ impl GpuEmailRenderer {
         true
     }
 
+    pub(crate) fn appearance(&self) -> EmailAppearance {
+        self.appearance
+    }
+
     /// Change presentation without reparsing the message or refetching images.
     pub(crate) fn set_appearance(&mut self, colors: EmailAppearance) -> bool {
         if self.appearance == colors {
             return false;
         }
+        let compared = self.appearance.number() == colors.number();
         self.appearance = colors;
         if let Some(email) = self.email.as_mut() {
             email.appearance.colors = colors;
+            if !compared {
+                quotes::open(&mut email.document);
+            }
         }
         self.dirty = true;
         self.fit_viewport = None;
@@ -926,6 +972,15 @@ impl GpuEmailRenderer {
             }
             let y = node.absolute_position(0.0, 0.0).y;
             if y > bottom || y + node.final_layout().size.height < top {
+                return;
+            }
+            // What a closed section hides has no place, so it isn't in view.
+            if email
+                .document
+                .node_chain(node.id)
+                .iter()
+                .any(|&id| details::hidden_by_closed_section(&email.document, id))
+            {
                 return;
             }
             if let Some(src) = node.attr(local_name!("src"))
@@ -2087,7 +2142,12 @@ fn drain_email_updates(
         // Fall back to repainting cached tiles, while still retaining layout.
         let mut ancestor = Some(id);
         let mut bounded = true;
+        let mut hidden = false;
         while let Some(id) = ancestor {
+            if details::hidden_by_closed_section(&email.document, id) {
+                hidden = true;
+                break;
+            }
             let Some(node) = email.document.get_node(id) else {
                 break;
             };
@@ -2105,6 +2165,9 @@ fn drain_email_updates(
                 break;
             }
             ancestor = node.parent;
+        }
+        if hidden {
+            continue;
         }
         if !bounded {
             tiles.clear();
@@ -2506,11 +2569,34 @@ pub(crate) fn share_system_fonts(ui: &parley::fontique::Collection) {
     let _ = SYSTEM_FONTS.set(ui.with_same_system_fonts());
 }
 
+/// The fonts that a message can name, where the UI looked them up. None as well
+/// where the platform hands over more of them.
+fn named_fonts() -> Option<parley::fontique::Collection> {
+    let mut fonts = SYSTEM_FONTS.get()?.clone();
+    if crate::platform::email_fonts().is_some() {
+        return None;
+    }
+    let bullets = parley::fontique::Blob::new(Arc::new(blitz_dom::BULLET_FONT) as _);
+    fonts.register_fonts(bullets, None);
+    Some(fonts)
+}
+
 /// The email `FontContext` and, with system fonts, its Han fallback, which
 /// follows the UI language.
 struct EmailFontCtx {
     font_ctx: parley::FontContext,
     han: Option<crate::han_fallback::HanFallback>,
+}
+
+/// For working out styles alone, which takes no font.
+fn font_context_without_system_fonts() -> parley::FontContext {
+    parley::FontContext {
+        source_cache: parley::fontique::SourceCache::new_shared(),
+        collection: parley::fontique::Collection::new(parley::fontique::CollectionOptions {
+            shared: false,
+            system_fonts: false,
+        }),
+    }
 }
 
 #[cfg(test)]
@@ -2685,6 +2771,7 @@ pub(crate) fn render_screenshot_email(
         ),
         create_email_font_ctx_with_system_fonts(false),
         appearance,
+        &Repeated::default(),
     )?;
     // Its pictures came in as it was read.
     email.document.drain_pending_updates();
@@ -2704,6 +2791,7 @@ fn prepare_email_html_with_provider(
     )
 }
 /// Read a message and lay it out at `size`, as `layout_size` gives it.
+#[cfg(test)]
 fn prepare_email_html_at(
     html: &ScannedHtml<'_>,
     net_provider: Option<Arc<dyn NetProvider>>,
@@ -2716,6 +2804,7 @@ fn prepare_email_html_at(
         size,
         build_email_font_ctx(),
         appearance,
+        &Repeated::default(),
     )
 }
 
@@ -2730,6 +2819,7 @@ fn prepare_email_html_with_font_ctx(
         initial_layout_size(),
         font_ctx,
         EmailAppearance::default(),
+        &Repeated::default(),
     )
 }
 
@@ -2739,6 +2829,7 @@ fn prepare_email_html_at_with_font_ctx(
     size: (u32, u32, u32, u32, u32),
     font_ctx: parley::FontContext,
     appearance: EmailAppearance,
+    repeated: &Repeated,
 ) -> Result<PreparedEmail, String> {
     let started = render_timings_enabled().then(Instant::now);
     let (html, notice) = html.bounded();
@@ -2770,17 +2861,10 @@ fn prepare_email_html_at_with_font_ctx(
         },
     );
 
-    let mut stack = vec![(document.root_node().id, 0usize)];
-    let mut count = 0usize;
-    while let Some((id, depth)) = stack.pop() {
-        count += 1;
-        if depth > 96 || count > 30_000 {
-            return Err("Message structure exceeds rendering limits. Use plain text.".into());
-        }
-        if let Some(node) = document.get_node(id) {
-            stack.extend(node.children.iter().map(|id| (*id, depth + 1)));
-        }
-    }
+    #[cfg_attr(not(any(feature = "gpu-renderer", test)), allow(unused_variables))]
+    let node_count = count_nodes(&document)
+        .ok_or("Message structure exceeds rendering limits. Use plain text.")?;
+    quotes::prepare(&mut document, repeated);
     details::prepare(&mut document);
     embedded::prepare(&mut document);
     let mut appearance = AppearanceDocument::new(appearance);
@@ -2800,13 +2884,29 @@ fn prepare_email_html_at_with_font_ctx(
         appearance,
         paint_cache: PaintCache::default(),
         #[cfg(any(feature = "gpu-renderer", test))]
-        node_count: count,
+        node_count,
         links,
         plain_text,
         notice,
         abort: abort.0.take(),
         resolved_size: size,
     })
+}
+
+/// How many nodes a document has. None for more, or deeper, than is laid out.
+fn count_nodes(document: &BaseDocument) -> Option<usize> {
+    let mut stack = vec![(document.root_node().id, 0usize)];
+    let mut count = 0usize;
+    while let Some((id, depth)) = stack.pop() {
+        count += 1;
+        if depth > 96 || count > 30_000 {
+            return None;
+        }
+        if let Some(node) = document.get_node(id) {
+            stack.extend(node.children.iter().map(|id| (*id, depth + 1)));
+        }
+    }
+    Some(count)
 }
 
 fn collect_plain_text(document: &HtmlDocument) -> String {

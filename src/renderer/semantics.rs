@@ -49,13 +49,18 @@ fn boundary(output: &mut String, count: usize) {
 /// with, so it shows what the section holds, as mail clients without
 /// collapsible sections do.
 pub(super) fn plain_text(document: &HtmlDocument) -> String {
-    text_under(document, document.root_node().id, true)
+    text_under(document, document.root_node().id, None, true)
 }
 /// The text under `root` that the reader shows.
 pub(super) fn subtree_text(document: &HtmlDocument, root: NodeId) -> String {
-    text_under(document, root, false)
+    text_under(document, root, None, false)
 }
-fn text_under(document: &HtmlDocument, root: NodeId, closed_sections: bool) -> String {
+fn text_under(
+    document: &HtmlDocument,
+    root: NodeId,
+    without: Option<NodeId>,
+    closed_sections: bool,
+) -> String {
     let mut output = String::new();
     let mut stack = vec![(root, false, false)];
     while let Some((id, end, pre)) = stack.pop() {
@@ -63,6 +68,9 @@ fn text_under(document: &HtmlDocument, root: NodeId, closed_sections: bool) -> S
             continue;
         };
         if metadata(node)
+            || without == Some(id)
+            // Text right inside a section has no box of its own to be hidden.
+            || (!closed_sections && details::hidden_by_closed_section(document, id))
             || (!visible(node)
                 && !(closed_sections && details::hidden_by_closed_section(document, id)))
         {
@@ -139,6 +147,20 @@ fn text_under(document: &HtmlDocument, root: NodeId, closed_sections: bool) -> S
     output.trim().to_owned()
 }
 
+/// Whether the rows that are no links hold all of the text that shows, once.
+fn hold_all<'a>(rows: impl IntoIterator<Item = &'a crate::ReaderItem>, shown: &str) -> bool {
+    shown.is_empty()
+        || rows
+            .into_iter()
+            .filter(|item| item.url.is_empty())
+            .flat_map(|item| item.name.as_str().split_whitespace())
+            .eq(shown.split_whitespace())
+}
+
+fn is_action(item: &crate::ReaderItem) -> bool {
+    !item.url.is_empty() || item.kind == "section"
+}
+
 impl GpuEmailRenderer {
     pub fn reader_items(&self) -> Vec<crate::ReaderItem> {
         let Some(email) = &self.email else {
@@ -146,6 +168,11 @@ impl GpuEmailRenderer {
         };
         let sections = details::sections(&email.document);
         let mut items = Vec::new();
+        // The button of what the message repeats, and how many rows are in
+        // the section that it opens.
+        let quote = quotes::section(&email.document);
+        let mut button = None;
+        let mut quoted = 0;
         email.document.visit(|id, node| {
             let chain = email.document.node_chain(id);
             if !visible(node)
@@ -160,8 +187,18 @@ impl GpuEmailRenderer {
                 return;
             }
             if let Some((section, open)) = details::summarized_section(&email.document, id) {
+                let repeated = quote == Some(section);
+                if repeated {
+                    button = Some(items.len());
+                } else if quote.is_some_and(|quote| chain.contains(&quote)) {
+                    quoted += 1;
+                }
                 items.push(crate::ReaderItem {
-                    name: subtree_text(&email.document, id).into(),
+                    name: if repeated {
+                        (&*quotes::name()).into()
+                    } else {
+                        subtree_text(&email.document, id).into()
+                    },
                     kind: "section".into(),
                     rtl: reads_rtl(node),
                     section: sections
@@ -224,6 +261,7 @@ impl GpuEmailRenderer {
             } else {
                 String::new()
             };
+            quoted += usize::from(quote.is_some_and(|quote| chain.contains(&quote)));
             items.push(crate::ReaderItem {
                 name: name.into(),
                 rtl: reads_rtl(node),
@@ -240,55 +278,82 @@ impl GpuEmailRenderer {
                 ..Default::default()
             });
         });
-        let shown = subtree_text(&email.document, email.document.root_node().id);
-        if !shown.is_empty() {
-            // Mixed inline/block containers can leave visible text in an
-            // anonymous layout box with no semantic element of its own. A
-            // reader projection built only from retained element layouts
-            // would silently omit that text. Try the laid-out paragraphs
-            // (including anonymous ones) before falling back to plain text.
-            let complete = |rows: &[crate::ReaderItem]| {
-                rows.iter()
-                    .filter(|item| item.url.is_empty())
-                    .flat_map(|item| item.name.as_str().split_whitespace())
-                    .eq(shown.split_whitespace())
-            };
-            if !complete(&items) {
-                items.retain(|item| !item.url.is_empty() || item.kind == "section");
-                let mut paragraphs: Vec<_> = self
-                    .unit_order
-                    .iter()
-                    .filter_map(|&id| {
-                        let inline = text::inline(&email.document, id)?;
-                        let name = inline.document_text(0..inline.text.len())?;
-                        (!name.trim().is_empty()).then(|| crate::ReaderItem {
-                            name: name.as_ref().into(),
-                            rtl: inline.layout.is_rtl(),
-                            kind: "text".into(),
-                            ..Default::default()
-                        })
-                    })
-                    .collect();
-                if !complete(&paragraphs) {
-                    // Image descriptions and list markers may have no layout
-                    // text. Keep them and resolve each line independently.
-                    paragraphs = shown
-                        .lines()
-                        .filter(|s| !s.trim().is_empty())
-                        .map(|line| crate::ReaderItem {
-                            rtl: unicode_bidi::get_base_direction(line)
-                                == unicode_bidi::Direction::Rtl,
-                            name: line.into(),
-                            kind: "text".into(),
-                            ..Default::default()
-                        })
-                        .collect();
-                }
-                paragraphs.append(&mut items);
-                return paragraphs;
+        let document = &email.document;
+        let root = document.root_node().id;
+        let Some((quote, button)) = quote.zip(button) else {
+            let shown = subtree_text(document, root);
+            if !hold_all(items.iter(), &shown) {
+                self.put_all_first(document, &mut items, &shown, |_| true);
             }
+            return items;
+        };
+        // What the message repeats is checked apart, so that its rows come
+        // after its button and the button stays where it is.
+        let mut after = items.split_off(button + 1 + quoted);
+        let mut repeated = items.split_off(button + 1);
+        let button = items.pop();
+        let shown = text_under(document, root, Some(quote), false);
+        if !hold_all(items.iter().chain(&after), &shown) {
+            after.retain(is_action);
+            self.put_all_first(document, &mut items, &shown, |id| {
+                !document.node_chain(id).contains(&quote)
+            });
         }
+        let shown = subtree_text(document, quote);
+        if !hold_all(repeated.iter(), &shown) {
+            self.put_all_first(document, &mut repeated, &shown, |id| {
+                document.node_chain(id).contains(&quote)
+            });
+        }
+        items.extend(button);
+        items.append(&mut repeated);
+        items.append(&mut after);
         items
+    }
+    /// Puts one row for each paragraph that `within` takes before the rows of
+    /// links and sections, which are all that is left of the others. Mixed
+    /// inline/block containers can leave visible text in an anonymous layout
+    /// box with no semantic element of its own, and rows built only from
+    /// retained element layouts would silently omit that text.
+    fn put_all_first(
+        &self,
+        document: &HtmlDocument,
+        rows: &mut Vec<crate::ReaderItem>,
+        shown: &str,
+        within: impl Fn(NodeId) -> bool,
+    ) {
+        let mut paragraphs: Vec<_> = self
+            .unit_order
+            .iter()
+            .filter(|&&id| within(id))
+            .filter_map(|&id| {
+                let inline = text::inline(document, id)?;
+                let name = inline.document_text(0..inline.text.len())?;
+                (!name.trim().is_empty()).then(|| crate::ReaderItem {
+                    name: name.as_ref().into(),
+                    rtl: inline.layout.is_rtl(),
+                    kind: "text".into(),
+                    ..Default::default()
+                })
+            })
+            .collect();
+        if !hold_all(&paragraphs, shown) {
+            // Image descriptions and list markers may have no layout
+            // text. Keep them and resolve each line independently.
+            paragraphs = shown
+                .lines()
+                .filter(|s| !s.trim().is_empty())
+                .map(|line| crate::ReaderItem {
+                    rtl: unicode_bidi::get_base_direction(line) == unicode_bidi::Direction::Rtl,
+                    name: line.into(),
+                    kind: "text".into(),
+                    ..Default::default()
+                })
+                .collect();
+        }
+        rows.retain(is_action);
+        paragraphs.append(rows);
+        *rows = paragraphs;
     }
     pub fn plain_text(&self) -> String {
         self.email
