@@ -29502,6 +29502,64 @@ mod invitation_tests {
         assert_eq!(drafts(&core).await, 0, "nobody is told");
     }
 
+    /// Outlook's own copy is where a recurring meeting it holds shows. The
+    /// copy its invitation left stays hidden also once that is deleted for
+    /// good, whether Outlook's came before or after that.
+    #[tokio::test]
+    async fn a_series_outlook_holds_shows_once_without_its_invitation() {
+        const DATES: [i64; 2] = [1_796_151_600_000, 1_796_756_400_000];
+        let series = bookings("desk@school.example")
+            .replace("METHOD:PUBLISH", "METHOD:REQUEST")
+            .replace(
+                "SUMMARY:Booking 1",
+                "SUMMARY:Booking 1\r\nRRULE:FREQ=WEEKLY;COUNT=2",
+            );
+        let uid = calendar::parse_ics(&series).remove(0).uid;
+        for outlook_first in [true, false] {
+            let (core, _temp, _) = invited().await;
+            let calendar = connect_calendar(&core, CalendarConnectionKind::Microsoft).await;
+            let id = arriving(&core, "desk@school.example", &series, true).await;
+            let outlook_syncs = async || {
+                let uid = uid.clone();
+                let synced = core.calendar_db.write(move |conn| {
+                    for (href, starts_at_ms) in ["date-1", "date-2"].into_iter().zip(DATES) {
+                        let date = calendar::IcsEvent {
+                            uid: href.into(),
+                            summary: Some("Booking 1".into()),
+                            starts_at_ms,
+                            ends_at_ms: Some(starts_at_ms + 3_600_000),
+                            ..Default::default()
+                        };
+                        repo::calendar::upsert_remote(conn, 1, calendar, href, "", "", &date)?;
+                        repo::calendar::set_series_master(conn, calendar, href, "series", &uid)?;
+                    }
+                    Ok(())
+                });
+                synced.await.unwrap();
+            };
+            let shown = async || {
+                let events = december(&core).await.into_iter();
+                let dates = events.filter(|event| event.summary.as_deref() == Some("Booking 1"));
+                dates.map(|event| event.calendar_id).collect::<Vec<_>>()
+            };
+            if outlook_first {
+                outlook_syncs().await;
+                assert_eq!(shown().await, [Some(calendar); 2]);
+            }
+            let deleted = core
+                .db
+                .write(move |conn| Ok(conn.execute("DELETE FROM messages WHERE id = ?1", [id])?));
+            assert_eq!(deleted.await.unwrap(), 1);
+            // As the next start does.
+            assert!(core.detach_orphaned_calendar_message_links().await.unwrap() > 0);
+            if !outlook_first {
+                assert_eq!(shown().await, [None; 2], "it is known from mail alone");
+                outlook_syncs().await;
+            }
+            assert_eq!(shown().await, [Some(calendar); 2], "{outlook_first}");
+        }
+    }
+
     #[tokio::test]
     async fn an_added_event_waits_for_a_calendar_server_as_one_made_here() {
         let (core, _temp, _) = invited().await;
