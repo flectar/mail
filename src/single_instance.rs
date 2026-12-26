@@ -81,6 +81,49 @@ pub(crate) struct Activation {
     pub(crate) links: Vec<String>,
 }
 
+/// The launches handed to this process. It takes them from when it owns the
+/// profile, before the graphics driver is first called: a launch that nobody
+/// took would be gone when another process replaces this one.
+#[derive(Default)]
+pub(crate) struct Launches(Mutex<Taken>);
+
+enum Taken {
+    /// No window exists yet, and these wait for it.
+    Early(Vec<Activation>),
+    /// Gives each to the window.
+    Window(Box<dyn Fn(Activation) + Send>),
+}
+
+impl Default for Taken {
+    fn default() -> Self {
+        Self::Early(Vec::new())
+    }
+}
+
+impl Launches {
+    /// A launch came in, on any thread.
+    pub(crate) fn take(&self, activation: Activation) {
+        // Kept from here: the UI thread may be stuck in the graphics driver,
+        // and then never gets to it before the app is replaced.
+        crate::mailto_links::note(&activation.links);
+        crate::window_chrome::launched_again(activation.activation_token.clone());
+        match &mut *self.0.lock().unwrap_or_else(PoisonError::into_inner) {
+            Taken::Early(early) => early.push(activation),
+            Taken::Window(open) => open(activation),
+        }
+    }
+
+    /// The window exists: `open` gets the launches that waited for it, and
+    /// each later one. It must only forward to the UI thread.
+    pub(crate) fn window_exists(&self, open: impl Fn(Activation) + Send + 'static) {
+        let mut taken = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Taken::Early(early) = &mut *taken {
+            std::mem::take(early).into_iter().for_each(&open);
+        }
+        *taken = Taken::Window(Box::new(open));
+    }
+}
+
 /// Runs on a runtime worker thread with each forwarded launch.
 type ShowCallback = Arc<dyn Fn(Activation) + Send + Sync>;
 
@@ -673,6 +716,52 @@ mod tests {
             acquire(runtime.handle(), directory.path(), show(None)).unwrap(),
             Acquired::Primary(_)
         ));
+    }
+
+    #[test]
+    fn launches_before_the_window_exists_wait_for_it() {
+        let runtime = runtime();
+        let directory = tempfile::tempdir().unwrap();
+        let launch = |links: &[&str]| {
+            let request = Request::Show(activation(None, links));
+            acquire(runtime.handle(), directory.path(), request).unwrap()
+        };
+        let Acquired::Primary(mut primary) = launch(&[]) else {
+            panic!("the first launch must own the profile");
+        };
+        let launches = Arc::new(Launches::default());
+        let taken = Arc::clone(&launches);
+        primary.serve(runtime.handle(), move |activation| taken.take(activation));
+
+        let waiting = |count: usize| {
+            let started = std::time::Instant::now();
+            loop {
+                match &*launches.0.lock().unwrap() {
+                    Taken::Early(early) if early.len() == count => return,
+                    _ => assert!(started.elapsed() < Duration::from_secs(5)),
+                }
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        };
+        let early = "mailto:before-the-window@example.com";
+        assert!(matches!(launch(&[early]), Acquired::Forwarded));
+        waiting(1);
+        assert!(
+            crate::mailto_links::unopened().contains(&early.to_owned()),
+            "a process that replaces this one gets the link"
+        );
+        // Most launches have no link, and still bring the window up.
+        assert!(matches!(launch(&[]), Acquired::Forwarded));
+        waiting(2);
+
+        let (opened_tx, opened) = std::sync::mpsc::channel();
+        launches.window_exists(move |activation| opened_tx.send(activation).unwrap());
+        let next = || opened.recv_timeout(Duration::from_secs(5)).unwrap();
+        assert_eq!(next(), activation(None, &[early]));
+        assert_eq!(next(), activation(None, &[]));
+        assert!(matches!(launch(&["mailto:"]), Acquired::Forwarded));
+        assert_eq!(next(), activation(None, &["mailto:"]));
+        assert!(opened.try_recv().is_err(), "each launch opens once");
     }
 
     #[test]
