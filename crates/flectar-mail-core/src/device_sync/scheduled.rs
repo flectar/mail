@@ -507,10 +507,10 @@ pub(super) fn put(
             synced_sends::set_may_send_until(conn, sync_id, None)?;
             synced_sends::drop_shadow(conn, sync_id)?;
         }
-        // The device that may have sent it had an older text than the one here.
-        FAILED if shared.error == Some(MAYBE_SENT) && end_newer(conn, action)? => {}
         // A send that may have gone out shows so here too.
-        FAILED => fail(conn, action, shared.error, now)?,
+        FAILED => {
+            fail(conn, action, shared.error, now)?;
+        }
         _ => {
             // Scheduled again after it failed or was cancelled. One this
             // device took back is the group's again.
@@ -546,8 +546,12 @@ pub(super) fn put(
 }
 
 /// End a waiting send as failed elsewhere with `error`: with [`MAYBE_SENT`],
-/// it may have gone out.
-fn fail(conn: &Connection, action: i64, error: Option<&str>, now: i64) -> Result<()> {
+/// it may have gone out, and maybe with an older text than the one here (see
+/// [`end_newer`]). Returns whether the draft became one of its own for that.
+fn fail(conn: &Connection, action: i64, error: Option<&str>, now: i64) -> Result<bool> {
+    if error == Some(MAYBE_SENT) && end_newer(conn, action)? {
+        return Ok(true);
+    }
     conn.execute(
         "UPDATE pending_actions SET state = 'failed', last_error = ?2, finished_at = ?3,
                 payload = CASE WHEN ?2 = ?4
@@ -564,7 +568,7 @@ fn fail(conn: &Connection, action: i64, error: Option<&str>, now: i64) -> Result
     if let Some(draft) = draft {
         repo::sent_drafts::note_missing(conn, draft)?;
     }
-    Ok(())
+    Ok(false)
 }
 
 /// Cancel, on every device, the shared send that the user stopped here as
@@ -626,7 +630,8 @@ fn sends_as_is(conn: &Connection, action_id: i64) -> Result<bool> {
 pub(super) struct Removed {
     /// Its conversation.
     pub thread: Option<i64>,
-    /// The account whose worker is to hear that this device sends it.
+    /// The account whose worker is to hear that this device sends it, or saves
+    /// its draft.
     pub nudge: Option<i64>,
     /// This device's send of it, now that it may have gone out.
     pub maybe_sent: Option<i64>,
@@ -660,6 +665,13 @@ pub(super) fn remove(
         let waits_here = send.state == SCHEDULED
             && send.send_at >= now - KEEP_STUCK_MS + CLOCKS_DIFFER_MS
             && !sends_as_is(conn, action)?;
+        let maybe_sent = match last {
+            Some(last) => last.state == FAILED && last.error == Some(MAYBE_SENT),
+            None => {
+                waits_here
+                    && (rejoined.contains(&send.account_id) || !syncs(conn, send.account_id)?)
+            }
+        };
         if taken_back(conn, action)? {
             // Forgotten by the others as well: it goes out from here.
             release_taken_back(conn, &send, action)?;
@@ -670,11 +682,13 @@ pub(super) fn remove(
             send.sending = last.sending.map(str::to_owned);
             send_alone(conn, &send, action)?;
             removed.nudge = Some(send.account_id);
-        } else if waits_here
-            && last.is_none()
-            && (rejoined.contains(&send.account_id) || !syncs(conn, send.account_id)?)
-        {
-            fail(conn, action, Some(MAYBE_SENT), now)?;
+        } else if maybe_sent {
+            let apart = fail(conn, action, Some(MAYBE_SENT), now)?;
+            removed.nudge = apart.then_some(send.account_id);
+            removed.maybe_sent = Some(action);
+        } else if last.is_some_and(|last| last.state == SENT) && end_newer(conn, action)? {
+            // Its end and its removal came at once (see `put`).
+            removed.nudge = Some(send.account_id);
             removed.maybe_sent = Some(action);
         } else {
             repo::actions::take_back(conn, action)?;
@@ -957,7 +971,11 @@ pub(crate) fn drive(
         // no device can claim it.
         if !syncs(conn, send.account_id)? && !in_group(conn, &send.sync_id)? {
             if let Some(action) = send.action_id {
-                if !origin {
+                if sent_copy(conn, send.account_id, &send.message_id)? && end_newer(conn, action)? {
+                    // It went out without the newer text here.
+                    driven.maybe_sent.push(action);
+                    driven.nudge(send.account_id);
+                } else if !origin {
                     repo::actions::try_cancel(conn, action)?;
                 } else {
                     // The group had it: what became of it there is unknown.
@@ -968,7 +986,9 @@ pub(crate) fn drive(
                     // expects it to go out that late.
                     if now > send.send_at.saturating_add(CLOCKS_DIFFER_MS) && held(conn, action)? {
                         let why = if had_it { MAYBE_SENT } else { TIME_PASSED };
-                        fail(conn, action, Some(why), now)?;
+                        if fail(conn, action, Some(why), now)? {
+                            driven.nudge(send.account_id);
+                        }
                         if had_it {
                             driven.maybe_sent.push(action);
                         }
@@ -2390,6 +2410,80 @@ mod tests {
                 assert_eq!((send.state.as_str(), send.action_id), (ended, None));
             }
         }
+    }
+
+    /// This device can't know, or learns only as the record goes, that the
+    /// message went out. The server never got the text here, so that one may be
+    /// an older text.
+    #[test]
+    fn a_newer_text_stays_when_the_record_of_its_send_goes() {
+        let gone = "UPDATE device_sync_mirror SET schema = NULL, body = NULL";
+        let sent = "INSERT INTO messages (thread_id, account_id, folder_id, message_id, subject,
+                                          from_addr, date, is_read, is_draft)
+                    VALUES (5, 1, 1, 'plans@example.com', 'Plans', 'me@test.dev', 2, 1, 0)";
+        for state in ["pending", "cancelled", "failed", "anew"] {
+            for (last, syncs, rejoined) in [
+                (None, false, false),
+                (None, true, true),
+                (Some((SENT, None)), false, false),
+                (Some((SENT, None)), true, false),
+                (Some((FAILED, Some(MAYBE_SENT))), true, false),
+            ] {
+                let (conn, sync_id, action) = scheduled_with_a_save(state);
+                if !syncs {
+                    stop_syncing(&conn);
+                }
+                let mut send = synced_sends::get(&conn, &sync_id).unwrap().unwrap();
+                let record = last.map(|(state, error)| {
+                    send.state = state.to_owned();
+                    send.error = error.map(str::to_owned);
+                    body(&send, "cc", Carried::default())
+                });
+                let last = record.as_ref().and_then(parse);
+                assert_eq!(last.is_some(), record.is_some());
+                let rejoined: &[i64] = if rejoined { &[1] } else { &[] };
+                let removed = remove(&conn, &sync_id, last.as_ref(), rejoined, 1).unwrap();
+                asks_and_keeps_the_draft(&conn, action, state);
+                assert_eq!((removed.nudge, removed.maybe_sent), (Some(1), Some(action)));
+            }
+
+            // The group had it once, and it is late here, or in Sent.
+            for (now, in_sent) in [(AT + CLOCKS_DIFFER_MS + 1, false), (1, true)] {
+                let (conn, sync_id, action) = scheduled_with_a_save(state);
+                server_took(&conn, &sync_id);
+                conn.execute(gone, []).unwrap();
+                if in_sent {
+                    conn.execute(sent, []).unwrap();
+                }
+                stop_syncing(&conn);
+                let driven = drive(&conn, ORIGIN, now, Reach::Usable).unwrap();
+                asks_and_keeps_the_draft(&conn, action, state);
+                assert_eq!((driven.nudge, driven.maybe_sent), (vec![1], vec![action]));
+                assert!(!synced_sends::any(&conn).unwrap());
+            }
+
+            // This device was removed from the group.
+            let (conn, sync_id, action) = scheduled_with_a_save(state);
+            synced_sends::set_draft_ref(&conn, &sync_id, "E1", 0).unwrap();
+            stop_syncing(&conn);
+            let detached = detach(&conn, Departure::Kept, AT - 10 * 60_000).unwrap();
+            asks_and_keeps_the_draft(&conn, action, state);
+            assert_eq!(detached.maybe_sent, [action]);
+        }
+    }
+
+    /// Its last word and its removal come at once: as when it came before.
+    #[test]
+    fn a_send_that_may_have_gone_out_says_so_when_its_record_goes_too() {
+        let conn = setup("E1");
+        let (sync_id, action) = scheduled_here(&conn);
+        let mut send = synced_sends::get(&conn, &sync_id).unwrap().unwrap();
+        (send.state, send.error) = (FAILED.to_owned(), Some(MAYBE_SENT.to_owned()));
+        let record = body(&send, "cc", Carried::default());
+        let removed = remove(&conn, &sync_id, parse(&record).as_ref(), &[], 1).unwrap();
+        assert_eq!((removed.nudge, removed.maybe_sent), (None, Some(action)));
+        let told = repo::actions::untold_uncertain_sends(&conn).unwrap();
+        assert_eq!(told.len(), 1);
     }
 
     /// The device that sends for another one found the message changed or
