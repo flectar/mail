@@ -107,7 +107,7 @@ On iOS every scroll view gives as it is pulled past its edge. A list of Slint
 ## Sources and adaptation
 
 `crates/i-slint-core` is the published 1.19.1 archive, revision
-`5d235f5fbf237c74d18c1c6af4dd1821fe46acd0`, plus forty-five patches. The
+`5d235f5fbf237c74d18c1c6af4dd1821fe46acd0`, plus forty-six patches. The
 ninth, the eleventh, the twelfth, the sixteenth, the eighteenth and the
 twenty-second bring Slint's own changes, the others are ours.
 
@@ -421,6 +421,14 @@ text and the font collection waiting for its window in a box. The system gives
 every thread room for all thread-local values and clears it, 2.1 KB for these
 two, while only the window's thread uses them.
 
+`0042-supplied-images.patch` adds `Image::from_supplied_rgb8()`. The image holds a
+size and a closure, and a renderer that draws it gets the pixels from the closure
+each time, so the app can keep them packed in between without the image changing.
+It rides on `ImageInner::BackendStorage`, in a type of its own, so no enum and no
+renderer changes. The software and the FemtoVG renderer show such an image. The
+Skia renderer keeps its own type there and shows nothing, so the app makes none on
+Android and iOS.
+
 `0043-dependencies-in-one-block.patch` keeps what a binding depends on in one
 block of memory. Each dependency was an allocation of its own, 24 bytes that
 took 48, and the app has over eleven thousand. A binding with a single one now
@@ -508,10 +516,10 @@ Slint 1.20 has the changes of the eleventh, the twelfth, the sixteenth, the
 eighteenth and the twenty-second patch, and that of
 `0045-visit-items-without-cloning.patch`. The thirteenth, the fourteenth, 0040,
 0041, 0043, 0046, 0050, 0051 and 0052 only save memory and time, and don't have
-to outlive the others. When a Slint release counts clicks by when they were
-made, keeps flings with reduced motion, scrolls a `Flickable` for a drag near
-its edge, reports a reliable layer texture limit, places the Android text menu
-of
+to outlive the others. 0042 only saves memory, but `src/packed_tiles.rs` calls
+it. When a Slint release counts clicks by when they were made, keeps flings with
+reduced motion, scrolls a `Flickable` for a drag near its edge, reports a
+reliable layer texture limit, places the Android text menu of
 read-only text, shows an image the application draws at the size it takes, lets
 the application choose its own motion preference, stops blinking the text cursor
 after a while, doesn't repaint an input of which nothing shows, gives a list's

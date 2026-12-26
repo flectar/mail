@@ -690,6 +690,9 @@ impl ImageInner {
             }
             ImageInner::NineSlice(nine) => nine.0.render_to_buffer(None),
             ImageInner::AnimatedImage(animated) => Some(animated.first_frame_buffer().clone()),
+            ImageInner::BackendStorage(storage) => vtable::VRc::borrow(storage)
+                .downcast::<supplied::SuppliedImage>()
+                .map(|supplied| SharedImageBuffer::RGB8(supplied.pixels())),
             _ => None,
         }
     }
@@ -2364,3 +2367,10 @@ mod tests {
 #[cfg(feature = "drawn-images")]
 #[path = "image/drawn.rs"]
 mod svg;
+
+mod supplied;
+
+OpaqueImageVTable_static! {
+    /// VTable for RC wrapped images whose pixels the application supplies.
+    static SUPPLIED_IMAGE_VT for supplied::SuppliedImage
+}
