@@ -891,7 +891,8 @@ pub(crate) fn apply_agenda(
     let mut filters = vec![CalendarAgendaFilterRow {
         id: ON_THIS_DEVICE as i32,
         name: local_calendar_label(app),
-        color: calendar_colors::shown("", 0),
+        color: calendar_colors::on_this_device(),
+        source: -1,
         checked: !state.agenda_hidden.contains(&ON_THIS_DEVICE),
         ..Default::default()
     }];
@@ -899,8 +900,10 @@ pub(crate) fn apply_agenda(
         state
             .sources
             .iter()
-            .filter(|source| source.enabled)
-            .map(|source| CalendarAgendaFilterRow {
+            .enumerate()
+            .filter(|(_, source)| source.enabled)
+            .map(|(index, source)| CalendarAgendaFilterRow {
+                source: index as i32,
                 id: i32::try_from(source.id).unwrap_or(i32::MAX),
                 name: if source.name.is_empty() {
                     app.global::<I18n>().invoke_ui_message_calendar(

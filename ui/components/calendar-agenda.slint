@@ -4,7 +4,7 @@ import { CalendarAgendaRow, CalendarAgendaFilterRow, CalendarEventRow } from "..
 import { AppTheme, ControlMetrics, LayoutMetrics, RailMetrics, TabStripMetrics } from "../design-system.slint";
 import { TypeScale } from "../typography.slint";
 import { Button } from "button.slint";
-import { ToolbarIconButton } from "controls.slint";
+import { IconButton, ToolbarIconButton } from "controls.slint";
 import { FocusVisibleScope } from "focus-visible-scope.slint";
 import { ScrollFade } from "scroll-fade.slint";
 import { Badge } from "badge.slint";
@@ -25,6 +25,9 @@ export component CalendarAgendaFilter inherits Rectangle {
     in property <bool> compact;
     callback toggled(int, bool);
     callback cleared;
+    // The details of a calendar, by its place among the calendar's sources: a
+    // phone has no sidebar that lists the calendars.
+    callback show-details(int);
     out property <bool> focus-visible: trigger.focus-visible;
     width: root.compact ? LayoutMetrics.touch-target : LayoutMetrics.desktop-icon-button-size;
     height: root.width;
@@ -49,7 +52,7 @@ export component CalendarAgendaFilter inherits Rectangle {
         x: root.width - self.width;
         y: PopupMenuSpace.clear-y(root.height + 4px, self.height, root.absolute-position.y, 0px);
         width: 288px;
-        height: PopupMenuSpace.clear-height(min(400px, 74px + filter-caption.preferred-height + root.filters.length * 52px));
+        height: PopupMenuSpace.clear-height(min(400px, 80px + filter-caption.preferred-height + root.filters.length * 52px));
         close-policy: close-on-click-outside;
         forward-focus: popup-focus;
         Rectangle {
@@ -78,39 +81,56 @@ export component CalendarAgendaFilter inherits Rectangle {
                         mouse-drag-pan-enabled: root.compact;
                         for filter in root.filters: Rectangle {
                             width: filter-list.visible-width;
-                            height: filter.account == ""
-                                ? max(52px, filter-name.preferred-height + 28px)
-                                : max(52px, filter-account.y + filter-account.height + 6px);
-                            border-radius: LayoutMetrics.small-radius;
-                            background: filter-hit.has-hover ? AppTheme.muted-control-bg : transparent;
-                            border-width: filter-keyboard.focus-visible ? 2px : 0px;
-                            border-color: AppTheme.accent;
-                            accessible-role: checkbox;
-                            accessible-checkable: true;
-                            accessible-label: filter.name + (filter.account != "" ? " · " + filter.account : "");
-                            accessible-checked: filter.checked;
-                            accessible-action-default => { root.toggled(filter.id, !filter.checked); }
-                            forward-focus: filter-keyboard;
-                            Rectangle {
-                                x: 8px;
-                                y: (parent.height - self.height) / 2;
-                                width: 18px;
-                                height: 18px;
-                                border-radius: LayoutMetrics.check-radius;
-                                border-width: 1px;
-                                border-color: CalendarColors.mark(filter.color);
-                                background: filter.checked ? self.border-color : transparent;
-                                Image { visible: filter.checked; x: 3px; y: 3px; width: 12px; height: 12px; source: Icons.check; colorize: CalendarColors.check(parent.border-color); }
-                            }
-                            filter-name := Text { x: 36px; y: filter.account == "" ? max(14px, (52px - self.height) / 2) : 6px; width: parent.width - 44px; height: max(24px, self.preferred-height); text: filter.name; color: AppTheme.heading; font-size: TypeScale.body; overflow: elide; vertical-alignment: center; }
-                            filter-account := Text { x: 36px; y: filter-name.y + filter-name.height - 1px; width: parent.width - 44px; height: max(17px, self.preferred-height); text: filter.account; color: AppTheme.secondary; font-size: TypeScale.caption; overflow: elide; }
-                            filter-keyboard := FocusVisibleScope {
-                                key-pressed(event) => {
-                                    if event.text == Key.Return || event.text == Key.Space { root.toggled(filter.id, !filter.checked); return accept; }
-                                    reject
+                            height: filter-row.height;
+                            filter-row := Rectangle {
+                                x: 0px;
+                                y: 0px;
+                                width: parent.width - (filter-details.visible ? filter-details.width : 0px);
+                                height: filter.account == ""
+                                    ? max(52px, filter-name.preferred-height + 28px)
+                                    : max(52px, filter-account.y + filter-account.height + 6px);
+                                border-radius: LayoutMetrics.small-radius;
+                                background: filter-hit.has-hover ? AppTheme.muted-control-bg : transparent;
+                                border-width: filter-keyboard.focus-visible ? 2px : 0px;
+                                border-color: AppTheme.accent;
+                                accessible-role: checkbox;
+                                accessible-checkable: true;
+                                accessible-label: filter.name + (filter.account != "" ? " · " + filter.account : "");
+                                accessible-checked: filter.checked;
+                                accessible-action-default => { root.toggled(filter.id, !filter.checked); }
+                                forward-focus: filter-keyboard;
+                                Rectangle {
+                                    x: 8px;
+                                    y: (parent.height - self.height) / 2;
+                                    width: 18px;
+                                    height: 18px;
+                                    border-radius: LayoutMetrics.check-radius;
+                                    border-width: 1px;
+                                    border-color: CalendarColors.mark(filter.color);
+                                    background: filter.checked ? self.border-color : transparent;
+                                    Image { visible: filter.checked; x: 3px; y: 3px; width: 12px; height: 12px; source: Icons.check; colorize: CalendarColors.check(parent.border-color); }
                                 }
+                                filter-name := Text { x: 36px; y: filter.account == "" ? max(14px, (52px - self.height) / 2) : 6px; width: parent.width - 44px; height: max(24px, self.preferred-height); text: filter.name; color: AppTheme.heading; font-size: TypeScale.body; overflow: elide; vertical-alignment: center; }
+                                filter-account := Text { x: 36px; y: filter-name.y + filter-name.height - 1px; width: parent.width - 44px; height: max(17px, self.preferred-height); text: filter.account; color: AppTheme.secondary; font-size: TypeScale.caption; overflow: elide; }
+                                filter-keyboard := FocusVisibleScope {
+                                    key-pressed(event) => {
+                                        if event.text == Key.Return || event.text == Key.Space { root.toggled(filter.id, !filter.checked); return accept; }
+                                        reject
+                                    }
+                                }
+                                filter-hit := TouchArea { mouse-cursor: ControlMetrics.press-cursor; clicked => { filter-keyboard.focus(); filter-keyboard.pointer-activated(); root.toggled(filter.id, !filter.checked); } }
                             }
-                            filter-hit := TouchArea { mouse-cursor: ControlMetrics.press-cursor; clicked => { filter-keyboard.focus(); filter-keyboard.pointer-activated(); root.toggled(filter.id, !filter.checked); } }
+                            filter-details := IconButton {
+                                visible: root.compact && filter.source >= 0;
+                                x: parent.width - self.width;
+                                y: (parent.height - self.height) / 2;
+                                width: LayoutMetrics.touch-target;
+                                height: LayoutMetrics.touch-target;
+                                icon: Icons.info;
+                                icon-color: AppTheme.secondary;
+                                tooltip-text: @tr("View details for {}", filter.name);
+                                clicked => { root.show-details(filter.source); popup.close(); }
+                            }
                         }
                     }
                 }

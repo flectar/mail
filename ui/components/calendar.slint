@@ -921,6 +921,7 @@ export component FunctionalCalendarView inherits Rectangle {
                     filter-count: root.agenda-filter-count;
                     toggled(id, checked) => { root.toggle-agenda-filter(id, checked); }
                     cleared => { root.clear-agenda-filters(); }
+                    show-details(source) => { root.show-source(root.sources[source]); }
                 }
                 ToolbarIconButton {
                     grouped: true;
@@ -1252,6 +1253,7 @@ export component FunctionalCalendarView inherits Rectangle {
                 filter-count: root.agenda-filter-count;
                 toggled(id, checked) => { root.toggle-agenda-filter(id, checked); }
                 cleared => { root.clear-agenda-filters(); }
+                show-details(source) => { root.show-source(root.sources[source]); }
                 changed focus-visible => { if self.focus-visible { bars-scroll.show(); } }
             }
             if root.bars-share-row: IconButton {
@@ -1282,6 +1284,7 @@ export component FunctionalCalendarView inherits Rectangle {
                 filter-count: root.agenda-filter-count;
                 toggled(id, checked) => { root.toggle-agenda-filter(id, checked); }
                 cleared => { root.clear-agenda-filters(); }
+                show-details(source) => { root.show-source(root.sources[source]); }
                 changed focus-visible => { if self.focus-visible { bars-scroll.show(); } }
             }
             IconButton {

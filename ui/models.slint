@@ -726,6 +726,9 @@ export struct CalendarAgendaFilterRow {
     account: string,
     color: color,
     checked: bool,
+    // The calendar's place among the CalendarSourceRows, -1 for the events on
+    // this device.
+    source: int,
 }
 
 // Provider calendar collections are kept separate from events so the

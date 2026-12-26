@@ -6462,12 +6462,18 @@ msgstr ""
 
 #: ui/components/calendar-agenda.slint
 #: ui/components/theme-editor.slint
+#: ui/dialogs/calendar-details-dialog.slint
 #: ui/dialogs/settings-dialog.slint
 msgid "Reset"
 msgstr ""
 
 #: ui/components/calendar-agenda.slint
 msgid "Hidden calendars still sync and remind you."
+msgstr ""
+
+#: ui/components/calendar-agenda.slint
+#: ui/components/calendar.slint
+msgid "View details for {}"
 msgstr ""
 
 #: ui/components/calendar-agenda.slint
@@ -6481,11 +6487,6 @@ msgstr[1] ""
 #: ui/components/calendar-agenda.slint
 #: ui/components/calendar.slint
 msgid "Cancelled"
-msgstr ""
-
-#: ui/components/calendar-agenda.slint
-#: ui/components/calendar.slint
-msgid "View details for {}"
 msgstr ""
 
 #: ui/components/calendar-agenda.slint

@@ -1238,11 +1238,13 @@ server heard of it stay as events on this device.
 
 Each calendar shows in the color it has on its server, and follows when that
 changes. A calendar whose server names no color gets one that no other calendar
-has yet. To choose another, click the calendar in the calendar's sidebar and
-pick one of 24 under **Color**. A phone has no such sidebar. Google, CalDAV and
-JMAP servers get the color too, so your other devices show it. Outlook and
-Exchange calendars, and those whose server refuses the color, keep it on this
-device, whatever the server says later.
+has yet. To choose another, click the calendar in the calendar's sidebar, or on
+a phone the button beside it under **Filter calendars**, and pick one of 24
+under **Color**. Google, CalDAV and JMAP servers get the color too, so your
+other devices show it, and on some servers a color chosen for a shared calendar
+changes for everybody who has it. Outlook and Exchange calendars, and those
+whose server refuses the color, keep it on this device, whatever the server says
+later, until **Reset** there goes back to the server's color.
 
 The Files view browses JMAP and WebDAV storage, searches mail attachments, keeps
 files offline, and previews PDFs, images and text. Under the name of each file
