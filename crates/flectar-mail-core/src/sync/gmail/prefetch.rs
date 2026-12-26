@@ -223,7 +223,7 @@ async fn fetch(
     gm_msgid: &str,
 ) -> Result<Vec<i64>> {
     let resource = api.message_full_at(base, gm_msgid).await?;
-    let body = hydrate_at(ctx, config, api, base, &resource).await?;
+    let body = hydrate_at(ctx, config, api, base, &resource, false).await?;
     store_hydrated_body(ctx, config, gm_msgid.to_owned(), body).await
 }
 

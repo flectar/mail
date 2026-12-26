@@ -1064,7 +1064,15 @@ async fn store(
     let arrival = candidate.news.arrival(reached);
     let live = candidate.news.live(reached);
     // Rules on any header read them from the original (#238).
-    let header_fields = arrival.then(|| crate::mime::header_fields(&raw));
+    let header_fields = if arrival {
+        let names = ctx
+            .db
+            .read(move |conn| crate::rules::header_names(conn, account_id))
+            .await?;
+        Some(crate::mime::header_fields(&raw, &names))
+    } else {
+        None
+    };
     drop(raw);
     let calendar_events = ingest::calendar_parts(&parsed);
     let path_string = path.to_string_lossy().into_owned();
