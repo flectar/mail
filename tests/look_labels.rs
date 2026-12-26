@@ -1,0 +1,234 @@
+//! Every look shows the whole label of a button, a question's answers and a
+//! choice, and a card's whole description, however long a translation makes
+//! them and in letters that run from right to left. tests/text_fit.rs measures
+//! the whole window, in the default look.
+use i_slint_core::item_rendering::RenderText;
+use i_slint_core::item_tree::{ItemRc, ParentItemTraversalMode};
+use i_slint_core::items::{Clip, ComplexText, SimpleText, TextWrap};
+use i_slint_core::layout::Orientation;
+use i_slint_core::window::WindowInner;
+use slint::fontique_012::fontique::{Blob, FallbackKey, Script};
+use slint::platform::{
+    Platform, WindowAdapter,
+    software_renderer::{MinimalSoftwareWindow, RepaintBufferType},
+};
+use slint::{ComponentHandle, ModelRc, VecModel};
+use std::{ops::ControlFlow, rc::Rc};
+
+/// The controls as one look has them.
+macro_rules! look {
+    // A `literal` would reach Slint's macro as a group, which it can't read.
+    ($look:ident, $folder:tt) => {
+        mod $look {
+            slint::slint! {
+                #[edition = "1.19"]
+                #[library_path(look) = $folder]
+                import { Button } from "../ui/components/button.slint";
+                import { ConfirmationDialog } from "../ui/components/confirmation-dialog.slint";
+                import { SettingsCard, SettingsSelectRow } from "../ui/components/settings-components.slint";
+
+                export component Labels inherits Window {
+                    in property <string> confirm;
+                    in property <string> cancel;
+                    in property <[string]> choices;
+                    in property <string> description;
+                    in property <bool> asking;
+                    preferred-width: 760px;
+                    preferred-height: 600px;
+
+                    VerticalLayout {
+                        x: 0px;
+                        y: 0px;
+                        width: root.width;
+                        alignment: start;
+                        spacing: 8px;
+                        HorizontalLayout {
+                            alignment: start;
+                            spacing: 8px;
+                            Button { text: root.confirm; primary: true; }
+                            Button { text: root.cancel; }
+                        }
+                        // More of the row than there is, next to a text that
+                        // gives way.
+                        HorizontalLayout {
+                            spacing: 8px;
+                            Rectangle { horizontal-stretch: 1; preferred-width: 2000px; }
+                            Button { text: root.confirm; }
+                        }
+                        SettingsSelectRow {
+                            title: root.confirm;
+                            description: root.description;
+                            choices: root.choices;
+                        }
+                        SettingsCard {
+                            width: root.width / 2;
+                            height: self.content-y + 16px;
+                            title: root.cancel;
+                            description: root.description;
+                        }
+                    }
+                    if root.asking : ConfirmationDialog {
+                        open: true;
+                        title: root.confirm;
+                        description: root.description;
+                        confirm-label: root.confirm;
+                        cancel-label: root.cancel;
+                    }
+                }
+            }
+        }
+    };
+}
+
+look!(flectar, "ui/looks/flectar");
+look!(windows, "ui/looks/windows");
+look!(apple, "ui/looks/apple");
+look!(material, "ui/looks/material");
+
+struct Headless(Rc<MinimalSoftwareWindow>);
+
+impl Platform for Headless {
+    fn create_window_adapter(&self) -> Result<Rc<dyn WindowAdapter>, slint::PlatformError> {
+        Ok(self.0.clone())
+    }
+}
+
+fn install_arabic() {
+    let mut fonts = slint::fontique_012::shared_collection();
+    let data = include_bytes!("../resources/test-fonts/NotoSansArabic-joining.ttf");
+    let families = fonts.register_fonts(Blob::from(data.to_vec()), None);
+    let key = FallbackKey::new(Script::from_bytes(*b"Arab"), None);
+    assert!(fonts.set_fallbacks(key, families.iter().map(|(family, _)| *family)));
+}
+
+fn hidden(item: &ItemRc) -> bool {
+    let mut current = item.parent_item(ParentItemTraversalMode::StopAtPopups);
+    while let Some(ancestor) = current {
+        if ancestor.downcast::<Clip>().is_some_and(|clip| {
+            let clip = clip.as_pin_ref();
+            clip.is_visibility_clip() && clip.clip()
+        }) {
+            return true;
+        }
+        current = ancestor.parent_item(ParentItemTraversalMode::StopAtPopups);
+    }
+    false
+}
+
+/// The texts that are shown, and which of them their box cuts.
+fn cut_texts(window: &slint::Window) -> (usize, Vec<String>) {
+    let inner = WindowInner::from_pub(window);
+    let adapter = inner.window_adapter();
+    let (mut shown, mut cut) = (0, Vec::new());
+    ItemRc::new_root(inner.component()).visit_descendants(|item| {
+        let (text, wrap) = if let Some(text) = item.downcast::<SimpleText>() {
+            let text = text.as_pin_ref();
+            (text.text().to_string(), RenderText::wrap(text))
+        } else if let Some(text) = item.downcast::<ComplexText>() {
+            let text = text.as_pin_ref();
+            (text.text().to_string(), RenderText::wrap(text))
+        } else {
+            return ControlFlow::<()>::Continue(());
+        };
+        if text.is_empty() || hidden(item) {
+            return ControlFlow::Continue(());
+        }
+        shown += 1;
+        let size = item.geometry().size;
+        let needs = |orientation, across: f32| {
+            item.borrow()
+                .as_ref()
+                .layout_info(orientation, across, &adapter, item)
+                .preferred
+        };
+        let (has, needed) = match wrap {
+            TextWrap::NoWrap => (size.width, needs(Orientation::Horizontal, -1.0)),
+            _ => (size.height, needs(Orientation::Vertical, size.width)),
+        };
+        if has + 0.5 < needed {
+            cut.push(format!("{text:?} has {has:.1}px of {needed:.1}px"));
+        }
+        ControlFlow::Continue(())
+    });
+    (shown, cut)
+}
+
+/// What confirms, what cancels, a card's description and a choice's values.
+const LABELS: [(&str, &str, &str, [&str; 2]); 4] = [
+    (
+        "Delete",
+        "Cancel",
+        "Applies to every account.",
+        ["Always", "Never"],
+    ),
+    (
+        "Änderungen endgültig verwerfen",
+        "Weiter bearbeiten",
+        "Legt fest, ob Bilder aus dem Internet geladen werden, wenn eine Nachricht geöffnet wird.",
+        ["Nur wenn ich es ausdrücklich erlaube", "Immer"],
+    ),
+    (
+        "Abandonner les modifications",
+        "Continuer la modification",
+        "Choisit ce qui se passe quand un message arrive pendant que l’application est fermée.",
+        ["Demander à chaque fois", "Ne jamais les télécharger"],
+    ),
+    (
+        "سلام سلام سلام سلام سلام",
+        "سلام سلام سلام",
+        "سلام سلام سلام سلام سلام سلام سلام سلام سلام سلام سلام سلام سلام سلام سلام سلام",
+        ["سلام سلام سلام سلام سلام سلام", "سلام"],
+    ),
+];
+
+macro_rules! shows_whole_labels {
+    ($look:ident) => {{
+        let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
+        slint::platform::set_platform(Box::new(Headless(window))).unwrap();
+        install_arabic();
+        let ui = $look::Labels::new().unwrap();
+        ui.show().unwrap();
+        ui.window().set_size(slint::PhysicalSize::new(760, 600));
+        for size in [12.0, 16.0] {
+            WindowInner::from_pub(ui.window())
+                .context()
+                .set_platform_default_font_size(Some(i_slint_core::lengths::LogicalLength::new(
+                    size,
+                )));
+            for (confirm, cancel, description, choices) in LABELS {
+                ui.set_confirm(confirm.into());
+                ui.set_cancel(cancel.into());
+                ui.set_description(description.into());
+                let choices = choices.map(Into::into).to_vec();
+                ui.set_choices(ModelRc::new(VecModel::from(choices)));
+                for asking in [false, true] {
+                    ui.set_asking(asking);
+                    slint::platform::update_timers_and_animations();
+                    let (shown, cut) = cut_texts(ui.window());
+                    assert!(shown >= 8, "only {shown} texts show");
+                    assert!(cut.is_empty(), "at {size}px, asking {asking}: {cut:#?}");
+                }
+            }
+        }
+    }};
+}
+
+#[test]
+fn default_look_shows_whole_labels() {
+    shows_whole_labels!(flectar);
+}
+
+#[test]
+fn windows_look_shows_whole_labels() {
+    shows_whole_labels!(windows);
+}
+
+#[test]
+fn apple_look_shows_whole_labels() {
+    shows_whole_labels!(apple);
+}
+
+#[test]
+fn material_look_shows_whole_labels() {
+    shows_whole_labels!(material);
+}

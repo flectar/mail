@@ -1,0 +1,28 @@
+// What a form's keyboard focus needs of the window (src/form_focus.rs). Slint
+// can't name the control that has the focus, or step back from one.
+export global FormFocus {
+    // A text field with the focus brings up a keyboard over the window, as on
+    // a phone or a tablet.
+    in property <bool> on-screen-keyboard;
+    // Moves the focus to the control before the one that has it, as Shift+Tab.
+    callback step-back();
+    // Ends a word an input method hasn't finished, and says whether there was
+    // one.
+    callback finish-word() -> bool;
+    // A question opens over the control that has the focus, and gives it back
+    // when it is called off. `place` is what the first one answered.
+    callback question-opened() -> int;
+    callback question-closed(place: int, give-back: bool);
+    // A form opens. The control that has the focus is the one that opened it,
+    // unless the form is over another.
+    callback form-opened();
+    // The form or question that opened has the focus now, so what is inside
+    // the part that has it belongs to it.
+    callback took-focus();
+    // The last form or question over a page closed. With `to-opener` it gives
+    // the focus back to the control that opened the form, as a question does
+    // by itself. Says whether a control on the page got it back.
+    callback page-returned(to-opener: bool) -> bool;
+    // Whether a control that shows has the focus.
+    callback page-has-focus() -> bool;
+}
