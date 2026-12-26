@@ -7,7 +7,11 @@ use slint::platform::{
     software_renderer::{MinimalSoftwareWindow, RepaintBufferType},
 };
 use slint::{ComponentHandle, ModelRc, VecModel};
-use std::{cell::Cell, rc::Rc, time::Duration};
+use std::{
+    cell::{Cell, RefCell},
+    rc::Rc,
+    time::Duration,
+};
 
 slint::slint! {
     #[edition = "1.19"]
@@ -17,6 +21,7 @@ slint::slint! {
     import { PullToRefresh } from "../ui/components/pull-to-refresh.slint";
     import { MailListPane } from "../ui/views/mail-list-pane.slint";
     import { MotionSettings } from "../ui/design-system.slint";
+    export { TouchFeedback } from "../ui/touch-feedback.slint";
 
     export component PullHarness inherits Window {
         width: 360px;
@@ -200,6 +205,37 @@ fn pulling_down_from_the_top_refreshes_and_waits_for_the_refresh() {
     ui.set_refreshing(false);
     screen.advance(16);
     assert!(!ui.get_shown(), "and leaves when it ends");
+}
+
+#[test]
+fn a_finger_feels_whether_letting_go_refreshes() {
+    let (screen, ui) = pull_harness();
+    let felt = Rc::new(RefCell::new(Vec::new()));
+    let feedback = ui.global::<TouchFeedback>();
+    let begun = felt.clone();
+    feedback.on_begun(move || begun.borrow_mut().push("begun"));
+    let armed = felt.clone();
+    feedback.on_armed(move |on| {
+        armed
+            .borrow_mut()
+            .push(if on { "armed" } else { "disarmed" })
+    });
+
+    screen.touch(100.0, TouchPhase::Started);
+    screen.advance(16);
+    for y in [120.0, 220.0, 300.0, 500.0, 200.0, 600.0] {
+        screen.touch(y, TouchPhase::Moved);
+        screen.advance(16);
+    }
+    assert_eq!(felt.take(), ["begun", "armed", "disarmed", "armed"]);
+    screen.touch(600.0, TouchPhase::Ended);
+    screen.advance(16);
+    assert_eq!(ui.get_refreshes(), 1);
+    ui.set_refreshing(false);
+    screen.advance(16);
+    screen.drag(100.0, 16, 100.0);
+    assert_eq!(felt.take(), ["begun"], "each pull starts anew");
+    assert_eq!(ui.get_refreshes(), 1);
 }
 
 #[test]

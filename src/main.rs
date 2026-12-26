@@ -214,6 +214,8 @@ mod text_links;
 mod text_size;
 mod theme;
 mod tile_rows;
+#[cfg(mobile)]
+mod touch_feedback;
 mod translation;
 mod tray;
 mod ui_dispatch;
@@ -2544,6 +2546,8 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
     window_chrome::appearance_changed(&app);
     #[cfg(mobile)]
     platform::watch_edge_swipes(&app);
+    #[cfg(mobile)]
+    touch_feedback::watch(&app);
     app_icon::apply(&app, startup_presentation.app_icon);
     app.set_app_version(app_version().into());
     #[cfg(desktop)]
