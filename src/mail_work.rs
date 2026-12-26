@@ -246,6 +246,8 @@ impl Operation {
             "archive" => Some("archive"),
             "trash" => Some("trash"),
             "spam" => Some("spam"),
+            // Back to the Inbox, from Spam or from Archive.
+            "not_spam" | "unarchive" => Some("move"),
             "mark_read" => Some("read"),
             "mark_unread" => Some("unread"),
             "star" => Some("star"),
@@ -953,7 +955,7 @@ fn load_from(
 fn opens(app: &AppWindow, state: &InboxState) -> Opens {
     if app.get_active_view() != "mail"
         || !mail_view_model::shows_message_beside_list(app)
-        // It opens one of its conversation's messages, not the last.
+        // It opens the message its tab had open.
         || state.restore_thread_message.is_some()
     {
         return Opens::Nothing;
@@ -986,8 +988,9 @@ async fn read_along(
 
 /// Whether the message a conversation opens at has a [`LONG_BODY`].
 pub(super) fn opens_long(conversation: &MailConversation) -> bool {
-    conversation.messages.last().is_some_and(|newest| {
-        let body = newest.html.as_ref().or(newest.text.as_ref());
+    let opens_on = conversation.messages.get(conversation.opening_index());
+    opens_on.is_some_and(|message| {
+        let body = message.html.as_ref().or(message.text.as_ref());
         body.is_some_and(|body| body.len() > LONG_BODY)
     })
 }
@@ -1082,6 +1085,9 @@ fn show_page(
         }
         now.new_list = true;
         let shown = now.rendered_id;
+        let anew = opens
+            .as_ref()
+            .is_some_and(|opens| mail_view_model::opens_anew(&now, &opens.0));
         if let Some(id) = now.pending_selection.take() {
             let found = now.messages.iter().any(|row| row.id == id);
             now.selected_id = found.then_some(id);
@@ -1093,7 +1099,7 @@ fn show_page(
         }
         drop(now);
         if let Some((row, conversation)) = opens.map(|opens| *opens)
-            && shown != Some(row.id)
+            && (shown != Some(row.id) || anew)
         {
             crate::body_prefetch::put(&row, conversation);
         }
@@ -1561,6 +1567,32 @@ mod tests {
             })
         );
 
+        // Back to the Inbox is a move too, from Spam, Archive or a folder.
+        let to_inbox = collect_results(
+            1,
+            [
+                MailDropDestination::Action("not_spam"),
+                MailDropDestination::Action("unarchive"),
+                MailDropDestination::Folder { id: 9, from: None },
+            ]
+            .into_iter()
+            .zip(1..)
+            .map(|(destination, id)| (0, MailTarget::Thread(id), Operation::Drop(destination)))
+            .collect(),
+            queued,
+        )
+        .await;
+        assert_eq!(to_inbox.action_ids, vec![1, 2, 3]);
+        assert_eq!(
+            to_inbox.undoable,
+            Some(UndoableBatch {
+                kind: "move",
+                conversations: true,
+                count: 3,
+                partly: false,
+            })
+        );
+
         // Mixed, or past Undo's reach: no notice.
         let mixed = collect_results(
             1,
@@ -1964,7 +1996,15 @@ mod tests {
             (message, note.key, notice.get_action())
         };
         let moved = "Rule applied to {} messages.";
-        crate::undo::ruled(&app, 2, vec![20, 21]);
+        let ruled = |changed, action_ids| {
+            let run = flectar_mail_core::rules::RuleRun {
+                action_ids,
+                changed,
+                ..Default::default()
+            };
+            crate::undo::ruled(&app, run);
+        };
+        ruled(2, vec![20, 21]);
         fail(21, "no\u{202e}\r\n21");
         assert_eq!(state(), (moved.into(), failure.into(), "undo".into()));
         assert_eq!(notice.get_note_message().argument, "no  21");
@@ -1973,14 +2013,14 @@ mod tests {
         notice.invoke_dismiss();
         // Also when the refusal came first.
         fail(31, "no 31");
-        crate::undo::ruled(&app, 2, vec![30, 31]);
+        ruled(2, vec![30, 31]);
         assert_eq!(state(), (moved.into(), failure.into(), "undo".into()));
         notice.invoke_dismiss();
         assert!(!notice.get_shown());
 
         // A notice of something else, and its Undo, stays. The failure shows
         // once it is gone.
-        crate::undo::ruled(&app, 1, vec![40]);
+        ruled(1, vec![40]);
         fail(50, "no 50");
         assert_eq!(state(), (moved.into(), "".into(), "undo".into()));
         notice.invoke_dismiss();

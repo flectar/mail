@@ -14,6 +14,15 @@ pub(super) fn limits(rights: RowRights) -> MailLimits {
         no_moving: !rights.remove,
         no_marking: !rights.mark_read,
         no_starring: !rights.set_keywords,
+        deletes_for_good: false,
+    }
+}
+
+/// What the windows leave out for a row, and what Delete does to it.
+pub(super) fn of(row: &MailMessage) -> MailLimits {
+    MailLimits {
+        deletes_for_good: row.deletes_for_good(),
+        ..limits(row.rights)
     }
 }
 
@@ -44,13 +53,13 @@ pub(super) fn any_of(mut mail: impl Iterator<Item = RowRights>) -> RowRights {
 /// of it allows.
 pub(super) fn show_checked(app: &AppWindow, state: &InboxState) {
     app.global::<MailLimitsUi>()
-        .set_checked(limits(state.selected_rights()));
+        .set_checked(state.selected_limits());
 }
 
 /// Leave out of a reader's window what the conversation it shows doesn't
 /// allow.
 pub(super) fn show_selected(reader: &ReaderRef, selected: Option<&MailMessage>) {
-    let limits = selected.map_or_else(MailLimits::default, |message| limits(message.rights));
+    let limits = selected.map_or_else(MailLimits::default, of);
     reader.global::<MailLimitsUi>().set_selected(limits);
 }
 
@@ -69,8 +78,8 @@ pub(super) fn emptied(mailboxes: &[MailboxEntry]) -> Vec<i64> {
         .collect()
 }
 
-/// Tell the main window whether the list shows Trash, where deleting is for
-/// good, and whether that Trash keeps its mail.
+/// Tell the main window whether the list shows Trash, which can be emptied
+/// there, and whether that Trash keeps its mail.
 pub(super) fn show_trash(app: &AppWindow, state: &InboxState) {
     app.set_trash_view(crate::mail_view_model::is_trash_scope(state.scope));
     app.global::<MailLimitsUi>()

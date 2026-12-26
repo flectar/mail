@@ -1,6 +1,9 @@
 //! Thin HTTP layer for WebDAV verbs. The `Transport` trait is the seam that
 //! makes discovery/sync/push unit-testable against canned responses.
 
+use std::sync::{Mutex, PoisonError};
+use std::time::Duration;
+
 use crate::error::{CoreError, Result};
 use crate::http_body;
 use crate::net::proxy::Owner;
@@ -96,6 +99,11 @@ pub trait Transport: Send + Sync {
             "calendar href changed origin; refusing to forward credentials".into(),
         ))
     }
+
+    /// How long the last answer asked to wait (RFC 9110 §10.2.3).
+    fn named_wait(&self) -> Option<Duration> {
+        None
+    }
 }
 
 pub struct HttpTransport {
@@ -103,6 +111,7 @@ pub struct HttpTransport {
     auth: DavAuth,
     /// Boxed, as it is several times the size of the others.
     origins: Box<Origins>,
+    named_wait: Mutex<Option<Duration>>,
 }
 
 impl HttpTransport {
@@ -134,6 +143,7 @@ impl HttpTransport {
             client,
             auth,
             origins: Box::new(Origins::new(base_url)),
+            named_wait: Mutex::default(),
         })
     }
 
@@ -165,6 +175,13 @@ impl Transport for HttpTransport {
         Err(CoreError::CalDav(
             "calendar href changed origin; refusing to forward credentials".into(),
         ))
+    }
+
+    fn named_wait(&self) -> Option<Duration> {
+        *self
+            .named_wait
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
     }
 
     async fn request(
@@ -211,6 +228,10 @@ impl Transport for HttpTransport {
                 CoreError::CalDav(format!("request: {}", e.without_url()))
             }
         })?;
+        *self
+            .named_wait
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = crate::net::retry_after::of(resp.headers());
         let status = resp.status().as_u16();
         if status == 401 {
             return Err(CoreError::NeedsReauth);

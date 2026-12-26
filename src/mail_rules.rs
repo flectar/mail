@@ -407,15 +407,19 @@ impl Controller {
         let Some(core) = self.core() else {
             return;
         };
-        let count = ui.get_run_count();
         ui.set_busy(true);
         self.spawn(
             async move { core.run_mail_rule(rule).await },
             move |app, result| {
                 let ui = app.global::<MailRules>();
                 ui.set_busy(false);
+                // Nothing could be done to any of the mail.
+                let result = result.and_then(|run| match &run.failure {
+                    Some(error) if run.changed == 0 && run.refused == 0 => Err(error.to_string()),
+                    _ => Ok(run),
+                });
                 match result {
-                    Ok(action_ids) => crate::undo::ruled(&app, count, action_ids),
+                    Ok(run) => crate::undo::ruled(&app, run),
                     Err(error) => ui.set_error(translated(
                         &app,
                         &UiMessage::detail("Could not run the rule: {}", error),

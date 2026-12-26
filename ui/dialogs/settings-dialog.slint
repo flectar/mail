@@ -16,6 +16,7 @@ import { AppIcon } from "../app-icon.slint";
 import { DefaultEmailApp } from "../default-email-app.slint";
 import { SystemNotifications } from "../system-notifications.slint";
 import { Updates } from "../updates.slint";
+import { Diagnostics } from "../diagnostics.slint";
 import { AgentAccess } from "../agent-access.slint";
 import { AgentAccessPage } from "../components/agent-access-page.slint";
 import { AppIconPicker } from "../components/app-icon-picker.slint";
@@ -38,6 +39,7 @@ import { ConfirmationDialog } from "../components/confirmation-dialog.slint";
 import { IconButton, LineEdit, RadioButton, Switch } from "../components/controls.slint";
 import { CopyableDiagnostic } from "../components/copyable-diagnostic.slint";
 import { AccountDiscovery, AccountDiscoveryNotice, DavLookup, DavLookupNotice } from "../account-discovery.slint";
+import { NewSenderName, NewSenderNameField } from "../new-sender-name.slint";
 import { FittingTitle } from "../components/fitting-title.slint";
 import { FocusVisibleScope } from "../components/focus-visible-scope.slint";
 import { GmailProviderButton, MailProviders, OtherProviderButton, OutlookProviderButton } from "../components/provider-button.slint";
@@ -77,6 +79,7 @@ import { Badge } from "../components/badge.slint";
 import { EventReminderSettings } from "../components/event-reminder-settings.slint";
 import { InputShield } from "../components/input-shield.slint";
 import { EventReminders } from "../event-reminders.slint";
+import { FormCard } from "../components/form-card.slint";
 import { CardSurface, DialogSurface, Icons } from "../look.slint";
 import { FormAnswers, SettingsSwitch, ThreeAnswers } from "../look-parts.slint";
 import { ExchangeSetup } from "../exchange-setup.slint";
@@ -1356,6 +1359,7 @@ export component SettingsDialog inherits Rectangle {
             : section == "Services"
             ? @tr("services flectar base account sign in subscription paid sync devices business email custom domain mailbox")
             : @tr("about version credits contributors license flectar") + " " + @tr("Privacy policy")
+                + (Diagnostics.offered ? " " + @tr("Copy diagnostics") : "")
                 + (root.privacy-consent-withdrawable ? " " + @tr("Withdraw consent…") : "")
                 + (Updates.offered ? " " + @tr("updates new version release download check") : "");
         return root.settings-search-matches(terms, root.settings-search-query);
@@ -1567,6 +1571,7 @@ export component SettingsDialog inherits Rectangle {
         }
         if root.edits-password(account) {
             root.account_email = account.email;
+            NewSenderName.clear();
             root.account_username = account.username;
             root.account_protocol = account.mail_protocol;
             root.jmap_url = account.jmap_url;
@@ -1647,6 +1652,7 @@ export component SettingsDialog inherits Rectangle {
         root.account_editing = false;
         root.keeps_account_password = false;
         root.account_email = "";
+        NewSenderName.start();
         AccountDiscovery.state = "";
         AccountDiscovery.confirmed = false;
         root.account_username = "";
@@ -5294,7 +5300,9 @@ export component SettingsDialog inherits Rectangle {
                             Text { height: max(root.compact ? 34px : 17px, self.preferred-height); text: @tr("Flectar Mail, its makers, and its community."); color: root.secondary-text; font-size: TypeScale.secondary; vertical-alignment: center; wrap: word-wrap; }
 
                             CardSurface {
-                                height: about-version.y + about-version.height + (root.compact ? 31px : 18px);
+                                height: Diagnostics.offered
+                                    ? about-copy.y + about-copy.height + 20px
+                                    : about-version.y + about-version.height + (root.compact ? 31px : 18px);
                                 fill: root.surface;
                                 border-radius: LayoutMetrics.container-radius;
                                 edge: root.border-subtle;
@@ -5343,6 +5351,28 @@ export component SettingsDialog inherits Rectangle {
                                     font-size: TypeScale.caption;
                                     horizontal-alignment: center;
                                     vertical-alignment: center;
+                                }
+                                about-copy := Button {
+                                    property <bool> copied;
+                                    x: (parent.width - self.width) / 2;
+                                    y: about-version.y + about-version.height + 14px;
+                                    width: max(112px, self.content-width);
+                                    height: root.compact ? LayoutMetrics.medium-control-height : LayoutMetrics.small-control-height;
+                                    visible: Diagnostics.offered;
+                                    text: self.copied ? @tr("Copied") : @tr("Copy diagnostics");
+                                    clicked => {
+                                        about-diagnostics.text = Diagnostics.text();
+                                        about-diagnostics.select-all();
+                                        about-diagnostics.copy();
+                                        self.copied = true;
+                                    }
+                                }
+                                // Slint's native text input is the clipboard's bridge.
+                                about-diagnostics := TextInput {
+                                    x: -10000px; y: -10000px; width: 1px; height: 1px;
+                                    visible: false; enabled: false; read-only: true;
+                                    single-line: false;
+                                    accessible-role: none;
                                 }
                             }
 
@@ -5650,14 +5680,16 @@ export component SettingsDialog inherits Rectangle {
 
             InputShield { clicked => { root.close-caldav-settings(); } }
 
-            caldav-panel := DialogSurface {
+            caldav-panel := FormCard {
                 x: (parent.width - self.width) / 2;
                 y: (parent.height - self.height) / 2;
                 width: min(520px, parent.width - 24px);
                 // As tall as the form; a wrapped error or the Android
                 // keyboard makes the fields scroll instead.
-                height: min(caldav-column.preferred-height, parent.height - 24px);
-                foot: caldav-answers.foot;
+                height: min(self.form-height, parent.height - 24px);
+                form-height: caldav-column.preferred-height;
+                least-height: caldav-column.min-height;
+                form-foot: caldav-answers.foot;
                 edge: root.border-subtle;
 
                 caldav-focus := FocusScope {
@@ -5703,7 +5735,8 @@ export component SettingsDialog inherits Rectangle {
                         // shrinks the window or a connection error wraps.
                         caldav-scroll := ScrollView {
                             vertical-stretch: 1;
-                            min-height: 0px;
+                            // Room for a field with its name.
+                            min-height: 72px;
                             preferred-height: caldav-fields.preferred-height;
                             content-width: self.visible-width;
                             horizontal-scrollbar-policy: always-off;
@@ -5794,14 +5827,16 @@ export component SettingsDialog inherits Rectangle {
 
             InputShield { clicked => { root.close-carddav-settings(); } }
 
-            carddav-panel := DialogSurface {
+            carddav-panel := FormCard {
                 x: (parent.width - self.width) / 2;
                 y: (parent.height - self.height) / 2;
                 width: min(520px, parent.width - 24px);
                 // As tall as the form; a wrapped error or the Android
                 // keyboard makes the fields scroll instead.
-                height: min(carddav-column.preferred-height, parent.height - 24px);
-                foot: carddav-answers.foot;
+                height: min(self.form-height, parent.height - 24px);
+                form-height: carddav-column.preferred-height;
+                least-height: carddav-column.min-height;
+                form-foot: carddav-answers.foot;
                 edge: root.border-subtle;
 
                 // Catches clicks on the card so they don't close it.
@@ -5850,7 +5885,8 @@ export component SettingsDialog inherits Rectangle {
                         // shrinks the window or a connection error wraps.
                         carddav-scroll := ScrollView {
                             vertical-stretch: 1;
-                            min-height: 0px;
+                            // Room for a field with its name.
+                            min-height: 72px;
                             preferred-height: carddav-fields.preferred-height;
                             content-width: self.visible-width;
                             horizontal-scrollbar-policy: always-off;
@@ -5939,14 +5975,16 @@ export component SettingsDialog inherits Rectangle {
 
             InputShield { clicked => { root.account_form_open = false; } }
 
-            account-panel := DialogSurface {
+            account-panel := FormCard {
                 x: (parent.width - self.width) / 2;
                 y: (parent.height - self.height) / 2;
                 width: min(640px, parent.width - 24px);
                 // As tall as the form, up to a height from which its fields
                 // scroll.
-                height: min(root.compact || root.account_has_servers ? 520px : 480px, account-content.preferred-height, parent.height - 24px);
-                foot: self.buttons-stacked ? 0px : DialogMetrics.form-foot + (root.compact ? LayoutMetrics.touch-target - LayoutMetrics.medium-control-height : 0px);
+                height: min(max(root.compact || root.account_has_servers ? 520px : 480px, self.least-height), self.form-height, parent.height - 24px);
+                form-height: account-content.preferred-height;
+                least-height: account-content.min-height;
+                form-foot: self.buttons-stacked ? 0px : DialogMetrics.form-foot + (root.compact ? LayoutMetrics.touch-target - LayoutMetrics.medium-control-height : 0px);
                 edge: root.border-subtle;
                 // Phone-width dialogs stack the buttons when a label does not
                 // fit in half the row.
@@ -6003,6 +6041,8 @@ export component SettingsDialog inherits Rectangle {
                                 self.content-y = 0px;
                             }
                             vertical-stretch: 1;
+                            // Room for a field with its name.
+                            min-height: 72px;
                             preferred-height: account-fields.preferred-height;
                             content-width: self.visible-width;
                             mouse-drag-pan-enabled: root.compact;
@@ -6058,6 +6098,15 @@ export component SettingsDialog inherits Rectangle {
                                     Button { row: parent.two-rows ? 1 : 0; col: parent.two-rows ? 0 : root.account_editing ? 1 : 2; horizontal-stretch: 1; height: parent.button-height; text: @tr("JMAP"); enabled: !root.account_setup_in_progress; primary: root.account_protocol == "jmap"; clicked => { root.choose-protocol("jmap"); } }
                                     // The longest label, kept whole in one row.
                                     if root.account_offers_exchange : Button { row: parent.two-rows ? 1 : 0; col: parent.two-rows ? 1 : 3; horizontal-stretch: 1; min-width: parent.two-rows ? 64px : max(64px, self.content-width); height: parent.button-height; text: @tr("Exchange"); enabled: !root.account_setup_in_progress; primary: root.account_protocol == "exchange"; clicked => { root.choose-protocol("exchange"); } }
+                                }
+                                if !root.account_editing && root.account_has_servers && root.account_sends_mail : NewSenderNameField {
+                                    enabled: !root.account_setup_in_progress;
+                                    height: self.preferred-height;
+                                    label-color: root.secondary-text;
+                                    refused => {
+                                        account-scroll.content-y = clamp(account-scroll.content-y - self.absolute-position.y + account-scroll.absolute-position.y + 12px,
+                                            min(0px, account-scroll.visible-height - account-scroll.content-height), 0px);
+                                    }
                                 }
                                 if root.account_protocol == "jmap" : FormField { enabled: !root.account_setup_in_progress;
                                     height: self.preferred-height;

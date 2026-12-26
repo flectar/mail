@@ -546,8 +546,10 @@ async fn reminder_action(
         200..=299 => Ok(true),
         400..=499 => {
             tracing::info!(
-                "graph {action} turned down ({status}): {}",
-                response_excerpt(&text)
+                operation = action,
+                status,
+                reply = %response_excerpt(&text),
+                "graph turned a change down"
             );
             Ok(false)
         }

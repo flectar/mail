@@ -667,8 +667,11 @@ fn profile_accounts<'a>(
 }
 
 /// Work the app must do after the transaction that applied records.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum FollowUp {
+    /// Another device changed the user name or a server of the account: what
+    /// it is sending can't go on there. Comes before its restart.
+    EndSends(i64),
     /// Another device changed how the account connects.
     RestartAccount(i64),
 }
@@ -1097,14 +1100,15 @@ fn apply_account(
                 return Ok(Outcome::Ignored);
             }
             let settings_json = merged_account_settings(&current.settings, &config.settings);
-            let reconnect = current.auth_kind != config.auth_kind
-                || current.username != config.username
+            let elsewhere = current.username != config.username
                 || current.jmap_url != config.jmap_url
                 || current.ews_url != config.ews_url
                 || current.incoming_host != config.incoming_host
                 || current.incoming_port != config.incoming_port
                 || current.smtp_host != config.smtp_host
-                || current.smtp_port != config.smtp_port
+                || current.smtp_port != config.smtp_port;
+            let reconnect = elsewhere
+                || current.auth_kind != config.auth_kind
                 || current.settings.connection != config.settings.connection;
             conn.execute(
                 "UPDATE accounts SET display_name = ?1, username = ?2, jmap_url = ?3,
@@ -1126,6 +1130,9 @@ fn apply_account(
                     config.auth_kind
                 ],
             )?;
+            if elsewhere {
+                applied.follow_ups.push(FollowUp::EndSends(local_id));
+            }
             if reconnect {
                 applied.follow_ups.push(FollowUp::RestartAccount(local_id));
             }
@@ -3428,6 +3435,50 @@ mod tests {
         )
         .unwrap();
         id
+    }
+
+    /// What an account is sending ends when another device changed its user
+    /// name or a server, before the account starts over there. A change of the
+    /// connection alone reaches the same server, where it goes on (#1443).
+    #[test]
+    fn an_account_moved_to_another_server_ends_its_sends_first() {
+        let sync_id = "e6".repeat(16);
+        let id = sync_id_bytes(&sync_id).unwrap();
+        let other_security = json!(crate::models::ConnectionSecurity::Starttls);
+        for (field, value, ends) in [
+            ("username", json!("other"), true),
+            ("smtpHost", json!("smtp.elsewhere.example"), true),
+            ("incomingHost", json!("imap.elsewhere.example"), true),
+            ("smtpSecurity", other_security, false),
+        ] {
+            let conn = testutil::conn();
+            let here = account(&conn, "ana@example.com", &sync_id);
+            let config = repo::accounts::get_config(&conn, here).unwrap().unwrap();
+            let before = account_body(&config, &Settings::default(), 0).unwrap();
+            let mut after = before.clone();
+            let changed = if ends {
+                &mut after[field]
+            } else {
+                &mut after["settings"]["connection"][field]
+            };
+            assert!(!changed.is_null() && *changed != value, "{field}");
+            *changed = value;
+            let applied = apply_incoming(
+                &conn,
+                id,
+                Incoming {
+                    previous: Some(entry(ACCOUNT, before)),
+                    next: Some(entry(ACCOUNT, after)),
+                },
+            );
+            let restarts = FollowUp::RestartAccount(here);
+            let expected = if ends {
+                vec![FollowUp::EndSends(here), restarts]
+            } else {
+                vec![restarts]
+            };
+            assert_eq!(applied.follow_ups, expected, "{field}");
+        }
     }
 
     #[test]

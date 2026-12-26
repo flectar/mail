@@ -34,12 +34,14 @@ export { AndroidSigning } from "android-signing.slint";
 export { DefaultEmailApp } from "default-email-app.slint";
 export { SystemNotifications } from "system-notifications.slint";
 export { Updates } from "updates.slint";
+export { Diagnostics } from "diagnostics.slint";
 export { MenuCommands, Shortcut, ShortcutCheck, Shortcuts } from "shortcuts.slint";
 import { Shortcuts } from "shortcuts.slint";
 export { AgentAccess, AgentAccount, AgentActivityEntry, AgentFolder } from "agent-access.slint";
 export { Notice } from "notice.slint";
 export { Unsubscribe } from "unsubscribe.slint";
 export { AccountDiscovery, DavLookup } from "account-discovery.slint";
+export { NewSenderName } from "new-sender-name.slint";
 export { BlockSender } from "block-sender.slint";
 export { RemoteImages, RemoteImageEntry } from "remote-images.slint";
 import { ContactEditor, ContactExit, ContactNameForm } from "contact-editor.slint";
@@ -743,6 +745,8 @@ export global I18n {
         if (key == "Copied the message source") { return @tr("Copied the message source"); }
         if (key == "Could not read the message source: {}") { return @tr("Could not read the message source: {}", argument); }
         if (key == "Could not save the message: {}") { return @tr("Could not save the message: {}", argument); }
+        // A sender name past what the app saves, under its field (#1520).
+        if (key == "This name is too long. Use up to {} characters.") { return @tr("This name is too long. Use up to {} characters.", argument); }
         // Automatic Cc and Bcc (#252).
         if (key == "Copies saved.") { return @tr("Copies saved."); }
         if (key == "Could not save the copies: {}") { return @tr("Could not save the copies: {}", argument); }
@@ -1061,6 +1065,9 @@ export global I18n {
         if (key == "Choose a message first.") { return @tr("Choose a message first."); }
         if (key == "Only drafts can be reopened for editing.") { return @tr("Only drafts can be reopened for editing."); }
         if (key == "Could not open draft: {}") { return @tr("Could not open draft: {}", argument); }
+        if (key == "This message couldn't be downloaded.") { return @tr("This message couldn't be downloaded."); }
+        if (key == "This message couldn't be downloaded. Check the connection and try again.") { return @tr("This message couldn't be downloaded. Check the connection and try again."); }
+        if (key == "Sign in again on this device to keep getting mail.") { return @tr("Sign in again on this device to keep getting mail."); }
         if (key == "Could not discard the draft: {}") { return @tr("Could not discard the draft: {}", argument); }
         if (key == "Could not open draft: invalid account identifier") { return @tr("Could not open draft: invalid account identifier"); }
         if (key == "Connected account") { return @tr("Connected account"); }
@@ -2167,6 +2174,9 @@ export component AppWindow inherits Window {
     // This content-driven breakpoint is the smallest width that can hold the
     // rail, folders, message list, and a useful reading pane simultaneously.
     out property <bool> compact-layout: root.width - root.safe-area-insets.left - root.safe-area-insets.right < 980px;
+    // A narrow window's composer covers it, so no notice shows then.
+    private property <bool> notice-covered: root.compact-layout && ComposerUi.open;
+    changed notice-covered => { Notice.covered = root.notice-covered; }
     // In the integrated frame the window controls sit over the top corners
     // and toolbars reserve room for them, so content keeps the full window.
     // Desktop windows with accounts show a top bar above the product rail,
@@ -2191,7 +2201,7 @@ export component AppWindow inherits Window {
     // above the on-screen keyboard while it's open.
     private property <length> content-height: root.height - root.content-y - root.keyboard-inset;
     private property <length> end-inset: root.safe-area-insets.bottom;
-    changed end-inset => { root.sync-window-chrome(); }
+    changed safe-area-insets => { root.sync-window-chrome(); }
     // A keyboard that floats over a tablet's page takes no room from it, as
     // UIKit's layout guide for the keyboard has it. iOS moves the keyboard's
     // place as it opens and closes, and Android changes its height.
@@ -2199,13 +2209,14 @@ export component AppWindow inherits Window {
         : Platform.os == OperatingSystemType.ios ? root.height - root.virtual-keyboard-position.y
         : root.virtual-keyboard-size.height;
     // What it takes from a page. A field without any room to show loses the
-    // cursor, so a row, a line of text and a bar stay on a small phone held
-    // sideways. With a hardware keyboard attached, Android's own on-screen
-    // keyboard can report the whole window as its place while it shows
-    // nothing. Then the page stays as it is.
+    // cursor, so a field and a bar stay on a small phone held sideways, and a
+    // message can do with less. With a hardware keyboard attached, Android's
+    // own on-screen keyboard can report the whole window as its place while it
+    // shows nothing. Then the page stays as it is.
     private property <length> keyboard-inset: max(root.end-inset,
         root.keyboard-height > root.height - root.content-y - 44px ? 0px
-        : min(root.keyboard-height, root.height - root.content-y - 144px));
+        : min(root.keyboard-height, root.height - root.content-y - (root.message-alone ? 88px : 144px)));
+    private property <bool> message-alone: root.compact-layout && ComposerUi.open && !root.dialog-open;
     changed keyboard-inset => { root.sync-window-chrome(); }
     // The questions placed over the content area, and the pickers and forms.
     private property <bool> asking: BlockSender.stage == "confirm"
@@ -2706,6 +2717,10 @@ export component AppWindow inherits Window {
         WindowChrome.top-bar = root.top-bar;
         WindowChrome.end-inset = root.end-inset;
         WindowChrome.keyboard-inset = root.keyboard-inset;
+        PopupMenuSpace.covered-top = root.safe-area-insets.top;
+        PopupMenuSpace.covered-bottom = root.end-inset;
+        PopupMenuSpace.covered-left = root.safe-area-insets.left;
+        PopupMenuSpace.covered-right = root.safe-area-insets.right;
         AppTheme.top-bar = root.top-bar;
         TabsUi.enabled = root.tabs-on;
         TabsUi.compact = root.compact-layout;
@@ -3652,7 +3667,7 @@ export component AppWindow inherits Window {
 
         // A message on its way out, with a way to take it back. A phone's
         // composer covers the window, so it waits for that to close.
-        if Notice.shown && !(root.compact-layout && ComposerUi.open) : NoticeToast {
+        if Notice.shown && !root.notice-covered : NoticeToast {
             // While a view's dialog is open, the notice centers on the
             // dialog's area, so the window backdrop never cuts across it.
             private property <bool> over-view-dialog: root.view-dialog.open && !root.window-dialog-open;

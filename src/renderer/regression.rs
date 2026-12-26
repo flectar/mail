@@ -759,7 +759,7 @@ fn scroll_steps_prioritize_visible_tiles_and_discard_obsolete_work() {
     r.render_cpu_if_needed(520, 900, 1.0).unwrap();
     let layouts = r.layout_count;
     let step = |r: &mut GpuEmailRenderer| {
-        r.render_cpu(520, 900, 1.0, PaintExtent::ScrollStep)
+        r.render_cpu(520.0, 900.0, 1.0, PaintExtent::ScrollStep)
             .unwrap();
         r.tiles.keys().copied().collect::<Vec<_>>()
     };
@@ -819,7 +819,7 @@ fn a_step_paints_all_that_showed_before() {
     r.set_visible_region(0.0, 9000.0);
     r.render_cpu_if_needed(520, 900, 1.0).unwrap();
     r.set_zoom(1.1);
-    r.render_cpu(520, 900, 1.0, PaintExtent::ScrollStep)
+    r.render_cpu(520.0, 900.0, 1.0, PaintExtent::ScrollStep)
         .unwrap()
         .expect("the message is painted at its new zoom");
     assert!(!r.needs_repaint());
@@ -864,11 +864,11 @@ fn fitting_a_message_keeps_what_shows() {
     let mut r = renderer(&wide);
     r.set_auto_fit(true);
     // The narrowest takes more than zooming out does.
-    for width in [520, 780, 400, 600] {
-        r.render_scaled_to_width(700.0, width, 500, 1.0)
+    for width in [520.0, 780.0, 400.0, 600.0] {
+        r.render_scaled_to_width(700.0, width, 500.0, 1.0)
             .unwrap()
             .expect("the quote is painted for its new width");
-        shows(&r, width as f32);
+        shows(&r, width);
     }
 }
 
@@ -895,14 +895,14 @@ fn the_view_is_painted_before_the_tiles_around_it() {
     let mut r = renderer(&long_message());
     let tiles = |r: &GpuEmailRenderer| r.tiles.keys().copied().collect::<Vec<_>>();
     r.set_visible_region(1000.0, 500.0);
-    r.render_cpu(520, 900, 1.0, PaintExtent::InView)
+    r.render_cpu(520.0, 900.0, 1.0, PaintExtent::InView)
         .unwrap()
         .expect("the message is painted");
     assert_eq!(tiles(&r), [3, 4, 5]);
     assert!(r.needs_margin() && !r.needs_repaint());
     // Asked again, there is nothing to paint in view.
     assert!(
-        r.render_cpu(520, 900, 1.0, PaintExtent::InView)
+        r.render_cpu(520.0, 900.0, 1.0, PaintExtent::InView)
             .unwrap()
             .is_none()
     );
@@ -920,7 +920,8 @@ fn only_the_part_of_the_pane_the_body_covers_is_painted() {
     let mut r = renderer(&long_message());
     let mut tiles = |top: f32, height: f32| {
         r.set_visible_region(top, height);
-        r.render_cpu(520, 900, 1.0, PaintExtent::InView).unwrap();
+        r.render_cpu(520.0, 900.0, 1.0, PaintExtent::InView)
+            .unwrap();
         r.tiles.keys().copied().collect::<Vec<_>>()
     };
     assert_eq!(tiles(-300.0, 700.0), [0, 1]);
@@ -2269,6 +2270,40 @@ fn a_message_zoomed_out_to_the_reader_follows_a_change_of_height() {
     }
 }
 
+/// A message is painted with the pixels it shows with, whatever the zoom: one
+/// more would be squeezed out of it, with rows of the text (#1350).
+#[test]
+fn a_zoomed_message_is_painted_at_the_size_it_shows_at() {
+    let html = "<body style='margin:0'><p style='height:900px'>A message that wraps</p></body>";
+    for scale in [1.0, 1.25, 1.5, 2.0] {
+        // A pane's width is whole in the screen's pixels, not in logical ones.
+        for screen_width in [593.0, 741.0, 890.0, 1003.0] {
+            let width: f32 = screen_width / scale;
+            for percent in [90, 100, 110, 120, 150, 200] {
+                let case = format!("{screen_width} pixels at scale {scale}, zoom {percent}%");
+                let mut r = renderer(html);
+                r.set_zoom(percent as f32 / 100.0);
+                r.set_visible_region(0.0, 445.0);
+                let frame = r
+                    .render_cpu(width, 445.3, scale, PaintExtent::Everything)
+                    .unwrap()
+                    .expect("the message is painted");
+                assert_eq!(frame.width, screen_width as u32, "{case}");
+                assert!((r.layout_width - width).abs() < 0.01, "{case}");
+                assert!(frame.tiles.len() > 1, "{case}");
+                for tile in &frame.tiles {
+                    let shown = tile.height * r.layout_width * scale;
+                    let painted = tile.image.size().height as f32;
+                    assert!(
+                        (shown - painted).abs() < 0.05,
+                        "{case}: {shown} of {painted}"
+                    );
+                }
+            }
+        }
+    }
+}
+
 /// A message shows with the layout it was prepared with. Only one that is
 /// wider than the reader is laid out a second time, zoomed out to it.
 #[test]
@@ -2282,7 +2317,7 @@ fn opening_a_message_lays_it_out_once() {
         // The message before one doesn't pass its zoom on.
         for (html, layouts) in [(narrow, 1), (wide, 2), (narrow, 1)] {
             let before = r.layout_count;
-            r.prepare_for(593, 445, scale);
+            r.prepare_for(593.0, 445.0, scale);
             let email = r.prepare_email_html(html, false).unwrap();
             r.set_email(email);
             r.set_visible_region(0.0, 445.0);

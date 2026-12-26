@@ -233,10 +233,17 @@ impl BundledSpelling {
         let _setup = self.setup.lock().unwrap_or_else(PoisonError::into_inner);
         for dictionary in unindexed {
             // Another message may have indexed it while this one waited.
-            if self.speller.cache().is_built(dictionary) {
+            if self.speller.is_indexed(dictionary) {
                 continue;
             }
-            match self.speller.cache().build(dictionary) {
+            let indexed = self.speller.cache().build(dictionary).and_then(|()| {
+                if self.speller.is_indexed(dictionary) {
+                    Ok(())
+                } else {
+                    Err(io::Error::other("the new index doesn't open"))
+                }
+            });
+            match indexed {
                 Ok(()) => {
                     self.failed
                         .lock()
@@ -460,6 +467,23 @@ mod tests {
 
         assert_eq!(misspelled(&checker, "saluton kato", "eo"), ["kato"]);
         assert!(root.path().join("cache/bundled/stamp").is_file());
+    }
+
+    #[test]
+    fn an_index_that_does_not_open_is_made_again() {
+        let root = tempfile::tempdir().unwrap();
+        let checker = start(root.path(), SMALL, "1");
+        assert_eq!(misspelled(&checker, "saluton kato", "eo"), ["kato"]);
+        let mut indexes = 0;
+        for (path, _) in listing(&root.path().join("cache")) {
+            if path.extension().is_some_and(|extension| extension == "idx") {
+                fs::remove_file(&path).unwrap();
+                fs::write(&path, b"another format").unwrap();
+                indexes += 1;
+            }
+        }
+        assert_eq!(indexes, 1);
+        assert_eq!(misspelled(&checker, "saluton kato", "eo"), ["kato"]);
     }
 
     #[test]

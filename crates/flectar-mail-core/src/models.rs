@@ -2252,6 +2252,7 @@ pub struct ThreadSummary {
     /// How many files the thread holds.
     pub attachment_total: i64,
     pub rights: RowRights,
+    pub in_trash: InTrash,
 }
 
 /// What the user may do with the mail of a list row, as the folders it is in
@@ -2292,6 +2293,19 @@ impl Default for RowRights {
     }
 }
 
+/// How much of a list row's mail is in Trash. A conversation can have some of
+/// its messages there and the others elsewhere, and so can a JMAP message,
+/// which can be in several folders.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum InTrash {
+    #[default]
+    None,
+    Part,
+    /// Moving it to Trash would change nothing.
+    All,
+}
+
 /// Whether mail lists show conversations or each message on its own, like
 /// JMAP's `Email/query` with and without `collapseThreads`.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -2312,12 +2326,14 @@ pub struct MessageSummary {
     pub account_id: i64,
     /// `None` for local mail, which has no address.
     pub account_email: Option<String>,
-    /// Verified addresses owned by this account, including send-as aliases.
-    pub account_addresses: Vec<String>,
     pub subject: String,
     pub snippet: String,
     pub from: Address,
     pub to: Vec<Address>,
+    /// Whom a message the account sent went to, or a draft is for: its To,
+    /// else its Cc, else its Bcc, without the account's own addresses. Empty
+    /// for mail from someone else and for mail to oneself.
+    pub sent_to: Vec<Address>,
     pub date: i64,
     pub is_read: bool,
     pub is_starred: bool,
@@ -2340,6 +2356,7 @@ pub struct MessageSummary {
     pub first_attachment: Option<AttachmentMeta>,
     pub attachment_total: i64,
     pub rights: RowRights,
+    pub in_trash: InTrash,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
