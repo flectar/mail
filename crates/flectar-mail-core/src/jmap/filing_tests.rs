@@ -1116,7 +1116,7 @@ async fn mailboxes_by_month_are_made_over_several_turns() {
     }
     let over = Instant::now();
     for (more, home) in [(true, INBOX), (false, "made-2026-05")] {
-        let turn = execute_actions_until(&ctx, &config, &mock.connected, over);
+        let turn = execute_changes(&ctx, &config, &mock.connected, over);
         assert_eq!(turn.await.unwrap(), more);
         assert_eq!(there(&mock, "june"), ["made-2026-06"]);
         assert_eq!(there(&mock, "may"), [home]);
@@ -1135,7 +1135,7 @@ async fn mail_put_off_does_not_hold_up_another_month() {
     let june = act(&ctx, "june", ActionKind::Archive, (None, None)).await;
     retry_at(&ctx, june, now_ms() + 3_600_000).await;
     act(&ctx, "may", ActionKind::Archive, (None, None)).await;
-    let turn = execute_actions_until(&ctx, &config, &mock.connected, Instant::now());
+    let turn = execute_changes(&ctx, &config, &mock.connected, Instant::now());
     assert!(!turn.await.unwrap());
     assert_eq!(there(&mock, "may"), ["made-2026-05"]);
     assert_eq!(there(&mock, "june"), [INBOX]);

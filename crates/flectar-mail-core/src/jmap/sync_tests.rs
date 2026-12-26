@@ -125,6 +125,13 @@ struct MockJmap {
     max_objects_in_get: usize,
     /// The most changes a /set call takes, 500 when not given.
     max_objects_in_set: Option<usize>,
+    /// The `maxConcurrentRequests` it says it takes.
+    takes_at_once: usize,
+    /// It refuses a request while it answers another one, whatever it says it
+    /// takes.
+    one_at_a_time: bool,
+    /// The requests it is answering.
+    answering: Arc<AtomicUsize>,
     /// How long to hold back the answer to a method call.
     delay: Option<fn(&str, &Value) -> Option<Duration>>,
     /// The longest the server holds a submission, in seconds.
@@ -295,6 +302,9 @@ impl Default for MockJmap {
             // One Email/get object per page.
             max_objects_in_get: 1,
             max_objects_in_set: None,
+            takes_at_once: 4,
+            one_at_a_time: false,
+            answering: Arc::default(),
             delay: None,
             max_delayed_send: 0,
             submissions: Arc::new(std::sync::Mutex::new(Vec::new())),
@@ -382,7 +392,7 @@ impl MockJmap {
         let origin = format!("http://{}", listener.local_addr().unwrap());
         let core = json!({
             "maxSizeUpload": 50_000_000, "maxConcurrentUpload": 4,
-            "maxSizeRequest": 10_000_000, "maxConcurrentRequests": 4,
+            "maxSizeRequest": 10_000_000, "maxConcurrentRequests": self.takes_at_once,
             "maxCallsInRequest": 16, "maxObjectsInGet": self.max_objects_in_get,
             "maxObjectsInSet": self.max_objects_in_set.unwrap_or(500),
             "collationAlgorithms": []
@@ -559,7 +569,16 @@ impl MockJmap {
             }
             let mut status = "200 OK";
             let mut hold = Duration::ZERO;
-            let response = if download {
+            let request = !get && !upload;
+            let beside = request && self.answering.fetch_add(1, Ordering::SeqCst) > 0;
+            let response = if beside && self.one_at_a_time {
+                status = "400 Bad Request";
+                json!({
+                    "type": "urn:ietf:params:jmap:error:limit", "status": 400,
+                    "limit": "maxConcurrentRequests"
+                })
+                .to_string()
+            } else if download {
                 downloads.lock().unwrap().push(blob.clone());
                 let original = self.originals.lock().unwrap().get(&blob).cloned();
                 let listed = self.blobs.iter().find(|(id, _)| *id == blob);
@@ -678,6 +697,9 @@ impl MockJmap {
                 response
             );
             tokio::time::sleep(hold).await;
+            if request {
+                self.answering.fetch_sub(1, Ordering::SeqCst);
+            }
             if let Some(whole) = self.slow_downloads.filter(|_| download) {
                 // Its headers come at once.
                 let (headers, content) = http.as_bytes().split_at(http.len() - response.len());
@@ -8952,10 +8974,13 @@ async fn a_long_queue_goes_out_without_waiting_for_another_check() {
         rx,
         settings,
         FolderChecks::default(),
-        ContactRequests {
-            rx: contacts_rx,
-            waiting: Vec::new(),
-        },
+        (
+            ContactRequests {
+                rx: contacts_rx,
+                waiting: Vec::new(),
+            },
+            mpsc::channel::<()>(1).1,
+        ),
     ));
     first_pass.await.unwrap().unwrap();
 
@@ -9019,10 +9044,13 @@ async fn a_jmap_account_is_back_soon_after_its_server() {
         rx,
         settings,
         FolderChecks::default(),
-        ContactRequests {
-            rx: contacts_rx,
-            waiting: Vec::new(),
-        },
+        (
+            ContactRequests {
+                rx: contacts_rx,
+                waiting: Vec::new(),
+            },
+            mpsc::channel::<()>(1).1,
+        ),
     ));
     server
         .passes(&ctx.db, || commands.try_send(SyncCmd::RunActions).unwrap())
@@ -9053,10 +9081,13 @@ async fn a_jmap_account_tries_once_the_network_is_back() {
         rx,
         settings,
         FolderChecks::default(),
-        ContactRequests {
-            rx: contacts_rx,
-            waiting: Vec::new(),
-        },
+        (
+            ContactRequests {
+                rx: contacts_rx,
+                waiting: Vec::new(),
+            },
+            mpsc::channel::<()>(1).1,
+        ),
     ));
     server
         .is_tried_once_the_network_is_back(&ctx.db, || {
@@ -12159,6 +12190,8 @@ mod mail_live_tests;
 mod mute_tests;
 #[path = "rights_tests.rs"]
 mod rights_tests;
+#[path = "sends_tests.rs"]
+mod sends_tests;
 #[path = "shared_mailbox_tests.rs"]
 mod shared_mailbox_tests;
 #[path = "shares_tests.rs"]

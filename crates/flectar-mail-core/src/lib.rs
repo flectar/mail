@@ -2427,6 +2427,7 @@ impl Core {
             push_hubs: self.push_hubs.clone(),
             workers: Arc::downgrade(&self.handles),
             open_drafts: self.open_drafts.clone(),
+            jmap_sends: Arc::default(),
         }
     }
 

@@ -149,10 +149,14 @@ fn send_waits_sql() -> String {
 }
 
 /// SQL over `pending_actions`: the action changes a draft that is being sent
-/// from an Exchange account (see [`send_waits_sql`]).
+/// from an Exchange account (see [`send_waits_sql`]) or a JMAP one, where the
+/// draft becomes another Email as it goes out, and where a save would make one
+/// more (#1704).
 fn being_sent_sql() -> String {
     format!(
-        "(pending_actions.account_id IN {EXCHANGE_ACCOUNTS} AND ({FILES_MAIL} OR {MARKS_MAIL}) AND EXISTS (
+        "((pending_actions.account_id IN {EXCHANGE_ACCOUNTS} AND ({FILES_MAIL} OR {MARKS_MAIL})
+          OR pending_actions.account_id IN {JMAP_ACCOUNTS} AND pending_actions.kind <> 'send')
+         AND EXISTS (
           SELECT 1 FROM pending_actions send INDEXED BY idx_pending_actions_message
           WHERE send.message_id = pending_actions.message_id
             AND send.kind = 'send' AND send.state = 'inflight'))"
@@ -338,14 +342,28 @@ pub fn due_sends(
     Ok(rows)
 }
 
-/// Claim a send that can go out during a Gmail upload. A send must wait
-/// for changes already under way or ahead of it on the same draft.
+/// The messages of the account that are being sent.
+pub(crate) fn being_sent(conn: &Connection, account_id: i64) -> Result<HashSet<i64>> {
+    Ok(conn
+        .prepare_cached(
+            "SELECT message_id FROM pending_actions
+             WHERE account_id = ?1 AND kind = 'send' AND state = 'inflight'
+               AND message_id IS NOT NULL",
+        )?
+        .query_map(params![account_id], |row| row.get(0))?
+        .collect::<rusqlite::Result<_>>()?)
+}
+
+/// Claim a send that can go out during a Gmail upload, or beside the other
+/// work of a JMAP account. A send must wait for changes already under way or
+/// ahead of it on the same draft. On JMAP a mark ahead of it can come after
+/// it, as it finds the message by its id here, whatever Email that is by then.
 pub(crate) fn claim_independent_send(
     conn: &Connection,
     account_id: i64,
     now: i64,
 ) -> Result<Option<PendingAction>> {
-    let mut stmt = conn.prepare(
+    let mut stmt = conn.prepare(&format!(
         "SELECT id, account_id, kind, message_id, thread_id, payload, state,
                 attempts, not_before, created_at
          FROM pending_actions AS send
@@ -359,10 +377,11 @@ pub(crate) fn claim_independent_send(
                      other.state = 'pending'
                      AND (other.not_before IS NULL OR other.not_before <= ?2)
                      AND (other.created_at, other.id) < (send.created_at, send.id)
+                     AND NOT (other.{MARKS_MAIL} AND send.account_id IN {JMAP_ACCOUNTS})
                  ))
            )
-         ORDER BY created_at, id LIMIT 1",
-    )?;
+         ORDER BY created_at, id LIMIT 1"
+    ))?;
     while let Some(action) = stmt
         .query_row(params![account_id, now], from_row)
         .optional()?
@@ -1069,7 +1088,7 @@ pub fn claim(conn: &Connection, id: i64) -> Result<Option<Vec<i64>>> {
     // The calendar store has no such changes, nor the accounts to ask about.
     if kind
         .as_deref()
-        .is_some_and(|kind| files_mail(kind) || marks_mail(kind))
+        .is_some_and(|kind| files_mail(kind) || marks_mail(kind) || CHANGES_DRAFTS.contains(&kind))
         && conn
             .prepare_cached(&format!(
                 "SELECT {} OR {} FROM pending_actions WHERE id = ?1",
@@ -1924,6 +1943,10 @@ pub fn move_sides(payload: &serde_json::Value) -> [HashSet<i64>; 2] {
 
 /// SQL over `pending_actions`: one that files a message in another folder.
 const FILES_MAIL: &str = "kind IN ('archive','unarchive','trash','spam','not_spam','move','copy')";
+
+/// The kinds of action that save a message on the server or take it away, and
+/// don't only change one that is there.
+const CHANGES_DRAFTS: [&str; 3] = ["save_draft", "delete_draft", "delete_permanently"];
 
 /// Whether an action of this kind files a message in another folder.
 pub fn files_mail(kind: &str) -> bool {
@@ -2805,6 +2828,32 @@ mod tests {
         let claimed = claim_independent_send(&conn, 1, 1_000).unwrap().unwrap();
         assert_eq!(claimed.id, send);
         assert_eq!(get(&conn, send).unwrap().unwrap().state, "inflight");
+    }
+
+    /// On JMAP a star ahead of a send can come after it, and whatever changes
+    /// the draft waits while it is sent (#1704).
+    #[test]
+    fn issue_1704_a_star_does_not_hold_a_send_and_changes_wait_for_it() {
+        let conn = testutil::conn();
+        testutil::seed_account(&conn);
+        conn.execute("UPDATE accounts SET mail_protocol = 'jmap'", [])
+            .unwrap();
+        let (_, draft) = testutil::seed_message(&conn, "me@test.dev", "report", false);
+        let payload = serde_json::json!({"draftId": draft});
+        let queue = |kind: &str| enqueue(&conn, 1, kind, Some(draft), None, &payload, None);
+        let star = queue("star").unwrap();
+        let send = queue("send").unwrap();
+        let save = queue("save_draft").unwrap();
+
+        let claimed = claim_independent_send(&conn, 1, now_ms()).unwrap().unwrap();
+        assert_eq!(claimed.id, send);
+        assert_eq!(being_sent(&conn, 1).unwrap(), HashSet::from([draft]));
+        assert!(!try_claim(&conn, star).unwrap());
+        assert!(!try_claim(&conn, save).unwrap());
+        set_state(&conn, send, "done", None).unwrap();
+        assert!(being_sent(&conn, 1).unwrap().is_empty());
+        assert!(try_claim(&conn, star).unwrap());
+        assert!(try_claim(&conn, save).unwrap());
     }
 
     #[test]
