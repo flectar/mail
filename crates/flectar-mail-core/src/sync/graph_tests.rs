@@ -1050,6 +1050,37 @@ async fn mail_read_only_here_can_be_marked_unread_again() {
 }
 
 #[tokio::test]
+async fn mail_read_only_here_is_no_longer_once_the_server_takes_the_mark() {
+    let mut f = graph_fixture(vec![
+        delta(FOLDERS, vec![folder("inbox", "Inbox")]),
+        delta(INBOX, vec![message("inbox")]),
+        count(1),
+        refused(),
+        asks_for_receipt(),
+        refused(),
+        Response::json(json!({})),
+    ])
+    .await;
+    f.pass().await;
+    let id = f.message_id("stable").await.unwrap();
+    f.act(id, ActionKind::MarkRead, None).await;
+    f.actions().await;
+    assert!(only_here(&f).await);
+    // Both go out as one change, which marks it read.
+    f.act(id, ActionKind::MarkUnread, None).await;
+    f.act(id, ActionKind::MarkRead, None).await;
+    f.actions().await;
+    assert!(f.unfinished().await.is_empty());
+    assert!(!only_here(&f).await, "read on the server too");
+    assert_eq!(f.messages().await, [kept("Inbox", "Plan", true, true)]);
+    let requests = f._server.finish().await;
+    assert_eq!(
+        requests.last().unwrap().body,
+        json!({"isRead":true,"isReadReceiptRequested":false})
+    );
+}
+
+#[tokio::test]
 async fn mail_read_only_here_stays_so_when_marking_it_unread_comes_to_nothing() {
     let mut f = graph_fixture(vec![
         delta(FOLDERS, vec![folder("inbox", "Inbox")]),

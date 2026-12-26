@@ -719,7 +719,7 @@ impl OnExchange<'_> {
                         let new = new.as_deref();
                         removed.extend(repo::ews::moved(&tx, account_id, here, &there, new)?);
                     }
-                    (Outcome::Done(_), _) if marks_of(&actions).read == Some(false) => {
+                    (Outcome::Done(_), _) if marks_of(&actions).read.is_some() => {
                         repo::ews::forget_read_only_here(&tx, here)?;
                     }
                     (Outcome::LeftUnread, _) => repo::ews::note_read_only_here(&tx, here)?,
