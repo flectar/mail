@@ -1,9 +1,10 @@
 //! Keys 1 to 9, which put the labels of the message's account on it and take
 //! them off, and 0, which takes them all off.
 
-#[cfg(desktop)]
-use std::cell::Cell;
-use std::{cell::RefCell, rc::Rc};
+use std::{
+    cell::{Cell, RefCell},
+    rc::Rc,
+};
 
 use flectar_mail_core::models::{Label, RowRights};
 use slint::ComponentHandle;
@@ -30,12 +31,19 @@ thread_local! {
     static DIGIT: Cell<Option<char>> = const { Cell::new(None) };
 }
 
-/// Takes note of a key's event before the window gets it, which hears only
+thread_local! {
+    /// The key pressed last is held down and asks again for what its first
+    /// press did. The next change would take that back.
+    pub(crate) static HELD: Cell<bool> = const { Cell::new(false) };
+}
+
+/// Takes note of a key's press before the window gets it, which hears only
 /// of the character the key types.
 #[cfg(desktop)]
 pub(crate) fn note_key(event: &KeyEvent, modifiers: ModifiersState) {
     let alone = event.state.is_pressed() && modifiers.is_empty();
     DIGIT.set(alone.then(|| printed_digit(event.physical_key)).flatten());
+    HELD.set(event.repeat);
 }
 
 /// The digit of a key in the row above the letters.
@@ -70,6 +78,9 @@ pub(crate) fn register(app: &AppWindow, state: &Rc<RefCell<InboxState>>) {
         let Some(app) = weak.upgrade() else {
             return;
         };
+        if HELD.get() {
+            return;
+        }
         // A selection that reaches past the loaded rows asks first.
         if row_id < 0 && inbox.borrow().selects_past_loaded() {
             return whole_list::ask(&app, &inbox, whole_list::Intent::Label(key));
@@ -97,6 +108,9 @@ pub(crate) fn attach(reader: &ReaderRef, state: &Rc<RefCell<InboxState>>) {
     find_digit_keys(&reader.global::<LabelKeys>());
     let (host, inbox) = (reader.host(), Rc::clone(state));
     reader.global::<LabelKeys>().on_press_shown(move |key| {
+        if HELD.get() {
+            return;
+        }
         let (Some(reader), Some(row)) = (host.upgrade(), reader_host::row(&inbox, host.key()))
         else {
             return;

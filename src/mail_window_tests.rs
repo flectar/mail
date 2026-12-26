@@ -1442,6 +1442,21 @@ fn select_all_takes_in_the_rows_the_list_has_not_loaded() {
     assert_eq!(press(false), refused);
     state.borrow_mut().core = None;
     assert_eq!(press(true), "Could not update label: {}");
+
+    // One that is held down does it once, in the list and in the reader.
+    crate::label_keys::attach(&crate::reader_host::ReaderRef::main(&app), &state);
+    state.borrow_mut().selected_id = Some(row);
+    let in_list = || label_keys.invoke_press(1, row);
+    let in_reader = || label_keys.invoke_press_shown(1);
+    for press in [&in_list as &dyn Fn(), &in_reader] {
+        for held in [true, false] {
+            notice.invoke_dismiss();
+            assert!(!notice.get_shown());
+            crate::label_keys::HELD.set(held);
+            press();
+            assert_eq!(notice.get_shown(), !held);
+        }
+    }
 }
 
 /// The question before a block, the notices after it and the list in Settings
