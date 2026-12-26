@@ -1450,6 +1450,31 @@ pub fn deleted_on_server(conn: &Connection, event_id: i64) -> Result<()> {
     Ok(())
 }
 
+/// Makes way for the row `event_id` to become the event `href` of its
+/// server, which a pull may have brought as another row, as when the answer
+/// to its creation got lost. Of the two, the one with a change waiting to go
+/// up stays, else this one. Whether it is this one.
+pub fn take_place_of(
+    conn: &Connection,
+    event_id: i64,
+    calendar_id: i64,
+    href: &str,
+) -> Result<bool> {
+    let other: Option<(i64, bool)> = conn
+        .query_row(
+            "SELECT id, dirty = 1 OR deleted = 1 FROM calendar_events
+             WHERE calendar_id = ?1 AND caldav_href = ?2 AND id <> ?3",
+            params![calendar_id, href, event_id],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .optional()?;
+    let Some((other, waits)) = other else {
+        return Ok(true);
+    };
+    hard_delete(conn, if waits { event_id } else { other })?;
+    Ok(!waits)
+}
+
 /// After a successful PUT: record the server's identity for the row. The
 /// row is no longer pending when the version that went up, `sequence`, and
 /// its non-scheduling fields still match. Those fields don't advance SEQUENCE.

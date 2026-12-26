@@ -109,6 +109,121 @@ async fn local_series(db: &Db) -> i64 {
     .unwrap()
 }
 
+/// An event of whole days in a calendar file.
+const TRIP: &[u8] = b"BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VEVENT\r\nUID:trip@example.com\r\n\
+        DTSTART;VALUE=DATE:20270601\r\nDTEND;VALUE=DATE:20270604\r\nSUMMARY:Trip\r\n\
+        END:VEVENT\r\nEND:VCALENDAR\r\n";
+
+/// It as Outlook has it, with a UID of its own.
+fn trip_there() -> serde_json::Value {
+    let mut theirs = event("trip", "2027-06-01T00:00:00");
+    theirs["subject"] = "Trip".into();
+    theirs["isAllDay"] = true.into();
+    theirs["end"]["dateTime"] = "2027-06-04T00:00:00".into();
+    theirs
+}
+
+/// The answer to its creation got lost, and the pull that followed brought it
+/// under a UID of Outlook's own.
+#[tokio::test]
+async fn an_event_whose_creation_was_not_answered_stays_one() {
+    let rows = async |db: &Db| {
+        db.read(|conn| {
+            Ok(conn
+                .prepare("SELECT caldav_href, dirty, summary FROM calendar_events")?
+                .query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))?
+                .collect::<rusqlite::Result<Vec<(Option<String>, i64, String)>>>()?)
+        })
+        .await
+        .unwrap()
+    };
+    for edited in [false, true] {
+        let (_temp, core) = core().await;
+        let db = &core.calendar_db;
+        let added = core.import_events(TRIP.to_vec(), Some(1)).await.unwrap();
+        assert_eq!(added.added.len(), 1);
+        let mut mock = MockGraph::start(vec![
+            Response {
+                status: 502,
+                body: json!({"error": {"code": "BadGateway"}}),
+            },
+            Response::json(json!({
+                "value": [trip_there()],
+                "@odata.deltaLink": "https://graph.microsoft.com/v1.0/delta/one",
+            })),
+            Response {
+                status: 201,
+                body: json!({"id": "trip"}),
+            },
+        ])
+        .await;
+        let up = async |pushes: Vec<PendingPush>| {
+            let owner = Owner::Account(1);
+            push_routed(db, owner, &mock.token, &pushes).await.unwrap()
+        };
+        assert!(up(pushes(db).await).await.1.is_some());
+        sync_connection(db, &mock.token, 1, 1, &[]).await.unwrap();
+        assert_eq!(rows(db).await.len(), 2);
+        let waiting = pushes(db).await;
+        if edited {
+            db.write(|conn| {
+                conn.execute(
+                    "UPDATE calendar_events SET summary = 'Edited', dirty = 1
+                     WHERE caldav_href = 'trip'",
+                    [],
+                )?;
+                Ok(())
+            })
+            .await
+            .unwrap();
+        }
+        assert_eq!(up(waiting).await, (true, None));
+        mock.finish().await;
+        let href = Some("trip".to_owned());
+        if edited {
+            assert_eq!(rows(db).await, [(href, 1, "Edited".to_owned())]);
+        } else {
+            assert_eq!(rows(db).await, [(href, 0, "Trip".to_owned())]);
+        }
+    }
+}
+
+/// An event of whole days reads the same from Outlook as from the file.
+#[tokio::test]
+async fn what_outlook_took_from_a_file_is_not_added_again() {
+    let (_temp, core) = core().await;
+    let db = &core.calendar_db;
+    let import = async || {
+        let import = core.import_events(TRIP.to_vec(), Some(1)).await.unwrap();
+        import.added.len()
+    };
+    assert_eq!(import().await, 1);
+    let mut mock = MockGraph::start(vec![
+        Response {
+            status: 201,
+            body: json!({"id": "trip"}),
+        },
+        Response::json(json!({
+            "value": [trip_there()],
+            "@odata.deltaLink": "https://graph.microsoft.com/v1.0/delta/one",
+        })),
+    ])
+    .await;
+    let pushed = push_routed(db, Owner::Account(1), &mock.token, &pushes(db).await).await;
+    assert_eq!(pushed.unwrap(), (true, None));
+    sync_connection(db, &mock.token, 1, 1, &[]).await.unwrap();
+    mock.finish().await;
+    let uid: String = db
+        .read(|conn| {
+            let uid = "SELECT ical_uid FROM calendar_events";
+            Ok(conn.query_row(uid, [], |row| row.get(0))?)
+        })
+        .await
+        .unwrap();
+    assert_eq!(uid, "trip@outlook");
+    assert_eq!(import().await, 0);
+}
+
 async fn pushes(db: &Db) -> Vec<PendingPush> {
     db.read(|conn| {
         let routes = crate::caldav::route::pending(conn, 1, &[], &Default::default())?;

@@ -262,6 +262,16 @@ fn from_a_file(row: &SyncRow) -> bool {
     row.event.is_local && row.event.message_id.is_none() && !row.ical_uid.ends_with("@flectar-mail")
 }
 
+/// Whether `row` is an event from a file as it was imported, and isn't known
+/// to be on its server. One without a calendar may be left of a calendar that
+/// went.
+fn only_imported(row: &SyncRow) -> bool {
+    row.event.calendar_id.is_some()
+        && row.caldav_href.is_none()
+        && from_a_file(row)
+        && row.edited.is_empty()
+}
+
 /// The event of `row` over `server`, the server's newer copy of it, which
 /// refused its edit (HTTP 412), when the server changed that copy meanwhile
 /// only in its guests' answers (see [`crate::calendar::edit::answered_meanwhile`]):
@@ -816,7 +826,8 @@ pub(crate) fn keep_conflict_copy(tx: &rusqlite::Connection, row: &SyncRow) -> Re
 
 /// 412/409 on PUT: replace the local row with `server`, the server's copy
 /// as fetched then, and keep the user's version as a detached local-only
-/// conflict copy.
+/// conflict copy. An event from a file that nobody edited here has nothing of
+/// the user's to keep: the server had it before, or has it from here.
 async fn resolve_conflict(
     db: &Db,
     bus: &EventBus,
@@ -829,7 +840,7 @@ async fn resolve_conflict(
     let event_id = row.event.id;
     let summary = row.event.summary.clone();
 
-    if server.ok() {
+    let kept = if server.ok() {
         let ics = server.body;
         let etag = server.etag.unwrap_or_default();
         let href = href_path.to_string();
@@ -842,8 +853,16 @@ async fn resolve_conflict(
                 .find(|e| e.recurrence_id_ms.is_none())
                 .ok_or_else(|| super::err("could not read the conflicting event"))?;
             let tx = conn.transaction()?;
-            // Preserve the user's edit as a new local-only event first.
-            keep_conflict_copy(&tx, &row2)?;
+            // Preserve the user's edit as a new local-only event first, also
+            // one made since the event went up.
+            let mine = if only_imported(&row2) {
+                repo::calendar::sync_row_for(&tx, event_id)?.filter(|now| !only_imported(now))
+            } else {
+                Some(row2)
+            };
+            if let Some(mine) = &mine {
+                keep_conflict_copy(&tx, mine)?;
+            }
             // Then let the server version replace the original row, which a
             // new event finds by its calendar.
             tx.execute(
@@ -862,9 +881,9 @@ async fn resolve_conflict(
                 &master,
             )?;
             tx.commit()?;
-            Ok(())
+            Ok(mine.is_some())
         })
-        .await?;
+        .await?
     } else if server.status == 404 && row.caldav_href.is_some() {
         // Conflict on a resource that then vanished: keep ours, retry as create.
         db.write(move |conn| {
@@ -881,9 +900,11 @@ async fn resolve_conflict(
             "could not fetch the conflicting event, HTTP {}",
             server.status
         )));
-    }
+    };
 
-    bus.emit(CoreEvent::CalendarConflict { event_id, summary });
+    if kept {
+        bus.emit(CoreEvent::CalendarConflict { event_id, summary });
+    }
     Ok(())
 }
 
@@ -1620,7 +1641,11 @@ mod tests {
 
     #[tokio::test]
     async fn google_is_asked_before_an_event_from_a_file_goes_up() {
-        for (uid, asks) in [("trip@example.com", true), ("trip@flectar-mail", false)] {
+        for (uid, asks, edited) in [
+            ("trip@example.com", true, false),
+            ("trip@example.com", true, true),
+            ("trip@flectar-mail", false, false),
+        ] {
             let (db, _dir) = seed_db().await;
             let bus = EventBus::new();
             db.write(move |c| {
@@ -1633,9 +1658,16 @@ mod tests {
                 c.execute(
                     "INSERT INTO calendar_events
                         (account_id, calendar_id, ical_uid, summary, starts_at, ends_at,
-                         is_local, dirty)
-                     VALUES (1, 10, ?1, 'Mine', 1000, 2000, 1, 1)",
-                    [uid],
+                         is_local, dirty, edited_fields)
+                     VALUES (1, 10, ?1, 'Mine', 1000, 2000, 1, 1, ?2)",
+                    rusqlite::params![
+                        uid,
+                        if edited {
+                            repo::calendar::EditedFields::ALL.bits()
+                        } else {
+                            0
+                        }
+                    ],
                 )?;
                 Ok(())
             })
@@ -1668,7 +1700,9 @@ mod tests {
                 .unwrap();
             if asks {
                 assert_eq!(asked, ["GET", "GET"]);
-                assert_eq!(titles, ["Mine (conflict copy)", "Theirs"]);
+                // Only an edit made here is anything to keep beside it.
+                let both: &[&str] = &["Mine (conflict copy)", "Theirs"];
+                assert_eq!(titles, if edited { both } else { &both[1..] });
             } else {
                 assert_eq!(asked, ["PUT"]);
                 assert_eq!(titles, ["Mine"]);

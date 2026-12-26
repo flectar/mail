@@ -9874,6 +9874,47 @@ async fn jmap_deletions_go_unless_the_event_changed_there() {
     mock.task.abort();
 }
 
+/// An import whose undo is on its way, as the file is imported again.
+#[tokio::test]
+async fn jmap_events_brought_back_while_they_are_deleted_go_up_anew() {
+    static CALENDAR: std::sync::OnceLock<std::path::PathBuf> = std::sync::OnceLock::new();
+    let (dir, ctx, _config) = fixture().await;
+    CALENDAR.set(dir.path().join("calendar.db")).unwrap();
+    let (server, calendars) = calendars_server(
+        vec![writable_calendar("work", "Work", 1)],
+        vec![calendar_event("e1", &["work"], "Standup")],
+    );
+    let mock = server.start().await;
+    let connection = calendars_offered(&ctx, &mock).await;
+    calendar_sync(&ctx, &mock, connection).await;
+    let id = event_id(&ctx, "Standup").await;
+    ctx.calendar_db
+        .write(move |conn| repo::calendar::mark_deleted(conn, id))
+        .await
+        .unwrap();
+    calendars.lock().unwrap().before_set = Some(|_| {
+        rusqlite::Connection::open(CALENDAR.get().unwrap())
+            .unwrap()
+            .execute(
+                "UPDATE calendar_events SET deleted = 0, dirty = 1, status = NULL",
+                [],
+            )
+            .unwrap();
+    });
+    calendar_upload(&ctx, &mock, connection).await;
+    assert!(waits_to_go_up(&ctx, id).await);
+    calendar_upload(&ctx, &mock, connection).await;
+    let sets = mock.calls("CalendarEvent/set");
+    assert_eq!(sets.len(), 2);
+    assert_eq!(sets[0]["destroy"], json!(["e1"]));
+    assert_eq!(sets[1]["create"][format!("n{id}")]["title"], "Standup");
+    assert_eq!(
+        events_here(&ctx).await,
+        [("Standup".to_owned(), true, false)]
+    );
+    mock.task.abort();
+}
+
 #[tokio::test]
 async fn jmap_edits_of_events_gone_from_the_server_go_up_anew() {
     let (_dir, ctx, _config) = fixture().await;
