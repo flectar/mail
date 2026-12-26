@@ -2079,10 +2079,15 @@ async fn body_actor(ctx: SyncCtx, config: AccountConfig, mut rx: mpsc::Receiver<
             }
             PriorityFetchCmd::Attachment {
                 attachment_id,
-                complete,
+                mut complete,
             } => {
                 let fetch = fetch_attachment(&ctx, &config, &mut client, attachment_id);
-                let result = large_step(fetch).await.map_err(|error| {
+                // One nobody waits for anymore makes way for the next.
+                let fetched = tokio::select! {
+                    fetched = large_step(fetch) => fetched,
+                    () = complete.closed() => continue,
+                };
+                let result = fetched.map_err(|error| {
                     if !about_the_message(&error) {
                         client = None;
                     }
