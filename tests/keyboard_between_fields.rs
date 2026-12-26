@@ -3,7 +3,7 @@
 //! what to do, so these tests watch what it says.
 //!
 //! A word that an input method hasn't finished, as every Korean text has at its end, stays in the
-//! field the cursor leaves.
+//! field the cursor leaves. The system can still finish it there itself.
 //!
 //! Android's long press selects the word at the cursor, so a text says when a press took the
 //! cursor there.
@@ -11,10 +11,12 @@
 //! Android hangs a round handle from the cursor, which goes as its line scrolls away. So the
 //! system also has to know where the field shows. Two more hang from a selection, and where the
 //! app draws the text itself, it says where that starts and ends.
+//!
+//! A field for a number takes only digits, whatever else Android's keyboard has for it.
 
 use i_slint_core::InternalToken;
 use i_slint_core::input::{InternalKeyEvent, KeyEventType};
-use i_slint_core::items::{DrawnText, TextInput};
+use i_slint_core::items::{DrawnText, TextCursorAffinity, TextInput};
 use i_slint_core::lengths::{LogicalPoint, LogicalRect};
 use i_slint_core::window::{
     InputMethodProperties, InputMethodRequest, WindowAdapterInternal, WindowInner,
@@ -25,6 +27,8 @@ use slint::{ComponentHandle, LogicalPosition, LogicalSize, PhysicalSize, Platfor
 use std::cell::{Cell, RefCell};
 use std::rc::{Rc, Weak};
 
+#[path = "../crates/i-slint-backend-android-activity/ime.rs"]
+mod android_ime;
 #[path = "../src/input_method.rs"]
 mod input_method;
 
@@ -70,6 +74,13 @@ slint::slint! {
         }
     }
 
+    export component Digits inherits Window {
+        in-out property <string> text <=> field.text;
+        public function write() { field.focus(); }
+
+        field := TextInput { input-type: number; }
+    }
+
     // A field in a page that scrolls.
     export component Page inherits Window {
         in property <length> scrolled;
@@ -100,6 +111,8 @@ struct Noting {
     asked: RefCell<Vec<&'static str>>,
     pressed: Cell<usize>,
     field: RefCell<Option<InputMethodProperties>>,
+    /// The word that wasn't finished as a field was about to be left.
+    left: RefCell<slint::SharedString>,
 }
 
 impl WindowAdapter for Noting {
@@ -134,6 +147,13 @@ impl WindowAdapterInternal for Noting {
     fn text_pressed(&self) {
         self.pressed.set(self.pressed.get() + 1);
     }
+    fn focus_is_left(&self) {
+        let window = WindowInner::from_pub(&self.window);
+        let focused = window.focus_item.borrow().upgrade();
+        let field = focused.and_then(|item| item.downcast::<TextInput>());
+        let word = field.map(|field| field.as_pin_ref().preedit_text());
+        self.left.replace(word.unwrap_or_default());
+    }
 }
 
 struct Headless(Rc<Noting>);
@@ -156,6 +176,7 @@ fn in_front<T: ComponentHandle>(create: fn() -> Result<T, PlatformError>) -> (Rc
         asked: RefCell::default(),
         pressed: Cell::default(),
         field: RefCell::default(),
+        left: RefCell::default(),
     });
     slint::platform::set_platform(Box::new(Headless(noting.clone()))).unwrap();
     let ui = create().unwrap();
@@ -263,12 +284,14 @@ fn an_unfinished_word_stays_in_the_field_the_cursor_leaves() {
         assert_eq!(ui.get_texts(), texts, "{what}");
         assert_eq!(ui.get_unfinished(), "|", "{what}");
     };
+    let heard = || noting.left.take();
 
     tap(20.);
     compose("하");
     tap(60.);
     left_with("하|", "a tap into the second field");
     assert_eq!(asked(), ["on"], "where the keyboard stays");
+    assert_eq!(heard(), "하", "the system hears of it first");
 
     compose("가");
     tap(60.);
@@ -285,6 +308,7 @@ fn an_unfinished_word_stays_in_the_field_the_cursor_leaves() {
     ui.window()
         .dispatch_event(WindowEvent::WindowActiveChanged(false));
     left_with("하다|나", "another window comes to the front");
+    assert_eq!(heard(), "다", "the system hears of it first");
     ui.window()
         .dispatch_event(WindowEvent::WindowActiveChanged(true));
     left_with("하다|나", "and goes again");
@@ -309,6 +333,7 @@ fn a_command_finishes_the_word_the_cursor_is_at() {
     assert_eq!(noting.asked.take(), [""; 0]);
     compose("하");
     assert!(finish());
+    assert_eq!(noting.left.take(), "하", "the system hears of it first");
     assert_eq!(ui.get_texts(), "|하");
     assert_eq!(ui.get_unfinished(), "|");
     assert!(ui.get_second_focused());
@@ -320,6 +345,68 @@ fn a_command_finishes_the_word_the_cursor_is_at() {
 
     tap(&ui, 140.);
     assert!(!finish(), "no field has the cursor");
+}
+
+/// A phone's input method can have the cursor inside of the word it is still at, where a finger
+/// put it. A text that the app draws itself shows it there as well.
+#[test]
+fn a_phones_cursor_can_be_inside_an_unfinished_word() {
+    let (_, ui) = fields();
+    let cursor = |word: &str, selection: Option<std::ops::Range<i32>>| {
+        let event = InternalKeyEvent {
+            event_type: KeyEventType::UpdateComposition,
+            preedit_text: word.into(),
+            preedit_selection: selection,
+            ..InternalKeyEvent::default()
+        };
+        ui.window().dispatch_event(WindowEvent::internal(event));
+        let window = WindowInner::from_pub(ui.window());
+        let item = window.focus_item.borrow().upgrade().unwrap();
+        let field = item.downcast::<TextInput>().unwrap();
+        let cursor = field.as_pin_ref().cursor_in_preedit();
+        let shown = if cfg!(desktop) { None } else { cursor };
+        assert_eq!(input_method::cursor_in_word(ui.window()), shown, "{word}");
+        cursor
+    };
+
+    tap(&ui, 180.);
+    assert_eq!(cursor("", None), None, "nothing is being written");
+    for (selection, place) in [(0..0, 0), (2..2, 2), (6..6, 6), (0..2, 2)] {
+        assert_eq!(cursor("ni hao", Some(selection)), Some(place));
+    }
+    assert_eq!(cursor("ni hao", None), None, "nobody says where it is");
+    tap(&ui, 140.);
+    let shown = input_method::cursor_in_word(ui.window());
+    assert_eq!(shown, None, "no field has the cursor");
+}
+
+/// The keyboard goes on from the text that it has, so it hears that a sign was left out.
+#[test]
+fn a_number_from_androids_keyboard_has_only_digits() {
+    let (noting, ui) = in_front(Digits::new);
+    ui.invoke_write();
+    for (sent, kept) in [
+        ("1", "1"),
+        ("1-", "1"),
+        ("12", "12"),
+        ("12 34,5", "12345"),
+        ("-", ""),
+    ] {
+        noting.field.take();
+        let end = sent.len() as i32;
+        android_ime::ImeEditState::new(sent.into(), end, end).apply(ui.window(), true);
+        assert_eq!(ui.get_text(), kept, "{sent:?}");
+        let told = noting.field.take().expect("the keyboard hears of it");
+        assert_eq!(
+            (
+                told.text.as_str(),
+                told.cursor_position,
+                told.anchor_position
+            ),
+            (kept, kept.len(), None),
+            "{sent:?}"
+        );
+    }
 }
 
 /// Typing and a focus that moves don't count, as a thumb can rest on the page meanwhile.
@@ -360,6 +447,18 @@ impl DrawnText for Shown {
     fn cursor_and_anchor(&self) -> Option<(LogicalRect, LogicalRect)> {
         let on_line = |x, y| LogicalRect::new(LogicalPoint::new(x, y), (0., 36.).into());
         Some((on_line(0., 0.), on_line(-30., -36.)))
+    }
+    fn cursor_rect_for_byte_offset(
+        &self,
+        byte_offset: usize,
+        affinity: TextCursorAffinity,
+    ) -> Option<LogicalRect> {
+        let x = if affinity == TextCursorAffinity::NextCharacter {
+            10.
+        } else {
+            20.
+        };
+        (byte_offset == 1).then(|| LogicalRect::new(LogicalPoint::new(x, 0.), (0., 36.).into()))
     }
     fn byte_offset_for_position(&self, position: LogicalPoint) -> Option<usize> {
         Some(if position.y < 0. { 0 } else { 2 })
@@ -417,6 +516,29 @@ fn handles_hang_where_the_app_shows_the_text() {
     };
     assert_eq!(letter_at(-5.), 0, "on the line above");
     assert_eq!(letter_at(5.), 3, "and never within a letter");
+
+    // An input method can ask for a place other than the cursor's.
+    let place_of = |byte_offset, affinity| {
+        let place = field.as_pin_ref().shown_cursor_rect(
+            byte_offset,
+            affinity,
+            &window.window_adapter(),
+            &item,
+        );
+        (place.origin.x, place.origin.y, place.size.height)
+    };
+    let top = cursor.y - 160.;
+    for (affinity, x) in [
+        (TextCursorAffinity::NextCharacter, 10.),
+        (TextCursorAffinity::PreviousCharacter, 20.),
+    ] {
+        assert_eq!(place_of(1, affinity), (cursor.x + x, top, 36.));
+    }
+    assert_eq!(
+        place_of(0, TextCursorAffinity::NextCharacter),
+        (0., 0., line.height),
+        "one the app doesn't know is the field's own"
+    );
 }
 
 /// A line that runs in both directions goes on elsewhere where they meet, so each end of a

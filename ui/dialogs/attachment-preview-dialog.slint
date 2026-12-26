@@ -46,12 +46,13 @@ export component AttachmentPreviewDialog inherits Rectangle {
                     }
                 }
                 if MailAttachments.is-image : DocumentPreview {
+                    shown-on: "attachments";
                     compact: root.compact; source: MailAttachments.image; busy: MailAttachments.busy;
                     page: MailAttachments.page; pages: MailAttachments.pages;
                     raster-zoom: MailAttachments.pages > 0 ? 2 : 1; document-revision: MailAttachments.revision;
                     render-page(page, zoom) => { MailAttachments.command("page", "" + page); }
                 }
-                if !MailAttachments.is-image : TextPreview { compact: root.compact; text: MailAttachments.text; }
+                if !MailAttachments.is-image : TextPreview { shown-on: "attachments"; compact: root.compact; text: MailAttachments.text; }
                 Text { text: MailAttachments.busy ? @tr("Loading preview…") : MailAttachments.status; wrap: word-wrap; color: AppTheme.secondary; }
             }
         }
