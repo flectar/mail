@@ -1405,7 +1405,8 @@ fn culled_text_tiles_match_a_full_surface() {
             }
             let full = render_to_buffer::<VelloCpuImageRenderer, _>(
                 |scene| {
-                    let mut scene = cpu_scene::CpuScene(scene);
+                    let mut emoji = Default::default();
+                    let mut scene = cpu_scene::CpuScene(scene, &mut emoji);
                     paint_canvas(&mut scene, canvas, tiled.width, tiled.height);
                     paint_scene(
                         &mut scene,

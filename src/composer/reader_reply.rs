@@ -480,9 +480,10 @@ impl ComposeSession {
             let before = under.original.replace(without_text(whole));
             (mode, before)
         };
-        let to = before
-            .and_then(|before| reply_addresses(&before, mode == "reply_all").ok())
-            .map(|addresses| join_addresses(addresses.to));
+        let to = before.and_then(|before| {
+            let addresses = reply_addresses(&before, mode == "reply_all").ok()?;
+            Some(join_addresses(addresses.to))
+        });
         let Some(host) = self.host() else {
             return;
         };

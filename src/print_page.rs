@@ -25,7 +25,7 @@ pub(crate) fn of(app: &AppWindow, message: &MailMessage, pictures: Pictures) -> 
     let head = head(
         &ui_language::selected_language(language).replace('_', "-"),
         &subject,
-        &crate::mail_render_projection::message_details(message),
+        &crate::mail_render_projection::message_details(message, false, &[]),
         crate::sender_warning::sentence(app, message).as_deref(),
         [
             line(UiMessage::detail("From: {}", HEADER_VALUE)),
@@ -54,9 +54,9 @@ fn head(
     lines: [String; 4],
 ) -> String {
     let values = [
-        vec![details.from.clone()],
-        details.to.iter().collect(),
-        details.cc.iter().collect(),
+        vec![details.from.text.clone()],
+        details.to.iter().map(|person| person.text).collect(),
+        details.cc.iter().map(|person| person.text).collect(),
         vec![details.date.clone()],
     ];
     let rtl = unicode_bidi::get_base_direction(lines[0].as_str()) == unicode_bidi::Direction::Rtl;
@@ -109,15 +109,23 @@ fn element(output: &mut String, name: &str, style: &str, text: &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::MessagePerson;
     use slint::{ModelRc, VecModel};
+
+    fn person(text: &str) -> MessagePerson {
+        MessagePerson {
+            text: text.into(),
+            ..Default::default()
+        }
+    }
 
     fn details() -> MessageDetails {
         let people = |people: &[&str]| {
-            let people = people.iter().map(|&person| person.into());
+            let people = people.iter().map(|text| person(text));
             ModelRc::new(VecModel::from(people.collect::<Vec<_>>()))
         };
         MessageDetails {
-            from: "Ada <b>Bold</b> <ada@example.com>".into(),
+            from: person("Ada <b>Bold</b> <ada@example.com>"),
             to: people(&["Bo <bo@example.com>", "cy@example.com"]),
             cc: people(&[]),
             date: "Fri, Dec 25, 2026, 9:30 AM".into(),
@@ -184,7 +192,7 @@ mod tests {
     fn each_recipient_follows_the_direction_of_their_own_name() {
         let people = ["علي حسن <ali@example.com>", "Bob Stone <bob@example.com>"];
         let details = MessageDetails {
-            to: ModelRc::new(VecModel::from(people.map(Into::into).to_vec())),
+            to: ModelRc::new(VecModel::from(people.map(person).to_vec())),
             ..details()
         };
         let head = head("en", "Plans", &details, None, english());

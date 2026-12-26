@@ -2028,8 +2028,9 @@ fn a_message_sent_before_the_answer_stays_and_so_do_the_others() {
     schedule(&inbox, 3, 2);
     schedule(&inbox, 4, 5);
     let row = list(&inbox, Scope::Scheduled);
-    let everything = inbox.state.borrow().messages.iter().map(|row| row.id);
-    let everything: HashSet<i32> = everything.collect();
+    let state = inbox.state.borrow();
+    let everything: HashSet<i32> = state.messages.iter().map(|row| row.id).collect();
+    drop(state);
     assert_eq!(everything.len(), 2);
     let delete = || {
         inbox.state.borrow_mut().checked_ids = everything.clone();
@@ -2037,7 +2038,8 @@ fn a_message_sent_before_the_answer_stays_and_so_do_the_others() {
         perform_mail_list_action(&inbox.app, &inbox.state, handle, row.id, "trash", true).unwrap();
     };
     let folder_of = |id: i64| {
-        let read = inbox.core.file_core().db.read(move |conn| {
+        let core = inbox.core.file_core();
+        let read = core.db.read(move |conn| {
             let folder = "SELECT folder_id FROM messages WHERE id = ?1";
             Ok(conn.query_row(folder, [id], |row| row.get::<_, i64>(0))?)
         });
@@ -2060,8 +2062,8 @@ fn a_message_sent_before_the_answer_stays_and_so_do_the_others() {
         "This message has already been sent."
     );
     assert_eq!([1, 2, 3, 4].map(folder_of), [1, 1, 3, 3]);
-    let sends = inbox.core.file_core().scheduled_sends();
-    let sends = inbox.runtime.block_on(sends).unwrap();
+    let core = inbox.core.file_core();
+    let sends = inbox.runtime.block_on(core.scheduled_sends()).unwrap();
     assert_eq!(sends.len(), 1, "the other one still goes out");
 
     // The rows are the ones of before, and the sent message has one of them.

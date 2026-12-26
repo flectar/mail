@@ -115,7 +115,8 @@ impl Reading {
     }
 
     fn rows(&self, sql: &'static str) -> Vec<String> {
-        let read = self.inbox.core.file_core().db.read(move |conn| {
+        let core = self.inbox.core.file_core();
+        let read = core.db.read(move |conn| {
             let mut rows = conn.prepare(sql)?;
             Ok(rows
                 .query_map([], |row| row.get(0))?
@@ -127,7 +128,8 @@ impl Reading {
     /// Adds account 2, whose inbox has message 5, with the settings, the
     /// protocol unless it is that of account 1, and the server it sends with.
     fn add_account(&self, settings: &'static str, protocol: &'static str, smtp: &'static str) {
-        let add = self.inbox.core.file_core().db.write(move |conn| {
+        let core = self.inbox.core.file_core();
+        let add = core.db.write(move |conn| {
             conn.execute(
                 "INSERT INTO accounts (id,email,provider,auth_kind,username,incoming_host,incoming_port,smtp_host,smtp_port,created_at,mail_protocol,settings_json)
                  SELECT 2,'team@example.test',provider,auth_kind,'team',incoming_host,incoming_port,?3,smtp_port,created_at,
