@@ -2757,15 +2757,47 @@ mod nested_pseudo_element_tests {
     }
 
     #[test]
-    fn no_pseudo_elements_are_made_inside_a_drawing() {
-        let mut group = None;
-        let (doc, _) = bold_holding("*::before { content: \"x\"; }", |m| {
-            let drawing = m.create_element(qual_name!("svg", svg), vec![]);
-            let inside = m.create_element(qual_name!("g", svg), vec![]);
-            m.append_children(drawing, &[inside]);
-            group = Some(inside);
-            vec![drawing]
+    fn no_pseudo_elements_are_made_behind_a_content_image() {
+        const URL: &str = "https://a.example/logo.png";
+        let mut logo = None;
+        let css = format!("{DAY} .logo {{ content: url(\"{URL}\"); }}");
+        let (mut doc, _) = bold_holding(&css, |m| {
+            let element = m.create_element(
+                qual_name!("span", html),
+                vec![Attribute {
+                    name: qual_name!("class"),
+                    value: "logo".into(),
+                }],
+            );
+            logo = Some(element);
+            vec![element]
         });
-        assert_eq!(doc.nodes[group.unwrap()].before(), None);
+        let logo = logo.unwrap();
+        doc.load_resource(crate::net::ResourceLoadResponse {
+            request_id: 0,
+            node_id: None,
+            resolved_url: Some(URL.into()),
+            result: Ok(crate::net::Resource::Image(
+                crate::util::ImageType::Content,
+                2,
+                2,
+                std::sync::Arc::new(vec![255; 2 * 2 * 4]),
+            )),
+        });
+        doc.resolve(0.0);
+        assert!(
+            doc.nodes[logo]
+                .element_data()
+                .unwrap()
+                .has_loaded_content_image()
+        );
+
+        // What comes in behind the image isn't laid out.
+        let mut mutator = doc.mutate();
+        let day = day(&mut mutator);
+        mutator.append_children(logo, &[day]);
+        drop(mutator);
+        doc.resolve(0.0);
+        assert_eq!(doc.nodes[day].before(), None);
     }
 }
