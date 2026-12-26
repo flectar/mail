@@ -2467,9 +2467,9 @@ fn marketing_precision_templates_render_text_and_links_without_fallback() {
         let prepared = prepare_email_html(html).unwrap();
         assert!(prepared.notice.is_none(), "{name}: {:?}", prepared.notice);
         assert!(
-            prepared.plain_text.contains(phrase),
+            prepared.plain_text().contains(phrase),
             "{name}: {}",
-            prepared.plain_text
+            prepared.plain_text()
         );
         assert!(!prepared.links.is_empty(), "{name} needs actionable links");
         let mut renderer = GpuEmailRenderer::default();
@@ -2524,7 +2524,7 @@ fn complex_template_recovery_paints_text_in_the_first_viewport() {
             .email
             .as_ref()
             .unwrap()
-            .plain_text
+            .plain_text()
             .contains("Readable recovery text")
     );
     std::fs::create_dir_all("tmp/render-followup").unwrap();
@@ -2831,7 +2831,7 @@ fn view(r: &GpuEmailRenderer) -> View {
         content_height: r.content_height,
         layout_width: r.layout_width,
         links: email.links.clone(),
-        plain_text: email.plain_text.clone(),
+        plain_text: email.plain_text(),
         tiles: r
             .tiles
             .iter()
@@ -3165,7 +3165,7 @@ fn relative_resource_urls_do_not_fail_the_message() {
     ] {
         let prepared = renderer.prepare_email_html(&html, false).unwrap();
         assert!(prepared.notice.is_none());
-        assert!(prepared.plain_text.contains("Order shipped"));
+        assert!(prepared.plain_text().contains("Order shipped"));
     }
 }
 

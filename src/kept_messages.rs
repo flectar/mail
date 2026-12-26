@@ -187,14 +187,13 @@ impl KeptMessages {
 /// The message as the reader would show it: its translation, its plain text
 /// laid out for reading, its body, or a stand-in made of its preview while the
 /// body loads.
-fn shown_html(message: &MailMessage) -> Arc<str> {
+pub(super) fn shown_html(message: &MailMessage) -> Arc<str> {
     crate::translation::shown_html(i64::from(message.id))
         .or_else(|| {
             crate::plain_text_view::shown_html(message, message.repeated_end.text.as_deref())
                 .map(Arc::from)
         })
-        .or_else(|| message.html.clone())
-        .unwrap_or_else(|| preview_document(&message.preview).into())
+        .unwrap_or_else(|| mail_render_projection::html_source(message))
 }
 
 /// Tells the body that a message holds from another one.
@@ -385,12 +384,12 @@ pub(super) fn keep_bodies(
     {
         if let Some(before) = previous
             .iter()
-            .find(|before| before.id == message.id && before.html.is_some())
+            .find(|before| before.id == message.id && before.has_body())
         {
             if !before.body_pending {
                 message.repeated_end.clone_from(&before.repeated_end);
             }
-            if message.html.is_none() {
+            if !message.has_body() {
                 message.html = before.html.clone();
                 message.html_part = before.html_part;
                 message.text = before.text.clone();

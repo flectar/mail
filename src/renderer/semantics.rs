@@ -80,6 +80,34 @@ fn boundary(output: &mut String, count: usize) {
 pub(super) fn plain_text(document: &HtmlDocument) -> String {
     text_under(document, document.root_node().id, None, true)
 }
+/// Whether [`plain_text`] has anything in it. This stops at the first that it
+/// would have.
+pub(super) fn has_text(document: &HtmlDocument) -> bool {
+    let mut stack = vec![document.root_node().id];
+    while let Some(id) = stack.pop() {
+        let Some(node) = document.get_node(id) else {
+            continue;
+        };
+        if metadata(node) || (!visible(node) && !details::hidden_by_closed_section(document, id)) {
+            continue;
+        }
+        // A list item has its mark.
+        let written = node.data.is_element_with_tag_name(&local_name!("li"))
+            || (node.data.is_element_with_tag_name(&local_name!("img"))
+                && node
+                    .data
+                    .attr(local_name!("alt"))
+                    .is_some_and(|alt| !alt.trim().is_empty()))
+            || node
+                .text_data()
+                .is_some_and(|text| !text.content.trim().is_empty());
+        if written {
+            return true;
+        }
+        stack.extend(node.children.iter().rev());
+    }
+    false
+}
 /// The text under `root` that the reader shows.
 pub(super) fn subtree_text(document: &HtmlDocument, root: NodeId) -> String {
     text_under(document, root, None, false)
@@ -481,7 +509,7 @@ impl GpuEmailRenderer {
     pub fn plain_text(&self) -> String {
         self.email
             .as_ref()
-            .map(|e| plain_text(&e.document))
+            .map(super::PreparedEmail::plain_text)
             .unwrap_or_default()
     }
     pub fn link_at(&self, x: f32, y: f32) -> Option<String> {

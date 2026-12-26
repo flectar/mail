@@ -281,7 +281,9 @@ fn a_body_that_failed_to_download_says_so_and_asks_again() {
     let reader = ui.global::<ReaderUi>();
     reader.set_selected_sender("Sender".into());
     reader.set_selected_subject("Hello".into());
-    reader.set_selected_plain_text(MESSAGE.into());
+    reader.on_plain_text(|_| MESSAGE.into());
+    reader.on_text_view(|_| MESSAGE.into());
+    reader.set_has_plain_text(true);
     let email = ui.global::<EmailReader>();
     email.set_available(true);
     email.set_message_id(7);

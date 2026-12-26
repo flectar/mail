@@ -1675,9 +1675,13 @@ impl Composers {
             .filter(|host| answered == Some(i64::from(host.email().get_message_id())))
             .filter(|host| !(host.email().get_plain_text() && !source.text_body.trim().is_empty()))
             .filter(|_| !source.shows_messages)
-            .map(|host| {
+            .and_then(|host| {
                 if crate::translation::shown_html(source.message_id).is_none() {
-                    return host.ui().get_selected_plain_text().to_string();
+                    let ui = host.ui();
+                    return ui.get_has_plain_text().then(|| {
+                        ui.invoke_plain_text(ui.get_plain_text_version())
+                            .to_string()
+                    });
                 }
                 // A translation isn't what the sender wrote, so their HTML
                 // is read as the reader would show it.
@@ -1686,7 +1690,6 @@ impl Composers {
                     .as_deref()
                     .filter(|_| host.email().get_html_part())
                     .and_then(|html| text_shown(&host, html))
-                    .unwrap_or_default()
             })
             .unwrap_or_default();
         let prepared =

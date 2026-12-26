@@ -9771,7 +9771,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
         use_wgpu,
         platform.external_urls.clone(),
     );
-    reader_host::offer_source(&ReaderRef::main(&app), &state);
+    reader_host::offer_texts(&ReaderRef::main(&app), &state);
     let state_for_report = Rc::clone(&state);
     let state_for_reported_source = Rc::clone(&state);
     rendering_report::register(

@@ -138,6 +138,7 @@ fn automatic_selection_hydrates_and_reader_controls_are_responsive_and_keyboard_
     app.set_sidebar_rows(Rc::clone(&state.sidebar_rows).into());
     let state = Rc::new(RefCell::new(state));
     register_settings_preference_callbacks(&app, &state, runtime.handle());
+    reader_host::offer_texts(&ReaderRef::main(&app), &state);
     render_current(&app, &state, runtime.handle()).unwrap();
     assert_eq!(requests.borrow().last(), Some(&ids[0]));
     let sidebar = app.get_sidebar_rows();
@@ -160,7 +161,7 @@ fn automatic_selection_hydrates_and_reader_controls_are_responsive_and_keyboard_
     assert_eq!(app.global::<EmailReader>().get_message_id(), ids[1]);
     assert!(
         app.global::<ReaderUi>()
-            .get_selected_plain_text()
+            .invoke_plain_text(0)
             .contains("Reader verification 1")
     );
     let draw = |name: &str, width: u32, height: u32| {
@@ -567,7 +568,7 @@ fn automatic_selection_hydrates_and_reader_controls_are_responsive_and_keyboard_
     assert_eq!(app.global::<EmailReader>().get_items().row_count(), 0);
     assert!(
         !app.global::<ReaderUi>()
-            .get_selected_plain_text()
+            .invoke_plain_text(0)
             .contains("Reader verification")
     );
     assert_eq!(app.global::<MailAttachments>().get_rows().row_count(), 2);
@@ -1132,11 +1133,13 @@ impl SoftwareReader {
             false,
             ExternalUrlOpener::new(|_| Err("test host unavailable".into())),
         );
+        let state = Rc::new(RefCell::new(state));
+        reader_host::offer_texts(&ReaderRef::main(&app), &state);
         Self {
             window,
             app,
             runtime,
-            state: Rc::new(RefCell::new(state)),
+            state,
             renderer,
             pixels: RefCell::new(vec![Rgb8Pixel::default(); (width * height) as usize]),
             size: (width, height),
@@ -1226,7 +1229,6 @@ fn showing_the_original_restores_its_direction_and_keeps_remote_images_blocked()
     let view = SoftwareReader::new(vec![message]);
     crate::translation::install(&view.app, &view.state, view.runtime.handle());
     view.render();
-    reader_host::offer_source(&ReaderRef::main(&view.app), &view.state);
     let ui = view.app.global::<ReaderUi>();
     let original_key = view.renderer.borrow().loaded_key.unwrap();
     // The reader holds the source only while it shows it.
@@ -1249,14 +1251,14 @@ fn showing_the_original_restores_its_direction_and_keeps_remote_images_blocked()
         }),
     );
     assert_ne!(view.renderer.borrow().loaded_key, Some(original_key));
-    assert!(ui.get_selected_plain_text().contains("مرحباً"));
+    assert!(ui.invoke_plain_text(0).contains("مرحباً"));
     assert_eq!(ui.get_selected_source(), original.as_str());
     assert!(ui.get_remote_images_blocked());
 
     view.app.global::<Translation>().invoke_show_original();
     assert_eq!(crate::translation::shown_html(id), None);
     assert_eq!(view.renderer.borrow().loaded_key, Some(original_key));
-    assert!(ui.get_selected_plain_text().contains("Hello"));
+    assert!(ui.invoke_plain_text(0).contains("Hello"));
     assert_eq!(ui.get_selected_source(), original.as_str());
     ui.set_source_mode(false);
     view.paint();
@@ -1300,6 +1302,40 @@ fn the_badge_belongs_to_the_service_that_made_the_translation() {
     view.app.hide().unwrap();
 }
 
+/// A long text would be in memory once for each view of it otherwise.
+#[test]
+fn the_texts_of_a_message_are_made_when_something_asks_for_them() {
+    let text = "Hello <team>,\n\n> the log\nis below";
+    let mut message = blocks_message();
+    message.html = None;
+    message.html_part = false;
+    message.text = Some(text.to_owned());
+    assert!(message.has_body());
+    let view = SoftwareReader::new(vec![message]);
+    let ui = view.app.global::<ReaderUi>();
+    let asked = Rc::new(Cell::new(0));
+    let count = Rc::clone(&asked);
+    ui.on_plain_text(move |_| {
+        count.set(count.get() + 1);
+        "Hello".into()
+    });
+    view.render();
+    assert_eq!(asked.get(), 0);
+    assert!(ui.get_has_plain_text());
+    assert_eq!(ui.get_selected_source(), "");
+
+    reader_host::offer_texts(&ReaderRef::main(&view.app), &view.state);
+    let shown = ui.invoke_plain_text(0);
+    assert!(shown.contains("Hello <team>,") && shown.contains("the log"));
+    // The text view has it as it was written.
+    assert_eq!(ui.invoke_text_view(0), text);
+    assert!(ui.invoke_html_source().contains("Hello &lt;team&gt;,"));
+    // With nothing laid out, the text comes from the message.
+    view.renderer.borrow_mut().clear();
+    assert!(ui.invoke_plain_text(0).contains("the log"));
+    view.app.hide().unwrap();
+}
+
 /// A translation the service left out parts of stays, with both ways out of
 /// it, whatever becomes of the next try.
 #[test]
@@ -1327,7 +1363,7 @@ fn a_translation_with_parts_missing_can_be_tried_again_or_undone() {
         );
     };
     let shows = |text: &str| {
-        let shown = view.app.global::<ReaderUi>().get_selected_plain_text();
+        let shown = view.app.global::<ReaderUi>().invoke_plain_text(0);
         shown.contains(text)
     };
     let bar = || (ui.get_state().to_string(), ui.get_partial());

@@ -1268,7 +1268,8 @@ fn a_reply_quotes_the_chosen_message() {
     };
     mail.choose(Scope::UNIFIED_INBOX);
     let reader = app.global::<ReaderUi>();
-    reader.set_selected_plain_text("What the reader shows".into());
+    reader.on_plain_text(|_| "What the reader shows".into());
+    reader.set_has_plain_text(true);
     let (quote, text) = reply();
     assert_eq!(quote, "reply");
     assert!(text.ends_with("\n> What the reader shows"), "{text}");

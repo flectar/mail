@@ -1183,7 +1183,9 @@ export component MailReadingPane inherits FocusScope {
     in property <int> selected_avatar_tone: 0;
     in property <image> selected_favicon;
     in property <bool> selected_has_favicon: false;
-    in property <string> selected_plain_text: "";
+    in property <bool> has-plain-text: false;
+    pure callback plain-text() -> string;
+    pure callback text-view() -> string;
     in-out property <string> selected_source: "";
     in property <string> selected_text: "";
     in property <bool> has_selection: false;
@@ -2833,7 +2835,7 @@ export component MailReadingPane inherits FocusScope {
                                                 avatar-tone: root.selected_avatar_tone;
                                                 favicon: root.selected_favicon;
                                                 has-favicon: root.selected_has_favicon;
-                                                preview: root.selected_plain_text;
+                                                preview: root.plain-text();
                                                 time: root.selected_time;
                                                 to: root.selected_to;
                                                 details: root.selected_details;
@@ -3177,7 +3179,7 @@ export component MailReadingPane inherits FocusScope {
                                                     focus-on-click: true;
                                                     focus-on-tab-navigation: true;
                                                     accessible-role: text;
-                                                    accessible-label: root.selected_plain_text;
+                                                    accessible-label: root.plain-text();
 
                                                     email-input := TouchArea {
                                                         width: parent.width;
@@ -3370,7 +3372,7 @@ export component MailReadingPane inherits FocusScope {
                                                         y: rendered-button.y + rendered-button.height + 6px;
                                                         width: parent.width - 32px;
                                                         height: parent.height - self.y - 16px;
-                                                        text: EmailReader.authored-text != "" ? EmailReader.authored-text : root.selected_plain_text;
+                                                        text: root.text-view();
                                                         read-only: true;
                                                         flat: true;
                                                         text-color: MessageColors.foreground;
@@ -3485,8 +3487,8 @@ export component MailReadingPane inherits FocusScope {
                                                         { id: "save-image", title: @tr("Save image"), group: 1, hidden: EmailReader.context-image == "" },
                                                         { id: "copy-selection", title: @tr("Copy selected text"), group: 2, disabled: !root.has_selection, hidden: root.context-by-touch },
                                                         { id: "copy-rich", title: @tr("Copy formatted selection"), group: 2, disabled: !root.has_selection, hidden: root.context-by-touch },
-                                                        { id: "copy-all", title: @tr("Copy all email text"), group: 2, disabled: root.selected_plain_text == "", hidden: root.context-by-touch },
-                                                        { id: "select-all", title: @tr("Select all email text"), group: 2, disabled: root.selected_plain_text == "", hidden: root.context-by-touch },
+                                                        { id: "copy-all", title: @tr("Copy all email text"), group: 2, disabled: !root.has-plain-text, hidden: root.context-by-touch },
+                                                        { id: "select-all", title: @tr("Select all email text"), group: 2, disabled: !root.has-plain-text, hidden: root.context-by-touch },
                                                         // The user's prompts on the selected text (#241).
                                                         { title: @tr("Ask AI"), group: 3, disabled: !root.has_selection, submenu: "ask-ai", hidden: root.context-by-touch || !AiSummary.offered },
                                                         { id: "explain", title: @tr("Explain"), parent: "ask-ai" },
@@ -3517,7 +3519,7 @@ export component MailReadingPane inherits FocusScope {
                                                         } else if id == "copy-rich" {
                                                             EmailReader.command("copy-rich");
                                                         } else if id == "copy-all" {
-                                                            root.copy-to-clipboard(root.selected_plain_text);
+                                                            root.copy-to-clipboard(root.plain-text());
                                                             root.copy_email_status("Copied email text");
                                                         } else if id == "select-all" {
                                                             root.select-email-text();
@@ -3714,7 +3716,7 @@ export component MailReadingPane inherits FocusScope {
                                                 enabled: root.has_selected && EmailReader.reader-mode;
                                                 focus-on-tab-navigation: true;
                                                 accessible-role: text;
-                                                accessible-label: root.selected_plain_text;
+                                                accessible-label: root.plain-text();
                                                 key-pressed(event) => {
                                                     if !self.has-focus || event.modifiers.control || event.modifiers.meta || event.modifiers.alt || event.modifiers.shift { return reject; }
                                                     let page = max(1px, reader-list.visible-height - 32px);

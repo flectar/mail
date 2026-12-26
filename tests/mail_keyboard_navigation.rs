@@ -125,7 +125,7 @@ slint::slint! {
             Palette.color-scheme = ColorScheme.light;
             ReaderUi.selected_sender = "Navigation sender";
             ReaderUi.selected_subject = "Keyboard navigation test";
-            ReaderUi.selected_plain_text = "A fictional message for keyboard testing.";
+            ReaderUi.has-plain-text = true;
             ReaderUi.selected_is_draft = root.draft;
         }
         changed dark => { Palette.color-scheme = root.dark ? ColorScheme.dark : ColorScheme.light; }

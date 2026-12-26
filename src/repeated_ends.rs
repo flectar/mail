@@ -13,7 +13,7 @@
 //! again after the message, or one that shows all of it, was on the screen.
 
 use crate::kept_messages::body_number;
-use crate::mail::readable_message_html;
+use crate::mail::kept_html;
 use crate::message_appearance::EmailAppearance;
 use crate::renderer::shows_alike;
 use flectar_mail_core::Core;
@@ -260,13 +260,12 @@ impl RepeatedEnds {
             return Search::Found(RepeatedEnd::default());
         };
         let body = reply.number();
-        // It changes with the settings for plain text, too.
-        let html = readable_message_html(
+        let html = kept_html(
             message.html_body.as_deref(),
             message.text_body.as_deref(),
             &message.snippet,
         );
-        let shown = body_number(Some(&html), message.text_body.as_deref());
+        let shown = body_number(html.as_deref(), message.text_body.as_deref());
         let found = self
             .found_for(message.id, Some(body))
             .filter(|found| found.shown == shown);
