@@ -2747,7 +2747,7 @@ async fn store_resources(
                 // Another device sent the draft as Gmail had it.
                 if let Some(draft) = &existing
                     && !is_a_draft
-                    && repo::messages::part_unsaved(&tx, draft.id, true)?
+                    && repo::messages::part_unsaved(&tx, draft.id)?
                 {
                     old_threads.extend(draft.thread_id);
                     existing = None;
@@ -3099,14 +3099,7 @@ async fn remove_provider_thread(
                 }
             }
             if kept {
-                // A draft that is saved again names its conversation, and
-                // this one isn't there any more.
-                for sql in [
-                    "UPDATE threads SET gm_thrid = NULL WHERE id = ?1",
-                    "UPDATE messages SET gm_thrid = NULL WHERE thread_id = ?1 AND gm_msgid IS NULL",
-                ] {
-                    tx.execute(sql, params![thread_id])?;
-                }
+                repo::gmail::forget_conversation(&tx, thread_id)?;
             }
             repo::threads::recompute(&tx, thread_id)?;
             tx.commit()?;
@@ -4869,27 +4862,16 @@ async fn save_remote_draft(
         return take_users_draft(ctx, config, api, draft_id).await;
     }
     let mut prepared = prepare_draft(ctx, config, api, draft_id).await?;
-    let mut there = None;
-    if beside {
-        match versions::before_save(ctx, api, draft_id, &prepared).await? {
-            versions::Save::Upload => {}
-            versions::Save::Apart => {
-                prepared = prepare_draft(ctx, config, api, draft_id).await?;
-            }
-            versions::Save::There(draft) => there = Some(draft),
-        }
+    if beside && versions::before_save(ctx, api, draft_id, &prepared).await? {
+        prepared = prepare_draft(ctx, config, api, draft_id).await?;
     }
-    let uploaded = match there {
-        Some(draft) => Ok(draft),
-        None => {
-            api.upsert_draft(
-                prepared.provider_draft_id.as_deref(),
-                &prepared.raw,
-                prepared.provider_thread_id.as_deref(),
-            )
-            .await
-        }
-    };
+    let uploaded = api
+        .upsert_draft(
+            prepared.provider_draft_id.as_deref(),
+            &prepared.raw,
+            prepared.provider_thread_id.as_deref(),
+        )
+        .await;
     let value = match uploaded {
         Ok(value) => value,
         // A draft deleted in another client no longer has a resource to update;
@@ -4898,6 +4880,16 @@ async fn save_remote_draft(
         Err(CoreError::NotFound(_)) if prepared.provider_draft_id.is_some() => {
             if drop_agent_save(ctx, draft_id).await? {
                 return Ok(());
+            }
+            // It went out from there. With the same Message-ID, this one would
+            // count as sent too.
+            if api
+                .find_sent_by_message_id(GMAIL_API, &prepared.message_id)
+                .await?
+                .is_some()
+                && versions::set_apart(ctx, draft_id).await?
+            {
+                prepared = prepare_draft(ctx, config, api, draft_id).await?;
             }
             api.upsert_draft(None, &prepared.raw, prepared.provider_thread_id.as_deref())
                 .await?
@@ -4924,6 +4916,7 @@ async fn save_remote_draft(
         provider_thread_id,
         provider_draft_id,
         prepared.message_id,
+        false,
     )
     .await?;
     if !persisted {
@@ -5190,6 +5183,7 @@ async fn persist_remote_draft_identity(
     provider_thread_id: Option<String>,
     provider_draft_id: String,
     message_id: String,
+    sending: bool,
 ) -> Result<bool> {
     let (thread_ids, persisted) = ctx
         .db
@@ -5210,6 +5204,10 @@ async fn persist_remote_draft_identity(
             if updated == 0 {
                 tx.commit()?;
                 return Ok((Vec::new(), false));
+            }
+            // A save knows itself whether a newer one waits.
+            if sending {
+                repo::actions::saves_are_up(&tx, draft_id)?;
             }
             let mut changed = take_doubles(&tx, draft_id, &provider_message_id)?;
             if let Some(provider_thread_id) = provider_thread_id.as_deref()
@@ -5242,13 +5240,18 @@ async fn send_remote_draft(
     scheduled: bool,
 ) -> Result<()> {
     let prepared = prepare_draft(ctx, config, api, draft_id).await?;
+    let beside = scheduled
+        || ctx
+            .db
+            .read(move |conn| repo::actions::sends_beside(conn, draft_id))
+            .await?;
     send_prepared_draft(
         api,
         (GMAIL_API, GMAIL_UPLOAD_API),
         action_id,
         draft_id,
         prepared,
-        scheduled,
+        beside,
     )
     .await
 }
@@ -5259,7 +5262,7 @@ async fn send_prepared_draft(
     action_id: i64,
     draft_id: i64,
     prepared: PreparedDraft,
-    scheduled: bool,
+    beside: bool,
 ) -> Result<()> {
     let ctx = &api.ctx;
     let file = async |sent| {
@@ -5280,8 +5283,8 @@ async fn send_prepared_draft(
         return file(sent).await;
     }
 
-    if scheduled {
-        versions::before_scheduled_send(api, &prepared).await?;
+    if beside {
+        versions::before_send(api, draft_id, &prepared).await?;
     }
 
     // Always update/create the Gmail draft immediately before sending so a
@@ -5343,6 +5346,7 @@ async fn send_prepared_draft(
         provider_thread_id,
         provider_draft_id.clone(),
         prepared.message_id.clone(),
+        true,
     )
     .await?;
     if !persisted {
@@ -7496,7 +7500,7 @@ mod tests {
         ctx.db
             .read(|conn| {
                 let mut stmt = conn.prepare(
-                    "SELECT m.id, m.gm_msgid, t.gm_thrid
+                    "SELECT m.id, m.gm_msgid, COALESCE(m.gm_thrid, t.gm_thrid)
                      FROM messages m JOIN threads t ON t.id = m.thread_id ORDER BY m.id",
                 )?;
                 let rows = stmt.query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))?;
@@ -7516,18 +7520,27 @@ mod tests {
         assert_eq!(drafts_here(&ctx).await, [(1, None, None)]);
     }
 
+    /// It names its conversation only while that is on Gmail, as Gmail takes no
+    /// draft for one that is gone.
     #[tokio::test]
     async fn a_text_that_is_only_here_outlives_a_full_sync() {
-        let (_dir, ctx, _config) = gmail_account().await;
-        failed_and_saved(&ctx).await;
-        ctx.db
-            .write(|conn| repo::gmail::remove_gone(conn, 1, &["first".into(), "second".into()]))
-            .await
-            .unwrap();
-        assert_eq!(
-            drafts_here(&ctx).await,
-            [(1, None, Some("thread-1".to_owned()))]
-        );
+        let thread = || Some("thread-1".to_owned());
+        for (gone, left) in [
+            (
+                &["first"][..],
+                vec![(1, None, thread()), (2, Some("second".into()), thread())],
+            ),
+            (&["first", "second"], vec![(1, None, None)]),
+        ] {
+            let (_dir, ctx, _config) = gmail_account().await;
+            failed_and_saved(&ctx).await;
+            let ids = gone.iter().map(|id| (*id).to_owned()).collect::<Vec<_>>();
+            ctx.db
+                .write(move |conn| repo::gmail::remove_gone(conn, 1, &ids))
+                .await
+                .unwrap();
+            assert_eq!(drafts_here(&ctx).await, left, "{gone:?}");
+        }
     }
 
     /// A sent draft is read again from Gmail's copy when its send signed or

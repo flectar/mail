@@ -2,21 +2,20 @@
 //! device uploaded last, as another app changed it.
 //!
 //! Each edit of a draft gives it a new message on Gmail, so its id tells. An
-//! ordinary save doesn't ask. A save after a send that was taken back, or
-//! after one that failed for good, goes up beside the other version, and a
-//! scheduled send puts that one aside first. So nobody's text is lost, and
-//! two drafts never have one Message-ID: once one is sent, the other would
-//! count as sent.
+//! ordinary save or send doesn't ask. A save after a send that was taken back,
+//! or after one that failed for good, goes up beside the other version. A
+//! scheduled send, and one after such a save, puts that one aside first. So
+//! nobody's text is lost, and two drafts never have one Message-ID: once one is
+//! sent, the other would count as sent.
 
 use super::*;
 use sha2::{Digest, Sha256};
 
 /// The message that Gmail has in a draft now, next to the one we uploaded.
 enum Version {
-    /// Ours, or none to compare.
+    /// Ours, or none to compare. An upload of ours whose answer was lost is
+    /// another message with the same text.
     Known,
-    /// Our own text in an upload whose answer was lost.
-    Lost(Value),
     /// Another app's.
     Theirs { message_id: String, raw: Vec<u8> },
     /// The draft went out, or is another one by now.
@@ -71,21 +70,31 @@ async fn on_gmail(api: &GmailApi, ours: &PreparedDraft) -> Result<Version> {
         Err(error) => return Err(error),
     };
     if same_draft(&raw, &ours.raw)? {
-        return Ok(Version::Lost(draft));
+        return Ok(Version::Known);
     }
     Ok(Version::Theirs { message_id, raw })
 }
 
 /// Whether two versions of a draft have the same subject, recipients, text
-/// and files.
+/// and files. Encryption and a signature differ each time, so such a draft is
+/// never the same.
 fn same_draft(one: &[u8], other: &[u8]) -> Result<bool> {
     let content = |raw: &[u8]| -> Result<_> {
         let parsed = crate::mime::parse_message(raw)?;
         let trimmed = |text: Option<String>| text.map(|text| text.trim().to_owned());
         let headers = parsed.headers;
+        let mut html = trimmed(parsed.html);
+        // Each upload names the pictures in the text anew.
+        if let Some(html) = &mut html {
+            for (number, file) in parsed.attachments.iter().enumerate() {
+                if let Some(id) = &file.content_id {
+                    *html = html.replace(&format!("cid:{id}"), &format!("cid:{number}"));
+                }
+            }
+        }
         Ok((
             (headers.subject, headers.to, headers.cc, headers.bcc),
-            (trimmed(parsed.text), trimmed(parsed.html)),
+            (trimmed(parsed.text), html),
         ))
     };
     let message = |raw| {
@@ -107,66 +116,70 @@ fn same_draft(one: &[u8], other: &[u8]) -> Result<bool> {
     Ok(content(one)? == content(other)? && files(&first) == files(&second))
 }
 
-/// Before a save after a send that was taken back or failed: what it has to
-/// do about another app's version.
-pub(super) enum Save {
-    /// Upload it.
-    Upload,
-    /// Prepare it again, as it is a draft of its own now.
-    Apart,
-    /// Gmail has it already.
-    There(Value),
-}
-
+/// Before a save after a send that was taken back or failed. Returns whether
+/// the draft is one of its own now, beside another app's version, and so has to
+/// be prepared again.
 pub(super) async fn before_save(
     ctx: &SyncCtx,
     api: &GmailApi,
     draft_id: i64,
     ours: &PreparedDraft,
-) -> Result<Save> {
-    let found = match on_gmail(api, ours).await? {
-        Version::Known => return Ok(Save::Upload),
-        Version::Lost(draft) => return Ok(Save::There(draft)),
-        found => found,
-    };
-    // The other devices find a scheduled message by its Message-ID.
-    let named = ctx
-        .db
-        .read(move |conn| repo::actions::send_waits(conn, draft_id))
-        .await?;
-    if named {
-        if let Version::Theirs { message_id, raw } = found {
-            put_aside(api, ours, &message_id, &raw).await?;
-        }
-        return Ok(Save::Upload);
+) -> Result<bool> {
+    let found = on_gmail(api, ours).await?;
+    if matches!(found, Version::Known) {
+        return Ok(false);
     }
+    if set_apart(ctx, draft_id).await? {
+        return Ok(true);
+    }
+    if let Version::Theirs { message_id, raw } = found {
+        put_aside(api, draft_id, ours, &message_id, &raw).await?;
+    }
+    Ok(false)
+}
+
+/// Make the draft one of its own, unless a send of it waits. Returns whether
+/// it is.
+pub(super) async fn set_apart(ctx: &SyncCtx, draft_id: i64) -> Result<bool> {
     ctx.db
         .write(move |conn| {
             let tx = conn.transaction()?;
             // While this one waited, sync left the other version out.
             repo::gmail::read_again(&tx, draft_id)?;
-            repo::messages::set_apart(&tx, draft_id)?;
+            let apart = repo::messages::set_apart_unless_sending(&tx, draft_id)?;
             tx.commit()?;
-            Ok(())
+            Ok(apart)
         })
-        .await?;
-    Ok(Save::Apart)
+        .await
 }
 
-/// Before a scheduled send updates its draft: another app's version goes up
-/// again as a draft of its own. When that fails, so does the send for now, and
-/// nothing goes out.
-pub(super) async fn before_scheduled_send(api: &GmailApi, ours: &PreparedDraft) -> Result<()> {
+/// Before a scheduled send updates its draft, or one after a save that failed
+/// or a send that was taken back: another app's version goes up again as a
+/// draft of its own. When that fails, so does the send for now, and nothing
+/// goes out.
+pub(super) async fn before_send(api: &GmailApi, draft_id: i64, ours: &PreparedDraft) -> Result<()> {
     if let Version::Theirs { message_id, raw } = on_gmail(api, ours).await? {
-        put_aside(api, ours, &message_id, &raw).await?;
+        put_aside(api, draft_id, ours, &message_id, &raw).await?;
     }
     Ok(())
 }
 
 /// Upload `raw`, which Gmail has as `theirs` in the draft of `ours`, as a new
-/// draft. Its Message-ID comes from what it is a copy of, so a second try
-/// finds the first.
-async fn put_aside(api: &GmailApi, ours: &PreparedDraft, theirs: &str, raw: &[u8]) -> Result<()> {
+/// draft. The send of the draft notes that, so its next try doesn't again. When
+/// Gmail's answer was lost, the Message-ID tells: it comes from what the draft
+/// is a copy of.
+async fn put_aside(
+    api: &GmailApi,
+    draft_id: i64,
+    ours: &PreparedDraft,
+    theirs: &str,
+    raw: &[u8],
+) -> Result<()> {
+    let db = &api.ctx.db;
+    let done = db.read(move |conn| repo::actions::put_aside(conn, draft_id));
+    if done.await?.as_deref() == Some(theirs) {
+        return Ok(());
+    }
     let old = ours.message_id.trim_matches(['<', '>']);
     let domain = old
         .rsplit_once('@')
@@ -181,9 +194,23 @@ async fn put_aside(api: &GmailApi, ours: &PreparedDraft, theirs: &str, raw: &[u8
         return Ok(());
     }
     let copy = with_message_id(raw, &message_id);
-    api.upsert_draft(None, &copy, ours.provider_thread_id.as_deref())
-        .await?;
-    Ok(())
+    match api
+        .upsert_draft(None, &copy, ours.provider_thread_id.as_deref())
+        .await
+    {
+        Ok(_) => {}
+        Err(error) if refused(&error) => {
+            return Err(CoreError::Other(format!(
+                "Another app changed this draft, and Gmail didn't keep that version as a draft \
+                 of its own, so nothing was sent. Check the draft in Gmail before you send it \
+                 again. ({error})"
+            )));
+        }
+        Err(error) => return Err(error),
+    }
+    let theirs = theirs.to_owned();
+    db.write(move |conn| repo::actions::note_put_aside(conn, draft_id, &theirs))
+        .await
 }
 
 /// The message `raw` with another Message-ID.
@@ -255,5 +282,39 @@ mod tests {
         ] {
             assert!(!same_draft(&ours, &other).unwrap());
         }
+    }
+
+    /// Each upload gives the picture a new Content-ID.
+    #[test]
+    fn a_draft_with_a_picture_is_the_same_in_the_next_upload() {
+        let draft = |picture: &str| {
+            let html =
+                format!("<p>Lunch</p><img src=\"data:image/png;base64,{picture}\"><p>Bye</p>");
+            let outgoing = crate::mime::OutgoingMessage {
+                from: crate::models::Address {
+                    name: None,
+                    email: "me@test.dev".into(),
+                },
+                reply_to: None,
+                to: &[],
+                cc: &[],
+                bcc: &[],
+                subject: "Plans",
+                body_text: "Lunch",
+                body_html: Some(&html),
+                in_reply_to: None,
+                references: &[],
+                message_id: Some("plans@test.dev"),
+                message_id_domain: "test.dev",
+                attachments: Vec::new(),
+                receipt_to: &[],
+                importance: Default::default(),
+            };
+            crate::mime::build_message_owned(outgoing).unwrap().1
+        };
+        let first = draft("AQID");
+        assert!(String::from_utf8_lossy(&first).contains("cid:img1."));
+        assert!(same_draft(&first, &draft("AQID")).unwrap());
+        assert!(!same_draft(&first, &draft("AQIE")).unwrap());
     }
 }

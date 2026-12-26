@@ -42,7 +42,7 @@ pub fn trust_server() {
 
 pub struct Draft {
     /// The id of its message, which each save replaces with a new one.
-    message: String,
+    pub message: String,
     /// The id of its thread: its own id, or the thread of the message that a
     /// reply answers.
     thread: String,
@@ -81,6 +81,8 @@ pub struct Gmail {
     pub refusing: Option<u16>,
     /// Gmail takes no draft, and answers each with 400.
     pub refusing_drafts: bool,
+    /// The search doesn't know the messages by their Message-ID yet.
+    pub search_behind: bool,
     /// Gmail refuses the access token, as it does after the user took back
     /// the grant.
     pub unauthorized: bool,
@@ -370,6 +372,9 @@ impl Gmail {
                 let message_id = message_id.map(|id| id.trim_matches(['<', '>']).to_owned());
                 let found = self.listed(query, false).filter(|(_, draft)| {
                     message_id.as_ref().is_none_or(|wanted| {
+                        if self.search_behind {
+                            return false;
+                        }
                         let mail = mail_parser::MessageParser::default().parse(&draft.mime);
                         mail.and_then(|mail| mail.message_id().map(str::to_owned))
                             .is_some_and(|id| id == *wanted)

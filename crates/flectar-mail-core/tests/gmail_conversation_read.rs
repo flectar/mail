@@ -209,6 +209,14 @@ impl Case {
         self.gmail().refusing_drafts = false;
     }
 
+    /// The draft has the text "Second" here, whose save makes way for the next
+    /// send.
+    async fn stopped_save(&self, draft: i64) {
+        self.hold_saves().await;
+        self.save(Some(draft), "Second").await;
+        self.write("DROP TRIGGER hold_saves").await;
+    }
+
     /// Another app writes `text` in the draft that has "First" on Gmail, and
     /// keeps its Message-ID.
     fn write_elsewhere(&self, text: &str) {
@@ -251,6 +259,9 @@ impl Case {
         assert!(gmail.drafts["offer2"].mime.contains("Theirs"));
         let ours = &gmail.drafts["offer3"].mime;
         assert!(ours.contains("Third"), "{ours}");
+        // It is still the reply that the user began.
+        let mail = mail_parser::MessageParser::default().parse(ours).unwrap();
+        assert_eq!(mail.in_reply_to().as_text(), Some("offer@mail.example"));
         assert_ne!(message_id(ours), message_id(&gmail.drafts["offer2"].mime));
     }
 
@@ -263,6 +274,28 @@ impl Case {
         assert!(self.core.send_now(send).await.unwrap());
         let sent = tokio::time::timeout(LONG, self.core.wait_for_send(send));
         sent.await.expect("the send waits").unwrap();
+    }
+
+    /// Have `send` go out now, though its first try fails. Someone who watches
+    /// it would stop it then, so this looks at the queue alone.
+    async fn send_at_last(&self, send: i64) {
+        assert!(self.core.send_now(send).await.unwrap());
+        wait_for("sent the draft", async || {
+            let state = self.core.db.read(move |conn| {
+                let sql = "SELECT state FROM pending_actions WHERE id = ?1";
+                Ok(conn.query_row(sql, [send], |row| row.get::<_, String>(0))?)
+            });
+            state.await.unwrap() == "done"
+        })
+        .await;
+    }
+
+    /// Have `send` go out now, which fails for good. Returns what it says.
+    async fn refused_send(&self, send: i64) -> String {
+        assert!(self.core.send_now(send).await.unwrap());
+        let sent = tokio::time::timeout(LONG, self.core.wait_for_send(send));
+        let refused = sent.await.expect("the send waits");
+        refused.unwrap_err().to_string()
     }
 
     /// Open the conversation. Gmail lists it as it is now, and answers only
@@ -461,7 +494,7 @@ async fn a_scheduled_send_of_a_draft_changed_elsewhere() {
     // The other app's text goes up again as a draft of its own first. While
     // that fails, nothing goes out.
     case.gmail().failing = Some("/upload/gmail/v1/users/me/drafts");
-    case.send_now(send).await;
+    case.send_at_last(send).await;
     assert!(case.gmail().failing.is_none());
     let calls = case.gmail().calls.clone();
     let aside = [
@@ -530,13 +563,130 @@ async fn a_later_save_of_a_draft_that_is_there() {
     case.refused_save(draft, async || {}).await;
     case.write_elsewhere("Second");
     case.save(Some(draft), "Second").await;
-    wait_for("knew the draft on Gmail again", async || {
-        case.on_gmail(draft).await != first
+    // It is written once more, as the sender may differ.
+    wait_for("saved the draft on Gmail", async || {
+        let there = case.gmail().drafts["offer2"].message.clone();
+        case.gmail().calls.len() == 2 && case.on_gmail(draft).await == Some(there)
     })
     .await;
-    let there = case.gmail().drafts["offer2"].message.clone();
-    assert_eq!(case.on_gmail(draft).await, Some(there));
+    assert_ne!(case.on_gmail(draft).await, first);
+    assert_eq!(case.gmail().calls, ["create offer2", "update offer2"]);
+}
+
+/// The draft goes out from another app before an ordinary save. The newer text
+/// is a draft of its own then, and doesn't count as sent.
+async fn a_save_of_a_draft_sent_elsewhere() {
+    let case = Case::start().await;
+    let draft = case.uploaded().await;
+    case.gmail().change("offer2", &["SENT"], &["DRAFT"]);
+    case.save(Some(draft), "Second").await;
+    wait_for("saved the draft on Gmail", async || {
+        case.gmail().drafts.contains_key("offer3")
+    })
+    .await;
+    let ids = ["offer2", "offer3"].map(|id| message_id(&case.gmail().drafts[id].mime));
+    assert_ne!(ids[0], ids[1]);
+    let send = case.send(draft, None).await;
+    case.send_now(send).await;
+    assert_eq!(case.gmail().calls.last().unwrap(), "send offer3");
+}
+
+/// A send right after a save or a send that failed for good puts the other
+/// app's text aside first.
+async fn a_send_after_a_refusal_of_a_draft_changed_elsewhere() {
+    for after_send in [false, true] {
+        let case = Case::start().await;
+        let draft = case.uploaded().await;
+        if after_send {
+            case.stopped_save(draft).await;
+            case.gmail().refusing_drafts = true;
+            let send = case.send(draft, None).await;
+            case.refused_send(send).await;
+            case.gmail().refusing_drafts = false;
+        } else {
+            case.refused_save(draft, async || {}).await;
+        }
+        case.write_elsewhere("Theirs");
+        let send = case.send(draft, None).await;
+        case.send_now(send).await;
+        let gmail = case.gmail();
+        let aside = [
+            "create offer2",
+            "create offer3",
+            "update offer2",
+            "send offer2",
+        ];
+        assert_eq!(gmail.calls, aside, "after a send: {after_send}");
+        assert!(gmail.drafts["offer2"].mime.contains("Second"));
+        assert!(gmail.drafts["offer3"].mime.contains("Theirs"));
+    }
+}
+
+/// Gmail takes the other app's text as a draft of its own, but its answer is
+/// lost, or the step after it fails while the search doesn't know that draft
+/// yet. The next try makes no second one.
+async fn a_scheduled_send_that_put_a_text_aside_before() {
+    for lost in [true, false] {
+        let case = Case::start().await;
+        let draft = case.uploaded().await;
+        let send = case.send(draft, Some(now_ms() + 3_600_000)).await;
+        case.write_elsewhere("Theirs");
+        if lost {
+            let (made, was_made) = oneshot::channel();
+            let (resume, resumed) = oneshot::channel::<()>();
+            case.gmail().late_answer = Some(("/drafts", made, resumed));
+            tokio::join!(case.send_at_last(send), async {
+                was_made.await.unwrap();
+                drop(resume);
+            });
+        } else {
+            case.gmail().search_behind = true;
+            case.gmail().failing = Some("/upload/gmail/v1/users/me/drafts/offer2");
+            case.send_at_last(send).await;
+            assert!(case.gmail().failing.is_none());
+        }
+        let aside = [
+            "create offer2",
+            "create offer3",
+            "update offer2",
+            "send offer2",
+        ];
+        assert_eq!(case.gmail().calls, aside, "a lost answer: {lost}");
+    }
+}
+
+/// Gmail refuses the other app's text as a draft of its own. The send ends and
+/// says why, and nothing goes out.
+async fn a_scheduled_send_that_cannot_put_a_text_aside() {
+    let case = Case::start().await;
+    let draft = case.uploaded().await;
+    let send = case.send(draft, Some(now_ms() + 3_600_000)).await;
+    case.write_elsewhere("Theirs");
+    case.gmail().refusing_drafts = true;
+    let said = case.refused_send(send).await;
+    assert!(said.contains("Another app changed this draft"), "{said}");
     assert_eq!(case.gmail().calls, ["create offer2"]);
+    assert!(case.gmail().drafts["offer2"].mime.contains("Theirs"));
+}
+
+/// Gmail refuses a send before it has the newest text, and another device
+/// sends the draft as Gmail has it.
+async fn a_refused_send_of_a_draft_sent_elsewhere() {
+    let case = Case::start().await;
+    let draft = case.uploaded().await;
+    let first = case.on_gmail(draft).await;
+    case.stopped_save(draft).await;
+    case.gmail().refusing_drafts = true;
+    let send = case.send(draft, None).await;
+    case.refused_send(send).await;
+    case.gmail().refusing_drafts = false;
+    case.gmail().change("offer2", &["SENT"], &["DRAFT"]);
+    sync(&case.core).await;
+    let rows = case.rows().await;
+    assert_eq!(rows.len(), 3, "{rows:?}");
+    assert_eq!(rows[1], (draft, None, true));
+    assert_eq!((&rows[2].1, rows[2].2), (&first, false));
+    assert_eq!(case.text(draft).await, "Second");
 }
 
 /// Another app threw the draft away, so nothing else has its Message-ID.
@@ -775,6 +925,10 @@ fn what_changes_while_a_conversation_downloads_stays() {
         a_later_save_of_a_draft_changed_elsewhere,
         a_later_save_of_a_draft_that_is_there,
         a_later_save_of_a_draft_that_is_gone,
+        a_save_of_a_draft_sent_elsewhere,
+        a_send_after_a_refusal_of_a_draft_changed_elsewhere,
+        a_scheduled_send_that_put_a_text_aside_before,
+        a_scheduled_send_that_cannot_put_a_text_aside,
         a_scheduled_send_of_a_newer_text,
         a_save_of_a_newer_text,
         a_scheduled_send_without_a_file,
@@ -783,6 +937,7 @@ fn what_changes_while_a_conversation_downloads_stays() {
         a_refused_save_of_a_draft_changed_later,
         a_refused_save_of_a_draft_changed_before,
         a_refused_save_of_a_draft_sent_elsewhere,
+        a_refused_send_of_a_draft_sent_elsewhere,
         an_archived_message,
         a_message_that_is_gone,
     ];
