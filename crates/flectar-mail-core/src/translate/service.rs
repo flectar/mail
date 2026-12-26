@@ -982,8 +982,7 @@ fn answer_entries(content: &str, count: usize) -> Vec<(usize, String)> {
         if let Some((id, after_id)) = json_digits_after(rest, ':')
             && let Some((key, after_key)) = json_string_after(&rest[after_id..], ',')
             && key == "text"
-            && let Some((text, after_text)) = json_string_after(&rest[after_id + after_key..], ':')
-            && ends_entry(&rest[after_id + after_key + after_text..])
+            && let Some(text) = entry_text(&rest[after_id + after_key..])
             && let Ok(id) = id.parse()
         {
             found.push((id, text));
@@ -1002,6 +1001,42 @@ fn answer_entries(content: &str, count: usize) -> Vec<(usize, String)> {
         }
     }
     entries
+}
+
+/// The text of an entry, after the colon that `rest` starts with, if it is
+/// whole.
+fn entry_text(rest: &str) -> Option<String> {
+    let literal = rest.trim_start().strip_prefix(':')?.trim_start();
+    match json_literal(literal, 0) {
+        Some((text, end)) if ends_entry(&literal[end..]) => Some(text),
+        _ => curly_ended(literal),
+    }
+}
+
+/// The text of the string literal at the start of `rest` that ends with a ”
+/// in place of its closing quote, as Index-Translate-2B writes some Chinese
+/// ones. Only what closes the entry and opens the next one may follow, up to
+/// the next `"id"` or the end of the answer, so no words of it are lost.
+fn curly_ended(rest: &str) -> Option<String> {
+    let (literal, next) = match json_literal(rest, 0) {
+        Some((_, end)) => rest.split_at(end - 1),
+        None => (rest, ""),
+    };
+    if !next.is_empty() && !next.starts_with("\"id\"") {
+        return None;
+    }
+    let ended = literal.trim_end_matches(|c: char| c.is_whitespace() || "{}],`".contains(c));
+    let text = ended.strip_suffix('”')?;
+    // A brace opened in the text may be closed by what looks like the
+    // entry's own.
+    if !ends_entry(&rest[ended.len()..]) || text.matches('{').count() > text.matches('}').count() {
+        return None;
+    }
+    // The ” that ends a quotation is part of the sentence. Languages open one
+    // with “, „ or ”, and close it with ” or “.
+    let in_quotation = text.matches(['“', '„', '”']).count() % 2 == 1;
+    let text = if in_quotation { ended } else { text };
+    json_literal(&format!("{text}\""), 0).map(|(text, _)| text)
 }
 
 /// Whether an entry ends before `rest`. A quote that a model forgot to

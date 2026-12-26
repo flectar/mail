@@ -916,6 +916,86 @@ fn a_model_text_counts_only_when_it_is_whole() {
     );
 }
 
+/// Index-Translate-2B ends some Chinese entries with ” in place of the
+/// closing quote.
+#[test]
+fn a_model_text_may_end_with_a_curly_quote() {
+    let read = |answer: &str, count| -> Vec<String> {
+        let mut entries = answer_entries(answer, count);
+        entries.sort();
+        let ids: Vec<usize> = entries.iter().map(|(id, _)| *id).collect();
+        assert_eq!(ids, (1..=count).collect::<Vec<_>>(), "{answer}");
+        entries.into_iter().map(|(_, text)| text).collect()
+    };
+    // Only the first ends as it should. The fourth ends with a quotation.
+    let answer = r#"{"texts": [{"id": 1, "text": "关于“服务通知”"}, {"id": 2, "text": "服务将短暂中断。”}, {"id": 3, "text": "请保存<g1>您的工作</g1>。”},
+        {"id": 4, "text": "他说：“明天见。””}, {"id": 5, "text": "谢谢。”}]}"#;
+    assert_eq!(
+        read(answer, 5),
+        [
+            "关于“服务通知”",
+            "服务将短暂中断。",
+            "请保存<g1>您的工作</g1>。",
+            "他说：“明天见。”",
+            "谢谢。"
+        ]
+    );
+    // Whatever closes the entry, and a last one in a code block.
+    for after in ["}", "}}", "}]}", "}\n  ]\n}\n```"] {
+        let answer = format!(r#"{{"texts": [{{"id": 1, "text": "谢谢。”{after}"#);
+        assert_eq!(read(&answer, 1), ["谢谢。"], "{after}");
+    }
+    let beside = r#"{"texts":[], "id":1,"text":"谢谢。”, "id":2,"text":"再见。”}"#;
+    assert_eq!(read(beside, 2), ["谢谢。", "再见。"]);
+    // A quotation inside the sentence, or at its end, keeps its ”.
+    for (written, text) in [
+        ("点击“付款”按钮。", "点击“付款”按钮。"),
+        ("他说：“明天见。", "他说：“明天见。”"),
+        ("„Ja“, sagte sie.", "„Ja“, sagte sie."),
+        ("Powiedział „tak", "Powiedział „tak”"),
+        ("Hon sade ”ja", "Hon sade ”ja”"),
+        (r#"第一行\n\"第二行\""#, "第一行\n\"第二行\""),
+        ("代码{“a”: “b”}, 然后继续。", "代码{“a”: “b”}, 然后继续。"),
+    ] {
+        let answer =
+            format!(r#"{{"texts":[{{"id":1,"text":"{written}”}},{{"id":2,"text":"Zwei"}}]}}"#);
+        assert_eq!(read(&answer, 2), [text, "Zwei"], "{written}");
+    }
+}
+
+/// A ” that may not be the end of a text doesn't cut it short.
+#[test]
+fn a_model_text_is_not_cut_at_a_curly_quote() {
+    let whole = r#"{"texts":[{"id":1,"text":"代码{“a”: “b”}, 然后”}, 继续。"}]}"#;
+    let text = "代码{“a”: “b”}, 然后”}, 继续。".to_owned();
+    assert_eq!(answer_entries(whole, 1), [(1, text)]);
+    for (first, why) in [
+        (
+            r#""代码{“a”: “b”}, 点击"付款"继续。"},"#,
+            "quotes that aren't escaped after it",
+        ),
+        (
+            r#""点击"付款"。”},"#,
+            "quotes that aren't escaped before it",
+        ),
+        (r#""代码{“a”: “b”},"#, "a brace of the text"),
+        (r#""错误\d。”},"#, "an unknown escape"),
+    ] {
+        let answer = format!(r#"{{"texts":[{{"id":1,"text":{first}{{"id":2,"text":"Zwei"}}]}}"#);
+        assert_eq!(
+            answer_entries(&answer, 2),
+            [(2, "Zwei".to_owned())],
+            "{why}"
+        );
+    }
+    // The answer broke off.
+    for text in ["他说“好”", "他说“好”,", "他说“好”, 然后", "代码{“a”: “b”}"]
+    {
+        let answer = format!(r#"{{"texts":[{{"id":1,"text":"{text}"#);
+        assert!(answer_entries(&answer, 1).is_empty(), "{text}");
+    }
+}
+
 /// Texts that may stand in the wrong place are not used.
 #[test]
 fn model_answers_with_impossible_numbers_are_not_used() {
