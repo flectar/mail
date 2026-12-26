@@ -483,6 +483,14 @@ pub(crate) fn register(
                     });
                 }
             drop(scratch);
+            // What became of a chosen change is what the list says now.
+            let mut listed = None;
+            if result.is_err() && chosen.is_some()
+                && let Ok(ServiceOutput::Operations(changes)) =
+                    dir.execute(&core, "transfers", "", "", None, None, None).await
+            {
+                listed = Some(changes);
+            }
             let changed = matches!(result, Ok(Output::Status(_) | Output::Link(_)));
             let shown = shown.filter(|_| changed && !dir.offline).zip(selected.as_ref());
             let (snapshot, fresh) = list_and_preview(dir, &core, shown).await;
@@ -574,15 +582,7 @@ pub(crate) fn register(
                     // Errors stay in English, as elsewhere in the app. One
                     // about a change in the list of transfers goes there.
                     Err(error) => match chosen {
-                        Some(id) => {
-                            change_transfer(&ui, id, |row| {
-                                if row.state == "running" {
-                                    row.state = "queued".into();
-                                }
-                                row.error = error.into();
-                            });
-                            focus_transfer(&ui, Some(id));
-                        }
+                        Some(id) => transfer_failed(&app, id, listed, error),
                         None => ui.set_status(error.into()),
                     },
                 }
@@ -748,6 +748,31 @@ fn show_transfers(app: &AppWindow, changes: Vec<files::store::Operation>) {
     ui.set_operations(ModelRc::new(VecModel::from(
         changes.into_iter().map(row).collect::<Vec<_>>(),
     )));
+}
+
+/// Says at the change `id` why the app couldn't work on it. `listed` is the list
+/// as it is now, if that can be read.
+fn transfer_failed(
+    app: &AppWindow,
+    id: i64,
+    listed: Option<Vec<files::store::Operation>>,
+    error: String,
+) {
+    let ui = app.global::<FilesUi>();
+    if let Some(changes) = listed {
+        focus_transfer(&ui, next_to_choose(&changes, id));
+        show_transfers(app, changes);
+    } else {
+        focus_transfer(&ui, Some(id));
+    }
+    change_transfer(&ui, id, |row| {
+        // Nobody knows how far it came.
+        if row.state == "running" {
+            row.state = "uncertain".into();
+            ui.set_review_needed(true);
+        }
+        row.error = error.into();
+    });
 }
 
 fn change_transfer(ui: &FilesUi<'_>, id: i64, change: impl FnOnce(&mut OperationRow)) {
@@ -1806,6 +1831,29 @@ mod tests {
         );
 
         show_transfers(&app, vec![change(1, "uncertain", "")]);
+        assert!(ui.get_review_needed());
+    }
+
+    /// The app's own files can fail too, such as on a full disk.
+    #[test]
+    fn a_change_the_app_could_not_work_on_says_what_the_list_knows() {
+        let app = headless_app();
+        let ui = app.global::<FilesUi>();
+        let entry = || {
+            let row = ui.get_operations().row_data(0).unwrap();
+            (row.state.to_string(), row.error.to_string())
+        };
+        show_transfers(&app, vec![change(1, "running", "")]);
+        let listed = Some(vec![change(1, "queued", "")]);
+        transfer_failed(&app, 1, listed, "The disk is full".into());
+        assert_eq!(entry(), ("queued".into(), "The disk is full".into()));
+        assert_eq!(ui.get_transfer_focus(), "1");
+        assert!(!ui.get_review_needed());
+
+        // It may have been sent when the list can't be read either.
+        show_transfers(&app, vec![change(1, "running", "")]);
+        transfer_failed(&app, 1, None, "The disk is full".into());
+        assert_eq!(entry(), ("uncertain".into(), "The disk is full".into()));
         assert!(ui.get_review_needed());
     }
 
