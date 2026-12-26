@@ -84,7 +84,26 @@ pub(super) fn set_dock_icon_visible(visible: bool) {
     } else {
         NSApplicationActivationPolicy::Accessory
     };
-    if app.activationPolicy() != desired && !app.setActivationPolicy(desired) {
+    if app.activationPolicy() == desired {
+        return;
+    }
+    if !app.setActivationPolicy(desired) {
         tracing::warn!(visible, "macOS did not change the Dock icon");
+        return;
+    }
+    if visible {
+        // When macOS recreates the Dock tile on `Accessory -> Regular`,
+        // the Dock drops the custom app icon and unread badge even though
+        // AppKit still holds them in-process. Re-apply the chosen icon,
+        // and clear + re-set any non-empty badge label (re-assigning the
+        // same string alone is a no-op).
+        crate::app_icon::restore_dock_icon(main_thread);
+        let tile = app.dockTile();
+        if let Some(badge) = tile.badgeLabel()
+            && badge.length() > 0
+        {
+            tile.setBadgeLabel(None);
+            tile.setBadgeLabel(Some(&badge));
+        }
     }
 }
