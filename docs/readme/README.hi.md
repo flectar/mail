@@ -428,6 +428,7 @@ Flectar Mail अभी विकास में है और स्थिर �
 
 <p>
   <a href="https://play.google.com/store/apps/details?id=com.flectar.mail"><img src="../../resources/badges/google-play-hi.svg" height="56" alt="इसे Google Play पर पाएं"></a>
+  <a href="https://snapcraft.io/flectar-mail"><img src="../../resources/badges/snap-store.svg" height="56" alt="इसे Snap Store से पाएं"></a>
 </p>
 
 > [!WARNING]
@@ -435,7 +436,7 @@ Flectar Mail अभी विकास में है और स्थिर �
 
 | प्लेटफ़ॉर्म | डाउनलोड | टिप्पणी |
 | --- | --- | --- |
-| Linux x64 और arm64 | AppImage, Debian/Ubuntu के लिए `.deb`, Fedora/openSUSE/RHEL 10 के लिए `.rpm` या Flatpak पैकेज | Secret Service कीरिंग ज़रूरी है। Flatpak मैन्युअल रूप से इंस्टॉल होने वाला प्रीव्यू है और अभी Flathub पर नहीं है। |
+| Linux x64 और arm64 | AppImage, Debian/Ubuntu के लिए `.deb`, Fedora/openSUSE/RHEL 10 के लिए `.rpm`, Flatpak पैकेज या [snap](https://snapcraft.io/flectar-mail) | Secret Service कीरिंग ज़रूरी है। Flatpak मैन्युअल रूप से इंस्टॉल होने वाला प्रीव्यू है और अभी Flathub पर नहीं है। |
 | Windows x64 और arm64 | `.exe` इंस्टॉलर या ZIP | प्रीव्यू हस्ताक्षरित नहीं हैं |
 | macOS 14+ (Apple silicon या Intel) | DMG या ऐप का ZIP | Developer ID से हस्ताक्षरित और Apple द्वारा नोटराइज़ किया गया |
 | Android 8.0+ (arm64) | [Google Play](https://play.google.com/store/apps/details?id=com.flectar.mail) या हस्ताक्षरित APK | प्रीव्यू, स्थिर रिलीज़ और Google Play की ऐप पहचान एक ही है। |

@@ -455,6 +455,7 @@ Flectar Mail is in development and not yet stable. Preview builds are on
 
 <p>
   <a href="https://play.google.com/store/apps/details?id=com.flectar.mail"><img src="resources/badges/google-play.svg" height="56" alt="Get it on Google Play"></a>
+  <a href="https://snapcraft.io/flectar-mail"><img src="resources/badges/snap-store.svg" height="56" alt="Get it from the Snap Store"></a>
 </p>
 
 > [!WARNING]
@@ -467,7 +468,7 @@ Flectar Mail is in development and not yet stable. Preview builds are on
 
 | Platform | Download | Notes |
 | --- | --- | --- |
-| Linux x64 and arm64 | AppImage, Debian/Ubuntu `.deb`, Fedora/openSUSE/RHEL 10 `.rpm`, or a Flatpak bundle | Needs a Secret Service keyring. The Flatpak is a sideloaded preview, not on Flathub yet. |
+| Linux x64 and arm64 | AppImage, Debian/Ubuntu `.deb`, Fedora/openSUSE/RHEL 10 `.rpm`, a Flatpak bundle, or the [snap](https://snapcraft.io/flectar-mail) | Needs a Secret Service keyring. The Flatpak is a sideloaded preview, not on Flathub yet. |
 | Windows x64 and arm64 | Setup `.exe` or ZIP | Unsigned previews |
 | macOS 14+ (Apple silicon or Intel) | DMG or application ZIP | Signed with a Developer ID and notarized by Apple |
 | Android 8.0+ (arm64) | [Google Play](https://play.google.com/store/apps/details?id=com.flectar.mail) or signed APK | Previews, stable releases and Google Play share one app identity. |

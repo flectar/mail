@@ -363,6 +363,14 @@ respective owners. Their appearance does not imply affiliation or endorsement.
 Zoho and Zoho Mail are trademarks of Zoho Corporation Private Limited and/or
 its affiliates.
 
+## Store badges
+
+The [store badges](resources/badges) in the README use each store's official
+artwork. Third-party names and marks belong to their respective owners. Their
+appearance does not imply affiliation or endorsement. The Snapcraft logo is a
+registered trademark of Canonical Ltd, licensed under
+[CC BY-ND 2.0 UK](https://creativecommons.org/licenses/by-nd/2.0/uk/).
+
 ## Screenshot examples
 
 The fictional screenshot fixture uses real public sender domains so the same
