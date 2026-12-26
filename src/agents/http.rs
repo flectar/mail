@@ -457,7 +457,7 @@ mod tests {
         assert_eq!(initialized["result"]["protocolVersion"], "2025-11-25");
         assert_eq!(initialized["result"]["serverInfo"]["name"], "flectar-mail");
 
-        // The file tools and asking to send are left out.
+        // The file tools, send_draft and the tools that write rules are left out.
         let list = json!({ "jsonrpc": "2.0", "id": 2, "method": "tools/list" });
         let listed = answer(&send(&address, post(&address, &path, &list)).await);
         let listed = listed["result"]["tools"].as_array().unwrap();
@@ -473,11 +473,13 @@ mod tests {
                 .collect::<Vec<_>>(),
             offered
         );
-        assert_eq!(offered.len(), tools::TOOLS.len() - 2);
+        assert_eq!(offered.len(), tools::TOOLS.len() - 4);
         for tool in listed {
             let name = &tool["name"];
             assert_ne!(name, "save_attachment");
             assert_ne!(name, "send_draft");
+            assert_ne!(name, "create_rule");
+            assert_ne!(name, "update_rule");
             assert!(
                 tool["inputSchema"]["properties"].get("attach").is_none(),
                 "{name}"

@@ -668,9 +668,9 @@ async fn stream_sse(
 }
 
 /// Clean untrusted email text before it enters a prompt: drop invisible
-/// characters (zero-width spaces/joiners, soft hyphens, BOM, bidi controls)
-/// that attackers use to hide injected instructions from human review while
-/// keeping them model-readable.
+/// characters (zero-width spaces/joiners, soft hyphens, BOM, bidi controls,
+/// tags, blank letters) that attackers use to hide injected instructions from
+/// human review while keeping them model-readable.
 pub fn clean_untrusted(text: &str) -> String {
     text.chars()
         .filter(|c| {
@@ -678,9 +678,14 @@ pub fn clean_untrusted(text: &str) -> String {
                 c,
                 '\u{200B}'..='\u{200F}' // zero-width + bidi marks
                     | '\u{202A}'..='\u{202E}' // bidi embedding/overrides
-                    | '\u{2060}' // word joiner
+                    | '\u{2060}'..='\u{206F}' // word joiner, operators, isolates
+                    | '\u{061C}' // Arabic letter mark
+                    | '\u{180E}' // Mongolian vowel separator
                     | '\u{FEFF}' // BOM / zero-width no-break
                     | '\u{00AD}' // soft hyphen
+                    | '\u{3164}' | '\u{FFA0}' // Hangul fillers
+                    | '\u{2800}' // blank Braille pattern
+                    | '\u{E0000}'..='\u{E007F}' // tags
             )
         })
         .collect()
@@ -1830,6 +1835,31 @@ mod tests {
     fn clean_untrusted_strips_invisible_chars() {
         let hidden = "hi\u{200B} the\u{00AD}re\u{202E}!\u{FEFF}";
         assert_eq!(clean_untrusted(hidden), "hi there!");
+    }
+
+    #[test]
+    fn characters_without_a_picture_are_left_out() {
+        for left_out in [
+            '\u{061C}',
+            '\u{180E}',
+            '\u{2061}',
+            '\u{2064}',
+            '\u{2066}',
+            '\u{2069}',
+            '\u{206F}',
+            '\u{2800}',
+            '\u{3164}',
+            '\u{FFA0}',
+            '\u{E0001}',
+            '\u{E0041}',
+            '\u{E007F}',
+        ] {
+            let text = format!("one{left_out} two");
+            assert_eq!(clean_untrusted(&text), "one two", "{left_out:?}");
+        }
+        // What chooses an emoji's look stays, as do letters and spaces.
+        let kept = "Danke \u{2764}\u{FE0F} 한글 עברית عربي\u{A0}!";
+        assert_eq!(clean_untrusted(kept), kept);
     }
 
     #[test]
