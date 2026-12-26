@@ -286,6 +286,18 @@ fn a_draft_does_not_keep_other_mail_from_moving() {
         let both = goes(&state, &[&draft, &received], target);
         assert_eq!(both, Ok(vec![received.id]), "{target:?}");
         assert!(goes(&state, &[&draft], target).is_err(), "{target:?}");
+        // Past the loaded rows there may be mail that goes.
+        let payload = MailDragPayload {
+            items: vec![MailDragItem {
+                message_id: draft.id,
+                account_id: 1,
+            }],
+            past_loaded: true,
+            copies: false,
+        };
+        let (scope, account_id, folder_id) = target;
+        let loaded = resolve_mail_drop(&state, &payload, scope, account_id, folder_id);
+        assert!(loaded.unwrap().is_empty(), "{target:?}");
     }
     // A folder of its own account takes both.
     let folder = (Scope::Folder(12), 1, 12);
