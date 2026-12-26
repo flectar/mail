@@ -678,12 +678,44 @@ fn memory_pressure_keeps_only_the_visible_tiles_until_it_passes() {
     assert_eq!(tiles(&r), [7, 8, 9, 10, 11, 12, 13]);
 }
 
+/// The painter goes with every rest. What the next one paints is the same,
+/// glyphs and a picture with the grain of a photo, scaled in and out.
 #[test]
-fn releasing_paint_buffers_keeps_the_painter_and_its_pixels() {
-    let mut r = renderer(&format!(
-        "<body style='margin:0'>{}</body>",
-        "<p style='margin:0;font-size:20px'>Cafe\u{301} hello <a href='https://example.com'>linked world</a></p>".repeat(40)
-    ));
+fn a_new_painter_after_a_rest_paints_the_same() {
+    use base64::Engine;
+    let mut grain = 1_u32;
+    let photo = image::RgbImage::from_fn(300, 200, |x, y| {
+        grain = grain.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+        let shade = (x / 3 + y / 4) as u8 + (grain >> 28) as u8;
+        image::Rgb([shade, 200 - shade, shade / 2 + 60])
+    });
+    let mut png = std::io::Cursor::new(Vec::new());
+    photo
+        .write_to(&mut png, image::ImageFormat::Png)
+        .unwrap();
+    let html = format!(
+        "<body style='margin:0'>{}<img style='display:block;width:410px' src='data:image/png;base64,{}'></body>",
+        "<p style='margin:0;font-size:20px'>Cafe\u{301} hello <a href='https://example.com'>linked world</a></p>".repeat(6),
+        base64::engine::general_purpose::STANDARD.encode(png.into_inner())
+    );
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let mut r = GpuEmailRenderer::default();
+    r.configure_resources(runtime.handle().clone(), false)
+        .unwrap();
+    let email = r.prepare_email_html(&html, false).unwrap();
+    r.set_email(email);
+    for _ in 0..200 {
+        if picture_loaded(&r) {
+            break;
+        }
+        runtime.block_on(async { tokio::time::sleep(Duration::from_millis(5)).await });
+        r.poll_resources();
+    }
+    assert!(picture_loaded(&r), "the picture should load");
+
     let pixels = |r: &GpuEmailRenderer| {
         r.tiles
             .iter()
@@ -693,19 +725,20 @@ fn releasing_paint_buffers_keeps_the_painter_and_its_pixels() {
             })
             .collect::<Vec<_>>()
     };
-    r.render_cpu_if_needed(520, 900, 1.0).unwrap();
-    let painted = pixels(&r);
-    assert!(!painted.is_empty());
+    for scale in [1.0, 1.25, 2.0] {
+        r.render_cpu_if_needed(520, 900, scale).unwrap();
+        let painted = pixels(&r);
+        assert!(!painted.is_empty());
 
-    r.release_paint_buffers();
-    assert!(
-        r.backend.borrow().cpu_painter.is_some(),
-        "images and glyphs stay cached"
-    );
-    r.tiles.clear();
-    r.region_dirty = true;
-    r.render_cpu_if_needed(520, 900, 1.0).unwrap();
-    assert_eq!(pixels(&r), painted);
+        r.release_painter();
+        assert!(r.backend.borrow().cpu_painter.is_none());
+        assert_eq!(pixels(&r), painted, "a rest leaves the tiles as they are");
+        r.tiles.clear();
+        r.region_dirty = true;
+        r.render_cpu_if_needed(520, 900, scale).unwrap();
+        assert!(r.backend.borrow().cpu_painter.is_some());
+        assert!(pixels(&r) == painted, "at a scale of {scale}");
+    }
 }
 
 /// Whatever comes after a rest, a message whose tiles were packed shows the
