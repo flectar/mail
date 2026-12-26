@@ -334,6 +334,18 @@ enum Auth<'a> {
     Bearer(&'a str),
 }
 
+impl Auth<'_> {
+    /// Whether the key can be one. Other characters than visible ASCII, such
+    /// as a line break or a curly quote pasted along, can't go into a header.
+    fn has_possible_key(&self) -> bool {
+        let key = match self {
+            Auth::None => return true,
+            Auth::DeepL(key) | Auth::Microsoft { key, .. } | Auth::Bearer(key) => key.trim(),
+        };
+        key.bytes().all(|byte| byte.is_ascii_graphic())
+    }
+}
+
 /// Sends a request, waiting and trying again on 429 and server errors as
 /// DeepL asks, honouring `Retry-After`.
 async fn send(
@@ -342,6 +354,9 @@ async fn send(
     body: Option<&Value>,
     timeout: Duration,
 ) -> Result<(u16, String), TranslationError> {
+    if !auth.has_possible_key() {
+        return Err(TranslationError::KeyRefused);
+    }
     let client = client()?;
     let mut attempt = 0;
     loop {

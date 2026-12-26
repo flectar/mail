@@ -534,6 +534,49 @@ async fn microsoft_isn_t_asked_with_a_region_that_can_t_be_one() {
     assert!(requests.lock().unwrap().is_empty());
 }
 
+#[tokio::test]
+async fn no_service_is_asked_with_a_key_that_can_t_be_one() {
+    let (origin, requests) = server(|_, _| (401, Vec::new(), "{}".to_owned())).await;
+    let services = |key: &str| {
+        [
+            Service::DeepL {
+                key: key.into(),
+                base: origin.clone(),
+            },
+            Service::Microsoft {
+                key: key.into(),
+                region: String::new(),
+                seems: String::new(),
+                base: origin.clone(),
+            },
+            Service::Model {
+                url: origin.clone(),
+                model: "m".into(),
+                key: key.into(),
+            },
+        ]
+    };
+    for key in ["one\ntwo", "\u{201c}key\u{201d}", "ключ", "one two"] {
+        for service in services(key) {
+            let got = service
+                .translate(&pieces(&["Hallo"]), "en", "English", "")
+                .await;
+            let refused = Err(TranslationError::KeyRefused);
+            assert_eq!(got.map(|_| ()), refused, "{key:?} {}", service.id());
+        }
+    }
+    assert!(requests.lock().unwrap().is_empty());
+    // White space around it doesn't count, and every sign on a keyboard may
+    // be in one.
+    for service in services(" a-B_9.~+/=:fx!\n") {
+        let got = service
+            .translate(&pieces(&["Hallo"]), "en", "English", "")
+            .await;
+        assert_eq!(got.map(|_| ()), Err(TranslationError::KeyRefused));
+    }
+    assert_eq!(requests.lock().unwrap().len(), 3);
+}
+
 /// Microsoft reads the texts as HTML, where `<x1/>` only opens a tag, and
 /// 120 of them would be one inside the other.
 #[tokio::test]
