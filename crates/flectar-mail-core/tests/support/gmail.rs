@@ -95,7 +95,8 @@ pub struct Gmail {
     /// answer of Gmail.
     pub held: Option<Held>,
     /// The next change whose path ends like this is made at once, but its
-    /// answer comes late: signal that it is made and wait for permission.
+    /// answer comes late: signal that it is made and wait for permission. A
+    /// permission that is dropped ends the connection without an answer.
     pub late_answer: Option<(&'static str, oneshot::Sender<()>, oneshot::Receiver<()>)>,
     /// Requests whose path has this part find nothing.
     pub gone: Option<&'static str>,
@@ -379,6 +380,10 @@ impl Gmail {
                         .map(|(_, draft)| json!({"id": draft.message, "threadId": draft.thread}))
                         .collect::<Vec<_>>()
                 })
+            }
+            ("GET", ["messages", _]) if query == "format=raw" => {
+                let found = &self.drafts[&draft];
+                json!({"id": found.message, "raw": URL_SAFE_NO_PAD.encode(&found.mime)})
             }
             ("GET", ["messages", _]) => self.message(&draft, full),
             ("GET", ["messages", _, "attachments", attachment]) => {
@@ -841,7 +846,9 @@ async fn serve(
         }
         if let Some((_, made, resume)) = late {
             let _ = made.send(());
-            let _ = resume.await;
+            if resume.await.is_err() {
+                return tls.shutdown().await;
+            }
         }
         let (status, answer) = answer;
         (status, "application/json", answer.to_string())

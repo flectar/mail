@@ -40,6 +40,7 @@ mod idle;
 mod prefetch;
 #[cfg(test)]
 mod stand_in;
+mod versions;
 
 use changes::Labels;
 use filing::LabelMap;
@@ -579,6 +580,20 @@ impl GmailApi {
     /// `url`, without those that Gmail doesn't have.
     async fn batch_metadata_at(&self, url: &str, ids: &[String]) -> Result<Vec<Value>> {
         Ok(self.batch_at(url, ids).await?.0)
+    }
+
+    /// Whether the mailbox at `base` has a message with this Message-ID
+    /// anywhere, Spam and Trash included.
+    async fn has_message(&self, base: &str, message_id: &str) -> Result<bool> {
+        let query = format!("rfc822msgid:<{}>", message_id.trim_matches(['<', '>']));
+        let url = format!(
+            "{base}/messages?maxResults=1&includeSpamTrash=true&q={}",
+            urlencode(&query)
+        );
+        let found = self.get_json(&url, cost::MESSAGES_LIST).await?;
+        Ok(found["messages"]
+            .as_array()
+            .is_some_and(|messages| !messages.is_empty()))
     }
 
     /// The messages of `ids` that Gmail has, as their metadata, and the ids of
@@ -2169,22 +2184,7 @@ impl Uploader {
     /// Whether the mailbox has a message with this Message-ID anywhere,
     /// Spam and Trash included.
     pub(crate) async fn has_message(&self, message_id: &str) -> Result<bool> {
-        let query = format!("rfc822msgid:<{}>", message_id.trim_matches(['<', '>']));
-        let value = self
-            .api
-            .get_json(
-                &format!(
-                    "{}/messages?maxResults=1&includeSpamTrash=true&q={}",
-                    self.base,
-                    urlencode(&query)
-                ),
-                cost::MESSAGES_LIST,
-            )
-            .await?;
-        Ok(value
-            .get("messages")
-            .and_then(Value::as_array)
-            .is_some_and(|messages| !messages.is_empty()))
+        self.api.has_message(&self.base, message_id).await
     }
 
     /// Import a raw message with these labels. Its date stays the one in its
@@ -4639,6 +4639,8 @@ struct PreparedDraft {
     message_id: String,
     provider_thread_id: Option<String>,
     provider_draft_id: Option<String>,
+    /// The message of its last upload.
+    provider_message_id: Option<String>,
 }
 
 async fn prepare_draft(
@@ -4850,27 +4852,45 @@ async fn prepare_draft(
         message_id,
         provider_thread_id,
         provider_draft_id,
+        provider_message_id: gm_msgid,
     })
 }
 
+/// Upload a draft. `beside` tells that another app's version of it stays (see
+/// [`versions`]).
 async fn save_remote_draft(
     ctx: &SyncCtx,
     config: &AccountConfig,
     api: &GmailApi,
     draft_id: i64,
+    beside: bool,
 ) -> Result<()> {
     if agent_draft_replaced(ctx, api, GMAIL_API, draft_id).await? {
         return take_users_draft(ctx, config, api, draft_id).await;
     }
-    let prepared = prepare_draft(ctx, config, api, draft_id).await?;
-    let value = match api
-        .upsert_draft(
-            prepared.provider_draft_id.as_deref(),
-            &prepared.raw,
-            prepared.provider_thread_id.as_deref(),
-        )
-        .await
-    {
+    let mut prepared = prepare_draft(ctx, config, api, draft_id).await?;
+    let mut there = None;
+    if beside {
+        match versions::before_save(ctx, api, draft_id, &prepared).await? {
+            versions::Save::Upload => {}
+            versions::Save::Apart => {
+                prepared = prepare_draft(ctx, config, api, draft_id).await?;
+            }
+            versions::Save::There(draft) => there = Some(draft),
+        }
+    }
+    let uploaded = match there {
+        Some(draft) => Ok(draft),
+        None => {
+            api.upsert_draft(
+                prepared.provider_draft_id.as_deref(),
+                &prepared.raw,
+                prepared.provider_thread_id.as_deref(),
+            )
+            .await
+        }
+    };
+    let value = match uploaded {
         Ok(value) => value,
         // A draft deleted in another client no longer has a resource to update;
         // the local edit is authoritative user intent, so recreate it. An
@@ -5219,6 +5239,7 @@ async fn send_remote_draft(
     api: &GmailApi,
     action_id: i64,
     draft_id: i64,
+    scheduled: bool,
 ) -> Result<()> {
     let prepared = prepare_draft(ctx, config, api, draft_id).await?;
     send_prepared_draft(
@@ -5227,6 +5248,7 @@ async fn send_remote_draft(
         action_id,
         draft_id,
         prepared,
+        scheduled,
     )
     .await
 }
@@ -5237,6 +5259,7 @@ async fn send_prepared_draft(
     action_id: i64,
     draft_id: i64,
     prepared: PreparedDraft,
+    scheduled: bool,
 ) -> Result<()> {
     let ctx = &api.ctx;
     let file = async |sent| {
@@ -5255,6 +5278,10 @@ async fn send_prepared_draft(
         .await?
     {
         return file(sent).await;
+    }
+
+    if scheduled {
+        versions::before_scheduled_send(api, &prepared).await?;
     }
 
     // Always update/create the Gmail draft immediately before sending so a
@@ -5671,7 +5698,8 @@ async fn apply_action(
                 .as_i64()
                 .or(action.message_id)
                 .ok_or_else(|| CoreError::Other("draft save omitted draftId".into()))?;
-            return save_remote_draft(ctx, config, api, draft_id).await;
+            let beside = action.payload["beside"].as_bool() == Some(true);
+            return save_remote_draft(ctx, config, api, draft_id, beside).await;
         }
         "delete_draft" => {
             if let Some(draft_id) = action.payload["gmailDraftId"].as_str() {
@@ -5689,7 +5717,8 @@ async fn apply_action(
             if action.payload["asIs"].as_bool() == Some(true) {
                 return send_draft_as_is(ctx, api, action.id, draft_id).await;
             }
-            return send_remote_draft(ctx, config, api, action.id, draft_id).await;
+            let scheduled = action.payload["scheduled"].as_bool() == Some(true);
+            return send_remote_draft(ctx, config, api, action.id, draft_id, scheduled).await;
         }
         "gmail_label_create" => {
             let local_label_id = action.payload["labelId"]
@@ -7491,7 +7520,8 @@ mod tests {
     async fn a_text_that_is_only_here_outlives_a_full_sync() {
         let (_dir, ctx, _config) = gmail_account().await;
         failed_and_saved(&ctx).await;
-        cleanup_full_generation(&ctx, 1, 7, now_ms(), None)
+        ctx.db
+            .write(|conn| repo::gmail::remove_gone(conn, 1, &["first".into(), "second".into()]))
             .await
             .unwrap();
         assert_eq!(
@@ -10265,9 +10295,10 @@ mod catch_up_tests {
                 message_id: format!("<{message_id}>"),
                 provider_thread_id: None,
                 provider_draft_id: Some("d1".into()),
+                provider_message_id: None,
             };
-            let result =
-                send_prepared_draft(&api, (base.as_str(), base.as_str()), send, 9, prepared).await;
+            let bases = (base.as_str(), base.as_str());
+            let result = send_prepared_draft(&api, bases, send, 9, prepared, false).await;
             assert_eq!(result.is_ok(), copy && !fails, "{result:?}");
             let _ = settle(&api, vec![action], result).await;
             let went_out = requests
