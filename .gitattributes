@@ -13,6 +13,7 @@ crates/vello/** linguist-vendored -whitespace
 crates/jmap-client/** linguist-vendored -whitespace
 crates/web_atoms/** linguist-vendored -whitespace
 crates/winit/** linguist-vendored -whitespace
+crates/softbuffer/** linguist-vendored -whitespace
 # A test compares new_store.sql in it byte for byte.
 crates/flectar-mail-core/src/db/migrations/*.sql text eol=lf
 # Made by scripts/link-in-order.py.

@@ -44,6 +44,7 @@
 /crates/fontique/Cargo.lock
 /crates/vello/Cargo.lock
 /crates/winit/Cargo.lock
+/crates/softbuffer/Cargo.lock
 /crates/jmap-client/Cargo.lock
 
 # graft's local graph cache — regenerable, not committed (run `graft build`).
