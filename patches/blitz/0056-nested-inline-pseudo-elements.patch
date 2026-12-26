@@ -1,0 +1,61 @@
+diff --git a/crates/blitz-dom/src/layout/construct.rs b/crates/blitz-dom/src/layout/construct.rs
+index 2ada41f92..75ba38eac 100644
+--- a/crates/blitz-dom/src/layout/construct.rs
++++ b/crates/blitz-dom/src/layout/construct.rs
+@@ -1391,7 +1391,7 @@ pub(crate) fn find_inline_layout_embedded_boxes(
+     fn flush_inline_pseudos_recursive(doc: &mut BaseDocument, node_id: NodeId) {
+         doc.iter_children_mut(node_id, |child_id, doc| {
+             flush_pseudo_elements(doc, child_id);
+-            let display = doc.nodes[node_id]
++            let display = doc.nodes[child_id]
+                 .display_style()
+                 .unwrap_or(Display::inline());
+             let do_recurse = match (display.outside(), display.inside()) {
+@@ -2625,3 +2625,47 @@ mod inside_marker_tests {
+         assert_eq!(inline_text(&doc, summary).as_deref(), Some("▸"));
+     }
+ }
++
++#[cfg(test)]
++mod nested_pseudo_element_tests {
++    use crate::{Attribute, BaseDocument, DocumentConfig, UserAgentStylesheet, qual_name};
++    use blitz_traits::shell::{ColorScheme, Viewport};
++
++    #[test]
++    fn inline_elements_inside_others_show_their_pseudo_elements() {
++        let mut doc = BaseDocument::new(DocumentConfig {
++            viewport: Some(Viewport::new(400, 300, 1.0, ColorScheme::Light)),
++            ..Default::default()
++        });
++        doc.add_user_agent_stylesheet(UserAgentStylesheet::parse(
++            ".day::before { content: \"by \"; } .day::after { content: \"!\"; }",
++        ));
++        let root_id = doc.root_node().id;
++        let mut mutator = doc.mutate();
++        let html = mutator.create_element(qual_name!("html", html), vec![]);
++        let body = mutator.create_element(qual_name!("body", html), vec![]);
++        let paragraph = mutator.create_element(qual_name!("p", html), vec![]);
++        let bold = mutator.create_element(qual_name!("b", html), vec![]);
++        let day = mutator.create_element(
++            qual_name!("span", html),
++            vec![Attribute {
++                name: qual_name!("class"),
++                value: "day".into(),
++            }],
++        );
++        let ships = mutator.create_text_node("Ships ");
++        let monday = mutator.create_text_node("Monday");
++        mutator.append_children(day, &[monday]);
++        mutator.append_children(bold, &[ships, day]);
++        mutator.append_children(paragraph, &[bold]);
++        mutator.append_children(body, &[paragraph]);
++        mutator.append_children(html, &[body]);
++        mutator.append_children(root_id, &[html]);
++        drop(mutator);
++        doc.resolve(0.0);
++
++        let element = doc.nodes[paragraph].element_data().unwrap();
++        let layout = element.inline_layout_data.as_ref().unwrap();
++        assert_eq!(layout.text, "Ships by Monday!");
++    }
++}
