@@ -1,0 +1,456 @@
+diff --git a/crates/i-slint-compiler/generator/rust.rs b/crates/i-slint-compiler/generator/rust.rs
+index 7c97a9271..c680af372 100644
+--- a/crates/i-slint-compiler/generator/rust.rs
++++ b/crates/i-slint-compiler/generator/rust.rs
+@@ -1004,6 +1004,7 @@ fn handle_property_init(
+     // instantiated once per property type instead of per (property type,
+     // component). Globals are behind a plain Rc without a type-erased weak
+     // form and keep the helpers that are generic over the component.
++    // Where the bindings of a component are created, there is a `self_weak`.
+     let inner_component = ctx.current_sub_component().map(inner_component_id);
+     let erased = inner_component.is_some();
+     // A closure evaluating `body` on the component, in the form expected by
+@@ -1072,6 +1073,7 @@ fn handle_property_init(
+         // The erased helpers take functions with an extra unused `&()` argument, so that
+         // erasing them does not change their arity. The global (non-erased) helpers don't.
+         let unit_arg = if erased { quote!(, _: &()) } else { quote!() };
++        let component = if erased { quote!(self_weak) } else { quote!(&self_rc) };
+         init.push(match binding_expression.kind {
+             llr::BindingKind::Constant => {
+                 let t = rust_property_type(prop_type).unwrap_or(quote!(_));
+@@ -1085,7 +1087,7 @@ fn handle_property_init(
+                 );
+                 let set_property_state_binding = helper("set_property_state_binding");
+                 quote! { {
+-                    #set_property_state_binding(#rust_property, &self_rc, #binding_tokens);
++                    #set_property_state_binding(#rust_property, #component, #binding_tokens);
+                 } }
+             }
+             llr::BindingKind::Normal => {
+@@ -1101,7 +1103,7 @@ fn handle_property_init(
+                         let details = self_closure(unit_arg.clone(), quote!((#anim, None)));
+                         quote! { {
+                             #set_animated_property_binding(
+-                                #rust_property, &self_rc, #binding_tokens, #details);
++                                #rust_property, #component, #binding_tokens, #details);
+                         } }
+                     }
+                     Some(llr::Animation::Transition(animation)) => {
+@@ -1116,13 +1118,13 @@ fn handle_property_init(
+                         );
+                         quote! { {
+                             #set_animated_property_binding(
+-                                #rust_property, &self_rc, #binding_tokens, #details);
++                                #rust_property, #component, #binding_tokens, #details);
+                         } }
+                     }
+                     None => {
+                         let set_property_binding = helper("set_property_binding");
+                         quote! { {
+-                            #set_property_binding(#rust_property, &self_rc, #binding_tokens);
++                            #set_property_binding(#rust_property, #component, #binding_tokens);
+                         } }
+                     }
+                 }
+@@ -1131,6 +1133,17 @@ fn handle_property_init(
+     }
+ }
+ 
++/// Whether `handle_property_init` creates a binding for `prop`. A constant is set at once, and a
++/// callback gets its handler.
++fn has_binding(
++    prop: &llr::MemberReference,
++    expression: &llr::BindingExpression,
++    ctx: &EvaluationContext,
++) -> bool {
++    !matches!(expression.kind, llr::BindingKind::Constant)
++        && !matches!(ctx.property_ty(prop), Type::Callback(..))
++}
++
+ /// The member `member` (a field offset) of the current component, or of the parent component
+ /// that `parent_path` walks to (see [`parent_access_path`]).
+ fn pinned_member(parent_path: &Option<TokenStream>, member: TokenStream) -> MemberAccess {
+@@ -1378,6 +1391,45 @@ fn emit_in_chunks(
+         .collect()
+ }
+ 
++/// The body of `create_binding`, which runs the statement with the given `number`. As with
++/// [`emit_in_chunks`], many of them are split into functions, which are added to `chunk_fns`.
++fn generate_create_binding(
++    stmts: Vec<TokenStream>,
++    chunk_fns: &mut Vec<TokenStream>,
++) -> TokenStream {
++    let match_number = |first: usize, stmts: &[TokenStream]| {
++        let numbers = (first..).take(stmts.len()).map(|n| n as u32);
++        quote!(
++            let self_weak = sp::unwrap(_self.self_weak.get());
++            match number {
++                #(#numbers => { #stmts })*
++                _ => {}
++            }
++        )
++    };
++    if stmts.len() <= INIT_CHUNK_SIZE {
++        return match_number(0, &stmts);
++    }
++    let calls = stmts.chunks(INIT_CHUNK_SIZE).enumerate().map(|(i, chunk)| {
++        let name = format_ident!("create_binding_chunk_{i}");
++        let body = match_number(i * INIT_CHUNK_SIZE, chunk);
++        chunk_fns.push(quote!(
++            #[inline(never)]
++            fn #name(_self: ::core::pin::Pin<&Self>, number: u32) {
++                #body
++            }
++        ));
++        let i = i as u32;
++        quote!(#i => Self::#name(_self, number),)
++    });
++    let calls = calls.collect::<Vec<_>>();
++    let chunk_size = INIT_CHUNK_SIZE as u32;
++    quote!(match number / #chunk_size {
++        #(#calls)*
++        _ => {}
++    })
++}
++
+ /// Generate the rust code for the given component.
+ fn generate_sub_component(
+     component_idx: llr::SubComponentIdx,
+@@ -1865,30 +1917,48 @@ fn generate_sub_component_body(
+ 
+     // Initialize all properties which have an initial value in the slint file
+     // This sets up also the callback handler and bindings
++    //
++    // `create_bindings` has the bindings that are created when they are first read, see
++    // `defer_bindings` in Slint's core. `init` only tells for which properties they are, for all
++    // that follow each other in one call.
++    let mut create_bindings = Vec::new();
++    let defer_bindings = |offsets: &mut Vec<TokenStream>, end: usize| {
++        let count = offsets.len();
++        let first = (end - count) as u32;
++        let offsets = std::mem::take(offsets);
++        (count > 0).then(|| {
++            quote!(sp::defer_bindings(_self, #first, {
++                const PROPERTIES: [sp::DeferredProperty<#inner_component_id>; #count] =
++                    [#(#offsets),*];
++                &PROPERTIES
++            });)
++        })
++    };
++    let mut deferred_offsets = Vec::new();
+     for (prop, expression) in &component.property_init {
+-        handle_property_init(prop, expression, &mut init, &ctx)
++        let has_binding = has_binding(prop, expression, &ctx);
++        let is_own = matches!(prop, llr::MemberReference::Relative { parent_level: 0, .. });
++        if has_binding && is_own {
++            handle_property_init(prop, expression, &mut create_bindings, &ctx);
++            let offset = const_property_offset(root, component, &prop.local());
++            deferred_offsets.push(quote!(sp::DeferredProperty::new(#offset)));
++        } else {
++            init.extend(defer_bindings(&mut deferred_offsets, create_bindings.len()));
++            let mut statement = Vec::new();
++            handle_property_init(prop, expression, &mut statement, &ctx);
++            if has_binding {
++                // A property of a global or of a parent can't tell which component to ask later.
++                let self_weak = quote!(let self_weak = sp::unwrap(_self.self_weak.get()););
++                init.push(quote!({ #self_weak #(#statement)* }));
++            } else {
++                init.extend(statement);
++            }
++        }
+     }
++    init.extend(defer_bindings(&mut deferred_offsets, create_bindings.len()));
+     if !component.const_properties.is_empty() {
+         let offsets = component.const_properties.iter().map(|prop| {
+-            let offset = const_path_offset(root, component, &prop.sub_component_path, |sc| {
+-                match &prop.reference {
+-                    llr::LocalMemberIndex::Property(index) => access_component_field_offset(
+-                        &self::inner_component_id(sc),
+-                        &ident(&sc.properties[*index].name),
+-                    ),
+-                    llr::LocalMemberIndex::Native { item_index, prop_name, .. } => {
+-                        let item = &sc.items[*item_index];
+-                        let item_field = access_component_field_offset(
+-                            &self::inner_component_id(sc),
+-                            &ident(&item.name),
+-                        );
+-                        let item_ty = ident(&item.ty.class_name);
+-                        let prop = ident(prop_name);
+-                        quote!(sp::compose_field_offsets(#item_field, sp::#item_ty::FIELD_OFFSETS.#prop()))
+-                    }
+-                    _ => unreachable!("only properties can be constant"),
+-                }
+-            });
++            let offset = const_property_offset(root, component, prop);
+             quote!(sp::ErasedPropertyOffset::new(#offset))
+         });
+         let count = component.const_properties.len();
+@@ -2060,6 +2130,25 @@ fn generate_sub_component_body(
+         &mut chunk_fns,
+     );
+ 
++    let binding_creator = (!create_bindings.is_empty()).then(|| format_ident!("binding_creator"));
++    let create_bindings_impl = binding_creator.as_ref().map(|binding_creator| {
++        let create_binding = generate_create_binding(create_bindings, &mut chunk_fns);
++        quote!(
++            impl sp::CreateBindings for #inner_component_id {
++                const CREATOR: sp::const_field_offset::FieldOffset<
++                    Self,
++                    sp::BindingCreator,
++                    sp::const_field_offset::AllowPin,
++                > = Self::FIELD_OFFSETS.#binding_creator();
++
++                fn create_binding(self: ::core::pin::Pin<&Self>, number: u32) {
++                    let _self = self;
++                    #create_binding
++                }
++            }
++        )
++    });
++
+     let pinned_drop = is_item_tree_root && root.needs_window_adapter();
+     let pin_macro = if pinned_drop { quote!(#[pin_drop]) } else { quote!(#[pin]) };
+ 
+@@ -2221,10 +2310,14 @@ fn generate_sub_component_body(
+         )
+     });
+ 
++    let binding_creator_field =
++        binding_creator.as_ref().map(|name| quote!(pub(super) #name : sp::BindingCreator,));
++
+     // Every field of the struct below but the sub-components, which are filled in place.
+     let parent_name = parent_ctx.map(|_| format_ident!("parent"));
+-    let default_names = item_names
++    let default_names = binding_creator
+         .iter()
++        .chain(&item_names)
+         .chain(&popup_id_names)
+         .chain(&declared_property_vars)
+         .chain(&declared_callbacks)
+@@ -2270,6 +2363,8 @@ fn generate_sub_component_body(
+         #[repr(C)]
+         #pin_macro
+         pub struct #inner_component_id {
++            // Must be the first field, see `CreateBindings`.
++            #binding_creator_field
+             #(pub(super) #item_names : sp::#item_types,)*
+             #(pub(super) #sub_component_names : #sub_component_types,)*
+             #(pub(super) #popup_id_names : ::core::cell::Cell<sp::Option<::core::num::NonZeroU32>>,)*
+@@ -2340,6 +2435,8 @@ fn generate_sub_component_body(
+             #(#declared_functions)*
+         }
+ 
++        #create_bindings_impl
++
+         #item_tree_impl
+ 
+         #(#extra_components)*
+@@ -6175,6 +6272,30 @@ fn const_path_offset(
+     offsets.into_iter().rfold(leaf(sc), |acc, seg| quote!(sp::compose_field_offsets(#seg, #acc)))
+ }
+ 
++/// The field offset of a property of `component` or of one of its sub-components, as
++/// [`const_path_offset`].
++fn const_property_offset(
++    root: &llr::CompilationUnit,
++    component: &llr::SubComponent,
++    prop: &llr::LocalMemberReference,
++) -> TokenStream {
++    const_path_offset(root, component, &prop.sub_component_path, |sc| match &prop.reference {
++        llr::LocalMemberIndex::Property(index) => access_component_field_offset(
++            &self::inner_component_id(sc),
++            &ident(&sc.properties[*index].name),
++        ),
++        llr::LocalMemberIndex::Native { item_index, prop_name, .. } => {
++            let item = &sc.items[*item_index];
++            let item_field =
++                access_component_field_offset(&self::inner_component_id(sc), &ident(&item.name));
++            let item_ty = ident(&item.ty.class_name);
++            let prop = ident(prop_name);
++            quote!(sp::compose_field_offsets(#item_field, sp::#item_ty::FIELD_OFFSETS.#prop()))
++        }
++        _ => unreachable!("not a property"),
++    })
++}
++
+ /// Access a field offset via `FIELD_OFFSETS.field()`. The `FIELD_OFFSETS`
+ /// constant is a ZST with const fn methods, so this does not create a MIR
+ /// local of any aggregate type.
+diff --git a/crates/slint/private_unstable_api.rs b/crates/slint/private_unstable_api.rs
+index 49826443d..a3f8695d1 100644
+--- a/crates/slint/private_unstable_api.rs
++++ b/crates/slint/private_unstable_api.rs
+@@ -251,10 +251,10 @@ pub mod re_exports {
+     pub use i_slint_core::menus::{Menu, MenuFromItemTree, MenuVTable};
+     pub use i_slint_core::model::*;
+     pub use i_slint_core::properties::{
+-        ChangeTracker, ErasedPropertyOffset, Property, PropertyTracker, StateInfo,
+-        change_tracker_init_erased, set_animated_property_binding_erased,
+-        set_callback_handler_erased, set_constant_properties, set_property_binding_erased,
+-        set_property_state_binding_erased, set_state_binding,
++        BindingCreator, ChangeTracker, CreateBindings, DeferredProperty, ErasedPropertyOffset,
++        Property, PropertyTracker, StateInfo, change_tracker_init_erased, defer_bindings,
++        set_animated_property_binding_erased, set_callback_handler_erased, set_constant_properties,
++        set_property_binding_erased, set_property_state_binding_erased, set_state_binding,
+     };
+     pub use i_slint_core::slice::Slice;
+     pub use i_slint_core::timers::{Timer, TimerMode};
+diff --git a/crates/vtable/CHANGELOG.md b/crates/vtable/CHANGELOG.md
+index 3ee4d580d..709b1c233 100644
+--- a/crates/vtable/CHANGELOG.md
++++ b/crates/vtable/CHANGELOG.md
+@@ -7,6 +7,7 @@ All notable changes to this crate will be documented in this file.
+  - Added `VRc::new_with`, which allocates before building the value.
+  - Added `VRc::new_in_place`, which lets a function write the value to the heap,
+    and `write_default` for the fields of such a value.
++ - Added `VWeakMapped::erased_fn`.
+ 
+ ## [0.5.1] - 2026-11-16
+ 
+diff --git a/crates/vtable/src/vrc.rs b/crates/vtable/src/vrc.rs
+index d1f78a0f5..fb7351e37 100644
+--- a/crates/vtable/src/vrc.rs
++++ b/crates/vtable/src/vrc.rs
+@@ -453,7 +453,7 @@ unsafe impl<VTable: VTableMetaDropInPlace + 'static, X> stable_deref_trait::Clon
+ /// VRcMapped allows bundling a VRc of a type along with a reference to an object that's
+ /// reachable through the data the VRc owns and that satisfies the requirements of a Pin.
+ /// VRCMapped is constructed using [`VRc::map`] and, like VRc, has a weak counterpart, [`VWeakMapped`].
+-// `repr(C)` so that the layout is the same for every sized `MappedType`, see `VRcMapped::erased_fn`.
++// `repr(C)` so that the layout is the one of `VWeakMapped`, see `VRcMapped::erased_fn`.
+ #[repr(C)]
+ pub struct VRcMapped<VTable: VTableMetaDropInPlace + 'static, MappedType: ?Sized> {
+     parent_strong: VRc<VTable, Dyn>,
+@@ -512,23 +512,11 @@ impl<VTable: VTableMetaDropInPlace + 'static, MappedType> VRcMapped<VTable, Mapp
+         this: &Self,
+         f: fn(core::pin::Pin<&MappedType>, &Arg) -> Ret,
+     ) -> ErasedFn<'_, VTable, Ret, Arg> {
+-        ErasedFn {
+-            // SAFETY: `VRcMapped` is `repr(C)` and holds a `VRc<VTable, Dyn>` and a thin pointer
+-            // for every sized `MappedType`. The reference never leaves `ErasedFn`, which only
+-            // copies the pointer to give it to the matching function.
+-            object: unsafe { &*(this as *const Self as *const VRcMapped<VTable, Dyn>) },
+-            // SAFETY: `object` points to this `MappedType`, and `Pin<&MappedType>`
+-            // (repr(transparent) over `&MappedType`, a thin pointer for the sized
+-            // `MappedType`) is ABI-compatible with `*const ()` as a function parameter; the
+-            // `&Arg` parameter is unchanged. So calling the transmuted pointer with that
+-            // pointer is defined.
+-            call: unsafe {
+-                core::mem::transmute::<
+-                    fn(core::pin::Pin<&MappedType>, &Arg) -> Ret,
+-                    fn(*const (), &Arg) -> Ret,
+-                >(f)
+-            },
+-        }
++        // SAFETY: both types are `repr(C)` and hold a pointer to the same allocation, which is
++        // never null here, and a thin pointer to the `MappedType`. The reference never leaves
++        // `ErasedFn`, which only reads it to make a weak reference of its own.
++        let object = unsafe { &*(this as *const Self as *const VWeakMapped<VTable, MappedType>) };
++        VWeakMapped::erased_fn(object, f)
+     }
+ 
+     /// Bundle a weak reference to this object with `f`, so that `f` can later be run on the
+@@ -548,14 +536,14 @@ impl<VTable: VTableMetaDropInPlace + 'static, MappedType> VRcMapped<VTable, Mapp
+ /// As small as two pointers, so it is cheap to pass to a function that isn't generic over the
+ /// type of the object.
+ pub struct ErasedFn<'a, VTable: VTableMetaDropInPlace + 'static, Ret, Arg: ?Sized = ()> {
+-    object: &'a VRcMapped<VTable, Dyn>,
++    object: &'a VWeakMapped<VTable, Dyn>,
+     call: fn(*const (), &Arg) -> Ret,
+ }
+ 
+ impl<VTable: VTableMetaDropInPlace + 'static, Ret, Arg: ?Sized> ErasedFn<'_, VTable, Ret, Arg> {
+     /// Keep the function with a weak reference to the object.
+     pub fn downgrade(&self) -> ErasedWeakFn<VTable, Ret, Arg> {
+-        ErasedWeakFn { weak: VRcMapped::downgrade(self.object), call: self.call }
++        ErasedWeakFn { weak: self.object.clone(), call: self.call }
+     }
+ }
+ 
+@@ -573,6 +561,8 @@ impl<VTable: VTableMetaDropInPlace + 'static, MappedType: ?Sized> Deref
+ /// VWeakMapped allows bundling a VWeak with a reference to an object that's reachable
+ /// from the object a successfully upgraded VWeak points to. VWeakMapped's API consists
+ /// only of the ability to create clones and to attempt upgrading back to a [`VRcMapped`].
++// `repr(C)` so that the layout is the same for every sized `MappedType`, see `Self::erased_fn`.
++#[repr(C)]
+ pub struct VWeakMapped<VTable: VTableMetaDropInPlace + 'static, MappedType: ?Sized> {
+     parent_weak: VWeak<VTable, Dyn>,
+     object: *const MappedType,
+@@ -588,6 +578,34 @@ impl<VTable: VTableMetaDropInPlace + 'static, MappedType: ?Sized> VWeakMapped<VT
+     }
+ }
+ 
++impl<VTable: VTableMetaDropInPlace + 'static, MappedType> VWeakMapped<VTable, MappedType> {
++    /// Like [`VRcMapped::erased_fn`], also when the object may be gone already.
++    /// Then the function will never run.
++    #[inline]
++    pub fn erased_fn<Arg: ?Sized, Ret>(
++        this: &Self,
++        f: fn(core::pin::Pin<&MappedType>, &Arg) -> Ret,
++    ) -> ErasedFn<'_, VTable, Ret, Arg> {
++        ErasedFn {
++            // SAFETY: `VWeakMapped` is `repr(C)` and holds a `VWeak<VTable, Dyn>` and a thin
++            // pointer for every sized `MappedType`. The reference never leaves `ErasedFn`, which
++            // only copies the pointer to give it to the matching function.
++            object: unsafe { &*(this as *const Self as *const VWeakMapped<VTable, Dyn>) },
++            // SAFETY: `object` points to this `MappedType`, and `Pin<&MappedType>`
++            // (repr(transparent) over `&MappedType`, a thin pointer for the sized
++            // `MappedType`) is ABI-compatible with `*const ()` as a function parameter; the
++            // `&Arg` parameter is unchanged. So calling the transmuted pointer with that
++            // pointer is defined.
++            call: unsafe {
++                core::mem::transmute::<
++                    fn(core::pin::Pin<&MappedType>, &Arg) -> Ret,
++                    fn(*const (), &Arg) -> Ret,
++                >(f)
++            },
++        }
++    }
++}
++
+ impl<VTable: VTableMetaDropInPlace + 'static, MappedType: ?Sized> Clone
+     for VWeakMapped<VTable, MappedType>
+ {
+diff --git a/crates/vtable/tests/test_vrc.rs b/crates/vtable/tests/test_vrc.rs
+index 2bd5c0c90..2c9845964 100644
+--- a/crates/vtable/tests/test_vrc.rs
++++ b/crates/vtable/tests/test_vrc.rs
+@@ -4,6 +4,7 @@
+ // cSpell: ignore vweak
+ #![allow(improper_ctypes_definitions)]
+ 
++use std::pin::Pin;
+ use std::rc::Rc;
+ use vtable::*;
+ #[vtable]
+@@ -162,6 +163,31 @@ fn rc_new_in_place_panic_test() {
+     assert_eq!(Rc::strong_count(&string), 3);
+ }
+ 
++#[test]
++fn erased_fn_test() {
++    fn small(inner: Pin<&Inner>, add: &u8) -> u8 {
++        inner.small + add
++    }
++    let string = Rc::new("hello".to_string());
++    let rc = unsafe { VRc::<FooVTable, Outer>::new_in_place(|p| Outer::fill(p, &string, false)) };
++    let origin = VRc::downgrade(&rc);
++    let inner = VRc::map(rc, |outer| Outer::FIELD_OFFSETS.inner().apply_pin(outer));
++    let weak = VRcMapped::downgrade(&inner);
++    let from_strong = VRcMapped::erased_fn(&inner, small).downgrade();
++    let from_weak = VWeakMapped::erased_fn(&weak, small).downgrade();
++    assert_eq!(from_strong.upgrade_and_call(&1), Some(8));
++    assert_eq!(from_weak.upgrade_and_call(&2), Some(9));
++    drop(inner);
++    assert_eq!(from_strong.upgrade_and_call(&1), None);
++    assert_eq!(from_weak.upgrade_and_call(&2), None);
++    // Made after the object is gone, and from a reference that never had one.
++    assert_eq!(VWeakMapped::erased_fn(&weak, small).downgrade().upgrade_and_call(&3), None);
++    let never = VWeakMapped::<FooVTable, Inner>::default();
++    assert_eq!(VWeakMapped::erased_fn(&never, small).downgrade().upgrade_and_call(&3), None);
++    assert!(origin.upgrade().is_none());
++    assert_eq!(Rc::strong_count(&string), 1);
++}
++
+ #[test]
+ fn rc_dyn_test() {
+     let string = Rc::new("hello".to_string());

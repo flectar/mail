@@ -230,11 +230,13 @@ use core::pin::Pin;
 
 /// if a DependencyListHead points to that value, it is because the property is actually
 /// constant and cannot have dependencies
-static CONSTANT_PROPERTY_SENTINEL: u32 = 0;
+///
+/// As large as a pointer for its alignment, because the least significant bits of a handle are flags.
+static CONSTANT_PROPERTY_SENTINEL: usize = 0;
 
 #[inline(always)]
 fn const_sentinel() -> *mut () {
-    (&CONSTANT_PROPERTY_SENTINEL) as *const u32 as *mut ()
+    (&CONSTANT_PROPERTY_SENTINEL) as *const usize as *mut ()
 }
 
 /// The return value of a binding
@@ -516,14 +518,20 @@ fn alloc_binding_holder<T, B: BindingCallable<T> + 'static>(binding: B) -> *mut 
 #[derive(Default)]
 struct PropertyHandle {
     /// Either a pointer to a binding or the head of the dependent-properties list.
-    /// The two least significant bits are flags (the pointer is always aligned).
+    /// The least significant bits are flags (the pointer is always aligned).
     /// Bit 0 (`0b01`): the binding is borrowed.
     /// Bit 1 (`0b10`): the value is a pointer to a binding.
+    /// Bit 2 (`0b100`): there is a binding, but it is not created yet, and nothing depends on the
+    /// property. The rest isn't a pointer but tells which binding it is, see [`deferred_bindings`].
+    /// Only where a pointer has 64 bits.
     handle: Cell<*mut ()>,
 }
 
 const BINDING_BORROWED: usize = 0b01;
 const BINDING_POINTER_TO_BINDING: usize = 0b10;
+const BINDING_DEFERRED: usize = if cfg!(target_pointer_width = "64") { 0b100 } else { 0 };
+/// The property has a binding, created or not
+const BINDING_ANY: usize = BINDING_POINTER_TO_BINDING | BINDING_DEFERRED;
 const BINDING_POINTER_MASK: usize = !(BINDING_POINTER_TO_BINDING | BINDING_BORROWED);
 
 impl core::fmt::Debug for PropertyHandle {
@@ -534,7 +542,7 @@ impl core::fmt::Debug for PropertyHandle {
             "PropertyHandle {{ handle: 0x{:x}, locked: {}, binding: {} }}",
             handle.addr() & !0b11,
             self.lock_flag(),
-            PropertyHandle::is_pointer_to_binding(handle)
+            handle.addr() & BINDING_ANY != 0
         )
     }
 }
@@ -560,6 +568,12 @@ impl PropertyHandle {
         handle.addr() & BINDING_POINTER_TO_BINDING != 0
     }
 
+    /// Whether the property has a binding that is not created yet
+    #[inline]
+    fn is_deferred(handle: *mut ()) -> bool {
+        handle.addr() & BINDING_DEFERRED != 0
+    }
+
     /// Get the pointer **without locking** if the handle points to a pointer otherwise None
     #[inline]
     fn pointer_to_binding(handle: *mut ()) -> Option<*mut BindingHolder> {
@@ -574,12 +588,11 @@ impl PropertyHandle {
     /// and the handle does not point to another binding
     #[inline]
     fn has_no_binding_or_lock(handle: *mut ()) -> bool {
-        handle.addr() & (BINDING_BORROWED | BINDING_POINTER_TO_BINDING) == 0
+        handle.addr() & (BINDING_BORROWED | BINDING_ANY) == 0
     }
 
-    /// Access the value.
-    /// Panics if the function try to recursively access the value
-    fn access<R>(&self, f: impl FnOnce(Option<Pin<&mut BindingHolder>>) -> R) -> R {
+    /// Panics if the value is being accessed
+    fn assert_not_locked(&self) {
         #[cfg(slint_debug_property)]
         if self.lock_flag() {
             unsafe {
@@ -592,6 +605,14 @@ impl PropertyHandle {
             }
         }
         assert!(!self.lock_flag(), "Recursion detected");
+    }
+
+    /// Access the value.
+    /// Panics if the function try to recursively access the value
+    ///
+    /// A binding that is not created yet counts as none
+    fn access<R>(&self, f: impl FnOnce(Option<Pin<&mut BindingHolder>>) -> R) -> R {
+        self.assert_not_locked();
         unsafe {
             self.set_lock_flag(true);
             scopeguard::defer! { self.set_lock_flag(false); }
@@ -638,7 +659,9 @@ impl PropertyHandle {
     fn remove_binding(&self) {
         assert!(!self.lock_flag(), "Recursion detected");
 
-        if let Some(binding) = self.detach_binding() {
+        if Self::is_deferred(self.handle.get()) {
+            self.handle.set(core::ptr::null_mut());
+        } else if let Some(binding) = self.detach_binding() {
             unsafe {
                 ((*binding).vtable.drop)(binding);
             }
@@ -699,7 +722,9 @@ impl PropertyHandle {
 
     fn dependencies(&self) -> *mut DependencyListHead {
         assert!(!self.lock_flag(), "Recursion detected");
-        if Self::is_pointer_to_binding(self.handle.get()) {
+        if self.handle.get().addr() & BINDING_ANY != 0 {
+            // The binding keeps the list
+            self.create_deferred_binding();
             self.access(|binding| binding.unwrap().dependencies.as_ptr() as *mut DependencyListHead)
         } else {
             self.handle.as_ptr() as *mut DependencyListHead
@@ -708,29 +733,38 @@ impl PropertyHandle {
 
     // `value` is the content of the unsafe cell and will be only dereferenced if the
     // handle is not locked. (Upholding the requirements of UnsafeCell)
+    #[inline]
     unsafe fn update<T>(&self, value: *mut T) {
-        let binding_ptr = Self::pointer_to_binding(self.handle.get());
-
-        let remove = self.access(|binding| {
-            if let Some(binding) = binding
-                && binding.dirty.get()
-            {
-                // Safety: binding is Some so binding_ptr is too
-                let binding_ptr = unsafe { binding_ptr.unwrap_unchecked() };
-
-                let r = unsafe {
-                    BindingHolder::track(binding_ptr, || {
-                        ((*binding_ptr).vtable.evaluate)(binding_ptr, value as *mut c_void)
-                    })
-                };
-                unsafe { (*binding_ptr).dirty.set(false) };
-                if r == BindingResult::RemoveBinding {
-                    return true;
-                }
+        let handle = self.handle.get();
+        if handle.addr() & (BINDING_BORROWED | BINDING_ANY) == 0 {
+            return;
+        }
+        if handle.addr() & (BINDING_BORROWED | BINDING_ANY) == BINDING_POINTER_TO_BINDING {
+            let binding = handle.map_addr(|a| a & BINDING_POINTER_MASK) as *const BindingHolder;
+            // Safety: the handle points to a binding
+            if unsafe { !(*binding).dirty.get() } {
+                return;
             }
-            false
-        });
-        if remove {
+        }
+        unsafe { self.evaluate_binding(value as *mut c_void) }
+    }
+
+    /// The part of [`Self::update`] for a binding that is dirty or not created yet.
+    /// Neither inlined nor generic, as each read of a property has the other part.
+    #[inline(never)]
+    unsafe fn evaluate_binding(&self, value: *mut c_void) {
+        self.assert_not_locked();
+        self.create_deferred_binding();
+        let Some(binding) = Self::pointer_to_binding(self.handle.get()) else { return };
+        let result = unsafe {
+            self.set_lock_flag(true);
+            scopeguard::defer! { self.set_lock_flag(false); }
+            let result =
+                BindingHolder::track(binding, || ((*binding).vtable.evaluate)(binding, value));
+            (*binding).dirty.set(false);
+            result
+        };
+        if result == BindingResult::RemoveBinding {
             self.remove_binding()
         }
     }
@@ -758,6 +792,10 @@ impl PropertyHandle {
     fn mark_dirty(&self, #[cfg(slint_debug_property)] debug_name: &str) {
         #[cfg(not(slint_debug_property))]
         let debug_name = "";
+        if Self::is_deferred(self.handle.get()) {
+            // Nothing read the property yet
+            return;
+        }
         unsafe {
             let dependencies = self.dependencies();
             assert!(
@@ -779,7 +817,15 @@ impl PropertyHandle {
         }
     }
 
+    fn is_dirty(&self) -> bool {
+        Self::is_deferred(self.handle.get())
+            || self.access(|binding| binding.is_some_and(|b| b.dirty.get()))
+    }
+
     fn is_constant(&self) -> bool {
+        if Self::is_deferred(self.handle.get()) {
+            return false;
+        }
         let dependencies = self.dependencies();
         // Safety: dependencies is a valid pointer to a DependencyListHead (Cell<*mut ()> internally)
         unsafe { *(dependencies as *mut *mut ()) == const_sentinel() }
@@ -787,13 +833,21 @@ impl PropertyHandle {
 }
 
 impl Drop for PropertyHandle {
+    #[inline]
     fn drop(&mut self) {
-        self.remove_binding();
-        debug_assert!(Self::has_no_binding_or_lock(self.handle.get()));
-        if self.handle.get() != const_sentinel() {
-            unsafe {
-                DependencyListHead::drop(self.handle.as_ptr() as *mut _);
+        /// Not inlined, as each property of each component is dropped somewhere
+        #[inline(never)]
+        fn drop_handle(handle: &PropertyHandle) {
+            handle.remove_binding();
+            debug_assert!(PropertyHandle::has_no_binding_or_lock(handle.handle.get()));
+            if handle.handle.get() != const_sentinel() {
+                unsafe {
+                    DependencyListHead::drop(handle.handle.as_ptr() as *mut _);
+                }
             }
+        }
+        if !self.handle.get().is_null() {
+            drop_handle(self)
         }
     }
 }
@@ -1055,13 +1109,13 @@ impl<T: Clone> Property<T> {
 
     /// Returns true if the property has currently a binding (like an animation, ...), otherwise false
     pub fn has_binding(&self) -> bool {
-        PropertyHandle::pointer_to_binding(self.handle.handle.get()).is_some()
+        self.handle.handle.get().addr() & BINDING_ANY != 0
     }
 
     /// Any of the properties accessed during the last evaluation of the closure called
     /// from the last call to evaluate is potentially dirty.
     pub fn is_dirty(&self) -> bool {
-        self.handle.access(|binding| binding.is_some_and(|b| b.dirty.get()))
+        self.handle.is_dirty()
     }
 
     /// Internal function to mark the property as dirty and notify dependencies, regardless of
@@ -1176,10 +1230,12 @@ fn properties_simple_test() {
 }
 
 mod change_tracker;
+mod deferred_bindings;
 mod dependency_nodes;
 mod erased_bindings;
 mod two_way_binding;
 pub use change_tracker::*;
+pub use deferred_bindings::*;
 use dependency_nodes::DependencyNodes;
 pub use erased_bindings::*;
 mod properties_animations;
