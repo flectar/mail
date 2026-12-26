@@ -1407,6 +1407,15 @@ pub fn update_local_fields(
     Ok(())
 }
 
+/// Note `fields` of the event as edited here (see [`EditedFields`]).
+pub fn mark_edited(conn: &Connection, event_id: i64, fields: EditedFields) -> Result<()> {
+    conn.execute(
+        "UPDATE calendar_events SET edited_fields = edited_fields | ?2 WHERE id = ?1",
+        params![event_id, fields.bits()],
+    )?;
+    Ok(())
+}
+
 /// Flag our own RSVP change for the CalDAV push (PARTSTAT PUT).
 pub fn mark_dirty(conn: &Connection, event_id: i64) -> Result<()> {
     conn.execute(

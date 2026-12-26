@@ -265,7 +265,7 @@ fn from_a_file(row: &SyncRow) -> bool {
 /// Whether `row` is an event from a file as it was imported, and isn't known
 /// to be on its server. One without a calendar may be left of a calendar that
 /// went.
-fn only_imported(row: &SyncRow) -> bool {
+pub(crate) fn only_imported(row: &SyncRow) -> bool {
     row.event.calendar_id.is_some()
         && row.caldav_href.is_none()
         && from_a_file(row)
