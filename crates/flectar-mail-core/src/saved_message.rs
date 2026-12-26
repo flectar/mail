@@ -20,6 +20,9 @@ use std::sync::{Arc, LazyLock, Mutex, MutexGuard, PoisonError};
 /// The largest file read, the most a message of an account takes too.
 pub const MAX_BYTES: usize = MAX_CACHED_MESSAGE_BYTES;
 
+/// How much of a file is read before looking whether anybody still waits.
+const READ_AT_ONCE: u64 = 1024 * 1024;
+
 /// Why a file doesn't show as a message.
 #[derive(Debug, PartialEq, Eq)]
 pub enum Refused {
@@ -192,8 +195,12 @@ impl Core {
 
 impl SavedMessage {
     /// Read the message in the file at `path`. It takes as long as the disk
-    /// and the message need, so not on a thread others wait for.
-    pub fn open(path: &Path) -> std::result::Result<Self, Refused> {
+    /// and the message need, so not on a thread others wait for. Gives `None`
+    /// once `wanted` says that nobody waits for it any more.
+    pub fn open(
+        path: &Path,
+        wanted: impl Fn() -> bool,
+    ) -> std::result::Result<Option<Self>, Refused> {
         use std::io::Read;
 
         let unreadable = |error: std::io::Error| Refused::Unreadable(error.to_string());
@@ -208,10 +215,17 @@ impl SavedMessage {
         }
         let mut raw = Vec::with_capacity(usize::try_from(size).unwrap_or_default());
         // The file may have grown since.
-        file.take(MAX_BYTES as u64 + 1)
-            .read_to_end(&mut raw)
-            .map_err(unreadable)?;
-        Self::read(raw)
+        let mut file = file.take(MAX_BYTES as u64 + 1);
+        loop {
+            if !wanted() {
+                return Ok(None);
+            }
+            let piece = file.by_ref().take(READ_AT_ONCE).read_to_end(&mut raw);
+            if piece.map_err(unreadable)? == 0 {
+                break;
+            }
+        }
+        Self::read(raw).map(Some)
     }
 
     /// Read a message from what a file holds: an Internet message (RFC 5322)

@@ -277,12 +277,38 @@ fn a_file_is_read_from_the_disk() {
     let folder = tempfile::tempdir().unwrap();
     let path = folder.path().join("offer.eml");
     std::fs::write(&path, MESSAGE).unwrap();
-    assert_eq!(SavedMessage::open(&path).unwrap().detail.subject, "Offer");
-    let missing = SavedMessage::open(&folder.path().join("none.eml"));
+    let open = |path: &Path| SavedMessage::open(path, || true);
+    assert_eq!(open(&path).unwrap().unwrap().detail.subject, "Offer");
+    let missing = open(&folder.path().join("none.eml"));
     assert!(matches!(missing, Err(Refused::Unreadable(_))));
     let large = std::fs::File::create(&path).unwrap();
     large.set_len(MAX_BYTES as u64 + 1).unwrap();
-    assert_eq!(SavedMessage::open(&path).unwrap_err(), Refused::TooLarge);
+    assert_eq!(open(&path).unwrap_err(), Refused::TooLarge);
+}
+
+#[test]
+fn a_file_nobody_waits_for_is_not_read_to_its_end() {
+    let folder = tempfile::tempdir().unwrap();
+    let path = folder.path().join("offer.eml");
+    let long = [MESSAGE, &vec![b'a'; 3 * 1024 * 1024]].concat();
+    std::fs::write(&path, long).unwrap();
+    let asked = std::cell::Cell::new(0);
+    let open_until = |last: usize| {
+        asked.set(0);
+        SavedMessage::open(&path, || {
+            asked.set(asked.get() + 1);
+            asked.get() < last
+        })
+        .unwrap()
+    };
+    assert!(open_until(usize::MAX).is_some());
+    let times = asked.get();
+    assert!(times > 3, "{times}");
+    // The last time is when all of it is read and none of it parsed.
+    for last in 1..=times {
+        assert!(open_until(last).is_none(), "read on after {last}");
+        assert_eq!(asked.get(), last);
+    }
 }
 
 #[tokio::test]
