@@ -5428,10 +5428,7 @@ fn names_folder_positively(parsed: &flectar_mail_core::search::ParsedQuery) -> b
         .filters
         .iter()
         .any(|filter| matches!(filter, Filter::In(_) | Filter::Anywhere))
-        || parsed
-            .expression
-            .as_ref()
-            .is_some_and(expr_names_folder_positively)
+        || parsed.expression.as_ref().is_some_and(expr_names_folder_positively)
 }
 
 fn expr_names_folder_positively(expr: &flectar_mail_core::search::Expr) -> bool {
@@ -6645,10 +6642,13 @@ fn detail_to_message(
         sender_blocked: message.sender_blocked,
         text_repair: message.text_repair,
         invitation: None,
-        receipt: message.receipt_request.clone().map(|request| ReceiptAsk {
-            message_id: message.id,
-            request,
-        }),
+        receipt: message
+            .receipt_request
+            .clone()
+            .map(|request| ReceiptAsk {
+                message_id: message.id,
+                request,
+            }),
         returned_receipts: message.returned_receipts.clone(),
         verification_code: row.verification_code.clone(),
         account_uses_labels: row.account_uses_labels,

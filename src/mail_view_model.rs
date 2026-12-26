@@ -150,10 +150,7 @@ pub(super) fn carry_selected_detail(
     else {
         return;
     };
-    let Some(summary) = refreshed
-        .iter_mut()
-        .find(|message| message.id == selected_id)
-    else {
+    let Some(summary) = refreshed.iter_mut().find(|message| message.id == selected_id) else {
         return;
     };
     summary.html = selected_detail.html.take();
@@ -566,12 +563,7 @@ pub(super) fn select_message(
 ) -> Result<(), String> {
     {
         let mut state = state.borrow_mut();
-        let Some(date_ms) = state
-            .messages
-            .iter()
-            .find(|row| row.id == id)
-            .map(|row| row.date_ms)
-        else {
+        let Some(date_ms) = state.messages.iter().find(|row| row.id == id).map(|row| row.date_ms) else {
             return Ok(());
         };
         if state.query.trim().is_empty() && app.get_group_mail_by_date() {
@@ -633,11 +625,13 @@ fn adjacent_message_ids<M: std::borrow::Borrow<MailMessage>>(
     messages: &[M],
     selected_id: Option<i32>,
 ) -> (i32, i32) {
-    let Some(selected_index) = selected_id.and_then(|id| {
-        messages
-            .iter()
-            .position(|message| std::borrow::Borrow::borrow(message).id == id)
-    }) else {
+    let Some(selected_index) =
+        selected_id.and_then(|id| {
+            messages
+                .iter()
+                .position(|message| std::borrow::Borrow::borrow(message).id == id)
+        })
+    else {
         return (-1, -1);
     };
     // The rows next to a row listed on its own are not loaded.
@@ -828,10 +822,8 @@ pub(super) fn render_current(
             {
                 message.repeated_end = end;
             }
-            let any_body_pending = conversation
-                .messages
-                .iter()
-                .any(|message| message.body_pending);
+            let any_body_pending =
+                conversation.messages.iter().any(|message| message.body_pending);
             state.conversation_selected_index = conversation.opening_index();
             state.conversation_messages = conversation.messages;
             state.conversation_owner_id = Some(id);
@@ -903,7 +895,12 @@ pub(super) fn render_current(
             Rc::clone(&state.mail_list_entries),
         )
     };
-    reconcile_model_rows_by(&email_rows, projected_rows, |row| row.id, same_email_row);
+    reconcile_model_rows_by(
+        &email_rows,
+        projected_rows,
+        |row| row.id,
+        same_email_row,
+    );
     reconcile_model_rows_by(
         &mail_list_entries,
         list_projection,
@@ -2240,10 +2237,7 @@ pub(super) fn refresh_rows_only(
                 .filter(|id| visible.iter().any(|email| email.id == *id))
                 .or_else(|| visible.first().map(|email| email.id))
         };
-        let visible_ids = visible
-            .iter()
-            .map(|message| message.id)
-            .collect::<HashSet<_>>();
+        let visible_ids = visible.iter().map(|message| message.id).collect::<HashSet<_>>();
         let checked_ids = state.checked_rows(&visible_ids);
         let selected_email = selected_id
             .and_then(|id| visible.iter().find(|email| email.id == id))
@@ -2295,7 +2289,12 @@ pub(super) fn refresh_rows_only(
         state.checked_ids.clone_from(&checked_ids);
     }
     let shown = projected_rows.len();
-    reconcile_model_rows_by(&email_rows, projected_rows, |row| row.id, same_email_row);
+    reconcile_model_rows_by(
+        &email_rows,
+        projected_rows,
+        |row| row.id,
+        same_email_row,
+    );
     reconcile_model_rows_by(
         &mail_list_entries,
         list_projection,
@@ -2711,10 +2710,7 @@ pub(super) fn make_mailbox_rows(
                 can_delete: mailbox.can_delete,
                 can_hide: mailbox.can_hide,
                 label: mailbox.label.clone().into(),
-                scope: mailbox
-                    .scope
-                    .map(slint::SharedString::from)
-                    .unwrap_or_default(),
+                scope: mailbox.scope.map(slint::SharedString::from).unwrap_or_default(),
                 context: mailbox.context.clone().into(),
                 detail: mailbox.detail.clone().into(),
                 avatar: mailbox.avatar.clone().into(),
@@ -3393,10 +3389,7 @@ mod tests {
         });
         let details = super::super::mail_render_projection::message_details(&email, false, &[]);
         assert_eq!(details.from.text, "Support <help@xn--80ak6aa92e.com>");
-        assert_eq!(
-            details.reply_to.row_data(0).unwrap(),
-            "Billing <pay@xn--pypal-4ve.com>"
-        );
+        assert_eq!(details.reply_to.row_data(0).unwrap(), "Billing <pay@xn--pypal-4ve.com>");
         assert_eq!(details.reply_to_addresses, "pay@xn--pypal-4ve.com");
     }
 
@@ -3521,10 +3514,7 @@ mod tests {
         let filtered = filtered_messages(&messages, Scope::UNIFIED_INBOX, "", "All mail", None);
         assert_eq!(filtered.len(), 1);
         assert!(std::ptr::eq(filtered[0], &messages[0]));
-        assert_eq!(
-            filtered[0].html.as_ref().unwrap().as_ptr(),
-            messages[0].html.as_ref().unwrap().as_ptr()
-        );
+        assert_eq!(filtered[0].html.as_ref().unwrap().as_ptr(), messages[0].html.as_ref().unwrap().as_ptr());
     }
 
     #[test]
@@ -3715,20 +3705,11 @@ mod tests {
         let order = [10, 20, 30, 40];
         let visible = |ids: &[i32]| ids.iter().copied().collect::<HashSet<_>>();
 
-        assert_eq!(
-            successor_selection(&order, 20, &visible(&[10, 30, 40])),
-            Some(30)
-        );
+        assert_eq!(successor_selection(&order, 20, &visible(&[10, 30, 40])), Some(30));
         // Rows removed in the same batch are skipped.
-        assert_eq!(
-            successor_selection(&order, 20, &visible(&[10, 40])),
-            Some(40)
-        );
+        assert_eq!(successor_selection(&order, 20, &visible(&[10, 40])), Some(40));
         // The last row falls back to the nearest row above it.
-        assert_eq!(
-            successor_selection(&order, 40, &visible(&[10, 20])),
-            Some(20)
-        );
+        assert_eq!(successor_selection(&order, 40, &visible(&[10, 20])), Some(20));
         assert_eq!(successor_selection(&order, 20, &visible(&[])), None);
         assert_eq!(successor_selection(&order, 99, &visible(&[10])), None);
     }
