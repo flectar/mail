@@ -760,7 +760,8 @@ impl GmailApi {
     /// `before`, in seconds (#234). The ids come first, so taking UNREAD off
     /// doesn't move the pages; then a thousand at a time, paced so a big
     /// label stays inside a minute's quota. A retry finds only what is
-    /// still unread.
+    /// still unread. Mail in Spam and Trash keeps its labels, but only the
+    /// lists of those two show it.
     async fn mark_label_read(&self, label: &str, before: i64) -> Result<()> {
         let query = format!("is:unread before:{before}");
         let mut ids = Vec::new();
@@ -768,9 +769,10 @@ impl GmailApi {
         let mut seen_page_tokens = HashSet::new();
         loop {
             let mut url = format!(
-                "{GMAIL_API}/messages?labelIds={}&q={}&includeSpamTrash=true&maxResults=500",
+                "{GMAIL_API}/messages?labelIds={}&q={}&includeSpamTrash={}&maxResults=500",
                 urlencode(label),
-                urlencode(&query)
+                urlencode(&query),
+                lists_spam_or_trash(label)
             );
             if let Some(token) = page_token.as_deref() {
                 url.push_str("&pageToken=");
@@ -1203,6 +1205,11 @@ impl GmailApi {
                 email: reply_to.to_owned(),
             }))
     }
+}
+
+/// Whether a label's list shows mail in Spam and Trash.
+pub(crate) fn lists_spam_or_trash(label: &str) -> bool {
+    matches!(label, "SPAM" | "TRASH")
 }
 
 fn messages_list_url(page_token: Option<&str>, cutoff: Option<chrono::NaiveDate>) -> String {
@@ -5498,7 +5505,11 @@ async fn settle(
             + (1_i64 << tries.unwrap_or_default().min(8)) * 1_000
             + first.id.rem_euclid(997);
         let ids = again.iter().map(|action| action.id).collect::<Vec<_>>();
+        let unsure = crate::queue::may_have_run(&error);
         crate::queue::note_each(ctx, &ids, move |conn, id| {
+            if unsure {
+                repo::actions::note_may_have_run(conn, id)?;
+            }
             repo::actions::bump_attempt(conn, id, retry_at, &message)
         })
         .await?;

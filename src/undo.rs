@@ -5,6 +5,8 @@
 //! (src/composer.rs).
 
 mod permission;
+#[cfg(all(test, desktop))]
+mod tests;
 
 use permission::Request;
 pub(super) use permission::set_permissions;
@@ -12,6 +14,7 @@ pub(super) use permission::set_permissions;
 use super::*;
 use crate::mail_work::UndoableBatch;
 use flectar_mail_core::models::QueueSendResult;
+use i_slint_core::window::WindowInner;
 
 /// How long "Message sent." stays.
 const SENT_NOTICE_FOR: Duration = Duration::from_secs(4);
@@ -72,6 +75,8 @@ enum Shown {
     Permission(Request),
     /// An action on a lot of mail still runs.
     Working,
+    /// A draft is on its way from the server.
+    Loading,
     /// The server didn't make a change.
     Failed,
     /// News with nothing to take back.
@@ -144,12 +149,37 @@ pub(super) fn install(
     notice.on_dismiss(|| with_undo(|undo| undo.dismiss()));
 }
 
+/// While the notice offers Undo, its key does what its button does, wherever
+/// the focus in `window` is. A text field keeps the key for its own undo, and
+/// a dialog waits for its answer. Returns whether `press` was that key.
+#[cfg(desktop)]
+pub(super) fn key_pressed(
+    app: &AppWindow,
+    window: &slint::Window,
+    press: &crate::shortcuts::Press,
+) -> bool {
+    let notice = app.global::<Notice>();
+    let single_keys = app.global::<Shortcuts>().get_single_keys();
+    let undoes = notice.get_can_undo()
+        && !app.get_dialog_open()
+        && !app.global::<ComposerUi>().get_modal()
+        && !app.get_calendar_editor_shown()
+        && !crate::shortcuts::recording()
+        && !WindowInner::from_pub(window).text_input_focused()
+        && crate::shortcuts::runs(press, "undo", single_keys);
+    if undoes {
+        notice.invoke_act();
+    }
+    undoes
+}
+
 /// Say so when the folders of the mail kept a change from some or all of it.
 pub(super) fn tell_refusals(app: &AppWindow, acted: &crate::mail::Acted) {
     match acted {
         crate::mail::Acted::Done { partly: false, .. } => {}
         crate::mail::Acted::Done { partly: true, .. } => partly_allowed(app),
         crate::mail::Acted::NotAllowed => not_allowed(app),
+        crate::mail::Acted::NoArchive(address) => warn(app, no_archive(address)),
     }
 }
 
@@ -214,16 +244,37 @@ pub(super) fn blocked(app: &AppWindow, address: String, action_ids: Vec<i64>) {
     });
 }
 
-/// A rule just ran on `count` messages in the Inbox: tell of it, with Undo.
-pub(super) fn ruled(app: &AppWindow, count: i32, action_ids: Vec<i64>) {
+/// A rule just ran on mail in the Inbox: tell how much of it changed, with
+/// Undo, and whether folders kept some or all of it as it was.
+pub(super) fn ruled(app: &AppWindow, run: flectar_mail_core::rules::RuleRun) {
+    if run.changed == 0 && run.refused > 0 {
+        return not_allowed(app);
+    }
     with_undo(|undo| {
+        let failed = undo.some_failed(&run.action_ids);
+        // Nothing changed, or only labels that no action is kept for.
+        let action = if run.action_ids.is_empty() {
+            ""
+        } else {
+            "undo"
+        };
         undo.show(
             app,
-            Shown::Gesture { action_ids },
-            UiMessage::detail("Rule applied to {} messages.", count),
-            "undo",
+            Shown::Gesture {
+                action_ids: run.action_ids,
+            },
+            UiMessage::detail("Rule applied to {} messages.", run.changed),
+            action,
             Some(GESTURE_NOTICE_FOR),
         );
+        if failed {
+            // The notice says so already.
+        } else if run.refused > 0 {
+            app.global::<Notice>().set_note(partly_allowed_message());
+        } else if let Some(error) = &run.failure {
+            let failed = failure_message(&error.to_string());
+            app.global::<Notice>().set_note(failed);
+        }
     });
 }
 
@@ -240,6 +291,17 @@ pub(super) fn not_allowed(app: &AppWindow) {
         app,
         UiMessage::plain("You don't have permission to change this mail."),
     );
+}
+
+/// Why mail wasn't archived in the account `address`, which has no folder for
+/// it. The name is the one the app looks for, whatever the language.
+pub(super) fn no_archive(address: &str) -> UiMessage {
+    let [name, ..] = flectar_mail_core::models::roles::ARCHIVE_NAMES;
+    UiMessage::arguments(
+        "{} has no archive folder. To archive mail, create a folder named “{}” there.",
+        address,
+        name,
+    )
 }
 
 /// [`not_allowed`] for a part of the mail, where the rest has nothing to take
@@ -319,6 +381,29 @@ pub(super) fn worked() {
     });
 }
 
+/// A draft comes from the server, to open once it is here.
+pub(super) fn loading(app: &AppWindow) {
+    with_undo(|undo| {
+        undo.show(
+            app,
+            Shown::Loading,
+            UiMessage::plain("Loading message…"),
+            "",
+            None,
+        );
+    });
+}
+
+/// That draft is here, or it can't be had.
+pub(super) fn loaded() {
+    with_undo(|undo| {
+        let shown = undo.shown.borrow().clone();
+        if shown == Some(Shown::Loading) {
+            undo.hide_notice();
+        }
+    });
+}
+
 /// What the notice says of a batch.
 fn gesture_message(batch: UndoableBatch) -> UiMessage {
     let count = batch.count;
@@ -376,6 +461,25 @@ pub(super) fn send_before_exit(runtime: &tokio::runtime::Handle, limit: Duration
 
 pub(super) fn handed_over_finished(action_id: i64, result: Result<(), String>) {
     with_undo(|undo| undo.finished(action_id, result));
+}
+
+/// A question that was answered takes the focus with it when it closes, and
+/// then no key reaches the mail view, Undo's neither. The view takes the keys
+/// back once the question is gone, unless something else has them.
+fn give_keys_back(app: &AppWindow) {
+    let app = app.as_weak();
+    slint::Timer::single_shot(Duration::ZERO, move || {
+        let Some(app) = app.upgrade() else {
+            return;
+        };
+        let window = WindowInner::from_pub(app.window());
+        window.ensure_tree_instantiated();
+        let nothing_focused = window.focus_item.borrow().upgrade().is_none();
+        if nothing_focused {
+            let notice = app.global::<Notice>();
+            notice.set_keys_back(notice.get_keys_back().wrapping_add(1));
+        }
+    });
 }
 
 impl Undo {
@@ -450,6 +554,9 @@ impl Undo {
                     });
             }
             None => self.hide.stop(),
+        }
+        if action == "undo" {
+            give_keys_back(app);
         }
         if some_failed {
             self.note_failure(app);

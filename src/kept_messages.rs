@@ -5,7 +5,7 @@
 
 use super::*;
 use crate::open_messages::{KeptOpenRow, OpenMessageSet, kept_open_rows};
-use crate::renderer::PaintBackend;
+use crate::renderer::{PaintBackend, PaintExtent};
 use std::hash::{Hash, Hasher};
 
 /// The space under a kept message's body inside its card.
@@ -24,7 +24,7 @@ struct KeptMessage {
 impl KeptMessage {
     /// Paint the part in view, or give the pixels back out of view. Returns
     /// whether its tiles or its height changed.
-    fn paint(&mut self, width: u32, height: u32, scale: f32) -> bool {
+    fn paint(&mut self, width: f32, height: f32, scale: f32) -> bool {
         let (start, shown) = self.region;
         let changed = if shown <= 0.0 {
             self.renderer.set_offscreen();
@@ -33,7 +33,10 @@ impl KeptMessage {
             had_tiles
         } else {
             self.renderer.set_visible_region(start, shown);
-            match self.renderer.render_cpu_if_needed(width, height, scale) {
+            match self
+                .renderer
+                .render_cpu(width, height, scale, PaintExtent::Everything)
+            {
                 Ok(Some(frame)) => {
                     let tiles = frame.tiles.into_iter().map(slint_email_tile).collect();
                     crate::tile_rows::show_tiles(&self.tiles, tiles, |tile| (tile.y, tile.height));
@@ -41,7 +44,7 @@ impl KeptMessage {
                 }
                 Ok(None) => false,
                 Err(error) => {
-                    eprintln!("a message kept open could not be painted: {error}");
+                    tracing::warn!(%error, "a message kept open could not be painted");
                     self.tiles.set_vec(Vec::new());
                     true
                 }
@@ -101,7 +104,7 @@ impl KeptMessages {
         if let Some(runtime) = self.runtime.as_ref()
             && let Err(error) = renderer.configure_resources(runtime.clone(), allow_remote)
         {
-            eprintln!("images of a message kept open are unavailable: {error}");
+            tracing::warn!(%error, "images of a message kept open are unavailable");
         }
         renderer
     }
@@ -247,7 +250,7 @@ pub(super) fn reconcile(app: &AppWindow, state: &mut InboxState, active: i32) {
         match kept.renderer.prepare_email_html(&html, allow_remote) {
             Ok(prepared) => kept.renderer.set_email(prepared),
             Err(error) => {
-                eprintln!("a message kept open could not be laid out: {error}");
+                tracing::warn!(%error, "a message kept open could not be laid out");
                 kept.renderer.clear();
             }
         }

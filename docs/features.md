@@ -43,6 +43,7 @@ A closer look at what the [README](../README.md) summarizes.
 - [AI agents](#ai-agents)
 - [Flectar Mail Sync](#flectar-mail-sync)
 - [Storage and backups](#storage-and-backups)
+- [Log and diagnostics](#log-and-diagnostics)
 - [Network and proxies](#network-and-proxies)
 - [Importing accounts and mail](#importing-accounts-and-mail)
 - [HTML rendering](#html-rendering)
@@ -509,7 +510,10 @@ With more than one account, the **Accounts** heading has a button beside **Add
 account** that collapses every account while any is expanded, and expands them
 all when every account is collapsed. Its tooltip reads **Collapse all accounts**
 or **Expand all accounts**. Expanding brings back each account's previous labels
-and **More** rows; accounts still start expanded.
+and **More** rows. A new account starts expanded.
+
+The next start shows the accounts, folders and sections expanded or collapsed
+as you left them on this device.
 
 A collapsed account shows the sum of its folders' unread counts, except for
 Starred and Drafts. To leave out Spam and Trash too, turn off **Include Spam
@@ -875,7 +879,9 @@ theme, select a built-in color palette or create a custom one, and show or hide
 sender avatars. You can also give the app icon a different color: on the
 taskbar or Dock, in the system tray, in the Linux app launcher, and on Android
 and iOS home screens. On Windows, Flectar Mail's Start menu shortcut, taskbar
-pins and desktop shortcuts change color with it.
+pins and desktop shortcuts change color with it. On macOS, the color shows in the
+Dock, the app switcher and the menu bar while Flectar Mail is running.
+Notifications and the Finder keep the default icon.
 
 The full workspace keeps your folders, message list, and selected email visible
 together. The minimal layout reduces visual noise and gives each part of your
@@ -1091,10 +1097,37 @@ calendars and default you chose. A CalDAV server signed in as someone else,
 such as a team's account, keeps syncing beside them. [Calendars over
 JMAP](jmap-calendars.md) describes how they sync.
 
+When you connect a CalDAV server rather than the address of one calendar, its
+list of calendars is followed. One you add there, or that someone shares with
+you, shows up here by itself. One that is deleted there goes here too once it
+has been missing for at least ten minutes, in case the server lost it only for a
+moment, unless it was the last one. Events you added or edited in it before the
+server heard of it stay as events on this device.
+
 The Files view browses JMAP and WebDAV storage, searches mail attachments, keeps
 files offline, and previews PDFs, images and text. Under the name of each file
 and folder in your storage it says what that is, such as **PDF document** or
 **PNG image**, and the day it last changed.
+
+An Outlook.com or Microsoft 365 account can add its OneDrive. Choose
+**OneDrive** under the account in Files, then **Connect OneDrive**, and allow
+access when Microsoft asks in the browser. Nothing is asked of OneDrive before
+that, and an organization can require its administrator's approval. You can then
+browse, search, upload, download, rename, move, copy and share its files. A file
+that changed in OneDrive since it was listed isn't overwritten or deleted, an
+upload never replaces a file that has the same name, and what you delete in your
+own OneDrive goes to its recycle bin. An upload that loses its connection goes
+on where it stopped while the app stays open. Files go up and come down to 512
+MB. A link opens the file for anyone who has it, without signing in, unless your
+organization doesn't allow such links. **Connect storage** also disconnects
+OneDrive again, which removes what the app kept of it on this device and changes
+nothing in OneDrive. The permission itself stays at Microsoft until you remove
+it in your Microsoft account, or at work in My Apps. What an administrator
+allowed, only an administrator can remove.
+
+A shortcut to a folder someone shared with you opens like your own folders with
+an Outlook.com account. With a work or school account Microsoft may refuse it,
+since the permission the app asks for covers your own files there.
 
 A file you download from a message or from the Files view gets a name that works
 on every system. The characters `< > : " / \ | ? *` become `_`, so
@@ -1355,7 +1388,9 @@ on the **Composing** tab of its card in Settings → Accounts, and replies and
 forwards to plain-text messages start as plain text unless that's turned off
 there. In plain text, quotes are written with
 `>` as they go out, and with **Plain text in a fixed-width font** the message
-is written in the font it's read in. A draft opens again as it was saved.
+is written in the font it's read in. A draft opens again as it was saved,
+once its text and files are on this device. One that wasn't downloaded yet
+doesn't open offline.
 
 A message is kept on this device while you write it, a second or two after you
 pause and every ten seconds while you type on. If the app or the computer stops
@@ -2090,6 +2125,39 @@ which other mail apps can import.
   <img src="../resources/screenshots/desktop-storage-light.png" alt="Flectar Mail Storage settings with local usage, mail on this device, database snapshot, and account backup controls">
 </picture>
 
+## Log and diagnostics
+
+On a computer, Flectar Mail keeps a log of what it does and what goes wrong, so
+that a report can say why an account doesn't connect. Settings → About → **Copy
+diagnostics** copies the app's version, your system and the end of the log.
+Nothing is sent anywhere, you paste it where you want it.
+
+The log is made to be shown to others. It leaves out passwords, addresses,
+subjects, the text of messages, file names, search words and what servers
+answer. Of an error it says the kind, such as a refused sign-in or a connection
+that timed out, and "other" for what it doesn't know.
+
+It is in `flectar-mail.log`, with the part before that in
+`flectar-mail.old.log`:
+
+- **Linux**: `~/.local/state/flectar-mail`, or in `$XDG_STATE_HOME` if that is
+  set, and `~/.var/app/com.flectar.mail/.local/state/flectar-mail` for the
+  Flatpak
+- **macOS**: `~/Library/Logs/Flectar Mail`
+- **Windows**: `%LOCALAPPDATA%\flectar-mail\logs`, or
+  `%LOCALAPPDATA%\Packages\<package family name>\LocalCache\Local\flectar-mail\logs`
+  for a new install from the Microsoft Store
+
+Each file holds up to 512 KB and about a week. Deleting all data in Settings →
+Storage deletes them as well. On Linux and macOS, the app shows warnings and
+errors in the terminal it is started from, too. Only the file and **Copy
+diagnostics** leave private things out, the terminal can show more. The
+`RUST_LOG` environment variable sets another level for both, such as
+`RUST_LOG=debug`.
+
+On Android and HarmonyOS, the app writes to the system's log instead, which
+leaves the same things out.
+
 ## Network and proxies
 
 Settings → Network chooses how Flectar Mail reaches its servers. By default it
@@ -2200,6 +2268,6 @@ from a menu.
 **Swipe left** and **Swipe right** in Settings → General → Reading choose what
 each does: archive, move to trash, mark as read or unread, star, move to a
 folder, snooze, move to spam, or nothing. A swipe does nothing where its action
-has no use, such as archiving in Archive or in a folder of your own, or where a
+has no use, such as archiving in Archive or in Sent, or where a
 shared folder doesn't allow it. In Trash a swipe that moves mail there deletes
 it permanently instead, after asking.

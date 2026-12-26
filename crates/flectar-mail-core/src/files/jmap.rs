@@ -80,6 +80,15 @@ pub struct FilePage {
     pub query_state: String,
     pub next_position: Option<usize>,
 }
+/// A change of this client found a storage in one state and left it in another,
+/// as the server says (RFC 8620, section 5.3). It doesn't promise that nobody
+/// else changed something in the moment between the two.
+#[derive(Clone)]
+pub struct StateMove {
+    pub storage: String,
+    pub from: String,
+    pub to: String,
+}
 #[derive(Clone)]
 pub struct FileClient {
     transport: Transport,
@@ -89,6 +98,8 @@ pub struct FileClient {
     pub state: Option<String>,
     pub collision: super::CollisionPolicy,
     pub compare_case_insensitively: bool,
+    /// What the changes made so far did to the state, oldest first.
+    pub moves: Vec<StateMove>,
 }
 impl FileClient {
     /// Connect through the app's proxy.
@@ -162,6 +173,7 @@ impl FileClient {
             state: None,
             collision: super::CollisionPolicy::Reject,
             compare_case_insensitively: false,
+            moves: Vec::new(),
         })
     }
     pub fn capabilities(&self) -> &Value {
@@ -581,8 +593,19 @@ impl FileClient {
         }
         args["compareCaseInsensitively"] = json!(self.compare_case_insensitively);
         let result = self.call("FileNode/set", CAPABILITY, args).await?;
-        self.state = result["newState"].as_str().map(str::to_owned);
+        self.moved(&result);
         Ok(result)
+    }
+    /// Goes on from the state a change left the storage in.
+    fn moved(&mut self, result: &Value) {
+        self.state = result["newState"].as_str().map(str::to_owned);
+        if let (Some(from), Some(to)) = (result["oldState"].as_str(), &self.state) {
+            self.moves.push(StateMove {
+                storage: self.account_id.clone(),
+                from: from.into(),
+                to: to.clone(),
+            });
+        }
     }
     pub async fn create_folder(&mut self, parent: Option<&str>, name: &str) -> Result<Value> {
         self.name(name)?;
@@ -783,7 +806,7 @@ impl FileClient {
                 ));
             }
             created.insert(node.id.clone(), value);
-            self.state = result["newState"].as_str().map(str::to_owned);
+            self.moved(&result);
         }
         Ok(
             json!({"accountId":self.account_id,"fromAccountId":from_account,"oldState":initial_state,"newState":self.state,"created":created}),

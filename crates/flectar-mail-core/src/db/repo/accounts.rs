@@ -384,7 +384,9 @@ pub fn set_name(conn: &Connection, id: i64, name: Option<&str>) -> Result<()> {
     Ok(())
 }
 
-pub fn update_password(conn: &Connection, id: i64, a: &NewAccount) -> Result<()> {
+/// Store how a password account connects from now on. Returns its sends that
+/// were under way and may have gone out.
+pub fn update_password(conn: &Connection, id: i64, a: &NewAccount) -> Result<Vec<i64>> {
     let (old_protocol, old_jmap_url, old_jmap_account_id, old_outgoing, old_incoming_host): (
         MailProtocol,
         String,
@@ -448,14 +450,9 @@ pub fn update_password(conn: &Connection, id: i64, a: &NewAccount) -> Result<()>
     // interrupted at that instant is inherently uncertain and must never be
     // replayed automatically. Other same-account operations are safe to
     // release back to the durable queue.
+    let mut uncertain = Vec::new();
     for account_id in std::iter::once(id).chain(opened.iter().map(|mailbox| mailbox.id)) {
-        conn.execute(
-            "UPDATE pending_actions
-             SET state='failed',finished_at=?2,
-                 last_error='account connection changed during submission; check Sent before retrying'
-             WHERE account_id=?1 AND kind='send' AND state='inflight'",
-            params![account_id, now_ms()],
-        )?;
+        uncertain.extend(super::actions::end_sends_elsewhere(conn, account_id)?);
         conn.execute(
             "UPDATE pending_actions SET state='pending',not_before=?2
              WHERE account_id=?1 AND kind<>'send' AND state='inflight'",
@@ -582,7 +579,7 @@ pub fn update_password(conn: &Connection, id: i64, a: &NewAccount) -> Result<()>
             super::jmap_contacts::list_again(conn, mailbox.id)?;
         }
     }
-    Ok(())
+    Ok(uncertain)
 }
 
 /// Forgets what the JMAP server that account `id` read until now called its

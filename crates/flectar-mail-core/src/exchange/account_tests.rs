@@ -453,6 +453,52 @@ async fn mail_moved_to_an_account_kept_here_leaves_the_server() {
     assert_eq!(moved, "Quarterly plan");
 }
 
+/// An account without an archive folder says so. A folder made for it here is
+/// the archive at once.
+#[tokio::test]
+async fn a_folder_made_for_the_archive_takes_mail_at_once() {
+    let mailbox = Mailbox::new();
+    let account = started(&mailbox).await;
+    let (core, account_id) = (&account.core, account.account_id);
+    let thread = core
+        .db
+        .write(move |conn| {
+            conn.execute(
+                "INSERT INTO threads (account_id, subject_norm, last_message_at, message_count)
+                 VALUES (?1, 'plans', 1, 1)",
+                [account_id],
+            )?;
+            let thread = conn.last_insert_rowid();
+            conn.execute(
+                "INSERT INTO messages (account_id, thread_id, folder_id, subject, from_addr, date)
+                 SELECT ?1, ?2, id, 'Plans', 'ana@example.org', 1 FROM folders
+                 WHERE account_id = ?1 AND role = 'inbox'",
+                [account_id, thread],
+            )?;
+            Ok(thread)
+        })
+        .await
+        .unwrap();
+    let archive = || {
+        core.perform_action(crate::models::PerformActionArgs {
+            kind: crate::models::ActionKind::Archive,
+            target: crate::models::ActionTarget::Threads(vec![thread]),
+            params: None,
+        })
+    };
+    match archive().await.unwrap_err() {
+        CoreError::NoArchive(address) => assert_eq!(address, "ana@example.com"),
+        error => panic!("{error}"),
+    }
+    // Not only once a sync has found it.
+    core.stop_actor(account_id).await;
+    let [name, _] = crate::models::roles::ARCHIVE_NAMES;
+    core.create_folder(account_id, None, name.into())
+        .await
+        .unwrap();
+    assert_eq!(archive().await.unwrap().action_ids.len(), 1);
+}
+
 #[tokio::test]
 async fn its_folders_are_made_renamed_and_deleted_on_the_server() {
     let mailbox = Mailbox::new();

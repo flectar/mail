@@ -1,4 +1,4 @@
-import { FormSurface } from "form-surface.slint";
+import { FormCard } from "form-card.slint";
 import { VerticalBox } from "std-widgets.slint";
 import { ListView } from "../scroll-view.slint";
 import { EmailTemplateRow } from "../models.slint";
@@ -136,7 +136,10 @@ export component EmailTemplates inherits Rectangle {
 
     InputShield { enabled: root.open; }
 
-    panel := FormSurface {
+    // The least the fields of a template being written take.
+    private property <length> fields-height;
+
+    panel := FormCard {
         name: @tr("Email templates");
         open: root.open;
         enter => { if TemplateForm.editing { root.entering = true; } }
@@ -152,7 +155,8 @@ export component EmailTemplates inherits Rectangle {
         width: root.compact ? parent.width : min(620px, parent.width - 32px);
         height: root.compact ? parent.height : min(560px, parent.height - 32px);
         fills-window: root.compact;
-        foot: TemplateForm.editing ? DialogMetrics.form-foot : 0px;
+        form-height: TemplateForm.editing ? root.head-height + root.fields-height + 28px : 0px;
+        form-foot: TemplateForm.editing ? DialogMetrics.form-foot : 0px;
         edge: root.ui-border-color;
         flat: true;
         clip: true;
@@ -339,6 +343,9 @@ export component EmailTemplates inherits Rectangle {
         }
 
         if TemplateForm.editing : VerticalBox {
+            property <length> least: self.min-height;
+            init => { root.fields-height = self.least; }
+            changed least => { root.fields-height = self.least; }
             x: 18px;
             y: root.head-height + 14px;
             width: parent.width - 36px;

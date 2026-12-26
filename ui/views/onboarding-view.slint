@@ -7,6 +7,7 @@ import { ScrollView } from "../scroll-view.slint";
 import { Button } from "../components/button.slint";
 import { CopyableDiagnostic } from "../components/copyable-diagnostic.slint";
 import { AccountDiscovery, AccountDiscoveryNotice } from "../account-discovery.slint";
+import { NewSenderName, NewSenderNameField } from "../new-sender-name.slint";
 import { LineEdit, TextLink, ToolbarIconButton } from "../components/controls.slint";
 import { GmailProviderButton, MailProviders, OtherProviderButton, OutlookProviderButton } from "../components/provider-button.slint";
 import { OAuthSetupDialog } from "../dialogs/oauth-setup-dialog.slint";
@@ -142,6 +143,7 @@ export component OnboardingView inherits Rectangle {
     function open-new-mail-account(gmail: bool) {
         root.gmail-app-password = gmail;
         root.account-email = "";
+        NewSenderName.start();
         AccountDiscovery.state = "";
         AccountDiscovery.confirmed = false;
         root.account-username = "";
@@ -450,6 +452,15 @@ export component OnboardingView inherits Rectangle {
                         enabled: !root.account-setup-in-progress;
                         primary: root.account-protocol == "exchange";
                         clicked => { root.choose-protocol("exchange"); }
+                    }
+                }
+                if root.has-servers && root.account-sends-mail : NewSenderNameField {
+                    enabled: !root.account-setup-in-progress;
+                    height: max(60px, self.preferred-height);
+                    label-color: root.muted-text;
+                    refused => {
+                        setup-scroll.content-y = clamp(setup-scroll.content-y - self.absolute-position.y + setup-scroll.absolute-position.y + 12px,
+                            min(0px, setup-scroll.visible-height - setup-scroll.content-height), 0px);
                     }
                 }
                 if root.account-protocol == "jmap" : LineEdit {

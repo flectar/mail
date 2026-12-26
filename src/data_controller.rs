@@ -272,6 +272,12 @@ fn scan_storage(paths: &Paths, generation: &AtomicU64, ticket: u64) -> Option<St
     {
         return None;
     }
+    // The log has a folder of its own on some systems.
+    #[cfg(desktop)]
+    {
+        scan.bytes[STORAGE_OTHER] +=
+            crate::app_log::bytes_outside(&[&paths.data_dir, &paths.cache_dir]);
+    }
     Some(scan)
 }
 
@@ -744,6 +750,8 @@ pub(super) fn restore_account_backup(
     state.borrow_mut().account_presentation = AccountPresentationSettings::from_settings(&settings);
     // Imported profiles can change which accounts the mail view shows.
     app.invoke_mail_profile_changed();
+    // Showing accounts can make a phone ask about notifications.
+    app.set_notifications_enabled(settings.notifications_enabled);
     update_connected_accounts(app, state, runtime, accounts, configs);
     refresh_rows_only(app, state, runtime);
     apply_settings(app, state, runtime, &settings, SettingsChange::Restored);
@@ -1695,6 +1703,7 @@ pub(super) fn register_data_management_callbacks(
                         state.selected_id = None;
                         state.rendered_id = None;
                         state.using_core = true;
+                        crate::sidebar_state::reset(&mut state);
                     }
                     refresh_connected_accounts(&app, &data_reset_state);
                     let _ = render_current(&app, &data_reset_state, &data_reset_runtime);
@@ -1768,6 +1777,8 @@ pub(super) fn register_data_management_callbacks(
         let updates = data_reset_tx.clone();
         runtime_for_data_reset.spawn(async move {
             let result = core.delete_all_local_data().await;
+            #[cfg(desktop)]
+            crate::app_log::delete();
             crate::notifications::accounts_removed();
             let _ = updates.send(result).await;
         });
