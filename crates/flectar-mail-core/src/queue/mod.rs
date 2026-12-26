@@ -236,7 +236,12 @@ async fn execute_actions(
         // Atomic claim: if undo/cancel got here first, skip.
         let claimed = ctx
             .db
-            .write(move |conn| repo::actions::claim(conn, action_id))
+            .write(move |conn| {
+                let tx = conn.transaction()?;
+                let claimed = repo::actions::claim(&tx, action_id)?;
+                tx.commit()?;
+                Ok(claimed)
+            })
             .await?;
         let Some(ended) = claimed else {
             continue;
