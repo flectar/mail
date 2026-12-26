@@ -126,12 +126,13 @@ export global AppTheme {
     out property <color> text-selection: M3.primary.with-alpha(0.4);
     out property <color> on-text-selection: root.title;
     out property <color> editor-selection <=> root.text-selection;
-    // What is chosen stands on SecondaryContainer.
-    out property <color> accent-soft: M3.secondary-container;
+    // What is chosen stands on SecondaryContainer, where that can carry the
+    // colors below.
+    out property <color> accent-soft: M3.chosen;
     out property <color> accent-pale: M3.primary.with-alpha(0.08);
-    out property <color> selected-row: M3.secondary-container;
-    out property <color> selected-file: M3.secondary-container;
-    out property <color> avatar-bg: M3.primary-container;
+    out property <color> selected-row: M3.chosen;
+    out property <color> selected-file: M3.chosen;
+    out property <color> avatar-bg: M3.ground(M3.primary-container);
     out property <color> avatar-selected-bg: M3.primary;
     // OutlineVariant divides, and Outline is the edge of a control.
     out property <color> border: M3.outline-variant;
@@ -156,7 +157,7 @@ export global AppTheme {
     out property <color> control-face-bottom: transparent;
     out property <color> control-hover-top: M3.on-surface-variant.with-alpha(0.08);
     out property <color> control-hover-bottom: M3.on-surface-variant.with-alpha(0.08);
-    out property <color> control-on: M3.secondary-container;
+    out property <color> control-on: M3.chosen;
     // Material's controls cast no shadow at rest. What is raised stands at
     // elevation level 1.
     out property <color> control-shadow: transparent;

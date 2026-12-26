@@ -884,3 +884,59 @@ fn a_keyboard_as_high_as_the_screen_takes_nothing_from_a_page() {
     assert_eq!(composer.get_body(), "a");
     phone.app.hide().unwrap();
 }
+
+/// A notice can stay until it is closed, and leaves the button for something
+/// new free meanwhile, as Material asks.
+fn assert_notice_clears(phone: &Phone, buttons: &[(&str, &str)]) {
+    let notice = phone.app.global::<flectar_mail::Notice>();
+    notice.set_message(flectar_mail::LocalizedMessage {
+        key: "The message you were writing was saved to Drafts.".into(),
+        ..Default::default()
+    });
+    notice.set_shown(true);
+    for (view, button) in buttons {
+        phone.app.set_active_view((*view).into());
+        phone.picture();
+        // The notice goes on for 8 px below its own button.
+        let end = phone.end_of("Close") + 8.0;
+        let start = phone.place_of(button).start;
+        assert!(
+            end <= start,
+            "in {view} the notice goes to {end}, over {button:?} from {start}"
+        );
+    }
+    phone.app.hide().unwrap();
+}
+
+/// In Files that button is above a line that tells what goes on.
+#[test]
+fn a_notice_stands_above_a_pages_button() {
+    let phone = Phone::new();
+    phone.app.global::<FilesUi>().set_attachments(false);
+    assert_notice_clears(
+        &phone,
+        &[
+            ("mail", "New email"),
+            ("calendar", "New event"),
+            ("contacts", "New contact"),
+            ("files", "Upload or create a folder"),
+        ],
+    );
+}
+
+/// On a wide screen the button shows while the sidebar is hidden.
+#[test]
+fn a_notice_stands_above_the_button_beside_a_hidden_sidebar() {
+    let tablet = Phone::of_size(1200, 800, LogicalEdges::default());
+    tablet.app.set_mail_sidebar_collapsed(true);
+    tablet.app.set_calendar_sidebar_collapsed(true);
+    tablet.app.set_contacts_sidebar_collapsed(true);
+    assert_notice_clears(
+        &tablet,
+        &[
+            ("mail", "New email"),
+            ("calendar", "New event"),
+            ("contacts", "New contact"),
+        ],
+    );
+}
