@@ -6,6 +6,7 @@
 
 use crate::archive_by_date;
 use crate::db::repo;
+use crate::db::repo::sent_drafts::ServerDraft;
 use crate::error::{CoreError, Result};
 use crate::events::{ChangeFailure, CoreEvent};
 use crate::imap::{self, Session};
@@ -2010,9 +2011,8 @@ async fn send_action(
         ctx.db
             .read(move |conn| repo::sent_drafts::server_draft(conn, action_id, draft_id))
             .await?
-            .id
     } else {
-        None
+        ServerDraft::default()
     };
     // So is a draft that the IMAP server has, as one another device wrote.
     let imap_draft = if config.mail_protocol == MailProtocol::Imap {
@@ -2192,7 +2192,7 @@ struct Taken {
     /// Whether this device files the copy in Sent where the server doesn't.
     appends_copy: bool,
     /// The draft the Exchange server has, which goes.
-    server_draft: Option<String>,
+    server_draft: ServerDraft,
     /// Where the IMAP server has the draft, which goes too.
     imap_draft: Option<serde_json::Value>,
     /// The draft Graph sent, which is the copy in Sent Items.
@@ -2273,7 +2273,6 @@ async fn file_taken(ctx: &SyncCtx, account_id: i64, taken: Taken) -> Result<()> 
                 | MailProtocol::Graph => false,
             };
 
-            let on_server = repo::sent_drafts::server_draft(&tx, send_action_id, draft_id)?;
             tx.execute(
                 "UPDATE messages SET is_draft = 0, graph_draft_key = NULL, is_outgoing = 1, is_read = 1,
                         message_id = ?2, raw_path = ?3,
@@ -2351,10 +2350,10 @@ async fn file_taken(ctx: &SyncCtx, account_id: i64, taken: Taken) -> Result<()> 
             }
             // The Exchange server's draft goes, and its sync then meets the
             // copy it filed in Sent Items as this message, if it hasn't yet.
-            if let Some(server_draft) = &server_draft {
+            if let Some(ews_id) = &server_draft.id {
                 tx.execute(
                     "UPDATE messages SET ews_id = NULL WHERE id = ?1 AND ews_id = ?2",
-                    rusqlite::params![draft_id, server_draft],
+                    rusqlite::params![draft_id, ews_id],
                 )?;
                 repo::actions::enqueue(
                     &tx,
@@ -2363,9 +2362,9 @@ async fn file_taken(ctx: &SyncCtx, account_id: i64, taken: Taken) -> Result<()> 
                     None,
                     None,
                     &serde_json::json!({
-                        "ewsId": server_draft,
-                        "version": on_server.version,
-                        "size": on_server.size,
+                        "ewsId": ews_id,
+                        "version": server_draft.version,
+                        "size": server_draft.size,
                     }),
                     None,
                 )?;

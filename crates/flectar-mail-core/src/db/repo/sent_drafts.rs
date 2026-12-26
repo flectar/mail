@@ -148,7 +148,7 @@ pub fn note_imap_draft(
 }
 
 /// The Exchange server's own copy of a draft, as it was last read here.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ServerDraft {
     /// None for a draft that the server never had.
     pub id: Option<String>,

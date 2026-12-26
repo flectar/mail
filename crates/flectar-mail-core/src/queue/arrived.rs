@@ -195,7 +195,7 @@ async fn file_draft(
         raw,
         raw_path,
         appends_copy: !in_sent,
-        server_draft: send.server_draft.id,
+        server_draft: send.server_draft,
         imap_draft: send.imap_draft,
         uploaded: None,
         transport: "sync",
