@@ -767,8 +767,7 @@ pub struct WinitWindowAdapter {
     #[cfg(target_os = "macos")]
     control_click: crate::macos_click::ControlClick,
     current_resize_direction: Cell<Option<ResizeDirection>>,
-    /// When the last swipe on a touchpad started, on winit's clock and on the animation clock.
-    swipe_start: Cell<Option<(core::time::Duration, corelib::animations::Instant)>>,
+    swipe_clock: crate::swipe_clock::SwipeClock,
     /// Allocates small i32 finger ids for winit's per-device u64 touch ids.
     touch_finger_ids: RefCell<crate::touch_finger_id::TouchFingerIdAllocator>,
 }
@@ -834,7 +833,7 @@ impl WinitWindowAdapter {
             #[cfg(target_os = "macos")]
             control_click: Default::default(),
             current_resize_direction: Default::default(),
-            swipe_start: Default::default(),
+            swipe_clock: Default::default(),
             touch_finger_ids: Default::default(),
         });
 
@@ -2066,9 +2065,16 @@ impl WinitWindowAdapter {
                     winit::event::MouseScrollDelta::PixelDelta(d) => {
                         let d: winit::dpi::LogicalPosition<f32> =
                             d.to_logical(runtime_window.scale_factor() as f64);
-                        // A touchpad under Wayland. On X11 it arrives in parts of a step.
+                        // A touchpad under Wayland, whose events come with their time. Those of a
+                        // wheel that reports parts of a step don't. On X11 both arrive as lines.
                         #[cfg(xdg_desktop_settings)]
-                        let scale = self.shared_backend_data.desktop_settings.touchpad_scale();
+                        let scale = if time.is_some() {
+                            let settings = &self.shared_backend_data.desktop_settings;
+                            runtime_window.set_swipe_glide(settings.touchpad_glide());
+                            settings.touchpad_scale()
+                        } else {
+                            1.
+                        };
                         #[cfg(not(xdg_desktop_settings))]
                         let scale = 1.;
                         (d.x * scale, d.y * scale)
@@ -2076,13 +2082,8 @@ impl WinitWindowAdapter {
                 };
                 let phase = winit_touch_phase(*phase);
                 runtime_window.set_scroll_time(time.map(|time| {
-                    let (start, tick) = self
-                        .swipe_start
-                        .get()
-                        .filter(|_| phase != corelib::input::TouchPhase::Started)
-                        .unwrap_or_else(|| (time, corelib::animations::current_tick()));
-                    self.swipe_start.set(Some((start, tick)));
-                    tick + time.saturating_sub(start)
+                    let starts = phase == corelib::input::TouchPhase::Started;
+                    self.swipe_clock.at(time, starts, corelib::animations::current_tick())
                 }));
                 self.dispatch_internal_event(BackendMouseEvent::Wheel {
                     position: self.cursor_pos.get(),

@@ -361,14 +361,30 @@ counted that by the application's clock. One that was busy in between got to the
 swipe too late, and the content stayed where it was.
 
 `0032-glide-after-a-swipe-on-a-touchpad.patch` lets a list on a Linux desktop
-glide on after a swipe on a touchpad as far as GTK 4 does, a quarter of what the
-swipe covers in a second. Android's glide, which touches keep, grows faster than
-the speed, and with the distances of slint-winit's patch 0030 a quick swipe
-would run through thousands of pixels. A Mac sends its own glide. The speed goes
-by the times at which the fingers moved, which slint-winit's patch 0033 tells.
-Slint took the time at which it got to an event. Those that waited while the
-application was busy were then a moment apart, and one flick in a mail list went
-27,000 pixels where others went 500. The tests are in `tests/wheel_step.rs`.
+glide on after a swipe on a touchpad as other applications do. That is GTK 4's
+glide, a quarter of what the swipe covers in a second, and on KDE the one that
+[Kirigami](https://invent.kde.org/frameworks/kirigami/-/blob/master/src/wheelhandler.cpp)
+has had since Frameworks 6.16, which starts at 2.5 times the speed of the fingers
+and loses 10,000 pixels a second each second. Android's glide, which touches
+keep, grows faster than the speed, and with the distances of slint-winit's patch
+0030 a quick swipe would run through thousands of pixels. A Mac sends its own
+glide.
+
+The speed is measured as in
+[GTK 4](https://gitlab.gnome.org/GNOME/gtk/-/blob/main/gtk/gtkeventcontrollerscroll.c),
+by all motion of the last 150 ms and the time from there until the fingers lift.
+Slint's tracker takes the last three steps and counts a missing one as none, so a
+flick of three events hardly glided. The times are those at which the fingers
+moved, which slint-winit's patch 0033 tells. Slint took the time at which it got
+to an event. Those that waited while the application was busy were then a moment
+apart, and one flick in a mail list went 27,000 pixels where others went 500. The
+tests are in `tests/wheel_step.rs`.
+
+Slint has parts of this, but none in 1.19.1.
+[slint#15678](https://github.com/slint-ui/slint/pull/15678), merged on 21 December
+2026, passes the time of an event to the Flickable.
+[slint#15680](https://github.com/slint-ui/slint/pull/15680), still open, has GTK's
+measure and glide.
 
 `Cargo.toml.orig` is kept unchanged for provenance. The standalone lockfile is
 omitted, and the application lockfiles resolve the patched crate.
@@ -400,7 +416,10 @@ line of a tall text input in view, tells the backend when an input is pressed
 and which part of it shows, lets a list on iOS give at its top, taps nothing
 with a finger that stops a list, takes a swipe by the finger's own times, asks
 the application where the text is that it draws itself, places each end of a
-selection beside its own letter and glides after a touchpad as other apps do,
+selection beside its own letter and glides after a touchpad as other apps do
+(the times of patch 0032 can go before that, once a release has slint#15678 and
+its winit backend passes the time, which master doesn't yet, and GTK's measure
+and glide with slint#15680, though KDE's glide isn't in either),
 remove the vendored crate, this directory, the three manifest patches, the root
 workspace exclusion, the `.gitattributes` entry, the verifier, its CI step, and
 its paragraph in

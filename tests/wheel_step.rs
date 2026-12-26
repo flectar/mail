@@ -8,6 +8,8 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use i_slint_core::api::LogicalPosition;
+#[cfg(linux_desktop)]
+use i_slint_core::input::SwipeGlide;
 use i_slint_core::input::{BackendMouseEvent, TouchPhase};
 use i_slint_core::lengths::LogicalPoint;
 #[cfg(linux_desktop)]
@@ -19,6 +21,15 @@ use slint::{ComponentHandle, PhysicalSize, PlatformError};
 #[path = "../crates/i-slint-backend-winit/wheel_step.rs"]
 mod wheel_step;
 
+#[path = "../crates/i-slint-backend-winit/swipe_clock.rs"]
+mod swipe_clock;
+
+// winit's own `TouchPhase` has the same phases as Slint's, which it finds here.
+#[path = "../crates/winit/src/platform_impl/linux/wayland/seat/pointer/phase.rs"]
+mod phase;
+
+use phase::scroll_phase;
+use swipe_clock::SwipeClock;
 use wheel_step::WheelStep;
 
 #[test]
@@ -150,22 +161,48 @@ fn a_step_is_never_more_than_the_list_shows() {
 }
 
 #[cfg(linux_desktop)]
+impl Screen {
+    fn window(&self) -> &WindowInner {
+        WindowInner::from_pub(self.window.window())
+    }
+
+    /// A swipe with an event every 10 ms, the first of which starts it. Returns how far the
+    /// content has come when the fingers lift and how far it glides on.
+    fn swipe(&self, events: u32, delta_y: f32) -> (f32, f32) {
+        let start = self.place();
+        self.scroll(delta_y, TouchPhase::Started);
+        for _ in 1..events {
+            self.wait(10);
+            self.scroll(delta_y, TouchPhase::Moved);
+        }
+        self.wait(10);
+        let lifted = self.place();
+        self.scroll(0.0, TouchPhase::Ended);
+        self.rest();
+        (lifted - start, self.place() - lifted)
+    }
+}
+
+#[cfg(linux_desktop)]
 #[test]
-fn a_swipe_on_a_touchpad_glides_a_quarter_of_its_speed() {
+fn a_swipe_on_a_touchpad_glides_as_in_gtk() {
     let screen = Screen::new();
-    // 2000 pixels a second
-    screen.scroll(0.0, TouchPhase::Started);
-    for _ in 0..10 {
+    // A quarter of 2000 pixels a second. The first event and 8 pixels tell a swipe from
+    // fingers that rest.
+    assert_eq!(screen.swipe(11, -20.0), (-192.0, -500.0));
+    // A short flick is as fast
+    assert_eq!(screen.swipe(4, -20.0), (-52.0, -500.0));
+    assert_eq!(screen.swipe(3, -20.0), (-32.0, -500.0));
+
+    // The glide starts at the speed of the swipe
+    screen.scroll(-20.0, TouchPhase::Started);
+    for _ in 0..3 {
         screen.wait(10);
         screen.scroll(-20.0, TouchPhase::Moved);
     }
-    // The first 8 pixels tell a swipe from a finger that rests
-    let lifted = screen.place();
-    assert_eq!(lifted, -192.0);
     screen.wait(10);
     screen.scroll(0.0, TouchPhase::Ended);
-
-    // The glide starts at the speed of the swipe
+    let lifted = screen.place();
     screen.wait(10);
     let first = lifted - screen.place();
     assert!(
@@ -173,29 +210,51 @@ fn a_swipe_on_a_touchpad_glides_a_quarter_of_its_speed() {
         "{first} pixels in the first 10 ms"
     );
     screen.rest();
-    assert_eq!(screen.place(), lifted - 500.0);
 
     // Fingers that rest before they lift don't send it on
     screen.scroll(0.0, TouchPhase::Started);
     screen.wait(10);
     screen.scroll(-28.0, TouchPhase::Moved);
     screen.wait(200);
+    let lifted = screen.place();
     screen.scroll(0.0, TouchPhase::Ended);
     screen.rest();
-    assert_eq!(screen.place(), lifted - 520.0);
+    assert_eq!(screen.place(), lifted);
+}
+
+#[cfg(linux_desktop)]
+#[test]
+fn a_swipe_on_a_touchpad_glides_as_in_kirigami_on_kde() {
+    let screen = Screen::new();
+    let step = WheelStep::default();
+    let scale = step.touchpad_scale(true);
+    screen.window().set_swipe_glide(step.touchpad_glide(true));
+    // By the speed of the fingers in pixels a second
+    for (speed, glide) in [(500.0, -78.0), (1000.0, -312.0), (2000.0, -1250.0)] {
+        let glided = screen.swipe(4, -speed * scale / 100.0).1;
+        assert!((glided - glide).abs() <= 1.0, "{glided} pixels at {speed}");
+    }
+    // Whatever the number of lines
+    let step = WheelStep::Lines(1);
+    screen.window().set_swipe_glide(step.touchpad_glide(true));
+    let glided = screen
+        .swipe(4, 1000.0 * step.touchpad_scale(true) / 100.0)
+        .1;
+    assert!((glided - 312.0).abs() <= 1.0, "{glided} pixels");
+    assert_eq!(step.touchpad_glide(false), SwipeGlide::Gtk);
 }
 
 #[cfg(linux_desktop)]
 #[test]
 fn a_swipe_that_waited_for_a_busy_app_glides_as_far() {
     let screen = Screen::new();
-    let window = WindowInner::from_pub(screen.window.window());
     // 2000 pixels a second again, but it all gets here at once
     let at = |ms, delta_y, phase| {
-        window.set_scroll_time(Some(Duration::from_millis(ms).into()));
+        let time = Duration::from_millis(ms).into();
+        screen.window().set_scroll_time(Some(time));
         screen.scroll(delta_y, phase);
     };
-    at(0, 0.0, TouchPhase::Started);
+    at(0, -20.0, TouchPhase::Started);
     for n in 1..=10 {
         at(10 * n, -20.0, TouchPhase::Moved);
         if n % 3 == 0 {
@@ -212,4 +271,33 @@ fn a_swipe_that_waited_for_a_busy_app_glides_as_far() {
     at(1210, 0.0, TouchPhase::Ended);
     screen.rest();
     assert_eq!(screen.place(), -712.0);
+}
+
+#[test]
+fn the_times_of_a_swipe_count_from_its_start() {
+    let clock = SwipeClock::default();
+    let ms = Duration::from_millis;
+    let now = |time| ms(time).into();
+    // The compositor's clock started long before the app's
+    assert_eq!(clock.at(ms(90_000), true, now(500)), now(500));
+    assert_eq!(clock.at(ms(90_008), false, now(530)), now(508));
+    assert_eq!(clock.at(ms(90_016), false, now(530)), now(516));
+    // The next swipe starts anew
+    assert_eq!(clock.at(ms(95_000), true, now(5_600)), now(5_600));
+    assert_eq!(clock.at(ms(95_008), false, now(5_601)), now(5_608));
+}
+
+#[test]
+fn a_swipe_starts_also_after_the_wheel() {
+    let kept = &mut TouchPhase::Ended;
+    let mut phase = |stop, wheel| scroll_phase(kept, stop, wheel);
+    assert_eq!(phase(false, true), TouchPhase::Moved);
+    assert_eq!(phase(false, false), TouchPhase::Started);
+    assert_eq!(phase(false, false), TouchPhase::Moved);
+    // The wheel turns in the middle of the swipe
+    assert_eq!(phase(false, true), TouchPhase::Moved);
+    assert_eq!(phase(false, false), TouchPhase::Moved);
+    // The swipe ends together with a step of the wheel
+    assert_eq!(phase(true, true), TouchPhase::Ended);
+    assert_eq!(phase(false, false), TouchPhase::Started);
 }

@@ -67,6 +67,11 @@ impl DesktopSettings {
         self.wheel_step.get().touchpad_scale(self.kde)
     }
 
+    /// How the content glides on after a swipe on a touchpad.
+    pub(crate) fn touchpad_glide(&self) -> i_slint_core::input::SwipeGlide {
+        self.wheel_step.get().touchpad_glide(self.kde)
+    }
+
     /// Whether the first windows must still wait for the appearance query.
     pub(crate) fn is_appearance_pending(&self) -> bool {
         self.appearance_pending.get()

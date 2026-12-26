@@ -424,7 +424,9 @@ On KDE it goes as far as in Qt and Kirigami, where ten pixels are a step of the
 wheel with lines of 20 pixels, so 6 pixels with the usual three lines. The
 core's patch 0032 has the glide that follows.
 `0033-tell-when-a-touchpad-scrolled.patch` gives it the times of the swipe, which
-winit's patch 0017 takes from Wayland.
+winit's patch 0017 takes from Wayland, and tells it whether to glide as on KDE.
+Only events with a time are from a touchpad. The parts of a step that some
+compositors send for a wheel have none and go one to one, as before.
 
 `Cargo.toml.orig` is kept unchanged for provenance. The standalone lockfile is
 omitted, and the application lockfiles resolve the patched manifest.
@@ -505,5 +507,8 @@ KDE's setting. Patch 0026 stays until one reads both settings. With winit 0.31
 the number of lines on Windows would count twice. Its tests are
 `tests/wheel_step.rs` and one in `tests/kde_settings.rs`. Patch 0030 stays
 until a Slint release scrolls as far as GTK and Qt with a touchpad. Its test is
-in `tests/wheel_step.rs` too. Patch 0033 goes with the core's 0032.
+in `tests/wheel_step.rs` too. Of patch 0033 the times go
+once a release has [slint#15678](https://github.com/slint-ui/slint/pull/15678)
+and its winit backend passes them, and the kind of glide goes with the core's
+0032.
 Remove the vendored crate when none is left.

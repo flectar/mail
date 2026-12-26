@@ -716,6 +716,7 @@ pub struct WindowInner {
     /// When the scroll event that is being handled happened, on the animation clock, where the
     /// backend knows.
     pub(crate) scroll_time: Cell<Option<crate::animations::Instant>>,
+    pub(crate) swipe_glide: Cell<crate::input::SwipeGlide>,
     /// How the window adapter shows the current mouse cursor, `None` before the window asked.
     mouse_cursor_handling: RefCell<Option<MouseCursorHandling>>,
     /// The pointer position for the mouse cursor the renderer draws, `None` before the pointer
@@ -805,6 +806,7 @@ impl WindowInner {
             scrolling_timer: Default::default(),
             scrolling_pointer: Default::default(),
             scroll_time: Default::default(),
+            swipe_glide: Default::default(),
             mouse_cursor_handling: Default::default(),
             software_cursor_position: Default::default(),
             cursor_image_overlay: Default::default(),
@@ -1319,6 +1321,11 @@ impl WindowInner {
     /// application is busy, and get here all at once then.
     pub fn set_scroll_time(&self, time: Option<crate::animations::Instant>) {
         self.scroll_time.set(time);
+    }
+
+    /// Tells how the content glides on after a swipe on a touchpad under Linux.
+    pub fn set_swipe_glide(&self, glide: crate::input::SwipeGlide) {
+        self.swipe_glide.set(glide);
     }
 
     /// Follows the mouse for [`Self::content_scrolled`].

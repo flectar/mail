@@ -61,6 +61,7 @@ use i_slint_core_macros::*;
 use num_traits::Float;
 mod animation;
 mod drag_scroll;
+mod swipe;
 mod velocity_tracker;
 use animation::{FlickAnimation, FlickAnimationParameter};
 
@@ -70,10 +71,6 @@ use animation::{FlickAnimation, FlickAnimationParameter};
 const WHEEL_SCROLL_DURATION: Duration = Duration::from_millis(180);
 #[cfg(not(any(target_os = "ios", target_os = "linux", target_os = "none", target_os = "macos")))]
 const VELOCITY_TRACKER_SAMPLES: usize = 20;
-/// How long the content glides after a swipe on a touchpad, on a Linux desktop. Along the curve of
-/// [`FlickAnimationParameter::Distance`] it starts at the speed of the swipe and goes a quarter of
-/// what that covers in a second, as far as in GTK 4.
-const TOUCHPAD_GLIDE_DURATION: Duration = Duration::from_millis(590);
 /// How long a pause between two tracked move samples is still considered part of the same
 /// flick
 const MOMENTUM_RETAIN_TIMEOUT: Duration = Duration::from_millis(100);
@@ -593,6 +590,8 @@ struct FlickableDataInner {
     /// Ringbuffer to store the last move deltas. From those data the velocity can be
     /// calculated required for the animation after the release event
     velocity_rb: VelocityTracker,
+    /// The same for a swipe on a touchpad under Linux.
+    swipe: swipe::Swipe,
 
     /// The animation details of the currently running animation for smooth mouse wheel, touchpad and touch screen scrolling.
     /// This allows us to add the missing delta of the animation to the next scroll event if the user scrolls again
@@ -805,6 +804,8 @@ impl FlickableDataInner {
             }
             TouchPhase::Started => {
                 self.velocity_rb = VelocityTracker::default();
+                self.swipe = Default::default();
+                self.swipe.push(event_time, delta);
                 self.capture_events = Some(CaptureEvents::WheelStart);
                 self.last_scroll_event = Some((crate::animations::current_tick(), position));
             }
@@ -812,6 +813,7 @@ impl FlickableDataInner {
                 if let Some(capture) = self.capture_events
                     && matches!(capture, CaptureEvents::WheelStart | CaptureEvents::WheelMove)
                 {
+                    self.swipe.push(event_time, delta);
                     if matches!(capture, CaptureEvents::WheelStart) {
                         // Otherwise we'd jump instead of starting the drag smoothly.
                         delta.x = Self::subtract_distance_threshold(delta.x);
@@ -1190,8 +1192,11 @@ impl FlickableDataInner {
             }
             let touchpad = cfg!(all(target_os = "linux", not(target_env = "ohos")))
                 && self.capture_events == Some(CaptureEvents::WheelMove);
-            let estimated_velocity =
-                self.velocity_rb.estimate_velocity(release_time).map(|v| v.velocity);
+            let estimated_velocity = if touchpad {
+                Some(self.swipe.velocity(release_time))
+            } else {
+                self.velocity_rb.estimate_velocity(release_time).map(|v| v.velocity)
+            };
 
             // The release simulation generic over the Dimension
             let release_simulation = |dimension: Dimension,
@@ -1233,10 +1238,11 @@ impl FlickableDataInner {
                     &content,
                     FlickAnimation::create_animation(
                         if touchpad {
-                            FlickAnimationParameter::Distance {
-                                delta: velocity / 4.,
-                                duration: TOUCHPAD_GLIDE_DURATION,
-                            }
+                            let window_adapter = flick_rc.window_adapter();
+                            let kind = window_adapter.map_or_else(Default::default, |adapter| {
+                                WindowInner::from_pub(adapter.window()).swipe_glide.get()
+                            });
+                            swipe::glide(kind, velocity)
                         } else {
                             FlickAnimationParameter::Velocity { velocity }
                         },

@@ -45,4 +45,18 @@ impl WheelStep {
             _ => 2.5,
         }
     }
+
+    /// How the content glides on after a swipe on a touchpad. The one of KDE's apps goes by the
+    /// speed of the fingers, whatever the number of lines.
+    #[cfg_attr(target_os = "windows", allow(dead_code))]
+    pub fn touchpad_glide(self, kde: bool) -> i_slint_core::input::SwipeGlide {
+        use i_slint_core::input::SwipeGlide;
+        if kde {
+            SwipeGlide::Kirigami {
+                scale: self.touchpad_scale(kde),
+            }
+        } else {
+            SwipeGlide::Gtk
+        }
+    }
 }
