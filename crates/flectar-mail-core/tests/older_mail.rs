@@ -136,7 +136,7 @@ async fn a_shorter_jmap_history_keeps_the_mail_and_a_check_gets_only_new_mail() 
     .await;
 }
 
-/// More new messages than one cycle reads (200), for an account that checks
+/// More new messages than one request reads (200), for an account that checks
 /// only when the user asks. They come after one check: at the start of the
 /// app, or when the folder syncs again.
 #[tokio::test(flavor = "multi_thread")]

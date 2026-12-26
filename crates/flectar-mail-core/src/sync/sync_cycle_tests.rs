@@ -4907,13 +4907,17 @@ async fn a_wait_the_server_named_is_kept_when_someone_asks_for_a_check() {
     actor.await.unwrap();
 }
 
-/// A folder synced again can have more new mail than one cycle reads. The
+/// A folder synced again can have more new mail than one cycle has time for.
+/// Each cycle asks once which mail is new and reads what it can of it. The
 /// cycles follow each other until it has all of it, also after a restart, and
 /// don't wait for the next check, which some accounts never make.
 #[tokio::test]
 async fn a_folder_with_much_new_mail_goes_on_in_the_next_cycle() {
     let last = 2 * HEADER_CHUNK + 1;
     for restarted in [false, true] {
+        let commands = Arc::<Mutex<Vec<String>>>::default();
+        // The first answer takes all the time of its cycle.
+        let slow = Arc::new(std::sync::atomic::AtomicBool::new(true));
         let (_dir, mut ctx, mut config, inbox) = deleted_mail_context(1).await;
         let mut server;
         let (account_id, inbox_id) = (config.id, inbox.id);
@@ -4929,7 +4933,8 @@ async fn a_folder_with_much_new_mail_goes_on_in_the_next_cycle() {
         let serve_lists = async || {
             let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
             let port = listener.local_addr().unwrap().port();
-            let server = serve(listener, Arc::default(), move |command, fields| {
+            let slow = slow.clone();
+            let server = serve(listener, commands.clone(), move |command, fields| {
                 let tag = fields[0];
                 match fields[1] {
                     "LOGIN" => format!("{tag} OK logged in\r\n"),
@@ -4964,6 +4969,9 @@ async fn a_folder_with_much_new_mail_goes_on_in_the_next_cycle() {
                         format!("* SEARCH {}\r\n{tag} OK searched\r\n", uids.join(" "))
                     }
                     "UID" if fields[2] == "FETCH" => {
+                        if slow.swap(false, std::sync::atomic::Ordering::Relaxed) {
+                            std::thread::sleep(crate::queue::MAX_SLICE_DURATION);
+                        }
                         let uids = fields[3].split(',').flat_map(|part| {
                             let (from, to) = part.split_once(':').unwrap_or((part, part));
                             from.parse::<u32>().unwrap()..=to.parse().unwrap()
@@ -4980,7 +4988,7 @@ async fn a_folder_with_much_new_mail_goes_on_in_the_next_cycle() {
         let mut session = connect(&ctx, &config).await.unwrap();
         let (hist_tx, _hist_rx) = mpsc::channel(1);
         let mut remaining = Vec::new();
-        for cycle in 1..=3 {
+        for cycle in 1..=2 {
             if restarted && cycle == 2 {
                 imap::logout(session).await;
                 server.await.unwrap();
@@ -5010,8 +5018,15 @@ async fn a_folder_with_much_new_mail_goes_on_in_the_next_cycle() {
             );
         }
         // Each cycle tells the worker if the next one must follow at once.
-        assert_eq!(remaining, [true, true, false]);
+        assert_eq!(remaining, [true, false]);
         assert_eq!(stored_uids(&ctx, lists_id).await.len(), last);
+        let searches = commands
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|c| c.contains("UID SEARCH UID "))
+            .count();
+        assert_eq!(searches, 2);
         imap::logout(session).await;
         server.await.unwrap();
     }

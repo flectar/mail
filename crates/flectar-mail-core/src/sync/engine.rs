@@ -3119,13 +3119,18 @@ async fn sync_folder(
         } else {
             Vec::new()
         };
-        let chunk_len = new_uids.len().min(HEADER_CHUNK);
-        forward_remaining = new_uids.len() > chunk_len;
-        if let Some(scanned_through) = new_uids
-            .get(..chunk_len)
-            .and_then(|uids| uids.last())
-            .copied()
-        {
+        // One search serves for as much of the mail as fits in a slice. The
+        // next cycle goes on from there, so that the account's other folders
+        // and the user's changes have their turn.
+        let ends = std::time::Instant::now() + crate::queue::MAX_SLICE_DURATION;
+        let mut scanned_through = last_seen;
+        for uids in new_uids.chunks(HEADER_CHUNK) {
+            if scanned_through > last_seen && std::time::Instant::now() >= ends {
+                forward_remaining = true;
+                break;
+            }
+            let after = scanned_through;
+            scanned_through = uids[uids.len() - 1];
             // New Inbox mail brings the headers rules test (#238).
             let rule_headers = if is_inbox {
                 ctx.db
@@ -3143,24 +3148,24 @@ async fn sync_folder(
                 ctx,
                 session,
                 &fresh_folder,
-                &new_uids[..chunk_len],
+                uids,
                 &rule_headers,
                 notify_min_uid,
             )
             .await?;
             let new: Vec<FetchedHeader> = headers
                 .into_iter()
-                .filter(|h| h.uid > last_seen && h.uid <= scanned_through)
+                .filter(|h| h.uid > after && h.uid <= scanned_through)
                 .collect();
-            arrivals = u32::try_from(new.len()).unwrap_or(u32::MAX);
-            unseen_arrivals =
+            arrivals += u32::try_from(new.len()).unwrap_or(u32::MAX);
+            unseen_arrivals +=
                 u32::try_from(new.iter().filter(|h| !h.flags.seen).count()).unwrap_or(u32::MAX);
             if !new.is_empty() {
                 tracing::info!(
                     account_id,
                     folder = %folder.path,
                     count = new.len(),
-                    since_uid = last_seen,
+                    since_uid = after,
                     "receive: new mail on server",
                 );
                 let (thread_ids, fresh) = store_headers(
@@ -3205,7 +3210,9 @@ async fn sync_folder(
             if let Some(closed) = closed {
                 return Err(closed);
             }
-        } else if let Some(selected_high) = selected_high
+        }
+        if new_uids.is_empty()
+            && let Some(selected_high) = selected_high
             && selected_high > last_seen
         {
             // UIDNEXT can advance across expunged gaps. Once SEARCH confirms
