@@ -94,12 +94,13 @@ fn is_boundary(text: &str, at: usize) -> bool {
 }
 
 /// Hebrew and Arabic are mostly written without their vowels, which go with the letter before
-/// them where they are. So does what asks for an emoji in color, or for one as text.
+/// them where they are. So does what asks for one form of a character, such as an emoji in color
+/// or the way a Japanese name is written.
 fn after_unsaid_marks(text: &str, at: usize) -> usize {
     let marks = text[at..].chars().take_while(|c| {
         matches!(c, '\u{591}'..='\u{5bd}' | '\u{5bf}' | '\u{5c1}' | '\u{5c2}' | '\u{5c4}'
             | '\u{5c5}' | '\u{5c7}' | '\u{64b}'..='\u{652}' | '\u{670}'
-            | '\u{fe0e}' | '\u{fe0f}')
+            | '\u{fe00}'..='\u{fe0f}' | '\u{e0100}'..='\u{e01ef}')
     });
     at + marks.map(char::len_utf8).sum::<usize>()
 }
@@ -184,6 +185,16 @@ mod tests {
             }
             assert!(found_with("❤\u{fe0f}\u{200d}🔥", "❤", loosely).is_empty());
             assert!(found_with("1\u{fe0f}\u{20e3}", "1", loosely).is_empty());
+        }
+    }
+
+    /// The city of Katsushika is written with a form of its first letter.
+    #[test]
+    fn a_name_is_found_without_the_selector_of_its_letter() {
+        for loosely in [false, true] {
+            for text in ["葛\u{e0100}", "葛\u{fe00}", "葛"] {
+                assert_eq!(found_with(&format!("{text}飾区"), "葛", loosely), [text]);
+            }
         }
     }
 

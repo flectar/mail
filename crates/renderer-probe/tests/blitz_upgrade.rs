@@ -1513,8 +1513,10 @@ fn a_match_that_ends_inside_a_cluster_is_marked_whole() {
     for (id, words, marked) in [("#a", "ก", "กิ"), ("#b", "लड़क", "लड़का")]
     {
         let inline = text::inline(&doc, node(&doc, id).id).unwrap();
-        let found: Vec<_> = text::matches(inline, &text_search::Sought::new(words)).collect();
-        assert_eq!(found, [0..words.len()]);
+        let sought = text_search::Sought::new(words);
+        let mut found = text::matches(inline, &sought);
+        assert_eq!(found.next(), Some(0..words.len()));
+        assert_eq!(found.next(), None);
         let marks = |end| {
             let rects = blitz_paint::text_selection_rects(&inline.layout, 0, end, false);
             rects.iter().map(|(_, rect)| rect.width()).sum::<f64>()
