@@ -371,6 +371,7 @@ async fn courier_cycle_applies_move_and_downloads_sparse_new_uid_without_uidnext
             &mut inbox_baseline,
             &mut listed_now(),
             CycleMode {
+                started: now_ms(),
                 cycle: 1,
                 foreground_only: false,
                 immediate_follow_up: false,
@@ -506,6 +507,7 @@ async fn count_inbox_without_list_status(inbox_uid_next: u32) -> (Vec<String>, O
         &mut None,
         &mut listed_now(),
         CycleMode {
+            started: now_ms(),
             cycle: 1,
             foreground_only: false,
             immediate_follow_up: false,
@@ -1265,6 +1267,7 @@ async fn reload_removes_deleted_messages_even_outside_flag_window() {
         &mut None,
         &mut listed_now(),
         CycleMode {
+            started: now_ms(),
             cycle: 1,
             foreground_only: true,
             immediate_follow_up: false,
@@ -1324,6 +1327,7 @@ async fn reload_removes_deleted_messages_even_outside_flag_window() {
         &mut None,
         &mut listed_now(),
         CycleMode {
+            started: now_ms(),
             cycle: 2,
             foreground_only: true,
             immediate_follow_up: false,
@@ -1515,6 +1519,7 @@ async fn moved_with_an_invitation(
             &mut baseline,
             &mut listed_now(),
             CycleMode {
+                started: now_ms(),
                 cycle,
                 foreground_only: false,
                 immediate_follow_up,
@@ -2291,6 +2296,7 @@ async fn new_inbox_mail_in_the_ledger_comes_with_the_next_check() {
         removals_due: false,
     });
     let mode = |cycle| CycleMode {
+        started: now_ms(),
         cycle,
         foreground_only: false,
         immediate_follow_up: false,
@@ -3258,6 +3264,7 @@ async fn list_status_opens_only_the_folders_that_changed() {
         &mut None,
         &mut listed_now(),
         CycleMode {
+            started: now_ms(),
             cycle: 1,
             foreground_only: false,
             immediate_follow_up: false,
@@ -3376,6 +3383,7 @@ async fn an_unchanged_folder_with_older_mail_to_download_wakes_the_history_worke
         &mut None,
         &mut listed_now(),
         CycleMode {
+            started: now_ms(),
             cycle: 1,
             foreground_only: false,
             immediate_follow_up: false,
@@ -3602,6 +3610,7 @@ async fn a_folder_the_server_no_longer_has_does_not_stop_the_cycle() {
         &mut None,
         &mut listed_now(),
         CycleMode {
+            started: now_ms(),
             cycle: 1,
             foreground_only: false,
             immediate_follow_up: false,
@@ -3721,6 +3730,7 @@ async fn a_refused_folder_the_server_still_lists_is_not_listed_again() {
             &mut None,
             &mut listing,
             CycleMode {
+                started: now_ms(),
                 cycle,
                 foreground_only: false,
                 immediate_follow_up: false,
@@ -3846,6 +3856,7 @@ async fn a_refused_folder_shows_the_reply_until_a_sync_goes_through() {
         &mut None,
         &mut listing,
         CycleMode {
+            started: now_ms(),
             cycle: 1,
             foreground_only: false,
             immediate_follow_up: false,
@@ -3870,6 +3881,7 @@ async fn a_refused_folder_shows_the_reply_until_a_sync_goes_through() {
         &mut None,
         &mut listing,
         CycleMode {
+            started: now_ms(),
             cycle: 2,
             foreground_only: false,
             immediate_follow_up: false,
@@ -5141,6 +5153,7 @@ async fn a_folder_with_much_new_mail_goes_on_in_the_next_cycle() {
                     &mut None,
                     &mut listed_now(),
                     CycleMode {
+                        started: now_ms(),
                         cycle,
                         foreground_only: false,
                         immediate_follow_up: !restarted && cycle > 1,
@@ -5290,6 +5303,7 @@ async fn folders_left_out_of_sync_wait_until_they_are_opened() {
             &mut None,
             &mut listed_now(),
             CycleMode {
+                started: now_ms(),
                 cycle,
                 foreground_only: false,
                 immediate_follow_up: false,
@@ -5629,6 +5643,7 @@ impl ShelvedAccount {
                 &mut self.baseline,
                 &mut listed_now(),
                 CycleMode {
+                    started: now_ms(),
                     cycle: self.cycle,
                     foreground_only: false,
                     immediate_follow_up: follow_up,

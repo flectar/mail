@@ -124,6 +124,8 @@ struct InboxBaseline {
 
 #[derive(Debug, Clone)]
 struct CycleMode {
+    /// When the cycle started, from before it read the account's settings.
+    started: i64,
     /// Cycles completed so far; every fifth checks every folder in full.
     cycle: u64,
     foreground_only: bool,
@@ -1718,6 +1720,9 @@ async fn run_actor(
         // cycle is only folder/header/flag/action work and stays short.
         tracing::debug!(account_id, cycle, "sync cycle start");
         set_state(&ctx, account_id, "syncing").await;
+        // Before the settings are read, so a change that comes later needs
+        // another sync for agents.
+        let started = now_ms();
         let settings = current_settings(&ctx, account_id, &mut settings_rx).await;
         listing.subscribed_only(settings.subscribed_folders_only);
         let foreground_only = !sync_waiters.is_empty();
@@ -1740,6 +1745,7 @@ async fn run_actor(
             &mut inbox_baseline,
             &mut listing,
             CycleMode {
+                started,
                 cycle,
                 foreground_only,
                 immediate_follow_up,
@@ -2579,6 +2585,7 @@ async fn run_cycle(
     mode: CycleMode,
 ) -> Result<bool> {
     let CycleMode {
+        started,
         cycle,
         foreground_only,
         immediate_follow_up,
@@ -2587,7 +2594,6 @@ async fn run_cycle(
         folders: folder_sync,
     } = mode;
     let account_id = config.id;
-    let started = now_ms();
 
     // The folder list: first thing, then once it is FOLDER_LIST_INTERVAL old.
     let listed_now = !immediate_follow_up && listing.due(tokio::time::Instant::now());
