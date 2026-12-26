@@ -161,6 +161,26 @@ Os gráficos comparam nove clientes de e-mail no mesmo computador Linux e com a 
 
 ### Comparação com outros clientes
 
+Os gráficos acima comparam a memória e a velocidade. Esta tabela compara os recursos com os do Thunderbird 162, do Evolution 3.62, do Geary 51 e do Mailspring 2.0.3, em dezembro de 2026.
+
+| Recurso | Flectar Mail | Thunderbird | Evolution | Geary | Mailspring |
+| --- | --- | --- | --- | --- | --- |
+| Plataformas | Windows, macOS, Linux, Android, iOS (via sideloading) | Windows, macOS, Linux, Android | Linux | Linux | Windows, macOS, Linux |
+| Tecnologia | Rust, sem WebView | Gecko, o motor do Firefox | GTK, WebKit | GTK, WebKit | Electron |
+| Contas | IMAP, POP3, JMAP, Microsoft 365 | IMAP, POP3, Exchange, Microsoft 365 | IMAP, POP3, Exchange, Microsoft 365 | IMAP | IMAP, Microsoft 365 |
+| Calendário e contatos | Sim | Sim, e também tarefas | Sim, e também tarefas | Só contatos | Sim |
+| Caixa de entrada unificada | Sim | Sim | Como pasta de pesquisa | Não | Sim |
+| Adiar mensagens | Sim | Não vem incluído | Não | Não | 15 por semana, sem limite com o Pro |
+| Agendar envio | Sim | Com uma extensão | Não | Não | 5 por semana, sem limite com o Pro |
+| Criptografia de ponta a ponta | OpenPGP, no desktop | OpenPGP, S/MIME | OpenPGP, S/MIME | Não | Não |
+| Bloqueia imagens remotas por padrão | Sim | Sim | Sim | Sim | Não |
+| Segue seu tema do Omarchy | Sim | Com uma extensão | Só claro ou escuro | Só claro ou escuro | Tem temas próprios |
+| Extensões | Não | Sim | Extensões integradas | Extensões integradas | Sim |
+| Preço | Grátis, a sincronização entre dispositivos é paga | Grátis | Grátis | Grátis | Grátis, o Pro custa US$ 8 por mês |
+| Estágio | Beta | Estável | Estável | Estável | Estável |
+
+Esta outra tabela mostra como alguns clientes são feitos e como renderizam os e-mails.
+
 | Cliente de e-mail | Interface | Renderiza e-mails com | Plataformas |
 | --- | --- | --- | --- |
 | **Flectar Mail** | Aplicativo nativo em Rust | Blitz, um renderizador HTML/CSS em Rust; sem WebView | Windows, macOS, Linux, Android, iOS (via sideloading) |

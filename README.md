@@ -174,6 +174,28 @@ all the figures as tables to copy and explains how we measure.
 
 ### How it compares
 
+The charts above compare memory and speed. This table compares features with
+Thunderbird 162, Evolution 3.62, Geary 51 and Mailspring 2.0.3, as of December
+2026.
+
+| Feature | Flectar Mail | Thunderbird | Evolution | Geary | Mailspring |
+| --- | --- | --- | --- | --- | --- |
+| Platforms | Windows, macOS, Linux, Android, iOS (sideloaded) | Windows, macOS, Linux, Android | Linux | Linux | Windows, macOS, Linux |
+| Built with | Rust, no WebView | Gecko, Firefox's engine | GTK, WebKit | GTK, WebKit | Electron |
+| Accounts | IMAP, POP3, JMAP, Microsoft 365 | IMAP, POP3, Exchange, Microsoft 365 | IMAP, POP3, Exchange, Microsoft 365 | IMAP | IMAP, Microsoft 365 |
+| Calendar and contacts | Yes | Yes, plus tasks | Yes, plus tasks | Contacts only | Yes |
+| Unified inbox | Yes | Yes | As a search folder | No | Yes |
+| Snooze | Yes | Not built in | No | No | 15 a week, unlimited with Pro |
+| Send later | Yes | With an add-on | No | No | 5 a week, unlimited with Pro |
+| End-to-end encryption | OpenPGP, on desktop | OpenPGP, S/MIME | OpenPGP, S/MIME | No | No |
+| Blocks remote images by default | Yes | Yes | Yes | Yes | No |
+| Follows your Omarchy theme | Yes | With an add-on | Light or dark only | Light or dark only | Has its own themes |
+| Add-ons | No | Yes | Built-in plugins | Built-in plugins | Yes |
+| Price | Free, sync between devices is paid | Free | Free | Free | Free, Pro is $8 a month |
+| Stage | Beta | Stable | Stable | Stable | Stable |
+
+This table shows how some clients are built and how they render email.
+
 | Email client | Interface | Renders email with | Platforms |
 | --- | --- | --- | --- |
 | **Flectar Mail** | Native Rust app | Blitz, a Rust HTML/CSS renderer; no WebView | Windows, macOS, Linux, Android, iOS (sideloaded) |

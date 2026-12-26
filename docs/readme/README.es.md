@@ -179,6 +179,29 @@ para copiar y explica cómo medimos.
 
 ### Comparación con otros clientes
 
+Los gráficos de arriba comparan la memoria y la velocidad. Esta tabla compara
+las funciones con las de Thunderbird 162, Evolution 3.62, Geary 51 y Mailspring
+2.0.3, a diciembre de 2026.
+
+| Función | Flectar Mail | Thunderbird | Evolution | Geary | Mailspring |
+| --- | --- | --- | --- | --- | --- |
+| Plataformas | Windows, macOS, Linux, Android, iOS (mediante sideloading) | Windows, macOS, Linux, Android | Linux | Linux | Windows, macOS, Linux |
+| Tecnología | Rust, sin WebView | Gecko, el motor de Firefox | GTK, WebKit | GTK, WebKit | Electron |
+| Cuentas | IMAP, POP3, JMAP, Microsoft 365 | IMAP, POP3, Exchange, Microsoft 365 | IMAP, POP3, Exchange, Microsoft 365 | IMAP | IMAP, Microsoft 365 |
+| Calendario y contactos | Sí | Sí, y también tareas | Sí, y también tareas | Solo contactos | Sí |
+| Bandeja de entrada unificada | Sí | Sí | Como carpeta de búsqueda | No | Sí |
+| Posponer mensajes | Sí | No viene incluido | No | No | 15 por semana, sin límite con Pro |
+| Programar el envío | Sí | Con un complemento | No | No | 5 por semana, sin límite con Pro |
+| Cifrado de extremo a extremo | OpenPGP, en el escritorio | OpenPGP, S/MIME | OpenPGP, S/MIME | No | No |
+| Bloquea las imágenes remotas por defecto | Sí | Sí | Sí | Sí | No |
+| Sigue tu tema de Omarchy | Sí | Con un complemento | Solo claro u oscuro | Solo claro u oscuro | Tiene sus propios temas |
+| Complementos | No | Sí | Complementos integrados | Complementos integrados | Sí |
+| Precio | Gratis, la sincronización entre dispositivos es de pago | Gratis | Gratis | Gratis | Gratis, Pro cuesta 8 $ al mes |
+| Estado | Beta | Estable | Estable | Estable | Estable |
+
+Esta otra tabla muestra cómo están hechos algunos clientes y cómo renderizan el
+correo.
+
 | Cliente de correo | Interfaz | Renderiza el correo con | Plataformas |
 | --- | --- | --- | --- |
 | **Flectar Mail** | Aplicación nativa en Rust | Blitz, un renderizador HTML/CSS en Rust; sin WebView | Windows, macOS, Linux, Android, iOS (mediante sideloading) |

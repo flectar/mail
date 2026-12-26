@@ -161,6 +161,26 @@ Die Diagramme vergleichen neun E-Mail-Programme auf demselben Linux-Rechner mit 
 
 ### Im Vergleich
 
+Die Diagramme oben vergleichen Speicher und Geschwindigkeit. Diese Tabelle vergleicht die Funktionen mit denen von Thunderbird 162, Evolution 3.62, Geary 51 und Mailspring 2.0.3, Stand Dezember 2026.
+
+| Funktion | Flectar Mail | Thunderbird | Evolution | Geary | Mailspring |
+| --- | --- | --- | --- | --- | --- |
+| Plattformen | Windows, macOS, Linux, Android, iOS (per Sideloading) | Windows, macOS, Linux, Android | Linux | Linux | Windows, macOS, Linux |
+| Technik | Rust, keine WebView | Gecko, die Engine von Firefox | GTK, WebKit | GTK, WebKit | Electron |
+| Konten | IMAP, POP3, JMAP, Microsoft 365 | IMAP, POP3, Exchange, Microsoft 365 | IMAP, POP3, Exchange, Microsoft 365 | IMAP | IMAP, Microsoft 365 |
+| Kalender und Kontakte | Ja | Ja, auch Aufgaben | Ja, auch Aufgaben | Nur Kontakte | Ja |
+| Gemeinsamer Posteingang | Ja | Ja | Als Suchordner | Nein | Ja |
+| Zurückstellen | Ja | Nicht eingebaut | Nein | Nein | 15 pro Woche, mit Pro unbegrenzt |
+| Später senden | Ja | Mit einem Add-on | Nein | Nein | 5 pro Woche, mit Pro unbegrenzt |
+| Ende-zu-Ende-Verschlüsselung | OpenPGP, auf dem Desktop | OpenPGP, S/MIME | OpenPGP, S/MIME | Nein | Nein |
+| Sperrt externe Bilder standardmäßig | Ja | Ja | Ja | Ja | Nein |
+| Folgt deinem Omarchy-Design | Ja | Mit einem Add-on | Nur hell oder dunkel | Nur hell oder dunkel | Hat eigene Designs |
+| Add-ons | Nein | Ja | Eingebaute Plugins | Eingebaute Plugins | Ja |
+| Preis | Kostenlos, Synchronisierung zwischen Geräten kostenpflichtig | Kostenlos | Kostenlos | Kostenlos | Kostenlos, Pro kostet 8 $ im Monat |
+| Status | Beta | Stabil | Stabil | Stabil | Stabil |
+
+Diese Tabelle zeigt, wie einige Clients gebaut sind und wie sie E-Mails darstellen.
+
 | E-Mail-Client | Oberfläche | E-Mail-Darstellung | Plattformen |
 | --- | --- | --- | --- |
 | **Flectar Mail** | Native Rust-App | Blitz, ein Rust-Renderer für HTML/CSS; keine WebView | Windows, macOS, Linux, Android, iOS (per Sideloading) |
