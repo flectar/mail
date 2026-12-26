@@ -23,6 +23,7 @@ pub(crate) fn use_for_emoji() -> Result<(), Box<dyn std::error::Error>> {
     go_before_undrawn_emoji(&mut fonts, noto_emoji);
     let families = system_emoji(&mut fonts).into_iter().chain([noto_emoji]);
     fonts.set_generic_families(GenericFamily::Emoji, families);
+    use_for_symbols(&mut fonts);
     Ok(())
 }
 
@@ -92,5 +93,30 @@ fn go_before_undrawn_emoji(fonts: &mut Collection, drawn: FamilyId) {
             .collect();
         first.push(drawn);
         fonts.set_generic_families(text, first.into_iter());
+    }
+}
+
+/// The system's font for characters that are text unless they ask to be emoji, such as a heart
+/// (<https://www.unicode.org/reports/tr51/#Presentation_Style>). The fonts for text on Windows
+/// lack most of them.
+pub(crate) fn symbols(fonts: &mut Collection) -> Option<FamilyId> {
+    if cfg!(windows) {
+        fonts.family_id("Segoe UI Symbol")
+    } else {
+        None
+    }
+}
+
+/// Look for characters no font for text has in the one for symbols. Its fallback is empty for
+/// characters of no script, and for these scripts names a font that was asked before.
+fn use_for_symbols(fonts: &mut Collection) {
+    use slint::fontique_012::fontique::{FallbackKey, Script};
+
+    let Some(symbols) = symbols(fonts) else {
+        return;
+    };
+    for script in [*b"Zyyy", *b"Latn", *b"Grek", *b"Cyrl"] {
+        let key = FallbackKey::new(Script::from_bytes(script), None);
+        fonts.set_fallbacks(key, std::iter::once(symbols));
     }
 }
