@@ -441,3 +441,41 @@ async fn issue_1704_changes_planned_before_a_send_reach_the_sent_message() {
     assert_eq!(old.count(), 0, "{changed:?}");
     mock.task.abort();
 }
+
+/// Taking back a message that the server holds doesn't wait for the pass.
+#[tokio::test]
+async fn issue_1704_a_held_message_is_cancelled_during_a_long_pass() {
+    let (_dir, core, ctx, config, mock, draft) = core_with_mail(MockJmap {
+        max_delayed_send: 30 * 86_400,
+        guard_scheduled: true,
+        delay: Some(held_page),
+        ..MockJmap::default()
+    })
+    .await;
+    let send = scheduled_on_server(&ctx, draft, now_ms() + 3_600_000).await;
+    execute_actions(&ctx, &config, &mock.connected)
+        .await
+        .unwrap();
+    assert_eq!(mock.places.lock().unwrap()["E1"], waiting());
+
+    // The worker is busy with its pass and doesn't take the sync asked for.
+    let (commands, _taken) = mpsc::channel(4);
+    let (tell, mut wake) = mpsc::channel(1);
+    core.handles.write().await.insert(
+        1,
+        crate::sync::engine::AccountHandle::for_test_sends(1, commands, tell),
+    );
+    let cancel = async {
+        asked(&mock, "Email/get", whole_page).await;
+        core.unhold_send(send).await.unwrap();
+        assert!(!is_here(&ctx, "E2").await, "it waited for the page");
+    };
+    let (passed, ()) = tokio::join!(pass(&ctx, &config, &mock, &mut wake), cancel);
+    passed.unwrap();
+    assert_eq!(action(&ctx, send).await.0, "cancelled");
+    assert_eq!(mock.places.lock().unwrap()["E1"], draft_in("drafts-remote"));
+    assert!(is_draft(&ctx, draft).await);
+    let role = folder_role_of(&ctx, draft).await;
+    assert_eq!(role.as_deref(), Some(roles::DRAFTS));
+    mock.task.abort();
+}

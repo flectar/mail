@@ -9627,9 +9627,17 @@ impl Core {
                 None
             } else {
                 match account_id {
-                    // A sync of the account runs the cancel, and says whether
-                    // it reached the server.
-                    Some(account_id) => self.sync_account_once(account_id, left).await.err(),
+                    // A sync of the account runs the cancel, beside the rest
+                    // of its work, and says whether it reached the server.
+                    Some(account_id) => {
+                        if let Some(handle) = self.handles.read().await.get(&account_id) {
+                            handle.wake_sender();
+                        }
+                        tokio::select! {
+                            synced = self.sync_account_once(account_id, left) => synced.err(),
+                            () = self.unsend_tried(action_id) => None,
+                        }
+                    }
                     None => Some("the account is not syncing".to_owned()),
                 }
             };
@@ -9645,6 +9653,26 @@ impl Core {
                 }
             }
             tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+        }
+    }
+
+    /// Waits until the cancel that a held send waits for was tried, however it
+    /// went.
+    async fn unsend_tried(&self, action_id: i64) {
+        loop {
+            tokio::time::sleep(SEND_STATUS_POLL_INTERVAL).await;
+            let action = self
+                .db
+                .read(move |conn| repo::actions::get(conn, action_id))
+                .await;
+            let waits = action.is_ok_and(|action| {
+                action.is_some_and(|action| {
+                    action.attempts == 0 && matches!(action.state.as_str(), "pending" | "inflight")
+                })
+            });
+            if !waits {
+                return;
+            }
         }
     }
 
