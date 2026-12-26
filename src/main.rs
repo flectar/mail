@@ -2494,11 +2494,12 @@ pub fn run_desktop(platform: PlatformContext) -> Result<(), Box<dyn std::error::
     result
 }
 
-/// The version Settings → About shows: the package's, and the commit the
-/// build came from when build.rs found one, so two builds of one version
-/// can be told apart.
+/// The version Settings → About shows: the package's, or the name a store has
+/// for it, and the commit the build came from when build.rs found one, so two
+/// builds of one version can be told apart.
 fn app_version() -> String {
-    version_with_commit(env!("CARGO_PKG_VERSION"), env!("FLECTAR_MAIL_COMMIT"))
+    let version = option_env!("FLECTAR_VERSION_NAME").unwrap_or(env!("CARGO_PKG_VERSION"));
+    version_with_commit(version, env!("FLECTAR_MAIL_COMMIT"))
 }
 
 fn version_with_commit(version: &str, commit: &str) -> String {
@@ -2724,6 +2725,10 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
     // before it draws.
     if let Some(settings) = startup_presentation.settings.take() {
         startup::apply_presentation(&app, &settings, SettingsChange::Startup);
+    } else {
+        // A first start has none, and settings may be unreadable. Slint's own
+        // choice of language knows nothing of OpenHarmony's.
+        apply_language(&app, "system");
     }
     // Nobody hears of the saved light or dark yet. The main window isn't made
     // either, and gets its frame right as it is.

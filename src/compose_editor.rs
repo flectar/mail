@@ -204,7 +204,7 @@ impl Default for CosmicComposeEditor {
         db.set_monospace_family("Noto Sans Mono");
         db.set_sans_serif_family("Open Sans");
         db.set_serif_family("DejaVu Serif");
-        let locale = sys_locale::get_locale().unwrap_or_else(|| "en-US".to_owned());
+        let locale = crate::platform::system_language().unwrap_or_else(|| "en-US".to_owned());
         let fallback = crate::han_fallback::ComposeFallback::new(&locale);
         let mut font_system = FontSystem::new_with_locale_and_db_and_fallback(locale, db, fallback);
         // The composer is rasterized by cosmic-text rather than Slint, so it

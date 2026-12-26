@@ -78,7 +78,7 @@ fn core(state: &Rc<RefCell<InboxState>>) -> Option<Arc<Core>> {
 /// it, else into the system's first language.
 fn reader_languages() -> ReaderLanguages {
     let (app_language, chosen) = APP_LANGUAGE.with_borrow(Clone::clone);
-    let system: Vec<String> = sys_locale::get_locales().collect();
+    let system = crate::platform::system_languages();
     let fallback_target = if chosen {
         app_language.clone()
     } else {
@@ -609,8 +609,10 @@ fn languages(tags: &[String]) -> ModelRc<TranslationLanguage> {
 fn project_settings(app: &AppWindow) {
     let settings = SETTINGS.with_borrow(Clone::clone);
     let ui = app.global::<Translation>();
+    // The model comes last, so leaving it out moves no other.
     let index = SERVICES
         .iter()
+        .filter(|service| **service != MODEL || flectar_mail_core::ai::offered())
         .position(|service| *service == settings.service)
         .map_or(0, |index| index + 1);
     ui.set_service_index(i32::try_from(index).unwrap_or(0));

@@ -29,6 +29,26 @@ pub fn configure_system_proxy(reader: impl SystemProxies + 'static) {
     CONFIGURED.call_once(|| flectar_mail_core::net::proxy::set_system_source(reader));
 }
 
+/// The languages chosen in the system's settings, best first.
+static SYSTEM_LANGUAGES: OnceLock<Vec<String>> = OnceLock::new();
+
+/// Supply the languages chosen in the system's settings, best first, as
+/// language tags, the first with the region (#1309). Only ArkTS can read them:
+/// `sys_locale` looks at environment variables here, which say nothing about
+/// them. Call it before [`crate::run`] or a check in the background. The first
+/// call counts, so a language changed in the system shows after a restart.
+pub fn configure_system_languages(languages: Vec<String>) {
+    let _ = SYSTEM_LANGUAGES.set(languages);
+}
+
+pub(crate) fn system_languages() -> Vec<String> {
+    SYSTEM_LANGUAGES.get().cloned().unwrap_or_default()
+}
+
+pub(crate) fn system_language() -> Option<String> {
+    SYSTEM_LANGUAGES.get()?.first().cloned()
+}
+
 type MeteredRead = Box<dyn Fn() -> bool + Send + Sync>;
 
 static METERED: OnceLock<MeteredRead> = OnceLock::new();
