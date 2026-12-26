@@ -21,7 +21,7 @@ def mailbox(account_id, folder=None):
     return {
         "account_id": account_id, "folder_id": folder if folder is not None else -1,
         "parent_folder_id": -1, "depth": 0, "has_children": False, "expanded": True,
-        "is_standard": False, "label_has_emoji": False,
+        "is_standard": False,
         "label": f"Folder {folder}" if folder is not None else f"Account {account_id}",
         "scope": f"Folder:{folder}" if folder is not None else f"Account:{account_id}",
         "context": f"Account:{account_id}", "detail": "", "avatar": "A",
@@ -35,7 +35,7 @@ def fixture(account_count, folder_count, flat):
     folders = [mailbox(i, i * folder_count + f) for i in range(account_count) for f in range(folder_count)]
     if not flat:
         return {"account-mailboxes": accounts, "mailboxes": accounts + folders}
-    label = dict(id=-1, name="", name_has_emoji=False, color="#000000", applied=False, is_auto=False)
+    label = dict(id=-1, name="", color="#000000", applied=False, is_auto=False)
 
     def row(kind, key, data=None, opened=False):
         return dict(kind=kind, key=key, mailbox=data or mailbox(-1), label=label, open=opened)

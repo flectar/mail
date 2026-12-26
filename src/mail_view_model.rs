@@ -1706,7 +1706,6 @@ fn project_label_rows(
                 has_children: false,
                 expanded: true,
                 can_create_children: false,
-                name_has_emoji: contains_emoji(&label.name),
                 color: label_color(&label.color),
                 applied: applied.contains(&label.id),
                 is_auto: label.is_auto,
@@ -1748,7 +1747,6 @@ fn applied_label_rows(
                 has_children: false,
                 expanded: true,
                 can_create_children: false,
-                name_has_emoji: contains_emoji(&label.name),
                 color: label_color(&label.color),
                 applied: true,
                 is_auto: label.is_auto,
@@ -2602,13 +2600,6 @@ pub(super) fn schedule_profile_avatar_fetches(
     }
 }
 
-pub(super) fn contains_emoji(text: &str) -> bool {
-    use unicode_properties::UnicodeEmoji as _;
-
-    text.chars()
-        .any(|character| character.is_emoji_char() && !character.is_ascii())
-}
-
 pub(super) fn make_mailbox_rows(
     mailboxes: &[MailboxEntry],
     avatars: &HashMap<i64, ProfileAvatarImages>,
@@ -2714,7 +2705,6 @@ pub(super) fn make_mailbox_rows(
                 can_rename: mailbox.can_rename,
                 can_delete: mailbox.can_delete,
                 can_hide: mailbox.can_hide,
-                label_has_emoji: contains_emoji(&mailbox.label),
                 label: mailbox.label.clone().into(),
                 scope: mailbox.scope.map(slint::SharedString::from).unwrap_or_default(),
                 context: mailbox.context.clone().into(),
@@ -4403,26 +4393,6 @@ mod tests {
         assert_eq!(count(&excluded, "Account:1:Spam"), "5");
         assert_eq!(count(&excluded, "Account:1:Trash"), "3");
         assert_eq!(count(&excluded, "Folder:10"), "13");
-    }
-
-    #[test]
-    fn mail_ui_detects_emoji_names() {
-        assert!(contains_emoji("🚗🚗"));
-        assert!(contains_emoji("Cars 🚗"));
-        assert!(!contains_emoji("Cars"));
-        assert!(!contains_emoji("Folder 1"));
-
-        let labels = [flectar_mail_core::models::Label {
-            id: 1,
-            name: "🚗🚗".into(),
-            color: "#4a86e8".into(),
-            keyword: "Cars".into(),
-            position: 0,
-            owner_account_id: None,
-            is_auto: false,
-            list_visibility: Default::default(),
-        }];
-        assert!(project_label_rows(&labels, &[1], None, "")[0].name_has_emoji);
     }
 
     #[test]

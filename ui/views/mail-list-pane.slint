@@ -2435,7 +2435,6 @@ export component MailListPane inherits FocusScope {
                                                                     ? max(self.least-width, mail-row.kept-label-room) : self.least-width);
                                                                 horizontal-stretch: 0;
                                                                 name: MailboxWords.label-name(label);
-                                                                name-has-emoji: label.name_has_emoji;
                                                                 use-label-icon: mail-data.account_uses_labels;
                                                                 label-color: MailListMetrics.accent-selection && !root.compact && mail-data.selected && !mail-data.checked
                                                                     ? MailListMetrics.selected-ink : label.color;

@@ -59,6 +59,7 @@ mod dav_discovery;
 #[cfg(desktop)]
 mod default_email_app;
 mod document_preview;
+mod emoji_font;
 pub mod documents;
 mod email_document;
 mod emoji_font;

@@ -10,12 +10,25 @@
 //! dependencies, so neither may shape through anything narrower.
 
 use super::*;
+use icu_properties::{CodePointSetData, props::EmojiPresentation};
+use unicode_segmentation::UnicodeSegmentation;
 
 /// Font size of inline `code` runs, as a fraction of the surrounding body
 /// text. Matches the convention used by GitHub-style markdown renderers — the
 /// glyphs sit a little smaller than body text, inside a translucent capsule
 /// that visually marks them as code.
 const INLINE_CODE_FONT_SCALE: f32 = 0.85;
+
+/// Whether a character is an emoji by itself or makes the one before it an emoji (UTS #51).
+fn asks_for_emoji(c: char) -> bool {
+    // The first character that is an emoji by itself is U+231A.
+    c >= '\u{231a}' && (c == '\u{fe0f}' || CodePointSetData::new::<EmojiPresentation>().contains(c))
+}
+
+/// Whether a grapheme cluster is shown as an emoji. U+FE0E makes it text.
+fn is_emoji(cluster: &str) -> bool {
+    cluster.contains(asks_for_emoji) && !cluster.contains('\u{fe0e}')
+}
 
 std::thread_local! {
     static LAYOUT_CONTEXT: RefCell<parley::LayoutContext<Brush>> = Default::default();
@@ -237,6 +250,34 @@ impl LayoutWithoutLineBreaksBuilder {
                                 link_color: None,
                             }),
                             span.range,
+                        );
+                    }
+                }
+            }
+
+            // Emoji ask the font for emoji before those for text, many of which have some emoji of
+            // their own, without colors.
+            if text.contains(asks_for_emoji) {
+                let families: alloc::vec::Vec<_> = core::iter::once(
+                    parley::style::FontFamilyName::Generic(parley::style::GenericFamily::Emoji),
+                )
+                .chain(
+                    self.font_request
+                        .as_ref()
+                        .and_then(|request| request.family.as_ref())
+                        .map(|family| parley::style::FontFamilyName::named(family.as_str())),
+                )
+                .chain(
+                    sharedfontique::FALLBACK_FAMILIES
+                        .into_iter()
+                        .map(parley::style::FontFamilyName::Generic),
+                )
+                .collect();
+                for (start, cluster) in text.grapheme_indices(true) {
+                    if is_emoji(cluster) {
+                        builder.push(
+                            parley::style::FontFamily::List(families.as_slice().into()),
+                            start..start + cluster.len(),
                         );
                     }
                 }
