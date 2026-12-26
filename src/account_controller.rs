@@ -63,7 +63,7 @@ fn gmail_mail_transport(address: &str, protocol: MailProtocol) -> Option<Account
 }
 
 /// The same fixed TLS endpoints for address-based suggestions and for
-/// someone who explicitly chose Gmail on the welcome screen.
+/// someone who chose Gmail on the welcome screen or in Settings.
 pub(super) fn gmail_imap_config(address: &str) -> AccountConfig {
     let servers = &flectar_mail_core::accounts::providers::GMAIL;
     AccountConfig {
@@ -84,6 +84,35 @@ pub(super) fn gmail_imap_config(address: &str) -> AccountConfig {
         smtp_host: servers.smtp_host.into(),
         smtp_port: servers.smtp_port,
         settings: flectar_mail_core::models::AccountSettings::new(servers.connection()),
+    }
+}
+
+/// Whether `address` is an account here that signed in through Google and
+/// can't do so again, as Google's sign-in isn't available. A password can't
+/// take it over.
+pub(super) fn misses_google_sign_in(
+    configs: &[AccountConfig],
+    address: &str,
+    google_available: bool,
+) -> bool {
+    !google_available
+        && configs.iter().any(|config| {
+            config.provider == Provider::Gmail
+                && flectar_mail_core::accounts::same_mailbox(&config.email, address)
+        })
+}
+
+/// The password a form connects with. Google shows an app password in groups,
+/// so for Gmail's servers it loses its spaces, also the no-break ones a web
+/// page may have. Other servers may take spaces as part of a password.
+pub(super) fn password_to_send(protocol: MailProtocol, server: &str, password: &str) -> String {
+    let server = server.trim().to_ascii_lowercase();
+    if matches!(protocol, MailProtocol::Imap | MailProtocol::Pop3)
+        && flectar_mail_core::accounts::providers::GMAIL_INCOMING_HOSTS.contains(&server.as_str())
+    {
+        password.split_whitespace().collect()
+    } else {
+        password.to_owned()
     }
 }
 
@@ -1289,6 +1318,45 @@ mod mail_transport_suggestion_tests {
         );
         assert!(suggested_mail_transport(&[], "someone@gmail.com", MailProtocol::Pop3).is_none());
         assert!(suggested_mail_transport(&[], "someone@gmail.co", MailProtocol::Imap).is_none());
+    }
+
+    #[test]
+    fn an_account_signed_in_through_google_is_known_by_its_address() {
+        let mut google = config(1, "jane.doe@gmail.com", "", "");
+        google.provider = Provider::Gmail;
+        let own_domain = config(2, "jane@example.com", "imap.gmail.com", "smtp.gmail.com");
+        let configs = [google, own_domain];
+        let misses = |address, available| misses_google_sign_in(&configs, address, available);
+        assert!(misses(" JaneDoe@googlemail.com ", false));
+        assert!(!misses(" JaneDoe@googlemail.com ", true));
+        assert!(!misses("jane@example.com", false));
+        assert!(!misses("jane@gmail.com", false));
+    }
+
+    #[test]
+    fn a_google_app_password_loses_its_spaces() {
+        const PASTED: &str = "abcd efgh\u{a0}ijkl mnop";
+        let sent = |protocol, server| password_to_send(protocol, server, PASTED);
+        assert_eq!(
+            sent(MailProtocol::Imap, " IMAP.gmail.com"),
+            "abcdefghijklmnop"
+        );
+        assert_eq!(
+            sent(MailProtocol::Pop3, "pop.gmail.com"),
+            "abcdefghijklmnop"
+        );
+        assert_eq!(
+            sent(MailProtocol::Imap, "imap.googlemail.com"),
+            "abcdefghijklmnop"
+        );
+        assert_eq!(
+            sent(MailProtocol::Pop3, "pop.googlemail.com"),
+            "abcdefghijklmnop"
+        );
+        assert_eq!(sent(MailProtocol::Imap, "imap.example.com"), PASTED);
+        // The form keeps the servers of a type that was chosen before.
+        assert_eq!(sent(MailProtocol::Jmap, "imap.gmail.com"), PASTED);
+        assert_eq!(sent(MailProtocol::Exchange, "imap.gmail.com"), PASTED);
     }
 
     #[test]
