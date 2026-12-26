@@ -1513,11 +1513,12 @@ pub(super) fn register_settings_preference_callbacks(
         let width =
             flectar_mail_core::models::normalized_workspace_list_pane_width(width.round() as i64);
         app.set_workspace_list_pane_width(width as f32);
+        app.global::<crate::ListColumnsUi>().set_width_before(0.0);
         let Some(core) = state_for_list_pane_width.borrow().core.clone() else {
             return;
         };
         if let Err(error) =
-            runtime_for_list_pane_width.block_on(core.set_workspace_list_pane_width(width))
+            runtime_for_list_pane_width.block_on(core.set_workspace_list_pane_width(width, None))
         {
             app.set_sync_status(UiMessage::detail(
                 "Could not save list pane width: {}",

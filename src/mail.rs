@@ -102,6 +102,8 @@ pub struct MailMessage {
     pub account: String,
     pub folder: String,
     pub sender: String,
+    /// `sender` names the people the user's own mail went to.
+    pub to_others: bool,
     pub address: String,
     pub domain: String,
     pub initials: String,
@@ -232,6 +234,7 @@ impl MailMessage {
             account: email.account.to_owned(),
             folder: email.folder.to_owned(),
             sender: email.sender.to_owned(),
+            to_others: false,
             address: email.address.to_owned(),
             domain: domain_from_address(&email.address).unwrap_or_default(),
             initials: email.initials.to_owned(),
@@ -1102,6 +1105,13 @@ impl CoreMailSource {
         columns.own.get(&scope).unwrap_or(&columns.rest).clone()
     }
 
+    /// Whether any list shows as a table.
+    pub(crate) fn has_tables(&self) -> bool {
+        let columns = self.list_columns();
+        let mut all = columns.own.values().chain([&columns.rest]);
+        all.any(Columns::is_table)
+    }
+
     /// Show `scope` with `columns` from now on. Returns whether they show
     /// details that its rows were loaded without; those rows are then out of
     /// date. `save_columns` keeps them for later sessions.
@@ -1865,6 +1875,7 @@ impl CoreMailSource {
             return Ok(());
         };
         let ids = rows.iter().map(|row| i64::from(row.id)).collect();
+        let listed = listed_mail(list, folders);
         let details = self
             .core
             .row_details(list.grouping, ids, listed.clone())
@@ -1875,7 +1886,6 @@ impl CoreMailSource {
                 .get(&i64::from(row.id))
                 .map(|details| shown_details(details, row.account_id, &listed, folders));
         }
-        let listed = listed_mail(list, folders);
         Ok(())
     }
 
@@ -3704,9 +3714,16 @@ impl CoreMailSource {
             .await
     }
 
-    pub async fn set_workspace_list_pane_width(&self, width: i64) -> Result<(), String> {
+    /// `before_table` is the width a table took the place of, until somebody
+    /// chooses another one.
+    pub async fn set_workspace_list_pane_width(
+        &self,
+        width: i64,
+        before_table: Option<i64>,
+    ) -> Result<(), String> {
         self.update_settings(move |settings| {
-            settings.workspace_list_pane_width = normalized_workspace_list_pane_width(width)
+            settings.workspace_list_pane_width = normalized_workspace_list_pane_width(width);
+            settings.list_pane_width_before_table = before_table;
         })
         .await
     }
@@ -6351,6 +6368,7 @@ fn summary_to_message(
         account,
         folder: folder.to_owned(),
         sender,
+        to_others: !thread.sent_to.is_empty(),
         address,
         domain,
         initials,
@@ -6490,6 +6508,7 @@ fn message_summary_to_message(
         account,
         folder: folder.to_owned(),
         sender,
+        to_others: !message.sent_to.is_empty(),
         address,
         domain,
         initials,
@@ -6657,6 +6676,7 @@ fn detail_to_message(
         account: row.account.clone(),
         folder: row.folder.clone(),
         sender,
+        to_others: false,
         address: message.from.email.clone(),
         domain: domain_from_address(&message.from.email).unwrap_or_default(),
         initials,
@@ -6872,12 +6892,20 @@ fn listed_mail(list: ListRead<'_>, folders: &[FolderInfo]) -> ListedMail {
 /// keep a message in several folders, of which it names the one listed.
 fn shown_details(
     details: &flectar_mail_core::models::RowDetails,
+    account_id: i64,
+    listed: &ListedMail,
     folders: &[FolderInfo],
 ) -> RowDetails {
     let recipients = details.to.iter().collect::<Vec<_>>();
+    let main = details.folder_id;
+    let elsewhere = details.listed && !main.is_some_and(|main| listed.folders.contains(&main));
+    let of_list = |folder: &&FolderInfo| {
+        elsewhere && folder.account_id == account_id && listed.folders.contains(&folder.id)
+    };
     let folder = folders
         .iter()
-        .find(|folder| details.folder_id == Some(folder.id));
+        .find(of_list)
+        .or_else(|| folders.iter().find(|folder| main == Some(folder.id)));
     RowDetails {
         recipients: display_people(&recipients).0,
         size: details.size.and_then(|size| u64::try_from(size).ok()),
@@ -6892,16 +6920,9 @@ fn view_for_folder(folder: &FolderInfo) -> View {
         Some("sent") => View::Sent,
         Some("drafts") => View::Drafts,
         Some("archive") => View::Done,
-    account_id: i64,
-    listed: &ListedMail,
         Some("trash") => View::Trash,
         Some("spam") => View::Spam,
         _ => View::All,
-    let main = details.folder_id;
-    let elsewhere = details.listed && !main.is_some_and(|main| listed.folders.contains(&main));
-    let of_list = |folder: &&FolderInfo| {
-        elsewhere && folder.account_id == account_id && listed.folders.contains(&folder.id)
-    };
     }
 }
 

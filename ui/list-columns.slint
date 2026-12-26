@@ -1,3 +1,4 @@
+import { PopupMenuEntry } from "components/menu-entry.slint";
 import { EmailRow, MailboxRole } from "models.slint";
 import { MailboxWords } from "mailbox-words.slint";
 
@@ -16,8 +17,33 @@ export struct ListColumn {
 export global ListColumnsUi {
     // From left to right, or none for a list without them.
     in property <[ListColumn]> columns;
+    // Any list shows as a table.
+    in property <bool> tables;
+    // The list has nothing but the user's own mail, whose rows name the people
+    // it is to. The senders' column does so too, under a head that says it.
+    in property <bool> own-mail;
+    // How wide the list was before it was made wide enough for a table, or 0.
+    in property <length> width-before;
+
+    // Every column, as an entry of the menu page "columns".
+    out property <[PopupMenuEntry]> choices: [
+        { id: "starred", title: root.name("starred"), parent: "columns", checkable: true, checked: root.shows("starred") },
+        { id: "importance", title: root.name("importance"), parent: "columns", checkable: true, checked: root.shows("importance") },
+        { id: "attachments", title: root.name("attachments"), parent: "columns", checkable: true, checked: root.shows("attachments") },
+        { id: "sender", title: root.name("sender"), parent: "columns", checkable: true, checked: root.shows("sender") },
+        { id: "recipient", title: root.name("recipient"), parent: "columns", checkable: true, checked: root.shows("recipient"), hidden: root.own-mail },
+        { id: "subject", title: root.name("subject"), parent: "columns", checkable: true, checked: root.shows("subject"), disabled: true },
+        { id: "date", title: root.name("date"), parent: "columns", checkable: true, checked: root.shows("date") },
+        { id: "size", title: root.name("size"), parent: "columns", checkable: true, checked: root.shows("size") },
+        { id: "account", title: root.name("account"), parent: "columns", checkable: true, checked: root.shows("account") },
+        { id: "folder", title: root.name("folder"), parent: "columns", checkable: true, checked: root.shows("folder") },
+        { id: "labels", title: root.name("labels"), parent: "columns", checkable: true, checked: root.shows("labels") },
+    ];
 
     callback show-table(/* or without columns */ bool);
+    // Makes the list this wide for its table, and as wide as it was again.
+    callback make-room(length);
+    callback give-room-back();
     // Gives every list the columns of this one.
     callback show-everywhere();
     // Shows a column, or hides it.
@@ -65,13 +91,18 @@ export global ListColumnsUi {
             let labels = MailboxWords.label-note(mail.label_categories, mail.label_summary);
             return labels == "" ? "" : root.name(key) + labels;
         }
+        if key == "sender" && mail.to_others {
+            return @tr("a column and what it says" => "{}: {}", root.name("recipient"), mail.sender);
+        }
         let text = root.text(key, mail, account);
         return text == "" ? "" : @tr("a column and what it says" => "{}: {}", root.name(key), text);
     }
 
     // What a column of words says of a message.
     public pure function text(key: string, mail: EmailRow, account: string) -> string {
-        if key == "sender" { return mail.sender; }
+        if key == "sender" {
+            return mail.to_others && !root.own-mail ? @tr("forwarded message header" => "To: {}", mail.sender) : mail.sender;
+        }
         if key == "recipient" { return mail.recipient; }
         if key == "subject" { return mail.subject == "" ? @tr("(No subject)") : mail.subject; }
         if key == "date" { return mail.time; }
@@ -87,8 +118,8 @@ export global ListColumnsUi {
         if key == "starred" { return @tr("mail column" => "Star"); }
         if key == "importance" { return @tr("mail column" => "Importance"); }
         if key == "attachments" { return @tr("mail column" => "Attachments"); }
-        if key == "sender" { return @tr("mail column" => "Sender"); }
-        if key == "recipient" { return @tr("mail column" => "Recipient"); }
+        if key == "sender" && !root.own-mail { return @tr("mail column" => "Sender"); }
+        if key == "recipient" || key == "sender" { return @tr("mail column" => "Recipient"); }
         if key == "subject" { return @tr("mail column" => "Subject"); }
         if key == "date" { return @tr("mail column" => "Date"); }
         if key == "size" { return @tr("mail column" => "Size"); }

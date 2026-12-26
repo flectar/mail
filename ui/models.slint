@@ -239,6 +239,8 @@ export struct EmailRow {
     subject: string,
     preview: string,
     time: string,
+    // `sender` names the people the user's own mail went to.
+    to_others: bool,
     // Read only for a list whose columns show them (src/list_columns.rs):
     // whom the message is to, its size, and the folder it is in, with a role
     // for the account's own ones, such as Sent.

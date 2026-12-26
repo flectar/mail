@@ -1934,6 +1934,7 @@ pub(super) fn same_email_row(a: &EmailRow, b: &EmailRow) -> bool {
         && a.subject == b.subject
         && a.preview == b.preview
         && a.time == b.time
+        && a.to_others == b.to_others
         && a.recipient == b.recipient
         && a.size == b.size
         && a.mailbox == b.mailbox
@@ -2003,6 +2004,7 @@ pub(super) fn make_rows<M: std::borrow::Borrow<MailMessage>>(
                     None => mail_list_time(email.date_ms, &now),
                 }
                 .into(),
+                to_others: email.to_others,
                 recipient: details
                     .map(|details| details.recipients.as_str())
                     .unwrap_or_default()
@@ -3170,6 +3172,7 @@ mod tests {
             account: String::new(),
             folder: String::new(),
             sender: String::new(),
+            to_others: false,
             address: String::new(),
             domain: String::new(),
             initials: String::new(),

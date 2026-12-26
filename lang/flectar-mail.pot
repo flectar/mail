@@ -3828,6 +3828,7 @@ msgid "Subject: {}"
 msgstr ""
 
 #: ui/app.slint
+#: ui/list-columns.slint
 msgctxt "forwarded message header"
 msgid "To: {}"
 msgstr ""
@@ -17609,7 +17610,7 @@ msgid "Show as table"
 msgstr ""
 
 #: ui/views/mail-list-pane.slint
-msgid "Needs a wider list"
+msgid "Needs a wider window"
 msgstr ""
 
 #: ui/views/mail-list-pane.slint

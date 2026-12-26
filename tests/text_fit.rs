@@ -863,7 +863,9 @@ fn reset(app: &AppWindow) {
     }
     app.set_startup_ready(true);
     app.set_workspace_layout("default".into());
-    app.global::<ListColumnsUi>().set_columns(model(Vec::new()));
+    let columns = app.global::<ListColumnsUi>();
+    columns.set_columns(model(Vec::new()));
+    columns.set_tables(false);
     app.set_mail_list_entries(model(mail_entries(false)));
     app.set_active_view("mail".into());
     app.set_mail_sidebar_collapsed(false);
@@ -1228,8 +1230,9 @@ fn states() -> Vec<State> {
             desktop_only: true,
             ..state("mail table", |app| {
                 app.set_workspace_layout("minimal".into());
-                app.global::<ListColumnsUi>()
-                    .set_columns(model(list_columns()));
+                let columns = app.global::<ListColumnsUi>();
+                columns.set_columns(model(list_columns()));
+                columns.set_tables(true);
                 let mut entries = mail_entries(false);
                 entries[1].email.high_importance = true;
                 entries[2].email.labels = model(vec![MailLabelRow {

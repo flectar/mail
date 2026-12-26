@@ -487,6 +487,8 @@ export component MailListPane inherits FocusScope {
     in property <bool> preview-on-navigation: !root.compact;
     in property <bool> show-avatars: true;
     in property <bool> dense: false;
+    // How wide the window lets the list be.
+    in property <length> widest;
     // Rows name each message's account only in a view that can hold more
     // than one account's mail.
     in property <bool> spans-accounts: true;
@@ -595,6 +597,8 @@ export component MailListPane inherits FocusScope {
     // The list's columns show where there is room for them (#1270), which is
     // all eleven at their narrowest.
     private property <bool> table-fits: !root.compact && root.width >= 560px;
+    // It fits, or would once the list is made wider.
+    private property <bool> table-possible: root.table-fits || (!root.compact && root.widest >= 560px);
     private property <bool> table: root.table-fits && ListColumnsUi.columns.length > 0;
     // Before the first column, for the checkbox and the unread mark.
     private property <length> table-start: 32px;
@@ -1235,6 +1239,17 @@ export component MailListPane inherits FocusScope {
             : "";
     }
 
+    // The list gets its room when it becomes a table, and no other time.
+    function switch-table() {
+        if root.table {
+            ListColumnsUi.show-table(false);
+            ListColumnsUi.give-room-back();
+            return;
+        }
+        if ListColumnsUi.columns.length == 0 { ListColumnsUi.show-table(true); }
+        if !root.table-fits { ListColumnsUi.make-room(min(720px, root.widest)); }
+    }
+
     pure function in-column(key: string) -> bool {
         return root.table && ListColumnsUi.shows(key);
     }
@@ -1325,20 +1340,20 @@ export component MailListPane inherits FocusScope {
                                     { id: "Unread", title: @tr("Unread"), checkable: true, checked: root.search_filter == "Unread" },
                                     { id: "Starred", title: @tr("Starred"), checkable: true, checked: root.search_filter == "Starred" },
                                     { id: "Has attachments", title: @tr("Has attachments"), checkable: true, checked: root.search_filter == "Has attachments" },
-                                    { id: "show-table", title: @tr("Show as table"), detail: root.table-fits ? "" : @tr("Needs a wider list"), group: -1, hidden: root.compact, disabled: !root.table-fits, checkable: true, checked: ListColumnsUi.columns.length > 0 },
-                                    { id: "columns", title: @tr("Columns"), submenu: "columns", group: -1, hidden: root.compact, disabled: !root.table },
-                                    { id: "show-everywhere", title: @tr("Show every folder like this"), group: -1, hidden: root.compact },
-                                    { id: "starred", title: ListColumnsUi.name("starred"), parent: "columns", checkable: true, checked: ListColumnsUi.shows("starred") },
-                                    { id: "importance", title: ListColumnsUi.name("importance"), parent: "columns", checkable: true, checked: ListColumnsUi.shows("importance") },
-                                    { id: "attachments", title: ListColumnsUi.name("attachments"), parent: "columns", checkable: true, checked: ListColumnsUi.shows("attachments") },
-                                    { id: "sender", title: ListColumnsUi.name("sender"), parent: "columns", checkable: true, checked: ListColumnsUi.shows("sender") },
-                                    { id: "recipient", title: ListColumnsUi.name("recipient"), parent: "columns", checkable: true, checked: ListColumnsUi.shows("recipient") },
-                                    { id: "subject", title: ListColumnsUi.name("subject"), parent: "columns", checkable: true, checked: ListColumnsUi.shows("subject"), disabled: true },
-                                    { id: "date", title: ListColumnsUi.name("date"), parent: "columns", checkable: true, checked: ListColumnsUi.shows("date") },
-                                    { id: "size", title: ListColumnsUi.name("size"), parent: "columns", checkable: true, checked: ListColumnsUi.shows("size") },
-                                    { id: "account", title: ListColumnsUi.name("account"), parent: "columns", checkable: true, checked: ListColumnsUi.shows("account") },
-                                    { id: "folder", title: ListColumnsUi.name("folder"), parent: "columns", checkable: true, checked: ListColumnsUi.shows("folder") },
-                                    { id: "labels", title: ListColumnsUi.name("labels"), parent: "columns", checkable: true, checked: ListColumnsUi.shows("labels") },
+                                    { id: "show-table", title: @tr("Show as table"), detail: root.table-possible ? "" : @tr("Needs a wider window"), group: -1, hidden: root.compact, disabled: !root.table-possible, checkable: true, checked: root.table },
+                                    { id: "columns", title: @tr("Columns"), submenu: "columns", group: -1, hidden: !root.table },
+                                    { id: "show-everywhere", title: @tr("Show every folder like this"), group: -1, hidden: root.compact || !ListColumnsUi.tables },
+                                    ListColumnsUi.choices[0],
+                                    ListColumnsUi.choices[1],
+                                    ListColumnsUi.choices[2],
+                                    ListColumnsUi.choices[3],
+                                    ListColumnsUi.choices[4],
+                                    ListColumnsUi.choices[5],
+                                    ListColumnsUi.choices[6],
+                                    ListColumnsUi.choices[7],
+                                    ListColumnsUi.choices[8],
+                                    ListColumnsUi.choices[9],
+                                    ListColumnsUi.choices[10],
                                 ];
                                 // Search results span folders and stay newest first.
                                 show-sort: true;
@@ -1364,7 +1379,7 @@ export component MailListPane inherits FocusScope {
                                 edited(text) => { root.search_changed(text); }
                                 filter-selected(value) => {
                                     if value == "show-table" {
-                                        ListColumnsUi.show-table(ListColumnsUi.columns.length == 0);
+                                        root.switch-table();
                                     } else if value == "show-everywhere" {
                                         ListColumnsUi.show-everywhere();
                                     } else if ListColumnsUi.name(value) != "" {
@@ -2547,6 +2562,7 @@ export component MailListPane inherits FocusScope {
                                                 height: root.message-row-height;
                                                 mail: mail-data;
                                                 account: mail-row.account-name;
+                                                star => { root.message_action_for_email(mail-data.id, mail-data.starred ? "unstar" : "star"); }
                                                 on-accent: MailListMetrics.accent-selection && !root.compact && mail-data.selected && !mail-data.checked;
                                             }
 

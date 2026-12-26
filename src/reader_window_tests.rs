@@ -1246,6 +1246,46 @@ fn nothing_read_at_the_start_outlives_deleting_all_data() {
     assert_eq!(state.borrow().list_order, ListOrder::NewestFirst);
 }
 
+/// A table takes the width it needs, and gives it back unless somebody chose
+/// another one meanwhile, also in the next session.
+#[test]
+fn a_table_gives_the_lists_old_width_back() {
+    let (inbox, _events) = inbox_with_events();
+    let (app, runtime) = (&inbox.app, &inbox.runtime);
+    list_columns::install(app, &inbox.state, runtime.handle());
+    let ui = app.global::<ListColumnsUi>();
+    let saved = |width, before| {
+        for _ in 0..200 {
+            let settings = runtime
+                .block_on(inbox.core.file_core().get_settings())
+                .unwrap();
+            let kept = (
+                settings.workspace_list_pane_width,
+                settings.list_pane_width_before_table,
+            );
+            if kept == (width, before) {
+                return true;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        false
+    };
+    app.set_workspace_list_pane_width(420.0);
+    ui.invoke_make_room(720.0);
+    assert_eq!(app.get_workspace_list_pane_width(), 720.0);
+    assert!(saved(720, Some(420)));
+
+    ui.invoke_give_room_back();
+    assert_eq!(app.get_workspace_list_pane_width(), 420.0);
+    assert!(saved(420, None));
+
+    // After a drag there is nothing to give back.
+    ui.set_width_before(0.0);
+    app.set_workspace_list_pane_width(800.0);
+    ui.invoke_give_room_back();
+    assert_eq!(app.get_workspace_list_pane_width(), 800.0);
+}
+
 /// `reader` tells of each draft in conversation 1 when that one goes out, and
 /// its buttons act on the draft it shows. `show` opens a message there.
 fn each_draft_has_its_own_send(

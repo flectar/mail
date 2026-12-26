@@ -4855,6 +4855,10 @@ pub struct Settings {
     /// The established layout width remains the default and hard minimum.
     #[serde(default = "default_workspace_list_pane_width")]
     pub workspace_list_pane_width: i64,
+    /// How wide that pane was before the mail list became a table and needed
+    /// more room, which it gives back. `None` once somebody drags it.
+    #[serde(default)]
+    pub list_pane_width_before_table: Option<i64>,
     /// The width somebody dragged the sidebar of Mail, Calendar, Contacts and
     /// Files to on a computer. `None` is the look's own width.
     #[serde(default)]
@@ -5425,6 +5429,7 @@ impl Default for Settings {
             keep_messages_open: false,
             workspace_layout: default_workspace_layout(),
             workspace_list_pane_width: default_workspace_list_pane_width(),
+            list_pane_width_before_table: None,
             workspace_sidebar_width: None,
             window_frame: default_window_frame(),
             monochrome_sidebar_icons: false,

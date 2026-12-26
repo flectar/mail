@@ -8,7 +8,7 @@ use slint::platform::{
     Platform, PointerEventButton, WindowAdapter, WindowEvent,
     software_renderer::{MinimalSoftwareWindow, RepaintBufferType},
 };
-use slint::{ComponentHandle, ModelRc, VecModel};
+use slint::{ComponentHandle, Model, ModelRc, VecModel};
 use std::{
     cell::{Cell, RefCell},
     ops::ControlFlow,
@@ -40,6 +40,7 @@ slint::slint! {
         in-out property <bool> show-avatars: true;
         in-out property <bool> spans-accounts: true;
         in-out property <int> selection-count: 0;
+        in-out property <length> widest;
         in-out property <string> scope: "Unified Inbox";
         out property <length> offset: -pane.scroll-y;
         callback selected(int);
@@ -59,6 +60,7 @@ slint::slint! {
             show-avatars: root.show-avatars;
             spans-accounts: root.spans-accounts;
             selection-count: root.selection-count;
+            widest: root.widest;
             surface: #18191a;
             heading: white;
             body-text: white;
@@ -1846,6 +1848,7 @@ fn table() -> (DesktopList, Rc<RefCell<Vec<String>>>) {
     let asked = Rc::new(RefCell::new(Vec::new()));
     let ui = list.ui.global::<ListColumnsUi>();
     ui.set_columns(ModelRc::new(columns.collect::<VecModel<_>>()));
+    ui.set_tables(true);
     let log = asked.clone();
     ui.on_show_table(move |shown| log.borrow_mut().push(format!("table {shown}")));
     let log = asked.clone();
@@ -1861,6 +1864,10 @@ fn table() -> (DesktopList, Rc<RefCell<Vec<String>>>) {
     });
     let log = asked.clone();
     ui.on_resized(move || log.borrow_mut().push("resized".into()));
+    let log = asked.clone();
+    ui.on_make_room(move |width| log.borrow_mut().push(format!("room {width}")));
+    let log = asked.clone();
+    ui.on_give_room_back(move || log.borrow_mut().push("room back".into()));
     list.ui
         .window()
         .set_size(slint::PhysicalSize::new(900, 640));
@@ -1951,6 +1958,7 @@ fn a_wide_list_shows_its_columns_and_names_them_to_a_screen_reader() {
         let (head_x, _, head_width, _) = bounds(&head(window, column).expect("the column's head"));
         let shown = shown_text(window, value).unwrap_or_else(|| panic!("{value} shows"));
         let (x, _, width, _) = bounds(&shown);
+        // Numbers and their head end at the same place, which the cell does.
         assert!(
             (x - head_x).abs() < 0.5 && width <= head_width + 0.5,
             "{value} is {width}px from {x}, under a head {head_width}px from {head_x}"
@@ -2063,7 +2071,7 @@ fn the_filter_menu_offers_columns_where_they_fit() {
     choose(&list, "Show every folder like this");
     open();
     choose(&list, "Show as table");
-    assert_eq!(took(), ["everywhere", "table false"]);
+    assert_eq!(took(), ["everywhere", "table false", "room back"]);
 
     window.set_size(slint::PhysicalSize::new(500, 640));
     settle(&list.window, Duration::ZERO);
@@ -2072,4 +2080,145 @@ fn the_filter_menu_offers_columns_where_they_fit() {
         says("Show as table", AccessibleStringProperty::Enabled).as_deref(),
         Some("false")
     );
+    assert!(menu_entry(window, "Columns").is_none(), "no table shows");
+    press(&list, None, slint::platform::Key::Escape);
+
+    // In a window with room for it, the list takes what a table needs.
+    for (widest, room) in [(600.0, "room 600"), (1200.0, "room 720")] {
+        list.ui.set_widest(widest);
+        settle(&list.window, Duration::ZERO);
+        open();
+        assert_eq!(
+            says("Show as table", AccessibleStringProperty::Checked).as_deref(),
+            Some("false")
+        );
+        choose(&list, "Show as table");
+        assert_eq!(took(), [room], "the list has its columns already");
+    }
+    let ui = list.ui.global::<ListColumnsUi>();
+    ui.set_columns(ModelRc::default());
+    ui.set_tables(false);
+    settle(&list.window, Duration::ZERO);
+    open();
+    assert!(menu_entry(window, "Show every folder like this").is_none());
+    choose(&list, "Show as table");
+    assert_eq!(took(), ["table true", "room 720"]);
+}
+
+/// Moves a pressed pointer to `x` in steps, as a hand does.
+fn drag_head(list: &DesktopList, from: f32, y: f32, to: f32) {
+    let window = list.ui.window();
+    let button = PointerEventButton::Left;
+    let position = slint::LogicalPosition::new(from, y);
+    window.dispatch_event(WindowEvent::PointerMoved { position });
+    window.dispatch_event(WindowEvent::PointerPressed { position, button });
+    for step in 1_u8..=4 {
+        let x = from + (to - from) * f32::from(step) / 4.0;
+        let position = slint::LogicalPosition::new(x, y);
+        window.dispatch_event(WindowEvent::PointerMoved { position });
+        settle(&list.window, Duration::ZERO);
+    }
+}
+
+fn release(list: &DesktopList, x: f32, y: f32) {
+    let position = slint::LogicalPosition::new(x, y);
+    let button = PointerEventButton::Left;
+    list.ui
+        .window()
+        .dispatch_event(WindowEvent::PointerReleased { position, button });
+    settle(&list.window, Duration::ZERO);
+}
+
+#[test]
+fn a_column_moves_where_its_head_is_dragged() {
+    let (list, asked) = table();
+    let window = list.ui.window();
+    let took = || std::mem::take(&mut *asked.borrow_mut());
+    let middle = |column| {
+        let (x, y, width, height) = bounds(&head(window, column).expect("the column's head"));
+        (x + width / 2.0, y + height / 2.0)
+    };
+    let (sender, y) = middle("Sender");
+    let (date, _) = middle("Date");
+    let (size, _) = middle("Size");
+
+    drag_head(&list, sender, y, date);
+    assert_eq!(took(), [""; 0], "nothing moves before the release");
+    release(&list, date, y);
+    assert_eq!(took(), ["move sender 2"]);
+    // Past the last head it goes to the end, and past the first to the start.
+    drag_head(&list, size, y, 890.0);
+    release(&list, 890.0, y);
+    assert_eq!(took(), ["move size 1"]);
+    drag_head(&list, date, y, 2.0);
+    release(&list, 2.0, y);
+    assert_eq!(took(), ["move date -3"]);
+
+    // A hand that shakes, a drag back to the start and Escape move nothing.
+    drag_head(&list, sender, y, sender + 4.0);
+    release(&list, sender + 4.0, y);
+    drag_head(&list, sender, y, date);
+    let position = slint::LogicalPosition::new(sender, y);
+    window.dispatch_event(WindowEvent::PointerMoved { position });
+    settle(&list.window, Duration::ZERO);
+    release(&list, sender, y);
+    drag_head(&list, sender, y, date);
+    press(&list, None, slint::platform::Key::Escape);
+    let position = slint::LogicalPosition::new(size, y);
+    window.dispatch_event(WindowEvent::PointerMoved { position });
+    settle(&list.window, Duration::ZERO);
+    release(&list, size, y);
+    assert_eq!(took(), [""; 0]);
+}
+
+#[test]
+fn a_heads_menu_offers_the_other_columns() {
+    let (list, asked) = table();
+    let window = list.ui.window();
+    let (x, y, width, height) = bounds(&head(window, "Date").expect("the date's head"));
+    click(window, x + width / 2.0, y + height / 2.0);
+    press(&list, None, slint::platform::Key::Return);
+    choose(&list, "Columns");
+    choose(&list, "Labels");
+    assert_eq!(*asked.borrow(), ["toggle labels"]);
+}
+
+#[test]
+fn a_click_on_a_star_changes_the_star_alone() {
+    let (list, _) = table();
+    let window = list.ui.window();
+    let (x, ..) = bounds(&head(window, "Star").expect("the stars' head"));
+    let (_, y, _, height) = bounds(&with_id(window, "mail-row-7").expect("the row"));
+    click(window, x + 8.0, y + height / 2.0);
+    settle(&list.window, Duration::ZERO);
+    assert_eq!(*list.row_actions.borrow(), [(7, "unstar".to_string())]);
+    assert_eq!(list.opened.get(), -1);
+}
+
+/// A row of the user's own mail names the people it is to, so it doesn't say
+/// that they sent it.
+#[test]
+fn sent_mail_is_not_from_its_recipients() {
+    let (list, _) = table();
+    let window = list.ui.window();
+    let entries = list.ui.get_entries();
+    let mut entry = entries.row_data(0).expect("the row");
+    entry.email.to_others = true;
+    entries.set_row_data(0, entry);
+    settle(&list.window, Duration::ZERO);
+    assert!(shown_text(window, "To: Ada Moss").is_some());
+    let said = row_label(window);
+    assert!(said.contains("Recipient: Ada Moss, Subject"), "{said}");
+
+    // Every row of Sent does, which the head says once.
+    list.ui.global::<ListColumnsUi>().set_own_mail(true);
+    settle(&list.window, Duration::ZERO);
+    assert!(head(window, "Sender").is_none());
+    let (x, y, width, height) = bounds(&head(window, "Recipient").expect("the head"));
+    assert!(shown_text(window, "Ada Moss").is_some());
+    click(window, x + width / 2.0, y + height / 2.0);
+    press(&list, None, slint::platform::Key::Return);
+    choose(&list, "Columns");
+    assert!(menu_entry(window, "Size").is_some());
+    assert!(menu_entry(window, "Sender").is_none());
 }
