@@ -30,9 +30,11 @@ pub(crate) use upload::{Upload, prepare};
 const MAX_MIME: usize = 3 * 1024 * 1024;
 
 /// What each request asks for. Immutable IDs stay the same when messages move,
-/// and a request without this gets the other kind. Larger pages cut delta
-/// backfill round-trips on long-lived Outlook/Hotmail mailboxes.
-const PREFER: &str = r#"IdType="ImmutableId", odata.maxpagesize=200"#;
+/// and a request without this gets the other kind.
+const PREFER: &str = r#"IdType="ImmutableId", odata.maxpagesize=50"#;
+
+/// The same while a folder is listed, which can hold many years of mail.
+const PREFER_LARGE: &str = r#"IdType="ImmutableId", odata.maxpagesize=200"#;
 
 /// The same for a change to a message, which would answer with all of it.
 const PREFER_MINIMAL: &str = r#"IdType="ImmutableId", return=minimal"#;
@@ -95,6 +97,20 @@ const ANSWERED: &str = "Microsoft Graph request failed (";
 /// and not a request that got none.
 pub(crate) fn is_answer(reason: &str) -> bool {
     reason.starts_with(ANSWERED)
+}
+
+/// What to log of a failure that is only about what was asked for, so the check
+/// can go on. None for one that ends it: no answer, a refused sign-in, or a
+/// server that asks to wait.
+pub(crate) fn only_this_failed(error: &CoreError) -> Option<&'static str> {
+    match error {
+        CoreError::Exchange(_) => Some("an answer the app can't use"),
+        CoreError::ExchangeRefused(_) => Some("a refusal"),
+        CoreError::ResponseTooLarge { .. } => Some("an answer that is too large"),
+        CoreError::NotFound(_) => Some("not found"),
+        CoreError::Network(reason) if is_answer(reason) => Some("a fault of the server"),
+        _ => None,
+    }
 }
 
 impl Mail {
@@ -197,14 +213,25 @@ impl Mail {
         body: Option<Payload<'_>>,
         before: Option<BeforeSend<'_>>,
     ) -> Result<Response> {
+        let prefer = match body {
+            Some(Payload::Change(_)) => PREFER_MINIMAL,
+            _ => PREFER,
+        };
+        self.response_as(prefer, method, url, body, before).await
+    }
+
+    async fn response_as(
+        &self,
+        prefer: &str,
+        method: Method,
+        url: Url,
+        body: Option<Payload<'_>>,
+        before: Option<BeforeSend<'_>>,
+    ) -> Result<Response> {
         let url = validated_graph_url(url.as_str())?;
         for attempt in 0..2 {
             let token = self.token().await?;
             let (target, http) = transport(self.route, url.clone(), &token)?;
-            let prefer = match body {
-                Some(Payload::Change(_)) => PREFER_MINIMAL,
-                _ => PREFER,
-            };
             let mut request = http
                 .request(method.clone(), target)
                 .timeout(timeouts::scaled(timeouts::STANDARD))

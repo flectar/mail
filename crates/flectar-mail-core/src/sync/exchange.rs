@@ -15,6 +15,12 @@
 //! deletion in one folder and a new message in the other. Messages are never
 //! matched by their Message-ID, which copies of one message share.
 //!
+//! A folder's first listing goes back to its first message, which takes long
+//! in a large mailbox. Mail that comes in meanwhile isn't in it, so with Graph
+//! each pass first reads the newest messages of a folder whose changes it is
+//! still going through (see [`read_newest`]). The account then shows as up to
+//! date while the older mail goes on coming, as with IMAP.
+//!
 //! With EWS, the server's streaming notifications start a pass of the
 //! folders they name while the account's push setting is on (see
 //! [`push`]).
@@ -29,10 +35,11 @@ use crate::db::repo::{
 use crate::error::{CoreError, Result};
 use crate::events::CoreEvent;
 use crate::exchange::mail::{
-    BATCH, Delta, ItemChange, ItemKind, MAX_MESSAGE_BYTES, MessagePage, SYNC_ISSUES, WELL_KNOWN,
+    BATCH, Delta, Item, ItemChange, ItemKind, ItemPage, MAX_MESSAGE_BYTES, MessagePage,
+    SYNC_ISSUES, WELL_KNOWN,
 };
 use crate::exchange::{Client, Credentials, Endpoint, Problem, Tokens};
-use crate::graph::mail::Mail;
+use crate::graph::mail::{BATCH_MOST, Mail, only_this_failed};
 use crate::models::{AccountConfig, AuthKind, DownloadPolicy, MailProtocol, now_ms, roles};
 use crate::oauth::tokens::TokenProvider;
 use crate::sync::body_failures::{self, BodyFailure};
@@ -48,6 +55,7 @@ use futures::FutureExt;
 use push::Scope;
 use rusqlite::{OptionalExtension, params};
 use std::collections::{HashMap, HashSet, VecDeque};
+use std::hash::{DefaultHasher, Hash, Hasher};
 use std::pin::Pin;
 use std::sync::Arc;
 use tokio::sync::{mpsc, oneshot, watch};
@@ -56,9 +64,19 @@ use tokio::sync::{mpsc, oneshot, watch};
 /// has its turn, so a folder that lists thousands of messages keeps the
 /// Inbox waiting for no more than 2,048 of them.
 const PAGES_PER_PASS: usize = 4;
-/// Graph delta pages are fast JSON responses; advancing more pages per pass
-/// finishes long Outlook/Hotmail initial listings much sooner.
-const GRAPH_PAGES_PER_PASS: usize = 10;
+
+/// Pages of its newest messages that a pass reads of a folder whose changes it
+/// is still going through: 500 messages. More that came in at once come with
+/// the folder's next changes.
+const NEWEST_PAGES: usize = 10;
+
+/// Pages without a change, one after another, after which a round of changes
+/// goes on only with the next check. Graph sends some, and says to go on.
+const MOST_EMPTY: usize = 40;
+
+/// Messages that a pass asks the server about one by one, as no listing named
+/// them.
+const RECHECKED: usize = 100;
 
 /// Pages of folder changes a pass reads at most. Exchange sends them all in
 /// one.
@@ -263,6 +281,76 @@ impl Tokens for AccountTokens {
 struct Session {
     client: Mailbox,
     folders: Option<WellKnown>,
+    /// How far the changes of each folder were read, by its id.
+    rounds: HashMap<i64, Round>,
+}
+
+/// A round of a folder's changes, from one state of it to the next. The first
+/// one lists the folder.
+#[derive(Debug, Default)]
+struct Round {
+    /// A pass ended within it.
+    open: bool,
+    /// The pages it had, by the ids in them.
+    seen: HashSet<u64>,
+    /// The pages without a change since the last one with some.
+    empty: usize,
+    /// When the newest message on the last page of a listing was received. The
+    /// listing goes from the newest message down, so it is past all that were
+    /// received later.
+    passed: Option<i64>,
+    /// None of the folder's messages waits for a listing or a change to name
+    /// it, or the server was asked about each that does and has no work queued
+    /// here.
+    settled: bool,
+    /// The last message that the server was asked about so far.
+    asked: i64,
+    /// A large page of the listing didn't come, so all are small from then on.
+    small: bool,
+}
+
+impl Round {
+    /// Whether the server goes round in a circle: it sent a page that it sent
+    /// before, or many without a change. Each comes with a new link to the
+    /// next, so only what is in them tells.
+    fn repeats(&mut self, changes: &[ItemChange]) -> bool {
+        if changes.is_empty() {
+            self.empty += 1;
+            if self.empty < MOST_EMPTY {
+                return false;
+            }
+            self.empty = 0;
+            return true;
+        }
+        self.empty = 0;
+        let mut ids = changes
+            .iter()
+            .map(|change| match change {
+                ItemChange::Created { id, .. }
+                | ItemChange::Updated { id, .. }
+                | ItemChange::Deleted { id }
+                | ItemChange::ReadChanged { id, .. } => id,
+            })
+            .collect::<Vec<_>>();
+        ids.sort_unstable();
+        let mut hasher = DefaultHasher::new();
+        ids.hash(&mut hasher);
+        if self.seen.insert(hasher.finish()) {
+            return false;
+        }
+        // The next check may go all the way round again, and past it.
+        self.seen.clear();
+        true
+    }
+
+    fn end(&mut self) {
+        *self = Self {
+            settled: self.settled,
+            asked: self.asked,
+            small: self.small,
+            ..Self::default()
+        };
+    }
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -311,6 +399,9 @@ async fn actor(
     // When the account's interval has the next pass of everything start,
     // which passes of what events named leave as it is.
     let mut due: Option<tokio::time::Instant> = None;
+    // The next pass only goes on with older mail, which the account's state
+    // doesn't show.
+    let mut older = false;
     // Accounts that start together take turns.
     if !wait_for_turn(&ctx, config.id, &mut rx, &mut waiters).await {
         return;
@@ -320,6 +411,7 @@ async fn actor(
         if wait_out_pause(&ctx, config.id, &mut rx, &mut waiters).await == PauseEnd::Shutdown {
             return;
         }
+        let mut quietly = std::mem::take(&mut older);
         while let Ok(cmd) = rx.try_recv() {
             match cmd {
                 SyncCmd::Shutdown => return,
@@ -332,12 +424,16 @@ async fn actor(
                     scope = Scope::Everything;
                 }
                 SyncCmd::RunActions => {}
-                _ => scope = Scope::Everything,
+                _ => {
+                    scope = Scope::Everything;
+                    quietly = false;
+                }
             }
         }
         // A check someone asked for looks at everything.
         if !waiters.is_empty() {
             scope = Scope::Everything;
+            quietly = false;
         }
         let mut this = std::mem::replace(&mut scope, Scope::Everything);
         // What this pass leaves to read, which the next one reads at once.
@@ -365,10 +461,13 @@ async fn actor(
                 None => Session {
                     client: Mailbox::open(&ctx, &config).await?,
                     folders: None,
+                    rounds: HashMap::new(),
                 },
             };
             let started = now_ms();
-            set_state(&ctx, config.id, "syncing").await;
+            if !quietly {
+                set_state(&ctx, config.id, "syncing").await;
+            }
             // Changes made here reach the server before its changes are
             // read, so the pass reads what they made.
             if make_changes(&ctx, &config, &mut session).await? {
@@ -398,6 +497,9 @@ async fn actor(
         // accounts don't check together; none when it checks only when asked.
         let interval = check_interval(&ctx.db, &config.settings).await;
         let refused = matches!(outcome, Err(CoreError::Auth(_) | CoreError::NeedsReauth));
+        // What is left to read is older than the mail that is here.
+        let only_older = config.mail_protocol == MailProtocol::Graph
+            && matches!(&outcome, Ok((_, pass)) if pass.inbox_current && !pass.misplaced);
         let (mut connected, delay) = match outcome {
             Ok((session, pass)) => {
                 retry.reset();
@@ -440,16 +542,7 @@ async fn actor(
                             Scope::Pushed(changes)
                         }
                     });
-                    // When Inbox already covers the requested mail history and
-                    // we are only draining older pre-cutoff delta pages, give
-                    // idle body downloads and the UI a brief breather instead
-                    // of spinning non-stop at 0ms.
-                    let breather = if pass.inbox_current {
-                        std::time::Duration::from_secs(2)
-                    } else {
-                        std::time::Duration::ZERO
-                    };
-                    Some(breather)
+                    Some(std::time::Duration::ZERO)
                 } else {
                     due.map(|due| due.saturating_duration_since(tokio::time::Instant::now()))
                 };
@@ -560,6 +653,7 @@ async fn actor(
                 // What the last pass left to read, or everything when the
                 // account's interval is up.
                 Wake::Due => {
+                    older = only_older && unfinished.is_some();
                     scope = unfinished.take().unwrap_or(Scope::Everything);
                     break;
                 }
@@ -700,7 +794,8 @@ fn finish_waiters(
 struct Pass {
     /// Some folder has more changes than the pass read.
     more: bool,
-    /// The Inbox has all the mail the server had when the pass started.
+    /// The Inbox has all the mail the server had when the pass started, but
+    /// for older mail that a listing still brings.
     inbox_current: bool,
     /// Folders left out that were checked and have more to read.
     unfinished_checks: Vec<i64>,
@@ -749,12 +844,14 @@ async fn sync_mail(
         if !(synced || checked) || !(checked || scope.covers(&folder.ews_id)) {
             continue;
         }
+        let round = session.rounds.entry(folder.id).or_default();
         let read = sync_items(
             ctx,
             config,
             client,
             &places,
             folder.clone(),
+            round,
             cutoff,
             live_since,
         )
@@ -765,10 +862,10 @@ async fn sync_mail(
                 pass.unfinished_checks.push(folder.id);
             }
         }
-        if read.current || read.history_caught_up {
-            if folder.role.as_deref() == Some(roles::INBOX) {
-                pass.inbox_current = true;
-            }
+        if folder.role.as_deref() == Some(roles::INBOX) {
+            pass.inbox_current = read.current || read.newest;
+        }
+        if read.current {
             if read.changed || !counted.contains(&folder.id) {
                 to_count.push(folder);
             }
@@ -1185,10 +1282,9 @@ struct FolderRead {
     more: bool,
     /// It's up to date.
     current: bool,
-    /// A Graph initial listing already passed the account's mailHistory cutoff
-    /// (ordered newest-first) so the requested history window is complete even
-    /// while older delta pages continue draining toward `@odata.deltaLink`.
-    history_caught_up: bool,
+    /// All the mail that came in since the last one is here. Older mail may
+    /// still come.
+    newest: bool,
     /// Its mail changed on the server, or here, so its unread count may
     /// have. Changes to mail before the account's history count too.
     changed: bool,
@@ -1199,13 +1295,16 @@ struct FolderRead {
 /// listing that downloaded less than the history now asks for starts again,
 /// as does one whose state the server no longer takes, and one that runs
 /// while the history is shorter keeps that its later pages skip more.
-/// `places` has the account's folders by their ids on the server.
+/// `places` has the account's folders by their ids on the server, and `round`
+/// is where the last pass ended.
+#[allow(clippy::too_many_arguments)]
 async fn sync_items(
     ctx: &SyncCtx,
     config: &AccountConfig,
     client: &Mailbox,
     places: &HashMap<String, (i64, Option<String>)>,
     mut folder: SyncedFolder,
+    round: &mut Round,
     cutoff: Option<i64>,
     live_since: i64,
 ) -> Result<FolderRead> {
@@ -1226,57 +1325,50 @@ async fn sync_items(
             .await?;
         folder.history_from = cutoff;
     }
-    // While a Graph Inbox is still paginating an initial historical delta
-    // listing (walking backwards via `$skiptoken`), check the newest 50
-    // messages first so newly arriving mail appears immediately instead of
-    // waiting hours for the entire mailbox history to reach `@odata.deltaLink`.
-    if let Mailbox::Graph(graph) = client
-        && folder.listing
-        && folder.item_state.is_some()
-        && folder.role.as_deref() == Some(roles::INBOX)
-    {
-        match graph.recent_messages(&folder.ews_id, 50).await {
-            Ok(mut recent) => {
-                if !recent.page.changes.is_empty() {
-                    apply_page(
-                        ctx,
-                        config,
-                        client,
-                        places,
-                        &folder,
-                        &mut recent,
-                        cutoff,
-                        live_since,
-                        true,
-                    )
-                    .await?;
-                    read.changed = true;
-                }
-            }
-            Err(
-                error @ (CoreError::Auth(_)
-                | CoreError::NeedsReauth
-                | CoreError::RateLimited { .. }),
-            ) => {
-                return Err(error);
-            }
-            Err(error) => {
-                tracing::warn!(account_id = config.id, %error, "Microsoft Graph: recent Inbox overlay check failed");
-            }
-        }
+    // The rest of a round is about older mail.
+    let goes_on = folder.item_state.is_some() && (folder.listing || round.open);
+    // The round lists the folder from its newest message on.
+    let mut lists = folder.item_state.is_none();
+    if goes_on || lists {
+        (round.settled, round.asked) = (false, 0);
     }
-    let pages_limit = match client {
-        Mailbox::Graph(_) => GRAPH_PAGES_PER_PASS,
-        Mailbox::Ews(_) => PAGES_PER_PASS,
-    };
+    if lists {
+        round.end();
+    }
+    if goes_on && let Mailbox::Graph(graph) = client {
+        read.newest = read_newest(
+            ctx,
+            config,
+            client,
+            graph,
+            places,
+            &folder,
+            round.passed,
+            cutoff,
+            live_since,
+        )
+        .await?;
+    }
     let mut relisted = false;
     let mut visited = HashSet::new();
-    for _ in 0..pages_limit {
+    for _ in 0..PAGES_PER_PASS {
         let next = match client {
             Mailbox::Graph(graph) => {
-                graph
-                    .messages(&folder.ews_id, folder.item_state.as_deref())
-                    .await?
+                let state = folder.item_state.as_deref();
+                let large = folder.listing && !round.small;
+                match graph.messages(&folder.ews_id, state, large).await {
+                    // Too much at once for the app, the server or a slow
+                    // connection.
+                    Err(
+                        CoreError::ResponseTooLarge { .. }
+                        | CoreError::Network(_)
+                        | CoreError::Offline,
+                    ) if large => {
+                        round.small = true;
+                        graph.messages(&folder.ews_id, state, false).await?
+                    }
+                    page => page?,
+                }
             }
             Mailbox::Ews(ews) => match ews
                 .item_changes(&folder.ews_id, folder.item_state.as_deref())
@@ -1285,6 +1377,7 @@ async fn sync_items(
                 Ok(page) => Delta::Page(MessagePage {
                     page,
                     items: HashMap::new(),
+                    left_out: Vec::new(),
                 }),
                 Err(problem) if problem.code() == INVALID_SYNC_STATE => Delta::Expired,
                 Err(problem)
@@ -1300,6 +1393,9 @@ async fn sync_items(
             Delta::Expired if !relisted => {
                 relisted = true;
                 visited.clear();
+                lists = true;
+                round.end();
+                (round.settled, round.asked) = (false, 0);
                 begin_listing(ctx, &mut folder, cutoff).await?;
                 continue;
             }
@@ -1319,43 +1415,75 @@ async fn sync_items(
             }
             resolve_graph_moves(ctx, config.id, graph, folder.id, &mut page).await?;
         }
-        if let Mailbox::Graph(_) = client
-            && folder.listing
-            && let Some(cutoff_ms) = cutoff
-        {
-            // Graph delta pages are ordered `receivedDateTime desc`. Once a
-            // non-empty page contains only messages older than the history
-            // cutoff, the entire requested window is already stored locally.
-            let mut saw_timestamp = false;
-            let mut all_older = true;
-            for change in &page.page.changes {
-                if let ItemChange::Created {
-                    received_ms: Some(ms),
-                    ..
-                }
-                | ItemChange::Updated {
-                    received_ms: Some(ms),
-                    ..
-                } = change
-                {
-                    saw_timestamp = true;
-                    if *ms >= cutoff_ms {
-                        all_older = false;
-                        break;
-                    }
-                }
-            }
-            if saw_timestamp && all_older {
-                read.history_caught_up = true;
-            }
-        }
         apply_page(
-            ctx, config, client, places, &folder, &mut page, cutoff, live_since, false,
+            ctx,
+            config,
+            client,
+            places,
+            &folder,
+            &mut page,
+            Feed::Changes,
+            cutoff,
+            live_since,
         )
         .await?;
+        if !page.left_out.is_empty() {
+            (round.settled, round.asked) = (false, 0);
+        }
         let page = page.page;
         read.changed |= !page.changes.is_empty();
+        if folder.listing {
+            let received = page.changes.iter().filter_map(|change| match change {
+                ItemChange::Created { received_ms, .. }
+                | ItemChange::Updated { received_ms, .. } => *received_ms,
+                _ => None,
+            });
+            round.passed = received.max().or(round.passed);
+        }
         folder.item_state = Some(page.state);
+        if let Mailbox::Graph(graph) = client {
+            read.newest |= lists && !page.changes.is_empty();
+            if page.last {
+                if folder.listing {
+                    let folder_id = folder.id;
+                    ctx.db
+                        .write(move |conn| repo::ews::end_listing(conn, folder_id))
+                        .await?;
+                    folder.listing = false;
+                }
+                round.end();
+                read.current = true;
+                if !round.settled {
+                    settle(
+                        ctx,
+                        config,
+                        client,
+                        graph,
+                        places,
+                        &folder,
+                        round,
+                        &mut read,
+                        !goes_on && !lists,
+                        cutoff,
+                        live_since,
+                    )
+                    .await?;
+                }
+                // Mail that came in meanwhile is only in the next changes.
+                read.more |= goes_on && !read.newest;
+                return Ok(read);
+            }
+            if round.repeats(&page.changes) {
+                tracing::warn!(
+                    account_id = config.id,
+                    folder_id = folder.id,
+                    listing = folder.listing,
+                    "Microsoft Graph sends the same pages again; going on with the next check"
+                );
+                round.open = true;
+                return Ok(read);
+            }
+        }
         if page.last {
             if folder.listing {
                 let folder_id = folder.id;
@@ -1370,8 +1498,318 @@ async fn sync_items(
             return Ok(read);
         }
     }
+    round.open = true;
     read.more = true;
     Ok(read)
+}
+
+/// Reads the newest messages of `folder` while its changes are still being
+/// gone through, which start with the mail of when that began. It reads until
+/// a page ends with a message that a listing or a change named. Returns whether
+/// all of the new mail is here.
+///
+/// A message that isn't here is new if it was received since the worker
+/// started, or if the listing is past its place: received after `passed`, it
+/// wasn't there yet. The place among the messages here doesn't tell, as one of
+/// them can have moved in from another folder. (One that was moved here from
+/// this device, or that this folder got through the changes of another one,
+/// counts as named, so on the last place of a full page it can end the reading
+/// early. The next pass or the listing's end makes up for it.) A worker that
+/// starts within a listing first knows its place after a page of it, so mail
+/// from before then comes one pass later. The rest is left to the listing.
+///
+/// Of more than [`NEWEST_PAGES`] of new mail, what is older comes only with the
+/// folder's changes after the listing, and the account isn't up to date before.
+#[allow(clippy::too_many_arguments)]
+async fn read_newest(
+    ctx: &SyncCtx,
+    config: &AccountConfig,
+    client: &Mailbox,
+    graph: &Mail,
+    places: &HashMap<String, (i64, Option<String>)>,
+    folder: &SyncedFolder,
+    passed: Option<i64>,
+    cutoff: Option<i64>,
+    live_since: i64,
+) -> Result<bool> {
+    let account_id = config.id;
+    let old = |item: &Item| {
+        cutoff
+            .zip(item.received_ms)
+            .is_some_and(|(cutoff, received)| received < cutoff)
+    };
+    let mut items = Vec::new();
+    let mut known = HashSet::new();
+    let mut reached = false;
+    let mut next = None;
+    for _ in 0..NEWEST_PAGES {
+        let page = match graph.newest(&folder.ews_id, next.as_deref()).await {
+            Ok(Some(page)) => page,
+            Ok(None) => return Ok(false),
+            Err(error) => {
+                let Some(problem) = only_this_failed(&error) else {
+                    return Err(error);
+                };
+                tracing::warn!(
+                    account_id,
+                    folder_id = folder.id,
+                    problem,
+                    "reading the newest mail failed; the older mail goes on"
+                );
+                break;
+            }
+        };
+        let ids = page
+            .items
+            .iter()
+            .map(|item| item.id.clone())
+            .collect::<Vec<_>>();
+        let folder_id = folder.id;
+        let (here, named) = ctx
+            .db
+            .read(move |conn| {
+                Ok((
+                    repo::ews::known_ids(conn, account_id, &ids)?,
+                    repo::ews::met_ids(conn, folder_id, &ids)?,
+                ))
+            })
+            .await?;
+        known.extend(here);
+        reached = page.next.is_none()
+            || page
+                .items
+                .last()
+                .is_some_and(|last| named.contains(&last.id) || old(last));
+        items.extend(page.items);
+        if reached {
+            break;
+        }
+        next = page.next;
+    }
+    let since = items.last().and_then(|item: &Item| item.received_ms);
+    let mut left = false;
+    items.retain(|item| {
+        let new = !folder.listing
+            || item.received_ms.is_some_and(|received| {
+                received >= live_since || passed.is_some_and(|passed| received > passed)
+            });
+        let keep = new || known.contains(&item.id);
+        left |= !keep && passed.is_none() && !old(item);
+        keep
+    });
+    let mut changes = items
+        .iter()
+        .map(|item| ItemChange::Updated {
+            id: item.id.clone(),
+            kind: ItemKind::Message,
+            received_ms: item.received_ms,
+        })
+        .collect::<Vec<_>>();
+    let mut items = items
+        .into_iter()
+        .map(|item| (item.id.clone(), item))
+        .collect::<HashMap<_, _>>();
+    // Mail an earlier pass found this way that isn't there anymore.
+    let mut failed = None;
+    if let Some(after) = since {
+        let folder_id = folder.id;
+        let gone = ctx
+            .db
+            .read(move |conn| repo::ews::unlisted(conn, folder_id, 0, Some(after), RECHECKED))
+            .await?;
+        let gone = gone.into_iter().map(|(_, id)| id);
+        let gone = gone.filter(|id| !items.contains_key(id));
+        let asked = ask_about(graph, account_id, &gone.collect::<Vec<_>>()).await;
+        changes.extend(asked.changes);
+        items.extend(asked.items);
+        failed = asked.failed;
+    }
+    if !changes.is_empty() {
+        let mut page = MessagePage {
+            page: ItemPage {
+                state: String::new(),
+                last: false,
+                changes,
+            },
+            items,
+            left_out: Vec::new(),
+        };
+        apply_page(
+            ctx,
+            config,
+            client,
+            places,
+            folder,
+            &mut page,
+            Feed::Newest,
+            cutoff,
+            live_since,
+        )
+        .await?;
+    }
+    match failed {
+        Some(error) => Err(error),
+        None => Ok(reached && !left),
+    }
+}
+
+/// What the server said of single messages.
+#[derive(Default)]
+struct Asked {
+    /// Those it answered for.
+    ids: Vec<String>,
+    /// The deletion of each that is gone, and a change to each that is there.
+    changes: Vec<ItemChange>,
+    items: HashMap<String, Item>,
+    /// Why it didn't answer for the others.
+    failed: Option<CoreError>,
+}
+
+/// Asks the server where messages are, a batch at a time, until a limit or no
+/// answer ends that. One it gives no good answer for stays as it is.
+async fn ask_about(graph: &Mail, account_id: i64, ids: &[String]) -> Asked {
+    let mut asked = Asked::default();
+    let mut problems = HashMap::<_, usize>::new();
+    for batch in ids.chunks(BATCH_MOST) {
+        let answers = match graph.items(batch).await {
+            Ok(answers) => answers,
+            Err(error) => match only_this_failed(&error) {
+                Some(problem) => {
+                    *problems.entry(problem).or_default() += batch.len();
+                    continue;
+                }
+                None => {
+                    asked.failed = Some(error);
+                    break;
+                }
+            },
+        };
+        for (id, answer) in batch.iter().zip(answers) {
+            match answer {
+                Ok(Some(item)) => {
+                    asked.changes.push(ItemChange::Updated {
+                        id: id.clone(),
+                        kind: ItemKind::Message,
+                        received_ms: item.received_ms,
+                    });
+                    asked.items.insert(id.clone(), item);
+                }
+                Ok(None) => asked.changes.push(ItemChange::Deleted { id: id.clone() }),
+                Err(error) => {
+                    match only_this_failed(&error) {
+                        Some(problem) => *problems.entry(problem).or_default() += 1,
+                        None => {
+                            asked.failed.get_or_insert(error);
+                        }
+                    }
+                    continue;
+                }
+            }
+            asked.ids.push(id.clone());
+        }
+        if asked.failed.is_some() {
+            break;
+        }
+    }
+    for (problem, messages) in problems {
+        tracing::warn!(
+            account_id,
+            problem,
+            messages,
+            "Microsoft Graph didn't say where messages are; they stay"
+        );
+    }
+    asked
+}
+
+/// Asks the server about the messages of `folder` that no listing and no change
+/// named, once a `whole` round of changes after the listing could have: mail
+/// that came in and went again while the listing ran, or that was gone when the
+/// folder was listed again. Or what the server gave no good answer for then.
+/// Tells `read` whether to go on at once.
+///
+/// Each pass asks about those after the last ones, so some without a good
+/// answer don't hold up the rest. A pass that learned nothing leaves the next
+/// ones to the next check. The question about those without an answer comes
+/// again after the folder's next listing, after changes that took more than one
+/// pass or were short of a message, or once the account connects anew.
+#[allow(clippy::too_many_arguments)]
+async fn settle(
+    ctx: &SyncCtx,
+    config: &AccountConfig,
+    client: &Mailbox,
+    graph: &Mail,
+    places: &HashMap<String, (i64, Option<String>)>,
+    folder: &SyncedFolder,
+    round: &mut Round,
+    read: &mut FolderRead,
+    whole: bool,
+    cutoff: Option<i64>,
+    live_since: i64,
+) -> Result<()> {
+    let (folder_id, past) = (folder.id, round.asked);
+    let waiting = ctx
+        .db
+        .read(move |conn| repo::ews::unlisted(conn, folder_id, past, None, RECHECKED))
+        .await?;
+    let Some(&(last, _)) = waiting.last() else {
+        round.settled = true;
+        return Ok(());
+    };
+    if !whole {
+        read.more = true;
+        return Ok(());
+    }
+    let all = waiting.len() < RECHECKED;
+    let ids = waiting.into_iter().map(|(_, id)| id).collect::<Vec<_>>();
+    let Asked {
+        ids,
+        changes,
+        items,
+        failed,
+    } = ask_about(graph, config.id, &ids).await;
+    let mut page = MessagePage {
+        page: ItemPage {
+            state: String::new(),
+            last: true,
+            changes,
+        },
+        items,
+        left_out: Vec::new(),
+    };
+    apply_page(
+        ctx,
+        config,
+        client,
+        places,
+        folder,
+        &mut page,
+        Feed::Recheck,
+        cutoff,
+        live_since,
+    )
+    .await?;
+    // One answer is enough, whatever became of each.
+    let (account_id, learned) = (config.id, !ids.is_empty());
+    ctx.db
+        .write(move |conn| {
+            let tx = conn.transaction()?;
+            for id in ids {
+                if let Some(kept) = repo::ews::message(&tx, account_id, &id)? {
+                    repo::ews::set_unlisted(&tx, kept.id, false)?;
+                }
+            }
+            tx.commit()?;
+            Ok(())
+        })
+        .await?;
+    if let Some(error) = failed {
+        return Err(error);
+    }
+    (round.asked, round.settled) = (last, all);
+    read.changed |= learned;
+    read.more = learned && !all;
+    Ok(())
 }
 
 /// A removal in the source delta can arrive before the destination delta.
@@ -1399,28 +1837,29 @@ async fn resolve_graph_moves(
     let here = ctx
         .db
         .read(move |conn| {
-            let mut here = HashSet::new();
+            let mut here = Vec::new();
             for id in removed {
                 if let Some(kept) = repo::ews::message(conn, account_id, &id)?
                     && repo::ews::server_folder(conn, &kept)? == Some(folder_id)
                 {
-                    here.insert(id);
+                    here.push(id);
                 }
             }
             Ok(here)
         })
         .await?;
+    let mut read = graph.read_each(here).await?;
+    // Whether these are gone isn't known.
+    data.page.changes.retain(
+        |change| !matches!(change, ItemChange::Deleted { id } if read.left_out.contains(id)),
+    );
+    data.left_out.append(&mut read.left_out);
     for change in &mut data.page.changes {
         let ItemChange::Deleted { id } = change else {
             continue;
         };
-        if !here.contains(id) {
+        let Some(item) = read.items.remove(id) else {
             continue;
-        }
-        let item = match graph.item(id).await {
-            Ok(item) => item,
-            Err(CoreError::NotFound(_)) => continue,
-            Err(error) => return Err(error),
         };
         let received_ms = item.received_ms;
         data.items.insert(id.clone(), item);
@@ -1448,8 +1887,19 @@ async fn begin_listing(
     Ok(())
 }
 
+/// Where the messages of a page come from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Feed {
+    /// The folder's listing, or its changes since.
+    Changes,
+    /// The newest messages, read while older changes still come.
+    Newest,
+    /// What the server said of single messages.
+    Recheck,
+}
+
 /// Applies a page of changes to `folder`'s mail and keeps the page's state
-/// with them.
+/// with them, if it has one.
 #[allow(clippy::too_many_arguments)]
 async fn apply_page(
     ctx: &SyncCtx,
@@ -1458,9 +1908,9 @@ async fn apply_page(
     places: &HashMap<String, (i64, Option<String>)>,
     folder: &SyncedFolder,
     data: &mut MessagePage,
+    feed: Feed,
     cutoff: Option<i64>,
     live_since: i64,
-    recent_overlay: bool,
 ) -> Result<()> {
     let account_id = config.id;
     let page = &data.page;
@@ -1519,10 +1969,11 @@ async fn apply_page(
             .collect(),
     };
     let changes = page.changes.clone();
+    let left_out = data.left_out.clone();
     let state = page.state.clone();
     let folder = folder.clone();
     let places = places.clone();
-    let live = !folder.listing || recent_overlay;
+    let live = !folder.listing || feed == Feed::Newest;
     let proves = places
         .get(&folder.ews_id)
         .is_some_and(|(_, role)| matches!(role.as_deref(), Some(roles::SENT | roles::INBOX)));
@@ -1577,6 +2028,11 @@ async fn apply_page(
                             if !content_changed(&kept, item)
                                 || repo::actions::has_pending_for_message(&tx, kept.id)?
                             {
+                                // One that moved in is for this folder's
+                                // changes to name too.
+                                let waits = feed == Feed::Newest
+                                    && (kept.folder_id != Some(*target)
+                                        || repo::ews::is_unlisted(&tx, kept.id)?);
                                 let kept_changed = repo::ews::keep_message(
                                     &tx,
                                     &kept,
@@ -1584,6 +2040,9 @@ async fn apply_page(
                                     item.is_read,
                                     item.flagged(),
                                 )?;
+                                if waits {
+                                    repo::ews::set_unlisted(&tx, kept.id, true)?;
+                                }
                                 // Another device sent or declined the read
                                 // receipt.
                                 let answered = item.receipt_answered()
@@ -1634,6 +2093,9 @@ async fn apply_page(
                                 )?;
                                 touched.extend(kept.thread_id);
                             }
+                            if feed == Feed::Newest {
+                                repo::ews::set_unlisted(&tx, original, true)?;
+                            }
                             continue;
                         }
                         let imported = importer.insert(
@@ -1655,6 +2117,9 @@ async fn apply_page(
                             },
                         )?;
                         repo::ews::set_message_id(&tx, imported.message_id, &id)?;
+                        if feed == Feed::Newest {
+                            repo::ews::set_unlisted(&tx, imported.message_id, true)?;
+                        }
                         if let Some(key) = &item.graph_draft_key {
                             tx.execute(
                                 "UPDATE messages SET graph_draft_key = ?2 WHERE id = ?1",
@@ -1732,6 +2197,12 @@ async fn apply_page(
                     }
                 }
             }
+            // Those that are here wait to be asked about.
+            for id in left_out {
+                if let Some(kept) = repo::ews::message(&tx, account_id, &id)? {
+                    repo::ews::set_unlisted(&tx, kept.id, true)?;
+                }
+            }
             // The threads of new mail are recomputed as it's inserted.
             let mut others = Vec::new();
             for thread_id in touched.into_iter().chain(removed.thread_ids) {
@@ -1746,7 +2217,7 @@ async fn apply_page(
                     thread_ids.push(thread_id);
                 }
             }
-            if !recent_overlay {
+            if feed == Feed::Changes {
                 repo::ews::set_item_state(&tx, folder.id, &state)?;
             }
             tx.commit()?;
@@ -1798,7 +2269,7 @@ fn content_changed(kept: &KeptMessage, item: &crate::exchange::mail::Item) -> bo
     if kept.is_draft && kept.graph_draft_key.is_some() {
         return kept.graph_draft_key != item.graph_draft_key;
     }
-    (!kept.edited_here && kept.subject != item.headers().subject)
+    (!kept.edited_here && !kept.own_subject && kept.subject != item.headers().subject)
         || (kept.is_draft && kept.size != item.size)
 }
 

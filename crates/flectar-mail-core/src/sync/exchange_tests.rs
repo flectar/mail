@@ -106,6 +106,7 @@ async fn fixture_answering(answer: Answer, history: MailHistory) -> Fixture {
     let session = Session {
         client: super::Mailbox::open(&ctx, &config).await.unwrap(),
         folders: None,
+        rounds: HashMap::new(),
     };
     let events = ctx.bus.subscribe();
     Fixture {
@@ -1428,7 +1429,7 @@ struct Worker {
 }
 
 impl Worker {
-    fn start(fixture: &Fixture) -> Self {
+    fn start<T>(fixture: &Fixture<T>) -> Self {
         let mut config = fixture.config.clone();
         config.settings.push = false;
         config.settings.check_interval = CheckInterval::Manual;
