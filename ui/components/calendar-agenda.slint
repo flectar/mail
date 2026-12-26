@@ -1,7 +1,7 @@
 import { HorizontalBox, VerticalBox } from "std-widgets.slint";
 import { ListView } from "../scroll-view.slint";
 import { CalendarAgendaRow, CalendarAgendaFilterRow, CalendarEventRow } from "../models.slint";
-import { AppTheme, ControlMetrics, LayoutMetrics, RailMetrics, TabStripMetrics } from "../design-system.slint";
+import { AppTheme, ControlMetrics, LayoutMetrics, MotionSettings, RailMetrics, TabStripMetrics } from "../design-system.slint";
 import { TypeScale } from "../typography.slint";
 import { Button } from "button.slint";
 import { ToolbarIconButton } from "controls.slint";
@@ -147,6 +147,10 @@ export component CalendarAgenda inherits Rectangle {
     out property <string> keyboard-key: "";
     out property <length> scroll-offset: root.scroll-y;
     private property <length> scroll-y: 0px;
+    // The list goes on with a glide from an offset that is only set. One that
+    // is animated ends it.
+    private property <duration> way: 0ms;
+    animate scroll-y { duration: root.way; easing: ease-in-out-sine; }
     private property <length> edge-gutter: 48px;
     // Rows take uniform slots (see below), so the room above and below is
     // whole empty slots too. The list reaches above the agenda's top by what
@@ -161,14 +165,19 @@ export component CalendarAgenda inherits Rectangle {
     background: TabStripMetrics.layered ? TabStripMetrics.content : AppTheme.surface;
     forward-focus: agenda-keyboard;
 
-    public function scroll-to-selection() {
+    // The list doesn't know yet how high its rows are as the agenda opens or
+    // gets those of another month, so they are counted.
+    public function scroll-to-selection(behavior: ScrollBehavior) {
+        let height = (root.top-slots + root.rows.length + root.bottom-slots) * root.slot;
         root.keyboard-key = "";
-        root.scroll-y = -min(max(0px, root.anchor * 1px - root.edge-gutter), max(0px, agenda-list.content-height - agenda-list.visible-height));
+        root.way = behavior == ScrollBehavior.smooth && MotionSettings.movement ? 300ms : 0ms;
+        root.scroll-y = -min(max(0px, root.anchor * 1px - root.edge-gutter), max(0px, height - agenda-list.visible-height));
+        root.way = 0ms;
     }
-    changed selected-date => { root.scroll-to-selection(); }
-    changed period-title => { root.scroll-to-selection(); }
-    changed scroll-request => { root.scroll-to-selection(); }
-    init => { root.scroll-to-selection(); }
+    changed selected-date => { root.scroll-to-selection(ScrollBehavior.instant); }
+    changed period-title => { root.scroll-to-selection(ScrollBehavior.instant); }
+    changed scroll-request => { root.scroll-to-selection(ScrollBehavior.instant); }
+    init => { root.scroll-to-selection(ScrollBehavior.instant); }
 
     public function focus-list() { agenda-keyboard.focus(); }
 

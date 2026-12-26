@@ -1,5 +1,5 @@
 import { HorizontalBox, VerticalBox } from "std-widgets.slint";
-import { ScrollView } from "../scroll-view.slint";
+import { PageScroll } from "back-to-top.slint";
 import { ZoomControls, ZoomApi } from "zoom-controls.slint";
 import { ToolbarIconButton } from "controls.slint";
 import { AppTheme, LayoutMetrics } from "../design-system.slint";
@@ -22,6 +22,8 @@ component PageNavigation inherits HorizontalBox {
 }
 
 export component DocumentPreview inherits Rectangle {
+    // What it shows on, for going back to its top (PageTop).
+    in property <string> shown-on;
     in property <bool> compact: false;
     in property <bool> busy: false;
     in property <image> source;
@@ -107,7 +109,8 @@ export component DocumentPreview inherits Rectangle {
         Rectangle {
             vertical-stretch: 1;
             background: AppTheme.page-bg;
-            canvas := ScrollView {
+            canvas := PageScroll {
+                page: root.shown-on;
                 width: parent.width; height: parent.height;
                 mouse-drag-pan-enabled: true;
                 content-width: max(self.visible-width, root.natural-width * root.zoom * 1px + 2 * root.sheet-gap);
@@ -129,6 +132,8 @@ export component DocumentPreview inherits Rectangle {
 // Plain-text previews share the document card.
 export component TextPreview inherits Rectangle {
     in property <string> text;
+    // What it shows on, for going back to its top (PageTop).
+    in property <string> shown-on;
     in property <bool> compact: false;
     private property <length> inset: root.compact ? 12px : 16px;
     min-width: 0px; min-height: 0px;
@@ -138,7 +143,8 @@ export component TextPreview inherits Rectangle {
     border-width: LayoutMetrics.divider-width;
     border-color: AppTheme.border-subtle;
     clip: true;
-    scroll := ScrollView {
+    scroll := PageScroll {
+        page: root.shown-on;
         x: LayoutMetrics.divider-width; y: LayoutMetrics.divider-width;
         width: parent.width - 2 * LayoutMetrics.divider-width; height: parent.height - 2 * LayoutMetrics.divider-width;
         content-width: self.visible-width;

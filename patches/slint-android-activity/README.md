@@ -54,14 +54,32 @@ screen once their line had scrolled away. The cursor's showed in an empty field
 too, came back with every swipe over the text, stayed until the next letter and
 did nothing when it was tapped.
 
+A word that is held in Android's own text fields is selected while the finger
+still rests, and that can be felt. In a field without the focus Slint selected
+it only as the finger lifted, and nothing was felt in any field.
+
+A finger on a handle covers the letters it goes past. Android's own text fields
+show them above it, which Slint doesn't.
+
+In a search the Return key of the keyboard was the same as in any other text
+input. A keyboard can send a sign to an input for numbers. Slint then refused
+the digits as well, as they came together.
+
+Slint tells the core when a finger did something, but not when a mouse did.
+
+The menu at a text copies and pastes its letters alone, also where the
+application keeps their formatting. Copying more than about 1 MB of text ended
+the application, as Android passes no more than that.
+
 ## Sources and adaptation
 
 `crates/i-slint-backend-android-activity` is the published 1.19.1 archive,
-revision `5d235f5fbf237c74d18c1c6af4dd1821fe46acd0`, plus twelve local patches
-and three adapted backports. `0001-back-as-close-request.patch` sends a Back that no
-element takes to the app as a close request, whether it comes as
-`KEYCODE_BACK` or through `OnBackInvokedCallback`, and the activity finishes
-only when the app lets the window close.
+revision `5d235f5fbf237c74d18c1c6af4dd1821fe46acd0`, plus the patches below.
+`0004`, `0005` and `0011` are adapted backports, the others are ours.
+`0001-back-as-close-request.patch` sends a Back that no element takes to the app
+as a close request, whether it comes as `KEYCODE_BACK` or through
+`OnBackInvokedCallback`, and the activity finishes only when the app lets the
+window close.
 
 Android 16 turns `OnBackInvokedCallback` on for apps that target it. It then
 gives a Back key to the callback when it's released, and hands both halves of
@@ -230,6 +248,38 @@ the right, and both handles hung under the word that was marked, one over the
 other where it is short. As in Android, a handle goes by the letter at its end
 of the selection and doesn't turn under a finger.
 
+`0016-a-held-word-without-the-focus.patch` goes by the text input that is
+pressed when none with the focus is. The input still gets the focus and the
+keyboard as the finger lifts, as in Android, where the handles and the menu show
+as well. It needs the core's `0032-what-a-finger-holds.patch`.
+
+`0017-magnify-the-letters-at-a-handle.patch` shows the letters at a dragged
+handle in Android's own
+[Magnifier](https://developer.android.com/reference/android/widget/Magnifier),
+which there is since Android 9. As in Android's text fields it follows the
+finger along the middle of the line, stops at the line's ends and leaves out
+letters that are too large for it. A long press that opens the text menu can be
+felt, and so can each letter a handle goes past on the few phones whose own text
+fields do that (`config_enableHapticTextHandle`).
+
+`0018-search-key-and-numbers.patch` asks the keyboard for its Search key
+([`IME_ACTION_SEARCH`](https://developer.android.com/reference/android/view/inputmethod/EditorInfo#IME_ACTION_SEARCH))
+in a text input for searches. It arrives as Return, as before. In one for
+numbers it leaves out what isn't a digit and has the keyboard go on from there,
+as Android's own fields do
+([`NumberKeyListener`](https://android.googlesource.com/platform/frameworks/base/+/refs/heads/main/core/java/android/text/method/NumberKeyListener.java)).
+
+`0019-when-a-mouse-clicked.patch` tells that too, for the core's
+`0034-when-a-press-was-made.patch`.
+
+`0020-copy-and-paste-with-formatting.patch` leaves Cut, Copy and Paste to an
+application that keeps the formatting of what is pasted (the core's
+`0038-text-input-on-ios.patch`), by pressing its keys for them. The menu then
+also has Android's own Paste as plain text, whenever the clipboard has
+formatting, as in Android's text fields
+([`TextView`](https://android.googlesource.com/platform/frameworks/base/+/refs/heads/main/core/java/android/widget/TextView.java)).
+Text that is too large to copy only leaves the clipboard as it was, as there.
+
 ## Verification and removal
 
 ```sh
@@ -269,10 +319,17 @@ first and a long press goes by the text that was pressed,
 `0014-handles-at-the-text-that-shows.patch` together with the core's
 `0030-a-text-the-application-draws.patch`. Drop
 `0015-handles-beside-right-to-left-text.patch` when one turns the handles for
-such text. When no patch is left, because Flectar Mail also takes Back as a key
-itself, remove the vendored crate, this directory, the manifest patch, the root
-workspace exclusion, the `.gitignore` and `.gitattributes` entries, the
-verifier, its CI step, and its paragraph in `THIRD_PARTY_NOTICES.md`. Then
-update the Android lockfile. The `android:enableOnBackInvokedCallback` attribute
-in `AndroidManifest.xml` stays until a Slint release takes one Back press once
-on Android 16.
+such text, `0016-a-held-word-without-the-focus.patch` when one selects a held
+word before the finger lifts, `0017-magnify-the-letters-at-a-handle.patch` when
+one shows a magnifier, `0018-search-key-and-numbers.patch` when one asks for
+that key and leaves out what isn't a digit, `0019-when-a-mouse-clicked.patch`
+when one tells when a mouse was pressed, and
+`0020-copy-and-paste-with-formatting.patch` when one leaves these three to the
+application and copes with a text that is too large. When no patch is left,
+because Flectar Mail also takes Back as a key itself, remove
+the vendored crate, this directory, the manifest patch, the root workspace
+exclusion, the `.gitignore` and `.gitattributes` entries, the verifier, its CI
+step, and its paragraph in `THIRD_PARTY_NOTICES.md`. Then update the Android
+lockfile. The `android:enableOnBackInvokedCallback` attribute in
+`AndroidManifest.xml` stays until a Slint release takes one Back press once on
+Android 16.

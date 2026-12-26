@@ -1,0 +1,185 @@
+diff --git a/crates/i-slint-backend-android-activity/java/SlintAndroidJavaHelper.java b/crates/i-slint-backend-android-activity/java/SlintAndroidJavaHelper.java
+index b166cfdcb..4a8d99409 100644
+--- a/crates/i-slint-backend-android-activity/java/SlintAndroidJavaHelper.java
++++ b/crates/i-slint-backend-android-activity/java/SlintAndroidJavaHelper.java
+@@ -8,6 +8,7 @@ package dev.slint.android;
+ import android.animation.ValueAnimator;
+ import android.app.Activity;
+ import android.content.ClipData;
++import android.content.ClipDescription;
+ import android.content.ClipboardManager;
+ import android.content.Context;
+ import android.content.res.Configuration;
+@@ -242,6 +243,7 @@ class InputHandle extends ImageView {
+ class SlintInputView extends View {
+     private int mInputType = EditorInfo.TYPE_CLASS_TEXT;
+     private int mImeAction = EditorInfo.IME_ACTION_UNSPECIFIED;
++    private boolean mKeepsFormatting = false;
+     private SlintEditable mEditable;
+     private SlintInputConnection mInputConnection;
+     private EditState mLastKnownSlintState;
+@@ -276,6 +278,7 @@ class SlintInputView extends View {
+     private static final int MENU_COPY = 1;
+     private static final int MENU_PASTE = 2;
+     private static final int MENU_SELECT_ALL = 3;
++    private static final int MENU_PASTE_AS_PLAIN_TEXT = 4;
+ 
+     static final class EditState {
+         final String text;
+@@ -599,6 +602,8 @@ class SlintInputView extends View {
+                 action = MENU_PASTE;
+             } else if (id == android.R.id.selectAll) {
+                 action = MENU_SELECT_ALL;
++            } else if (id == android.R.id.pasteAsPlainText) {
++                action = MENU_PASTE_AS_PLAIN_TEXT;
+             } else {
+                 return false;
+             }
+@@ -715,6 +720,10 @@ class SlintInputView extends View {
+         mImeAction = imeAction;
+     }
+ 
++    void setKeepsFormatting(boolean keepsFormatting) {
++        mKeepsFormatting = keepsFormatting;
++    }
++
+     public void setTextInputEditingState(EditState state) {
+         if (mEditable.getComposingStart() >= 0 && !mEditable.toString().equals(state.text)) {
+             // Input methods don't expect the editor to change the composition, and only reset their
+@@ -955,6 +964,7 @@ class SlintInputView extends View {
+                 menu.add(Menu.FIRST, MENU_SELECT_ALL, 3, android.R.string.selectAll)
+                         .setAlphabeticShortcut('a')
+                         .setIcon(a.getDrawable(3));
++                menu.add(Menu.FIRST, MENU_PASTE_AS_PLAIN_TEXT, 4, android.R.string.paste_as_plain_text);
+ 
+                 a.recycle();
+ 
+@@ -976,6 +986,7 @@ class SlintInputView extends View {
+                 menu.findItem(MENU_COPY).setVisible(hasSelection && !password);
+                 menu.findItem(MENU_PASTE).setVisible(editable && clipboard.hasPrimaryClip());
+                 menu.findItem(MENU_SELECT_ALL).setVisible(start > 0 || end < mEditable.length());
++                menu.findItem(MENU_PASTE_AS_PLAIN_TEXT).setVisible(editable && canPasteAsPlainText());
+                 return true;
+             }
+ 
+@@ -1005,6 +1016,19 @@ class SlintInputView extends View {
+         mCurrentActionMode = startActionMode(action, ActionMode.TYPE_FLOATING);
+     }
+ 
++    // As TextView.canPasteAsPlainText, for a text that keeps the formatting of what is pasted.
++    boolean canPasteAsPlainText() {
++        ClipDescription clip = mKeepsFormatting
++                ? getContext().getSystemService(ClipboardManager.class).getPrimaryClipDescription()
++                : null;
++        if (clip == null) {
++            return false;
++        }
++        return clip.hasMimeType(ClipDescription.MIMETYPE_TEXT_HTML)
++                || (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && clip.isStyledText()
++                        && clip.hasMimeType(ClipDescription.MIMETYPE_TEXT_PLAIN));
++    }
++
+     void deferActionMenu(boolean deferred) {
+         mActionMenuDeferred = deferred;
+         if (deferred) {
+@@ -1260,12 +1284,13 @@ public class SlintAndroidJavaHelper {
+ 
+     public void set_imm_data(String text, int cursorPosition, int anchorPosition, int preeditStart, int preeditEnd,
+             int curX, int curY, int anchorX, int anchorY, int cursorHeight, int inputType, boolean search,
+-            boolean showCursorHandles, boolean newClient, boolean updateEditingState) {
++            boolean keepsFormatting, boolean showCursorHandles, boolean newClient, boolean updateEditingState) {
+         mActivity.runOnUiThread(() -> {
+             if (newClient) {
+                 mInputView.setTextInputClient(inputType);
+                 mInputView.setImeAction(search ? EditorInfo.IME_ACTION_SEARCH : EditorInfo.IME_ACTION_UNSPECIFIED);
+             }
++            mInputView.setKeepsFormatting(keepsFormatting);
+             if (updateEditingState) {
+                 // Android's selection start is the anchor, and its end is the cursor.
+                 mInputView.setTextInputEditingState(
+@@ -1407,7 +1432,14 @@ public class SlintAndroidJavaHelper {
+     }
+ 
+     public void set_clipboard(String text) {
+-        mActivity.runOnUiThread(() -> mActivity.getSystemService(ClipboardManager.class)
+-                .setPrimaryClip(ClipData.newPlainText(null, text)));
++        mActivity.runOnUiThread(() -> {
++            try {
++                mActivity.getSystemService(ClipboardManager.class)
++                        .setPrimaryClip(ClipData.newPlainText(null, text));
++            } catch (RuntimeException e) {
++                // It is more than Android passes between apps.
++                Log.w("slint", "Failed to copy to the clipboard", e);
++            }
++        });
+     }
+ }
+diff --git a/crates/i-slint-backend-android-activity/javahelper.rs b/crates/i-slint-backend-android-activity/javahelper.rs
+index 5b571e692..1c22ef126 100644
+--- a/crates/i-slint-backend-android-activity/javahelper.rs
++++ b/crates/i-slint-backend-android-activity/javahelper.rs
+@@ -118,6 +118,7 @@ bind_java_type! {
+                 cursor_height: jint,
+                 input_type: jint,
+                 search: jboolean,
++                keeps_formatting: jboolean,
+                 show_cursor_handles: jboolean,
+                 new_client: jboolean,
+                 update_editing_state: jboolean
+@@ -627,6 +628,7 @@ impl JavaHelper {
+                 cursor_height,
+                 input_type,
+                 data.input_type == InputType::Search,
++                data.pastes_formatting,
+                 show_cursor_handles,
+                 new_client,
+                 update_editing_state,
+@@ -917,18 +919,25 @@ fn callback_popup_menu_action<'local>(
+ ) -> Result<(), jni::errors::Error> {
+     i_slint_core::api::invoke_from_event_loop(move || {
+         if let Some(adaptor) = CURRENT_WINDOW.with_borrow(|x| x.upgrade()) {
+-            if let Some(focus_item) = i_slint_core::window::WindowInner::from_pub(&adaptor.window)
++            // The application may move the focus as it takes the change.
++            let focus_item = i_slint_core::window::WindowInner::from_pub(&adaptor.window)
+                 .focus_item
+                 .borrow()
+-                .upgrade()
+-            {
++                .upgrade();
++            if let Some(focus_item) = focus_item {
+                 if let Some(text_input) = focus_item.downcast::<i_slint_core::items::TextInput>() {
+                     let text_input = text_input.as_pin_ref();
++                    let keeps_formatting = text_input.pastes_formatting();
+                     let adaptor = adaptor.clone() as Rc<dyn WindowAdapter>;
+                     match id {
++                        // The application's own keys for these copy and paste the formatting too.
++                        0 if keeps_formatting => press_with_control(&adaptor, "x", false),
++                        1 if keeps_formatting => press_with_control(&adaptor, "c", false),
++                        2 if keeps_formatting => press_with_control(&adaptor, "v", false),
++                        4 if keeps_formatting => press_with_control(&adaptor, "v", true),
+                         0 if !text_input.read_only() => text_input.cut(&adaptor, &focus_item),
+                         1 => text_input.copy(&adaptor),
+-                        2 if !text_input.read_only() => text_input.paste(&adaptor, &focus_item),
++                        2 | 4 if !text_input.read_only() => text_input.paste(&adaptor, &focus_item),
+                         3 => text_input.select_all(&adaptor, &focus_item),
+                         _ => (),
+                     }
+@@ -940,6 +949,18 @@ fn callback_popup_menu_action<'local>(
+     Ok(())
+ }
+ 
++fn press_with_control(adaptor: &Rc<dyn WindowAdapter>, letter: &str, shift: bool) {
++    let modifiers = [Some(Key::Control), shift.then_some(Key::Shift)].into_iter().flatten();
++    let keys: Vec<SharedString> =
++        modifiers.map(SharedString::from).chain([letter.into()]).collect();
++    for text in &keys {
++        adaptor.window().dispatch_event(WindowEvent::KeyPressed { text: text.clone() });
++    }
++    for text in keys.into_iter().rev() {
++        adaptor.window().dispatch_event(WindowEvent::KeyReleased { text });
++    }
++}
++
+ fn callback_on_back_invoked<'local>(
+     _env: &mut Env<'local>,
+     _class: JClass<'local>,
