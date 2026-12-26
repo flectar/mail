@@ -1577,10 +1577,12 @@ pub struct Core {
     /// re-sort never classify the same 'pending' threads twice.
     ai_router_lock: Arc<tokio::sync::Mutex<()>>,
     /// Held while an account's mail worker is stopped or started, so its
-    /// body claims are released only while no worker of it runs.
+    /// body claims are released only while no worker of it runs. Its calendar
+    /// and contacts tasks start under it too (see [`Core::may_run_worker`]).
     worker_swap_lock: Arc<tokio::sync::Mutex<()>>,
-    /// The account whose removal runs now, which gets no mail worker. The
-    /// removal holds `file_work_lock`, so there is one at most.
+    /// The account whose removal runs now, which gets no mail worker and no
+    /// calendar or contacts task. The removal holds `file_work_lock`, so
+    /// there is one at most.
     removing_account: Arc<std::sync::Mutex<Option<i64>>>,
     /// Wakes the loop that copies and moves mail to other accounts.
     transfers: Arc<tokio::sync::Notify>,
@@ -2324,8 +2326,9 @@ impl Core {
 
     /// Whether the account exists and isn't being removed, for a start that
     /// holds `worker_swap_lock`. A removal marks the account before it stops
-    /// the worker under that lock, so either the start sees the mark or the
-    /// removal stops the worker it started.
+    /// the worker under that lock, and the calendar and contacts tasks after
+    /// it, so either the start sees the mark or the removal stops what it
+    /// started.
     async fn may_run_worker(&self, account_id: i64) -> bool {
         if *lock_removing(&self.removing_account) == Some(account_id) {
             return false;
@@ -2341,6 +2344,16 @@ impl Core {
                 tracing::warn!(account_id, %error, "could not check a worker's account");
                 true
             }
+        }
+    }
+
+    /// An error when the account has gone, or is going, since a calendar
+    /// was looked up for it. The calendar store wouldn't refuse it: it
+    /// doesn't know the accounts.
+    async fn still_there(&self, account_id: i64) -> Result<()> {
+        match self.may_run_worker(account_id).await {
+            true => Ok(()),
+            false => Err(CoreError::NotFound("account".into())),
         }
     }
 
@@ -2538,14 +2551,23 @@ impl Core {
         self.nudge_cal(None).await;
     }
 
+    /// Starts the account's calendar task, unless the account is gone or
+    /// being removed.
     async fn spawn_cal_task(&self, account_id: i64) {
-        self.cal_tasks.start(account_id).await;
+        let _swap = self.worker_swap_lock.lock().await;
+        if self.may_run_worker(account_id).await {
+            self.cal_tasks.start(account_id).await;
+        }
     }
 
     /// Keep the account's calendar task running exactly while one of its
-    /// connections syncs.
+    /// connections syncs. The removal of an account stops the task itself,
+    /// and a calendar connected meanwhile starts none.
     async fn refresh_cal_task(&self, account_id: i64) {
-        self.cal_tasks.refresh(account_id).await;
+        let _swap = self.worker_swap_lock.lock().await;
+        if self.may_run_worker(account_id).await {
+            self.cal_tasks.refresh(account_id).await;
+        }
     }
 
     /// Move CalDAV passwords saved before an account could sync several
@@ -2623,7 +2645,13 @@ impl Core {
         Ok(())
     }
 
+    /// Starts the account's contacts task, unless the account is gone or
+    /// being removed.
     async fn spawn_card_task(&self, account_id: i64) {
+        let _swap = self.worker_swap_lock.lock().await;
+        if !self.may_run_worker(account_id).await {
+            return;
+        }
         let handle = carddav::task::spawn(
             self.db.clone(),
             self.bus.clone(),
@@ -4985,6 +5013,8 @@ impl Core {
         outcome: oauth::flow::OAuthOutcome,
     ) -> Result<()> {
         let account_id = account.id;
+        // A sign-in in the browser can take minutes.
+        self.still_there(account_id).await?;
         let respelled = sign_in_respells(account.provider, &account.email, &outcome.email)?;
         // Add Outlook can also return the address of an existing shared
         // mailbox. Only its owner has credentials, even when Microsoft lets
@@ -14204,6 +14234,7 @@ impl Core {
             ));
         }
 
+        self.still_there(account_id).await?;
         let mut connection = repo::caldav::ConnectionConfig {
             id: editing.unwrap_or_default(),
             account_id,
@@ -14345,6 +14376,7 @@ impl Core {
             return Err(CoreError::CalDav("no Google calendars found".into()));
         }
 
+        self.still_there(account_id).await?;
         let out = self
             .calendar_db
             .write(move |conn| {
@@ -14573,6 +14605,7 @@ impl Core {
             return Err(CoreError::CalDav("no calendars found".into()));
         }
 
+        self.still_there(account_id).await?;
         let out = self
             .calendar_db
             .write(move |conn| {
@@ -21067,6 +21100,49 @@ mod replaced_worker_tests {
         assert!(core.handles.read().await.is_empty());
     }
 
+    /// A calendar of account 1 that syncs, as one connected leaves it.
+    async fn connected_calendar(core: &Core) {
+        core.calendar_db
+            .write(|conn| {
+                conn.execute(
+                    "INSERT INTO calendar_connections (account_id, kind, base_url)
+                     VALUES (1, 'generic', 'https://calendar.invalid/')",
+                    [],
+                )?;
+                Ok(())
+            })
+            .await
+            .unwrap();
+    }
+
+    /// Connecting a calendar looks for its server first, and the account can
+    /// go meanwhile.
+    #[tokio::test]
+    async fn no_calendar_task_starts_for_a_calendar_connected_too_late() {
+        let (_tmp, core, _, _) = core_with_message().await;
+        core.remove_account(1).await.unwrap();
+        connected_calendar(&core).await;
+        core.refresh_cal_task(1).await;
+        assert!(core.cal_tasks.is_empty().await);
+    }
+
+    /// The start lists the accounts whose calendars and contacts sync the
+    /// same way.
+    #[tokio::test]
+    async fn no_calendar_or_contacts_task_starts_for_a_removed_account() {
+        let (_tmp, core, _, _) = core_with_message().await;
+        core.spawn_cal_task(1).await;
+        core.spawn_card_task(1).await;
+        assert!(core.cal_tasks.is_running(1).await);
+        assert!(core.card_handles.read().await.contains_key(&1));
+
+        core.remove_account(1).await.unwrap();
+        core.spawn_cal_task(1).await;
+        core.spawn_card_task(1).await;
+        assert!(core.cal_tasks.is_empty().await);
+        assert!(core.card_handles.read().await.is_empty());
+    }
+
     #[tokio::test]
     async fn removing_an_account_stops_a_worker_that_was_starting() {
         let (_tmp, core, _, _) = core_with_message().await;
@@ -21097,11 +21173,15 @@ mod replaced_worker_tests {
     async fn a_start_that_waited_sees_a_removal_that_began_meanwhile() {
         let (_tmp, core, _, _) = core_with_message().await;
         let config = config(&core).await;
+        connected_calendar(&core).await;
         let swap = core.worker_swap_lock.lock().await;
-        let mut starts: [futures::future::BoxFuture<'_, ()>; 3] = [
+        let mut starts: [futures::future::BoxFuture<'_, ()>; 6] = [
             Box::pin(core.spawn_actor(config.clone())),
             Box::pin(core.spawn_actor_unless_running(config)),
             Box::pin(core.spawn_local_actor(1)),
+            Box::pin(core.spawn_cal_task(1)),
+            Box::pin(core.refresh_cal_task(1)),
+            Box::pin(core.spawn_card_task(1)),
         ];
         // Each runs until it has to wait, which is for the lock.
         for start in &mut starts {
@@ -21113,6 +21193,8 @@ mod replaced_worker_tests {
             start.await;
         }
         assert!(core.handles.read().await.is_empty());
+        assert!(core.cal_tasks.is_empty().await);
+        assert!(core.card_handles.read().await.is_empty());
     }
 
     /// A keyring that, asked to delete an account's secrets, waits and then
@@ -26806,6 +26888,53 @@ mod calendar_connection_tests {
         core.classify_pending(50).await.unwrap();
         let queued = core.db.read(|conn| Ok(db::testutil::queued(conn))).await;
         assert_eq!(queued.unwrap(), kinds.map(|kind| (kind.to_owned(), true)));
+    }
+
+    /// The account's removal begins while its server is looked for.
+    #[tokio::test]
+    async fn no_calendar_is_connected_to_an_account_that_goes_meanwhile() {
+        let (server, dav) = dav_server(&[("/work/", "Work", "me:password")]).await;
+        let temp = tempfile::tempdir().unwrap();
+        let core = start_test_core(&Paths::for_tests(temp.path())).await;
+        let _removing = RemovingAccount::mark(&core.removing_account, 1);
+        let refused = core
+            .connect_caldav(caldav(None, &format!("{server}/work/"), Some("password")))
+            .await;
+        assert!(matches!(refused, Err(CoreError::NotFound(_))));
+        assert!(!dav.requests.lock().unwrap().is_empty(), "it was found");
+        let connections = core
+            .calendar_db
+            .read(|conn| repo::caldav::account_connections(conn, 1))
+            .await
+            .unwrap();
+        assert!(connections.is_empty());
+    }
+
+    /// The account's removal begins while the browser has the sign-in.
+    #[tokio::test]
+    async fn no_sign_in_is_kept_for_an_account_that_goes_meanwhile() {
+        let temp = tempfile::tempdir().unwrap();
+        let core = start_test_core(&Paths::for_tests(temp.path())).await;
+        let account = core.list_accounts().await.unwrap().remove(0);
+        let outcome = oauth::flow::OAuthOutcome {
+            email: account.email.clone(),
+            display_name: None,
+            avatar_url: None,
+            microsoft_tenant: None,
+            access_token: "unused-token".into(),
+            expires_in: Some(3600),
+            refresh_token: Some("unused-refresh".into()),
+            client_id: "oauth-client".into(),
+            client_secret: None,
+        };
+        let _removing = RemovingAccount::mark(&core.removing_account, account.id);
+        let refused = core.store_sign_in(&account, outcome).await;
+        assert!(matches!(refused, Err(CoreError::NotFound(_))));
+        assert!(
+            credentials::load_async(core.credentials.clone(), account.id, Slot::OAuthBundle)
+                .await
+                .is_err()
+        );
     }
 
     #[tokio::test]
