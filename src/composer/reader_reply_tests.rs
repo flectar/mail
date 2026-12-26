@@ -3,7 +3,9 @@
 use super::tests::{find_item, labelled, press, press_key, settle, signature};
 use super::*;
 use crate::mail_window_tests::Event;
-use crate::reader_window_tests::{self as windows, Inbox, inbox_with_events, list, show_in_main};
+use crate::reader_window_tests::{
+    self as windows, Inbox, inbox_with_events, list_conversation, show_in_main,
+};
 use crate::{QuickReply, ReaderWindows, reader_window};
 use flectar_mail_core::models::MessageFormat;
 use i_slint_core::{
@@ -38,6 +40,14 @@ fn reading() -> Reading {
         .block_on(inbox.core.file_core().list_accounts())
         .unwrap();
     inbox.state.borrow_mut().connected_accounts = accounts;
+    // The window shows mail once it has an account.
+    inbox
+        .app
+        .set_connected_accounts(ModelRc::new(VecModel::from(vec![crate::AccountRow {
+            id: 1,
+            email: "fixture@example.test".into(),
+            ..Default::default()
+        }])));
     inbox.app.set_compose_account_id(1);
     let handle = inbox.runtime.handle();
     crate::undo::install(
@@ -68,12 +78,7 @@ fn reading() -> Reading {
 impl Reading {
     /// Opens message `id`, which is alone in its conversation, in the main window.
     fn show(&self, id: i64) {
-        list(&self.inbox, Scope::UNIFIED_INBOX);
-        let row = {
-            let state = self.inbox.state.borrow();
-            let mut rows = state.messages.iter();
-            rows.find(|row| row.thread_id == Some(id)).cloned().unwrap()
-        };
+        let row = list_conversation(&self.inbox, Scope::UNIFIED_INBOX, id);
         show_in_main(&self.inbox, &row, id);
         self.turn();
     }
@@ -258,6 +263,11 @@ fn a_reply_under_a_message_is_a_draft_once_the_message_is_left() {
 #[test]
 fn a_reply_whose_text_is_deleted_leaves_no_draft() {
     let reading = reading();
+    // Only some accounts' servers get a message while it is written.
+    windows::write(
+        &reading.inbox,
+        "UPDATE accounts SET mail_protocol = 'jmap' WHERE id = 1",
+    );
     reading.type_in("Yes");
     let session = reading.session();
     // It went to the account's server meanwhile, as it does now and then.

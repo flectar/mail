@@ -748,11 +748,17 @@ fn schedule(inbox: &Inbox, draft: i64, days: i64) -> i64 {
 /// Shows `scope` in the main window's list, and returns the row of
 /// conversation 1.
 pub(crate) fn list(inbox: &Inbox, scope: Scope) -> MailMessage {
+    list_conversation(inbox, scope, 1)
+}
+
+/// Shows `scope` in the main window's list, and returns the row of
+/// conversation `id`.
+pub(crate) fn list_conversation(inbox: &Inbox, scope: Scope, id: i64) -> MailMessage {
     inbox.state.borrow_mut().scope = scope;
     mail_work::refresh(&inbox.app, &inbox.state, inbox.runtime.handle(), false, &[]).unwrap();
     settle(&inbox.app, &inbox.runtime, &inbox.state);
     let state = inbox.state.borrow();
-    let row = state.messages.iter().find(|row| row.thread_id == Some(1));
+    let row = state.messages.iter().find(|row| row.thread_id == Some(id));
     row.cloned().expect("the conversation is listed")
 }
 
