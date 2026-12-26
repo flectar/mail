@@ -1,0 +1,60 @@
+name: Menus on an iPhone
+# Temporary, on a throwaway branch: shows how UIKit draws turned symbols in a menu. It needs no secret.
+on:
+  push:
+    branches: [tmp/probe-menus]
+permissions:
+  contents: read
+jobs:
+  ask:
+    name: Menus on ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-26, macos-15]
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+      - name: Show the menus
+        run: |
+          set -eu
+          mkdir -p out Probe.app
+          mkdir -p mac && cp probe/mac.swift mac/main.swift && (cd mac && swiftc -O main.swift -o probe && ./probe | tee ../out/mac.txt)
+          cp probe/app.swift main.swift
+          swiftc -module-name Probe -o Probe.app/Probe -sdk "$(xcrun --sdk iphonesimulator --show-sdk-path)" -target arm64-apple-ios17.4-simulator main.swift
+          cat > Probe.app/Info.plist <<'P'
+          <?xml version="1.0" encoding="UTF-8"?>
+          <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+          <plist version="1.0"><dict>
+            <key>CFBundleIdentifier</key><string>org.example.probe</string>
+            <key>CFBundleExecutable</key><string>Probe</string>
+            <key>CFBundleName</key><string>Probe</string>
+            <key>CFBundlePackageType</key><string>APPL</string>
+            <key>CFBundleShortVersionString</key><string>1</string>
+            <key>CFBundleVersion</key><string>1</string>
+            <key>MinimumOSVersion</key><string>17.4</string>
+            <key>UIDeviceFamily</key><array><integer>1</integer></array>
+            <key>UILaunchScreen</key><dict/>
+            <key>UIApplicationSceneManifest</key><dict><key>UIApplicationSupportsMultipleScenes</key><false/></dict>
+          </dict></plist>
+          P
+          codesign -s - --force Probe.app
+          id=$(xcrun simctl list devices available -j | python3 -c 'import json,sys; d=json.load(sys.stdin)["devices"]; print([x["udid"] for k in sorted(d) if "iOS" in k for x in d[k] if "iPhone" in x["name"]][-1])')
+          xcrun simctl boot "$id"; xcrun simctl bootstatus "$id" -b > /dev/null
+          xcrun simctl install "$id" Probe.app
+          for way in ltr rtl; do for kind in rows palettes; do
+            xcrun simctl terminate "$id" org.example.probe 2>/dev/null || true
+            (xcrun simctl launch --console-pty "$id" org.example.probe $way $kind > "out/$way-$kind.txt" 2>&1 &)
+            sleep 12
+            xcrun simctl io "$id" screenshot "out/$way-$kind.png"
+          done; done
+          grep -h PROBE out/ltr-rows.txt | head -80
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: always()
+        with:
+          name: menus-${{ matrix.os }}
+          path: out
+          retention-days: 4
