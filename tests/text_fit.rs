@@ -853,6 +853,7 @@ fn reset(app: &AppWindow) {
     reply.set_offered(false);
     reply.set_continues(false);
     reply.set_ready(false);
+    reply.set_written(Default::default());
     reply.set_recipients(0);
     reply.set_to(Default::default());
     reply.set_from(Default::default());
@@ -1226,6 +1227,8 @@ fn states() -> Vec<State> {
                 reply.set_recipients(1);
                 reply.set_to("Maya Chen, Ben Ortiz".into());
                 reply.set_from("alex.morgan@example.com".into());
+                // Large text leaves an empty field no room in the narrow window.
+                reply.set_written("Thanks, see you on Friday.".into());
             })
         },
         State {
@@ -1234,6 +1237,8 @@ fn states() -> Vec<State> {
                 let reply = app.global::<QuickReply>();
                 reply.set_offered(true);
                 reply.set_continues(true);
+                // It keeps the field in the narrow window.
+                reply.set_written("Thanks, see you on Friday.".into());
                 reply.set_draft("Thanks, see you on Friday.".into());
             })
         },

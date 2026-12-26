@@ -1250,10 +1250,11 @@ export component MailReadingPane inherits FocusScope {
     // the entry has its plain name then. The composer's To names the address.
     private property <string> reply-list-title: reply-list-probe.preferred-width <= root.reply-list-width
         ? reply-list-probe.text : @tr("Reply to list");
-    // Under a message with little room the toolbar's Reply is enough. Copied on
-    // change, so that the reply doesn't feed back into the height.
+    // Under a message with little room for the size of the text the toolbar's
+    // Reply is enough. Copied on change, so that the reply doesn't feed back
+    // into the height.
     private property <bool> room-for-reply;
-    private property <bool> room-for-reply-now: root.height >= root.heading-height + 460px;
+    private property <bool> room-for-reply-now: root.height >= root.heading-height + max(460px, 29.5 * TypeScale.body);
     changed room-for-reply-now => { root.room-for-reply = self.room-for-reply-now; }
     private property <bool> quick-reply: QuickReply.offered && !root.compact && root.has_selected && !root.selected_is_draft
         && LocalMailUi.can-send && (root.room-for-reply || QuickReply.written != "");
