@@ -949,10 +949,11 @@ async fn sent_beside_another_apps_text(
 
 /// The scheduled message goes out as it is here, and the other app's text
 /// stays a draft.
-async fn goes_out_beside_another_apps_text(payload: Value) {
+#[tokio::test]
+async fn a_scheduled_send_goes_out_beside_another_apps_text() {
     for synced in [true, false] {
         let (_dir, ctx, config, mock, draft, send) =
-            sent_beside_another_apps_text(payload.clone(), synced).await;
+            sent_beside_another_apps_text(json!({"scheduled": true}), synced).await;
         assert_eq!(action(&ctx, send).await.0, "done", "synced: {synced}");
         assert_eq!(submitted(&mock), ["E-uploaded-1"], "synced: {synced}");
         assert_eq!(there(&mock), ["E-uploaded-1", "E2"], "synced: {synced}");
@@ -964,15 +965,118 @@ async fn goes_out_beside_another_apps_text(payload: Value) {
     }
 }
 
-#[tokio::test]
-async fn a_scheduled_send_goes_out_beside_another_apps_text() {
-    goes_out_beside_another_apps_text(json!({"scheduled": true})).await;
+/// The send that checks first ended with nothing sent, and the draft is one of
+/// its own that can be sent.
+async fn ended_and_can_be_sent(
+    (ctx, config, mock): (&SyncCtx, &AccountConfig, &Mock),
+    (draft, send): (i64, i64),
+    left: &[&str],
+) {
+    let (state, _, payload) = action(ctx, send).await;
+    assert_eq!(state, "failed", "{left:?}");
+    assert_ne!(payload["uncertain"], json!(true), "{left:?}");
+    let said = ctx.db.read(move |conn| {
+        let sql = "SELECT last_error FROM pending_actions WHERE id = ?1";
+        Ok(conn.query_row(sql, [send], |row| row.get::<_, String>(0))?)
+    });
+    assert_eq!(said.await.unwrap(), crate::error::CHANGED_ELSEWHERE);
+    assert!(submitted(mock).is_empty(), "{left:?}");
+    assert_eq!(there(mock), left);
+    assert!(is_draft(ctx, draft).await, "{left:?}");
+
+    let again = send_of(ctx, draft, json!({})).await;
+    run_due(ctx, config, mock).await;
+    assert_eq!(action(ctx, again).await.0, "done", "{left:?}");
+    assert_eq!(submitted(mock), ["E-uploaded-1"], "{left:?}");
+    assert_eq!(there(mock), [&["E-uploaded-1"][..], left].concat());
 }
 
-/// The same when another of the user's devices could have sent it.
+/// The other version can be what the user wrote on another device, after
+/// taking the schedule back there. So nothing goes out.
 #[tokio::test]
-async fn a_send_that_checks_first_goes_out_beside_another_apps_text() {
-    goes_out_beside_another_apps_text(json!({"scheduled": true, "checkFirst": true})).await;
+async fn a_send_that_checks_first_ends_at_another_version() {
+    for synced in [true, false] {
+        let payload = json!({"scheduled": true, "checkFirst": true});
+        let (_dir, ctx, config, mock, draft, send) =
+            sent_beside_another_apps_text(payload, synced).await;
+        sync_again(&ctx, &config, &mock).await;
+        assert_eq!(here(&ctx).await, [None, Some("E2".to_owned())]);
+        ended_and_can_be_sent((&ctx, &config, &mock), (draft, send), &["E2"]).await;
+        mock.task.abort();
+    }
+}
+
+/// The user threw the message away on another device.
+#[tokio::test]
+async fn a_send_that_checks_first_ends_when_the_draft_is_gone() {
+    for trashed in [true, false] {
+        let (_dir, ctx, config, mock, draft) = with_draft(MockJmap {
+            emails: Vec::from_iter(trashed.then(|| plans_draft("E1"))),
+            imported: Some(Arc::default()),
+            ..MockJmap::default()
+        })
+        .await;
+        let folder = "INSERT INTO folders (account_id, path, role, jmap_id)
+                      VALUES (?1, 'Trash', 'trash', 'trash-remote')";
+        run_sql(&ctx, folder, 1).await;
+        let (place, left): (_, &[&str]) = match trashed {
+            true => (draft_in("trash-remote"), &["E1"]),
+            false => (Value::Null, &[]),
+        };
+        put(&mock, "E1", place);
+        let send = send_of(&ctx, draft, json!({"scheduled": true, "checkFirst": true})).await;
+        run_due(&ctx, &config, &mock).await;
+        ended_and_can_be_sent((&ctx, &config, &mock), (draft, send), left).await;
+        mock.task.abort();
+    }
+}
+
+/// The save of the newest text failed for good, so the server's draft isn't
+/// what goes out.
+#[tokio::test]
+async fn a_send_that_checks_first_sends_the_newest_text() {
+    let (_dir, ctx, config, mock, draft) = with_draft(MockJmap {
+        emails: vec![plans_draft("E1")],
+        places: draft_e1(),
+        imported: Some(Arc::default()),
+        ..MockJmap::default()
+    })
+    .await;
+    written_since(&ctx, draft).await;
+    let send = send_of(&ctx, draft, json!({"scheduled": true, "checkFirst": true})).await;
+    run_due(&ctx, &config, &mock).await;
+    assert_eq!(action(&ctx, send).await.0, "done");
+    assert_eq!(submitted(&mock), ["E-uploaded-1"]);
+    assert_eq!(there(&mock), ["E-uploaded-1"]);
+    mock.task.abort();
+}
+
+/// Another device sent the message before its text changed here. The send asks
+/// about that, and the newer text stays a draft.
+#[tokio::test]
+async fn a_send_that_checks_first_asks_about_a_text_changed_since() {
+    let (_dir, ctx, config, mock, draft) = with_draft(MockJmap {
+        emails: vec![plans_draft("E1")],
+        places: draft_e1(),
+        imported: Some(Arc::default()),
+        ..MockJmap::default()
+    })
+    .await;
+    written_since(&ctx, draft).await;
+    let sent = json!({"mailboxIds": {"sent-remote": true}, "keywords": {"$seen": true}});
+    put(&mock, "E1", sent);
+    let send = send_of(&ctx, draft, json!({"scheduled": true, "checkFirst": true})).await;
+    run_due(&ctx, &config, &mock).await;
+    let (state, _, payload) = action(&ctx, send).await;
+    assert_eq!(
+        (state.as_str(), &payload["uncertain"]),
+        ("failed", &json!(true))
+    );
+    assert!(submitted(&mock).is_empty());
+    assert_eq!(there(&mock), ["E1"]);
+    assert_eq!(here(&ctx).await, [None, Some("E1".to_owned())]);
+    assert!(is_draft(&ctx, draft).await);
+    mock.task.abort();
 }
 
 /// The other app's text has the Message-ID of the one that went out. It isn't

@@ -5237,21 +5237,28 @@ async fn send_remote_draft(
     api: &GmailApi,
     action_id: i64,
     draft_id: i64,
-    scheduled: bool,
+    (scheduled, check_first): (bool, bool),
 ) -> Result<()> {
     let prepared = prepare_draft(ctx, config, api, draft_id).await?;
-    let beside = scheduled
+    let other = if check_first {
+        versions::Other::EndsTheSend
+    } else if scheduled
         || ctx
             .db
             .read(move |conn| repo::actions::sends_beside(conn, draft_id))
-            .await?;
+            .await?
+    {
+        versions::Other::GoesAside
+    } else {
+        versions::Other::GivesWay
+    };
     send_prepared_draft(
         api,
         (GMAIL_API, GMAIL_UPLOAD_API),
         action_id,
         draft_id,
         prepared,
-        beside,
+        other,
     )
     .await
 }
@@ -5262,10 +5269,15 @@ async fn send_prepared_draft(
     action_id: i64,
     draft_id: i64,
     prepared: PreparedDraft,
-    beside: bool,
+    other: versions::Other,
 ) -> Result<()> {
     let ctx = &api.ctx;
     let file = async |sent| {
+        // Another app may have sent the draft as Gmail had it.
+        let id = &prepared.message_id;
+        if let Some(question) = versions::sent_without(ctx, action_id, draft_id, id).await? {
+            return Err(question);
+        }
         file_sent_draft(
             api,
             action_id,
@@ -5283,8 +5295,18 @@ async fn send_prepared_draft(
         return file(sent).await;
     }
 
-    if beside {
-        versions::before_send(api, draft_id, &prepared).await?;
+    let message_id = prepared.message_id.clone();
+    let handed = ctx
+        .db
+        .read(move |conn| repo::sent_drafts::was_handed(conn, action_id, &message_id))
+        .await?;
+    // Once Gmail was asked to send the draft, it can be gone for that.
+    let checks = other == versions::Other::EndsTheSend && !handed;
+    if (checks || other == versions::Other::GoesAside)
+        && let Some(sent) =
+            versions::before_send(api, action_id, draft_id, &prepared, other).await?
+    {
+        return file(sent).await;
     }
 
     // Always update/create the Gmail draft immediately before sending so a
@@ -5311,16 +5333,14 @@ async fn send_prepared_draft(
             {
                 return file(sent).await;
             }
-            let message_id = prepared.message_id.clone();
-            let handed = ctx
-                .db
-                .read(move |conn| repo::sent_drafts::was_handed(conn, action_id, &message_id))
-                .await?;
             if handed {
                 note_unanswered(ctx, action_id).await?;
                 return Err(CoreError::Network(
                     "Gmail draft disappeared; waiting to reconcile the send".into(),
                 ));
+            }
+            if checks {
+                return Err(versions::changed_elsewhere(ctx, action_id, draft_id).await?);
             }
             // Gmail never got a message with this Message-ID: the draft went
             // with a version before, or in another app. It is made anew.
@@ -5721,8 +5741,9 @@ async fn apply_action(
             if action.payload["asIs"].as_bool() == Some(true) {
                 return send_draft_as_is(ctx, api, action.id, draft_id).await;
             }
-            let scheduled = action.payload["scheduled"].as_bool() == Some(true);
-            return send_remote_draft(ctx, config, api, action.id, draft_id, scheduled).await;
+            let says = |what: &str| action.payload[what].as_bool() == Some(true);
+            let how = (says("scheduled"), says("checkFirst"));
+            return send_remote_draft(ctx, config, api, action.id, draft_id, how).await;
         }
         "gmail_label_create" => {
             let local_label_id = action.payload["labelId"]
@@ -6152,10 +6173,17 @@ async fn settle(
                 .await?;
         }
         let (id, saved) = (action.id, message.clone());
+        let asks = matches!(error, CoreError::SendUncertain(_));
         let unsure = action.kind == "send"
             && ctx
                 .db
-                .write(move |conn| repo::actions::fail_if_unanswered(conn, id, &saved))
+                .write(move |conn| {
+                    if asks {
+                        repo::actions::fail_uncertain(conn, id, &saved)?;
+                        return Ok(true);
+                    }
+                    repo::actions::fail_if_unanswered(conn, id, &saved)
+                })
                 .await?;
         if unsure {
             ctx.bus.emit(CoreEvent::ActionState {
@@ -6192,11 +6220,14 @@ async fn settle(
     Ok(())
 }
 
-/// Whether Gmail refused a request for what it asks, so it would again.
+/// Whether Gmail refused a request for what it asks, so it would again, or the
+/// change ended for another reason that stays.
 fn refused(error: &CoreError) -> bool {
     let message = error.to_string();
-    matches!(error, CoreError::NotFound(_))
-        || message.contains("400 Bad Request")
+    matches!(
+        error,
+        CoreError::NotFound(_) | CoreError::NotSent(_) | CoreError::SendUncertain(_)
+    ) || message.contains("400 Bad Request")
         || message.contains("invalidArgument")
         || message.contains(DOMAIN_POLICY)
 }
@@ -10311,7 +10342,9 @@ mod catch_up_tests {
                 provider_message_id: None,
             };
             let bases = (base.as_str(), base.as_str());
-            let result = send_prepared_draft(&api, bases, send, 9, prepared, false).await;
+            let result =
+                send_prepared_draft(&api, bases, send, 9, prepared, versions::Other::GivesWay)
+                    .await;
             assert_eq!(result.is_ok(), copy && !fails, "{result:?}");
             let _ = settle(&api, vec![action], result).await;
             let went_out = requests

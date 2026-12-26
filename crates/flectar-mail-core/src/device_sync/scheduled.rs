@@ -2311,8 +2311,11 @@ mod tests {
             ("cancelled", false, CANCELLED, None),
         ] {
             let conn = setup("E1");
-            conn.execute("UPDATE accounts SET mail_protocol = 'gmail'", [])
-                .unwrap();
+            conn.execute(
+                "UPDATE accounts SET provider = 'gmail', mail_protocol = 'gmail'",
+                [],
+            )
+            .unwrap();
             let (sync_id, action) = scheduled_here(&conn);
             server_took(&conn, &sync_id);
             theirs_beside(&conn);
@@ -2335,8 +2338,11 @@ mod tests {
     #[test]
     fn a_draft_scheduled_meanwhile_is_not_set_apart() {
         let conn = setup("E1");
-        conn.execute("UPDATE accounts SET mail_protocol = 'gmail'", [])
-            .unwrap();
+        conn.execute(
+            "UPDATE accounts SET provider = 'gmail', mail_protocol = 'gmail'",
+            [],
+        )
+        .unwrap();
         let (sync_id, action) = scheduled_here(&conn);
         server_took(&conn, &sync_id);
         theirs_beside(&conn);
