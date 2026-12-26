@@ -5,8 +5,8 @@ use crate::email_document::{Pictures, PrintedPage, append_escaped, important, pr
 use crate::mail::MailMessage;
 use crate::renderer::HEADER_VALUE;
 use crate::ui_message::{UiMessage, translated};
-use crate::{AppWindow, MessageDetails};
-use slint::Model;
+use crate::{AppWindow, I18n, MessageDetails, ui_language};
+use slint::{ComponentHandle, Model};
 
 /// The page for `message`. Nothing in it is fetched: `pictures` holds those from the web that are
 /// here already.
@@ -16,8 +16,15 @@ pub(crate) fn of(app: &AppWindow, message: &MailMessage, pictures: Pictures) -> 
         None => &crate::mail::preview_document(&message.preview),
     };
     let line = |line: UiMessage| translated(app, &line).to_string();
+    // As the reader names a message without one.
+    let subject = match message.subject.as_str() {
+        "" => app.global::<I18n>().invoke_notification_no_subject().into(),
+        subject => subject.to_owned(),
+    };
+    let language = ui_language::normalized_language_preference(&app.get_language_mode());
     let head = head(
-        &message.subject,
+        &ui_language::selected_language(language).replace('_', "-"),
+        &subject,
         &crate::mail_render_projection::message_details(message),
         [
             line(UiMessage::detail("From: {}", HEADER_VALUE)),
@@ -27,7 +34,7 @@ pub(crate) fn of(app: &AppWindow, message: &MailMessage, pictures: Pictures) -> 
         ],
     );
     let page = PrintedPage {
-        title: &message.subject,
+        title: &subject,
         head: &head,
         pictures,
     };
@@ -44,20 +51,14 @@ const OWN_TEXT_ONLY: &str = "<style>@layer{#printed-head::before,#printed-head::
 
 /// The lines above the message: who it is from, to and copied to, and when it was sent. `lines`
 /// says them as a forwarded message's header does, with [`HEADER_VALUE`] where the value goes.
-/// They follow the direction of the app's language, and each value its own.
-fn head(subject: &str, details: &MessageDetails, lines: [String; 4]) -> String {
-    let people = |people: &slint::ModelRc<slint::SharedString>| {
-        people
-            .iter()
-            .map(|person| person.to_string())
-            .collect::<Vec<_>>()
-            .join(", ")
-    };
+/// They follow the direction of the app's `language`, and the subject, each person and the date
+/// their own.
+fn head(language: &str, subject: &str, details: &MessageDetails, lines: [String; 4]) -> String {
     let values = [
-        details.from.to_string(),
-        people(&details.to),
-        people(&details.cc),
-        details.date.to_string(),
+        vec![details.from.clone()],
+        details.to.iter().collect(),
+        details.cc.iter().collect(),
+        vec![details.date.clone()],
     ];
     let rtl = unicode_bidi::get_base_direction(lines[0].as_str()) == unicode_bidi::Direction::Rtl;
     let (direction, side) = if rtl {
@@ -69,27 +70,30 @@ fn head(subject: &str, details: &MessageDetails, lines: [String; 4]) -> String {
     let block = |rest: &str| style(&format!("display:block;direction:{direction};{rest}"));
     let value_style = style("display:inline;unicode-bidi:plaintext;font-size:10pt");
     let mut head = format!(
-        "{OWN_TEXT_ONLY}<div id=\"printed-head\" style=\"{}\">",
+        "{OWN_TEXT_ONLY}<div id=\"printed-head\" lang=\"{language}\" style=\"{}\">",
         block(
             "margin:0 0 16pt;padding:0 0 8pt;border-bottom:1pt solid #999;background:#fff;\
              position:relative;z-index:2147483647"
         )
     );
-    if !subject.trim().is_empty() {
-        let style = block(&format!(
-            "margin:0 0 6pt;font-size:15pt;font-weight:bold;unicode-bidi:plaintext;text-align:{side}"
-        ));
-        element(&mut head, "div", &style, subject);
-    }
+    let subject_style = block(&format!(
+        "margin:0 0 6pt;font-size:15pt;font-weight:bold;unicode-bidi:plaintext;text-align:{side}"
+    ));
+    element(&mut head, "div", &subject_style, subject);
     let line_style = block("margin:0 0 2pt;font-size:10pt");
-    for (line, value) in lines.iter().zip(&values) {
-        if value.is_empty() {
+    for (line, values) in lines.iter().zip(&values) {
+        if values.iter().all(|value| value.is_empty()) {
             continue;
         }
         let (before, after) = line.split_once(HEADER_VALUE).unwrap_or((line, ""));
         head.push_str(&format!("<div style=\"{line_style}\">"));
         append_escaped(&mut head, before);
-        element(&mut head, "span", &value_style, value);
+        for (index, value) in values.iter().enumerate() {
+            if index > 0 {
+                head.push_str(", ");
+            }
+            element(&mut head, "span", &value_style, value);
+        }
         append_escaped(&mut head, after);
         head.push_str("</div>");
     }
@@ -146,7 +150,7 @@ mod tests {
 
     #[test]
     fn the_head_names_who_wrote_to_whom_and_when() {
-        let head = head("Plans & \"more\"", &details(), english());
+        let head = head("en", "Plans & \"more\"", &details(), english());
         assert_eq!(
             lines(&head),
             [
@@ -156,6 +160,7 @@ mod tests {
                 "Date: Fri, Dec 25, 2026, 9:30 AM",
             ]
         );
+        assert!(head.contains("<div id=\"printed-head\" lang=\"en\" "));
         assert!(!head.contains("<b>"));
         assert!(head.contains("direction:ltr !important") && !head.contains("direction:rtl"));
     }
@@ -163,20 +168,31 @@ mod tests {
     #[test]
     fn the_head_follows_the_direction_of_the_apps_language() {
         let arabic = ["من", "إلى", "نسخة", "التاريخ"];
-        let with_subject = head("Plans", &details(), arabic.map(line));
-        assert!(with_subject.contains("text-align:right !important"));
-        let head = head("", &details(), arabic.map(line));
+        let head = head("ar", "Plans", &details(), arabic.map(line));
+        assert!(head.contains("text-align:right !important"));
         assert!(head.contains("direction:rtl !important") && !head.contains("direction:ltr"));
-        assert!(
-            !head.contains("font-weight"),
-            "no line for a missing subject"
-        );
-        assert!(lines(&head)[0].starts_with("من: Ada"));
+        assert!(lines(&head)[1].starts_with("من: Ada"));
+    }
+
+    #[test]
+    fn each_recipient_follows_the_direction_of_their_own_name() {
+        let people = ["علي حسن <ali@example.com>", "Bob Stone <bob@example.com>"];
+        let details = MessageDetails {
+            to: ModelRc::new(VecModel::from(people.map(Into::into).to_vec())),
+            ..details()
+        };
+        let head = head("en", "Plans", &details, english());
+        let document = blitz_html::HtmlDocument::from_html(&head, Default::default());
+        let spans = document.query_selector_all("#printed-head span").unwrap();
+        let text = |&node| document.get_node(node).unwrap().text_content();
+        let spans: Vec<String> = spans.iter().map(text).collect();
+        assert_eq!(spans[1..3], people);
+        assert_eq!(head.matches("</span>, <span ").count(), 1);
     }
 
     #[test]
     fn the_head_keeps_its_look_beside_a_messages_styles() {
-        let head = head("Plans", &details(), english());
+        let head = head("en", "Plans", &details(), english());
         let page = print_html(
             "<style>div, span, p { display: none !important; color: white !important }
              div::before, span::before, u::before { content: 'More' !important }</style>
