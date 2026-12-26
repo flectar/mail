@@ -88,6 +88,7 @@ pub mod start_over;
 pub mod sync;
 mod transfer;
 pub mod translate;
+pub mod unshared_drafts;
 pub mod unsubscribe;
 pub mod verification_code;
 mod waiting;
@@ -9305,7 +9306,7 @@ impl Core {
             true
         } else {
             self.db
-                .write(move |conn| repo::actions::try_cancel(conn, action_id))
+                .write(move |conn| repo::actions::take_back_send(conn, action_id))
                 .await?
         };
         if let Some((account_id, _)) = action {
@@ -9515,6 +9516,27 @@ impl Core {
             self.device_sync_now();
         }
         Ok(())
+    }
+
+    /// The drafts that may have been sent, until the user is told of each.
+    pub async fn untold_uncertain_sends(&self) -> Result<Vec<models::UncertainSend>> {
+        self.db
+            .read(|conn| repo::actions::untold_uncertain_sends(conn))
+            .await
+    }
+
+    /// The user knows that the message of this send may have been sent.
+    pub async fn told_of_uncertain_send(&self, action_id: i64) -> Result<()> {
+        self.db
+            .write(move |conn| repo::actions::told_of_uncertain_send(conn, action_id))
+            .await
+    }
+
+    /// Whether the draft may have been sent already.
+    pub async fn draft_may_be_out(&self, draft_id: i64) -> Result<bool> {
+        self.db
+            .read(move |conn| repo::actions::draft_may_be_out(conn, draft_id))
+            .await
     }
 
     /// Drafts waiting to be sent at a time the user chose, soonest first.
@@ -9761,7 +9783,9 @@ impl Core {
                         .query_row(
                             &format!(
                                 "SELECT kind, state, last_error, not_before,
-                                        {}, {}, account_id
+                                        {}, {}, account_id,
+                                        json_extract(payload, '$.uncertain') IS 1,
+                                        json_extract(payload, '$.unanswered') IS 1
                                  FROM pending_actions WHERE id = ?1",
                                 repo::actions::SEND_TAKEN,
                                 repo::graph_sends::WAITS_FOR_PERMISSION
@@ -9776,14 +9800,25 @@ impl Core {
                                     row.get::<_, bool>(4)?,
                                     row.get::<_, bool>(5)?,
                                     row.get::<_, i64>(6)?,
+                                    row.get::<_, bool>(7)?,
+                                    row.get::<_, bool>(8)?,
                                 ))
                             },
                         )
                         .optional()?)
                 })
                 .await?;
-            let Some((kind, state, last_error, not_before, taken, needs_permission, account_id)) =
-                status
+            let Some((
+                kind,
+                state,
+                last_error,
+                not_before,
+                taken,
+                needs_permission,
+                account_id,
+                uncertain,
+                unanswered,
+            )) = status
             else {
                 return Err(CoreError::NotFound("send action".into()));
             };
@@ -9799,9 +9834,12 @@ impl Core {
                 // only files it, and a failure there is no failure to send.
                 _ if taken => return Ok(()),
                 "failed" => {
-                    return Err(CoreError::Other(
-                        last_error.unwrap_or_else(|| "message delivery failed".into()),
-                    ));
+                    let error = last_error.unwrap_or_else(|| "message delivery failed".into());
+                    return Err(if uncertain {
+                        CoreError::SendUncertain(error)
+                    } else {
+                        CoreError::Other(error)
+                    });
                 }
                 "cancelled" => {
                     return Err(CoreError::Other("message delivery was cancelled".into()));
@@ -9828,6 +9866,9 @@ impl Core {
                     let tries_again = self.pace.account(account_id).is_send_unreached(action_id)
                         && next - *first_unreached.get_or_insert(now) <= UNREACHED_SEND_LIMIT_MS;
                     if !tries_again && self.cancel_send(action_id).await? {
+                        if unanswered {
+                            continue;
+                        }
                         return Err(CoreError::Other(last_error.unwrap()));
                     }
                 }
@@ -10108,6 +10149,7 @@ impl Core {
                 let mut left_thread = None;
                 let draft_id = match in_place {
                     Some(id) => {
+                        repo::sent_drafts::note_missing(tx, id)?;
                         let updated = tx.execute(
                             "UPDATE messages SET subject = ?2, to_json = ?3, cc_json = ?4,
                                     bcc_json = ?5, date = ?6, from_name = ?7, from_addr = ?8,
@@ -10285,6 +10327,7 @@ impl Core {
                     "UPDATE messages SET has_attachments = ?2 WHERE id = ?1",
                     rusqlite::params![draft_id, (!staged.is_empty()) as i64],
                 )?;
+                repo::sent_drafts::renew_if_changed(tx, draft_id)?;
                 if let Some(all_folder) = gmail_all_folder {
                     // A draft edited in Trash goes back to Drafts.
                     repo::messages::set_uid_and_folder(tx, draft_id, drafts_folder, None)?;
@@ -11031,6 +11074,7 @@ impl Core {
                 };
                 if let Some(me) = &share_as {
                     let tx = conn.transaction()?;
+                    repo::sent_drafts::renew_if_changed(&tx, draft_id)?;
                     let action =
                         schedule_shared_send(&tx, &row, &policy, dispatch_at, me, uploads_drafts)?;
                     remind(&tx)?;
@@ -11038,6 +11082,7 @@ impl Core {
                     return Ok((action, row.account_id, row.thread_id, false));
                 }
                 let tx = conn.transaction()?;
+                repo::sent_drafts::renew_if_changed(&tx, draft_id)?;
                 remind(&tx)?;
                 let conn = &tx;
                 conn.execute(
@@ -18518,7 +18563,15 @@ fn schedule_shared_send(
             Some(repo::actions::HELD),
         )?,
     };
-    let sync_id = match repo::synced_sends::by_action(conn, action_id)? {
+    let mut shared = repo::synced_sends::by_action(conn, action_id)?;
+    // The draft was changed after it may have gone out, and is a message of
+    // its own now. The one before is nothing to send any more.
+    if let Some(send) = shared.take_if(|send| send.message_id != message_id) {
+        let cancelled = repo::synced_sends::CANCELLED;
+        repo::synced_sends::set_state(conn, &send.sync_id, cancelled, None, now)?;
+        repo::synced_sends::set_action(conn, &send.sync_id, None)?;
+    }
+    let sync_id = match shared {
         Some(send) => {
             repo::synced_sends::reschedule(conn, &send.sync_id, send_at, now)?;
             // An IMAP or POP3 message is shared again as it is now.
