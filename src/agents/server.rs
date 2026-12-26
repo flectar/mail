@@ -704,7 +704,8 @@ async fn list_accounts(core: &Core, scope: &Scope) -> Result<Answer, Failure> {
             .collect::<Vec<_>>()
             .join("\n")
     };
-    sync.add_to(&mut text);
+    // The history's start is in the fields. It matters only for mail.
+    sync.add_to(&mut text, false);
     Ok(Answer {
         text,
         items: accounts.len(),
@@ -813,6 +814,8 @@ async fn list_messages(
     let unread_only = arguments.boolean("unread_only")?;
     let cursor = list_cursor(arguments.string("cursor")?)?;
     let sync = SyncReport::read_folder(core, scope, folder_id).await?;
+    // The count of unread mail on the server tells of older mail too.
+    let older = !(unread_only && sync.counts_unread());
     let page = core
         .agent_folder_messages(folder_id, scope.readable(), unread_only, cursor, limit)
         .await?;
@@ -820,6 +823,7 @@ async fn list_messages(
         &page.messages,
         page.next_cursor.map(encode_list_cursor),
         &sync,
+        older,
         Some(folder.account_id),
         Some(folder_id),
     ))
@@ -866,6 +870,7 @@ async fn search_messages(
         &page.messages,
         page.next_cursor.map(encode_search_cursor),
         &sync,
+        true,
         account_id,
         folder_id,
     ))
@@ -882,10 +887,13 @@ fn summary_is_encrypted(message: &MessageSummary) -> bool {
         })
 }
 
+/// An answer with `messages`, which says what sync tells of them: also of
+/// older mail on the server if `older`, once no page follows.
 fn message_list(
     messages: &[MessageSummary],
     next_cursor: Option<String>,
     sync: &SyncReport,
+    older: bool,
     account_id: Option<i64>,
     folder_id: Option<i64>,
 ) -> Answer {
@@ -958,7 +966,7 @@ fn message_list(
             "\n\nThere are more. Pass cursor {cursor} for the next ones."
         ));
     }
-    sync.add_to(&mut text);
+    sync.add_to(&mut text, older && next_cursor.is_none());
     Answer {
         text,
         items: listed.len(),

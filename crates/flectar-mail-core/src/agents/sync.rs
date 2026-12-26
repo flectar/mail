@@ -5,29 +5,35 @@
 use crate::Core;
 use crate::db::repo;
 use crate::error::Result;
-use crate::models::{MailProtocol, now_ms, roles};
+use crate::models::{AccountSettings, MailProtocol, now_ms, roles};
+use crate::sync::{engine, pacing};
+use chrono::NaiveDate;
 use rusqlite::Connection;
 use std::collections::{BTreeSet, HashMap};
 use std::sync::{Mutex, PoisonError};
+use std::time::Duration;
+
+/// How long a complete sync counts at least, also for an account that checks
+/// more often: a check can take a while, and one can fail.
+const COUNTS_FOR: Duration = Duration::from_secs(15 * 60);
 
 /// What an agent is told about an account's sync.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AgentSyncState {
-    /// A sync since the start of the app, and since the last change to what
-    /// the account syncs, stored the new mail of its Inbox. Each folder of
-    /// the call that this device syncs has the mail of the account's history
-    /// window, but its newest mail can come a little later than that of the
-    /// Inbox. Mail older than the window (see `AgentSync::history_from`)
-    /// can be only on the server. After a change to what the account syncs,
-    /// more mail can be missing.
+    /// A recent sync, since the start of the app and since the last change to
+    /// what the account syncs, stored the new mail of its Inbox. Each folder
+    /// of the call that syncs has the mail of the account's history window,
+    /// but its newest mail can come a little later than that of the Inbox.
+    /// Mail older than the window (see `AgentSync::history_from`) can be only
+    /// on the server.
     UpToDate,
-    /// Sync has more to get: no sync was complete since the app started or
-    /// since the account began to sync other mail, a folder of the call is
-    /// still on its first download, sync did not read all the conversations
-    /// that Gmail named as changed, or the server turned down a folder's sync.
+    /// Sync has more to get: no sync was complete lately, since the app
+    /// started or since the account began to sync other mail, a folder of the
+    /// call is still on its first download, or sync did not read all the
+    /// conversations that Gmail named as changed.
     CatchingUp,
-    /// This device does not sync any folder of the call, so sync never
-    /// completes them.
+    /// No folder of the call syncs, because this device leaves them out or the
+    /// server turned them down, so sync never completes them.
     NotSynced,
     /// The server turned down the sign-in. Sync stops until the user signs in
     /// again.
@@ -61,10 +67,19 @@ pub struct AgentSync {
     /// since the epoch, as `Account::caught_up_at`. `None` before the first
     /// one, and for the mail on this device.
     pub last_complete_sync: Option<i64>,
-    /// The start of the account's mail history window, in milliseconds since
-    /// the epoch: sync downloads only the mail from then on. `None` when
-    /// it downloads all the mail.
-    pub history_from: Option<i64>,
+    /// The start of the account's mail history window: sync downloads only
+    /// the mail from this date on. `None` when it downloads all the mail.
+    pub history_from: Option<NaiveDate>,
+    /// The folders of the call that don't sync, because this device leaves
+    /// them out or the server turned them down (#979). Their mail can be out
+    /// of date whatever `state` says.
+    pub folders_not_synced: Vec<i64>,
+    /// The account checks for new mail only when the user asks, so its last
+    /// complete sync can be long ago also when it is `UpToDate`.
+    pub only_when_asked: bool,
+    /// Whether it's a shared mailbox, which can also need a sign-in because
+    /// it is no longer shared.
+    pub shared: bool,
 }
 
 /// From when a complete sync counts, in milliseconds since the epoch. One
@@ -132,66 +147,94 @@ fn agent_sync(
             state: AgentSyncState::UpToDate,
             last_complete_sync: None,
             history_from: None,
+            folders_not_synced: Vec::new(),
+            only_when_asked: false,
+            shared: false,
         });
     };
     let last_complete_sync = account.caught_up_at;
+    let counts_for = counts_for(conn, account_id, &config.settings)?;
+    let counts = last_complete_sync.is_some_and(|at| {
+        at >= baseline && counts_for.is_none_or(|limit| now.saturating_sub(at) <= limit)
+    });
+    let (folders_state, folders_not_synced) = folders_state(
+        conn,
+        account_id,
+        account.mail_protocol,
+        folder_ids,
+        &config.settings.unsynced_folders,
+    )?;
     // `sync_state` turns to syncing at the start of each check, also a short
     // one, so only the problems that stop sync come from it.
     let state = match account.sync_state.as_str() {
         "needs_reauth" => AgentSyncState::NeedsSignIn,
         "offline" => AgentSyncState::Offline,
         "throttled" => AgentSyncState::Waiting,
-        _ => match folders_state(
-            conn,
-            account_id,
-            account.mail_protocol,
-            folder_ids,
-            &config.settings.unsynced_folders,
-        )? {
-            AgentSyncState::UpToDate if last_complete_sync.is_none_or(|at| at < baseline) => {
-                AgentSyncState::CatchingUp
-            }
-            state => state,
-        },
+        _ if folders_state == AgentSyncState::UpToDate && !counts => AgentSyncState::CatchingUp,
+        _ => folders_state,
     };
     Ok(AgentSync {
         account_id,
         state,
         last_complete_sync,
-        history_from: config.settings.mail_history.cutoff_ms_at(now),
+        history_from: config.settings.mail_history.cutoff_date_at(now),
+        folders_not_synced,
+        only_when_asked: counts_for.is_none(),
+        shared: account.shared,
     })
+}
+
+/// How long after its start a complete sync of the account counts, in
+/// milliseconds. The account checks again well before that, also with push,
+/// unless the device slept or the network was away. `None` when it checks only
+/// when asked.
+fn counts_for(
+    conn: &Connection,
+    account_id: i64,
+    settings: &AccountSettings,
+) -> Result<Option<i64>> {
+    let app = engine::sync_interval(repo::settings::get(conn)?.sync_interval_minutes);
+    let Some(interval) = pacing::check_interval(settings, app) else {
+        return Ok(None);
+    };
+    // A POP3 server can make each check wait longer (LOGIN-DELAY).
+    let delay = repo::pop3::sync_state(conn, account_id)?
+        .login_delay
+        .unwrap_or_default();
+    let limit = interval.max(delay).saturating_mul(2).max(COUNTS_FOR);
+    Ok(Some(i64::try_from(limit.as_millis()).unwrap_or(i64::MAX)))
 }
 
 /// What the stored state of the account's folders among `folder_ids` tells,
 /// if the last complete sync counts: `NotSynced`, `CatchingUp` or `UpToDate`.
-/// A folder that this device does not sync never completes. A call that also
-/// reads synced folders leaves it out, or the account never shows as up to
-/// date.
+/// Also the folders that don't sync. They never complete, so a call that also
+/// reads folders that do leaves them out of the state, or the account never
+/// shows as up to date.
 fn folders_state(
     conn: &Connection,
     account_id: i64,
     protocol: MailProtocol,
     folder_ids: &[i64],
     unsynced: &BTreeSet<String>,
-) -> Result<AgentSyncState> {
+) -> Result<(AgentSyncState, Vec<i64>)> {
     let mut folders = repo::folders::list(conn, Some(account_id))?;
     folders.retain(|folder| folder_ids.contains(&folder.id));
     let any = !folders.is_empty();
-    // IMAP does not sync All Mail. Gmail and JMAP do.
+    // IMAP does not sync All Mail, whose mail is in the other folders too.
+    // Gmail and JMAP do.
     folders.retain(|folder| {
-        repo::folders::syncs(folder, unsynced)
-            && !(protocol == MailProtocol::Imap && folder.role.as_deref() == Some(roles::ALL))
+        !(protocol == MailProtocol::Imap && folder.role.as_deref() == Some(roles::ALL))
     });
-    if any && folders.is_empty() {
-        return Ok(AgentSyncState::NotSynced);
-    }
-    // A folder whose sync the server turned down gets no new mail (#979).
     let refused = repo::folders::sync_refusals(conn, Some(account_id))?;
-    let mut complete = folders
-        .iter()
-        .all(|folder| !refused.contains_key(&folder.id));
+    let (folders, not_synced): (Vec<_>, Vec<_>) = folders.into_iter().partition(|folder| {
+        repo::folders::syncs(folder, unsynced) && !refused.contains_key(&folder.id)
+    });
+    let not_synced = not_synced.into_iter().map(|folder| folder.id).collect();
+    if any && folders.is_empty() {
+        return Ok((AgentSyncState::NotSynced, not_synced));
+    }
     // Where each protocol keeps that a folder has its mail history.
-    complete &= match protocol {
+    let complete = match protocol {
         MailProtocol::Imap => folders.iter().all(|folder| folder.backfill_done),
         // Gmail downloads the history of the account, not of each label.
         MailProtocol::Gmail => {
@@ -211,20 +254,22 @@ fn folders_state(
         // A complete sync gets the history too.
         MailProtocol::Jmap | MailProtocol::Pop3 | MailProtocol::Local => true,
     };
-    Ok(if complete {
+    let state = if complete {
         AgentSyncState::UpToDate
     } else {
         AgentSyncState::CatchingUp
-    })
+    };
+    Ok((state, not_synced))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::db::testutil;
-    use crate::models::{AccountSettings, MailHistory};
+    use crate::models::{CheckInterval, MailHistory};
 
     const STARTED: i64 = 1_797_000_000_000;
+    const MINUTE: i64 = 60 * 1000;
 
     /// An IMAP account with an Inbox (1) and a folder Projects (2), both
     /// with all of their history, and a complete sync since the start.
@@ -245,6 +290,12 @@ mod tests {
         agent_sync(conn, 1, folder_ids, STARTED, STARTED)
             .unwrap()
             .state
+    }
+
+    fn not_synced(conn: &Connection, folder_ids: &[i64]) -> Vec<i64> {
+        agent_sync(conn, 1, folder_ids, STARTED, STARTED)
+            .unwrap()
+            .folders_not_synced
     }
 
     fn change_settings(conn: &Connection, change: impl FnOnce(&mut AccountSettings)) {
@@ -280,6 +331,66 @@ mod tests {
         assert_eq!(state(&conn, &[1]), AgentSyncState::CatchingUp);
     }
 
+    /// The state `minutes` after the start, in a call that reads the Inbox.
+    fn state_after(conn: &Connection, minutes: i64) -> AgentSyncState {
+        agent_sync(conn, 1, &[1], STARTED, STARTED + minutes * MINUTE)
+            .unwrap()
+            .state
+    }
+
+    /// The device slept, or the network was away, while mail came in. The
+    /// account shows as syncing or idle again before a sync has got it.
+    #[test]
+    fn a_complete_sync_of_long_ago_does_not_count() {
+        let conn = account();
+        for stored in ["idle", "syncing"] {
+            conn.execute("UPDATE accounts SET sync_state = ?1", [stored])
+                .unwrap();
+            assert_eq!(state_after(&conn, 15), AgentSyncState::UpToDate, "{stored}");
+            assert_eq!(
+                state_after(&conn, 16),
+                AgentSyncState::CatchingUp,
+                "{stored}"
+            );
+        }
+        // An account that checks less often has twice its interval.
+        change_settings(&conn, |settings| {
+            settings.check_interval = CheckInterval::Minutes(60);
+        });
+        assert_eq!(state_after(&conn, 120), AgentSyncState::UpToDate);
+        assert_eq!(state_after(&conn, 121), AgentSyncState::CatchingUp);
+    }
+
+    /// A POP3 server can make each check wait longer than the account's
+    /// interval.
+    #[test]
+    fn a_complete_sync_counts_for_as_long_as_the_server_makes_the_next_one_wait() {
+        let conn = account();
+        conn.execute_batch(
+            "UPDATE accounts SET mail_protocol = 'pop3';
+             INSERT INTO pop3_sync_state (account_id, signed_in_at, login_delay_secs)
+             VALUES (1, 0, 1800);",
+        )
+        .unwrap();
+        assert_eq!(state_after(&conn, 60), AgentSyncState::UpToDate);
+        assert_eq!(state_after(&conn, 61), AgentSyncState::CatchingUp);
+    }
+
+    #[test]
+    fn an_account_that_checks_only_when_asked_keeps_its_state() {
+        let conn = account();
+        change_settings(&conn, |settings| {
+            settings.check_interval = CheckInterval::Manual;
+        });
+        let sync = agent_sync(&conn, 1, &[1], STARTED, STARTED + 24 * 60 * MINUTE).unwrap();
+        assert_eq!(sync.state, AgentSyncState::UpToDate);
+        assert!(sync.only_when_asked);
+        // It still needs a complete sync since the start.
+        conn.execute_batch(&format!("UPDATE accounts SET caught_up_at = {STARTED} - 1"))
+            .unwrap();
+        assert_eq!(state(&conn, &[1]), AgentSyncState::CatchingUp);
+    }
+
     #[test]
     fn a_folder_on_its_first_download_is_catching_up() {
         let conn = account();
@@ -291,13 +402,17 @@ mod tests {
     }
 
     #[test]
-    fn a_folder_whose_sync_the_server_turned_down_is_not_up_to_date() {
+    fn a_folder_whose_sync_the_server_turned_down_does_not_hold_back_the_account() {
         let conn = account();
         repo::folders::set_sync_refused(&conn, 2, Some("NO [NOPERM] Permission denied")).unwrap();
         assert_eq!(state(&conn, &[1]), AgentSyncState::UpToDate);
-        assert_eq!(state(&conn, &[2]), AgentSyncState::CatchingUp);
+        assert_eq!(state(&conn, &[2]), AgentSyncState::NotSynced);
+        assert_eq!(state(&conn, &[1, 2]), AgentSyncState::UpToDate);
+        assert_eq!(not_synced(&conn, &[1, 2]), vec![2]);
+        assert!(not_synced(&conn, &[1]).is_empty());
         repo::folders::set_sync_refused(&conn, 2, None).unwrap();
         assert_eq!(state(&conn, &[2]), AgentSyncState::UpToDate);
+        assert!(not_synced(&conn, &[1, 2]).is_empty());
     }
 
     /// The stored state of the folders of a JMAP account does not show that it
@@ -385,8 +500,10 @@ mod tests {
         assert_eq!(state(&conn, &[2]), AgentSyncState::NotSynced);
         assert_eq!(state(&conn, &[3]), AgentSyncState::NotSynced);
         assert_eq!(state(&conn, &[2, 3]), AgentSyncState::NotSynced);
-        // A call that also reads a synced folder leaves them out.
+        // A call that also reads a synced folder leaves them out, and names
+        // them. The mail of All Mail is in the other folders too.
         assert_eq!(state(&conn, &[1, 2, 3]), AgentSyncState::UpToDate);
+        assert_eq!(not_synced(&conn, &[1, 2, 3]), vec![2]);
         // A problem that stops sync wins.
         conn.execute_batch("UPDATE accounts SET sync_state = 'offline'")
             .unwrap();
@@ -450,8 +567,8 @@ mod tests {
         change_settings(&conn, |settings| {
             settings.mail_history = MailHistory::SixMonths;
         });
-        let from = MailHistory::SixMonths.cutoff_ms_at(STARTED);
-        assert!(from.is_some_and(|from| from < STARTED));
+        let from = MailHistory::SixMonths.cutoff_date_at(STARTED);
+        assert_eq!(from.unwrap().to_string(), "2026-06-11");
         for (stored, caught_up_at, told) in [
             ("idle", STARTED, AgentSyncState::UpToDate),
             ("idle", STARTED - 1, AgentSyncState::CatchingUp),
@@ -522,6 +639,9 @@ mod tests {
                 state: AgentSyncState::UpToDate,
                 last_complete_sync: None,
                 history_from: None,
+                folders_not_synced: Vec::new(),
+                only_when_asked: false,
+                shared: false,
             }
         );
     }

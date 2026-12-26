@@ -853,6 +853,11 @@ pub(crate) async fn configured_sync_interval(db: &Db) -> std::time::Duration {
         .read(|conn| Ok(repo::settings::get(conn)?.sync_interval_minutes))
         .await
         .unwrap_or(5);
+    sync_interval(minutes)
+}
+
+/// The app's interval between checks, for `minutes` of its settings.
+pub(crate) fn sync_interval(minutes: i64) -> std::time::Duration {
     let minutes = match minutes {
         1 | 5 | 15 => minutes as u64,
         _ => 5,
