@@ -1941,7 +1941,7 @@ fn render_cpu_pass(
         painted.push((
             index,
             RenderedEmailTile {
-                image: slint::Image::from_rgb8(opaque_pixels(rgba, width, rows)),
+                image: tile_image(opaque_pixels(rgba, width, rows)),
                 y: (index * CPU_TILE_ROWS) as f32 / to_width,
                 height: rows as f32 / to_width,
             },
@@ -2457,6 +2457,16 @@ fn opaque_pixels(
         rgba.as_chunks::<4>().0,
     );
     rgb
+}
+
+/// A painted tile as Slint draws it. Where the window is drawn on the CPU its
+/// pixels are packed while it rests.
+fn tile_image(pixels: slint::SharedPixelBuffer<slint::Rgb8Pixel>) -> slint::Image {
+    #[cfg(desktop)]
+    let image = crate::packed_tiles::image(pixels);
+    #[cfg(not(desktop))]
+    let image = slint::Image::from_rgb8(pixels);
+    image
 }
 
 /// Parse sanitized email HTML into a retained Blitz DOM. The DOM is painted
