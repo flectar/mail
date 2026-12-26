@@ -425,10 +425,12 @@ software renderer's `0006-background-of-the-frame-drawn.patch`. The parts of the
 window that a frame creates can change its background, so the IOSurface
 presenter asks whether the frame keeps its alpha once it is drawn.
 
-`0028-accessibility-tree-of-a-moving-window.patch` builds the tree once the
-window has stood still for 100 ms, and each second in a window that never does.
-A focus change still reaches a screen reader at once, and so do text and the
-cursor in it unless something is being animated.
+`0031-accessibility-tree-of-a-moving-window.patch` leaves at least 150 ms
+between two updates of the tree. The first change after a pause is sent at once.
+So are a change of focus, coming back to the window, and what changes in the
+control with the focus, such as typed text and the cursor in it, also while the
+window moves. Until a program asks for the tree, no change starts anything. The
+same code runs on Windows, macOS, Linux and iOS.
 
 `Cargo.toml.orig` is kept unchanged for provenance. The standalone lockfile is
 omitted, and the application lockfiles resolve the patched manifest.
@@ -508,7 +510,7 @@ Patch 0024 stays until a Slint release takes the space key's text, and its test,
 `tests/kde_settings.rs` for patch 0025, which stays until a Slint release reads
 KDE's setting. Patch 0026 stays until one reads both settings. With winit 0.31
 the number of lines on Windows would count twice. Its tests are
-`tests/wheel_step.rs` and one in `tests/kde_settings.rs`. Patch 0028 stays until
+`tests/wheel_step.rs` and one in `tests/kde_settings.rs`. Patch 0031 stays until
 a Slint release no longer builds the tree in every frame. Its tests in
 `tests/accesskit_pace.rs` use the patched module directly.
 Remove the vendored crate when none is left.

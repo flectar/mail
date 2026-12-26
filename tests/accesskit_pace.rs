@@ -1,26 +1,38 @@
-//! A moving window builds its accessibility tree once it stands still, not in every frame.
+//! A moving window doesn't build its accessibility tree in every frame.
 
 #[path = "../crates/i-slint-backend-winit/accesskit_pace.rs"]
 mod accesskit_pace;
 
-use accesskit_pace::{SETTLE, waits};
+use accesskit_pace::{PACE, wait};
 use std::time::Duration;
 
 const FRAME: Duration = Duration::from_millis(16);
 
 #[test]
-fn the_tree_waits_while_the_window_changes() {
-    assert!(waits(Duration::from_millis(500), FRAME, false));
-    // The last frames of an animation may change nothing the tree tells of.
-    assert!(waits(Duration::from_millis(500), SETTLE, true));
+fn the_first_change_is_sent_at_once() {
+    assert_eq!(wait(None), Duration::ZERO);
+    assert_eq!(wait(Some(PACE)), Duration::ZERO);
+    assert_eq!(wait(Some(Duration::from_secs(60))), Duration::ZERO);
 }
 
 #[test]
-fn a_window_that_stands_still_has_its_tree_built() {
-    assert!(!waits(SETTLE, SETTLE, false));
-}
-
-#[test]
-fn a_window_that_never_stands_still_has_its_tree_built_each_second() {
-    assert!(!waits(Duration::from_secs(1), Duration::ZERO, true));
+fn a_moving_window_keeps_the_pace() {
+    let (mut now, mut updates) = (Duration::ZERO, Vec::new());
+    let mut due = None;
+    while now < Duration::from_secs(3) {
+        if due.is_some_and(|due| due <= now) {
+            due = None;
+            updates.push(now);
+        }
+        // Every frame changes something.
+        due = due.or(Some(now + wait(updates.last().map(|last| now - *last))));
+        now += FRAME;
+    }
+    let gaps: Vec<_> = updates.windows(2).map(|pair| pair[1] - pair[0]).collect();
+    assert!(gaps.len() > 15);
+    assert!(
+        gaps.iter()
+            .all(|gap| (PACE..=PACE + 2 * FRAME).contains(gap)),
+        "{gaps:?}"
+    );
 }
