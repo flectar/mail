@@ -386,16 +386,16 @@ impl SavedMessage {
             let Some(content_id) = part.content_id.as_deref().map(mime::normalize_cid) else {
                 continue;
             };
-            let Some(mime_type) = file.mime_type.as_deref().and_then(mime::image_media_type) else {
+            if !mime::may_be_image(file.mime_type.as_deref()) {
                 continue;
-            };
+            }
             let size = file.size.and_then(|size| usize::try_from(size).ok());
             let Some(size) = size.filter(|size| *size <= limits.image.min(remaining)) else {
                 continue;
             };
             if named.contains(&content_id) {
                 remaining -= size;
-                chosen.push((content_id, mime_type, part));
+                chosen.push((content_id, file.mime_type.as_deref(), part));
             }
         }
         if chosen.is_empty() {
@@ -408,13 +408,13 @@ impl SavedMessage {
         let images = chosen
             .into_iter()
             .zip(contents)
-            .map(|((content_id, mime_type, part), bytes)| {
+            .filter_map(|((content_id, mime_type, part), bytes)| {
                 let image = CidImage {
                     attachment_id: part.id,
-                    mime_type,
+                    mime_type: mime::shown_image_type(mime_type, &bytes)?,
                     bytes,
                 };
-                (content_id, image)
+                Some((content_id, image))
             })
             .collect::<HashMap<_, _>>();
         mime::rewrite_cid_src_with_images(&html, &images, limits.mark)

@@ -52,6 +52,27 @@ fn a_saved_message_reads_as_the_reader_shows_mail() {
 }
 
 #[test]
+fn a_picture_shows_without_a_type_that_says_so() {
+    let message = |picture: &str| {
+        let text = String::from_utf8(MESSAGE.to_vec()).unwrap();
+        let text = text.replace(
+            "Content-Type: image/png",
+            "Content-Type: application/octet-stream",
+        );
+        read(text.replace("iVBORw==", picture).as_bytes())
+    };
+    let png = message("iVBORw0KGgo=");
+    let html = png.detail.html_body.as_deref().unwrap();
+    assert!(
+        html.contains("data:image/png;base64,iVBORw0KGgo="),
+        "{html}"
+    );
+    assert!(png.detail.attachments[0].in_body);
+    // These bytes are no picture.
+    assert!(!message("VGVh").detail.attachments[0].in_body);
+}
+
+#[test]
 fn a_file_confirms_nothing() {
     let detail = read(MESSAGE).detail;
     assert_eq!(detail.sender_verification, SenderVerification::None);
