@@ -364,14 +364,14 @@ fn with_emoji_pictures(body: &str) -> slint::SharedPixelBuffer<slint::Rgba8Pixel
         .picture()
 }
 
-fn colored_pixels(picture: &slint::SharedPixelBuffer<slint::Rgba8Pixel>) -> usize {
+fn colored_pixels(pixels: &[slint::Rgba8Pixel]) -> usize {
     let colored = |p: &&slint::Rgba8Pixel| p.r.max(p.g).max(p.b) - p.r.min(p.g).min(p.b) > 60;
-    picture.as_slice().iter().filter(colored).count()
+    pixels.iter().filter(colored).count()
 }
 
 #[test]
 fn emoji_that_are_pictures_are_in_color() {
-    let upright = colored_pixels(&with_emoji_pictures("<div>😀</div>"));
+    let upright = colored_pixels(with_emoji_pictures("<div>😀</div>").as_slice());
     assert!(upright > 200, "{upright} pixels in color");
     for (what, style, times) in [
         ("large", "font-size:48px", 4.0),
@@ -384,9 +384,10 @@ fn emoji_that_are_pictures_are_in_color() {
         ("in italics", "font-style:italic", 1.0),
         ("on black", "background:#000", 1.0),
     ] {
-        let count = colored_pixels(&with_emoji_pictures(&format!(
+        let picture = with_emoji_pictures(&format!(
             r#"<div style="height:80px"><div style="{style}">😀</div></div>"#
-        )));
+        ));
+        let count = colored_pixels(picture.as_slice());
         let share = count as f64 / upright as f64 / times;
         assert!(
             (0.75..1.33).contains(&share),
@@ -394,7 +395,7 @@ fn emoji_that_are_pictures_are_in_color() {
         );
     }
     let hidden = with_emoji_pictures(r#"<div style="color:transparent">😀</div>"#);
-    assert_eq!(colored_pixels(&hidden), 0, "text without a color");
+    assert_eq!(colored_pixels(hidden.as_slice()), 0, "text without a color");
 }
 
 /// Neighbouring tiles are painted in passes, each with a scene of its own.
@@ -409,6 +410,7 @@ fn an_emoji_between_two_passes_is_whole() {
         picture.as_slice()[above as usize * width..][..width * 28].to_vec()
     };
     let whole = rows(seam - 100);
+    assert!(colored_pixels(&whole) > 200);
     assert!(rows(seam - 14) == whole);
 }
 
@@ -1402,9 +1404,10 @@ fn culled_text_tiles_match_a_full_surface() {
             if name == "cached-lines" {
                 assert!(email.paint_cache.line_count() >= 16);
             }
+            let mut emoji = Default::default();
             let full = render_to_buffer::<VelloCpuImageRenderer, _>(
                 |scene| {
-                    let mut scene = cpu_scene::CpuScene(scene);
+                    let mut scene = cpu_scene::CpuScene(scene, &mut emoji);
                     paint_canvas(&mut scene, canvas, tiled.width, tiled.height);
                     paint_scene(
                         &mut scene,

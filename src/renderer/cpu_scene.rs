@@ -13,7 +13,7 @@
 //! [`cpu_filter`], and draws emoji that are pictures in their font, see
 //! [`emoji_pictures`](super::emoji_pictures).
 
-use super::emoji_pictures::{EmojiPictures, PictureFont};
+use super::emoji_pictures::{Emoji, EmojiPictures, PictureFont};
 use anyrender::filters::FilterEffect;
 use anyrender::{
     Filter, Glyph, NormalizedCoord, Paint, PaintRef, PaintScene, RegisterResourceError,
@@ -103,15 +103,18 @@ impl<S: PaintScene> PaintScene for CpuScene<'_, S> {
         backdrop_filter: Option<Arc<Filter>>,
     ) {
         let filter = filter.and_then(|filter| cpu_filter(&filter, transform));
+        self.1.push_layer(filter.is_some());
         self.0
             .push_layer(fill, blend, alpha, transform, clip, filter, backdrop_filter);
     }
 
     fn push_clip_layer(&mut self, fill: Fill, transform: Affine, clip: &impl Shape) {
+        self.1.push_layer(false);
         self.0.push_clip_layer(fill, transform, clip);
     }
 
     fn pop_layer(&mut self) {
+        self.1.pop_layer();
         self.0.pop_layer();
     }
 
@@ -163,15 +166,20 @@ impl<S: PaintScene> PaintScene for CpuScene<'_, S> {
             };
             let mut others = Vec::new();
             for glyph in glyphs {
-                let Some(picture) = self.1.get(&pictures, glyph.id, size) else {
-                    others.push(glyph);
-                    continue;
-                };
                 let origin = Affine::translate((f64::from(glyph.x), f64::from(glyph.y)));
+                let ems = transform * origin * ems;
+                let picture = match self.1.get(&pictures, glyph.id, size, ems) {
+                    Emoji::Picture(picture) => picture,
+                    Emoji::Outside => continue,
+                    Emoji::Other => {
+                        others.push(glyph);
+                        continue;
+                    }
+                };
                 let image = &picture.image;
                 self.0.fill(
                     Fill::NonZero,
-                    picture.transform(transform * origin * ems),
+                    picture.transform(ems),
                     Paint::Image(ImageBrushRef::from(image).with_alpha(alpha)),
                     None,
                     &Rect::new(0.0, 0.0, image.width.into(), image.height.into()),

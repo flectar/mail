@@ -1977,6 +1977,7 @@ fn render_cpu_pass(
         *size = (width, rows);
     }
     renderer.reset();
+    emoji.begin_paint(width, rows);
     let start = render_timings_enabled().then(Instant::now);
     let mut scene_time = Duration::ZERO;
 
