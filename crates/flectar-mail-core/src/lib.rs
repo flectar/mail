@@ -2540,9 +2540,13 @@ impl Core {
     }
 
     /// Keep the account's calendar task running exactly while one of its
-    /// connections syncs.
+    /// connections syncs. The removal of an account stops the task itself,
+    /// and a calendar connected meanwhile starts none.
     async fn refresh_cal_task(&self, account_id: i64) {
-        self.cal_tasks.refresh(account_id).await;
+        let _swap = self.worker_swap_lock.lock().await;
+        if self.may_run_worker(account_id).await {
+            self.cal_tasks.refresh(account_id).await;
+        }
     }
 
     /// Move CalDAV passwords saved before an account could sync several
@@ -20556,6 +20560,32 @@ mod replaced_worker_tests {
         assert!(core.handles.read().await.is_empty());
     }
 
+    /// A calendar of account 1 that syncs, as one connected leaves it.
+    async fn connected_calendar(core: &Core) {
+        core.calendar_db
+            .write(|conn| {
+                conn.execute(
+                    "INSERT INTO calendar_connections (account_id, kind, base_url)
+                     VALUES (1, 'generic', 'https://calendar.invalid/')",
+                    [],
+                )?;
+                Ok(())
+            })
+            .await
+            .unwrap();
+    }
+
+    /// Connecting a calendar looks for its server first, and the account can
+    /// go meanwhile.
+    #[tokio::test]
+    async fn no_calendar_task_starts_for_a_calendar_connected_too_late() {
+        let (_tmp, core, _, _) = core_with_message().await;
+        core.remove_account(1).await.unwrap();
+        connected_calendar(&core).await;
+        core.refresh_cal_task(1).await;
+        assert!(core.cal_tasks.is_empty().await);
+    }
+
     /// The start lists the accounts whose calendars and contacts sync the
     /// same way.
     #[tokio::test]
@@ -20603,12 +20633,14 @@ mod replaced_worker_tests {
     async fn a_start_that_waited_sees_a_removal_that_began_meanwhile() {
         let (_tmp, core, _, _) = core_with_message().await;
         let config = config(&core).await;
+        connected_calendar(&core).await;
         let swap = core.worker_swap_lock.lock().await;
-        let mut starts: [futures::future::BoxFuture<'_, ()>; 5] = [
+        let mut starts: [futures::future::BoxFuture<'_, ()>; 6] = [
             Box::pin(core.spawn_actor(config.clone())),
             Box::pin(core.spawn_actor_unless_running(config)),
             Box::pin(core.spawn_local_actor(1)),
             Box::pin(core.spawn_cal_task(1)),
+            Box::pin(core.refresh_cal_task(1)),
             Box::pin(core.spawn_card_task(1)),
         ];
         // Each runs until it has to wait, which is for the lock.
