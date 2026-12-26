@@ -2831,20 +2831,21 @@ export component MailReadingPane inherits FocusScope {
                                                         wrap: word-wrap;
                                                     }
                                                 }
-                                                if MessageFile.encryption == "smime" : HorizontalLayout {
+                                                if MessageFile.sealed == "smime" || MessageFile.sealed == "smime-signed" : HorizontalLayout {
                                                     padding-left: root.card-notice-padding;
                                                     padding-right: root.card-notice-padding;
                                                     Text {
                                                         min-width: 0px;
                                                         height: max(28px, self.preferred-height + 8px);
-                                                        text: @tr("This message is encrypted with S/MIME, which Flectar Mail can't open.");
+                                                        text: MessageFile.sealed == "smime" ? @tr("This message is encrypted with S/MIME, which Flectar Mail can't open.")
+                                                            : @tr("This message is signed with S/MIME in a form Flectar Mail can't open.");
                                                         color: root.secondary-text;
                                                         font-size: TypeScale.secondary;
                                                         vertical-alignment: center;
                                                         wrap: word-wrap;
                                                     }
                                                 }
-                                                if MessageFile.encryption == "openpgp" : HorizontalLayout {
+                                                if MessageFile.sealed == "openpgp" : HorizontalLayout {
                                                     padding-left: root.card-notice-padding;
                                                     padding-right: root.card-notice-padding;
                                                     SourceBar {

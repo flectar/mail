@@ -5090,28 +5090,26 @@ pub(crate) fn is_openpgp_multipart(raw: &[u8], kind: &str, protocol: &str) -> bo
         })
 }
 
-/// Whether a raw message is encrypted with S/MIME: all of it is one part of
-/// CMS data, which its smime-type says isn't only signed or compressed (RFC
-/// 8551 section 3.2.2).
-pub(crate) fn is_smime_encrypted(raw: &[u8]) -> bool {
-    let Some(msg) = mail_parser::MessageParser::default().parse_headers(raw) else {
-        return false;
-    };
-    let Some(content_type) = msg.content_type() else {
-        return false;
-    };
+/// The smime-type of a raw message that is CMS data as a whole, in small
+/// letters (RFC 8551 section 3.2.2). One that names none is told by its data.
+pub(crate) fn smime_type(raw: &[u8]) -> Option<String> {
+    let parser = mail_parser::MessageParser::default();
+    let message = parser.parse_headers(raw)?;
+    let content_type = message.content_type()?;
     let is_cms = content_type.ctype().eq_ignore_ascii_case("application")
         && content_type.subtype().is_some_and(|subtype| {
             ["pkcs7-mime", "x-pkcs7-mime"]
                 .iter()
                 .any(|cms| subtype.eq_ignore_ascii_case(cms))
         });
-    is_cms
-        && !content_type.attribute("smime-type").is_some_and(|kind| {
-            ["signed-data", "certs-only", "compressed-data"]
-                .iter()
-                .any(|open| kind.eq_ignore_ascii_case(open))
-        })
+    if !is_cms {
+        return None;
+    }
+    if let Some(named) = content_type.attribute("smime-type") {
+        return Some(named.to_ascii_lowercase());
+    }
+    let message = parser.parse(raw)?;
+    Some(msg::smime_type(message.parts.first()?.contents()).to_owned())
 }
 
 /// Whether an attachment of `media_type` named `filename` holds files that

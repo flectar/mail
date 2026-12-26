@@ -4,8 +4,9 @@
 export global MessageFile {
     // The reader shows such a message.
     in property <bool> shown: false;
-    // "openpgp" or "smime" when its text has to be decrypted first, else "".
-    in property <string> encryption;
+    // Why its text doesn't show: "openpgp" or "smime" when it's encrypted,
+    // "smime-signed" when it's inside of what S/MIME signed, else "".
+    in property <string> sealed;
     // Asks for a file and opens its message, from the main window.
     callback choose();
     // Import the file into an account or this device's local mail.

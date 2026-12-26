@@ -17426,6 +17426,10 @@ msgid "This message is encrypted with S/MIME, which Flectar Mail can't open."
 msgstr ""
 
 #: ui/views/mail-reading-pane.slint
+msgid "This message is signed with S/MIME in a form Flectar Mail can't open."
+msgstr ""
+
+#: ui/views/mail-reading-pane.slint
 msgid "This message is encrypted."
 msgstr ""
 

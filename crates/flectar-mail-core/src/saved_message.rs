@@ -31,11 +31,15 @@ pub enum Refused {
     Unreadable(String),
 }
 
-/// How a message is encrypted.
+/// Why a message's own text doesn't show.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Encryption {
+pub enum Sealed {
+    /// It's encrypted with OpenPGP.
     OpenPgp,
+    /// It's encrypted with S/MIME.
     Smime,
+    /// It's inside of what S/MIME signed (RFC 8551 section 3.5.2).
+    SmimeSigned,
 }
 
 /// A message read from a file.
@@ -52,8 +56,8 @@ pub struct SavedMessage {
     pub message_id: Option<String>,
     /// The Message-IDs a reply passes on, oldest first.
     pub references: Vec<String>,
-    /// Set when its text can't show until it's decrypted.
-    pub encryption: Option<Encryption>,
+    /// Set when its text can't show as it is.
+    pub sealed: Option<Sealed>,
     /// The body as it was written, when it shows messages it carries below
     /// its text.
     written: Option<WrittenBody>,
@@ -296,7 +300,7 @@ impl SavedMessage {
             },
             message_id: headers.message_id,
             references: headers.reference_chain,
-            encryption: None,
+            sealed: None,
             written: parsed.written,
             plain_html: parsed.html,
             parts,
@@ -308,12 +312,11 @@ impl SavedMessage {
                 file.in_body = shown.contains(&file.id);
             }
         }
-        message.encryption = if mime::is_smime_encrypted(&message.raw) {
-            Some(Encryption::Smime)
-        } else if message.has_openpgp() {
-            Some(Encryption::OpenPgp)
-        } else {
-            None
+        message.sealed = match mime::smime_type(&message.raw).as_deref() {
+            Some("signed-data") => Some(Sealed::SmimeSigned),
+            Some("certs-only" | "compressed-data") => None,
+            Some(_) => Some(Sealed::Smime),
+            None => message.has_openpgp().then_some(Sealed::OpenPgp),
         };
         Ok(message)
     }
