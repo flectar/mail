@@ -2267,7 +2267,7 @@ all of this on or off for every device.
 
 Removing an account from one device leaves it on the others, along with its
 signatures, snoozes and reply reminders. It no longer syncs there until you add
-it again on any device.
+it again on another device.
 
 Flectar Mail Sync is a paid service, with a free trial, that pays for the
 servers it runs on. Each contribution to Flectar Mail earns a free year of it,
