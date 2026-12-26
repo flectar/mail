@@ -128,6 +128,15 @@ impl OAuthRedirectGuard {
     }
 }
 
+/// The provider's `error` in its redirect. The window looks for the code at the
+/// end, so it stays there.
+pub(super) fn refused(error: &str) -> CoreError {
+    CoreError::Auth(match error {
+        "access_denied" => format!("access wasn't allowed on the sign-in page: {error}"),
+        _ => format!("oauth error: {error}"),
+    })
+}
+
 pub fn parse_redirect_uri(uri: &str) -> Result<AuthCode> {
     let uri = url::Url::parse(uri)
         .map_err(|_| CoreError::Auth("OAuth redirect URI is invalid".into()))?;
@@ -143,7 +152,7 @@ pub fn parse_redirect_uri(uri: &str) -> Result<AuthCode> {
         }
     }
     if let Some(error) = provider_error {
-        return Err(CoreError::Auth(format!("oauth error: {error}")));
+        return Err(refused(&error));
     }
     Ok(AuthCode {
         code: code.ok_or_else(|| CoreError::Auth("OAuth redirect has no code".into()))?,
