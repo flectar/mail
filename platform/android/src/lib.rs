@@ -1,7 +1,6 @@
 #[cfg(target_os = "android")]
 mod observability {
     use std::ffi::CString;
-    use std::io::{self, Write};
     use std::sync::Once;
 
     const ANDROID_LOG_INFO: std::ffi::c_int = 4;
@@ -16,38 +15,9 @@ mod observability {
         ) -> std::ffi::c_int;
     }
 
-    #[derive(Default)]
-    struct AndroidLogWriter(Vec<u8>);
-
-    impl Write for AndroidLogWriter {
-        fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
-            self.0.extend_from_slice(bytes);
-            if self.0.contains(&b'\n') {
-                self.flush()?;
-            }
-            Ok(bytes.len())
-        }
-
-        fn flush(&mut self) -> io::Result<()> {
-            if self.0.is_empty() {
-                return Ok(());
-            }
-            let message = String::from_utf8_lossy(&self.0).replace('\0', "�");
-            self.0.clear();
-            write_log(ANDROID_LOG_INFO, message.trim_end());
-            Ok(())
-        }
-    }
-
-    impl Drop for AndroidLogWriter {
-        fn drop(&mut self) {
-            let _ = self.flush();
-        }
-    }
-
     fn write_log(priority: std::ffi::c_int, message: &str) {
         static TAG: &[u8] = b"flectar-mail\0";
-        let Ok(message) = CString::new(message) else {
+        let Ok(message) = CString::new(message.replace('\0', "\u{FFFD}")) else {
             return;
         };
         // SAFETY: both pointers refer to NUL-terminated strings for the
@@ -60,22 +30,17 @@ mod observability {
     pub(super) fn install() {
         static INSTALL: Once = Once::new();
         INSTALL.call_once(|| {
-            let _ = tracing_subscriber::fmt()
-                .with_ansi(false)
-                .with_max_level(tracing::Level::INFO)
-                .with_writer(AndroidLogWriter::default)
-                .try_init();
-
             let previous = std::panic::take_hook();
             std::panic::set_hook(Box::new(move |info| {
-                write_log(ANDROID_LOG_ERROR, &format!("uncaught Rust panic: {info}"));
-                previous(info);
+                let said = flectar_mail::said_of_panic(info);
+                write_log(ANDROID_LOG_ERROR, &format!("uncaught Rust panic: {said}"));
+                // The activity's glue sends stderr to the system's log, and
+                // this hook writes all of the panic there.
+                if cfg!(debug_assertions) {
+                    previous(info);
+                }
             }));
-            tracing::info!(
-                version = env!("CARGO_PKG_VERSION"),
-                abi = std::env::consts::ARCH,
-                "Android host initialized"
-            );
+            flectar_mail::log_to_system(|line| write_log(ANDROID_LOG_INFO, line));
         });
     }
 }
@@ -111,6 +76,14 @@ fn app_cache_dir(app: &slint::android::AndroidApp) -> Result<std::path::PathBuf,
 #[unsafe(no_mangle)]
 fn android_main(app: slint::android::AndroidApp) {
     observability::install();
+    // The activity's glue ends the activity after a panic as after a return,
+    // but writes the panic's message to the system's log first. That can hold
+    // anything, and the hook has logged what may be said.
+    let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| run_app(app)));
+}
+
+#[cfg(target_os = "android")]
+fn run_app(app: slint::android::AndroidApp) {
     // A copy Google Play installed sells nothing through the website. Not
     // knowing, it does, as the APKs on GitHub do.
     match store::installed_by_play(&app) {
@@ -132,7 +105,6 @@ fn android_main(app: slint::android::AndroidApp) {
         .expect("Android did not provide an app-private data directory");
     let cache_dir =
         app_cache_dir(&app).expect("Android did not provide an app-private cache directory");
-    tracing::info!(internal_data_path = %internal.display(), "resolved Android app-private root");
     let oauth_redirects = oauth::AndroidOAuthBroker::global(&app, &internal)
         .expect("failed to initialize Android OAuth services");
     if oauth::route_callback_activity(&app, &oauth_redirects) {
@@ -182,7 +154,9 @@ fn android_main(app: slint::android::AndroidApp) {
     }
     platform.qr_scanner = Some(std::sync::Arc::new(qr_scanner::AndroidQrScanner::new(&app)));
     slint::android::init(app).expect("failed to initialize Slint's Android backend");
-    flectar_mail::run(platform).expect("Flectar Mail terminated with an error");
+    flectar_mail::run(platform)
+        .inspect_err(|error| tracing::error!(%error, "the app ended with an error"))
+        .expect("Flectar Mail terminated with an error");
     // Work that outlives the activity, such as a check for new mail, asks
     // for tokens through the Application from now on, and can't ask for
     // permission.

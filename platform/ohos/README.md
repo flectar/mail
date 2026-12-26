@@ -224,7 +224,9 @@ handled (and asserted) in the script, do not "simplify" them away:
 ## Runtime notes
 
 - **Logs**: `hdc shell "hilog -T slint-ohos,flectar-mail"` for the backend and
-  application, `-T JSAPP` for the ArkTS console.
+  application, `-T JSAPP` for the ArkTS console. A debug build shows the app's
+  own messages in full. For those of a library, add it to `OWN_CRATES` in
+  `src/app_log.rs`.
 - **GPU rendering**: the femtovg/wgpu path (EGL/GLES) is attempted by default
   and falls back to the software renderer automatically — before the surface
   exists, after a failed attach, and permanently once an attach failed. Local

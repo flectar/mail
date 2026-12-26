@@ -9,18 +9,19 @@ use flectar_mail_core::{
     missing_files::FetchedFile,
     models::{
         Account, AccountConfig, ActionKind, ActionParams, ActionResult, ActionTarget,
-        AddExchangeOAuthArgs, AddPasswordAccountArgs, Address, AddressBookChange, BlockOffer,
-        BlockResult, CalendarChange, CalendarConnection, CalendarEvent, CancelledSend,
-        CardDavConnection, ConnectCaldavArgs, ConnectCardDavArgs, ContactRecordCursor,
-        ContactRecordPage, CreateEventArgs, CustomTheme, DraftAttachmentIn, FolderInfo,
-        ForwardedMessage, Importance, InTrash, InvitationCard, JmapAddressBooks, JmapCalendars,
-        JmapContacts, KeptForSending, Label, ListOrder, ListOwner, MailGrouping, MailHistory,
-        MailProfile, MailProtocol, MailRights, MailRule, MailboxBadgeCounts, MessageCursor,
-        MessageDetail, MessageSearchCursor, MessageSummary, MissingFile, PerformActionArgs,
-        PortableAccountConfig, Provider, QueueSendArgs, QueueSendResult, RowRights, RsvpEventArgs,
-        SaveDraftArgs, ScheduledSend, SearchCursor, SenderIdentity, ServerRules, ServerRulesAnswer,
-        ServerSearchCursor, Settings, Snippet, ThreadCursor, ThreadSummary, UnfinishedRecipients,
-        UnsubscribeOffer, UnsubscribeOutcome, View, normalized_workspace_list_pane_width, roles,
+        AddExchangeOAuthArgs, AddPasswordAccountArgs, Address, AddressBookChange, Archivable,
+        ArchiveFrom, BlockOffer, BlockResult, CalendarChange, CalendarConnection, CalendarEvent,
+        CancelledSend, CardDavConnection, ConnectCaldavArgs, ConnectCardDavArgs,
+        ContactRecordCursor, ContactRecordPage, CreateEventArgs, CustomTheme, DraftAttachmentIn,
+        FolderInfo, ForwardedMessage, Importance, InTrash, InvitationCard, JmapAddressBooks,
+        JmapCalendars, JmapContacts, KeptForSending, Label, ListOrder, ListOwner, MailGrouping,
+        MailHistory, MailProfile, MailProtocol, MailRights, MailRule, MailboxBadgeCounts,
+        MessageCursor, MessageDetail, MessageSearchCursor, MessageSummary, MissingFile,
+        PerformActionArgs, PortableAccountConfig, Provider, QueueSendArgs, QueueSendResult,
+        RowRights, RsvpEventArgs, SaveDraftArgs, ScheduledSend, SearchCursor, SenderIdentity,
+        ServerRules, ServerRulesAnswer, ServerSearchCursor, Settings, Snippet, ThreadCursor,
+        ThreadSummary, UnfinishedRecipients, UnsubscribeOffer, UnsubscribeOutcome, View,
+        normalized_workspace_list_pane_width, roles,
     },
     open_messages::{OpenMessage, OpenSave},
 };
@@ -168,6 +169,10 @@ pub struct MailMessage {
     pub in_trash: InTrash,
     /// The row is from a list of the mail in Trash.
     pub from_trash: bool,
+    /// What the row has to archive.
+    pub archivable: Archivable,
+    /// The list the row is from, as Archive sees it.
+    pub archive_list: ArchiveList,
     /// The conversation's first file and how many files it holds, for the
     /// list; `attachments` holds the open message's files.
     pub first_attachment: Option<flectar_mail_core::models::AttachmentMeta>,
@@ -237,6 +242,8 @@ impl MailMessage {
             rights: RowRights::ALL,
             in_trash: InTrash::None,
             from_trash: false,
+            archivable: Archivable::None,
+            archive_list: ArchiveList::Inbox,
             first_attachment: None,
             attachment_total: 0,
             detached: false,
@@ -251,6 +258,29 @@ impl MailMessage {
             InTrash::None => false,
             InTrash::Part => self.from_trash,
             InTrash::All => true,
+        }
+    }
+
+    /// The mail Archive takes from here, or None where it has nothing to do.
+    /// It is also done with a conversation that is snoozed or waits for a
+    /// reply, wherever its mail is.
+    pub fn archives(&self) -> Option<ArchiveFrom> {
+        if self.archivable == Archivable::Never {
+            return None;
+        }
+        let waits = self.snoozed_until.is_some() || self.reply_reminder_due;
+        let in_inbox = self.archivable == Archivable::Inbox || waits;
+        match self.archive_list {
+            ArchiveList::Inbox => Some(ArchiveFrom::Inbox),
+            ArchiveList::InboxPart => in_inbox.then_some(ArchiveFrom::Inbox),
+            ArchiveList::Drafts => Some(ArchiveFrom::Drafts),
+            ArchiveList::Folder(id) => {
+                (!self.account_uses_labels || in_inbox).then_some(ArchiveFrom::Folder(id))
+            }
+            ArchiveList::Wherever => {
+                (in_inbox || self.archivable != Archivable::None).then_some(ArchiveFrom::Wherever)
+            }
+            ArchiveList::Nowhere => None,
         }
     }
 
@@ -273,6 +303,45 @@ impl MailMessage {
     }
 }
 
+/// A list, by which of a row's mail Archive takes there.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub enum ArchiveList {
+    #[default]
+    Inbox,
+    /// Archive, Sent and All Mail: only mail of the conversation that is in
+    /// the Inbox.
+    InboxPart,
+    Drafts,
+    /// A folder of the user's own.
+    Folder(i64),
+    /// A list of no folder: a search, Starred, Snoozed or a label.
+    Wherever,
+    /// Scheduled, Trash and Spam.
+    Nowhere,
+}
+
+impl ArchiveList {
+    /// The list of `query` in the mailbox `resolved`.
+    fn of(query: &str, resolved: &ScopeResolution) -> Self {
+        let query = query.trim();
+        if !query.is_empty() {
+            // A search started in Trash or Spam finds the mail there alone.
+            let there = matches!(resolved.view, View::Trash | View::Spam)
+                && !names_folder_positively(&flectar_mail_core::search::parse(query));
+            return if there { Self::Nowhere } else { Self::Wherever };
+        }
+        match resolved.view {
+            View::Inbox => Self::Inbox,
+            View::Sent | View::Done => Self::InboxPart,
+            View::Drafts => Self::Drafts,
+            View::Scheduled | View::Trash | View::Spam => Self::Nowhere,
+            View::Starred | View::Snoozed => Self::Wherever,
+            View::All if resolved.all_mail => Self::InboxPart,
+            View::All => resolved.folder_id.map_or(Self::Wherever, Self::Folder),
+        }
+    }
+}
+
 /// What became of an action on mail.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Acted {
@@ -286,6 +355,9 @@ pub enum Acted {
     },
     /// All of the mail stays as it was for that reason.
     NotAllowed,
+    /// So does mail to archive, as the account with this address has no
+    /// archive folder.
+    NoArchive(String),
 }
 
 impl Acted {
@@ -306,6 +378,7 @@ impl Acted {
             // It's the folder a copy would go to that takes no mail.
             Err(error @ CoreError::NotAllowed(ActionKind::Copy)) => Err(error.to_string()),
             Err(CoreError::NotAllowed(_)) => Ok(Self::NotAllowed),
+            Err(CoreError::NoArchive(address)) => Ok(Self::NoArchive(address)),
             Err(error) => Err(error.to_string()),
         }
     }
@@ -449,6 +522,31 @@ pub enum MailCursor {
     Search(SearchCursor),
     Message(MessageCursor),
     MessageSearch(MessageSearchCursor),
+}
+
+/// Why a draft doesn't open in a composer.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum DraftRefused {
+    /// The user has to sign in to its account again first.
+    SignIn,
+    /// Some of it is still on the server, which can't be reached.
+    Unreachable,
+    /// The server doesn't send its text.
+    NotDownloaded,
+    Failed(String),
+}
+
+impl DraftRefused {
+    fn from_core(error: CoreError) -> Self {
+        match error {
+            CoreError::NeedsReauth => Self::SignIn,
+            CoreError::Offline | CoreError::NotConnected(_) => Self::Unreachable,
+            CoreError::NotFound(what) if what == flectar_mail_core::DRAFT_TEXT => {
+                Self::NotDownloaded
+            }
+            error => Self::Failed(error.to_string()),
+        }
+    }
 }
 
 /// What an action on a mail-list row applies to: its conversation, or the one
@@ -637,13 +735,14 @@ fn retain_profile_labels(profile: Option<&[i64]>, labels: &mut Vec<Label>) {
     });
 }
 
-/// Keep empty snippets explicit in both the mailbox row and the temporary
-/// body shown while a message has no readable MIME content.
-pub fn display_preview(preview: &str) -> String {
+/// The preview line of a message in the list and in a conversation. It stays
+/// empty while nothing is known of the text, as with only headers downloaded,
+/// and for a message without any.
+pub fn display_preview(preview: &str) -> &str {
     if preview.trim().is_empty() {
-        "(No content)".to_owned()
+        ""
     } else {
-        preview.to_owned()
+        preview
     }
 }
 
@@ -652,7 +751,7 @@ pub fn display_preview(preview: &str) -> String {
 pub fn preview_document(preview: &str) -> String {
     format!(
         "<html><body style=\"font-family:Arial,sans-serif;padding:32px;line-height:1.6;color:#303348\"><p>{}</p></body></html>",
-        crate::email_document::escape(&display_preview(preview))
+        crate::email_document::escape(display_preview(preview))
     )
 }
 
@@ -1477,10 +1576,12 @@ impl CoreMailSource {
             }
         };
         let from_trash = shows_only_trash(query, resolved.view);
+        let archive_list = ArchiveList::of(query, resolved);
         let rows = rows
             .into_iter()
             .map(|message| MailMessage {
                 from_trash,
+                archive_list,
                 ..shown_times(message, resolved.view, sends)
             })
             .collect();
@@ -1571,6 +1672,7 @@ impl CoreMailSource {
         let from_trash = shows_only_trash(list.query, list.resolved.view);
         Ok(row.map(|message| MailMessage {
             from_trash,
+            archive_list: ArchiveList::of(list.query, list.resolved),
             ..shown_times(message, list.resolved.view, list.sends)
         }))
     }
@@ -1838,8 +1940,9 @@ impl CoreMailSource {
             (None, None) => None,
         };
         Ok(current.map(|mut current| {
-            // Only its list says these: when it comes back, and that the list
-            // is about its draft, scheduled or not.
+            // Only its list says these: when it comes back, what Archive
+            // takes, and that the list is about its draft, scheduled or not.
+            current.archive_list = row.archive_list;
             current.snoozed_until = row.snoozed_until;
             current.send_at = row.send_at;
             if row.message_id.is_none() && row.listed_for() == ListedFor::Draft {
@@ -1890,6 +1993,7 @@ impl CoreMailSource {
                 message.reply_reminder_due = summary.reply_reminder_due;
                 message.rights = summary.rights;
                 message.in_trash = summary.in_trash;
+                message.archivable = summary.archivable;
             }
             return Ok(Some(MailConversation {
                 messages: vec![message],
@@ -1939,6 +2043,7 @@ impl CoreMailSource {
             message.reply_reminder_due = thread.thread.reply_reminder_due;
             message.rights = thread.thread.rights;
             message.in_trash = thread.thread.in_trash;
+            message.archivable = thread.thread.archivable;
         }
         // The open message's card comes with its body, so the message
         // doesn't move down when the card arrives.
@@ -2435,10 +2540,19 @@ impl CoreMailSource {
     pub async fn load_draft(
         &self,
         row: &MailMessage,
-    ) -> Result<(SaveDraftArgs, DraftHold), String> {
+    ) -> Result<(SaveDraftArgs, DraftHold), DraftRefused> {
+        let draft_id = self.draft_of(row).await.map_err(DraftRefused::Failed)?;
+        let hold = self.core.hold_draft(draft_id);
+        let draft = self.core.draft_to_go_on_with(draft_id).await;
+        draft
+            .map(|draft| (draft, hold))
+            .map_err(DraftRefused::from_core)
+    }
+
+    async fn draft_of(&self, row: &MailMessage) -> Result<i64, String> {
         // A draft listed on its own is the one to edit.
         if let Some(draft_id) = row.message_id {
-            return self.draft_to_edit(draft_id).await;
+            return Ok(draft_id);
         }
         let thread_id = row
             .thread_id
@@ -2448,14 +2562,13 @@ impl CoreMailSource {
             .get_thread(thread_id)
             .await
             .map_err(|error| error.to_string())?;
-        let draft_id = thread
+        thread
             .messages
             .iter()
             .rev()
             .find(|message| message.is_draft)
             .map(|message| message.id)
-            .ok_or_else(|| "thread has no editable draft".to_owned())?;
-        self.draft_to_edit(draft_id).await
+            .ok_or_else(|| "thread has no editable draft".to_owned())
     }
 
     /// Subscribe before opening a message so the native shell can replace the
@@ -4010,12 +4123,16 @@ impl CoreMailSource {
     }
 
     /// Adds or edits a password account. The error stays whole, so that a
-    /// certificate issued for other names can be shown (#891).
+    /// certificate issued for other names can be shown (#891). A new one
+    /// sends with `sender_name`.
     pub async fn add_password_account(
         &self,
         args: AddPasswordAccountArgs,
+        sender_name: Option<String>,
     ) -> Result<Account, flectar_mail_core::error::CoreError> {
-        self.core.add_account_password(args).await
+        self.core
+            .add_account_password_named(args, sender_name)
+            .await
     }
 
     /// Add an Exchange account that signs in through its organization's
@@ -4146,7 +4263,7 @@ impl CoreMailSource {
             .invitation_card(message_id)
             .await
             .unwrap_or_else(|error| {
-                eprintln!("invitation card for message {message_id} unavailable: {error}");
+                tracing::warn!(message_id, %error, "an invitation's card is unavailable");
                 None
             })
     }
@@ -5408,6 +5525,8 @@ fn list_owner(scope: Scope) -> ListOwner {
 struct ScopeResolution {
     account_id: Option<i64>,
     folder_id: Option<i64>,
+    /// The folder is All Mail, not one of the user's own.
+    all_mail: bool,
     split_id: Option<i64>,
     label_id: Option<i64>,
     view: View,
@@ -5418,6 +5537,7 @@ fn resolve_scope(scope: Scope, folders: &[FolderInfo], labels: &[Label]) -> Scop
     let unfiltered = |view, title: &str| ScopeResolution {
         account_id: None,
         folder_id: None,
+        all_mail: false,
         split_id: None,
         label_id: None,
         view,
@@ -5454,6 +5574,7 @@ fn resolve_scope(scope: Scope, folders: &[FolderInfo], labels: &[Label]) -> Scop
             Some(folder) => ScopeResolution {
                 account_id: Some(folder.account_id),
                 folder_id: Some(folder.id),
+                all_mail: folder.role.as_deref() == Some(roles::ALL),
                 ..unfiltered(view_for_folder(folder), &folder_label(folder))
             },
             None => resolve_scope(Scope::UNIFIED_INBOX, folders, labels),
@@ -5632,7 +5753,9 @@ fn summary_to_message(
             .is_some_and(|account| account.mail_protocol == MailProtocol::Gmail),
         rights: thread.rights,
         in_trash: thread.in_trash,
+        archivable: thread.archivable,
         from_trash: false,
+        archive_list: ArchiveList::Inbox,
         first_attachment: thread.first_attachment,
         attachment_total: thread.attachment_total,
         detached: false,
@@ -5765,7 +5888,9 @@ fn message_summary_to_message(
             .is_some_and(|account| account.mail_protocol == MailProtocol::Gmail),
         rights: message.rights,
         in_trash: message.in_trash,
+        archivable: message.archivable,
         from_trash: false,
+        archive_list: ArchiveList::Inbox,
         first_attachment: message.first_attachment,
         attachment_total: message.attachment_total,
         detached: false,
@@ -5959,7 +6084,9 @@ fn detail_to_message(
         account_uses_labels: row.account_uses_labels,
         rights: row.rights,
         in_trash: row.in_trash,
+        archivable: row.archivable,
         from_trash: row.from_trash,
+        archive_list: row.archive_list,
         first_attachment: row.first_attachment.clone(),
         attachment_total: row.attachment_total,
         detached: false,
@@ -5998,9 +6125,9 @@ fn readable_message_html(html: Option<&str>, text: Option<&str>, snippet: &str) 
                 .map(text_to_html)
         })
         // A newly opened message can have an allocated, but still empty,
-        // body row while its MIME sections are in flight. Never turn that
-        // transient state into a completely white reading pane.
-        .unwrap_or_else(|| text_to_html(&display_preview(snippet)))
+        // body row while its MIME sections are in flight. Its preview shows
+        // meanwhile.
+        .unwrap_or_else(|| text_to_html(display_preview(snippet)))
 }
 
 /// Whether `html` is `text` in a bare `<pre>`, escaped as the Gmail sync
@@ -6675,6 +6802,7 @@ mod tests {
             attachment_total: 0,
             rights: Default::default(),
             in_trash: Default::default(),
+            archivable: Default::default(),
         }
     }
 
@@ -6829,6 +6957,7 @@ mod tests {
             attachment_total: 2,
             rights: Default::default(),
             in_trash: Default::default(),
+            archivable: Default::default(),
         };
         let row = summary_to_message(thread.clone(), &[test_account()], "Inbox").unwrap();
 
@@ -8122,6 +8251,93 @@ mod account_removal_snapshot_tests {
         assert!(shows_only_trash("invoice", View::Trash));
         assert!(!shows_only_trash("in:anywhere invoice", View::Trash));
         assert!(!shows_only_trash("invoice", View::Inbox));
+    }
+
+    #[test]
+    fn archive_follows_the_list_and_what_the_row_has() {
+        use Archivable::{Elsewhere, Inbox, Never, None as Nothing};
+        let resolved = |view, folder_id| ScopeResolution {
+            view,
+            folder_id,
+            ..resolve_scope(Scope::Snoozed, &[], &[])
+        };
+        let list = |query, view| ArchiveList::of(query, &resolved(view, None));
+        let row = |archive_list, archivable| MailMessage {
+            archive_list,
+            archivable,
+            ..MailMessage::default()
+        };
+        let archives = |list| [Nothing, Elsewhere, Inbox].map(|has| row(list, has).archives());
+        let none = [None; 3];
+
+        assert_eq!(
+            archives(list("", View::Inbox)),
+            [Some(ArchiveFrom::Inbox); 3]
+        );
+        assert_eq!(
+            archives(list("", View::Drafts)),
+            [Some(ArchiveFrom::Drafts); 3]
+        );
+        let folder = ArchiveList::of("", &resolved(View::All, Some(7)));
+        assert_eq!(archives(folder), [Some(ArchiveFrom::Folder(7)); 3]);
+        // Conversations in Archive, Sent and All Mail can have mail in the
+        // Inbox.
+        let mut all_mail = resolved(View::All, Some(8));
+        all_mail.all_mail = true;
+        for list in [
+            list("", View::Done),
+            list("", View::Sent),
+            ArchiveList::of("", &all_mail),
+        ] {
+            assert_eq!(archives(list), [None, None, Some(ArchiveFrom::Inbox)]);
+        }
+        for view in [View::Trash, View::Spam, View::Scheduled] {
+            assert_eq!(archives(list("", view)), none);
+        }
+        let wherever = Some(ArchiveFrom::Wherever);
+        for list in [
+            list("", View::Starred),
+            list("", View::Snoozed),
+            list("", View::All),
+            list("invoice", View::Inbox),
+            list("invoice", View::Sent),
+            list("in:anywhere invoice", View::Trash),
+        ] {
+            assert_eq!(archives(list), [None, wherever, wherever]);
+        }
+        // A search started in Trash or Spam finds only the mail there.
+        assert_eq!(archives(list("invoice", View::Trash)), none);
+        assert_eq!(archives(list("invoice", View::Spam)), none);
+
+        // Gmail's mail outside the Inbox is archived already.
+        let label = |archivable| MailMessage {
+            account_uses_labels: true,
+            ..row(folder, archivable)
+        };
+        assert_eq!(label(Nothing).archives(), None);
+        assert!(label(Inbox).archives().is_some());
+
+        // It also ends a wait, for a reply or for the time a snooze ends.
+        let due = MailMessage {
+            reply_reminder_due: true,
+            ..row(ArchiveList::InboxPart, Nothing)
+        };
+        assert_eq!(due.archives(), Some(ArchiveFrom::Inbox));
+        let snoozed = MailMessage {
+            snoozed_until: Some(1),
+            ..row(ArchiveList::Wherever, Nothing)
+        };
+        assert_eq!(snoozed.archives(), wherever);
+
+        // Mail kept on this device is in no list to archive.
+        for list in [folder, list("", View::Starred), list("invoice", View::All)] {
+            assert_eq!(row(list, Never).archives(), None);
+            let snoozed = MailMessage {
+                snoozed_until: Some(1),
+                ..row(list, Never)
+            };
+            assert_eq!(snoozed.archives(), None);
+        }
     }
 
     #[test]

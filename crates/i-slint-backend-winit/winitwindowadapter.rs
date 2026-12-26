@@ -911,7 +911,9 @@ impl WinitWindowAdapter {
     /// what's behind the window, and a frameless one needs it so the rounded corners aren't
     /// filled in.
     #[cfg(target_os = "macos")]
-    fn wants_transparent(window_item: core::pin::Pin<&corelib::items::WindowItem>) -> bool {
+    pub(crate) fn wants_transparent(
+        window_item: core::pin::Pin<&corelib::items::WindowItem>,
+    ) -> bool {
         !window_item.background().is_opaque() || window_item.no_frame()
     }
 

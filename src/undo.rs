@@ -75,6 +75,8 @@ enum Shown {
     Permission(Request),
     /// An action on a lot of mail still runs.
     Working,
+    /// A draft is on its way from the server.
+    Loading,
     /// The server didn't make a change.
     Failed,
     /// News with nothing to take back.
@@ -177,6 +179,7 @@ pub(super) fn tell_refusals(app: &AppWindow, acted: &crate::mail::Acted) {
         crate::mail::Acted::Done { partly: false, .. } => {}
         crate::mail::Acted::Done { partly: true, .. } => partly_allowed(app),
         crate::mail::Acted::NotAllowed => not_allowed(app),
+        crate::mail::Acted::NoArchive(address) => warn(app, no_archive(address)),
     }
 }
 
@@ -290,6 +293,17 @@ pub(super) fn not_allowed(app: &AppWindow) {
     );
 }
 
+/// Why mail wasn't archived in the account `address`, which has no folder for
+/// it. The name is the one the app looks for, whatever the language.
+pub(super) fn no_archive(address: &str) -> UiMessage {
+    let [name, ..] = flectar_mail_core::models::roles::ARCHIVE_NAMES;
+    UiMessage::arguments(
+        "{} has no archive folder. To archive mail, create a folder named “{}” there.",
+        address,
+        name,
+    )
+}
+
 /// [`not_allowed`] for a part of the mail, where the rest has nothing to take
 /// back.
 pub(super) fn partly_allowed(app: &AppWindow) {
@@ -362,6 +376,29 @@ pub(super) fn worked() {
         undo.working.stop();
         let shown = undo.shown.borrow().clone();
         if shown == Some(Shown::Working) {
+            undo.hide_notice();
+        }
+    });
+}
+
+/// A draft comes from the server, to open once it is here.
+pub(super) fn loading(app: &AppWindow) {
+    with_undo(|undo| {
+        undo.show(
+            app,
+            Shown::Loading,
+            UiMessage::plain("Loading message…"),
+            "",
+            None,
+        );
+    });
+}
+
+/// That draft is here, or it can't be had.
+pub(super) fn loaded() {
+    with_undo(|undo| {
+        let shown = undo.shown.borrow().clone();
+        if shown == Some(Shown::Loading) {
             undo.hide_notice();
         }
     });

@@ -11,7 +11,8 @@ import { InputShield } from "input-shield.slint";
 import { AppTheme, ControlMetrics, DialogMetrics, LayoutMetrics } from "../design-system.slint";
 import { TypeScale } from "../typography.slint";
 import { PopupMenu } from "popup-menu.slint";
-import { DialogSurface, FormTitle, Icons, PressSurface } from "../look.slint";
+import { FormCard } from "form-card.slint";
+import { FormTitle, Icons, PressSurface } from "../look.slint";
 import { FormAnswers } from "../look-parts.slint";
 
 export component EmailTemplates inherits Rectangle {
@@ -131,20 +132,24 @@ export component EmailTemplates inherits Rectangle {
 
     InputShield { enabled: root.open; }
 
-    panel := DialogSurface {
+    // The least the fields of a template being written take.
+    private property <length> fields-height;
+
+    panel := FormCard {
         x: root.compact ? 0px : (parent.width - self.width) / 2;
         y: root.compact ? 0px : (parent.height - self.height) / 2;
         width: root.compact ? parent.width : min(620px, parent.width - 32px);
         height: root.compact ? parent.height : min(560px, parent.height - 32px);
         fills-window: root.compact;
-        foot: TemplateForm.editing ? DialogMetrics.form-foot : 0px;
+        form-height: TemplateForm.editing ? root.head-height + root.fields-height + 28px : 0px;
+        form-foot: TemplateForm.editing ? DialogMetrics.form-foot : 0px;
         edge: root.ui-border-color;
         flat: true;
         clip: true;
 
         template-focus := FocusScope {
             width: parent.width;
-            height: parent.height;
+            height: parent.inner-height;
             capture-key-pressed(event) => {
                 if event.text == Key.Escape && !root.asks {
                     if TemplateForm.editing {
@@ -336,6 +341,9 @@ export component EmailTemplates inherits Rectangle {
             }
 
             if TemplateForm.editing : VerticalBox {
+                property <length> least: self.min-height;
+                init => { root.fields-height = self.least; }
+                changed least => { root.fields-height = self.least; }
                 x: 18px;
                 y: root.head-height + 14px;
                 width: parent.width - 36px;

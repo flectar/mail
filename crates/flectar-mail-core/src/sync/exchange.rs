@@ -1105,9 +1105,7 @@ fn placed_folders(tree: &[TreeFolder], known: &WellKnown) -> Vec<PlacedFolder> {
             if role.is_none()
                 && !archive_found
                 && parent == known.root
-                && ["archive", "archives"]
-                    .iter()
-                    .any(|name| folder.name.eq_ignore_ascii_case(name))
+                && roles::names_archive(&folder.name)
             {
                 archive_found = true;
                 role = Some(roles::ARCHIVE);
@@ -1652,7 +1650,8 @@ fn content_changed(kept: &KeptMessage, item: &crate::exchange::mail::Item) -> bo
     if kept.is_draft && kept.graph_draft_key.is_some() {
         return kept.graph_draft_key != item.graph_draft_key;
     }
-    kept.subject != item.headers().subject || (kept.is_draft && kept.size != item.size)
+    (!kept.edited_here && kept.subject != item.headers().subject)
+        || (kept.is_draft && kept.size != item.size)
 }
 
 /// The properties of the items `wanted`, by their ids. Items gone since, or

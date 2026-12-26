@@ -2232,6 +2232,7 @@ pub struct ThreadSummary {
     pub attachment_total: i64,
     pub rights: RowRights,
     pub in_trash: InTrash,
+    pub archivable: Archivable,
 }
 
 /// What the user may do with the mail of a list row, as the folders it is in
@@ -2285,6 +2286,39 @@ pub enum InTrash {
     All,
 }
 
+/// What a list row has to archive. Mail in Trash, Spam, Sent or Archive is
+/// nothing of that, nor is a Gmail message without the Inbox label, which is
+/// archived already.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Archivable {
+    #[default]
+    None,
+    /// Mail in folders of the user's own, which are below none for Trash, Spam,
+    /// Sent or Archive, or, for a row that is one message, a draft.
+    Elsewhere,
+    /// Mail in the Inbox.
+    Inbox,
+    /// It is kept on this device, where no archive is.
+    Never,
+}
+
+/// The mail Archive takes from a conversation: that of the list it was chosen
+/// in. The rest of the conversation stays where it is. A message chosen on
+/// its own goes from the Inbox and from Drafts with any of these.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum ArchiveFrom {
+    #[default]
+    Inbox,
+    Drafts,
+    /// A folder of the user's own.
+    Folder(i64),
+    /// From a list of no folder, such as a search: its mail in the Inbox or,
+    /// without any there, in folders of the user's own.
+    Wherever,
+}
+
 /// Whether mail lists show conversations or each message on its own, like
 /// JMAP's `Email/query` with and without `collapseThreads`.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -2336,6 +2370,7 @@ pub struct MessageSummary {
     pub attachment_total: i64,
     pub rights: RowRights,
     pub in_trash: InTrash,
+    pub archivable: Archivable,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -3276,6 +3311,9 @@ pub struct ActionParams {
     /// The folder whose list a move was made from, which a JMAP message in
     /// several leaves. Without one, it leaves the folder it is at home in.
     pub source_folder_id: Option<i64>,
+    /// What an archive takes of each conversation.
+    #[serde(default)]
+    pub archive_from: ArchiveFrom,
     pub label_id: Option<i64>,
     /// The app does it by itself, as it marks a message read that was opened.
     #[serde(default)]
@@ -5773,6 +5811,16 @@ pub mod roles {
     pub const SNOOZED: &str = "snoozed";
     /// Where a JMAP server keeps a message it holds to send later.
     pub const SCHEDULED: &str = "scheduled";
+
+    /// The names of the folder that is the archive of an account whose server
+    /// marks none, the one to make first.
+    pub const ARCHIVE_NAMES: [&str; 2] = ["Archive", "Archives"];
+
+    pub fn names_archive(name: &str) -> bool {
+        ARCHIVE_NAMES
+            .iter()
+            .any(|archive| name.eq_ignore_ascii_case(archive))
+    }
 }
 
 pub fn now_ms() -> i64 {

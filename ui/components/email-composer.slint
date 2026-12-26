@@ -16,6 +16,7 @@ import { ConfirmationDialog } from "confirmation-dialog.slint";
 import { IconButton } from "controls.slint";
 import { AppTheme, ControlMetrics, LayoutMetrics, MotionSettings } from "../design-system.slint";
 import { PopupMenu, PopupMenuEntry, PopupMenuSpace } from "popup-menu.slint";
+import { TextPressArea } from "text-press-area.slint";
 import { Icons } from "../look.slint";
 
 
@@ -279,10 +280,6 @@ export component EmailComposer inherits Rectangle {
     // first entry.
     private property <bool> editor-menu-keys;
     private property <bool> spelling-switch-shown;
-    // Where a finger went down on the editor, and whether it has stayed there, so lifting
-    // it is a tap.
-    private property <Point> touch-down-position;
-    private property <bool> touch-still;
 
     // The application answers a request for the editor menu once the corrections for the
     // word under the pointer are ready. A tapped word's menu opens below its line, so the
@@ -627,11 +624,16 @@ export component EmailComposer inherits Rectangle {
     private property <bool> framed: !root.compact && !root.windowed;
     // A phone held sideways with its keyboard open: only what is needed to write shows.
     private property <bool> short: root.compact && root.compact-height < 240px;
-    // The least that the parts around a phone's text take: the rows and the bar with Send,
-    // the tools, the files, and the notice.
-    private property <length> beside-text: 96px + notice-bar.height
-        + (root.short ? 0px : 44px)
-        + (root.short || root.attachments.length + root.links.length == 0 ? 0px : 74px);
+    private property <length> toolbar-height: root.short ? 1px : 44px;
+    // What a phone's page leaves the rows and the text, with Send right above the keyboard.
+    // On one too low for a row and a line, the text has the room to itself while the cursor
+    // is in there. While it is in a row, that row comes first, and the bar with Send goes
+    // where it would leave less than 24 px of the text to tap (WCAG 2.5.8).
+    private property <length> writing-room: max(0px, root.compact-height - root.toolbar-height - notes.preferred-height - footer.bar-height);
+    private property <bool> crowded: root.compact && root.writing-room < 42px + 36px;
+    private property <bool> text-alone: root.crowded && body-input.has-focus;
+    private property <bool> bar-away: root.crowded && root.writing-room < 42px + 24px
+        && TextInputInterface.text-input-focused && !body-input.has-focus;
     // As the rows or the room for them change, the one with the cursor stays in view,
     // and the last one beside the text while the cursor is in there.
     function scroll-rows(y: length) {
@@ -655,9 +657,11 @@ export component EmailComposer inherits Rectangle {
         // one held sideways. They scroll then, and the text and the bar with Send stay.
         rows := Flickable {
             content-height: upper.preferred-height;
-            min-height: root.compact ? min(42px, upper.preferred-height) : upper.preferred-height;
-            preferred-height: upper.preferred-height;
-            max-height: upper.preferred-height;
+            min-height: root.text-alone ? 0px
+                : root.compact ? min(root.crowded ? root.writing-room : 42px, 42px, upper.preferred-height)
+                : upper.preferred-height;
+            preferred-height: root.text-alone ? 0px : upper.preferred-height;
+            max-height: self.preferred-height;
             interactive: root.compact;
             property <length> furthest: self.content-height - self.height;
             changed furthest => {
@@ -816,6 +820,7 @@ export component EmailComposer inherits Rectangle {
                     contact-selected(index) => {
                         root.complete-recipient(index);
                     }
+                    finished => { subject-row.focus-subject(); }
                 }
 
                 if !root.signature-mode : Rectangle {
@@ -830,15 +835,17 @@ export component EmailComposer inherits Rectangle {
                     background-color: root.background-color;
                     muted-color: root.muted-color;
                     title-color: root.title-color;
+                    finished => { root.focus-body(); }
                 }
             }
         }
 
         if root.short : Rectangle {
-            height: 1px;
+            height: root.toolbar-height;
             background: root.subtle-border-color;
         }
         if !root.short : ComposerToolbar {
+            height: root.toolbar-height;
             compact: root.compact;
             templates-shown: !root.signature-mode;
             plain-text: root.plain-text;
@@ -900,9 +907,20 @@ export component EmailComposer inherits Rectangle {
             vertical-stretch: 1;
             // Beside a phone's keyboard a few lines have to do, or one on a small phone
             // held sideways, so that the bar with Send stays above it.
-            min-height: root.compact ? max(48px, min(96px, root.compact-height - root.beside-text)) : 110px;
+            min-height: root.bar-away ? 24px
+                : root.crowded ? max(0px, root.writing-room - rows.min-height)
+                : root.compact ? min(96px, root.writing-room - 42px)
+                : 110px;
             background: root.background-color;
             clip: true;
+
+            // The rows go as the text gets the cursor, and the text moves up. Only a
+            // finished tap does that, as one still going on would drag a selection.
+            if root.crowded && !body-input.has-focus : TouchArea {
+                z: 1;
+                mouse-cursor: text;
+                clicked => { body-input.focus(); }
+            }
 
             body-scroll := ScrollView {
                 x: 0px;
@@ -923,7 +941,7 @@ export component EmailComposer inherits Rectangle {
                 if root.body == "" && root.editor-preedit-text == "" : Text {
                     accessible-role: none;
                     x: 18px;
-                    y: 16px;
+                    y: max(0px, min(16px, body-scroll.visible-height - self.height));
                     width: body-scroll.visible-width - 36px;
                     text: body-scroll.body-hint;
                     horizontal-alignment: root.active-align == "center" ? center
@@ -1247,67 +1265,47 @@ export component EmailComposer inherits Rectangle {
                         }
                     }
 
-                    editor-hit := TouchArea {
+                    editor-hit := TextPressArea {
                         width: parent.width;
                         height: parent.height;
-                        mouse-cursor: text;
+                        preedit-text: root.editor-preedit-text;
 
-                        pointer-event(event) => {
-                            // A press puts the word that an input method is still at into the
-                            // text, where it stands, as in the system's own text fields.
-                            if (root.editor-preedit-text != "" && event.kind == PointerEventKind.down
-                                && (event.button == PointerEventButton.left || event.button == PointerEventButton.right)) {
-                                body-input.clear-focus();
-                                root.editor-layout-changed();
-                            }
-                            if (event.button == PointerEventButton.right && event.kind == PointerEventKind.down) {
-                                body-input.focus();
-                                root.editor-menu-keys = false;
-                                root.editor-menu-position = { x: self.mouse-x, y: self.mouse-y };
-                                root.editor-menu-requested(self.mouse-x / 1px, self.mouse-y / 1px);
-                                // A right click on an image selects it.
+                        commit-preedit => {
+                            body-input.clear-focus();
+                            root.editor-layout-changed();
+                            body-input.focus();
+                        }
+                        take-focus => { body-input.focus(); }
+                        menu-requested(at) => {
+                            root.editor-menu-keys = false;
+                            root.editor-menu-position = at;
+                            root.editor-menu-requested(at.x / 1px, at.y / 1px);
+                            // A right click on an image selects it.
+                            body-input.set-selection-offsets(root.selection-start, root.selection-end);
+                        }
+                        pointed(kind, at, event) => {
+                            root.editor-pointer-event(
+                                at.x / 1px,
+                                at.y / 1px,
+                                kind,
+                                event.modifiers.control,
+                                event.modifiers.shift,
+                                event.modifiers.alt,
+                                event.modifiers.meta,
+                                event.touch-finger-id != 0,
+                                (self.absolute-position.x + at.x) / 1px,
+                                (self.absolute-position.y + at.y) / 1px,
+                            );
+                            // Placing the cursor would scroll back to it.
+                            if kind != "cancel" {
                                 body-input.set-selection-offsets(root.selection-start, root.selection-end);
                             }
-                            // Only a held button drags the selection. A pointer resting on
-                            // the text gets moves after every wheel step too, and each one
-                            // would hand the caret back to the input, which scrolls to it.
-                            if (event.button == PointerEventButton.left || (event.kind == PointerEventKind.move && self.pressed) || event.kind == PointerEventKind.cancel) {
-                                if (event.button == PointerEventButton.left && event.kind == PointerEventKind.down) {
-                                    body-input.focus();
-                                }
-                                root.editor-pointer-event(
-                                    editor-hit.mouse-x / 1px,
-                                    editor-hit.mouse-y / 1px,
-                                    event.kind == PointerEventKind.down ? "down" : event.kind == PointerEventKind.move ? "move" : event.kind == PointerEventKind.up ? "up" : "cancel",
-                                    event.modifiers.control,
-                                    event.modifiers.shift,
-                                    event.modifiers.alt,
-                                    event.modifiers.meta,
-                                    event.touch-finger-id != 0,
-                                    (editor-hit.absolute-position.x + self.mouse-x) / 1px,
-                                    (editor-hit.absolute-position.y + self.mouse-y) / 1px,
-                                );
-                                body-input.set-selection-offsets(root.selection-start, root.selection-end);
-                            }
-                            // A finger lifted where it went down: a tap, which may be on a
-                            // misspelled word. A drag, or a scroll that takes the touch, isn't.
-                            if (event.touch-finger-id != 0) {
-                                if (event.kind == PointerEventKind.down) {
-                                    root.touch-down-position = { x: self.mouse-x, y: self.mouse-y };
-                                    root.touch-still = true;
-                                } else if (event.kind == PointerEventKind.move) {
-                                    if (abs(self.mouse-x - root.touch-down-position.x) > 8px || abs(self.mouse-y - root.touch-down-position.y) > 8px) {
-                                        root.touch-still = false;
-                                    }
-                                } else if (event.kind == PointerEventKind.up && root.touch-still) {
-                                    root.touch-still = false;
-                                    root.editor-menu-keys = false;
-                                    root.editor-menu-position = { x: self.mouse-x, y: self.mouse-y };
-                                    root.editor-tapped(self.mouse-x / 1px, self.mouse-y / 1px);
-                                } else {
-                                    root.touch-still = false;
-                                }
-                            }
+                        }
+                        // The tap may be on a misspelled word.
+                        tapped(at) => {
+                            root.editor-menu-keys = false;
+                            root.editor-menu-position = at;
+                            root.editor-tapped(at.x / 1px, at.y / 1px);
                         }
                     }
                 }
@@ -1519,45 +1517,50 @@ export component EmailComposer inherits Rectangle {
             }
         }
 
-        if !root.signature-mode && !root.short : ComposerAttachments {
-            compact: root.compact;
-            attachments: root.attachments;
-            links: root.links;
-            accent-color: root.accent-color;
-            background-color: root.background-color;
-            body-color: root.body-color;
-            control-hover-color: root.control-hover-color;
-            muted-color: root.muted-color;
-            raised-color: root.raised-color;
-            subtle-border-color: root.subtle-border-color;
-            remove-attachment(index) => { root.remove-attachment(index); }
-            remove-link(index) => { root.remove-link(index); }
+        notes := VerticalLayout {
+            if !root.signature-mode && !root.short : ComposerAttachments {
+                compact: root.compact;
+                attachments: root.attachments;
+                links: root.links;
+                accent-color: root.accent-color;
+                background-color: root.background-color;
+                body-color: root.body-color;
+                control-hover-color: root.control-hover-color;
+                muted-color: root.muted-color;
+                raised-color: root.raised-color;
+                subtle-border-color: root.subtle-border-color;
+                remove-attachment(index) => { root.remove-attachment(index); }
+                remove-link(index) => { root.remove-link(index); }
+            }
+
+            if !root.signature-mode && !root.short : ComposerPhotos {
+                compact: root.compact;
+                count: root.photo-count;
+                size: root.photo-size;
+                full-size: root.photo-full-size;
+                shrink <=> root.shrink-photos;
+                working: root.shrinking-photos;
+                body-color: root.body-color;
+                muted-color: root.muted-color;
+                raised-color: root.raised-color;
+                subtle-border-color: root.subtle-border-color;
+                toggled(on) => { root.shrink-photos-toggled(on); }
+            }
+
+            ComposerNotice {
+                notice: root.notice;
+                one-line: root.short;
+                notice-is-error: root.notice-is-error;
+                accent-background: root.accent-background;
+                accent-color: root.accent-color;
+            }
         }
 
-        if !root.signature-mode && !root.short : ComposerPhotos {
+        footer := ComposerFooter {
+            visible: !root.bar-away;
+            height: self.visible ? self.bar-height : 0px;
             compact: root.compact;
-            count: root.photo-count;
-            size: root.photo-size;
-            full-size: root.photo-full-size;
-            shrink <=> root.shrink-photos;
-            working: root.shrinking-photos;
-            body-color: root.body-color;
-            muted-color: root.muted-color;
-            raised-color: root.raised-color;
-            subtle-border-color: root.subtle-border-color;
-            toggled(on) => { root.shrink-photos-toggled(on); }
-        }
-
-        notice-bar := ComposerNotice {
-            notice: root.notice;
-            one-line: root.short;
-            notice-is-error: root.notice-is-error;
-            accent-background: root.accent-background;
-            accent-color: root.accent-color;
-        }
-
-        ComposerFooter {
-            compact: root.compact;
+            short: root.short;
             attachment-picker-supported: root.attachment-picker-supported;
             attachment-count: root.attachment-count;
             attachment-size: root.attachment-size;
