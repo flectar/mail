@@ -525,10 +525,9 @@ struct Index {
       Scroll() {
         Row() {
           Column({ space: 0 }) {
-            Image($r('app.media.app_icon'))
+            Image($r('app.media.start_icon'))
               .width(76)
               .height(76)
-              .borderRadius(18)
               .margin({ bottom: 18 })
 
             Text($r('app.string.privacy_consent_title'))
@@ -781,7 +780,7 @@ struct Index {
       const context = this.getUIContext().getHostContext() as common.UIAbilityContext;
       const manager = context.resourceManager;
       const label = manager.getStringSync($r('app.string.EntryAbility_label').id);
-      const icon = manager.getMediaContentSync($r('app.media.app_icon').id);
+      const icon = manager.getMediaContentSync($r('app.media.start_icon').id);
       hilog.info(0x0000, LOG_TAG, 'resource probe: app_name=%{public}s icon=%{public}d bytes',
         label, icon.byteLength);
     } catch (error) {

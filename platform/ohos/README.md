@@ -351,9 +351,12 @@ hand packing necessary — they are handled (and asserted) in the script, do not
   icon). The page asks the system which icon it shows
   (`bundleManager.getAlternateIcons`) and switches only to a different one,
   one call at a time, since the system sets and announces an icon again even
-  when it already shows it. `resources/app-icon/generate.py` renders the
-  alternate PNGs full bleed, like `app_icon.png`. The saved choice is stored
-  by the shared app and replayed at startup.
+  when it already shows it. Every icon is two layers, a background and a
+  foreground, which AppGallery requires and the system cuts to shape.
+  `resources/app-icon/generate.py` renders them, and `start_icon.png`, the
+  finished shape for the start window and the consent screen, which show a
+  picture as it is. The saved choice is stored by the shared app and replayed at
+  startup.
 - **Mail links**: `EntryAbility` declares `mailto` URI skills for
   `ohos.want.action.viewData` and `ohos.want.action.sendToData`. A cold or
   warm `mailto:` Want is passed through the ArkTS page to Rust and opens the

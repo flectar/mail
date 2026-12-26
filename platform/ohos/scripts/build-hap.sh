@@ -722,7 +722,7 @@ for ability in module.get("abilities", []):
     put(ability, "descriptionId", "string:EntryAbility_desc")
     put(ability, "labelId", "string:EntryAbility_label")
     put(ability, "iconId", "media:app_icon")
-    put(ability, "startWindowIconId", "media:app_icon")
+    put(ability, "startWindowIconId", "media:start_icon")
     put(ability, "startWindowBackgroundId", "color:start_window_background")
 with open(path, "w") as f:
     json.dump(manifest, f, indent="\t")
