@@ -135,3 +135,22 @@ fn own_text_of_html_mail_leaves_quotes_and_signatures_out() {
     );
     assert_eq!(own_text(None, None), "");
 }
+
+#[test]
+fn a_picture_in_a_quote_or_a_signature_is_not_the_senders_own() {
+    for (html, own) in [
+        ("<p>Our new door:</p><p><img src=\"cid:door\"></p>", true),
+        ("<p>Our new door</p>", false),
+        (
+            "<p>Nice</p><div class=\"gmail_signature\"><img src=\"cid:logo\"></div>\
+             <blockquote><img src=\"cid:door\"></blockquote>",
+            false,
+        ),
+        (
+            "<p>Nice</p><div id=\"appendonsend\"></div><p><img src=\"cid:door\"></p>",
+            false,
+        ),
+    ] {
+        assert_eq!(shows_own_picture(html), own, "{html}");
+    }
+}

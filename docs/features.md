@@ -1520,6 +1520,13 @@ known. A placeholder the message can't fill, or one of your own such as
 `{{company}}`, stays for you to fill in, and sending a message that still has
 one asks once to send it as it is.
 
+**Save as template…** in a message's **More** menu opens the template editor
+with the message's subject and what its sender wrote, without the messages it
+quotes and the signature, for you to change before you save it. A template
+keeps only text, so the editor says when the message's pictures or files don't
+come along. An encrypted message can't become a template, as templates are
+stored unencrypted.
+
 **Large files** go by link. In Settings → General → Composing, turn on a Gmail
 account's Google Drive or a Microsoft account's OneDrive, which asks the account
 to let the app reach the files it makes there, or connect a Nextcloud or

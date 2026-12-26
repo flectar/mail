@@ -234,6 +234,16 @@ pub(super) fn ask_about_unsaved_changes(app: &AppWindow, end: Ending) -> bool {
 }
 
 fn ask_about_first_form(app: &AppWindow, end: Ending) -> Option<UnsavedForm> {
+    // The editor of a template made from a message covers the other forms.
+    let template = app.global::<TemplateForm>();
+    if template.get_from_message() {
+        crate::input_method::finish_word(app.window());
+        if template.invoke_unsaved() {
+            activate(app, None);
+            template.invoke_ask(TemplateExit::Editor);
+            return Some(UnsavedForm::Template);
+        }
+    }
     if crate::calendar_form::unsaved(app) {
         activate(app, None);
         app.set_active_view("calendar".into());

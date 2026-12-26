@@ -1,0 +1,18 @@
+import { LocalizedMessage } from "models.slint";
+
+// "Save as template…" in the open message's menu
+// (src/composer/template_from_message.rs) opens the template editor over the
+// main window with what the message says. TemplateForm holds the template.
+export global MessageTemplate {
+    callback create();
+    // What the message has that a template can't keep.
+    in property <bool> pictures;
+    in property <bool> files;
+    // Why the template couldn't be saved.
+    in property <LocalizedMessage> error;
+    callback save(name: string, shortcut: string, subject: string, body: string) -> bool;
+    // Back's presses while the editor is open, which each take it a step back.
+    in-out property <int> back-presses;
+    // As the composer's (ui/components/composer-ui.slint).
+    pure callback splice-text(string, int, int, string) -> string;
+}

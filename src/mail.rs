@@ -4444,20 +4444,37 @@ impl CoreMailSource {
         &self,
         target: MailTarget,
     ) -> Result<flectar_mail_core::models::EventFromMessage, String> {
-        let message_id = match target {
-            MailTarget::Message { id, .. } => id,
-            MailTarget::Thread(thread_id) => {
-                self.core
-                    .get_latest_thread_body(thread_id)
-                    .await
-                    .map_err(|error| error.to_string())?
-                    .id
-            }
-        };
+        let message_id = self.message_of(target).await?;
         self.core
             .event_from_message(message_id)
             .await
             .map_err(|error| error.to_string())
+    }
+
+    /// What an email template made from a message starts with (#1668), of the
+    /// same message. None for an encrypted one.
+    pub async fn template_from_message(
+        &self,
+        target: MailTarget,
+    ) -> Result<Option<flectar_mail_core::models::TemplateFromMessage>, String> {
+        let message_id = self.message_of(target).await?;
+        self.core
+            .template_from_message(message_id)
+            .await
+            .map_err(|error| error.to_string())
+    }
+
+    /// The message itself, or a conversation's newest one.
+    async fn message_of(&self, target: MailTarget) -> Result<i64, String> {
+        match target {
+            MailTarget::Message { id, .. } => Ok(id),
+            MailTarget::Thread(thread_id) => self
+                .core
+                .get_latest_thread_body(thread_id)
+                .await
+                .map(|message| message.id)
+                .map_err(|error| error.to_string()),
+        }
     }
 
     /// The message here that an event's `mid:` link names, looked for in the
@@ -5018,7 +5035,10 @@ fn names_folder_positively(parsed: &flectar_mail_core::search::ParsedQuery) -> b
         .filters
         .iter()
         .any(|filter| matches!(filter, Filter::In(_) | Filter::Anywhere))
-        || parsed.expression.as_ref().is_some_and(expr_names_folder_positively)
+        || parsed
+            .expression
+            .as_ref()
+            .is_some_and(expr_names_folder_positively)
 }
 
 fn expr_names_folder_positively(expr: &flectar_mail_core::search::Expr) -> bool {
@@ -6214,13 +6234,10 @@ fn detail_to_message(
         in_shared_mailbox: message.in_shared_mailbox,
         sender_blocked: message.sender_blocked,
         invitation: None,
-        receipt: message
-            .receipt_request
-            .clone()
-            .map(|request| ReceiptAsk {
-                message_id: message.id,
-                request,
-            }),
+        receipt: message.receipt_request.clone().map(|request| ReceiptAsk {
+            message_id: message.id,
+            request,
+        }),
         returned_receipts: message.returned_receipts.clone(),
         verification_code: row.verification_code.clone(),
         account_uses_labels: row.account_uses_labels,

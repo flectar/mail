@@ -23,6 +23,11 @@ export component EmailTemplates inherits Rectangle {
     in property <string> draft-body: "";
     in property <string> notice: "";
     in property <bool> notice-is-error: false;
+    // For a template made from a message: only its editor, which closes once
+    // the template is saved, as there is no message to insert one in.
+    in property <bool> from-message: false;
+    // What the message has that the template can't keep, said in the editor.
+    in property <string> left-out: "";
     in property <color> raised-color;
     in property <color> ui-border-color;
     in property <color> hover-color;
@@ -39,8 +44,12 @@ export component EmailTemplates inherits Rectangle {
 
     private property <length> head-height: 56px;
     private property <bool> delete-open: false;
+    // The template being written is written here.
+    private property <bool> own-form: TemplateForm.from-message == root.from-message;
+    private property <bool> editing: root.own-form && TemplateForm.editing;
+    private property <bool> asking: root.own-form && TemplateForm.asking;
     // A question is open over the templates.
-    out property <bool> asks: root.delete-open || TemplateForm.asking;
+    out property <bool> asks: root.delete-open || root.asking;
     private property <int> delete-id: -1;
     private property <string> delete-name: "";
 
@@ -65,7 +74,7 @@ export component EmailTemplates inherits Rectangle {
 
     function go(exit: TemplateExit) {
         TemplateForm.editing = false;
-        if exit != TemplateExit.editor {
+        if exit != TemplateExit.editor || root.from-message {
             root.close-dialog();
         }
         if exit == TemplateExit.composer {
@@ -76,11 +85,11 @@ export component EmailTemplates inherits Rectangle {
     // The app's Back, one step as Escape takes it: a question closes first,
     // then the template being edited, then the list.
     public function step-back() {
-        if TemplateForm.asking {
+        if root.asking {
             TemplateForm.keep();
         } else if root.delete-open {
             root.delete-open = false;
-        } else if TemplateForm.editing {
+        } else if root.editing {
             root.leave(TemplateExit.editor);
         } else {
             root.close-dialog();
@@ -97,13 +106,20 @@ export component EmailTemplates inherits Rectangle {
     }
 
     // Nothing is left of one whose composer was taken away with it.
+    function forget-form() {
+        if !TemplateForm.from-message {
+            TemplateForm.editing = false;
+            TemplateForm.asking = false;
+        }
+    }
     init => {
-        TemplateForm.editing = false;
-        TemplateForm.asking = false;
+        root.forget-form();
+        if root.from-message {
+            template-focus.focus();
+        }
     }
     changed open => {
-        TemplateForm.editing = false;
-        TemplateForm.asking = false;
+        root.forget-form();
         root.delete-open = false;
         if root.open {
             root.refresh();
@@ -134,8 +150,8 @@ export component EmailTemplates inherits Rectangle {
         width: root.compact ? parent.width : min(620px, parent.width - 32px);
         height: root.compact ? parent.height : min(560px, parent.height - 32px);
         fills-window: root.compact;
-        form-height: TemplateForm.editing ? root.head-height + root.fields-height + 28px : 0px;
-        form-foot: TemplateForm.editing ? DialogMetrics.form-foot : 0px;
+        form-height: root.editing ? root.head-height + root.fields-height + 28px : 0px;
+        form-foot: root.editing ? DialogMetrics.form-foot : 0px;
         edge: root.ui-border-color;
         flat: true;
         clip: true;
@@ -145,7 +161,7 @@ export component EmailTemplates inherits Rectangle {
             height: parent.inner-height;
             capture-key-pressed(event) => {
                 if event.text == Key.Escape && !root.asks {
-                    if TemplateForm.editing {
+                    if root.editing {
                         root.leave(TemplateExit.editor);
                     } else {
                         root.close-dialog();
@@ -171,7 +187,7 @@ export component EmailTemplates inherits Rectangle {
                     x: 20px + parent.beyond;
                     width: parent.width - 76px;
                     height: parent.height;
-                    text: TemplateForm.editing
+                    text: root.editing
                         ? (TemplateForm.id < 0 ? @tr("New email template") : @tr("Edit email template"))
                         : @tr("Email templates");
                     color: root.title-color;
@@ -192,7 +208,7 @@ export component EmailTemplates inherits Rectangle {
                 }
             }
 
-            if !TemplateForm.editing : Rectangle {
+            if !root.editing : Rectangle {
                 x: 0px;
                 y: root.head-height;
                 width: parent.width;
@@ -333,7 +349,7 @@ export component EmailTemplates inherits Rectangle {
                 }
             }
 
-            if TemplateForm.editing : VerticalBox {
+            if root.editing : VerticalBox {
                 property <length> least: self.min-height;
                 init => { root.fields-height = self.least; }
                 changed least => { root.fields-height = self.least; }
@@ -416,6 +432,13 @@ export component EmailTemplates inherits Rectangle {
                     placeholder-text: @tr("Template message");
                 }
 
+                if root.left-out != "" : Text {
+                    text: root.left-out;
+                    color: root.muted-color;
+                    font-size: TypeScale.caption;
+                    wrap: word-wrap;
+                }
+
                 if root.notice != "" : Text {
                     height: max(22px, self.preferred-height);
                     text: root.notice;
@@ -441,7 +464,7 @@ export component EmailTemplates inherits Rectangle {
                             TemplateForm.subject,
                             TemplateForm.body,
                         ) {
-                            TemplateForm.editing = false;
+                            root.go(TemplateExit.editor);
                         }
                     }
                 }
@@ -468,7 +491,7 @@ export component EmailTemplates inherits Rectangle {
         confirmed => { root.delete-template(root.delete-id); }
     }
 
-    if TemplateForm.asking : DiscardQuestion {
+    if root.asking : DiscardQuestion {
         z: 1000;
         x: 0px;
         y: 0px;

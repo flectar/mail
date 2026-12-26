@@ -7139,6 +7139,29 @@ impl Core {
             .await
     }
 
+    /// What an email template made from this message starts with: its subject
+    /// and what its sender wrote (#1668). None for an end-to-end encrypted
+    /// message, as templates are stored unencrypted.
+    pub async fn template_from_message(
+        &self,
+        message_id: i64,
+    ) -> Result<Option<TemplateFromMessage>> {
+        let message = self
+            .db
+            .read(move |conn| repo::messages::detail(conn, message_id))
+            .await?;
+        if agents::is_end_to_end_encrypted(&message) {
+            return Ok(None);
+        }
+        let html = message.html_body.as_deref();
+        Ok(Some(TemplateFromMessage {
+            subject: mime::subject_without_markers(&message.subject),
+            body: translate::own_text(message.text_body.as_deref(), html),
+            has_pictures: html.is_some_and(translate::shows_own_picture),
+            has_files: message.attachments.iter().any(|part| !part.in_body),
+        }))
+    }
+
     /// The stored message a `mid:` link names: in `account_id`, the event's
     /// account, first, then in the other accounts.
     pub async fn message_for_link(
@@ -18987,6 +19010,10 @@ fn calendar_in(
 #[cfg(test)]
 #[path = "event_from_message_tests.rs"]
 mod event_from_message_tests;
+
+#[cfg(test)]
+#[path = "template_from_message_tests.rs"]
+mod template_from_message_tests;
 
 /// The most characters of a message's text an event made from it keeps in
 /// its notes.
