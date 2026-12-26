@@ -303,6 +303,14 @@ async fn mail_sent_here_is_found_in_sent_items_before_it_changes() {
     assert_eq!(waiting[0].0, 1);
 }
 
+/// A message as Outlook files it in Sent Items, which is read there.
+fn in_sent(id: &str, subject: &str, days: i64) -> Mail {
+    Mail {
+        is_read: true,
+        ..Mail::message(id, "f-sent", subject, &ago(days))
+    }
+}
+
 /// The server filed a message in Sent Items whose send ended without an
 /// answer. Its draft goes, with the copy Outlook keeps of it, and the send
 /// ends (#1621).
@@ -317,7 +325,7 @@ async fn a_copy_in_sent_items_ends_a_send_that_may_be_out() {
     fixture.pass().await;
     let draft = fixture.message_id("d-1").await.unwrap();
     let account_id = fixture.config.id;
-    mailbox.add_item(Mail::message("s-1", "f-sent", "Plans", &ago(0)));
+    mailbox.add_item(in_sent("s-1", "Plans", 0));
     let copy_id = mailbox.item("s-1").unwrap().message_id;
     let sent = fixture.ctx.db.write(move |conn| {
         conn.execute(
@@ -335,7 +343,7 @@ async fn a_copy_in_sent_items_ends_a_send_that_may_be_out() {
     fixture.pass().await;
     assert_eq!(
         fixture.messages().await,
-        [kept("Sent Items", "Plans", false, false)]
+        [kept("Sent Items", "Plans", true, false)]
     );
     let state = fixture
         .ctx
@@ -357,7 +365,7 @@ async fn draft_that_stands_for_its_copy(mailbox: &Mailbox) -> (Fixture, i64, i64
     fixture.pass().await;
     let draft = fixture.message_id("d-1").await.unwrap();
     let account_id = fixture.config.id;
-    mailbox.add_item(Mail::message("s-1", "f-sent", "Plans", &ago(0)));
+    mailbox.add_item(in_sent("s-1", "Plans", 0));
     let copy = mailbox.item("s-1").unwrap();
     let original = crate::mail_files::write(
         &fixture.ctx.paths,
@@ -457,7 +465,7 @@ impl Fixture {
 async fn a_listing_that_starts_over_during_a_sync_goes_first() {
     let mailbox = Mailbox::new();
     for (id, subject) in [("s-1", "One"), ("s-2", "Two"), ("s-3", "Three")] {
-        mailbox.add_item(Mail::message(id, "f-sent", subject, &ago(1)));
+        mailbox.add_item(in_sent(id, subject, 1));
     }
     let mut fixture = fixture(&mailbox).await;
     fixture.pass().await;
@@ -468,7 +476,7 @@ async fn a_listing_that_starts_over_during_a_sync_goes_first() {
         .db
         .write(move |conn| repo::ews::list_again(conn, folder_id));
     list_again.await.unwrap();
-    mailbox.add_item(Mail::message("s-4", "f-sent", "Four", &ago(0)));
+    mailbox.add_item(in_sent("s-4", "Four", 0));
     let read = fixture.goes_on_with(before).await;
     assert!(read.more && !read.current && !read.changed);
     let now = fixture.sent_items().await;
@@ -489,7 +497,7 @@ async fn a_listing_that_starts_over_during_a_sync_goes_first() {
     for _ in 0..2 {
         fixture.pass().await;
         let messages = fixture.messages().await;
-        let sent = |subject| kept("Sent Items", subject, false, false);
+        let sent = |subject| kept("Sent Items", subject, true, false);
         assert_eq!(messages, ["Four", "One", "Three", "Two"].map(sent));
     }
     assert!(!fixture.sent_items().await.listing);
@@ -521,7 +529,7 @@ async fn a_changed_draft_sent_after_its_copy_came_leaves_that_one() {
         fixture.messages().await,
         [
             kept("Sent Items", "New plans", true, false),
-            kept("Sent Items", "Plans", false, false)
+            kept("Sent Items", "Plans", true, false)
         ]
     );
 }
