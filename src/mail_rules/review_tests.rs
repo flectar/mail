@@ -182,10 +182,7 @@ impl Opened {
         // The views tell of their dialogs as they draw.
         self.draw();
         with_controller(|controller| controller.show_review(&self.app, self.choices(), review));
-        match opened.try_recv() {
-            Ok(answer) => Some(answer),
-            Err(TryRecvError::Empty | TryRecvError::Closed) => None,
-        }
+        opened.try_recv().ok()
     }
 
     fn written(&self) -> MailRule {
@@ -286,12 +283,12 @@ fn an_agents_rule_opens_filled_in_with_a_note_and_waits_for_the_user() {
     opened.picture("rule-new");
     // The editor holds the rule as the agent wrote it.
     assert_eq!(opened.written(), new);
-    assert_eq!(opened.stored(), [opened.saved.clone()]);
+    assert_eq!(opened.stored(), std::slice::from_ref(&opened.saved));
 
     // If the user closes it, the rule and the note go.
     ui.invoke_close();
     assert!(!ui.get_editing());
-    assert_eq!(opened.stored(), [opened.saved.clone()]);
+    assert_eq!(opened.stored(), std::slice::from_ref(&opened.saved));
     with_controller(|controller| controller.show(&opened.app, opened.choices(), None));
     assert_eq!(ui.get_review_note(), "");
     ui.invoke_close();
@@ -313,7 +310,7 @@ fn an_agents_rule_opens_filled_in_with_a_note_and_waits_for_the_user() {
     );
     assert_eq!(opened.written(), changed);
     opened.picture("rule-changed");
-    assert_eq!(opened.stored(), [opened.saved.clone()]);
+    assert_eq!(opened.stored(), std::slice::from_ref(&opened.saved));
     // Once the core stores what the editor holds, it is the rule.
     opened
         .runtime
@@ -357,7 +354,7 @@ fn a_rule_the_user_is_editing_stays_as_it_is() {
     ui.invoke_close();
     assert_eq!(opened.arrives(second), Some(RuleReviewAnswer::Opened));
     assert_eq!(ui.get_name(), "Orders");
-    assert_eq!(opened.stored(), [opened.saved.clone()]);
+    assert_eq!(opened.stored(), std::slice::from_ref(&opened.saved));
 }
 
 #[test]
@@ -411,7 +408,7 @@ fn an_agents_rule_goes_only_once_the_user_discards_it() {
         });
     };
     gone();
-    assert_eq!(opened.stored(), [opened.saved.clone()]);
+    assert_eq!(opened.stored(), std::slice::from_ref(&opened.saved));
 
     // Asked again, it opens as a new one. Saved, it leaves the editor the
     // same way.

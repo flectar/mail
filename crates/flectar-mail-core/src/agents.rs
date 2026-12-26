@@ -16,7 +16,8 @@ use crate::rules::{self, InboxMatches};
 use crate::search::{Filter, ParsedQuery};
 use std::collections::{BTreeMap, HashSet};
 use std::path::Path;
-use std::time::{Duration, Instant};
+use std::time::Duration;
+use tokio::time::Instant;
 
 /// How long a count for an agent may take.
 const RULE_COUNT_LIMIT: Duration = Duration::from_secs(10);
@@ -94,7 +95,11 @@ impl Core {
     ) -> Result<InboxMatches> {
         // From now, so counts that queue up end together.
         let deadline = Instant::now() + RULE_COUNT_LIMIT;
-        let turn = COUNTING.lock().await;
+        let turn = tokio::time::timeout_at(deadline, COUNTING.lock())
+            .await
+            .map_err(|_| {
+                CoreError::Other("another count is still running; ask again in a moment".into())
+            })?;
         let store = self.paths.db_file();
         // On a connection of its own, as the app's reads would wait for it.
         tokio::task::spawn_blocking(move || {
@@ -102,7 +107,7 @@ impl Core {
             let _turn = turn;
             let conn = crate::db::pinned_reader(&store)?;
             rules::check(&conn, &rule)?;
-            rules::inbox_matches_within(&conn, &rule, Some(&readable), Some(deadline))
+            rules::inbox_matches_within(&conn, &rule, Some(&readable), Some(deadline.into_std()))
         })
         .await
         .map_err(|error| CoreError::Other(error.to_string()))?
@@ -753,9 +758,12 @@ mod tests {
         drop(end);
         reading.await.unwrap().unwrap();
 
-        // Another agent's count goes first.
+        // Another agent's count goes first, and one that waits too long says so.
         let turn = COUNTING.lock().await;
-        assert!(timeout(Duration::from_millis(200), count()).await.is_err());
+        tokio::time::pause();
+        let late = count().await;
+        tokio::time::resume();
+        assert!(late.unwrap_err().to_string().contains("still running"));
         drop(turn);
         assert!(timeout(soon, count()).await.unwrap().is_ok());
     }
