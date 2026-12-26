@@ -204,7 +204,9 @@ fn reader_mode_lists_a_summary_as_a_button_that_opens_its_section() {
         "the heading inside the summary is part of its button"
     );
 
+    assert!(!renderer.sections_changed());
     assert!(renderer.toggle_section(0));
+    assert!(renderer.sections_changed());
     assert!(open(&renderer, "changes"));
     let items = renderer.reader_items();
     assert!(items.iter().any(|item| item.kind == "section" && item.open));
