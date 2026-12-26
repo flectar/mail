@@ -14,6 +14,7 @@ import { util } from '@kit.ArkTS';
 import { copyFileBounded } from './FileStaging';
 import { scanQr as scanWithKit } from './ScanQr';
 import { keepMailtoLink, MAILTO_LINKS } from '../common/MailtoLinks';
+import { QR_PHOTO, ScanTexts } from '../common/QrScan';
 import { publishNotification, setBadge, withdrawNotifications } from '../common/NotificationPublisher';
 
 const LOG_TAG = 'FlectarOhos';
@@ -71,7 +72,7 @@ interface FlectarBridge {
   pickOpen: (requestId: number) => void;
   pickOpenMany: (requestId: number, limit: number) => void;
   pickSave: (requestId: number, sourcePath: string, suggestedName: string) => void;
-  scanQr: (requestId: number) => void;
+  scanQr: (requestId: number, title: string, photo: string, picture: string) => void;
   showIme: (password: boolean, reason: number) => void;
   imeUpdateCursor: (left: number, top: number, width: number, height: number) => void;
   hideIme: () => void;
@@ -130,7 +131,7 @@ interface FlectarNativeModule {
   dragHover?: (hovering: boolean) => void;
   filesDropped?: (filesJson: string) => void;
   dropFailed?: (message: string) => void;
-  decodeQrImage?: (path: string) => string;
+  findQrCode?: (requestId: number, pixels: ArrayBuffer, width: number, height: number) => void;
 }
 
 @Entry
@@ -276,7 +277,7 @@ struct Index {
           (error as BusinessError).message);
       }
     }
-    this.cleanClipboardImages();
+    this.cleanStagedPictures();
   }
 
   onColorModeChanged(): void {
@@ -815,8 +816,8 @@ struct Index {
       pickSave: (requestId: number, sourcePath: string, suggestedName: string): void => {
         this.pickSave(requestId, sourcePath, suggestedName);
       },
-      scanQr: (requestId: number): void => {
-        this.scanQr(requestId);
+      scanQr: (requestId: number, title: string, photo: string, picture: string): void => {
+        this.scanQr(requestId, { title: title, photo: photo, picture: picture });
       },
       showIme: (password: boolean, reason: number): void => {
         this.showIme(password, reason as inputMethod.RequestKeyboardReason);
@@ -1270,18 +1271,20 @@ struct Index {
   }
 
   // Remove staging files left by a paste that ended before the native side
-  // read it, such as when the app stopped between packing and the result.
-  private async cleanClipboardImages(): Promise<void> {
+  // read it, such as when the app stopped between packing and the result, and
+  // photos of a QR code from a scan the app stopped in.
+  private async cleanStagedPictures(): Promise<void> {
     try {
       const context = this.getUIContext().getHostContext() as common.UIAbilityContext;
       const names = await fileIo.listFile(context.cacheDir, { recursion: false });
       for (const name of names) {
-        if (name.startsWith('clipboard-image-') && name.endsWith('.png')) {
+        if ((name.startsWith('clipboard-image-') && name.endsWith('.png')) ||
+          name.startsWith(QR_PHOTO)) {
           await fileIo.unlink(`${context.cacheDir}/${name}`);
         }
       }
     } catch (error) {
-      hilog.error(0x0000, LOG_TAG, 'clipboard image cleanup failed: %{public}s',
+      hilog.error(0x0000, LOG_TAG, 'staged picture cleanup failed: %{public}s',
         (error as BusinessError).message);
     }
   }
@@ -1464,18 +1467,22 @@ struct Index {
     }
   }
 
-  // Scan a QR code to pair devices in Flectar Mail Sync. ScanQr uses Scan
-  // Kit on HarmonyOS, or Camera Kit's camera picker and local decoding on
-  // OpenHarmony.
-  private async scanQr(requestId: number): Promise<void> {
+  // Scan a QR code to pair devices in Flectar Mail Sync. ScanQr uses Scan Kit
+  // on HarmonyOS. On OpenHarmony it brings a photo or a picture from the
+  // gallery instead, in which the native module looks for the code.
+  private async scanQr(requestId: number, texts: ScanTexts): Promise<void> {
+    const closed = (): void => {
+      this.nativeModule?.pickerClosed?.(requestId);
+    };
     try {
       const context = this.getUIContext().getHostContext() as common.UIAbilityContext;
-      const outcome = await scanWithKit(
-        context,
-        this.getUIContext(),
-        (path: string): string => this.nativeModule?.decodeQrImage?.(path) ?? '',
-      );
-      this.nativeModule?.pickerClosed?.(requestId);
+      const outcome = await scanWithKit(context, this.getUIContext(), texts, closed);
+      closed();
+      const picture = outcome.picture;
+      if (picture !== undefined) {
+        this.nativeModule?.findQrCode?.(requestId, picture.pixels, picture.width, picture.height);
+        return;
+      }
       this.reportBridgeResult(requestId, outcome.code, '', outcome.error);
     } catch (error) {
       this.nativeModule?.pickerClosed?.(requestId);

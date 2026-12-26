@@ -69,9 +69,12 @@ export global SyncUi {
     in property <bool> can-scan;
     // Devices can pair by QR code: any device shows one, and phones scan.
     in property <bool> qr-pairing: true;
-    // The words on a scanner the app draws itself, as on iOS.
+    // The words on a scanner or a scan menu the app shows itself.
     out property <string> scan-hint: @tr("Scan the QR code your other device shows.");
     out property <string> scan-close: @tr("Cancel");
+    out property <string> scan-title: @tr("Scan QR code");
+    out property <string> scan-photo: @tr("Take a photo");
+    out property <string> scan-picture: @tr("Choose a picture");
     // Passwords and sign-ins sync too, on every device of the group.
     in-out property <bool> sync-sign-ins: true;
     // Accounts this device had before it joined keep their passwords and
@@ -116,7 +119,8 @@ export global SyncUi {
 
     // Adding a device: "", "starting", "code", "request", "waiting", "added",
     // "joined", "declined", "expired", "not-found" (the code or recovery
-    // code matches nothing) or "failed".
+    // code matches nothing), "failed", or from the scanner "camera" (no
+    // access), "scanner" (it didn't start) or "no-code" (none in the picture).
     in property <string> pairing-stage;
     in property <image> pairing-qr;
     in property <bool> pairing-has-qr;
@@ -1147,6 +1151,7 @@ component PairingOutcome inherits Text {
         : SyncUi.pairing-stage == "not-found" ? root.not-found-text
         : SyncUi.pairing-stage == "camera" ? @tr("Turn on camera access for Flectar Mail in your phone's settings to scan a QR code.")
         : SyncUi.pairing-stage == "scanner" ? @tr("The QR code scanner didn't start. Try again, or use a code instead.")
+        : SyncUi.pairing-stage == "no-code" ? @tr("There's no QR code in that picture. Try again with the whole code in view.")
         : SyncUi.pairing-error;
     color: root.body-text;
     font-size: TypeScale.secondary;
@@ -1327,7 +1332,7 @@ export component InviteDeviceDialog inherits SyncModal {
     in-out property <bool> with-code: !SyncUi.qr-pairing;
     callback closed();
 
-    private property <bool> ended: SyncUi.pairing-stage == "declined" || SyncUi.pairing-stage == "expired" || SyncUi.pairing-stage == "not-found" || SyncUi.pairing-stage == "failed" || SyncUi.pairing-stage == "camera" || SyncUi.pairing-stage == "scanner";
+    private property <bool> ended: SyncUi.pairing-stage == "declined" || SyncUi.pairing-stage == "expired" || SyncUi.pairing-stage == "not-found" || SyncUi.pairing-stage == "failed" || SyncUi.pairing-stage == "camera" || SyncUi.pairing-stage == "scanner" || SyncUi.pairing-stage == "no-code";
     // Each step replaces the buttons, and so does the phone layout.
     private property <string> stage: SyncUi.pairing-stage;
     changed stage => { root.take-focus(); }
@@ -1494,7 +1499,7 @@ export component JoinDeviceDialog inherits SyncModal {
     changed method => { root.take-focus(); }
     private property <string> code;
     private property <string> words;
-    private property <bool> ended: SyncUi.pairing-stage == "declined" || SyncUi.pairing-stage == "expired" || SyncUi.pairing-stage == "not-found" || SyncUi.pairing-stage == "failed" || SyncUi.pairing-stage == "camera" || SyncUi.pairing-stage == "scanner";
+    private property <bool> ended: SyncUi.pairing-stage == "declined" || SyncUi.pairing-stage == "expired" || SyncUi.pairing-stage == "not-found" || SyncUi.pairing-stage == "failed" || SyncUi.pairing-stage == "camera" || SyncUi.pairing-stage == "scanner" || SyncUi.pairing-stage == "no-code";
     // Typing a code or the recovery words: before connecting, or again after
     // an attempt failed.
     private property <bool> typing: (root.method == "code" || root.method == "recovery")

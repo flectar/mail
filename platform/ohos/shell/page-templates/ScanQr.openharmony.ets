@@ -1,41 +1,21 @@
 import { common } from '@kit.AbilityKit';
+import { UIContext } from '@kit.ArkUI';
+import { util } from '@kit.ArkTS';
 import { BusinessError } from '@kit.BasicServicesKit';
 import { camera, cameraPicker } from '@kit.CameraKit';
-import { fileIo, fileUri, picker } from '@kit.CoreFileKit';
+import { fileIo, fileUri } from '@kit.CoreFileKit';
+import { image } from '@kit.ImageKit';
+import { photoAccessHelper } from '@kit.MediaLibraryKit';
 import { hilog } from '@kit.PerformanceAnalysisKit';
-import { util } from '@kit.ArkTS';
-import { UIContext } from '@kit.ArkUI';
+import { QR_PHOTO, ScanOutcome, ScanPicture, ScanTexts } from '../common/QrScan';
 
 const LOG_TAG = 'FlectarOhos';
-const CACHE_PREFIX = 'qr-scan-';
-const IMAGE_FILTERS = ['Images (.png, .jpg, .webp, .bmp, .gif)|.png,.jpg,.jpeg,.webp,.bmp,.gif'];
-
-export interface ScanOutcome {
-  code: string;
-  error: string;
-}
-
-function emptyOutcome(): ScanOutcome {
-  return { code: '', error: '' };
-}
-
-async function removeStaged(path: string): Promise<void> {
-  try {
-    await fileIo.unlink(path);
-  } catch (error) {
-    const failure = error as BusinessError;
-    hilog.info(0x0000, LOG_TAG, 'could not remove QR image: %{public}s',
-      failure.message ?? String(error));
-  }
-}
-
-function decodeStaged(path: string, decodeImage: (path: string) => string): ScanOutcome {
-  const text = decodeImage(path);
-  if (text.length === 0) {
-    return { code: '', error: 'No QR code was found in the image.' };
-  }
-  return { code: text, error: '' };
-}
+// The longest side of the picture the code is looked for in; `LONGEST_SIDE`
+// in qr.rs refuses larger ones.
+const LONGEST_SIDE = 3200;
+// A picture of more pixels isn't opened. Some formats can only be decoded at
+// full size, which takes four bytes for each.
+const MOST_PIXELS = 100 * 1000 * 1000;
 
 // Prefer the back camera on phones and tablets; a 2in1 with only a webcam
 // uses its front camera.
@@ -63,115 +43,126 @@ function preferredCameraPosition(context: common.UIAbilityContext): camera.Camer
   return camera.CameraPosition.CAMERA_POSITION_BACK;
 }
 
-// Take a photo with Camera Kit's system camera picker. It handles camera
-// permission itself, and saves the JPEG in the app cache so no media-library
-// copy is left behind.
-async function scanPhoto(
-  context: common.UIAbilityContext,
-  decodeImage: (path: string) => string,
-): Promise<ScanOutcome> {
-  const path = `${context.cacheDir}/${CACHE_PREFIX}camera-${util.generateRandomUUID(true)}.jpg`;
-  const created = await fileIo.open(
-    path, fileIo.OpenMode.READ_WRITE | fileIo.OpenMode.CREATE | fileIo.OpenMode.TRUNC);
-  await fileIo.close(created);
+// Decode the picture at `uri` with Image Kit, which does the work off the UI
+// thread, no larger than the search needs. A picture that can't be decoded
+// comes back empty, and the search then finds no code in it.
+async function decode(uri: string): Promise<ScanPicture> {
+  let file: fileIo.File | undefined = undefined;
+  let source: image.ImageSource | undefined = undefined;
+  let pixelMap: image.PixelMap | undefined = undefined;
   try {
+    file = await fileIo.open(uri, fileIo.OpenMode.READ_ONLY);
+    source = image.createImageSource(file.fd);
+    const full = (await source.getImageInfo()).size;
+    if (full.width * full.height > MOST_PIXELS) {
+      throw new Error(`${full.width} by ${full.height} pixels are too many`);
+    }
+    const scale = Math.min(1, LONGEST_SIDE / Math.max(full.width, full.height));
+    pixelMap = await source.createPixelMap({
+      desiredSize: {
+        width: Math.max(1, Math.round(full.width * scale)),
+        height: Math.max(1, Math.round(full.height * scale)),
+      },
+      desiredPixelFormat: image.PixelMapFormat.RGBA_8888,
+    });
+    const size = (await pixelMap.getImageInfo()).size;
+    const pixels = new ArrayBuffer(pixelMap.getPixelBytesNumber());
+    await pixelMap.readPixelsToBuffer(pixels);
+    return { pixels: pixels, width: size.width, height: size.height };
+  } catch (error) {
+    const failure = error as BusinessError;
+    hilog.error(0x0000, LOG_TAG, 'QR picture not decoded: %{public}s',
+      failure.message ?? String(error));
+    return { pixels: new ArrayBuffer(0), width: 0, height: 0 };
+  } finally {
+    // Let go of the picture now rather than at garbage collection.
+    pixelMap?.release();
+    source?.release();
+    if (file !== undefined) {
+      fileIo.close(file).catch((): void => {});
+    }
+  }
+}
+
+// Take a photo with the system's camera, which needs no camera permission of
+// the app. It writes to a file that exists already, here in the app's cache,
+// so the photo doesn't land in the gallery.
+async function scanPhoto(
+  context: common.UIAbilityContext, closed: () => void): Promise<ScanOutcome> {
+  // Index.ets removes photos of this name that a stopped app left behind.
+  const path = `${context.cacheDir}/${QR_PHOTO}${util.generateRandomUUID(true)}.jpg`;
+  const uri = fileUri.getUriFromPath(path);
+  try {
+    await fileIo.close(await fileIo.open(
+      path, fileIo.OpenMode.READ_WRITE | fileIo.OpenMode.CREATE | fileIo.OpenMode.TRUNC));
     const result = await cameraPicker.pick(
       context,
       [cameraPicker.PickerMediaType.PHOTO],
-      {
-        cameraPosition: preferredCameraPosition(context),
-        saveUri: fileUri.getUriFromPath(path),
-      });
+      { cameraPosition: preferredCameraPosition(context), saveUri: uri });
+    closed();
     if (result.resultCode !== 0 || result.resultUri.length === 0) {
-      hilog.info(0x0000, LOG_TAG, 'camera picker ended without a photo (%{public}d)',
+      hilog.info(0x0000, LOG_TAG, 'camera closed without a photo (%{public}d)',
         result.resultCode);
-      return emptyOutcome();
+      return { code: '', error: '' };
     }
-    hilog.info(0x0000, LOG_TAG, 'camera picker returned a photo');
-    return decodeStaged(path, decodeImage);
+    return { code: '', error: '', picture: await decode(uri) };
   } finally {
-    await removeStaged(path);
+    await fileIo.unlink(path).catch((error: BusinessError): void => {
+      hilog.error(0x0000, LOG_TAG, 'could not remove the QR photo: %{public}s', error.message);
+    });
   }
 }
 
-// Also scan a QR code from an image already on the device, like Scan Kit's
-// album button on HarmonyOS.
-async function scanImage(
-  context: common.UIAbilityContext,
-  decodeImage: (path: string) => string,
-): Promise<ScanOutcome> {
-  try {
-    const viewPicker = new picker.DocumentViewPicker(context);
-    const options = new picker.DocumentSelectOptions();
-    options.maxSelectNumber = 1;
-    options.fileSuffixFilters = IMAGE_FILTERS;
-    const uris = await viewPicker.select(options);
-    if (uris.length === 0) {
-      return emptyOutcome();
-    }
-    const path = `${context.cacheDir}/${CACHE_PREFIX}picked-${util.generateRandomUUID(true)}`;
-    const source = await fileIo.open(uris[0], fileIo.OpenMode.READ_ONLY);
-    try {
-      const target = await fileIo.open(
-        path, fileIo.OpenMode.READ_WRITE | fileIo.OpenMode.CREATE | fileIo.OpenMode.TRUNC);
-      try {
-        await fileIo.copyFile(source.fd, target.fd);
-      } finally {
-        await fileIo.close(target);
-      }
-    } finally {
-      await fileIo.close(source);
-    }
-    try {
-      hilog.info(0x0000, LOG_TAG, 'QR image picked');
-      return decodeStaged(path, decodeImage);
-    } finally {
-      await removeStaged(path);
-    }
-  } catch (error) {
-    const failure = error as BusinessError;
-    hilog.error(0x0000, LOG_TAG, 'QR image picker failed: %{public}d %{public}s',
-      failure.code, failure.message);
-    return { code: '', error: failure.message ?? 'QR image picker failed' };
+// Choose a picture from the system's gallery, which gives the app that one to
+// read, without a permission. The gallery offers those with QR codes first.
+async function scanPicture(closed: () => void): Promise<ScanOutcome> {
+  const options = new photoAccessHelper.PhotoSelectOptions();
+  options.MIMEType = photoAccessHelper.PhotoViewMIMETypes.IMAGE_TYPE;
+  options.maxSelectNumber = 1;
+  // The menu has the camera, whose photo stays out of the gallery.
+  options.isPhotoTakingSupported = false;
+  options.isEditSupported = false;
+  options.recommendationOptions = {
+    recommendationType: photoAccessHelper.RecommendationType.QR_CODE,
+  };
+  const result = await new photoAccessHelper.PhotoViewPicker().select(options);
+  closed();
+  if (result.photoUris.length === 0) {
+    return { code: '', error: '' };
   }
+  return { code: '', error: '', picture: await decode(result.photoUris[0]) };
 }
 
+// Scan a QR code in a photo taken now or a picture from the gallery.
+// `closed` is called once the system's window has closed.
 export async function scanQr(
   context: common.UIAbilityContext,
-  uiContext?: UIContext,
-  decodeImage?: (path: string) => string,
+  uiContext: UIContext,
+  texts: ScanTexts,
+  closed: () => void,
 ): Promise<ScanOutcome> {
-  if (uiContext === undefined || decodeImage === undefined) {
-    return { code: '', error: 'The QR code scanner is not available.' };
-  }
-  let mode = -1;
+  let choice = -1;
   try {
-    const choice = await uiContext.getPromptAction().showActionMenu({
-      title: 'Scan QR code',
+    const color = $r('sys.color.ohos_id_color_text_primary');
+    const menu = await uiContext.getPromptAction().showActionMenu({
+      title: texts.title,
       buttons: [
-        { text: 'Take photo', color: '#0a59f7' },
-        { text: 'Choose image', color: '#182431' },
+        { text: texts.photo, color: color },
+        { text: texts.picture, color: color },
       ],
     });
-    mode = choice.index;
+    choice = menu.index;
   } catch (error) {
+    // Closing the menu ends here as well.
     const failure = error as BusinessError;
     hilog.info(0x0000, LOG_TAG, 'QR scan menu closed: %{public}s',
       failure.message ?? String(error));
-    return emptyOutcome();
   }
-  try {
-    if (mode === 0) {
-      return await scanPhoto(context, decodeImage);
-    }
-    if (mode === 1) {
-      return await scanImage(context, decodeImage);
-    }
-    return emptyOutcome();
-  } catch (error) {
-    const failure = error as BusinessError;
-    hilog.error(0x0000, LOG_TAG, 'QR code scanner failed: %{public}d %{public}s',
-      failure.code, failure.message);
-    return { code: '', error: failure.message ?? 'QR code scanner failed' };
+  if (choice === 0) {
+    return scanPhoto(context, closed);
   }
+  if (choice === 1) {
+    return scanPicture(closed);
+  }
+  return { code: '', error: '' };
 }
