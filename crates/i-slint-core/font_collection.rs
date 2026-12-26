@@ -13,7 +13,8 @@ enum Pending {
 
 #[cfg(all(feature = "std", feature = "shared-parley"))]
 crate::thread_local! {
-    static PENDING: core::cell::RefCell<Option<Pending>> = const { core::cell::RefCell::new(None) };
+    static PENDING: core::cell::RefCell<Option<alloc::boxed::Box<Pending>>> =
+        const { core::cell::RefCell::new(None) };
 }
 
 pub struct PrefetchGuard {
@@ -35,7 +36,7 @@ pub fn prefetch() -> Option<PrefetchGuard> {
             .name("slint-font-collection".into())
             .spawn(|| sharedfontique::system_collection(true))
             .ok()?;
-        PENDING.set(Some(Pending::Prefetching(worker)));
+        PENDING.set(Some(alloc::boxed::Box::new(Pending::Prefetching(worker))));
         return Some(PrefetchGuard { _not_send: core::marker::PhantomData });
     }
     None
@@ -50,14 +51,14 @@ pub fn supply(
             crate::platform::SetPlatformError::AlreadySet,
         ));
     }
-    PENDING.set(Some(Pending::Supplied(collection)));
+    PENDING.set(Some(alloc::boxed::Box::new(Pending::Supplied(collection))));
     Ok(())
 }
 
 #[cfg(feature = "shared-parley")]
 pub(crate) fn take_or_create() -> sharedfontique::Collection {
     #[cfg(feature = "std")]
-    match PENDING.take() {
+    match PENDING.take().map(|pending| *pending) {
         Some(Pending::Prefetching(worker)) => {
             let collection = worker.join().unwrap_or_else(|panic| std::panic::resume_unwind(panic));
             return sharedfontique::init_collection(collection, true);
