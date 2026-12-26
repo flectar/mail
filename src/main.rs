@@ -856,8 +856,8 @@ struct InboxState {
     folder_refusals: HashMap<i64, String>,
     /// The searches the sidebar keeps, with their unread mail.
     saved_searches: Vec<mail::SavedSearchEntry>,
-    /// The folders kept at the top of the sidebar, by id, in their order.
-    favorite_folders: Vec<i64>,
+    /// The folders and labels kept at the top of the sidebar, in their order.
+    favorites: Vec<flectar_mail_core::models::Favorite>,
     /// The search of the servers for the list's search.
     server_search: server_search::ServerSearch,
     mail_work: Option<mail_work::MailWork>,
@@ -1854,7 +1854,7 @@ impl InboxState {
             server_only: None,
             folder_refusals: HashMap::new(),
             saved_searches: Vec::new(),
-            favorite_folders: Vec::new(),
+            favorites: Vec::new(),
             server_search: Default::default(),
             mail_work: None,
             collapsed_folder_ids: HashSet::new(),
@@ -2003,7 +2003,7 @@ impl InboxState {
         self.sidebar_badges = metadata.sidebar_badges;
         self.non_empty_views = metadata.non_empty_views;
         self.saved_searches = metadata.saved_searches;
-        self.favorite_folders = metadata.favorite_folders;
+        self.favorites = metadata.favorites;
         self.inbox_count = metadata.inbox_count;
         self.server_only = Some((metadata.scope, metadata.server_only_unread));
         self.folder_refusals = metadata.folder_refusals;
@@ -2186,7 +2186,7 @@ impl InboxState {
                 mailboxes: &self.mailboxes,
                 unified_mailboxes: &self.unified_mailboxes,
                 non_empty_views: &self.non_empty_views,
-                favorite_folders: &self.favorite_folders,
+                favorites: &self.favorites,
             }));
     }
 }

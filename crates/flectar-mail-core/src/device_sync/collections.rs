@@ -1843,7 +1843,7 @@ pub(crate) fn device_records(
 mod tests {
     use super::*;
     use crate::db::testutil;
-    use crate::models::{AuthKind, Provider};
+    use crate::models::{AuthKind, Favorite, Provider};
     use flectar_mail_sync_client::{Clock, Content};
 
     fn account(conn: &Connection, email: &str, sync_id: &str) -> i64 {
@@ -2509,7 +2509,10 @@ mod tests {
             let shown = repo::favorite_folders::list(&conn)
                 .unwrap()
                 .into_iter()
-                .map(|id| repo::folders::get(&conn, id).unwrap().unwrap().path)
+                .map(|favorite| match favorite {
+                    Favorite::Folder(id) => repo::folders::get(&conn, id).unwrap().unwrap().path,
+                    Favorite::Label(_) => unreachable!("no Gmail account here"),
+                })
                 .collect::<Vec<_>>();
             assert_eq!(shown, ["Travel", "Work"]);
         }

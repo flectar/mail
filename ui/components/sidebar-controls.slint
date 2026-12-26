@@ -1,4 +1,4 @@
-import { FavoritesUi } from "../favorites.slint";
+import { FavoriteKey, FavoritesUi } from "../favorites.slint";
 import { SavedSearchUi } from "../saved-searches.slint";
 import { SidebarViewsUi } from "../sidebar-views.slint";
 import { SidebarRowSurface, SidebarStyle } from "sidebar-row.slint";
@@ -109,9 +109,10 @@ component MailDropTarget inherits DropArea {
     // Mail is held over a closed row, which opens soon.
     out property <bool> opening: self.has-drag && !self.lands && self.opens;
     // A folder dragged in the sidebar lands beside the row, among the
-    // favorites: this one, or with -1 those below their heading.
+    // favorites: this one, or those below their heading.
     in property <bool> takes-folders: false;
-    in property <int> favorite-id: -1;
+    in property <FavoriteKey> favorite: { folder_id: -1, label_id: -1 };
+    private property <bool> heading: self.favorite.folder_id < 0 && self.favorite.label_id < 0;
     callback open();
 
     private property <bool> lands: false;
@@ -122,7 +123,7 @@ component MailDropTarget inherits DropArea {
         self.places = self.takes-folders && FavoritesUi.carries-folder(event.data);
         if self.places {
             self.lands = false;
-            self.below = self.favorite-id < 0 || event.position.y > self.height / 2;
+            self.below = self.heading || event.position.y > self.height / 2;
             return DragAction.move;
         }
         self.lands = self.takes-mail && MailDragApi.can-drop-on-mailbox(event.data, self.scope, self.account-id, self.folder-id);
@@ -136,7 +137,7 @@ component MailDropTarget inherits DropArea {
     }
     dropped(event) => {
         if self.places {
-            return FavoritesUi.drop(event.data, self.favorite-id, self.below) ? DragAction.move : DragAction.none;
+            return FavoritesUi.drop(event.data, self.favorite, self.below) ? DragAction.move : DragAction.none;
         }
         if self.lands && MailDragApi.drop-on-mailbox(event.data, self.scope, self.account-id, self.folder-id) {
             return self.copies || MailDragApi.copies-mail(event.data) ? DragAction.copy : DragAction.move;
@@ -203,7 +204,7 @@ export component SidebarItem inherits SidebarRowSurface {
     in property <bool> can-delete: false;
     // The folder can be hidden from the sidebar (#253).
     in property <bool> can-hide: false;
-    // The folder can go to the favorites or leave them, from the menu or
+    // The folder or label can go to the favorites or leave them, from the menu or
     // dragged with the mouse.
     in property <bool> can-favorite: false;
     in property <bool> is-favorite: false;
@@ -213,6 +214,7 @@ export component SidebarItem inherits SidebarRowSurface {
     in property <bool> first-favorite: false;
     in property <bool> last-favorite: false;
     in property <string> account-name;
+    private property <FavoriteKey> favorite-key: { folder_id: root.folder-id, label_id: root.label-id };
     in property <bool> can-empty-trash: false;
     // The row lists unread mail that "Mark all as read…" can mark (#234).
     in property <bool> can-mark-all-read: false;
@@ -371,7 +373,7 @@ export component SidebarItem inherits SidebarRowSurface {
         height: parent.height;
         enabled: root.interactive && root.can-favorite && !row-hit.from-finger;
         allow-move: true;
-        data: FavoritesUi.make-transfer(root.folder-id);
+        data: FavoritesUi.make-transfer(root.favorite-key);
         changed dragging => { MailDragApi.dragging = self.dragging; }
         row-menu := PopupMenu {
             label: root.accessible-name;
@@ -434,9 +436,9 @@ export component SidebarItem inherits SidebarRowSurface {
                 if id == "mark-all-read" {
                     root.mark-all-read(root.scope, root.label);
                 } else if id == "add-favorite" || id == "remove-favorite" {
-                    FavoritesUi.set-favorite(root.folder-id, id == "add-favorite");
+                    FavoritesUi.set-favorite(root.favorite-key, id == "add-favorite");
                 } else if id == "favorite-up" || id == "favorite-down" {
-                    FavoritesUi.move(root.folder-id, id == "favorite-up" ? -1 : 1);
+                    FavoritesUi.move(root.favorite-key, id == "favorite-up" ? -1 : 1);
                 } else if id == "new-subfolder" {
                     root.new-subfolder(root.account-id, root.folder-id, root.label);
                 } else if id == "rename-folder" {
@@ -515,7 +517,7 @@ export component SidebarItem inherits SidebarRowSurface {
         height: parent.height;
         enabled: root.interactive && (root.mail-drop-enabled || root.opens-on-drag || root.favorite-row);
         takes-folders: root.favorite-row;
-        favorite-id: root.folder-id;
+        favorite: root.favorite-key;
         takes-mail: root.mail-drop-enabled;
         copies: root.mail-drop-copies;
         scope: root.scope;

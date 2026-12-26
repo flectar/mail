@@ -21,9 +21,10 @@ use flectar_mail_core::{
     db::StoreKind,
     events::{CoreEvent, TransferReport},
     models::{
-        Account, AccountConfig, Archivable, CalendarConnection, CardDavConnection, InTrash,
-        JmapContacts, ListOrder, MailGrouping, MailRights, MessageCursor, RowRights, Settings,
-        ThreadCursor, normalized_workspace_list_pane_width, normalized_workspace_sidebar_width,
+        Account, AccountConfig, Archivable, CalendarConnection, CardDavConnection, Favorite,
+        InTrash, JmapContacts, ListOrder, MailGrouping, MailRights, MessageCursor, RowRights,
+        Settings, ThreadCursor, normalized_workspace_list_pane_width,
+        normalized_workspace_sidebar_width,
     },
 };
 use serde::{Deserialize, Serialize};
@@ -367,9 +368,9 @@ pub(crate) struct WarmStartSnapshot {
     /// they hold mail at once (#665).
     #[serde(default)]
     pub(crate) non_empty_views: Vec<(i64, String)>,
-    /// The folders kept at the top of the sidebar, by id, in their order.
+    /// The folders and labels kept at the top of the sidebar, in their order.
     #[serde(default)]
-    pub(crate) favorite_folders: Vec<i64>,
+    pub(crate) favorites: Vec<Favorite>,
 }
 
 pub(crate) struct WarmStartProjection<'a> {
@@ -384,7 +385,7 @@ pub(crate) struct WarmStartProjection<'a> {
     pub(crate) mailboxes: &'a [mail::MailboxEntry],
     pub(crate) unified_mailboxes: &'a [mail::MailboxEntry],
     pub(crate) non_empty_views: &'a crate::sidebar_views::NonEmptyViews,
-    pub(crate) favorite_folders: &'a [i64],
+    pub(crate) favorites: &'a [Favorite],
 }
 
 impl WarmStartSnapshot {
@@ -440,8 +441,8 @@ impl WarmStartSnapshot {
                 .filter(|(account_id, _)| connected(*account_id))
                 .take(MAX_WARM_START_NON_EMPTY)
                 .collect(),
-            favorite_folders: projection
-                .favorite_folders
+            favorites: projection
+                .favorites
                 .iter()
                 .copied()
                 .take(MAX_WARM_START_MAILBOXES)
@@ -457,7 +458,7 @@ impl WarmStartSnapshot {
             && self.mailboxes.len() <= MAX_WARM_START_MAILBOXES
             && self.unified_mailboxes.len() <= MAX_WARM_START_MAILBOXES
             && self.non_empty_views.len() <= MAX_WARM_START_NON_EMPTY
-            && self.favorite_folders.len() <= MAX_WARM_START_MAILBOXES
+            && self.favorites.len() <= MAX_WARM_START_MAILBOXES
     }
 }
 
@@ -526,7 +527,7 @@ pub(crate) fn apply_warm_start_snapshot(
             .collect();
         state.non_empty_views =
             crate::sidebar_views::NonEmptyViews::from_saved(&snapshot.non_empty_views);
-        state.favorite_folders = snapshot.favorite_folders;
+        state.favorites = snapshot.favorites;
         state.preview_closed = true;
     }
     // The mailbox is a conditional element keyed on Slint's account model.
@@ -1754,7 +1755,7 @@ mod warm_start_tests {
             mailboxes: &mailboxes,
             unified_mailboxes: &[],
             non_empty_views: &Default::default(),
-            favorite_folders: &[],
+            favorites: &[],
         })
     }
 
@@ -2201,7 +2202,7 @@ mod warm_start_tests {
             mailboxes: &mailboxes,
             unified_mailboxes: &[],
             non_empty_views: &Default::default(),
-            favorite_folders: &[],
+            favorites: &[],
         });
 
         write_warm_start_snapshot(&path, &snapshot).await.unwrap();
@@ -2283,7 +2284,7 @@ mod warm_start_tests {
             mailboxes: &mailboxes,
             unified_mailboxes: &[],
             non_empty_views: &Default::default(),
-            favorite_folders: &[],
+            favorites: &[],
         });
 
         assert_eq!(snapshot.messages.len(), MAX_WARM_START_MESSAGES);

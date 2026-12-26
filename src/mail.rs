@@ -15,15 +15,15 @@ use flectar_mail_core::{
         ArchiveFrom, BlockOffer, BlockResult, CalendarChange, CalendarConnection, CalendarEvent,
         CancelledSend, CardDavConnection, ConnectCaldavArgs, ConnectCardDavArgs,
         ContactRecordCursor, ContactRecordPage, CreateEventArgs, CustomTheme, DraftAttachmentIn,
-        FolderInfo, ForwardedMessage, Importance, InTrash, InvitationCard, JmapAddressBooks,
-        JmapCalendars, JmapContacts, KeptForSending, Label, ListOrder, ListOwner, MailGrouping,
-        MailHistory, MailProfile, MailProtocol, MailRights, MailRule, MailboxBadgeCounts,
-        MessageCursor, MessageDetail, MessageSearchCursor, MessageSummary, MissingFile,
-        PerformActionArgs, PortableAccountConfig, Provider, QueueSendArgs, QueueSendResult,
-        RowRights, RsvpEventArgs, SaveDraftArgs, ScheduledSend, SearchCursor, SenderIdentity,
-        ServerRules, ServerRulesAnswer, ServerSearchCursor, Settings, Snippet, ThreadCursor,
-        ThreadSummary, UnfinishedRecipients, UnsubscribeOffer, UnsubscribeOutcome, View,
-        normalized_workspace_list_pane_width, normalized_workspace_sidebar_width, roles,
+        Favorite, FolderInfo, ForwardedMessage, Importance, InTrash, InvitationCard,
+        JmapAddressBooks, JmapCalendars, JmapContacts, KeptForSending, Label, ListOrder, ListOwner,
+        MailGrouping, MailHistory, MailProfile, MailProtocol, MailRights, MailRule,
+        MailboxBadgeCounts, MessageCursor, MessageDetail, MessageSearchCursor, MessageSummary,
+        MissingFile, PerformActionArgs, PortableAccountConfig, Provider, QueueSendArgs,
+        QueueSendResult, RowRights, RsvpEventArgs, SaveDraftArgs, ScheduledSend, SearchCursor,
+        SenderIdentity, ServerRules, ServerRulesAnswer, ServerSearchCursor, Settings, Snippet,
+        ThreadCursor, ThreadSummary, UnfinishedRecipients, UnsubscribeOffer, UnsubscribeOutcome,
+        View, normalized_workspace_list_pane_width, normalized_workspace_sidebar_width, roles,
     },
     open_messages::{OpenMessage, OpenSave},
     reply_to_line::list_to_reply_to,
@@ -773,8 +773,8 @@ pub struct MailMetadata {
     /// sidebar's "If not empty" (#665).
     pub non_empty_views: crate::sidebar_views::NonEmptyViews,
     pub saved_searches: Vec<SavedSearchEntry>,
-    /// The folders kept at the top of the sidebar, by id, in their order.
-    pub favorite_folders: Vec<i64>,
+    /// The folders and labels kept at the top of the sidebar, in their order.
+    pub favorites: Vec<Favorite>,
     /// The account of local mail, which an import or its first folder
     /// creates.
     pub local_mail: Option<i64>,
@@ -1567,7 +1567,7 @@ impl CoreMailSource {
                 .map_or(0, badge)
         };
         let saved_searches = self.saved_searches_for(profile).await?;
-        let favorite_folders = self.favorite_folders().await?;
+        let favorites = self.favorites().await?;
         let folder_refusals = self
             .core
             .folder_refusals()
@@ -1577,7 +1577,7 @@ impl CoreMailSource {
             account_revision: self.account_revision(),
             scope,
             saved_searches,
-            favorite_folders,
+            favorites,
             inbox_count: badges
                 .iter()
                 .map(|counts| counts.inbox.max(0) as usize)
@@ -2946,30 +2946,32 @@ impl CoreMailSource {
             .map_err(|error| error.to_string())
     }
 
-    /// The favorite folders by id, in their order.
-    pub async fn favorite_folders(&self) -> Result<Vec<i64>, String> {
+    /// The favorites at the top of the sidebar, in their order.
+    pub async fn favorites(&self) -> Result<Vec<Favorite>, String> {
         self.core
-            .favorite_folders()
+            .favorites()
             .await
             .map_err(|error| error.to_string())
     }
 
-    /// Keep a folder at the top of the sidebar, or take it off again.
-    pub async fn set_folder_favorite(&self, folder_id: i64, favorite: bool) -> Result<(), String> {
+    /// Keep a folder or Gmail label at the top of the sidebar, or take it off
+    /// again.
+    pub async fn set_favorite(&self, favorite: Favorite, kept: bool) -> Result<(), String> {
         self.core
-            .set_folder_favorite(folder_id, favorite)
+            .set_favorite(favorite, kept)
             .await
             .map_err(|error| error.to_string())
     }
 
-    /// Put a folder above the favorite `before`, or below them all.
-    pub async fn place_favorite_folder(
+    /// Put a folder or Gmail label above the favorite `before`, or below them
+    /// all.
+    pub async fn place_favorite(
         &self,
-        folder_id: i64,
-        before: Option<i64>,
+        moved: Favorite,
+        before: Option<Favorite>,
     ) -> Result<(), String> {
         self.core
-            .place_favorite_folder(folder_id, before)
+            .place_favorite(moved, before)
             .await
             .map_err(|error| error.to_string())
     }

@@ -468,7 +468,7 @@ pub(super) fn refresh_sidebar_with_motion(state: &Rc<RefCell<InboxState>>, anima
         );
         crate::favorite_folders::place(
             &mut rows,
-            &state.favorite_folders,
+            &state.favorites,
             &state.mailboxes,
             &state.labels,
             |folder_id| state.folder_refusals.contains_key(&folder_id),
@@ -525,7 +525,9 @@ fn set_label_badges(
                 let id = i64::from(row.label.id);
                 own(id).saturating_add(hidden.get(&id).copied().unwrap_or(0))
             }
-            SidebarRowKind::AccountLabel => own(row.label.id.into()),
+            SidebarRowKind::AccountLabel | SidebarRowKind::FavoriteLabel => {
+                own(row.label.id.into())
+            }
             _ => continue,
         };
         row.label.count = sidebar_badge_text(count as usize).into();

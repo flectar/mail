@@ -1,4 +1,5 @@
-//! Folders go to the sidebar's favorites with the mouse (#1486).
+//! Folders and Gmail labels go to the sidebar's favorites with the mouse
+//! (#1486).
 use i_slint_core::accessibility::AccessibleStringProperty;
 use i_slint_core::input::TouchPhase;
 use i_slint_core::item_tree::ItemRc;
@@ -18,8 +19,8 @@ use std::{
 slint::slint! {
     #[edition = "1.19"]
     #[library_path(look) = "ui/looks/flectar"]
-    export { MailboxRole, MailboxRow, MailDragApi, SidebarRow, SidebarRowKind } from "../ui/models.slint";
-    export { FavoritesUi } from "../ui/favorites.slint";
+    export { MailboxRole, MailboxRow, MailDragApi, MailLabelRow, SidebarRow, SidebarRowKind } from "../ui/models.slint";
+    export { FavoriteKey, FavoritesUi } from "../ui/favorites.slint";
     export { MotionSettings } from "../ui/design-system.slint";
     import { SidebarRow } from "../ui/models.slint";
     import { MailView } from "../ui/views/mail-view.slint";
@@ -58,6 +59,21 @@ fn row(kind: SidebarRowKind, folder_id: i32, label: &str, context: &str) -> Side
             ..Default::default()
         },
         ..Default::default()
+    }
+}
+
+/// A label of a Gmail account.
+fn label(id: i32, name: &str) -> SidebarRow {
+    SidebarRow {
+        label: MailLabelRow {
+            id,
+            name: name.into(),
+            display_name: name.into(),
+            account_name: "Home".into(),
+            gmail: true,
+            ..Default::default()
+        },
+        ..row(SidebarRowKind::AccountLabel, -1, "", "")
     }
 }
 
@@ -146,17 +162,25 @@ fn folders_are_dragged_to_the_favorites_with_the_mouse_alone() {
         transfer.set_user_data(Rc::new(folder));
         transfer
     });
-    let folder = |data: &slint::DataTransfer| {
+    // A label's id is told from a folder's by being negative here.
+    let id = |key: &FavoriteKey| {
+        if key.label_id >= 0 {
+            -key.label_id
+        } else {
+            key.folder_id
+        }
+    };
+    let folder = move |data: &slint::DataTransfer| {
         data.user_data()
-            .and_then(|data| data.downcast::<i32>().ok())
-            .map(|folder| *folder)
+            .and_then(|data| data.downcast::<FavoriteKey>().ok())
+            .map(|key| id(&key))
     };
     favorites.on_carries_folder(move |data| folder(&data).is_some());
     let drops = Rc::new(RefCell::new(Vec::new()));
     let log = Rc::clone(&drops);
     favorites.on_drop(move |data, target, below| {
         log.borrow_mut()
-            .push((folder(&data).unwrap(), target, below));
+            .push((folder(&data).unwrap(), id(&target), below));
         true
     });
     let cancelled = Rc::new(Cell::new(0));
@@ -170,6 +194,7 @@ fn folders_are_dragged_to_the_favorites_with_the_mouse_alone() {
         row(Kind::Favorite, 2, "Travel", ""),
         row(Kind::Folder, 3, "Projects", "Work"),
         row(Kind::Folder, 4, "Recipes", "Work"),
+        label(5, "Trips"),
     ])));
     ui.window().set_size(slint::PhysicalSize::new(1200, 700));
     ui.show().unwrap();
@@ -183,9 +208,16 @@ fn folders_are_dragged_to_the_favorites_with_the_mouse_alone() {
     sidebar.drag("Projects", "Travel", 0.8);
     sidebar.drag("Travel", "Notes, Work", 0.2);
     sidebar.drag("Recipes", "Favorites", 0.5);
+    sidebar.drag("Trips label, Home account", "Travel", 0.8);
     assert_eq!(
         dropped(),
-        [(3, 2, false), (3, 2, true), (2, 1, false), (4, -1, true)]
+        [
+            (3, 2, false),
+            (3, 2, true),
+            (2, 1, false),
+            (4, -1, true),
+            (-5, 2, true)
+        ]
     );
 
     // Another folder is no place for one.

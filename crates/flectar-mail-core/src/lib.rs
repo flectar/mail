@@ -3425,31 +3425,32 @@ impl Core {
         Ok(())
     }
 
-    /// The folders kept at the top of the sidebar, by id, in the order they
-    /// show (#1486). One this device doesn't have just now isn't among them.
-    pub async fn favorite_folders(&self) -> Result<Vec<i64>> {
+    /// The folders and Gmail labels kept at the top of the sidebar, in the
+    /// order they show (#1486). One this device doesn't have just now isn't
+    /// among them.
+    pub async fn favorites(&self) -> Result<Vec<Favorite>> {
         self.db
             .read(|conn| repo::favorite_folders::list(conn))
             .await
     }
 
-    /// Keep a folder at the top of the sidebar, below the others there, or
-    /// take it off again. It stays in its account.
-    pub async fn set_folder_favorite(&self, folder_id: i64, favorite: bool) -> Result<()> {
+    /// Keep a folder or Gmail label at the top of the sidebar, below the
+    /// others there, or take it off again. It stays in its account.
+    pub async fn set_favorite(&self, favorite: Favorite, kept: bool) -> Result<()> {
         self.change_favorites(move |conn| {
-            if favorite {
-                repo::favorite_folders::add(conn, folder_id)
+            if kept {
+                repo::favorite_folders::add(conn, favorite)
             } else {
-                repo::favorite_folders::remove(conn, folder_id)
+                repo::favorite_folders::remove(conn, favorite)
             }
         })
         .await
     }
 
-    /// Put a folder above the favorite `before`, or below them all, and add
-    /// it if it isn't a favorite yet.
-    pub async fn place_favorite_folder(&self, folder_id: i64, before: Option<i64>) -> Result<()> {
-        self.change_favorites(move |conn| repo::favorite_folders::place(conn, folder_id, before))
+    /// Put a folder or Gmail label above the favorite `before`, or below them
+    /// all, and add it if it isn't a favorite yet.
+    pub async fn place_favorite(&self, moved: Favorite, before: Option<Favorite>) -> Result<()> {
+        self.change_favorites(move |conn| repo::favorite_folders::place(conn, moved, before))
             .await
     }
 

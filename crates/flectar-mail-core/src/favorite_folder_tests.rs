@@ -1,4 +1,5 @@
 use super::*;
+use crate::models::Favorite::{self, Folder, Label};
 
 async fn core(temp: &tempfile::TempDir) -> Core {
     Core::start_mail_ui(Paths::for_tests(temp.path()))
@@ -15,6 +16,19 @@ async fn folders<const N: usize>(core: &Core, paths: [&'static str; N]) -> [i64;
         })
         .await
         .unwrap()
+}
+
+/// The ids of the favorite folders, in their order.
+async fn shown(core: &Core) -> Vec<i64> {
+    core.favorites()
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|favorite| match favorite {
+            Folder(id) => id,
+            Label(id) => panic!("label {id} is no folder"),
+        })
+        .collect()
 }
 
 /// What account 1's settings have for its favorites.
@@ -57,35 +71,34 @@ async fn favorite_folders_keep_their_order_and_follow_the_folder() {
     let [notes, ideas] = folders(&core, ["Notes", "Notes/Ideas"]).await;
     let inbox = 1;
     for folder in [inbox, notes, ideas, notes] {
-        core.set_folder_favorite(folder, true).await.unwrap();
+        core.set_favorite(Folder(folder), true).await.unwrap();
     }
     // Adding one already there leaves the order.
-    let shown = || async { core.favorite_folders().await.unwrap() };
-    assert_eq!(shown().await, [inbox, notes, ideas]);
+    assert_eq!(shown(&core).await, [inbox, notes, ideas]);
 
-    core.place_favorite_folder(ideas, Some(inbox))
+    core.place_favorite(Folder(ideas), Some(Folder(inbox)))
         .await
         .unwrap();
-    assert_eq!(shown().await, [ideas, inbox, notes]);
-    core.place_favorite_folder(ideas, None).await.unwrap();
-    assert_eq!(shown().await, [inbox, notes, ideas]);
+    assert_eq!(shown(&core).await, [ideas, inbox, notes]);
+    core.place_favorite(Folder(ideas), None).await.unwrap();
+    assert_eq!(shown(&core).await, [inbox, notes, ideas]);
 
     core.db
         .write(|conn| repo::folders::rename_tree(conn, 1, "Notes", "Jottings", "/"))
         .await
         .unwrap();
-    assert_eq!(shown().await, [inbox, notes, ideas]);
+    assert_eq!(shown(&core).await, [inbox, notes, ideas]);
 
     core.db
         .write(|conn| repo::folders::delete_tree(conn, 1, "Jottings", "/"))
         .await
         .unwrap();
-    assert_eq!(shown().await, [inbox]);
+    assert_eq!(shown(&core).await, [inbox]);
     assert_eq!(kept(&core).await.len(), 1);
 
-    core.set_folder_favorite(inbox, false).await.unwrap();
-    assert!(shown().await.is_empty());
-    assert!(core.set_folder_favorite(9_999, true).await.is_err());
+    core.set_favorite(Folder(inbox), false).await.unwrap();
+    assert!(shown(&core).await.is_empty());
+    assert!(core.set_favorite(Folder(9_999), true).await.is_err());
 }
 
 /// Moving a favorite changes its own place alone, so two devices can each
@@ -96,13 +109,15 @@ async fn moving_a_favorite_leaves_the_places_of_the_others() {
     let core = core(&temp).await;
     let [a, b, c] = folders(&core, ["A", "B", "C"]).await;
     for folder in [a, b, c] {
-        core.set_folder_favorite(folder, true).await.unwrap();
+        core.set_favorite(Folder(folder), true).await.unwrap();
     }
     let before = kept(&core).await;
-    core.place_favorite_folder(c, Some(b)).await.unwrap();
+    core.place_favorite(Folder(c), Some(Folder(b)))
+        .await
+        .unwrap();
     let after = kept(&core).await;
     assert_eq!((after["A"], after["B"]), (before["A"], before["B"]));
-    assert_eq!(core.favorite_folders().await.unwrap(), [a, c, b]);
+    assert_eq!(shown(&core).await, [a, c, b]);
 
     core.db
         .write(|conn| {
@@ -114,8 +129,10 @@ async fn moving_a_favorite_leaves_the_places_of_the_others() {
         })
         .await
         .unwrap();
-    core.place_favorite_folder(c, Some(b)).await.unwrap();
-    assert_eq!(core.favorite_folders().await.unwrap(), [a, c, b]);
+    core.place_favorite(Folder(c), Some(Folder(b)))
+        .await
+        .unwrap();
+    assert_eq!(shown(&core).await, [a, c, b]);
 }
 
 /// A folder the server left out of its list, and one whose account this
@@ -127,7 +144,7 @@ async fn a_favorite_waits_for_a_folder_that_is_not_here() {
     let [notes, work] = folders(&core, ["Notes", "Work"]).await;
     let exchange = exchange_folder(&core).await;
     for folder in [notes, exchange, work] {
-        core.set_folder_favorite(folder, true).await.unwrap();
+        core.set_favorite(Folder(folder), true).await.unwrap();
     }
     core.db
         .write(|conn| {
@@ -136,9 +153,9 @@ async fn a_favorite_waits_for_a_folder_that_is_not_here() {
         })
         .await
         .unwrap();
-    assert_eq!(core.favorite_folders().await.unwrap(), [work]);
+    assert_eq!(shown(&core).await, [work]);
     // Another change meanwhile keeps them.
-    core.set_folder_favorite(1, true).await.unwrap();
+    core.set_favorite(Folder(1), true).await.unwrap();
 
     let [notes, exchange] = core
         .db
@@ -150,10 +167,7 @@ async fn a_favorite_waits_for_a_folder_that_is_not_here() {
         })
         .await
         .unwrap();
-    assert_eq!(
-        core.favorite_folders().await.unwrap(),
-        [notes, exchange, work, 1]
-    );
+    assert_eq!(shown(&core).await, [notes, exchange, work, 1]);
 }
 
 /// The Inbox stays a favorite where a protocol spells its name another way.
@@ -162,7 +176,7 @@ async fn an_inbox_is_a_favorite_under_any_name() {
     let temp = tempfile::tempdir().unwrap();
     let core = core(&temp).await;
     let [] = folders(&core, []).await;
-    core.set_folder_favorite(1, true).await.unwrap();
+    core.set_favorite(Folder(1), true).await.unwrap();
     core.db
         .write(|conn| {
             conn.execute("UPDATE folders SET path = 'Posteingang' WHERE id = 1", [])?;
@@ -170,9 +184,9 @@ async fn an_inbox_is_a_favorite_under_any_name() {
         })
         .await
         .unwrap();
-    assert_eq!(core.favorite_folders().await.unwrap(), [1]);
-    core.set_folder_favorite(1, false).await.unwrap();
-    assert!(core.favorite_folders().await.unwrap().is_empty());
+    assert_eq!(shown(&core).await, [1]);
+    core.set_favorite(Folder(1), false).await.unwrap();
+    assert!(shown(&core).await.is_empty());
 }
 
 /// Mail kept on this device can be favorited, and the favorite follows a
@@ -182,9 +196,9 @@ async fn local_folders_can_be_favorited_and_follow_renames() {
     let temp = tempfile::tempdir().unwrap();
     let core = core(&temp).await;
     let notes = core.create_device_folder("Notes".into()).await.unwrap();
-    core.set_folder_favorite(notes, true).await.unwrap();
+    core.set_favorite(Folder(notes), true).await.unwrap();
     core.rename_folder(notes, "Jottings".into()).await.unwrap();
-    assert_eq!(core.favorite_folders().await.unwrap(), [notes]);
+    assert_eq!(shown(&core).await, [notes]);
     let settings = core.get_settings().await.unwrap();
     assert!(settings.device_favorite_folders.contains_key("Jottings"));
     core.delete_folder(notes).await.unwrap();
@@ -205,8 +219,8 @@ async fn remote_renames_keep_the_favorite() {
         .await
         .unwrap();
     let exchange = exchange_folder(&core).await;
-    core.set_folder_favorite(notes, true).await.unwrap();
-    core.set_folder_favorite(exchange, true).await.unwrap();
+    core.set_favorite(Folder(notes), true).await.unwrap();
+    core.set_favorite(Folder(exchange), true).await.unwrap();
     core.db
         .write(|conn| {
             repo::folders::upsert_jmap(conn, 1, "notes", "Jottings", None)?;
@@ -224,6 +238,57 @@ async fn remote_renames_keep_the_favorite() {
         })
         .await
         .unwrap();
-    assert_eq!(core.favorite_folders().await.unwrap(), [notes, exchange]);
+    assert_eq!(shown(&core).await, [notes, exchange]);
     assert!(kept(&core).await.contains_key("Jottings"));
+}
+
+/// A Gmail account's labels are its folders, and are favorites as those are:
+/// among them, under a new name and until they are deleted. Another
+/// account's labels aren't.
+#[tokio::test]
+async fn a_gmail_label_is_a_favorite_as_a_folder_is() {
+    let temp = tempfile::tempdir().unwrap();
+    let core = core(&temp).await;
+    // A Gmail label has a folder of its name, which the sidebar leaves out.
+    let [_] = folders(&core, ["Trips"]).await;
+    let [trips, rome] = core
+        .db
+        .write(|conn| {
+            let save = |name| repo::labels::save(conn, None, name, "#22a06b", 0, Some(1));
+            Ok([save("Trips")?.id, save("Trips/Rome")?.id])
+        })
+        .await
+        .unwrap();
+    assert!(core.set_favorite(Label(rome), true).await.is_err());
+    core.db
+        .write(|conn| {
+            conn.execute(
+                "UPDATE accounts SET mail_protocol = 'gmail', provider = 'gmail' WHERE id = 1",
+                [],
+            )?;
+            Ok(())
+        })
+        .await
+        .unwrap();
+    let favorites = || async { core.favorites().await.unwrap() };
+    for favorite in [Folder(1), Label(trips), Label(rome)] {
+        core.set_favorite(favorite, true).await.unwrap();
+    }
+    core.place_favorite(Label(rome), Some(Folder(1)))
+        .await
+        .unwrap();
+    let order: [Favorite; 3] = [Label(rome), Folder(1), Label(trips)];
+    assert_eq!(favorites().await, order);
+
+    core.save_label(Some(trips), "Travel".into(), "#22a06b".into(), 0, Some(1))
+        .await
+        .unwrap();
+    assert_eq!(favorites().await, order);
+    assert!(kept(&core).await.contains_key("Travel/Rome"));
+
+    core.set_favorite(Label(trips), false).await.unwrap();
+    assert_eq!(favorites().await, [Label(rome), Folder(1)]);
+    core.delete_label(trips).await.unwrap();
+    assert_eq!(favorites().await, [Folder(1)]);
+    assert_eq!(kept(&core).await.len(), 1);
 }

@@ -1706,7 +1706,7 @@ pub(super) fn register_data_management_callbacks(
                         state.sidebar_badges = Default::default();
                         state.non_empty_views = Default::default();
                         state.saved_searches.clear();
-                        state.favorite_folders.clear();
+                        state.favorites.clear();
                         state.inbox_count = 0;
                         state.next_cursor = None;
                         state.selected_id = None;

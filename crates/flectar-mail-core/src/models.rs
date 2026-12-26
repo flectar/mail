@@ -725,9 +725,9 @@ pub struct AccountSettings {
     /// written, empty too, as `folder_roles` is.
     #[serde(default)]
     pub hidden_folders: std::collections::BTreeSet<String>,
-    /// The account's folders kept at the top of the sidebar, by their paths,
-    /// with the place each has among the favorites of all accounts. See
-    /// `repo::favorite_folders`. Always written, empty too, as
+    /// The account's folders and Gmail labels kept at the top of the sidebar,
+    /// by their paths, with the place each has among the favorites of all
+    /// accounts. See `repo::favorite_folders`. Always written, empty too, as
     /// `folder_roles` is.
     #[serde(default)]
     pub favorite_folders: std::collections::BTreeMap<String, i64>,
@@ -2456,6 +2456,14 @@ pub struct Label {
     /// shows it (#253). Every other label shows.
     #[serde(default)]
     pub list_visibility: LabelListVisibility,
+}
+
+/// A row kept at the top of the sidebar: a folder, or a Gmail label.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Favorite {
+    Folder(i64),
+    Label(i64),
 }
 
 /// Gmail's "Show in label list" choice for a label, its `labelListVisibility`
