@@ -80,6 +80,22 @@ the left of the ones before it. Upstream has this as
 when `a_change_of_style_inside_a_word_changes_only_its_own_letters` passes
 without it.
 
+## One copy of the font libraries
+
+Patch 0008 moves the shaper to harfrust 0.12, skrifa 0.44 and fontdb 0.24,
+the versions the rest of the app has, so the program holds one copy of each.
+It takes the dependencies from upstream's
+[5908995](https://github.com/pop-os/cosmic-text/commit/59089955e1c8698c6b83b2e6ab6ebceff825ff96),
+[02fb7cf](https://github.com/pop-os/cosmic-text/commit/02fb7cf9f904e91b83e1ec3b4c999bd5b906fbed),
+[8195b11](https://github.com/pop-os/cosmic-text/commit/8195b1160ea3aaa7c0fd1b079158de808dc027fb)
+and [cf5bdef](https://github.com/pop-os/cosmic-text/commit/cf5bdef605718ed8472df29db77385daacb4736c),
+and the one call they change. Since 0.24, fontdb's scan of the system's
+fonts covers iOS too, where [installed_fonts.rs](../../src/installed_fonts.rs)
+leaves it out. Before the next move, compare what
+[composer_glyphs.rs](../../crates/renderer-probe/tests/composer_glyphs.rs)
+writes out with both versions. Drop the patch with the first release that
+has these versions.
+
 ## Verification
 
 `python3 scripts/verify-cosmic-text.py` checks the published archive,

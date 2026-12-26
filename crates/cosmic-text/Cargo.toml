@@ -47,6 +47,7 @@ no_std = [
     "skrifa/libm",
     "core_maths",
     "swash?/libm",
+    "harfrust/libm",
 ]
 peniko = []
 shape-run-cache = []
@@ -84,11 +85,11 @@ version = "0.2.0"
 optional = true
 
 [dependencies.fontdb]
-version = "0.23"
+version = "0.24"
 default-features = false
 
 [dependencies.harfrust]
-version = "0.5.0"
+version = "0.12.0"
 default-features = false
 
 [dependencies.hashbrown]
@@ -122,7 +123,7 @@ default-features = false
 version = "1.2.2"
 
 [dependencies.skrifa]
-version = "0.40.0"
+version = ">= 0.40, <= 0.44"
 default-features = false
 
 [dependencies.smol_str]
@@ -130,7 +131,7 @@ version = "0.3.2"
 default-features = false
 
 [dependencies.swash]
-version = "0.2.6"
+version = "0.2.10"
 features = [
     "render",
     "scale",

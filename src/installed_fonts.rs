@@ -31,7 +31,10 @@ fn cached_families() -> Option<Arc<[SharedString]>> {
 /// see the same faces, whichever fills the cache first.
 pub(crate) fn system_fonts() -> Database {
     let mut db = Database::new();
-    db.load_system_fonts();
+    // On iOS that opens all of its fonts, and the composer takes a few below.
+    if !cfg!(target_os = "ios") {
+        db.load_system_fonts();
+    }
     // OpenHarmony ships no Fontconfig, so fontdb's system scan finds
     // nothing; load the platform font directory explicitly. Without it the
     // composer falls back to the bundled UI font alone, which has no CJK
