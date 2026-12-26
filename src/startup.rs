@@ -21,9 +21,9 @@ use flectar_mail_core::{
     db::StoreKind,
     events::{CoreEvent, TransferReport},
     models::{
-        Account, AccountConfig, CalendarConnection, CardDavConnection, InTrash, JmapContacts,
-        ListOrder, MailGrouping, MailRights, MessageCursor, RowRights, Settings, ThreadCursor,
-        normalized_workspace_list_pane_width,
+        Account, AccountConfig, Archivable, CalendarConnection, CardDavConnection, InTrash,
+        JmapContacts, ListOrder, MailGrouping, MailRights, MessageCursor, RowRights, Settings,
+        ThreadCursor, normalized_workspace_list_pane_width,
     },
 };
 use serde::{Deserialize, Serialize};
@@ -90,6 +90,10 @@ pub(crate) struct WarmStartMessage {
     pub(crate) in_trash: InTrash,
     #[serde(default)]
     pub(crate) from_trash: bool,
+    #[serde(default)]
+    pub(crate) archivable: Archivable,
+    #[serde(default)]
+    pub(crate) archive_list: mail::ArchiveList,
     // Verification codes come from message bodies, which stay out of this
     // file, and file chips act on attachment ids that a stored body can
     // replace; the list shows both once the mail store answers.
@@ -124,6 +128,8 @@ impl From<&mail::MailMessage> for WarmStartMessage {
             rights: message.rights,
             in_trash: message.in_trash,
             from_trash: message.from_trash,
+            archivable: message.archivable,
+            archive_list: message.archive_list,
         }
     }
 }
@@ -186,6 +192,8 @@ impl From<WarmStartMessage> for mail::MailMessage {
             rights: message.rights,
             in_trash: message.in_trash,
             from_trash: message.from_trash,
+            archivable: message.archivable,
+            archive_list: message.archive_list,
             first_attachment: None,
             attachment_total: 0,
             detached: false,
@@ -1936,6 +1944,8 @@ mod warm_start_tests {
             rights: Default::default(),
             in_trash: Default::default(),
             from_trash: false,
+            archivable: Default::default(),
+            archive_list: Default::default(),
         }
     }
 

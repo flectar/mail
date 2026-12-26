@@ -66,7 +66,8 @@ pub fn detect_role(folder: &RemoteFolder) -> Option<&'static str> {
         "drafts" | "draft" => Some(roles::DRAFTS),
         "trash" | "deleted" | "deleted items" | "deleted messages" | "bin" => Some(roles::TRASH),
         "spam" | "junk" | "junk mail" | "junk e-mail" => Some(roles::SPAM),
-        "archive" | "archives" | "all mail" => Some(roles::ARCHIVE),
+        "all mail" => Some(roles::ARCHIVE),
+        name if roles::names_archive(name) => Some(roles::ARCHIVE),
         _ => None,
     }
 }
