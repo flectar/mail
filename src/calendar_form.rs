@@ -1005,7 +1005,7 @@ pub(crate) fn install(app: &AppWindow) -> Rc<RefCell<CalendarForm>> {
     let weak = app.as_weak();
     let kept = state.clone();
     app.global::<CalendarDescription>()
-        .on_pointer(move |x, y, kind, shift| {
+        .on_pointer(move |x, y, kind, shift, touch| {
             if let Some(app) = weak.upgrade()
                 && let Ok(mut state) = kept.try_borrow_mut()
             {
@@ -1026,6 +1026,7 @@ pub(crate) fn install(app: &AppWindow) -> Rc<RefCell<CalendarForm>> {
                     y,
                     &kind,
                     shift,
+                    touch,
                 );
                 if let Some(selected) = selected {
                     document.update_selection(selected.start, selected.end);

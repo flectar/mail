@@ -4073,6 +4073,7 @@ impl ComposeSession {
                     y,
                     kind,
                     shift,
+                    touch,
                 )
             });
         self.magnify(&host, kind, touch, dragged, (x, y), window);
