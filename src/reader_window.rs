@@ -788,6 +788,7 @@ fn copy_appearance(app: &AppWindow, window: &ReaderWindow) {
     window.set_theme(app.get_theme_mode());
     window.set_interface_text_size(app.get_interface_text_size());
     window.set_print_supported(app.get_print_supported());
+    window.set_browser_supported(app.get_browser_supported());
     let preference = app.global::<MessageColors>().get_preference();
     let colors = window.global::<MessageColors>();
     if colors.get_preference() != preference {

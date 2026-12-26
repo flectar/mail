@@ -194,7 +194,7 @@ mod shortcuts;
 mod signature_pictures;
 pub mod spelling;
 pub use composer::{drag_files_hovered, files_drop_failed, files_dropped};
-pub use mailto_links::open_external_links;
+pub use mailto_links::{Shared, open_external_links, open_shared};
 pub use spelling::{SpellingHost, SpellingSession};
 mod sidebar_drag;
 mod sidebar_model;
@@ -2608,6 +2608,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
         });
     theme::register_theme_utilities(&app.global::<ThemeUtilities>());
     app.set_print_supported(!cfg!(mobile));
+    app.set_browser_supported(!cfg!(mobile));
     // Every host provides a document provider now: desktop dialogs on desktop,
     // the system picker on mobile. The document entry points (compose
     // attachments, account backups, database snapshots) stay available.
@@ -10083,6 +10084,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
     } else {
         slint::run_event_loop()
     };
+    notifications::ui::detach();
     closing::finish();
     // In GPU mode the event loop ends with the error of a window it could
     // not create or draw: at the start, on a return from the background, and

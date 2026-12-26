@@ -1873,7 +1873,32 @@ msgid "Too many email links are waiting to open."
 msgstr ""
 
 #: ui/app.slint
-msgid "The email link will open when you close this message."
+msgid "The email link will open when you close this."
+msgstr ""
+
+#: ui/app.slint
+msgid "The email link will open once this message's files are in."
+msgstr ""
+
+#: ui/app.slint
+msgid "What you shared will open when you close this."
+msgstr ""
+
+#: ui/app.slint
+msgid "What you shared will open once this message's files are in."
+msgstr ""
+
+#: ui/app.slint
+msgid "Attaching what you shared…"
+msgstr ""
+
+#: ui/app.slint
+msgid "Nothing you shared could be added to this message."
+msgstr ""
+
+#: ui/app.slint
+#: ui/dialogs/import-dialog.slint
+msgid "Add at most {} files at a time."
 msgstr ""
 
 #: ui/app.slint

@@ -625,7 +625,13 @@ export global I18n {
         if (key == "Could not open link: {}") { return @tr("Could not open link: {}", argument); }
         if (key == "This email link is too long to open.") { return @tr("This email link is too long to open."); }
         if (key == "Too many email links are waiting to open.") { return @tr("Too many email links are waiting to open."); }
-        if (key == "The email link will open when you close this message.") { return @tr("The email link will open when you close this message."); }
+        if (key == "The email link will open when you close this.") { return @tr("The email link will open when you close this."); }
+        if (key == "The email link will open once this message's files are in.") { return @tr("The email link will open once this message's files are in."); }
+        if (key == "What you shared will open when you close this.") { return @tr("What you shared will open when you close this."); }
+        if (key == "What you shared will open once this message's files are in.") { return @tr("What you shared will open once this message's files are in."); }
+        if (key == "Attaching what you shared…") { return @tr("Attaching what you shared…"); }
+        if (key == "Nothing you shared could be added to this message.") { return @tr("Nothing you shared could be added to this message."); }
+        if (key == "Add at most {} files at a time.") { return @tr("Add at most {} files at a time.", argument); }
         if (key == "The message you were writing was saved to Drafts.") { return @tr("The message you were writing was saved to Drafts."); }
         if (key == "Files from links are never attached for you. Attach them yourself if you trust them: {}") { return @tr("Files from links are never attached for you. Attach them yourself if you trust them: {}", argument); }
         if (key == "Copied HTML source") { return @tr("Copied HTML source"); }
@@ -2166,6 +2172,8 @@ export component AppWindow inherits Window {
     // Android/iOS must use their native print frameworks; until those hosts
     // provide one, do not expose the desktop file:// printing fallback.
     in property <bool> print_supported: true;
+    // Phones' browsers can't read the file the message would open from.
+    in property <bool> browser_supported: true;
     in property <bool> document_apis_supported: true;
     in property <string> app-version: "";
     // The host switches this to the UI language's translation of the policy.
@@ -2958,6 +2966,7 @@ export component AppWindow inherits Window {
             next-email-id: root.next_email_id;
             monochrome_sidebar_icons: root.monochrome_sidebar_icons;
             print_supported: root.print_supported;
+            browser_supported: root.browser_supported;
             mail_sidebar_collapsed <=> root.mail_sidebar_collapsed;
             open-settings(page) => {
                 root.settings_tab = page;
