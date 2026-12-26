@@ -1010,6 +1010,49 @@ async fn imap_server(breaks: &'static [u32]) -> (u16, Arc<AtomicUsize>) {
     (port, fetches)
 }
 
+/// When the file this app keeps of a message is gone, its server is asked.
+#[tokio::test]
+async fn a_message_whose_file_is_gone_comes_from_its_server() {
+    let accounts = accounts(tempfile::tempdir().unwrap()).await;
+    let receipt = accounts.message(accounts.pop3, "Receipt").await.unwrap();
+    let kept = original_path(&accounts.core, receipt).await;
+    let (port, _) = imap_server(&[]).await;
+    on_an_imap_server(&accounts, port, vec![receipt]).await;
+    let path = kept.to_string_lossy().into_owned();
+    accounts
+        .core
+        .db
+        .write(move |conn| {
+            conn.execute(
+                "UPDATE messages SET raw_path = ?2 WHERE id = ?1",
+                params![receipt, path],
+            )?;
+            Ok(())
+        })
+        .await
+        .unwrap();
+    std::fs::remove_file(&kept).unwrap();
+    let folder = tempfile::tempdir().unwrap();
+
+    let messages = vec![(receipt, "Receipt.eml".to_owned())];
+    let saved = accounts
+        .core
+        .save_messages(messages, folder.path(), std::future::pending())
+        .await;
+
+    let there = b"Subject: 1\r\n\r\nHello.\r\n";
+    assert!(saved.missing.is_empty(), "it wasn't asked for");
+    assert_eq!(
+        std::fs::read(folder.path().join("Receipt.eml")).unwrap(),
+        there
+    );
+    // Forward as attachment and Show original have it from there too.
+    assert_eq!(
+        accounts.core.message_original(receipt).await.unwrap(),
+        there
+    );
+}
+
 /// A folder that is gone from the server keeps its own messages from being
 /// saved, and not those of the folder that was open before.
 #[tokio::test]

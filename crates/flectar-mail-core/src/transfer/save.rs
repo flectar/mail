@@ -103,8 +103,8 @@ impl crate::Core {
             .await?
             .ok_or_else(|| CoreError::NotFound("the message".into()))?;
         let account_id = source.account_id;
-        if source.full_original().is_some() {
-            return self.original_bytes(run, message_id, &source).await;
+        if let Some(raw) = self.kept_original(message_id, &source).await? {
+            return Ok(raw);
         }
         if servers.away.contains(&account_id) {
             return Err(CoreError::Offline);
@@ -112,7 +112,7 @@ impl crate::Core {
         let mut backoff = Backoff::default();
         let mut tries = 0;
         loop {
-            let error = match self.original_bytes(run, message_id, &source).await {
+            let error = match self.original_from_server(run, &source).await {
                 Ok(raw) => {
                     servers.failed.remove(&account_id);
                     servers.reached.insert(account_id);

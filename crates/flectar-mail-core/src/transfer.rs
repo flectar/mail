@@ -442,28 +442,50 @@ impl crate::Core {
         message_id: i64,
         source: &Source,
     ) -> Result<Vec<u8>> {
-        let raw = match source.full_original() {
-            Some(path) => {
-                self.read_original(
-                    source.account_id,
-                    message_id,
-                    path,
-                    crate::MAX_CACHED_MESSAGE_BYTES,
-                    "original message",
-                )
-                .await?
+        match self.kept_original(message_id, source).await? {
+            Some(raw) => Ok(raw),
+            None => self.original_from_server(run, source).await,
+        }
+    }
+
+    /// The source's raw message from the file this app keeps of it, or `None` for its server to
+    /// be asked: when there is no such file, and when it's gone or can't be read. The server's
+    /// copy of mail sent from here may lack its Bcc field.
+    async fn kept_original(&self, message_id: i64, source: &Source) -> Result<Option<Vec<u8>>> {
+        let Some(path) = source.full_original() else {
+            return Ok(None);
+        };
+        let read = self
+            .read_original(
+                source.account_id,
+                message_id,
+                path,
+                crate::MAX_CACHED_MESSAGE_BYTES,
+                "original message",
+            )
+            .await;
+        match (read, source.protocol) {
+            (Ok(raw), _) => Ok(Some(raw)),
+            // The first was asked for it again already, and the other has no server.
+            (Err(error), MailProtocol::Pop3 | MailProtocol::Local) => Err(error),
+            (Err(error), _) => {
+                tracing::warn!(message_id, %error, "a kept original could not be read");
+                Ok(None)
             }
-            None => match source.protocol {
-                MailProtocol::Imap => self.fetch_from_imap(run, source).await?,
-                MailProtocol::Jmap => self.fetch_from_jmap(run, source).await?,
-                MailProtocol::Gmail => self.fetch_from_gmail(run, source).await?,
-                MailProtocol::Pop3 | MailProtocol::Local => {
-                    return Err(CoreError::NotFound("the message's original".into()));
-                }
-                MailProtocol::Exchange | MailProtocol::Graph => {
-                    self.fetch_from_exchange(run, source).await?
-                }
-            },
+        }
+    }
+
+    async fn original_from_server(&self, run: &mut Run, source: &Source) -> Result<Vec<u8>> {
+        let raw = match source.protocol {
+            MailProtocol::Imap => self.fetch_from_imap(run, source).await?,
+            MailProtocol::Jmap => self.fetch_from_jmap(run, source).await?,
+            MailProtocol::Gmail => self.fetch_from_gmail(run, source).await?,
+            MailProtocol::Pop3 | MailProtocol::Local => {
+                return Err(CoreError::NotFound("the message's original".into()));
+            }
+            MailProtocol::Exchange | MailProtocol::Graph => {
+                self.fetch_from_exchange(run, source).await?
+            }
         };
         if raw.len() > crate::MAX_CACHED_MESSAGE_BYTES {
             return Err(CoreError::Other("the message is too large".into()));
