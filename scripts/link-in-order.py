@@ -26,7 +26,8 @@ functions are found, CI's AppImage and RPM builds ask for a new list in their
 summary, and below half of them they fail. To make one, build with symbols, use
 the app under Valgrind and pass on what that recorded: a launch, then mail, then
 a look at every other view. A launch is written down bit by bit, which tells
-when it first needs a function:
+when it first needs a function. That build doesn't use this script, which
+leaves equal functions only one of their names:
 
     CARGO_PROFILE_RELEASE_STRIP=none cargo build --release
     callgrind="valgrind --tool=callgrind --demangle=no"
@@ -40,6 +41,13 @@ X11 and Wayland have code of their own, so pass on a launch and mail on each.
 A new list also changes what a start needs in memory, so update the usual
 `program_pages` in `packaging/linux/expected-memory.toml` with the figures from
 its first CI run.
+
+LLD also keeps code and constants that are equal only once. Each crate has its
+own copy of the tables it takes from another one, of the file names and lines
+for errors in generic code, and of generic functions that come out the same for
+two types. A table with addresses in it is changed at every start, so each copy
+of it takes memory. What has an address of its own by Rust's rules, such as a
+`static`, stays as it is (`list_named`).
 """
 
 import os
@@ -55,7 +63,11 @@ USED_FUNCTIONS = Path(__file__).resolve().parent.parent / "packaging/linux/used-
 # Functions of the app that the list has around those of a launch.
 START, END = "flectar_launch_code_start", "flectar_launch_code_end"
 SHT_SYMTAB = 2
-STT_FUNC = 2
+SHT_LLVM_ADDRSIG = 0x6FFF4C03
+SHF_EXCLUDE = 0x80000000
+SHN_LORESERVE = 0xFF00
+STT_OBJECT, STT_FUNC = 1, 2
+STT_SECTION, STT_FILE = 3, 4
 
 
 def stable_name(name):
@@ -108,6 +120,71 @@ def in_order(names, used):
     return [name for key in front for name in known[key]], found
 
 
+def uleb128(number):
+    """The number in the variable length that ELF tables of indexes use."""
+    encoded = bytearray()
+    while number > 127:
+        encoded.append(number & 127 | 128)
+        number >>= 7
+    return bytes([*encoded, number])
+
+
+def list_named(path):
+    """Add the list of the symbols whose addresses matter to an object file of
+    Rust's, as Clang does with its own. `--icf=safe` merges what is not in it.
+
+    Without that list LLD merges nothing. Rust makes no promise about the address
+    of a function, or of a constant without a name (`unnamed_addr`). Such a
+    constant has no symbol, or one that starts with `anon.` if several object
+    files share it. The names of Rust's functions start with `_R`. What another
+    file defines is listed too, as Rust may compare the address of a C function,
+    and has no kind here."""
+    with open(path, "r+b") as file:
+        header = file.read(64)
+        if header[:6] != b"\x7fELF\x02\x01":
+            raise ValueError(f"{path}: expected a little-endian 64-bit ELF file")
+        table = struct.unpack_from("<Q", header, 40)[0]
+        size, count = struct.unpack_from("<HH", header, 58)
+        file.seek(table)
+        # With 65,280 sections or more, the first entry has their number.
+        first = file.read(size)
+        count = count or struct.unpack_from("<Q", first, 32)[0]
+        entries = bytearray(first + file.read(size * (count - 1)))
+        kinds = [struct.unpack_from("<I", entries, size * i + 4)[0] for i in range(count)]
+        if SHT_SYMTAB not in kinds or SHT_LLVM_ADDRSIG in kinds:
+            return
+
+        def content(section):
+            offset, length, link = struct.unpack_from("<QQI", entries, size * section + 24)
+            file.seek(offset)
+            return file.read(length), link
+
+        symbols = kinds.index(SHT_SYMTAB)
+        data, link = content(symbols)
+        names = content(link)[0]
+        free = {STT_FUNC: b"_R", STT_OBJECT: b"anon."}
+        listed = b"".join(
+            uleb128(index)
+            for index, (name, info, *_) in enumerate(struct.iter_unpack("<IBBHQQ", data))
+            if index
+            and info & 15 not in (STT_SECTION, STT_FILE)
+            and not names.startswith(free.get(info & 15, (b"_R", b"anon.")), name)
+        )
+        at = file.seek(0, os.SEEK_END)
+        file.write(listed + bytes(-(at + len(listed)) % 8))
+        table = file.tell()
+        entries += struct.pack("<IIQQQQIIQQ", 0, SHT_LLVM_ADDRSIG, SHF_EXCLUDE, 0, at, len(listed), symbols, 0, 1, 0)
+        count += 1
+        if count >= SHN_LORESERVE:
+            struct.pack_into("<Q", entries, 32, count)
+            count = 0
+        file.write(entries)
+        file.seek(40)
+        file.write(struct.pack("<Q", table))
+        file.seek(60)
+        file.write(struct.pack("<H", count))
+
+
 def lld(arguments):
     """What makes the C compiler link with LLD, or None if there is none."""
     # Rust asks for it on x86-64, and has it on the linker's path everywhere.
@@ -123,7 +200,10 @@ def link(arguments):
     if with_lld is None:
         print("link-in-order: without an LLD, the functions keep their usual order", file=sys.stderr)
         return subprocess.run(command).returncode
-    command += with_lld
+    for part in arguments:
+        if part.endswith(".rcgu.o"):
+            list_named(part)
+    command += [*with_lld, "-Wl,--icf=safe"]
     output = command.index("-o") + 1
     with tempfile.TemporaryDirectory(dir=Path(command[output]).parent) as directory:
         named, listing = Path(directory, "named"), Path(directory, "order")
