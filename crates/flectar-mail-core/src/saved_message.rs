@@ -287,6 +287,7 @@ impl SavedMessage {
                 list_post: headers.list_post,
                 via: headers.via,
                 sender_verification: SenderVerification::None,
+                sender_doubt: None,
                 send_state: None,
                 send_error: None,
                 in_spam: false,
