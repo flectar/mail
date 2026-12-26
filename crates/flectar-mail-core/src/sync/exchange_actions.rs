@@ -107,37 +107,40 @@ async fn delete_sent_draft(ctx: &SyncCtx, client: &Mailbox, action: &PendingActi
     let Some(id) = action.payload["ewsId"].as_str() else {
         return Ok(());
     };
+    let Some(item) = item_now(client, id).await? else {
+        return Ok(());
+    };
+    // A draft whose send may have gone out can stand for the copy in Sent
+    // Items by now, which stays when it is sent again.
+    if !item.is_draft {
+        return Ok(());
+    }
     // A draft that an earlier version of the app kept can have no version.
-    let version = action.payload["version"].as_str();
-    let size = action.payload["size"].as_i64();
-    let mut folder = None;
-    if version.is_some() || size.is_some() {
-        let Some(item) = item_now(client, id).await? else {
-            return Ok(());
-        };
-        let edited = match version {
-            Some(version) => item.graph_draft_key.as_deref() != Some(version),
-            None => item.size != size,
-        };
-        if edited {
-            let account_id = action.account_id;
-            // A sync may have passed over the edit while this waited.
-            if let Some(folder) = item.folder_id {
-                let list = ctx.db.write(move |conn| {
-                    match repo::ews::by_ews_id(conn, account_id, &folder)? {
+    let edited = match action.payload["version"].as_str() {
+        Some(version) => item.graph_draft_key.as_deref() != Some(version),
+        None => {
+            let size = action.payload["size"].as_i64();
+            size.is_some() && item.size != size
+        }
+    };
+    if edited {
+        let account_id = action.account_id;
+        // A sync may have passed over the edit while this waited.
+        if let Some(folder) = item.folder_id {
+            let list =
+                ctx.db.write(
+                    move |conn| match repo::ews::by_ews_id(conn, account_id, &folder)? {
                         Some(folder) => repo::ews::list_again(conn, folder),
                         None => Ok(()),
-                    }
-                });
-                list.await?;
-            }
-            return Ok(());
+                    },
+                );
+            list.await?;
         }
-        folder = item.folder_id;
+        return Ok(());
     }
     let client = match client {
         Mailbox::Graph(graph) => {
-            let folder = folder.as_deref().unwrap_or("drafts");
+            let folder = item.folder_id.as_deref().unwrap_or("drafts");
             return graph.delete_draft(folder, id).await;
         }
         Mailbox::Ews(client) => client,

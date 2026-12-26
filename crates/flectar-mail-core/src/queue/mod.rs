@@ -1308,11 +1308,15 @@ async fn remove_transferred(
 }
 
 /// Where the IMAP server may have a copy of the draft about to be sent, for
-/// [`delete_sent_draft`]. None for a draft that was only ever here.
+/// [`delete_sent_draft`]. None for a draft that was only ever here, or that
+/// stands for its copy in Sent since an earlier try.
 fn draft_on_imap(conn: &rusqlite::Connection, draft_id: i64) -> Result<Option<serde_json::Value>> {
     let Some(row) = repo::messages::get_row(conn, draft_id)? else {
         return Ok(None);
     };
+    if repo::messages::is_in_sent(conn, draft_id)? {
+        return Ok(None);
+    }
     // Until a move is over, the server has the draft where it was.
     let moving = repo::actions::next_move_source(conn, draft_id, 0)?;
     let known = moving.map_or(row.uid, |(_, uid)| uid);
@@ -1341,7 +1345,8 @@ fn draft_on_imap(conn: &rusqlite::Connection, draft_id: i64) -> Result<Option<se
 /// list as one still to be sent. A UID stands for one text for good (RFC 9051
 /// section 2.3.1.1), so a version that another device saved since has another
 /// one, and stays. Where the UID isn't known, as after a move, the copy has the
-/// draft's Message-ID and size.
+/// draft's Message-ID and size. A draft whose send may have gone out can stand
+/// for the copy in Sent by now, which stays when it is sent again.
 async fn delete_sent_draft(
     ctx: &SyncCtx,
     config: &AccountConfig,
@@ -1372,12 +1377,14 @@ async fn delete_sent_draft(
             continue;
         };
         let size = action.payload["size"].as_i64();
+        let in_drafts = folder.role.as_deref() == Some(roles::DRAFTS);
         let is_there = imap::fetch_headers(session, &uid.to_string())
             .await?
             .iter()
             .any(|copy| {
                 copy.uid == uid
                     && !copy.flags.deleted
+                    && (copy.flags.draft || in_drafts)
                     && (known.is_some() || size.is_some() && copy.size.map(i64::from) == size)
             });
         if !is_there {
@@ -1976,10 +1983,14 @@ async fn send_action(
         MailProtocol::Exchange | MailProtocol::Graph
     );
     // A draft the Exchange server has, as one written in Outlook, is a
-    // message of its own there, which goes once this one is sent.
+    // message of its own there, which goes once this one is sent. One that
+    // stands for its copy in Sent since an earlier try is none.
     let server_draft = if exchange {
         ctx.db
             .read(move |conn| {
+                if repo::messages::is_in_sent(conn, draft_id)? {
+                    return Ok(None);
+                }
                 Ok(conn.query_row(
                     "SELECT ews_id FROM messages WHERE id = ?1",
                     rusqlite::params![draft_id],

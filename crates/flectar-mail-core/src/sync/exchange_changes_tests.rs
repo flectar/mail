@@ -548,6 +548,38 @@ async fn the_draft_of_a_sent_message_goes_unless_it_was_edited() {
     }
 }
 
+/// A draft whose send may have gone out can stand for the copy in Sent Items
+/// by the time it is sent again. That copy is no draft, and stays.
+#[tokio::test]
+async fn the_copy_in_sent_items_does_not_go_as_a_draft() {
+    let mailbox = Mailbox::new();
+    mailbox.add_item(Mail::message("s-1", "f-sent", "Plans", &ago(1)));
+    let mut fixture = fixture(&mailbox).await;
+    fixture.pass().await;
+    let write = fixture.ctx.db.write(|conn| {
+        let payload = serde_json::json!({"ewsId": "s-1", "version": null, "size": null});
+        let kind = "delete_permanently";
+        crate::db::repo::actions::enqueue(conn, 1, kind, None, None, &payload, None)?;
+        Ok(())
+    });
+    write.await.unwrap();
+    fixture.actions().await;
+    assert!(fixture.unfinished().await.is_empty());
+    assert_eq!(mailbox.items_in("f-sent").len(), 1);
+
+    let draft = fixture.message_id("s-1").await.unwrap();
+    let stands_for_it = fixture.ctx.db.write(move |conn| {
+        conn.execute("UPDATE messages SET is_draft = 1 WHERE id = ?1", [draft])?;
+        Ok(())
+    });
+    stands_for_it.await.unwrap();
+    fixture.send_draft(draft).await;
+    assert_eq!(fixture.sends().await, 1);
+    fixture.actions().await;
+    assert_eq!(mailbox.items_in("f-sent").len(), 2);
+    assert_eq!(fixture.message_id("s-1").await, Some(draft));
+}
+
 /// A draft goes out while its move to Drafts is under way, or the move comes
 /// due while it goes out: it ends in Sent alone, and no draft is left.
 #[tokio::test]

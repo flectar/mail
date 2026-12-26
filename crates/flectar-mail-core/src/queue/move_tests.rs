@@ -1613,6 +1613,36 @@ async fn a_sent_draft_goes_from_the_server_in_the_middle_of_a_move() {
     }
 }
 
+/// A draft whose send may have gone out can stand for the copy in Sent by the
+/// time it is sent again. That copy is no draft, and stays.
+#[tokio::test]
+async fn the_copy_in_sent_does_not_go_as_a_draft() {
+    let mut mailboxes = with_draft_in("Drafts");
+    let copy = stored(9, "monday@mail.example", &["\\Seen"]);
+    mailboxes.insert("Sent".into(), (20, vec![copy.clone()]));
+    let (_temp, core, config, server) = draft_account(mailboxes).await;
+    let draft_id = synced_draft(&core, 2).await;
+    core.db
+        .write(move |conn| {
+            conn.execute(
+                "INSERT INTO folders (id, account_id, path, role, uidvalidity)
+                 VALUES (40, 1, 'Sent', 'sent', 7)",
+                [],
+            )?;
+            conn.execute(
+                "UPDATE messages SET folder_id = 40, uid = 9 WHERE id = ?1",
+                [draft_id],
+            )?;
+            Ok(())
+        })
+        .await
+        .unwrap();
+    send_out(&core, &config, draft_id).await;
+    let mut session = server.connect().await;
+    run_queue(&core, &config, &mut session).await;
+    assert_eq!(server.mailbox("Sent"), [copy]);
+}
+
 /// A draft that was only ever here leaves nothing to do on the server.
 #[tokio::test]
 async fn a_draft_written_here_is_not_looked_for_once_sent() {

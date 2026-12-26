@@ -162,6 +162,16 @@ pub fn get_row(conn: &Connection, id: i64) -> Result<Option<MessageRow>> {
     Ok(stmt.query_row(params![id], row_basic).optional()?)
 }
 
+/// Whether the message is in its account's Sent.
+pub fn is_in_sent(conn: &Connection, id: i64) -> Result<bool> {
+    Ok(conn.query_row(
+        "SELECT EXISTS (SELECT 1 FROM messages m JOIN folders f ON f.id = m.folder_id
+                        WHERE m.id = ?1 AND f.role = 'sent')",
+        params![id],
+        |row| row.get(0),
+    )?)
+}
+
 pub fn by_folder_uid(conn: &Connection, folder_id: i64, uid: i64) -> Result<Option<MessageRow>> {
     let mut stmt =
         conn.prepare_cached(basic_message_select!("WHERE folder_id = ?1 AND uid = ?2"))?;
