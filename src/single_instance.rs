@@ -20,6 +20,7 @@
 
 use crate::mailto_links::MAX_LAUNCH_LINKS;
 use flectar_mail_core::mailto;
+use percent_encoding::{AsciiSet, CONTROLS, percent_decode_str, utf8_percent_encode};
 use sha2::{Digest, Sha256};
 use std::{
     fs::{File, TryLockError},
@@ -36,6 +37,12 @@ use tokio::{io::AsyncReadExt, runtime::Handle, task::JoinHandle};
 const SHOW: &str = "show";
 /// Activation tokens are short opaque strings; bound what we accept.
 const MAX_TOKEN: usize = 512;
+/// Marks a percent-encoded token: startup notification puts the app's name
+/// and the computer's into it, with spaces and letters outside ASCII. An
+/// older version that is still running, as after an update, refuses a request
+/// with those, but shows its window for this form. No escape starts with it.
+const ENCODED: &str = "%:";
+const ESCAPED: &AsciiSet = &CONTROLS.add(b' ').add(b'%');
 /// Longer than any valid request, so a misbehaving client cannot make the
 /// owner buffer more.
 const MAX_REQUEST: u64 =
@@ -208,15 +215,43 @@ async fn read_request(stream: impl tokio::io::AsyncRead + Unpin) -> Option<Vec<u
     Some(request)
 }
 
+/// Whether a request can hold `token` as it is.
 fn valid_token(token: &str) -> bool {
     (1..=MAX_TOKEN).contains(&token.len()) && token.bytes().all(|byte| byte.is_ascii_graphic())
+}
+
+/// The launcher's token as a request holds it. None for one that is too long
+/// or has control characters, which goes without rather than failing the
+/// launch.
+fn encode_token(token: &str) -> Option<String> {
+    if token.chars().any(char::is_control) {
+        return None;
+    }
+    let encoded = if valid_token(token) && !token.starts_with(ENCODED) {
+        token.to_owned()
+    } else {
+        format!("{ENCODED}{}", utf8_percent_encode(token, ESCAPED))
+    };
+    (!token.is_empty() && valid_token(&encoded)).then_some(encoded)
+}
+
+/// The launcher's token again, exactly as it was.
+fn decode_token(token: &str) -> Option<String> {
+    if !valid_token(token) {
+        return None;
+    }
+    let Some(encoded) = token.strip_prefix(ENCODED) else {
+        return Some(token.to_owned());
+    };
+    let token = percent_decode_str(encoded).decode_utf8().ok()?;
+    (!token.is_empty() && !token.chars().any(char::is_control)).then(|| token.into_owned())
 }
 
 fn encode_show(activation: &Activation) -> Vec<u8> {
     let mut request = match activation
         .activation_token
         .as_deref()
-        .filter(|token| valid_token(token))
+        .and_then(encode_token)
     {
         Some(token) => format!("{SHOW} {token}\n"),
         None => format!("{SHOW}\n"),
@@ -244,7 +279,7 @@ fn parse_show(request: &[u8]) -> Option<Activation> {
     let first = lines.next()?;
     let activation_token = match first.split_once(' ') {
         None if first == SHOW => None,
-        Some((SHOW, token)) if valid_token(token) => Some(token.to_owned()),
+        Some((SHOW, token)) => Some(decode_token(token)?),
         _ => return None,
     };
     let links = lines.map(str::to_owned).collect::<Vec<_>>();
@@ -713,6 +748,42 @@ mod tests {
         assert_ne!(named(), first_name);
     }
 
+    /// Startup notification knows a start by its exact ID, and puts the app's
+    /// name and the computer's into it.
+    #[test]
+    fn a_launcher_s_token_arrives_as_it_was() {
+        for token in [
+            "gnome-shell/Flectar Mail/2741-3-fedora_TIME1234567",
+            "gnome-shell/Почта «Flectar»/2741-3-büro_TIME1234567",
+            "gnome-shell/100% Mail/1-0-a%20b_TIME1",
+            "%:gnome-shell",
+            r#"a "quoted\" name"#,
+        ] {
+            let request = encode_show(&activation(Some(token), &["mailto:"]));
+            assert_eq!(
+                parse_show(&request),
+                Some(activation(Some(token), &["mailto:"]))
+            );
+            // An app still running from before an update takes only a token of
+            // printable ASCII, and shows no window for any other request.
+            let first = request.split(|byte| *byte == b'\n').next().unwrap();
+            let sent = first.strip_prefix(b"show ").unwrap();
+            assert!(sent.len() <= 512 && sent.iter().all(u8::is_ascii_graphic));
+        }
+        // What such an app can use goes to it unchanged, and what the start
+        // of an older version sends is taken as it is.
+        for token in [
+            "0b8a4f1e-6a0c-4c39-9d57-3f1f6f0a2b61_TIME1234567",
+            "hc4kQ+/2jB0=",
+            "app%20name/1",
+            "100%",
+        ] {
+            let request = format!("show {token}\n").into_bytes();
+            assert_eq!(encode_show(&activation(Some(token), &[])), request);
+            assert_eq!(parse_show(&request), Some(activation(Some(token), &[])));
+        }
+    }
+
     #[test]
     fn only_well_formed_show_requests_are_accepted() {
         let round_trip = |activation: Activation| parse_show(&encode_show(&activation));
@@ -725,14 +796,18 @@ mod tests {
             Some(activation(Some("abc:123"), &["mailto:a@example.com"]))
         );
         // Invalid tokens are dropped by the sender rather than the request.
-        assert_eq!(
-            round_trip(activation(Some("has space"), &[])),
-            Some(activation(None, &[]))
-        );
-        assert_eq!(
-            round_trip(activation(Some(&"x".repeat(MAX_TOKEN + 1)), &[])),
-            Some(activation(None, &[]))
-        );
+        for token in [
+            "",
+            "line\nbreak",
+            "x".repeat(MAX_TOKEN + 1).as_str(),
+            " ".repeat(MAX_TOKEN / 2).as_str(),
+        ] {
+            assert_eq!(
+                round_trip(activation(Some(token), &["mailto:"])),
+                Some(activation(None, &["mailto:"])),
+                "{token:?}"
+            );
+        }
         // So are links the owner would refuse, and raw line breaks are
         // encoded the way the link means them.
         let too_long = format!("mailto:?body={}", "x".repeat(mailto::MAX_URI_BYTES));
@@ -757,6 +832,9 @@ mod tests {
             b"show a b\n",
             b"shows\n",
             b"show \xff\n",
+            b"show %:\n",
+            b"show %:a%0Ab\n",
+            b"show %:a%FFb\n",
             b"show\nhttps://example.com\n",
             b"show\nmailto:a@example.com",
             b"show\nmailto:a@example.com\n\n",
