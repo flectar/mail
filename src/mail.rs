@@ -901,6 +901,16 @@ impl CoreMailSource {
         true
     }
 
+    /// Every list is newest first again, as after deleting all local data.
+    pub fn forget_orders(&self) {
+        self.oldest_first
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clear();
+        self.account_revision
+            .fetch_add(1, std::sync::atomic::Ordering::AcqRel);
+    }
+
     /// Keep `scope` in `order` for later sessions. Fails for a list whose
     /// folder, label or account is gone.
     pub async fn save_order(&self, scope: Scope, order: ListOrder) -> Result<(), String> {
@@ -3779,8 +3789,9 @@ impl CoreMailSource {
             .map_err(|error| error.to_string())
     }
 
-    /// The message a row leaves its mailing list from: the message itself,
-    /// or the newest of a conversation's that names a way to.
+    /// The message to leave a mailing list from: the open one, or while its
+    /// conversation loads, the newest that names a way to. The entry is off
+    /// until then, so that is only a safety net.
     pub async fn unsubscribe_message_of(&self, target: MailTarget) -> Result<Option<i64>, String> {
         match target {
             MailTarget::Message { id, .. } => Ok(Some(id)),
