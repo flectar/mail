@@ -619,6 +619,40 @@ fn a_contact_with_unsaved_changes_stays_in_front() {
 }
 
 #[test]
+fn an_agents_rule_takes_no_key_before_the_user_chooses_a_field() {
+    use slint::platform::{Key, WindowEvent};
+
+    let opened = Opened::start();
+    let ui = opened.ui();
+    let press = |text: slint::SharedString| {
+        opened.draw();
+        let window = &opened.window;
+        window.dispatch_event(WindowEvent::KeyPressed { text: text.clone() });
+        window.dispatch_event(WindowEvent::KeyReleased { text });
+        opened.draw();
+    };
+    opened
+        .window
+        .dispatch_event(WindowEvent::WindowActiveChanged(true));
+    assert_eq!(
+        opened.arrives(rule("Bills", RuleAction::Archive)),
+        Some(RuleReviewAnswer::Opened)
+    );
+    press("x".into());
+    assert_eq!(ui.get_name(), "Bills");
+    // The editor has the focus itself, so Escape asks about its rule.
+    press(Key::Escape.into());
+    assert!(opened.shows("Discard changes to this rule?"));
+    opened.press("Discard changes");
+    assert!(!ui.get_editing());
+
+    // The user's own starts in its name.
+    with_controller(|controller| controller.show(&opened.app, opened.choices(), None));
+    press("x".into());
+    assert_eq!(ui.get_name(), "x");
+}
+
+#[test]
 fn a_rule_nobody_waits_for_any_more_does_not_open() {
     let opened = Opened::start();
     let (answer, gone) = oneshot::channel();
