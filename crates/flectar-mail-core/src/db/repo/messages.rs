@@ -1,3 +1,4 @@
+use crate::accounts::providers::GMAIL_INCOMING_HOSTS;
 use crate::error::{CoreError, Result};
 use crate::mime::{MimePlan, PlannedAttachment};
 use crate::models::*;
@@ -1875,9 +1876,7 @@ impl StampingServer {
         // The provider's own servers, set up by hand.
         let host = incoming_host?.to_ascii_lowercase();
         match host.as_str() {
-            "imap.gmail.com" | "imap.googlemail.com" | "pop.gmail.com" | "pop.googlemail.com" => {
-                Some(Self::Gmail)
-            }
+            host if GMAIL_INCOMING_HOSTS.contains(&host) => Some(Self::Gmail),
             "outlook.office365.com"
             | "outlook.office.com"
             | "imap-mail.outlook.com"
