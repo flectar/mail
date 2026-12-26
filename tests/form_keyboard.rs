@@ -7,7 +7,7 @@
 //! the button that needs its field filled (#1522).
 
 use flectar_mail::{
-    AccountImport, AccountMailPreferences, AccountRow, AddressBooksUi, AppWindow,
+    AccountDiscovery, AccountImport, AccountMailPreferences, AccountRow, AddressBooksUi, AppWindow,
     CalendarAgendaNavigation, CalendarAgendaRow, CalendarConnectionRow, CalendarEditorCalendars,
     CalendarEditorForm, CalendarEditorTarget, CalendarEditorTimes, CalendarEventRow,
     CalendarSourceRow, CalendarsUi, CompanyDirectory, ComposerUi, ContactImport, EmailTemplateRow,
@@ -1545,6 +1545,15 @@ fn return_connects_gmail() {
     let count = connected.clone();
     app.app
         .on_add_password_account(move |_, _, _, _, _, _, _, _, _| count.set(count.get() + 1));
+    // The app fills in Gmail's servers as the form opens.
+    let form = app.app.as_weak();
+    app.app
+        .global::<AccountDiscovery>()
+        .on_use_gmail_servers(move || {
+            let form = form.unwrap();
+            form.set_incoming_host("imap.gmail.com".into());
+            form.set_smtp_host("smtp.gmail.com".into());
+        });
     for settings in [true, false] {
         connected.set(0);
         if settings {
