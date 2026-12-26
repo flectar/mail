@@ -506,7 +506,7 @@ fn upgrade_to(conn: &mut Connection, latest: i64) -> Result<()> {
     {
         let target = (index + 1) as i64;
         apply(conn, migration, target)?;
-        tracing::info!("applied mail db migration {target}");
+        tracing::info!(version = target, "applied mail db migration");
     }
     Ok(())
 }

@@ -140,6 +140,7 @@ impl Outlook {
             Core::start_mail_ui_with_credentials(Paths::for_tests(directory.path()), credentials)
                 .await
                 .unwrap();
+        crate::db::testutil::sorted_after_start(&core).await;
         let smtp = Smtp::start().await;
         let mut settings = AccountSettings::new(MailConnectionSettings {
             trusted_certificate_pem: crate::sieve::test_server::CERT.into(),

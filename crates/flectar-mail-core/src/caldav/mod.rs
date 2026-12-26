@@ -5,6 +5,7 @@
 
 pub mod discovery;
 pub mod http;
+pub mod listing;
 pub(crate) mod origins;
 pub mod push;
 pub mod route;

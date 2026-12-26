@@ -1196,19 +1196,44 @@ The program has 121,896,960 bytes of them and the look's library 121,782,272.
 
 The README shows each look on the system it is made for, since a look's font,
 its icons and the ground of its window may be that system's own.
-`scripts/generate-look-screenshots.sh` takes the pictures of the look a build
-has, from the app's real window and the fixture of the other screenshots
-(`src/screenshot_looks.rs`): Omarchy's and the Material-style look's on Linux,
-the Windows-style look's on Windows 11 and the Apple-style look's on macOS.
-The Look screenshots workflow runs it on a machine of each when asked to, and
-the pictures in its artifacts go in `resources/screenshots/looks`.
 
-The window is drawn offscreen, where nothing is behind it. Windows draws its
-material behind a window on the screen only, so
-`scripts/photograph-window-material.py` photographs the material by itself, in
-an empty window over a desktop picture of its own, and the Windows-style
-look's frame is laid over the photograph the way Windows lays a window's
-frame over the material.
+Ten pictures are made as photographs of the released app, which the system takes
+from its own screen with its own wallpaper behind the window. Windows 11 takes the
+Windows-style look's and `frameless/windows-*`, and macOS takes the
+Apple-style look's, `frameless/macos-*`, `desktop-light` and `desktop-dark`. Only
+the desktop around the window is cut away, and on Windows the thin border the
+system draws around it. No color is changed and nothing is scaled. Remote images
+are switched on for the pictures, which the app leaves off at first.
+
+GitHub's machines have no screen of high resolution, so the script adds one. On a
+Mac it also shows macOS's own wallpaper file in a window under all others where
+macOS leaves it off, and sets transparency, motion and scroll bars as on a new
+Mac. On Windows it has Mica drawn without a graphics card. The clock stands at the
+demo mail's day.
+
+`scripts/photographs/photograph.py` takes them. It starts a small mail
+server with the demo mailbox on the same machine, and the app fetches its mail
+from there. It deletes the app's data on the machine first, so it runs only on
+GitHub's. The Photographs workflow starts it for a release when asked to, with
+the release's tag:
+
+1. Run it once the release is out: `gh workflow run photographs.yml -f tag=v0.1.0-beta.2`.
+2. Look at every picture closely, and at the uncut photographs in `screens`.
+3. Make the files smaller without loss, with `oxipng -o 4`, and copy what is in
+   `pictures` over `resources/screenshots`.
+
+What a system needs for this is in a module of its own beside the script, such
+as `windows.py` and `mac.py`. The script's first lines say what each of its
+functions does.
+
+`scripts/generate-look-screenshots.sh` draws the pictures of the other looks
+offscreen, from the app's real window and the fixture of the other screenshots
+(`src/screenshot_looks.rs`): Omarchy's and the Material-style look's on Linux
+and the Apple-style look's on macOS. The Look screenshots workflow runs it on a
+machine of each when asked to, and the pictures in its artifacts go in
+`resources/screenshots/looks`. `apple-light.png` and `apple-dark.png` there are
+still drawn ones, until a release's photographs take their place. Don't copy new
+drawn ones over the photographs.
 
 ### Keeping a face free
 
