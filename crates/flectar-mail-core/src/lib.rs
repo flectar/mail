@@ -15392,7 +15392,7 @@ impl Core {
     /// user can pick one. Uses the saved key.
     pub async fn ai_list_models(&self, url: String) -> Result<Vec<String>> {
         let url = url.trim().to_owned();
-        if url.is_empty() {
+        if url.is_empty() || !ai::offered() {
             return Err(CoreError::AiNotConfigured);
         }
         self.credentials.ask_again();

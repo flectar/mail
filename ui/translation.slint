@@ -356,7 +356,7 @@ export component TranslationPage inherits VerticalLayout {
                     : Translation.service-index == 4
                     ? @tr("The AI server in Settings → AI translates, and receives the text you translate. Ollama or LM Studio on this computer keeps it here.")
                     : @tr("Messages aren't translated.");
-                choices: [@tr("None"), "DeepL", "Microsoft Translator", "LibreTranslate", @tr("AI model")];
+                choices: Ai.offered ? [@tr("None"), "DeepL", "Microsoft Translator", "LibreTranslate", @tr("AI model")] : [@tr("None"), "DeepL", "Microsoft Translator", "LibreTranslate"];
                 selected-index <=> Translation.service-index;
                 title-color: root.body-text;
                 description-color: root.faint-text;

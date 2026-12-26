@@ -3,9 +3,10 @@
 //! closing Settings shows that screen again.
 
 use flectar_mail::{
-    AccountRow, AppWindow, CalendarDescription, CalendarEditorCalendars, CalendarEditorForm,
-    CalendarEditorTarget, ComposerUi, EmailRow, InstalledFonts, MailListEntry, MailListNavigation,
-    MailNavigationTarget, MotionSettings, SearchChoice, SwipeSettings, TabRow, TabsUi,
+    AccountRow, AgentAccess, Ai, AppWindow, CalendarDescription, CalendarEditorCalendars,
+    CalendarEditorForm, CalendarEditorTarget, ComposerUi, EmailRow, InstalledFonts, MailListEntry,
+    MailListNavigation, MailNavigationTarget, MotionSettings, SearchChoice, SwipeSettings, TabRow,
+    TabsUi,
 };
 use i_slint_core::accessibility::{AccessibilityAction, AccessibleStringProperty};
 use i_slint_core::item_tree::{ItemRc, ParentItemTraversalMode};
@@ -1178,6 +1179,24 @@ fn the_sync_page_has_no_server_field() {
         draw();
         assert!(shown(&app, "Turn on sync"), "at {width}x{height}");
         assert!(!shown(&app, "Sync server"), "at {width}x{height}");
+    }
+    app.hide().unwrap();
+}
+
+/// A build without AI features has no pages for them.
+#[test]
+fn a_build_without_ai_has_no_pages_for_it() {
+    let (app, window) = window(1320, 800);
+    app.set_settings_tab("General".into());
+    app.invoke_open_settings();
+    let draw = show(&window, &app);
+    for offered in [true, false] {
+        app.global::<Ai>().set_offered(offered);
+        app.global::<AgentAccess>().set_available(offered);
+        draw();
+        assert_eq!(shown(&app, "AI"), offered);
+        assert_eq!(shown(&app, "AI agents"), offered);
+        assert!(shown(&app, "Translation"));
     }
     app.hide().unwrap();
 }

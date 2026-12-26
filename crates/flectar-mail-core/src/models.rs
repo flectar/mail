@@ -5103,9 +5103,10 @@ pub struct AiPrompt {
 }
 
 impl AiSettings {
-    /// A server and a model are set, so AI features can run.
+    /// A server and a model are set, so AI features can run. Never in a build
+    /// without them, whatever the saved or imported settings say.
     pub fn ready(&self) -> bool {
-        !self.url.trim().is_empty() && !self.model.trim().is_empty()
+        crate::ai::offered() && !self.url.trim().is_empty() && !self.model.trim().is_empty()
     }
 }
 
@@ -6011,6 +6012,16 @@ mod tests {
             Some(Duration::from_secs(5))
         );
         assert_eq!(MarkRead::Never.delay(), None);
+    }
+
+    #[test]
+    fn ai_runs_with_a_server_and_a_model_in_a_build_that_has_it() {
+        let ai = AiSettings {
+            url: "http://localhost:1/v1".into(),
+            model: "small".into(),
+            ..Default::default()
+        };
+        assert_eq!(ai.ready(), crate::ai::offered());
     }
 
     #[test]

@@ -609,8 +609,10 @@ fn languages(tags: &[String]) -> ModelRc<TranslationLanguage> {
 fn project_settings(app: &AppWindow) {
     let settings = SETTINGS.with_borrow(Clone::clone);
     let ui = app.global::<Translation>();
+    // The model comes last, so leaving it out moves no other.
     let index = SERVICES
         .iter()
+        .filter(|service| **service != MODEL || flectar_mail_core::ai::offered())
         .position(|service| *service == settings.service)
         .map_or(0, |index| index + 1);
     ui.set_service_index(i32::try_from(index).unwrap_or(0));

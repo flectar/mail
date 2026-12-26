@@ -4,7 +4,7 @@ import { Tabs } from "../components/tabs.slint";
 import { CompanyDirectory } from "../company-directory.slint";
 import { LargeFilesCard } from "../link-services.slint";
 import { TranslationPage } from "../translation.slint";
-import { AiPage } from "../ai.slint";
+import { Ai, AiPage } from "../ai.slint";
 import { NetworkPage } from "../network.slint";
 import { InvitationSettings } from "../invitation-settings.slint";
 import { SwipeSettings } from "../swipe-settings.slint";
@@ -1341,6 +1341,7 @@ export component SettingsDialog inherits Rectangle {
     pure function settings-section-visible(section: string) -> bool {
         // No notifications on this platform: nothing to set.
         if section == "Notifications" && SystemNotifications.availability == "" { return false; }
+        if section == "AI" && !Ai.offered { return false; }
         // Agents' apps run on computers; phones have none to connect.
         if section == "Agents" && !AgentAccess.available { return false; }
         if root.settings-search-query == "" { return true; }
