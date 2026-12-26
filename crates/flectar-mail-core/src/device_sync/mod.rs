@@ -1082,6 +1082,25 @@ impl Core {
             )
     }
 
+    /// The network came back, unless only something else about it changed:
+    /// then a sync that failed runs again. After a return sync runs in any
+    /// case, and listens over a new connection. A device that the server
+    /// turned away goes on waiting.
+    pub(crate) fn device_sync_network(&self, returned: bool) {
+        let service = self.sync_service();
+        let Some(client) = service.client() else {
+            return;
+        };
+        let failed = matches!(lock(&service.status).state, DeviceSyncState::Error(_));
+        if self.turned_away() || !(returned || failed) {
+            return;
+        }
+        if returned && lock(&service.events_task).is_some() {
+            self.start_sync_events(client);
+        }
+        service.wake.notify_one();
+    }
+
     /// Listen to the group's live events and sync when another device
     /// changes something.
     fn start_sync_events(&self, client: Arc<SyncClient>) {

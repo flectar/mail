@@ -331,6 +331,16 @@ cellular data, a hotspot or Low Data Mode, Android and HarmonyOS from mobile
 data or a network marked as metered, and Linux from the desktop portal or
 NetworkManager.
 
+When a computer wakes from sleep, or the network comes back or changes to
+another one, accounts check their connection within seconds, look for new mail
+and send what waited for the network. Calendars, contacts, files and Flectar
+Mail Sync do the same. With many accounts, a few go at once and the others
+follow within half a minute. A phone does this when Flectar Mail comes back to
+the front after a minute or more, and on Android and iOS also when the network
+changes while it is there. Accounts that check only when asked still wait for
+you. Where the system doesn't report its network, accounts find out by
+themselves at their next check.
+
 A server can ask Flectar Mail to slow down, when an account has too many
 connections open or makes too many requests, or while another app is using a
 POP3 mailbox. Flectar Mail then waits before it asks that server again, for as

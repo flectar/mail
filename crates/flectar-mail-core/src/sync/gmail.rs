@@ -191,7 +191,8 @@ pub(crate) mod cost {
 
 #[derive(Clone)]
 struct GmailApi {
-    http: Client,
+    /// The client of its requests, and the network it was made for.
+    http: std::sync::Arc<std::sync::Mutex<(u64, Client)>>,
     ctx: SyncCtx,
     account: AccountConfig,
     /// Headers the account's rules test (#238), fetched with new mail's
@@ -212,7 +213,34 @@ struct GmailLabel {
 
 impl GmailApi {
     fn new(ctx: SyncCtx, account: AccountConfig) -> Result<Self> {
-        let http = crate::net::proxy::http_builder(account.proxy_owner())
+        let made_for = crate::net::proxy::generation();
+        let http = Self::client(&account)?;
+        Ok(Self {
+            http: std::sync::Arc::new(std::sync::Mutex::new((made_for, http))),
+            ctx,
+            account,
+            rule_headers: Default::default(),
+        })
+    }
+
+    /// The client of a request, made anew once the network came back or its
+    /// proxy changed: the connections kept from before may be dead.
+    fn http(&self) -> Client {
+        let now = crate::net::proxy::generation();
+        let mut kept = self
+            .http
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if kept.0 != now
+            && let Ok(client) = Self::client(&self.account)
+        {
+            *kept = (now, client);
+        }
+        kept.1.clone()
+    }
+
+    fn client(account: &AccountConfig) -> Result<Client> {
+        crate::net::proxy::http_builder(account.proxy_owner())
             .connect_timeout(std::time::Duration::from_secs(10))
             .timeout(HTTP_TIMEOUT)
             .redirect(reqwest::redirect::Policy::none())
@@ -226,13 +254,7 @@ impl GmailApi {
                 " (gzip)"
             ))
             .build()
-            .map_err(|error| CoreError::Network(error.to_string()))?;
-        Ok(Self {
-            http,
-            ctx,
-            account,
-            rule_headers: Default::default(),
-        })
+            .map_err(|error| CoreError::Network(error.to_string()))
     }
 
     /// Fetch the headers `names` with metadata too, as rules test them.
@@ -284,7 +306,7 @@ impl GmailApi {
             let token = self.token().await?;
             self.spend(units);
             let response = self
-                .http
+                .http()
                 .get(url)
                 .bearer_auth(token)
                 .send()
@@ -305,7 +327,7 @@ impl GmailApi {
             let token = self.token().await?;
             self.spend(units);
             let response = self
-                .http
+                .http()
                 .post(url)
                 .bearer_auth(token)
                 .json(body)
@@ -327,7 +349,7 @@ impl GmailApi {
             let token = self.token().await?;
             self.spend(units);
             let response = self
-                .http
+                .http()
                 .put(url)
                 .bearer_auth(token)
                 .json(body)
@@ -349,7 +371,7 @@ impl GmailApi {
             let token = self.token().await?;
             self.spend(units);
             let response = self
-                .http
+                .http()
                 .patch(url)
                 .bearer_auth(token)
                 .json(body)
@@ -371,7 +393,7 @@ impl GmailApi {
             let token = self.token().await?;
             self.spend(units);
             let response = self
-                .http
+                .http()
                 .delete(url)
                 .bearer_auth(token)
                 .send()
@@ -599,7 +621,7 @@ impl GmailApi {
             let token = self.token().await?;
             self.spend(units);
             let response = self
-                .http
+                .http()
                 .post(url)
                 .bearer_auth(token)
                 .header(
@@ -652,7 +674,7 @@ impl GmailApi {
             let token = self.token().await?;
             self.spend(cost::MESSAGES_GET_CONTENT);
             let response = self
-                .http
+                .http()
                 .get(&url)
                 .bearer_auth(token)
                 // A large message gets time to arrive, as base64, at 64 KiB/s.
@@ -2250,7 +2272,7 @@ impl GmailApi {
             let token = self.token().await?;
             self.spend(units);
             let response = self
-                .http
+                .http()
                 .request(method.clone(), url)
                 .bearer_auth(token)
                 .timeout(timeout)
@@ -5849,7 +5871,7 @@ async fn run_actor(
                     }
                 }
                 SyncCmd::Shutdown => return,
-                SyncCmd::RunActions | SyncCmd::FetchBody { .. } => {}
+                SyncCmd::RunActions | SyncCmd::NetworkBack | SyncCmd::FetchBody { .. } => {}
             }
         }
         // A signal that came before this pass reads Gmail's history is
@@ -5973,7 +5995,7 @@ async fn run_actor(
                 }
                 // A reauth nudge invalidates the old access-token state and
                 // immediately retries. There is no pointless timed auth loop.
-                match rx.recv().await {
+                match super::engine::recv_while_refused(&mut rx).await {
                     None | Some(SyncCmd::Shutdown) => return,
                     Some(SyncCmd::SyncNow { complete }) => {
                         refresh_settings = true;
@@ -6037,6 +6059,9 @@ async fn run_actor(
                     waiters.extend(complete);
                 }
                 Ok(Woke::Signal) => signal_woke = true,
+                // An account that checks only when asked goes on waiting.
+                Ok(Woke::Command(Some(SyncCmd::NetworkBack))) if due.is_none() => continue,
+                Ok(Woke::Command(Some(SyncCmd::NetworkBack))) => {}
                 Ok(Woke::Command(Some(SyncCmd::RunActions | SyncCmd::FetchBody { .. }))) => {}
             }
             // After a pass that failed, what wants the next one waits a moment.
@@ -10038,6 +10063,60 @@ mod body_retry_tests {
         let worker = tokio::spawn(run_actor(ctx.clone(), config, rx, settings, wakes));
         server
             .passes(|| commands.try_send(SyncCmd::RunActions).unwrap())
+            .await;
+        worker.abort();
+    }
+
+    #[tokio::test]
+    async fn a_gmail_account_tries_once_the_network_is_back() {
+        use crate::net::proxy;
+        let server = crate::sync::outage::Outage::start().await;
+        let (_dir, ctx, mut config) = gmail_account().await;
+        // Its requests go to a proxy that is away, so none leaves this
+        // computer. Proxies are kept by account for the whole process, hence
+        // the id of its own.
+        config.id = 9_502;
+        config.auth_kind = AuthKind::Oauth2;
+        let manual = proxy::ManualProxy {
+            kind: proxy::ProxyKind::Http,
+            host: "127.0.0.1".into(),
+            port: server.port,
+            user: String::new(),
+            bypass: String::new(),
+        };
+        proxy::set_account(
+            config.id,
+            Some(proxy::AccountOverride::Own(proxy::Manual::new(
+                &manual, None,
+            ))),
+        );
+        config.settings.connection.proxy = proxy::AccountProxy::Own(manual);
+        ctx.tokens
+            .store_initial(
+                config.id,
+                "token".into(),
+                Some(3600),
+                Some("refresh".into()),
+                "client".into(),
+                None,
+            )
+            .await
+            .unwrap();
+        let (commands, rx) = mpsc::channel(8);
+        let (_settings, settings) = watch::channel(config.settings.clone());
+        let (prefetch, _prefetch) = mpsc::channel(1);
+        let (signed_in, _signed_in) = watch::channel(false);
+        let (_signal, signal) = mpsc::channel(1);
+        let (_send, send) = mpsc::channel(1);
+        let wakes = Wakes {
+            prefetch,
+            signed_in,
+            signal,
+            send,
+        };
+        let worker = tokio::spawn(run_actor(ctx.clone(), config, rx, settings, wakes));
+        server
+            .is_tried_once_the_network_is_back(|| commands.try_send(SyncCmd::NetworkBack).unwrap())
             .await;
         worker.abort();
     }

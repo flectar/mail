@@ -410,8 +410,11 @@ pub async fn run(core: Core) {
     let (wake, mut events) = tokio::sync::mpsc::channel::<i64>(16);
     let mut watches = tokio::task::JoinSet::new();
     let mut handles = std::collections::HashMap::<i64, tokio::task::AbortHandle>::new();
+    let mut returned = core.pace.network_returned();
     loop {
         tokio::select! {
+            // The network came back: every account's files are checked now.
+            ()=returned.wait()=>interval.reset_immediately(),
             _=interval.tick()=>{
                 let accounts=core.files_db.read(|c|{let mut q=c.prepare("SELECT account_id FROM connections")?;Ok(q.query_map([],|r|r.get::<_,i64>(0))?.collect::<rusqlite::Result<Vec<_>>>()?)}).await;
                 if let Ok(accounts)=accounts {
@@ -420,15 +423,18 @@ pub async fn run(core: Core) {
                         handles.entry(id).or_insert_with(||{
                             let core=core.clone();let wake=wake.clone();
                             watches.spawn(async move {
+                                let mut returned=core.pace.network_returned();
                                 loop {
-                                    let result=async {
+                                    let watch=async {
                                         let settings=core.file_connection_settings(id).await?;
                                         if settings.onedrive {return Err(super::err("OneDrive is asked for its changes."));}
                                         let FileClient::Jmap(client)=core.connect_files(id,&settings).await? else {return Err(super::err("WebDAV uses collection polling."));};
                                         client.wait_for_change().await
-                                    }.await;
+                                    };
+                                    // The connection may be dead once the network came back.
+                                    let result=tokio::select! {result=watch=>result,()=returned.wait()=>continue};
                                     if result.is_ok(){if wake.send(id).await.is_err(){return;}tokio::time::sleep(std::time::Duration::from_secs(1)).await;}
-                                    else {tokio::time::sleep(std::time::Duration::from_secs(60)).await;}
+                                    else {tokio::select! {()=tokio::time::sleep(std::time::Duration::from_secs(60))=>{},()=returned.wait()=>{}}}
                                 }
                             })
                         });

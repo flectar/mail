@@ -2,6 +2,7 @@
 //! changes go out as streaming notifications (#809).
 
 use super::*;
+use crate::accounts::credentials::{self, Slot};
 use crate::exchange::test_mailbox::{Item as Mail, Mailbox, ago};
 use crate::sync::exchange::tests::{Fixture, fixture};
 use std::collections::HashSet;
@@ -55,6 +56,8 @@ impl Signal {
             signed_in: signed_in_rx,
             in_front: in_front_rx,
             catch_up: false,
+            returned: fixture.ctx.pace.returned(1),
+            back: false,
         };
         let task = tokio::spawn(run_with(
             fixture.ctx.clone(),
@@ -377,4 +380,125 @@ fn scopes_join() {
     assert!(inbox.covers("f-inbox") && !inbox.covers("f-junk"));
     assert!(!inbox.tree() && Scope::Everything.tree());
     assert!(pushed(&[], false).is_empty() && !Scope::Everything.is_empty());
+}
+
+#[tokio::test]
+async fn once_the_network_is_back_the_server_s_next_word_is_waited_for() {
+    use crate::sync::outage::{settle, until as at_once};
+    let mailbox = Mailbox::new();
+    // The connection may stay silent for longer than the test waits.
+    let timing = Timing {
+        stall: Duration::from_secs(90),
+        ..FAST
+    };
+    let mut signal = Signal::start_with(&mailbox, true, timing).await;
+    listening(&mailbox, 1).await;
+    assert_eq!(signal.woken().await, Scope::Everything);
+    let opened = || mailbox.requests("GetStreamingEvents").len();
+    tokio::time::pause();
+
+    // It says something in time, so the connection stays.
+    signal.fixture.ctx.pace.note_return(1);
+    settle().await;
+    tokio::time::advance(Duration::from_secs(45)).await;
+    mailbox.heartbeat();
+    settle().await;
+    tokio::time::advance(Duration::from_secs(10)).await;
+    settle().await;
+    assert_eq!(opened(), 1);
+
+    // Nothing comes: a new subscription over a new connection.
+    signal.fixture.ctx.pace.note_return(1);
+    settle().await;
+    tokio::time::advance(NEXT_WORD + Duration::from_secs(1)).await;
+    settle().await;
+    tokio::time::advance(Duration::from_secs(2)).await;
+    at_once(|| opened() == 2).await;
+    assert_eq!(mailbox.requests("Subscribe").len(), 2);
+    signal.task.abort();
+}
+
+#[test]
+fn waits_after_failures_grow_as_long_as_the_account_s() {
+    let mut failures = 0;
+    let waits: Vec<_> = (0..6)
+        .map(|_| retry_wait(TIMING.failed_first, TIMING.failed_most, &mut failures))
+        .map(|wait| wait.as_secs())
+        .collect();
+    assert_eq!(waits, [30, 60, 120, 240, 300, 300]);
+}
+
+#[tokio::test]
+async fn a_check_someone_asks_for_ends_the_wait_after_a_failure() {
+    use crate::sync::outage::{settle, until as at_once};
+    let mailbox = Mailbox::new();
+    mailbox.refuse("Subscribe", "ErrorExceededSubscriptionCount");
+    let timing = Timing {
+        failed_first: Duration::from_secs(240),
+        failed_most: pacing::FAILURE_MOST,
+        ..FAST
+    };
+    let signal = Signal::start_with(&mailbox, true, timing).await;
+    let tries = || mailbox.requests("Subscribe").len();
+    until("a try", || tries() == 1).await;
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    tokio::time::pause();
+    tokio::time::advance(pacing::SOONEST).await;
+    settle().await;
+    assert_eq!(tries(), 1);
+    signal.fixture.ctx.pace.note_asked(1);
+    at_once(|| tries() == 2).await;
+    signal.task.abort();
+}
+
+#[tokio::test]
+async fn a_check_asked_for_while_connected_does_not_cut_a_later_wait_short() {
+    use crate::sync::outage::settle;
+    let mailbox = Mailbox::new();
+    let timing = Timing {
+        failed_first: Duration::from_secs(240),
+        failed_most: pacing::FAILURE_MOST,
+        ..FAST
+    };
+    let signal = Signal::start_with(&mailbox, true, timing).await;
+    listening(&mailbox, 1).await;
+    signal.fixture.ctx.pace.note_asked(1);
+    mailbox.hang_up_streams();
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    tokio::time::pause();
+    tokio::time::advance(pacing::SOONEST * 2).await;
+    settle().await;
+    assert_eq!(mailbox.requests("GetStreamingEvents").len(), 1);
+    signal.task.abort();
+}
+
+#[tokio::test]
+async fn a_check_someone_asks_for_does_not_try_a_refused_sign_in_again() {
+    use crate::sync::outage::settle;
+    let mailbox = Mailbox::new();
+    let signal = Signal::start_with(&mailbox, false, FAST).await;
+    let ctx = &signal.fixture.ctx;
+    credentials::store_async(
+        ctx.credentials.clone(),
+        1,
+        Slot::Password,
+        "no longer right".into(),
+    )
+    .await
+    .unwrap();
+    let tries = || signal.fixture._server.seen().len();
+    let before = tries();
+    signal.signed_in.send_replace(true);
+    until("a try", || tries() > before).await;
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    let refused = tries();
+    tokio::time::pause();
+    ctx.pace.note_asked(1);
+    settle().await;
+    tokio::time::advance(pacing::SOONEST * 2).await;
+    settle().await;
+    assert_eq!(tries(), refused);
+    // Nothing got past the sign-in.
+    assert!(mailbox.requests("Subscribe").is_empty());
+    signal.task.abort();
 }
