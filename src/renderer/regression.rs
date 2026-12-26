@@ -2073,6 +2073,134 @@ fn blocked_images_keep_room_for_their_alt_text() {
     assert!(placeholders[0].width > 40.0 && placeholders[0].height >= 10.0);
 }
 
+/// The images of a message the reader won't load are failed before its first
+/// layout. It shows as one whose images fail once it is laid out.
+#[test]
+fn a_message_with_blocked_images_is_laid_out_once() {
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(1)
+        .enable_all()
+        .build()
+        .unwrap();
+    let _guard = runtime.enter();
+    let image = |name: &str, rest: &str| format!("<img src='https://a.example/{name}.png' {rest}>");
+    let blocked = [
+        image("bare", ""),
+        image("alt", "alt='Weekly header'"),
+        image("empty", "alt=''"),
+        image("sized", "width='90' height='60' alt='A chart of the year'"),
+        image("wide", "width='100%' alt='Sale'"),
+        image(
+            "block",
+            "style='display:block;max-width:100%' alt='Our shop'",
+        ),
+        format!(
+            "<p>Text <a href='https://b.example'>{}</a> and more text</p>",
+            image("linked", "alt='Read on'")
+        ),
+        format!(
+            "<table border='1'><tr><td>{}</td><td width='200'>{}</td></tr></table>",
+            image("cell", "alt='Left'"),
+            image("cell", "alt='The same one again' width='40'")
+        ),
+        "<p style='background-image:url(https://a.example/back.png)'>Over a picture</p>".into(),
+    ]
+    .concat();
+    // Past the 64 images a message may hold itself, and one that fails later.
+    let mixed = format!(
+        "{blocked}<img src='data:image/png;base64,AQID' alt='Broken'>{}<p>End</p>",
+        (0..70)
+            .map(|index| format!(
+                "<img src='{}' alt='Number {index}'>",
+                solid_png([index, 9, 200])
+            ))
+            .collect::<String>()
+    );
+    let settle = |r: &mut GpuEmailRenderer| {
+        let deadline = std::time::Instant::now() + Duration::from_secs(60);
+        while r
+            .resources
+            .lock()
+            .unwrap()
+            .values()
+            .any(|state| *state == crate::remote::ResourceState::Loading)
+            || r.email
+                .as_ref()
+                .unwrap()
+                .document
+                .pending_image_urls()
+                .next()
+                .is_some()
+        {
+            assert!(std::time::Instant::now() < deadline, "images still load");
+            std::thread::sleep(Duration::from_millis(5));
+            r.poll_resources();
+        }
+    };
+    let dark = EmailAppearance {
+        original: false,
+        dark: true,
+        ..EmailAppearance::default()
+    };
+    for (body, alone) in [(&blocked, true), (&mixed, false)] {
+        let html = format!("<body style='margin:0'>{body}</body>");
+        for (scale, colors) in [
+            (1.0, EmailAppearance::default()),
+            (2.0, EmailAppearance::default()),
+            (1.0, dark),
+        ] {
+            let shown = |before_layout: bool| {
+                let mut r = GpuEmailRenderer::default();
+                r.configure_resources(runtime.handle().clone(), false)
+                    .unwrap();
+                r.set_auto_fit(true);
+                r.set_appearance(colors);
+                r.prepare_for(520.0, 900.0, scale);
+                let email = if before_layout {
+                    r.prepare_email_html(&html, false)
+                } else {
+                    prepare_email_html_at(
+                        &ScannedHtml::new(&html),
+                        r.net_provider.clone(),
+                        r.preparation_size,
+                        colors,
+                    )
+                };
+                r.set_email(email.unwrap());
+                if alone {
+                    let frame = r.render_cpu_if_needed(520, 900, scale).unwrap().unwrap();
+                    let layouts = if before_layout { 1 } else { 2 };
+                    assert_eq!(r.layout_count, layouts, "{scale}");
+                    return (
+                        frame.picture(),
+                        r.image_placeholders(),
+                        r.missing_image_counts(),
+                    );
+                }
+                settle(&mut r);
+                r.render_cpu_if_needed(520, 900, scale).unwrap();
+                r.tiles.clear();
+                r.paint_dirty = true;
+                let frame = r.render_cpu_if_needed(520, 900, scale).unwrap().unwrap();
+                (
+                    frame.picture(),
+                    r.image_placeholders(),
+                    r.missing_image_counts(),
+                )
+            };
+            let (picture, placeholders, missing) = shown(true);
+            let (late_picture, late_placeholders, late_missing) = shown(false);
+            assert!(picture.as_bytes() == late_picture.as_bytes(), "{scale}");
+            assert_eq!(placeholders, late_placeholders);
+            // All but the two without a size and a text take room.
+            assert!(placeholders.len() >= 7, "{}", placeholders.len());
+            assert_eq!(missing, late_missing);
+            let (limited, failed) = if alone { (0, 0) } else { (7, 1) };
+            assert_eq!(missing, MissingImageCounts { failed, limited });
+        }
+    }
+}
+
 #[test]
 fn a_picture_in_the_message_is_decoded_once_and_shows_wherever_it_is_named() {
     use base64::Engine as _;
