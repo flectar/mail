@@ -47,6 +47,8 @@ modules:
         CARGO_BUILD_JOBS: '1'
         CARGO_HOME: /run/build/flectar-mail/cargo
         CARGO_NET_OFFLINE: 'true'
+        # Direct calls to the app's own functions, see scripts/build-appimage.sh.
+        RUSTFLAGS: -C relro-level=partial -C link-arg=-Wl,-z,relro,-z,now
     # Flathub updates the app itself, so this build leaves out the GitHub
     # update check that the bundle has.
     build-commands:
