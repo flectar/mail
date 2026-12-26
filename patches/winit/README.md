@@ -285,15 +285,15 @@ change to it, or to winit or libX11, type in the message of a new email on X11:
 - with either, while the input method is paused with `kill -STOP` for more than a
   second and then goes on with `kill -CONT`. The letters have to keep their order.
 
-Patches 0002 and 0003 go together with Slint winit patch 0012 when a winit
-release that Slint uses has winit#4748, winit#4785 and winit#4903, and Slint
-gives winit the surrounding text. Patch 0004 stays until winit loads compose
-tables on demand. Patch 0005 can go once such a release has winit#3960 and both
-additions, or once `src/window_chrome/macos.rs` makes them itself on the
-window's toolbar and delegate. Patches 0006, 0008, 0011 and 0012 can go once
-such a release has winit#4453, winit#4745, winit#4887 and winit commit 03dad26c,
-patch 0007 once winit announces a window's new state after the change, as
-winit#2334 asks, patch 0009
+Patches 0002 and 0003 go together with Slint winit patches 0012 and 0028 when a
+winit release that Slint uses has winit#4748, winit#4785 and winit#4903, and
+Slint gives winit the surrounding text, on a Mac all of it. Patch 0004 stays
+until winit loads compose tables on demand. Patch 0005 can go once such a
+release has winit#3960 and both additions, or once `src/window_chrome/macos.rs`
+makes them itself on the window's toolbar and delegate. Patches 0006, 0008, 0011
+and 0012 can go once such a release has winit#4453, winit#4745, winit#4887 and
+winit commit 03dad26c, patch 0007 once winit announces a window's new state
+after the change, as winit#2334 asks, patch 0009
 once winit ends a composition itself when an input method is no longer allowed,
 and patch 0010 once winit#4777 is fixed, or once the oldest libX11 that Flectar
 Mail runs on has
