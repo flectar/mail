@@ -427,7 +427,8 @@ fn find_places<T>(
         )
     };
     // The + has it look up a message's few folders among the user's own, not
-    // the message in each of those.
+    // the message in each of those. A message in no folder has nothing to
+    // archive, and its NULL would fail the whole list.
     let found = conn
         .prepare_cached(&format!(
             "SELECT m.{key},
@@ -441,7 +442,7 @@ fn find_places<T>(
                         WHEN 'jmap' THEN NOT {put_away} AND EXISTS
                             (SELECT 1 FROM message_folders mf
                              WHERE mf.message_id = m.id AND +mf.folder_id IN {own})
-                        ELSE home.id IN {own} END
+                        ELSE COALESCE(home.id IN {own}, 0) END
                         {draft}) AS elsewhere,
                     MAX(a.mail_protocol = 'local') AS on_device
              FROM messages m
