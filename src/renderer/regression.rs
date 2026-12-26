@@ -3537,3 +3537,31 @@ fn a_tall_translucent_image_looks_the_same_on_the_gpu() {
         }
     }
 }
+
+#[test]
+fn a_tall_css_image_shows_all_of_it() {
+    let html = "<style>#logo{width:300px;height:4500px;content:url(https://example.com/logo.png)}</style><body style='margin:0'><div id='logo'>Brand</div></body>";
+    let (mut r, images) = deferred(html, 520, 1.0);
+    images.deliver("logo.png", png(600, 9000));
+    let mut seen = std::collections::BTreeSet::new();
+    for top in (0..4500).step_by(400) {
+        r.set_visible_region(top as f32, 400.0);
+        r.render_cpu_if_needed(520, 400, 1.0).unwrap();
+        for tile in r.tiles.values() {
+            let tile_top = (tile.y * r.layout_width).round() as usize;
+            let rgba = tile.image.to_rgba8().unwrap();
+            let rows = rgba.as_slice().chunks_exact(rgba.width() as usize);
+            for (y, row) in rows.enumerate().take_while(|(y, _)| tile_top + y < 4500) {
+                let pixel = row[150];
+                assert!(
+                    pixel.r < 10 && pixel.g > 150 && pixel.b < 10,
+                    "row {}: {pixel:?}",
+                    tile_top + y
+                );
+                seen.insert(tile_top + y);
+            }
+        }
+    }
+    assert_eq!(seen.len(), 4500);
+    assert_eq!(size_of(&r, "logo"), (300.0, 4500.0));
+}

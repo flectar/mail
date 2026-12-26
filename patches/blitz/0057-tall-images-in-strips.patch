@@ -26,7 +26,7 @@ index a7146d92e..19d2dabda 100644
  svgtypes = { workspace = true, optional = true }
  wuff = { workspace = true, optional = true }
 diff --git a/crates/blitz-dom/src/layout/damage.rs b/crates/blitz-dom/src/layout/damage.rs
-index ed8339115..8f44f1c53 100644
+index ed8339115..a28cf0f11 100644
 --- a/crates/blitz-dom/src/layout/damage.rs
 +++ b/crates/blitz-dom/src/layout/damage.rs
 @@ -640,7 +640,8 @@ impl BaseDocument {
@@ -39,6 +39,17 @@ index ed8339115..8f44f1c53 100644
                              ),
                          );
  
+@@ -710,7 +711,9 @@ impl BaseDocument {
+                         doc_id,
+                         None,
+                         self.shell_provider.clone(),
+-                        ImageHandler::new(ImageType::Content).with_limits(self.image_decode_limits),
++                        ImageHandler::new(ImageType::Content)
++                            .with_limits(self.image_decode_limits)
++                            .with_signal(self.abort_signal.as_ref()),
+                     ),
+                 );
+                 ImageResourceData::new(new_url)
 diff --git a/crates/blitz-dom/src/mutator.rs b/crates/blitz-dom/src/mutator.rs
 index ab4b13594..7ffe079cb 100644
 --- a/crates/blitz-dom/src/mutator.rs

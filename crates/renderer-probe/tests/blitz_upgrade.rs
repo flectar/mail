@@ -3814,7 +3814,8 @@ fn a_tall_image_is_not_decoded_for_a_closed_document() {
         let abort = blitz_traits::net::AbortController::default();
         let mut doc = HtmlDocument::from_html(
             "<img id='target' src='https://cdn.example/tall'>\
-             <p style='background:url(https://cdn.example/bg.png)'></p>",
+             <p style='background:url(https://cdn.example/bg.png)'></p>\
+             <div style='content:url(https://cdn.example/content.png)'></div>",
             DocumentConfig {
                 viewport: Some(Viewport::new(100, 100, 1.0, ColorScheme::Light)),
                 net_provider: Some(images.clone()),
@@ -3828,7 +3829,7 @@ fn a_tall_image_is_not_decoded_for_a_closed_document() {
             abort.abort();
         }
         let held: Vec<_> = images.0.lock().unwrap().drain(..).collect();
-        assert_eq!(held.len(), 2);
+        assert_eq!(held.len(), 3);
         for (url, handler) in held {
             handler.bytes(url, blitz_traits::net::Bytes::copy_from_slice(&png));
         }
@@ -3843,5 +3844,8 @@ fn a_tall_image_is_not_decoded_for_a_closed_document() {
             !matches!(background.image, blitz_dom::node::ImageData::Raster(_)),
             close
         );
+        let content = doc.query_selector("div").unwrap().unwrap();
+        let content = doc.get_node(content).unwrap().element_data().unwrap();
+        assert_eq!(!content.has_loaded_content_image(), close, "content: url()");
     }
 }
