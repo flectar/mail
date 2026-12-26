@@ -584,7 +584,8 @@ impl MockJmap {
                 method == "EmailSubmission/set" && !args["update"].is_null()
             });
             let full = request && cancelled && self.full_after_cancel.swap(false, Ordering::SeqCst);
-            let response = if full || (beside && self.one_at_a_time) {
+            let refused = full || (beside && self.one_at_a_time);
+            let response = if refused {
                 let refused = ("refused request".to_owned(), Value::Null);
                 calls.lock().unwrap().push(refused);
                 status = "400 Bad Request";
@@ -703,6 +704,8 @@ impl MockJmap {
             };
             let content_type = if download {
                 "message/rfc822"
+            } else if refused {
+                "application/problem+json"
             } else {
                 "application/json"
             };

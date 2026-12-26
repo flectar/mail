@@ -11,8 +11,10 @@ fn held_page(method: &str, args: &Value) -> Option<Duration> {
     (method == "Email/get" && ids.len() > 1).then_some(HELD)
 }
 
-fn held_listing(method: &str, _: &Value) -> Option<Duration> {
-    (method == "Email/query").then_some(HELD)
+/// The list of a full sync, which no filter narrows, unlike what a send looks
+/// for.
+fn held_listing(method: &str, args: &Value) -> Option<Duration> {
+    (method == "Email/query" && args["filter"].is_null()).then_some(HELD)
 }
 
 fn held_submission(method: &str, _: &Value) -> Option<Duration> {
