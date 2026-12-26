@@ -8582,7 +8582,7 @@ async fn a_jmap_account_is_back_soon_after_its_server() {
         },
     ));
     server
-        .passes(|| commands.try_send(SyncCmd::RunActions).unwrap())
+        .passes(&ctx.db, || commands.try_send(SyncCmd::RunActions).unwrap())
         .await;
     worker.abort();
 }

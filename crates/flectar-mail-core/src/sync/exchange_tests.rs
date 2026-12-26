@@ -10,6 +10,7 @@ use crate::models::{
     AccountSettings, ActionKind, ActionParams, AuthKind, CheckInterval, ConnectionSecurity,
     MailConnectionSettings, MailHistory, Provider,
 };
+use crate::sync::outage::{A_LONG_TIME, at_this_moment};
 use rusqlite::functions::FunctionFlags;
 use std::sync::Arc;
 use std::time::Duration;
@@ -1370,28 +1371,12 @@ async fn an_exchange_account_is_back_soon_after_its_server() {
         FolderChecks::default(),
     );
     server
-        .passes(|| commands.try_send(SyncCmd::RunActions).unwrap())
+        .passes(&fixture.ctx.db, || {
+            commands.try_send(SyncCmd::RunActions).unwrap()
+        })
         .await;
     for task in tasks {
         task.abort();
-    }
-}
-
-/// More than a busy machine takes for anything here.
-const A_LONG_TIME: Duration = Duration::from_secs(60);
-
-/// What `work` gives, while the paused clock stands still: it only goes on by
-/// itself when nothing runs.
-async fn at_this_moment<T>(work: impl Future<Output = T>) -> T {
-    let started = std::time::Instant::now();
-    let mut work = std::pin::pin!(work);
-    loop {
-        assert!(started.elapsed() < A_LONG_TIME, "it never came");
-        if let Some(done) = work.as_mut().now_or_never() {
-            return done;
-        }
-        std::thread::sleep(Duration::from_micros(200));
-        tokio::task::yield_now().await;
     }
 }
 

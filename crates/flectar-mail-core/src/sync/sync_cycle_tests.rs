@@ -4785,7 +4785,7 @@ async fn an_imap_account_is_back_soon_after_its_server() {
     let (_dir, ctx, config, _) = deleted_mail_context(server.port).await;
     let (tx, actor) = spawn_actor(&ctx, &config);
     server
-        .passes(|| tx.try_send(SyncCmd::RunActions).unwrap())
+        .passes(&ctx.db, || tx.try_send(SyncCmd::RunActions).unwrap())
         .await;
     actor.abort();
 }
@@ -4796,7 +4796,7 @@ async fn an_imap_account_checks_as_often_as_it_should_in_an_outage() {
     let (_dir, ctx, mut config, _) = deleted_mail_context(server.port).await;
     config.settings.check_interval = crate::models::CheckInterval::Minutes(1);
     let (_tx, actor) = spawn_actor(&ctx, &config);
-    server.is_tried_each_minute().await;
+    server.is_tried_each_minute(&ctx.db).await;
     actor.abort();
 }
 

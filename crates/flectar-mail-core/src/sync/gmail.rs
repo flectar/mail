@@ -9364,7 +9364,7 @@ mod body_retry_tests {
         };
         let worker = tokio::spawn(run_actor(ctx.clone(), config, rx, settings, wakes));
         server
-            .passes(|| commands.try_send(SyncCmd::RunActions).unwrap())
+            .passes(&ctx.db, || commands.try_send(SyncCmd::RunActions).unwrap())
             .await;
         worker.abort();
     }
