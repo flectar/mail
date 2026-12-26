@@ -1111,6 +1111,7 @@ mod tests {
             refresh_token: Some("unused-refresh".into()),
             client_id: "oauth-client".into(),
             client_secret: None,
+            granted: None,
         };
         assert!(matches!(
             core.store_sign_in(&added, direct).await,

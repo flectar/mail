@@ -33,10 +33,14 @@ pub use browser::ExternalUrlOpener;
 mod calendar;
 mod calendar_editor;
 mod calendar_editor_times;
+mod calendar_files;
 mod calendar_form;
 mod calendar_layout;
 mod calendars;
 mod certificate_trust;
+#[cfg(test)]
+#[path = "../crates/flectar-mail-core/tests/support/closed_port.rs"]
+mod closed_port;
 mod closing;
 mod company_directory;
 mod compose_controller;
@@ -107,6 +111,7 @@ mod menu_bar;
 #[cfg(any(target_os = "macos", uikit_look, test))]
 mod menu_titles;
 mod message_appearance;
+mod message_files;
 mod message_source;
 mod motion;
 mod move_picker;
@@ -149,7 +154,9 @@ pub mod platform;
 mod popup_back;
 mod preview_controls;
 pub mod qr_scanner;
-pub use qr_scanner::{QrScannerHost, ScanError, ScanFuture, ScanResult, ScanTexts};
+pub use qr_scanner::{
+    QrScannerHost, ScanError, ScanFuture, ScanResult, ScanTexts, is_pairing_code,
+};
 mod read_marking;
 mod read_receipts;
 mod remote_images;
@@ -201,6 +208,7 @@ pub use mailto_links::{Shared, open_external_links, open_shared};
 pub use spelling::{SpellingHost, SpellingSession};
 mod sidebar_drag;
 mod sidebar_model;
+mod sidebar_state;
 mod sidebar_views;
 #[cfg(desktop)]
 mod single_instance;
@@ -953,6 +961,8 @@ struct MailDragPayload {
     past_loaded: bool,
     /// None of the mail may leave its folder, so a drop copies it.
     copies: bool,
+    /// Whether it is all drafts, asked once it is held over Drafts.
+    drafts: std::cell::OnceCell<bool>,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -995,7 +1005,53 @@ fn dragged_mail(state: &InboxState, message_id: i32, account_id: i32) -> MailDra
         items,
         past_loaded,
         copies: !leaves,
+        drafts: std::cell::OnceCell::new(),
     }
+}
+
+/// Whether the dragged mail may go to the mailbox `target`: into Drafts, only
+/// drafts.
+fn may_enter(
+    state: &InboxState,
+    runtime: &tokio::runtime::Handle,
+    payload: &MailDragPayload,
+    target: Scope,
+) -> bool {
+    if !matches!(
+        target,
+        Scope::Unified(StandardMailbox::Drafts)
+            | Scope::Account {
+                mailbox: StandardMailbox::Drafts,
+                ..
+            }
+    ) {
+        return true;
+    }
+    *payload.drafts.get_or_init(|| {
+        if payload.copies {
+            return false;
+        }
+        let mail = if payload.past_loaded {
+            whole_list::filed_mail(state)
+        } else {
+            payload
+                .items
+                .iter()
+                .filter_map(|item| {
+                    let message = state
+                        .messages
+                        .iter()
+                        .find(|message| message.id == item.message_id)?;
+                    let folder = listed_folder(state, message.account_id, state.scope);
+                    Some((MailTarget::of(message)?, folder))
+                })
+                .collect()
+        };
+        state
+            .core
+            .as_ref()
+            .is_some_and(|core| runtime.block_on(core.all_drafts(mail)))
+    })
 }
 
 fn mail_drag_payload(data: &DataTransfer) -> Option<Rc<MailDragPayload>> {
@@ -1016,6 +1072,42 @@ fn mail_operation_ids(
     } else {
         vec![trigger_id]
     }
+}
+
+/// The messages, or conversations, that an action on row `trigger_id` takes,
+/// for one that isn't an operation on them, of those rows it `takes`.
+fn action_targets(
+    state: &InboxState,
+    trigger_id: i32,
+    takes: fn(&MailMessage) -> bool,
+) -> Vec<flectar_mail_core::models::ActionTarget> {
+    use flectar_mail_core::models::ActionTarget;
+    let mut threads = Vec::new();
+    let mut messages = Vec::new();
+    for id in mail_operation_ids(&state.messages, &state.checked_ids, trigger_id) {
+        match state
+            .messages
+            .iter()
+            .find(|message| message.id == id)
+            .filter(|message| takes(message))
+            .and_then(MailTarget::of)
+        {
+            Some(MailTarget::Thread(thread) | MailTarget::Drafts(thread)) => threads.push(thread),
+            Some(MailTarget::Message { id, .. }) => messages.push(id),
+            None => {}
+        }
+    }
+    [
+        ActionTarget::Threads(threads),
+        ActionTarget::Messages(messages),
+    ]
+    .into_iter()
+    .filter(|target| match target {
+        ActionTarget::Threads(ids) | ActionTarget::Messages(ids) | ActionTarget::Drafts(ids) => {
+            !ids.is_empty()
+        }
+    })
+    .collect()
 }
 
 /// What a key that toggles a state, `toggle_read` or `toggle_star`, does to
@@ -1075,16 +1167,16 @@ fn takes_mail(state: &InboxState, id: i64) -> bool {
         .is_none_or(|entry| entry.mail_rights.add)
 }
 
-/// The folder of `message`'s account that the list `from` shows. Lists drawn
+/// The folder of account `account_id` that the list `from` shows. Lists drawn
 /// from several folders, such as a label's, show none.
-fn listed_folder(state: &InboxState, message: &MailMessage, from: Scope) -> Option<i64> {
+fn listed_folder(state: &InboxState, account_id: i64, from: Scope) -> Option<i64> {
     let mailbox = match from {
         Scope::Folder(id) => return Some(id),
         Scope::Unified(mailbox) | Scope::Account { mailbox, .. } => mailbox,
         Scope::Important | Scope::Other => StandardMailbox::Inbox,
         Scope::Snoozed | Scope::Scheduled | Scope::Label { .. } => return None,
     };
-    standard_mailbox_folder(state, message.account_id, mailbox)
+    standard_mailbox_folder(state, account_id, mailbox)
 }
 
 fn resolve_single_mail_drop<'a>(
@@ -1174,7 +1266,7 @@ fn resolve_mail_move(
     }
     let folder = |id| MailDropDestination::Folder {
         id,
-        from: listed_folder(state, message, from),
+        from: listed_folder(state, message.account_id, from),
     };
 
     let destination = match target_scope {
@@ -1249,6 +1341,13 @@ fn resolve_mail_move(
                 None => return Err(format!("this account has no {action} destination")),
             }
         }
+        // The core lets only drafts in.
+        Scope::Unified(StandardMailbox::Drafts) => {
+            match standard_mailbox_folder(state, message.account_id, StandardMailbox::Drafts) {
+                Some(id) => folder(id),
+                None => return Err("this account has no drafts destination".to_owned()),
+            }
+        }
         Scope::Unified(_) => {
             return Err("this unified mailbox is not a drop destination".to_owned());
         }
@@ -1316,13 +1415,16 @@ fn resolve_mail_move(
                 Some(StandardMailbox::Archive) => folder(target.folder_id),
                 Some(StandardMailbox::Spam) => MailDropDestination::Action("spam"),
                 Some(StandardMailbox::Trash) => MailDropDestination::Action("trash"),
-                Some(StandardMailbox::Sent | StandardMailbox::Drafts | StandardMailbox::Starred) => {
+                Some(StandardMailbox::Sent | StandardMailbox::Starred) => {
                     return Err("this mailbox is not a drop destination".to_owned());
                 }
-                Some(StandardMailbox::Inbox) | None if target.folder_id >= 0 => {
+                // The core lets only drafts in.
+                Some(StandardMailbox::Inbox | StandardMailbox::Drafts) | None
+                    if target.folder_id >= 0 =>
+                {
                     folder(target.folder_id)
                 }
-                Some(StandardMailbox::Inbox) | None => {
+                Some(StandardMailbox::Inbox | StandardMailbox::Drafts) | None => {
                     return Err("mailbox destination is unavailable".to_owned());
                 }
             }
@@ -1744,12 +1846,7 @@ impl InboxState {
             server_search: Default::default(),
             mail_work: None,
             collapsed_folder_ids: HashSet::new(),
-            collapsed_sidebar_sections: HashSet::from([
-                "categories".into(),
-                "global-labels".into(),
-                // The mailboxes under More wait there, as in Gmail.
-                sidebar_views::UNIFIED_MORE.into(),
-            ]),
+            collapsed_sidebar_sections: sidebar_state::sections_closed_at_first(),
             drag_opened_rows: Default::default(),
             initialized_sidebar_accounts: HashSet::new(),
             initialized_sidebar_folders: HashSet::new(),
@@ -1869,11 +1966,27 @@ impl InboxState {
             .collect()
     }
 
+    /// Takes the sidebar's mailboxes. A later folder can get the number of
+    /// one that is gone, so what was open goes with the folder. The folders
+    /// of accounts that a profile hides are only out of view, and keep it.
+    fn set_mailboxes(&mut self, mailboxes: Vec<MailboxEntry>) {
+        let before = std::mem::replace(&mut self.mailboxes, mailboxes);
+        let accounts: HashSet<i64> = self.mailboxes.iter().map(|row| row.account_id).collect();
+        let folders: HashSet<i64> = self.mailboxes.iter().map(|row| row.folder_id).collect();
+        for gone in before
+            .iter()
+            .filter(|row| accounts.contains(&row.account_id) && !folders.contains(&row.folder_id))
+        {
+            self.collapsed_folder_ids.remove(&gone.folder_id);
+            self.initialized_sidebar_folders.remove(&gone.folder_id);
+        }
+    }
+
     /// Takes the sidebar's mailboxes and badges from fresh metadata.
     /// Returns whether the end of the list says something else now.
     fn set_mail_metadata(&mut self, metadata: MailMetadata) -> bool {
         let note = self.server_only_note();
-        self.mailboxes = metadata.mailboxes;
+        self.set_mailboxes(metadata.mailboxes);
         self.unified_mailboxes = metadata.unified_mailboxes;
         self.sidebar_badges = metadata.sidebar_badges;
         self.non_empty_views = metadata.non_empty_views;
@@ -2009,7 +2122,20 @@ impl InboxState {
     /// stay visible, in which case the caller must reload the message list.
     #[must_use]
     fn set_connected_accounts(&mut self, accounts: Vec<Account>) -> bool {
-        self.connected_accounts = accounts;
+        let before = std::mem::replace(&mut self.connected_accounts, accounts);
+        // An empty list can also mean that the accounts couldn't be read, and
+        // removing the last one forgets it by itself.
+        let read = !self.connected_accounts.is_empty();
+        for gone in before {
+            if read
+                && !self
+                    .connected_accounts
+                    .iter()
+                    .any(|kept| kept.id == gone.id)
+            {
+                sidebar_state::forget_account(self, gone.id);
+            }
+        }
         let previous = self.scope;
         self.set_scope(previous);
         self.scope != previous
@@ -2574,6 +2700,9 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
     if let Some(width) = startup_presentation.workspace_list_pane_width {
         app.set_workspace_list_pane_width(width as f32);
     }
+    if let Some(width) = startup_presentation.workspace_sidebar_width {
+        app.global::<SidebarPane>().set_chosen(width as f32);
+    }
     window_chrome::register(&app, &runtime);
     // The window comes back at the size and place it had (#254).
     #[cfg(desktop)]
@@ -2581,6 +2710,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
         window_places::install(&platform.paths.data_dir, &runtime);
         window_places::restore(window_places::Kind::Main, &app);
     }
+    sidebar_state::install(&platform.paths.data_dir, &runtime);
     motion::watch(&app, &runtime);
     // A chosen text size follows the system's, which Linux's desktop portal
     // reports only once the event loop runs.
@@ -2735,6 +2865,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
         false,
         warm_start_cache,
     );
+    sidebar_state::restore(&mut initial_state);
     // The first sidebar, and the cached one, show the mailboxes where they
     // were chosen.
     initial_state.sidebar_views = startup_presentation.sidebar_views.clone();
@@ -3070,11 +3201,14 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
         .on_drag_finished(move |dropped| {
             let closed = {
                 let state = &mut *state_for_drag_end.borrow_mut();
-                state.drag_opened_rows.finish(
+                let closed = state.drag_opened_rows.finish(
                     dropped,
                     &mut state.collapsed_sidebar_sections,
                     &mut state.collapsed_folder_ids,
-                )
+                );
+                // Rows opened for a drop stay open, so they are saved too.
+                sidebar_state::changed(state);
+                closed
             };
             if closed {
                 let animate = app_for_drag_end
@@ -3084,6 +3218,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
             }
         });
     let state_for_mail_drop_check = Rc::clone(&state);
+    let runtime_for_mail_drop_check = runtime.clone();
     app.global::<MailDragApi>().on_can_drop_on_mailbox(
         move |data, target_scope, target_account_id, target_folder_id| {
             let (Some(payload), Ok(target_scope)) =
@@ -3091,14 +3226,16 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
             else {
                 return false;
             };
+            let state = state_for_mail_drop_check.borrow();
             resolve_mail_drop(
-                &state_for_mail_drop_check.borrow(),
+                &state,
                 &payload,
                 target_scope,
                 target_account_id,
                 target_folder_id,
             )
             .is_ok()
+                && may_enter(&state, &runtime_for_mail_drop_check, &payload, target_scope)
         },
     );
     let app_for_mail_drop = app.as_weak();
@@ -6149,7 +6286,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
                             state.messages = page.messages;
                             state.list_order = page.order;
                             state.labels = page.labels;
-                            state.mailboxes = page.mailboxes;
+                            state.set_mailboxes(page.mailboxes);
                             state.unified_mailboxes = page.unified_mailboxes;
                             state.next_cursor = page.next_cursor;
                             // Preparing the first HTML body can be much more
@@ -6816,6 +6953,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
                 refresh_connected_accounts(&app, &ui_task_state);
             }
             if update.clear_account_form {
+                oauth_browser::account_added(&app);
                 app.set_account_form_open(false);
                 app.set_incoming_security("tls".into());
                 app.set_smtp_security("tls".into());
@@ -7913,6 +8051,11 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
             whole_list::ask(&app, &state_for_row_action, intent);
             return;
         }
+        if action == "save_eml" {
+            let targets = message_files::targets(&state_for_row_action.borrow(), id);
+            message_files::save_chosen(targets);
+            return;
+        }
         if let Err(error) = perform_mail_list_action(
             &app,
             &state_for_row_action,
@@ -7960,37 +8103,13 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
         };
         // The chosen messages, or conversations, go as attachments of a new message.
         if action == "forward_attachment" {
-            let targets = {
-                let state = state_for_bulk_action.borrow();
-                let mut threads = Vec::new();
-                let mut messages = Vec::new();
-                for id in mail_operation_ids(&state.messages, &state.checked_ids, trigger_id) {
-                    match state
-                        .messages
-                        .iter()
-                        .find(|message| message.id == id)
-                        .and_then(MailTarget::of)
-                    {
-                        Some(MailTarget::Thread(thread) | MailTarget::Drafts(thread)) => {
-                            threads.push(thread)
-                        }
-                        Some(MailTarget::Message { id, .. }) => messages.push(id),
-                        None => {}
-                    }
-                }
-                [
-                    flectar_mail_core::models::ActionTarget::Threads(threads),
-                    flectar_mail_core::models::ActionTarget::Messages(messages),
-                ]
-                .into_iter()
-                .filter(|target| match target {
-                    flectar_mail_core::models::ActionTarget::Threads(ids)
-                    | flectar_mail_core::models::ActionTarget::Messages(ids)
-                    | flectar_mail_core::models::ActionTarget::Drafts(ids) => !ids.is_empty(),
-                })
-                .collect::<Vec<_>>()
-            };
+            let targets = action_targets(&state_for_bulk_action.borrow(), trigger_id, |_| true);
             composer::with_composers(|composers| composers.forward_as_attachment(&app, targets));
+            return;
+        }
+        if action == "save_eml" {
+            let targets = message_files::targets(&state_for_bulk_action.borrow(), trigger_id);
+            message_files::save_chosen(targets);
             return;
         }
         if let Err(error) = perform_mail_list_action(
@@ -8303,6 +8422,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
         platform.external_urls.clone(),
     );
     message_source::install(&app, &state, &runtime, platform.documents.clone());
+    message_files::install(&app, &state, &runtime, platform.documents.clone());
     folder_visibility::install(&app, &state, &runtime);
     address_books::install(&app, &state, &runtime);
     calendars::install(&app, &state, &runtime);
@@ -8381,6 +8501,13 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
         &app,
         &state,
         &contact_state,
+        &runtime,
+        &platform.documents,
+        platform.paths.temp_dir(),
+    );
+    calendar_files::install(
+        &app,
+        &state,
         &runtime,
         &platform.documents,
         platform.paths.temp_dir(),
@@ -8747,6 +8874,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
         app.set_oauth_authorization_url("".into());
         app.set_oauth_browser_error(false);
         app.set_oauth_in_progress(true);
+        app.set_sign_in_failed(None, UiMessage::EMPTY);
         // Outlook sign-in only asks for mail. Connecting a calendar in
         // Settings requests its additional permissions when the user asks.
         let connect_calendar = provider == Provider::Gmail && app.get_connect_calendar_on_add();
@@ -8755,6 +8883,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
         ));
         let updates = ui_task_tx_for_oauth.clone();
         let browser_app = app.as_weak();
+        let failed_app = app.as_weak();
         let opener = opener_for_oauth.clone();
         runtime_for_oauth.spawn(async move {
             let result = core
@@ -8765,6 +8894,15 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
                 .inspect_err(|error| tracing::warn!(%error, "signing in with the browser failed"));
             let update = match result {
                 Ok(added) => {
+                    if let Some(error) = &added.calendar_error {
+                        tracing::warn!(%error, "the calendar of a new account could not be connected");
+                        oauth_browser::failed(
+                            &failed_app,
+                            None,
+                            error,
+                            |reason| UiMessage::detail("Could not connect calendar: {}", reason),
+                        );
+                    }
                     let accounts = core.load_account_snapshot().await.ok();
                     UiTaskUpdate {
                         // Picking an account that is here already signs it
@@ -8780,7 +8918,8 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
                         accounts,
                         calendar_connections: core.load_calendar_connections().await.ok(),
                         carddav_connections: core.load_carddav_connections().await.ok(),
-                        calendar_error: None,
+                        calendar_error: connect_calendar
+                            .then_some((added.account.id, added.calendar_error)),
                         account_removal: None,
                         clear_account_form: false,
                         finishes_account_setup: false,
@@ -8788,7 +8927,9 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
                     }
                 }
                 Err(error) => UiTaskUpdate {
-                    message: UiMessage::detail("OAuth failed: {}", error),
+                    message: oauth_browser::failed(&failed_app, None, &error, |reason| {
+                        UiMessage::detail("OAuth failed: {}", reason)
+                    }),
                     accounts: None,
                     calendar_connections: None,
                     carddav_connections: None,
@@ -8843,11 +8984,13 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
         app.set_oauth_authorization_url("".into());
         app.set_oauth_browser_error(false);
         app.set_oauth_in_progress(true);
+        app.set_sign_in_failed(None, UiMessage::EMPTY);
         app.set_sync_status(UiMessage::plain(
             "Complete sign-in in your browser, or choose Cancel here.",
         ));
         let updates = ui_task_tx_for_reauth.clone();
         let browser_app = app.as_weak();
+        let failed_app = app.as_weak();
         let opener = opener_for_reauth.clone();
         runtime_for_reauth.spawn(async move {
             let result = core
@@ -8877,7 +9020,12 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
                     }
                 }
                 Err(error) => UiTaskUpdate {
-                    message: UiMessage::detail("Reconnection failed: {}", error),
+                    message: oauth_browser::failed(
+                        &failed_app,
+                        Some(account_id),
+                        &error,
+                        |reason| UiMessage::detail("Reconnection failed: {}", reason),
+                    ),
                     accounts: None,
                     calendar_connections: None,
                     carddav_connections: None,
@@ -8942,6 +9090,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
         app.set_oauth_authorization_url("".into());
         app.set_oauth_browser_error(false);
         app.set_oauth_in_progress(true);
+        app.set_sign_in_failed(None, UiMessage::EMPTY);
         app.set_sync_status(UiMessage::plain(
             "Authorize calendar access in your browser.",
         ));
@@ -10107,6 +10256,8 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
         // And where the windows were.
         #[cfg(desktop)]
         window_places::flush();
+        // And which sidebar folders and sections were open.
+        sidebar_state::flush();
         // So are the messages still being written.
         composer::save_open_messages();
         // Messages sent with an undo delay leave now, not at the next start.

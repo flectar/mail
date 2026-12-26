@@ -188,6 +188,11 @@ export component OAuthSetupDialog inherits Rectangle {
                                 : @tr("In Microsoft Entra, register a desktop app for Flectar Mail with http://localhost as its redirect URI. Leave the client secret blank."));
                         color: AppTheme.secondary; font-size: TypeScale.caption; wrap: word-wrap;
                     }
+                    // Where people bring a Google Cloud project of their own.
+                    if root.google && !root.flectar-key : Text {
+                        text: @tr("To connect your calendar, enable the Google Calendar API and the CalDAV API too.");
+                        color: AppTheme.secondary; font-size: TypeScale.caption; wrap: word-wrap;
+                    }
                     // What the provider's console asks for, read from the
                     // certificate that signed this copy.
                     if root.google && root.signed-google && !root.flectar-key : CopyableValue {

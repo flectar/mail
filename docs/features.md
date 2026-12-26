@@ -546,6 +546,12 @@ device keeps its own choice.
 
 ## Mailboxes in the sidebar
 
+On a computer, drag the sidebar's edge to change its width. Mail,
+Calendar, Contacts and Files share the width, and it's the same the next time
+you open the app. Double-click the edge to go back to the usual width. With the
+keyboard, press **Tab** until the edge is highlighted, then use the left and
+right arrow keys.
+
 Starred, Snoozed, Sent, Scheduled, Archive, Spam, Trash and Drafts each show in
 the sidebar when you choose. **Show in sidebar** in a mailbox's menu offers
 **Always**, **If not empty**, which shows it only while it holds mail, and
@@ -569,7 +575,10 @@ With more than one account, the **Accounts** heading has a button beside **Add
 account** that collapses every account while any is expanded, and expands them
 all when every account is collapsed. Its tooltip reads **Collapse all accounts**
 or **Expand all accounts**. Expanding brings back each account's previous labels
-and **More** rows; accounts still start expanded.
+and **More** rows. A new account starts expanded.
+
+The next start shows the accounts, folders and sections expanded or collapsed
+as you left them on this device.
 
 A collapsed account shows the sum of its folders' unread counts, except for
 Starred and Drafts. To leave out Spam and Trash too, turn off **Include Spam and
@@ -1168,6 +1177,20 @@ of week** in Settings → General → System.
 
 In the week view, a line across today shows the current time.
 
+**Import events…** in the calendar's **⋯** menu takes in the events of a
+calendar file (`.ics`), as other calendars export them, up to 32 MB. Before
+anything is added, it says how many events the file has and how many can't be
+read. Choose the calendar they go to, or keep them on this device. Events the
+calendar already has stay as they are, and guests are left out, so no server
+invites anyone. Outlook can't take a series with moved or deleted dates as a
+new event, so such a series stays on this device. **Undo** takes the whole
+import back.
+
+**Export a calendar…** saves the events of one calendar, or those only on this
+device, to such a file, without cancelled events and invitations that wait for
+an answer. This device has an Outlook calendar's events from about 3 months
+before you added it to about a year ahead.
+
 **Create event…** in a message's **More** menu opens the event editor with the
 message's subject as the title, the sender and the other people it went to as
 attendees, and what the sender wrote, without the messages it quotes, as the
@@ -1503,6 +1526,11 @@ is written in the font it's read in. A draft opens again as it was saved,
 once its text and files are on this device. One that wasn't downloaded yet
 doesn't open offline.
 
+**Continue editing** puts a draft from Trash or Spam back in **Drafts** before it
+opens. A draft you keep in another folder stays there until you save it. **Move
+to…** lists Drafts when everything you chose is a draft, and drafts can be dragged
+there.
+
 A message is kept on this device while you write it, a second or two after you
 pause and every ten seconds while you type on. If the app or the computer stops
 without warning, the message waits in **Drafts** at the next start, with its
@@ -1545,6 +1573,19 @@ sends each of its messages. They join the new message once they're fetched,
 from this device or from the server, and a copy of mail sent from here leaves
 out who it was blind copied to. A forward waits for its files, these and the
 original's attachments, before it can be sent.
+
+**Save as .eml…**, in a message's **More** menu, saves the message you're
+reading as a file, as it arrived: an encrypted message stays encrypted, and a
+copy of mail sent from here keeps who it was blind copied to. On the desktop
+the list's **More** menu and right-click menu have it too. For more than one
+message it asks for a folder and saves a file for each, all the messages of a
+conversation included, while you go on. A notice says that it's saving, and
+**Cancel** there stops it and keeps the files saved so far. The files are named
+by their subjects, and one that would have the name of another gets a number. At
+the end a notice says how many were saved, how many it couldn't get from their
+server, and the names of the first three of those. Drafts and messages that wait
+to be sent don't save as files. On a Mac, **Save as .eml…** is in the menu bar's
+**File** menu.
 
 A message that carries another message inside it, forwarded inline or as an
 attachment, or returned by a bounce, shows that message below its own text,

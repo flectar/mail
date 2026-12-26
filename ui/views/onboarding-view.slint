@@ -651,6 +651,7 @@ export component OnboardingView inherits Rectangle {
                         y: 8px;
                         width: parent.width - 20px;
                         text: root.status;
+                        live: polite;
                         text-color: root.account-setup-in-progress ? root.body-text : AppTheme.destructive-text;
                         font-size: TypeScale.caption;
                     }
