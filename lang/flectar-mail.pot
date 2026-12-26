@@ -921,6 +921,12 @@ msgid "Details"
 msgstr ""
 
 #: ui/app.slint
+#: ui/components/email-composer.slint
+#: ui/views/mail-reading-pane.slint
+msgid "Quoted text"
+msgstr ""
+
+#: ui/app.slint
 msgid "No conversation history"
 msgstr ""
 
@@ -7543,10 +7549,6 @@ msgstr ""
 
 #: ui/components/email-composer.slint
 msgid "No dictionaries installed"
-msgstr ""
-
-#: ui/components/email-composer.slint
-msgid "Quoted text"
 msgstr ""
 
 #: ui/components/email-composer.slint

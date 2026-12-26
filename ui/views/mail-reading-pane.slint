@@ -3169,6 +3169,53 @@ export component MailReadingPane inherits FocusScope {
                                                     key-released(event) => { reject }
                                                 }
 
+                                                // The body draws this button, so that it moves and
+                                                // scales with the message. Here it gets its name, its
+                                                // state, the keyboard and room for a finger.
+                                                quote-button := FocusVisibleScope {
+                                                    private property <length> room: root.compact ? LayoutMetrics.touch-target : LayoutMetrics.desktop-icon-button-size;
+                                                    visible: EmailReader.quote.shown && root.has_selected && !root.alternate-body-active;
+                                                    enabled: self.visible;
+                                                    width: max(self.room, EmailReader.quote.width * 1px);
+                                                    height: max(self.room, EmailReader.quote.height * 1px);
+                                                    x: (EmailReader.quote.x + EmailReader.quote.width / 2) * 1px - self.width / 2;
+                                                    y: (EmailReader.quote.y + EmailReader.quote.height / 2) * 1px - self.height / 2 + root.banner-offset;
+                                                    focus-on-click: false;
+                                                    focus-on-tab-navigation: true;
+                                                    accessible-role: button;
+                                                    accessible-label: @tr("Quoted text");
+                                                    accessible-expandable: true;
+                                                    accessible-expanded: EmailReader.quote.open;
+                                                    accessible-action-default => { self.toggle(); }
+                                                    accessible-action-expand => { if !EmailReader.quote.open { self.toggle(); } }
+
+                                                    function toggle() { EmailReader.toggle-section(EmailReader.quote.section); }
+
+                                                    key-pressed(event) => {
+                                                        if event.text == Key.Return || event.text == Key.Space {
+                                                            self.toggle();
+                                                            return accept;
+                                                        }
+                                                        reject
+                                                    }
+
+                                                    TouchArea {
+                                                        enabled: quote-button.enabled;
+                                                        mouse-cursor: pointer;
+                                                        clicked => { quote-button.toggle(); }
+                                                    }
+
+                                                    Rectangle {
+                                                        visible: quote-button.focus-visible;
+                                                        width: EmailReader.quote.width * 1px + 8px;
+                                                        height: EmailReader.quote.height * 1px + 8px;
+                                                        border-radius: self.height / 2;
+                                                        border-width: 2px;
+                                                        border-color: root.accent;
+                                                        accessible-role: none;
+                                                    }
+                                                }
+
                                                 if EmailReader.caret-mode && EmailReader.selection-end.valid && !root.has_selection && !root.text_mode && !root.source_mode : Rectangle {
                                                     x: EmailReader.selection-end.x * 1px;
                                                     y: EmailReader.selection-end.y * 1px + root.banner-offset;

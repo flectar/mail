@@ -2295,7 +2295,7 @@ static SANITIZER: Lazy<ammonia::Builder<'static>> = Lazy::new(mail_sanitizer);
 
 /// A `<body>`'s attributes, which are cleaned as a `<div>`'s, with its text
 /// colour, background and margins kept as well, which browsers render.
-static BODY_SANITIZER: Lazy<ammonia::Builder<'static>> = Lazy::new(|| {
+pub(crate) static BODY_SANITIZER: Lazy<ammonia::Builder<'static>> = Lazy::new(|| {
     let mut b = mail_sanitizer();
     b.add_tag_attributes(
         "div",
@@ -6108,6 +6108,29 @@ fn strip_label(text: &str) -> Option<&str> {
     (end > 0 && !rest.starts_with("//")).then_some(rest)
 }
 
+/// The HTML a message has of its own: not empty, and not its text in a `<pre>`,
+/// which is how the Gmail sync stores a message that has only text, so that it
+/// shows as plain-text mail from other accounts does.
+pub fn own_html<'a>(html: Option<&'a str>, text: Option<&str>) -> Option<&'a str> {
+    html.filter(|value| !value.trim().is_empty())
+        .filter(|value| !text.is_some_and(|text| is_text_in_pre(value, text)))
+}
+
+/// Whether `html` is `text` in a bare `<pre>`, escaped as the Gmail sync
+/// escapes it.
+fn is_text_in_pre(html: &str, text: &str) -> bool {
+    html.strip_prefix("<pre>")
+        .and_then(|html| html.strip_suffix("</pre>"))
+        .is_some_and(|inner| {
+            inner.len() >= text.len()
+                && inner
+                    == text
+                        .replace('&', "&amp;")
+                        .replace('<', "&lt;")
+                        .replace('>', "&gt;")
+        })
+}
+
 /// The words reply and forward prefixes are made of, in lower case. Re, Fwd
 /// and Fw come first, then the ones mail apps write in other languages.
 const PREFIX_WORDS: [&str; 29] = [
@@ -6141,6 +6164,58 @@ const PREFIX_WORDS: [&str; 29] = [
     "回覆",       // Chinese reply, in traditional characters
     "轉寄",       // Chinese forward, in traditional characters
 ];
+
+/// Those of [`PREFIX_WORDS`] that a forward's subject starts with. "vs" is a
+/// reply in Finnish too. The last six are no prefixes there: they only keep a
+/// message whole ([`crate::repeated_text`]), which does no harm in doubt.
+const FORWARD_WORDS: [&str; 21] = [
+    "fwd",
+    "fw",
+    "wg",
+    "vs",
+    "vb",
+    "videresend",
+    "vl",
+    "rv",
+    "tr",
+    "enc",
+    "pd",
+    "redir.",
+    "ilt",
+    "转发",
+    "轉寄",
+    "doorst",
+    "πρθ",
+    "továbbítás",
+    "trs",
+    "הועבר",
+    "إعادة توجيه",
+];
+
+/// Whether a subject says that its message forwards another: the first
+/// prefix after any tags is a forward's, as in "[team] Fwd: Re: Lunch", or
+/// it ends with "(fwd)".
+pub(crate) fn is_forward_subject(subject: &str) -> bool {
+    let mut subject = subject.trim();
+    if strip_suffix_ignore_case(subject, "(fwd)").is_some()
+        || strip_prefix_ignore_case(subject, "[fwd:").is_some()
+    {
+        return true;
+    }
+    while let Some(rest) = strip_tag(subject) {
+        subject = rest;
+    }
+    let prefixed = |rest: &str| {
+        let rest = rest.trim_start();
+        strip_tag(rest).unwrap_or(rest).starts_with(PREFIX_COLONS)
+    };
+    subject
+        .strip_prefix('I')
+        .is_some_and(|rest| rest.starts_with(PREFIX_COLONS))
+        || FORWARD_WORDS
+            .into_iter()
+            .any(|word| strip_word(subject, word).is_some_and(prefixed))
+}
 
 /// The Italian reply and forward prefixes. Being a single letter, each
 /// counts only as mail apps write it, in upper case with the colon right
@@ -6533,6 +6608,36 @@ mod tests {
         );
         assert_eq!(subject_without_markers("[Announce]"), "[Announce]");
         assert_eq!(subject_without_markers("Re:"), "");
+    }
+
+    #[test]
+    fn a_forward_is_known_by_the_first_prefix_of_its_subject() {
+        for subject in [
+            "Fwd: Lunch",
+            "FW: Lunch",
+            "[team] fwd: Re: Lunch",
+            "WG: Mittag",
+            "TR : Déjeuner",
+            "I: Pranzo",
+            "İLT: Öğle",
+            "转发：午饭",
+            "Doorst: Lunch",
+            "ΠΡΘ: Lunch",
+            "[Fwd: Lunch]",
+            "Lunch (fwd)",
+        ] {
+            assert!(super::is_forward_subject(subject), "{subject}");
+        }
+        for subject in [
+            "Lunch",
+            "Re: Fwd: Lunch",
+            "Forward: march",
+            "I think: yes",
+            "Trip: x",
+            "",
+        ] {
+            assert!(!super::is_forward_subject(subject), "{subject}");
+        }
     }
 
     #[test]

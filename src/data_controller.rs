@@ -1706,12 +1706,14 @@ pub(super) fn register_data_management_callbacks(
                         state.using_core = true;
                         if let Some(core) = &state.core {
                             core.forget_orders();
+                            core.repeated_ends.forget_messages();
                         }
                         state.list_order = state.list_order_for_view();
                     }
                     crate::translation::forget_messages();
                     crate::plain_text_view::forget_messages();
                     crate::read_receipts::forget_messages();
+                    crate::renderer::forget_opened_quotes();
                     refresh_connected_accounts(&app, &data_reset_state);
                     let _ = render_current(&app, &data_reset_state, &data_reset_runtime);
                     {
