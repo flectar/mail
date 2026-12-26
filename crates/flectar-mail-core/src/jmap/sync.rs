@@ -5796,7 +5796,8 @@ pub(super) fn map_submission_error(error: jmap_client::Error) -> CoreError {
     };
     if uncertain {
         CoreError::SendUncertain(format!(
-            "the server may have accepted the message, but confirmation was lost ({error}); check Sent before retrying"
+            "the server may have accepted the message, but confirmation was lost ({}); check Sent before retrying",
+            client::shown(&error)
         ))
     } else {
         client::map_error(error)
@@ -6293,6 +6294,19 @@ mod tests {
             map_submission_error(jmap_client::Error::Server("rejected".into())),
             CoreError::Jmap(_)
         ));
+        // A refusal with a reason leaves it open when the server failed.
+        let refused = |status| {
+            use jmap_client::core::error::{ProblemDetails, ProblemType};
+            let kind = ProblemType::Other("about:blank".into());
+            let detail = Some("The queue is broken".into());
+            map_submission_error(
+                ProblemDetails::new(kind, Some(status), None, detail, None, None).into(),
+            )
+        };
+        let error = refused(500);
+        assert!(matches!(error, CoreError::SendUncertain(_)), "{error:?}");
+        assert!(error.to_string().contains("The queue is broken"));
+        assert!(matches!(refused(400), CoreError::Jmap(_)));
     }
 
     /// Nothing went out when no connection came about. One that ends without
