@@ -318,7 +318,7 @@ pub(super) fn paint(app: &AppWindow, state: &mut InboxState) -> bool {
 }
 
 /// A conversation that loads again brings only its selected message's body,
-/// so messages still open keep the bodies they had.
+/// so messages still open keep the bodies and the reply addresses they had.
 pub(super) fn keep_bodies(
     kept: &KeptMessages,
     previous: &[MailMessage],
@@ -335,6 +335,8 @@ pub(super) fn keep_bodies(
             message.html = before.html.clone();
             message.html_part = before.html_part;
             message.text = before.text.clone();
+            message.reply_to_line = before.reply_to_line.clone();
+            message.reply_list = before.reply_list.clone();
             message.body_pending = false;
         }
     }

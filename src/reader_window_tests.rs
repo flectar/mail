@@ -1946,3 +1946,37 @@ fn archive_takes_the_mail_of_the_folder_a_list_shows() {
     assert!(limits(&row).no_archive && limits(&row).archives_nothing);
     reader_window::close_all();
 }
+
+/// The reader offers Reply to list for the address in To that the original
+/// kept on this device names, and the reply goes there alone.
+#[test]
+fn reply_to_list_answers_older_mail_from_its_kept_original() {
+    let inbox = inbox();
+    let original = inbox._dir.path().join("kept.eml");
+    std::fs::write(
+        &original,
+        "From: Ana <ana@example.org>\r\n\
+         To: Users@lists.example\r\n\
+         List-Post: <mailto:users@lists.example>\r\n\
+         Subject: Invoice\r\n\
+         \r\n\
+         Hello list.\r\n",
+    )
+    .unwrap();
+    let original = original.to_string_lossy().into_owned();
+    let list = "Users@lists.example";
+    let open = |id, from, to| open_message(&inbox, id, from, to, None, Some(original.clone()));
+    let listed = open(3, "ana@example.org", list);
+    assert_eq!(listed.reply_list.as_deref(), Some(list));
+    let source = inbox
+        .runtime
+        .block_on(inbox.core.load_compose_source(&listed, Some(3)))
+        .unwrap();
+    assert_eq!(source.reply_list.as_deref(), Some(list));
+
+    // A message that isn't to the list, and one's own to it, which Reply
+    // follows up with the list.
+    let own = "fixture@example.test";
+    assert_eq!(open(4, "ana@example.org", own).reply_list, None);
+    assert_eq!(open(5, own, list).reply_list, None);
+}

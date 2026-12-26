@@ -886,6 +886,7 @@ fn connect(windows: &Rc<Windows>, app: &AppWindow, reader: &Rc<WindowReader>) {
         });
     let email = host.email();
     email.on_mailbox_text(|name, address| mailbox_text(&name, &address).into());
+    email.on_email_within(|address, room| email_within(&address, room).into());
     email.on_ensure_body(move |message_id| ensure_body(id, message_id));
     email.on_retry_images(move || show_again(id));
     email.on_retry_body(move |message_id| {

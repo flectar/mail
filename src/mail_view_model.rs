@@ -160,6 +160,7 @@ pub(super) fn carry_selected_detail(
     summary.cc_people = std::mem::take(&mut selected_detail.cc_people);
     summary.reply_to_people = std::mem::take(&mut selected_detail.reply_to_people);
     summary.reply_to_line = selected_detail.reply_to_line.take();
+    summary.reply_list = selected_detail.reply_list.take();
     summary.attachments = std::mem::take(&mut selected_detail.attachments);
     summary.body_pending = false;
 }
@@ -3104,6 +3105,7 @@ mod tests {
             remote_image_sender: None,
             can_unsubscribe: false,
             can_block: false,
+            reply_list: None,
             in_shared_mailbox: false,
             sender_blocked: false,
             invitation: None,
@@ -3330,11 +3332,16 @@ mod tests {
         open.body_pending = false;
         open.reply_to_line = Some(line.clone());
         open.reply_to_people = line.addresses.clone();
+        open.reply_list = Some("users@lists.example".into());
         let mut old = vec![open];
         let mut refreshed = vec![message(1)];
         carry_selected_detail(&mut old, &mut refreshed, Some(1));
         assert_eq!(refreshed[0].reply_to_people, line.addresses);
         assert_eq!(refreshed[0].reply_to_line, Some(line));
+        assert_eq!(
+            refreshed[0].reply_list.as_deref(),
+            Some("users@lists.example")
+        );
     }
 
     #[test]
