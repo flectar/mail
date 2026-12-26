@@ -48,8 +48,9 @@ export global AgentAccess {
     in property <bool> local-http;
     // The local endpoint could not start while access is on.
     in property <bool> setup-failed: false;
-    // Whether the platform can show an agent's draft in its own review window.
-    in property <bool> ask-to-send: true;
+    // Whether the platform can open what agents ask the user to check: a draft
+    // to send, or a rule.
+    in property <bool> opens-reviews: true;
     // Whether agents' apps can open the files Flectar Mail does, so agents
     // can attach and save files. Apps on OpenHarmony see only their own.
     in property <bool> shares-files: true;
@@ -80,6 +81,10 @@ export global AgentAccess {
     // Agents may ask to send a draft, which opens for the user to check.
     in-out property <bool> can-send;
     callback set-can-send(bool);
+    // Agents may write rules and changes to rules. Each one opens for the
+    // user to check, and is stored only when they save it.
+    in-out property <bool> can-write-rules;
+    callback set-can-write-rules(bool);
 
     // Connecting an agent's app: the apps there are instructions for, the
     // chosen one's text to paste, where it goes, and whether the app can
