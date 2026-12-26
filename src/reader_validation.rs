@@ -1004,9 +1004,10 @@ fn mailto_links_open_without_losing_the_draft(
     frame();
     assert_eq!(ui.get_to(), "person+list@example.com");
     assert_eq!(mailto_links::unopened(), [second]);
-    gpu_start::presented();
+    // The window closes to the background before that frame, which ends the
+    // start as well.
+    window_controller::prepare_for_tray(app);
     drop(gpu_start);
-    mailto_links::open_pending_soon(app);
     frame();
     assert_eq!(mailto_links::unopened(), [""; 0]);
     assert_eq!(
