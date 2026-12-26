@@ -1501,6 +1501,28 @@ fn logical_copy_spans_and_disjoint_find_highlights_cover_the_same_letters() {
     check(&paint(&mut doc), [255, 150, 50, 255]);
 }
 
+/// A match can end before the vowel sign of its last letter, which is one with
+/// the letter on the screen.
+#[test]
+fn a_match_that_ends_inside_a_cluster_is_marked_whole() {
+    let doc = document(
+        "<p id=a style='margin:0;font:24px/36px sans-serif'>กิน</p>\
+         <p id=b style='margin:0;font:24px/36px sans-serif'>लड़का</p>",
+    );
+    for (id, words, marked) in [("#a", "ก", "กิ"), ("#b", "लड़क", "लड़का")]
+    {
+        let inline = text::inline(&doc, node(&doc, id).id).unwrap();
+        let found: Vec<_> = text::matches(inline, &text_search::Sought::new(words)).collect();
+        assert_eq!(found, [0..words.len()]);
+        let marks = |end| {
+            let rects = blitz_paint::text_selection_rects(&inline.layout, 0, end, false);
+            rects.iter().map(|(_, rect)| rect.width()).sum::<f64>()
+        };
+        assert!(marks(words.len()) > 0.0, "{words}");
+        close(marks(words.len()) as f32, marks(marked.len()) as f32);
+    }
+}
+
 #[test]
 fn rtl_selection_continues_to_the_left_at_a_paragraph_break() {
     let mut doc = document(
