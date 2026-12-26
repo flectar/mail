@@ -2336,6 +2336,16 @@ impl Core {
         }
     }
 
+    /// An error when the account has gone, or is going, since a calendar
+    /// was looked up for it. The calendar store wouldn't refuse it: it
+    /// doesn't know the accounts.
+    async fn still_there(&self, account_id: i64) -> Result<()> {
+        match self.may_run_worker(account_id).await {
+            true => Ok(()),
+            false => Err(CoreError::NotFound("account".into())),
+        }
+    }
+
     /// Let the account's new worker send what the one before it was sending,
     /// or tell that it may have gone out (#1443). Only while no worker runs,
     /// so nothing sends the same message beside it.
@@ -13916,6 +13926,7 @@ impl Core {
             ));
         }
 
+        self.still_there(account_id).await?;
         let mut connection = repo::caldav::ConnectionConfig {
             id: editing.unwrap_or_default(),
             account_id,
@@ -14051,6 +14062,7 @@ impl Core {
             return Err(CoreError::CalDav("no Google calendars found".into()));
         }
 
+        self.still_there(account_id).await?;
         let out = self
             .calendar_db
             .write(move |conn| {
@@ -14279,6 +14291,7 @@ impl Core {
             return Err(CoreError::CalDav("no calendars found".into()));
         }
 
+        self.still_there(account_id).await?;
         let out = self
             .calendar_db
             .write(move |conn| {
@@ -26108,6 +26121,26 @@ mod calendar_connection_tests {
         core.classify_pending(50).await.unwrap();
         let queued = core.db.read(|conn| Ok(db::testutil::queued(conn))).await;
         assert_eq!(queued.unwrap(), kinds.map(|kind| (kind.to_owned(), true)));
+    }
+
+    /// The account's removal begins while its server is looked for.
+    #[tokio::test]
+    async fn no_calendar_is_connected_to_an_account_that_goes_meanwhile() {
+        let (server, dav) = dav_server(&[("/work/", "Work", "me:password")]).await;
+        let temp = tempfile::tempdir().unwrap();
+        let core = start_test_core(&Paths::for_tests(temp.path())).await;
+        let _removing = RemovingAccount::mark(&core.removing_account, 1);
+        let refused = core
+            .connect_caldav(caldav(None, &format!("{server}/work/"), Some("password")))
+            .await;
+        assert!(matches!(refused, Err(CoreError::NotFound(_))));
+        assert!(!dav.requests.lock().unwrap().is_empty(), "it was found");
+        let connections = core
+            .calendar_db
+            .read(|conn| repo::caldav::account_connections(conn, 1))
+            .await
+            .unwrap();
+        assert!(connections.is_empty());
     }
 
     #[tokio::test]
