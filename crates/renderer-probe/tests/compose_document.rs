@@ -12,5 +12,7 @@ mod compose_quote;
 mod email_document;
 #[path = "../../../src/rich_compose.rs"]
 mod rich_compose;
+#[path = "../../../src/text_search.rs"]
+mod text_search;
 #[path = "../../../src/word_diff.rs"]
 mod word_diff;
