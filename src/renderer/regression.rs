@@ -3700,6 +3700,29 @@ fn tall_infographic_images_keep_readable_width_and_paint_seamlessly() {
     }
 }
 
+/// Email nests tables with one large cell each (patches/blitz, 0062).
+#[test]
+fn tables_keep_no_spare_room() {
+    use blitz_dom::node::SpecialElementData;
+
+    let card = "<table><tr><td>One</td></tr></table>";
+    let grid = "<tr><td>1</td><td>2</td><td>3</td></tr>".repeat(5);
+    let r = renderer(&format!(
+        "<table><tr><td>{card}{card}</td></tr></table><table>{grid}</table>"
+    ));
+    let mut sizes = Vec::new();
+    r.email.as_ref().unwrap().document.visit(|_, node| {
+        let data = node.element_data().map(|element| &element.special_data);
+        if let Some(SpecialElementData::TableRoot(table)) = data {
+            assert_eq!(table.cells.capacity(), table.cells.len());
+            assert_eq!(table.rows.capacity(), table.rows.len());
+            assert_eq!(table.columns.capacity(), table.columns.len());
+            sizes.push((table.rows.len(), table.cells.len()));
+        }
+    });
+    assert_eq!(sizes, [(1, 1), (1, 1), (1, 1), (5, 15)]);
+}
+
 #[cfg(feature = "gpu-renderer")]
 fn painted<R: anyrender::ImageRenderer>(
     email: &mut PreparedEmail,

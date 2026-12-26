@@ -1,0 +1,26 @@
+diff --git a/crates/blitz-dom/src/layout/table.rs b/crates/blitz-dom/src/layout/table.rs
+index 61bff297f..afb971a56 100644
+--- a/crates/blitz-dom/src/layout/table.rs
++++ b/crates/blitz-dom/src/layout/table.rs
+@@ -640,7 +640,7 @@ pub(crate) fn build_table_context(
+         row: row_count,
+         mut cells,
+         cell_borders,
+-        rows,
++        mut rows,
+         row_borders,
+         groups,
+         columns: mut column_count,
+@@ -959,6 +959,12 @@ pub(crate) fn build_table_context(
+     let root_node = &mut doc.nodes[table_root_node_id];
+     root_node.children = children;
+ 
++    // A list starts with room for four, and email is made of tables with one
++    // large cell each.
++    cells.shrink_to_fit();
++    rows.shrink_to_fit();
++    columns.shrink_to_fit();
++
+     (
+         TableContext {
+             style,

@@ -1,8 +1,8 @@
 diff --git a/crates/blitz-dom/src/layout/table.rs b/crates/blitz-dom/src/layout/table.rs
-index 2a7eb778c2..97c683a556 100644
+index 38c5eb62a2..a7b9afabc5 100644
 --- a/crates/blitz-dom/src/layout/table.rs
 +++ b/crates/blitz-dom/src/layout/table.rs
-@@ -1891,6 +1891,8 @@ impl taffy::LayoutPartialTree for TableTreeWrapper<'_, '_> {
+@@ -1897,6 +1897,8 @@ impl taffy::LayoutPartialTree for TableTreeWrapper<'_, '_> {
  /// unwrappable text keep their min-content width, so they still widen the
  /// table rather than paint over neighbouring cells. Nested tables qualify
  /// when their own cells do: they relax the same way once given a width.
@@ -11,7 +11,7 @@ index 2a7eb778c2..97c683a556 100644
  fn wraps_text_only(doc: &BaseDocument, node_id: NodeId) -> bool {
      use style::computed_values::text_wrap_mode::T as TextWrapMode;
      use style::values::computed::OverflowWrap;
-@@ -1900,6 +1902,12 @@ fn wraps_text_only(doc: &BaseDocument, node_id: NodeId) -> bool {
+@@ -1906,6 +1908,12 @@ fn wraps_text_only(doc: &BaseDocument, node_id: NodeId) -> bool {
          return true;
      }
      if let Some(element) = node.element_data() {
