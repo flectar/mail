@@ -639,7 +639,7 @@ impl ElementCx<'_, '_> {
             }
             _ => 0..y.count,
         };
-        if x.count as usize * rows.len() > 500 {
+        if x.count as u64 * rows.len() as u64 > 500 {
             return;
         }
 

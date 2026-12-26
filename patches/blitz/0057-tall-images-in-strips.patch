@@ -962,7 +962,7 @@ index deba10c28..1060a09e0 100644
  pub use node::*;
  pub use scrollbar::{ScrollbarColor, ScrollbarRef, ScrollbarWidth};
 diff --git a/crates/blitz-paint/src/render.rs b/crates/blitz-paint/src/render.rs
-index 38e9b5e85..8b8514a29 100644
+index 38e9b5e85..0ab33130c 100644
 --- a/crates/blitz-paint/src/render.rs
 +++ b/crates/blitz-paint/src/render.rs
 @@ -21,8 +21,8 @@ use crate::text::DrawTextContext;
@@ -1004,7 +1004,7 @@ index 38e9b5e85..8b8514a29 100644
              y_extend: peniko::Extend::Pad,
              quality,
              alpha: 1.0,
-@@ -733,6 +738,88 @@ fn to_peniko_image(image: &RasterImageData, quality: peniko::ImageQuality) -> pe
+@@ -733,6 +738,90 @@ fn to_peniko_image(image: &RasterImageData, quality: peniko::ImageQuality) -> pe
      }
  }
  
@@ -1041,7 +1041,9 @@ index 38e9b5e85..8b8514a29 100644
 +    let [_, b, c, d, _, f] = transform.as_coeffs();
 +    let upright = b == 0.0 && c == 0.0 && d != 0.0 && transform.is_finite();
 +    // Edges of a turned image can't be moved to whole pixels. If it is opaque,
-+    // each strip goes on for a pixel and a half under the next one instead.
++    // each strip goes on for a pixel and a half under the next one instead. A
++    // faint line can stay between the strips of a translucent image, and
++    // between two repeats of a turned background, as each ends at its own edge.
 +    let under = if !upright && image.opaque {
 +        1.5 / c.hypot(d)
 +    } else {
@@ -1093,7 +1095,7 @@ index 38e9b5e85..8b8514a29 100644
  /// A context of loaded and hot data to draw the element from
  struct ElementCx<'dom, 'a> {
      context: &'dom BlitzDomPainter<'dom, 'a>,
-@@ -757,6 +844,30 @@ fn convert_rect(rect: &parley::BoundingBox) -> kurbo::Rect {
+@@ -757,6 +846,30 @@ fn convert_rect(rect: &parley::BoundingBox) -> kurbo::Rect {
  }
  
  impl ElementCx<'_, '_> {
@@ -1124,7 +1126,7 @@ index 38e9b5e85..8b8514a29 100644
      /// Paint overlay scrollbar thumbs for scroll containers: `overflow:
      /// scroll`, or `auto` when the content overflows (never `hidden`/`clip`,
      /// which scroll only programmatically). Thumbs appear on scroll and fade
-@@ -899,30 +1010,7 @@ impl ElementCx<'_, '_> {
+@@ -899,30 +1012,7 @@ impl ElementCx<'_, '_> {
                  self.transform * Affine::translate((pos.x * self.scale, pos.y * self.scale));
  
              // Render text
@@ -1156,7 +1158,7 @@ index 38e9b5e85..8b8514a29 100644
              let mut cached = self
                  .context
                  .paint_cache
-@@ -1496,7 +1584,19 @@ impl ElementCx<'_, '_> {
+@@ -1496,7 +1586,19 @@ impl ElementCx<'_, '_> {
                  x_offset.px(),
                  y_offset.px(),
                  |scene| {
@@ -1178,7 +1180,7 @@ index 38e9b5e85..8b8514a29 100644
              );
          }
 diff --git a/crates/blitz-paint/src/render/background.rs b/crates/blitz-paint/src/render/background.rs
-index 17fa3e1c2..531f4ab4a 100644
+index 17fa3e1c2..7b6658aac 100644
 --- a/crates/blitz-paint/src/render/background.rs
 +++ b/crates/blitz-paint/src/render/background.rs
 @@ -1,4 +1,4 @@
@@ -1273,7 +1275,7 @@ index 17fa3e1c2..531f4ab4a 100644
 +            }
 +            _ => 0..y.count,
 +        };
-+        if x.count as usize * rows.len() > 500 {
++        if x.count as u64 * rows.len() as u64 > 500 {
 +            return;
 +        }
  

@@ -771,7 +771,9 @@ fn paint_image_strips(
     let [_, b, c, d, _, f] = transform.as_coeffs();
     let upright = b == 0.0 && c == 0.0 && d != 0.0 && transform.is_finite();
     // Edges of a turned image can't be moved to whole pixels. If it is opaque,
-    // each strip goes on for a pixel and a half under the next one instead.
+    // each strip goes on for a pixel and a half under the next one instead. A
+    // faint line can stay between the strips of a translucent image, and
+    // between two repeats of a turned background, as each ends at its own edge.
     let under = if !upright && image.opaque {
         1.5 / c.hypot(d)
     } else {
