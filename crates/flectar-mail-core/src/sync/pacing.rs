@@ -13,19 +13,20 @@
 //! a day, and asking again during one can make it longer. Every wait varies a
 //! little, so accounts that failed together don't come back together.
 
+use crate::connectivity::Returned;
 use crate::error::{CoreError, LimitKind};
 use crate::models::{AccountSettings, CheckInterval, now_ms};
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 use std::time::Duration;
-use tokio::sync::{OwnedSemaphorePermit, Semaphore};
+use tokio::sync::{OwnedSemaphorePermit, Semaphore, watch};
 use tokio::time::Instant;
 
 /// The first wait after a failure that isn't the server asking to wait.
 const FAILURE_FIRST: Duration = Duration::from_secs(1);
 /// The longest wait after such failures.
-const FAILURE_MOST: Duration = Duration::from_secs(5 * 60);
+pub(crate) const FAILURE_MOST: Duration = Duration::from_secs(5 * 60);
 /// How soon after a failed try something that wants the server, such as a
 /// queued change or a check someone asks for, may have the next one.
 pub(crate) const SOONEST: Duration = Duration::from_secs(5);
@@ -190,6 +191,14 @@ impl Retry {
         due
     }
 
+    /// The device slept for `missed`, which counts as waited.
+    pub fn count_sleep(&mut self, missed: Duration) {
+        if let Some(last) = &mut self.last {
+            last.at = earlier(last.at, missed);
+            last.due = earlier(last.due, missed);
+        }
+    }
+
     /// Something wants the server before the next try, `planned` for then.
     /// Returns when to try instead, which is now unless the last try failed
     /// a moment ago.
@@ -200,6 +209,12 @@ impl Retry {
             None => now,
         }
     }
+}
+
+/// `at`, moved forward by `missed`, the time a device slept that its timers
+/// don't count.
+pub(crate) fn earlier(at: Instant, missed: Duration) -> Instant {
+    at.checked_sub(missed).unwrap_or_else(Instant::now)
 }
 
 /// `first`, doubled `times` times, at most `most`.
@@ -283,6 +298,8 @@ pub(crate) struct Pause {
     pub named: bool,
     /// Who asked to wait, and what they said.
     pub reason: String,
+    /// How long the device had slept when `until` was worked out.
+    slept: Duration,
 }
 
 impl Pause {
@@ -293,6 +310,18 @@ impl Pause {
             until_ms: now_ms().saturating_add(millis),
             named: wait.named,
             reason,
+            slept: crate::net::slept(),
+        }
+    }
+
+    /// The time the device slept since counts as waited, which the timers
+    /// miss.
+    fn count_sleep(&mut self) {
+        let slept = crate::net::slept();
+        let missed = slept.saturating_sub(self.slept);
+        if !missed.is_zero() {
+            self.until = earlier(self.until, missed);
+            self.slept = slept;
         }
     }
 }
@@ -306,6 +335,16 @@ pub struct Pace {
     starts: Mutex<Option<(Instant, usize)>>,
     /// How many accounts download message bodies ahead right now.
     body_downloads: Arc<AtomicUsize>,
+    /// Counts the times each account was woken because the network came
+    /// back, for its workers that hold a connection. Kept when the account is
+    /// forgotten, as those that run go on listening.
+    returns: Mutex<HashMap<i64, watch::Sender<u64>>>,
+    /// Counts the times someone asked for a check of each account, for its
+    /// push connection.
+    asks: Mutex<HashMap<i64, watch::Sender<u64>>>,
+    /// Counts the times the network came back, for what connects only when
+    /// asked or has no account.
+    network_returns: watch::Sender<u64>,
 }
 
 /// An account downloads message bodies ahead while this is held.
@@ -345,6 +384,53 @@ impl Pace {
     /// The account was removed, or now uses another server.
     pub(crate) fn forget(&self, account_id: i64) {
         lock(&self.accounts).remove(&account_id);
+    }
+
+    /// Tells each time from now on that the network came back for the
+    /// account.
+    pub(crate) fn returned(&self, account_id: i64) -> Returned {
+        Returned(
+            lock(&self.returns)
+                .entry(account_id)
+                .or_default()
+                .subscribe(),
+        )
+    }
+
+    /// Tells each time from now on that someone asked for a check of the
+    /// account.
+    pub(crate) fn asked(&self, account_id: i64) -> Returned {
+        Returned(lock(&self.asks).entry(account_id).or_default().subscribe())
+    }
+
+    /// Someone asked for a check of the account, or a phone checks for mail
+    /// in the background, where no push connection opens before the app is in
+    /// front.
+    pub(crate) fn note_asked(&self, account_id: i64) {
+        lock(&self.asks)
+            .entry(account_id)
+            .or_default()
+            .send_modify(|count| *count += 1);
+    }
+
+    /// Tells each time from now on that the network came back, before any
+    /// account has its turn.
+    pub(crate) fn network_returned(&self) -> Returned {
+        Returned(self.network_returns.subscribe())
+    }
+
+    /// The network came back.
+    pub(crate) fn note_network_return(&self) {
+        self.network_returns.send_modify(|count| *count += 1);
+    }
+
+    /// The network came back, and it is the account's turn to check its
+    /// connections.
+    pub(crate) fn note_return(&self, account_id: i64) {
+        lock(&self.returns)
+            .entry(account_id)
+            .or_default()
+            .send_modify(|count| *count += 1);
     }
 
     /// The account's worker starts: it waits its turn before it first
@@ -425,6 +511,9 @@ impl AccountPace {
 
     pub(crate) fn limited_with(&self, error: &CoreError, random: f64) -> Pause {
         let mut state = lock(&self.state);
+        if let Some(pause) = &mut state.pause {
+            pause.count_sleep();
+        }
         let mut pause = Pause::after(state.limits.after_with(error, random), error.to_string());
         if let Some(current) = state
             .pause
@@ -467,12 +556,11 @@ impl AccountPace {
     /// The wait the server asked for, while it lasts.
     pub(crate) fn paused(&self) -> Option<Pause> {
         let mut state = lock(&self.state);
-        if state
-            .pause
-            .as_ref()
-            .is_some_and(|pause| pause.until <= Instant::now())
-        {
-            state.pause = None;
+        if let Some(pause) = &mut state.pause {
+            pause.count_sleep();
+            if pause.until <= Instant::now() {
+                state.pause = None;
+            }
         }
         state.pause.clone()
     }
@@ -521,6 +609,18 @@ impl AccountPace {
     pub(crate) fn is_send_unreached(&self, action: i64) -> bool {
         let state = lock(&self.state);
         state.unsent.contains_key(&action) && !state.wanted_back.contains(&action)
+    }
+
+    /// The messages whose last try reached no server and that may be tried
+    /// again.
+    pub(crate) fn unreached_sends(&self) -> Vec<i64> {
+        let state = lock(&self.state);
+        state
+            .unsent
+            .keys()
+            .filter(|action| !state.wanted_back.contains(action))
+            .copied()
+            .collect()
     }
 
     /// Someone asked for a check: a wait sync chose ends, one the server
