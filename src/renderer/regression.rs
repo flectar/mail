@@ -860,7 +860,7 @@ fn releasing_paint_buffers_keeps_the_painter_and_its_pixels() {
     r.release_paint_buffers();
     assert!(
         r.backend.borrow().cpu_painter.is_some(),
-        "images and glyphs stay cached"
+        "the prepared glyphs stay"
     );
     r.tiles.clear();
     r.region_dirty = true;
