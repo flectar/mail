@@ -558,8 +558,18 @@ pub(crate) fn launch_activation_token() -> Option<String> {
     None
 }
 
-/// The launch token as the environment variable it arrived in, so a process
-/// that replaces this one can still use it.
+/// A later launch was handed to this process with `token`, which from now on
+/// is the one for a process that replaces it.
+#[cfg(desktop)]
+pub(crate) fn launched_again(token: Option<String>) {
+    #[cfg(linux_desktop)]
+    activation::launched_again(token);
+    #[cfg(not(linux_desktop))]
+    let _ = token;
+}
+
+/// The token of the last launch as an environment variable, so a process that
+/// replaces this one can still use it.
 #[cfg(desktop)]
 pub(crate) fn launch_activation_variable() -> Option<(&'static str, String)> {
     #[cfg(linux_desktop)]

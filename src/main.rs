@@ -2591,6 +2591,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
         let app = app.as_weak();
         instance.serve(&runtime, move |activation| {
             let _ = app.upgrade_in_event_loop(move |app| {
+                window_chrome::launched_again(activation.activation_token.clone());
                 window_controller::activate(&app, activation.activation_token);
                 mailto_links::open(&app, "forwarded", activation.links);
             });
