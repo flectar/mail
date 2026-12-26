@@ -9889,7 +9889,14 @@ async fn jmap_events_brought_back_while_they_are_deleted_go_up_anew() {
     calendar_sync(&ctx, &mock, connection).await;
     let id = event_id(&ctx, "Standup").await;
     ctx.calendar_db
-        .write(move |conn| repo::calendar::mark_deleted(conn, id))
+        .write(move |conn| {
+            // An imported event is the user's own.
+            conn.execute(
+                "UPDATE calendar_events SET is_local = 1 WHERE id = ?1",
+                [id],
+            )?;
+            repo::calendar::mark_deleted(conn, id)
+        })
         .await
         .unwrap();
     calendars.lock().unwrap().before_set = Some(|_| {
