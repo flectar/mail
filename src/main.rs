@@ -30,6 +30,7 @@ mod body_prefetch;
 mod browser;
 pub use browser::ExternalUrlOpener;
 mod calendar;
+mod calendar_colors;
 mod calendar_editor;
 mod calendar_editor_times;
 mod calendar_form;
@@ -8223,6 +8224,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
     folder_visibility::install(&app, &state, &runtime);
     address_books::install(&app, &state, &runtime);
     calendars::install(&app, &state, &runtime);
+    calendar_colors::install(&app, &state, &runtime);
     translation::install(&app, &state, &runtime);
     plain_text_view::install(&app, &state, &runtime);
     ai_features::install(&app, &state, &runtime);

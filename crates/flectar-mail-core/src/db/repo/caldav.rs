@@ -406,11 +406,10 @@ pub fn upsert_calendar_with_initial_enabled(
 ) -> Result<i64> {
     conn.execute(
         "INSERT INTO calendars
-            (account_id, connection_id, url, display_name, color, read_only, enabled)
-         VALUES (?1,?2,?3,?4,?5,?6,?7)
+            (account_id, connection_id, url, display_name, read_only, enabled)
+         VALUES (?1,?2,?3,?4,?5,?6)
          ON CONFLICT(account_id, url) DO UPDATE SET
             display_name = excluded.display_name,
-            color = COALESCE(calendars.color, excluded.color),
             read_only = excluded.read_only
          WHERE calendars.connection_id = excluded.connection_id",
         params![
@@ -418,17 +417,17 @@ pub fn upsert_calendar_with_initial_enabled(
             connection.id,
             url,
             display_name,
-            color,
             read_only as i64,
             enabled as i64
         ],
     )?;
-    conn.query_row(
+    let id = conn.query_row(
         "SELECT id FROM calendars WHERE connection_id = ?1 AND url = ?2",
         params![connection.id, url],
         |r| r.get(0),
-    )
-    .map_err(Into::into)
+    )?;
+    take_server_color(conn, id, color)?;
+    Ok(id)
 }
 
 /// Keep what the server says of a calendar's rights now (see
@@ -452,7 +451,8 @@ pub fn set_calendar_rights(
 }
 
 /// Take up what `connection`'s server lists now: the calendars it didn't
-/// have, and the names the others have there. What the user chose for those
+/// have, and the names and colors the others have there (see
+/// [`take_server_color`]). What the user chose for those
 /// stays, and so do calendars the list doesn't have. One that another
 /// connection of the account syncs stays with that one. Nothing is stored
 /// for a connection that was changed or removed meanwhile. Whether that
@@ -489,6 +489,7 @@ pub fn take_up_listed(
                 )?;
                 changed = true;
             }
+            changed |= take_server_color(conn, calendar.id, found.color.as_deref())?;
             continue;
         }
         let id = upsert_calendar(
@@ -921,11 +922,51 @@ pub fn set_calendar_enabled(conn: &Connection, calendar_id: i64, enabled: bool) 
     Ok(())
 }
 
-pub fn set_calendar_color(conn: &Connection, calendar_id: i64, color: Option<&str>) -> Result<()> {
+/// Give a calendar a color. `here_alone` says that the user chose it and the
+/// calendar's server doesn't have it.
+pub fn set_calendar_color(
+    conn: &Connection,
+    calendar_id: i64,
+    color: &str,
+    here_alone: bool,
+) -> Result<()> {
     conn.execute(
-        "UPDATE calendars SET color = ?2 WHERE id = ?1",
+        "UPDATE calendars SET color = ?2, color_here = ?3 WHERE id = ?1",
+        params![calendar_id, color, here_alone],
+    )?;
+    Ok(())
+}
+
+/// Take over the color a calendar has on its server, unless the user chose
+/// one that this device alone has. A server that names none leaves the
+/// calendar as it is. Whether that changed anything.
+pub fn take_server_color(conn: &Connection, calendar_id: i64, color: Option<&str>) -> Result<bool> {
+    let Some(color) = color.and_then(super::jmap_calendars::color) else {
+        return Ok(false);
+    };
+    let changed = conn.execute(
+        "UPDATE calendars SET color = ?2 WHERE id = ?1 AND color_here = 0 AND color IS NOT ?2",
         params![calendar_id, color],
     )?;
+    Ok(changed > 0)
+}
+
+/// Give each calendar without a color one that no calendar of any account
+/// has yet. The color its server may name later replaces it.
+pub fn color_the_rest(conn: &Connection) -> Result<()> {
+    let mut taken = Vec::new();
+    let mut without = Vec::new();
+    for calendar in list_calendars(conn, None)? {
+        match calendar.color {
+            Some(color) => taken.push(color),
+            None => without.push(calendar.id),
+        }
+    }
+    for id in without {
+        let color = crate::calendar_colors::unused(&taken);
+        set_calendar_color(conn, id, color, false)?;
+        taken.push(color.to_owned());
+    }
     Ok(())
 }
 
@@ -1154,21 +1195,23 @@ pub(crate) mod tests {
             (cfg.id, CalendarConnectionKind::Generic)
         );
 
-        // User-set color survives re-discovery.
-        set_calendar_color(&c, a, Some("#dc2626")).unwrap();
-        upsert_calendar(
-            &c,
-            &cfg,
-            "https://dav.example.com/cal/a/",
-            Some("A3"),
-            Some("#123456"),
-            false,
-        )
-        .unwrap();
-        assert_eq!(
-            get_calendar(&c, a).unwrap().unwrap().color.as_deref(),
-            Some("#dc2626")
-        );
+        // Its color is the server's, unless this device alone has it.
+        for (here_alone, color) in [(false, "#123456"), (true, "#dc2626")] {
+            set_calendar_color(&c, a, "#dc2626", here_alone).unwrap();
+            upsert_calendar(
+                &c,
+                &cfg,
+                "https://dav.example.com/cal/a/",
+                Some("A3"),
+                Some("#123456FF"),
+                false,
+            )
+            .unwrap();
+            assert_eq!(
+                get_calendar(&c, a).unwrap().unwrap().color.as_deref(),
+                Some(color)
+            );
+        }
 
         set_default_calendar(&c, 1, b).unwrap();
         assert_eq!(default_calendar(&c, 1).unwrap().unwrap().id, b);
@@ -1208,6 +1251,32 @@ pub(crate) mod tests {
         remove_connection(&c, cfg.id).unwrap();
         assert!(list_connections(&c).unwrap().is_empty());
         assert!(list_calendars(&c, Some(1)).unwrap().is_empty());
+    }
+
+    #[test]
+    fn calendars_without_a_color_get_one_no_account_has() {
+        use crate::calendar_colors::PALETTE;
+        let c = testutil::calendar_conn();
+        let mine = add_connection(&c, 1, CalendarConnectionKind::Generic);
+        let theirs = add_connection(&c, 2, CalendarConnectionKind::Exchange);
+        let add = |connection, url: &str, color| {
+            upsert_calendar(&c, connection, url, Some(url), color, false).unwrap()
+        };
+        let a = add(&mine, "a", None);
+        let b = add(&mine, "b", None);
+        let colored = add(&theirs, "c", Some(PALETTE[0]));
+        let d = add(&theirs, "d", None);
+        color_the_rest(&c).unwrap();
+        let color = |id| get_calendar(&c, id).unwrap().unwrap().color.unwrap();
+        assert_eq!(
+            [a, b, colored, d].map(color),
+            [PALETTE[1], PALETTE[2], PALETTE[0], PALETTE[3]]
+        );
+        // They keep it, but for the color the server names later.
+        color_the_rest(&c).unwrap();
+        assert_eq!(color(a), PALETTE[1]);
+        add(&mine, "a", Some("#123456"));
+        assert_eq!(color(a), "#123456");
     }
 
     #[test]

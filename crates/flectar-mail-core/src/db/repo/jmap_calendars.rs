@@ -258,6 +258,7 @@ pub fn stand_by(
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Carried {
     pub name: String,
+    /// The color this device alone had. Any other was the CalDAV server's.
     pub color: Option<String>,
     pub shows: bool,
     pub default: bool,
@@ -267,18 +268,25 @@ pub struct Carried {
 /// account's JMAP server leaves, until its calendars first arrive (see
 /// [`put_calendars`]). Calendars without a name can't be told apart.
 pub fn carry(conn: &Connection, account_id: i64, calendars: &[Calendar]) -> Result<()> {
-    let carried: Vec<Carried> = calendars
-        .iter()
-        .filter_map(|calendar| {
-            let name = calendar.display_name.as_deref()?.trim();
-            (!name.is_empty()).then(|| Carried {
-                name: name.to_owned(),
-                color: calendar.color.clone(),
-                shows: calendar.enabled,
-                default: calendar.is_default,
-            })
-        })
-        .collect();
+    let mut carried = Vec::new();
+    for calendar in calendars {
+        let name = calendar.display_name.as_deref().unwrap_or_default().trim();
+        if name.is_empty() {
+            continue;
+        }
+        carried.push(Carried {
+            name: name.to_owned(),
+            color: conn
+                .query_row(
+                    "SELECT color FROM calendars WHERE id = ?1 AND color_here = 1",
+                    [calendar.id],
+                    |row| row.get(0),
+                )
+                .optional()?,
+            shows: calendar.enabled,
+            default: calendar.is_default,
+        });
+    }
     conn.execute(
         "UPDATE jmap_calendar_offers SET carried = ?2 WHERE account_id = ?1",
         params![account_id, serde_json::to_string(&carried)?],
@@ -340,8 +348,8 @@ fn apply_carried(conn: &Connection, connection: &JmapConnection) -> Result<bool>
         else {
             continue;
         };
-        if chosen.color.is_some() && chosen.color != calendar.color {
-            caldav::set_calendar_color(conn, calendar.id, chosen.color.as_deref())?;
+        if let Some(color) = &chosen.color {
+            caldav::set_calendar_color(conn, calendar.id, color, true)?;
             changed = true;
         }
         if chosen.shows != calendar.enabled {
@@ -631,7 +639,9 @@ pub fn put_calendars(
                 &config,
                 id,
                 name,
-                rgb.as_deref(),
+                // One that has a color takes the server's below.
+                rgb.as_deref()
+                    .filter(|_| local.is_none_or(|local| local.color.is_none())),
                 read_only,
                 shows,
             )?;
@@ -657,12 +667,8 @@ pub fn put_calendars(
         let colored = before
             .get(id)
             .map(|before| before["color"].as_str().and_then(color));
-        if let Some(rgb) = &rgb
-            && colored.is_some_and(|colored| colored.as_ref() != Some(rgb))
-            && local.color.as_ref() != Some(rgb)
-        {
-            caldav::set_calendar_color(conn, local.id, Some(rgb.as_str()))?;
-            put.changed = true;
+        if colored.is_some_and(|colored| colored != rgb) {
+            put.changed |= caldav::take_server_color(conn, local.id, rgb.as_deref())?;
         }
         if order_of(before.get(id)) != order_of(Some(calendar)) {
             reordered.insert(id.clone());
@@ -880,13 +886,15 @@ pub fn managed(
 /// Takes the color or the default the user chose for a calendar of the
 /// account's server on this device too, while the calendar syncs here,
 /// once the server took it: `listed` has the calendars as the server
-/// answered after the change. A server may keep its default, and says
-/// nothing then (draft section 4.3). Whether anything changed here.
+/// answered after the change. A color that the server `refused` stays on
+/// this device alone. A server may keep its default, and says nothing then
+/// (draft section 4.3). Whether it was taken here.
 pub fn chosen_here(
     conn: &Connection,
     account_id: i64,
     change: &CalendarChange,
     listed: &[Value],
+    refused: bool,
 ) -> Result<bool> {
     let (id, chosen_color) = match change {
         CalendarChange::Recolor { id, color } => (id, Some(color)),
@@ -904,12 +912,7 @@ pub fn chosen_here(
     };
     let server = listed.iter().find(|calendar| calendar["id"] == id.as_str());
     match chosen_color {
-        Some(chosen) => {
-            if local.color.as_ref() == Some(chosen) {
-                return Ok(false);
-            }
-            caldav::set_calendar_color(conn, local.id, Some(chosen.as_str()))?;
-        }
+        Some(chosen) => caldav::set_calendar_color(conn, local.id, chosen, refused)?,
         None => {
             if !server.is_some_and(is_default) || local.is_default || local.read_only {
                 return Ok(false);
@@ -1977,14 +1980,15 @@ mod tests {
         // The color the user chose here stays, and so does whether a
         // calendar shows, while the server's stay the same.
         let a = local(&conn, &connection, "a");
-        caldav::set_calendar_color(&conn, a, Some("#112233")).unwrap();
+        caldav::set_calendar_color(&conn, a, "#112233", false).unwrap();
         caldav::set_calendar_enabled(&conn, a, false).unwrap();
         let renamed = json!({"id": "a", "name": "Office", "color": "CornflowerBlue"});
         let put = put_calendars(&conn, &connection, &[renamed], Removed::Destroyed(&[])).unwrap();
         assert!(put.changed && put.arrived.is_empty());
         assert_eq!(listed(&conn)[1], calendar("a", "Office", "#112233", false));
         // The server's color comes back when the user's goes.
-        caldav::set_calendar_color(&conn, a, None).unwrap();
+        conn.execute("UPDATE calendars SET color = NULL WHERE id = ?1", [a])
+            .unwrap();
         assert!(
             put_calendars(&conn, &connection, &[], Removed::Destroyed(&[]))
                 .unwrap()
@@ -1992,11 +1996,16 @@ mod tests {
         );
         assert_eq!(listed(&conn)[1], calendar("a", "Office", "#6495ed", false));
         // A color the user chose on another device follows.
-        caldav::set_calendar_color(&conn, a, Some("#112233")).unwrap();
+        caldav::set_calendar_color(&conn, a, "#112233", false).unwrap();
         let recolored = json!({"id": "a", "name": "Office", "color": "Red"});
         let put = put_calendars(&conn, &connection, &[recolored], Removed::Destroyed(&[])).unwrap();
         assert!(put.changed && put.arrived.is_empty());
         assert_eq!(listed(&conn)[1], calendar("a", "Office", "#ff0000", false));
+        // But for one the server refused, which this device alone has.
+        caldav::set_calendar_color(&conn, a, "#112233", true).unwrap();
+        let recolored = json!({"id": "a", "name": "Office", "color": "Blue"});
+        put_calendars(&conn, &connection, &[recolored], Removed::Destroyed(&[])).unwrap();
+        assert_eq!(listed(&conn)[1], calendar("a", "Office", "#112233", false));
         // Shown on the server from another device, it shows here too.
         let visible = json!({"id": "b", "name": "Hidden", "color": "#ABC", "isVisible": true});
         put_calendars(&conn, &connection, &[visible], Removed::Destroyed(&[])).unwrap();

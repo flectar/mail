@@ -657,6 +657,31 @@ async fn sign_in(
     }
 }
 
+/// Give the calendar at `url` of the Google or CalDAV connection `cfg` the
+/// color `color` on its server. Whether the server has it then.
+pub(crate) async fn recolor(
+    db: &Db,
+    mail_db: &Db,
+    tokens: &TokenProvider,
+    credentials: &CredentialStoreHandle,
+    cfg: &ConnectionConfig,
+    url: &str,
+    color: &str,
+) -> Result<bool> {
+    match sign_in(db, mail_db, tokens, credentials, cfg).await? {
+        Session::Dav {
+            google_token: Some(token),
+            ..
+        } => {
+            let id = super::google_calendar_id(url)
+                .ok_or_else(|| CoreError::Other("not a Google calendar".into()))?;
+            crate::googlecal::set_color(Owner::Account(cfg.account_id), &token, &id, color).await
+        }
+        Session::Dav { transport, .. } => super::push::put_color(&transport, url, color).await,
+        Session::Graph { .. } | Session::Jmap { .. } | Session::Exchange { .. } => Ok(false),
+    }
+}
+
 /// Why the calendars of a JMAP server could not sign in: the account's mail
 /// asks for the password again. A mailbox that is no longer shared needs
 /// none, and leaves this device with its calendars.
@@ -1747,11 +1772,34 @@ impl Cycle<'_> {
                 synced.changed |= list_changed;
                 Ok((synced, refreshed))
             }
-            Session::Graph { token } => Ok((
-                crate::graphcal::sync_connection(self.db, token, cfg.account_id, cfg.id, pushes)
-                    .await?,
-                false,
-            )),
+            Session::Graph { token } => {
+                let mut recolored = false;
+                if refresh_list {
+                    match crate::graphcal::take_colors(self.db, token, cfg.account_id, cfg.id).await
+                    {
+                        Ok(changed) => recolored = changed,
+                        Err(error @ (CoreError::NeedsReauth | CoreError::Offline)) => {
+                            return Err(error);
+                        }
+                        // The events sync without them.
+                        Err(error) => tracing::warn!(
+                            connection_id = cfg.id,
+                            %error,
+                            "could not list the colors of Outlook calendars"
+                        ),
+                    }
+                }
+                let mut synced = crate::graphcal::sync_connection(
+                    self.db,
+                    token,
+                    cfg.account_id,
+                    cfg.id,
+                    pushes,
+                )
+                .await?;
+                synced.changed |= recolored;
+                Ok((synced, refresh_list))
+            }
             Session::Jmap { client } => Ok((
                 crate::jmap::calendars::sync(self.db, self.bus, client, cfg.id, pushes, self_email)
                     .await?,

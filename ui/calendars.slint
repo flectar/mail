@@ -3,23 +3,23 @@ import { AppTheme, LayoutMetrics } from "design-system.slint";
 import { TypeScale } from "typography.slint";
 import { AccountListCard } from "components/account-list-card.slint";
 import { Badge } from "components/badge.slint";
-import { CalendarAgendaStyle } from "components/calendar-agenda.slint";
+import { CalendarColorPicker } from "components/calendar-color-picker.slint";
 import { IconButton, Switch } from "components/controls.slint";
 import { FormCard } from "components/form-card.slint";
 import { InputShield } from "components/input-shield.slint";
 import { PopupMenu } from "components/popup-menu.slint";
-import { ProfileColorChoice } from "components/profile-controls.slint";
 import { FormTitle, Icons } from "look.slint";
 import { FormAnswers } from "look-parts.slint";
+import { CalendarColors } from "calendar-colors.slint";
 
 // One calendar of a JMAP account (#910).
 export struct CalendarRow {
     // The server's id of it.
     id: string,
     name: string,
-    // The color it shows in, as CalendarAgendaStyle draws it, or -1 for one
-    // that doesn't sync here and has no color of its own.
-    color-index: int,
+    // The color it shows in, or transparent for one that doesn't sync here
+    // and has no color of its own.
+    color: color,
     // New events go to it.
     is-default: bool,
     // Its events sync to this device. Those only in calendars that don't
@@ -59,7 +59,7 @@ export global CalendarsUi {
     in-out property <string> step-id;
     in-out property <string> step-name;
     in-out property <bool> step-shared;
-    in-out property <int> step-color: -1;
+    in-out property <color> step-color;
     in property <string> step-error;
     // Read an account's calendars into `rows`.
     callback load(/* account */ int);
@@ -93,7 +93,7 @@ export component CalendarsDialog inherits Rectangle {
         CalendarsUi.step-id = calendar.id;
         CalendarsUi.step-name = calendar.name;
         CalendarsUi.step-shared = calendar.shared;
-        CalendarsUi.step-color = calendar.color-index;
+        CalendarsUi.step-color = calendar.color;
         CalendarsUi.step = step;
     }
 
@@ -122,7 +122,7 @@ export component CalendarsDialog inherits Rectangle {
             CalendarsUi.step-id = "";
             CalendarsUi.step-name = "";
             CalendarsUi.step-shared = false;
-            CalendarsUi.step-color = -1;
+            CalendarsUi.step-color = transparent;
             CalendarsUi.step = "create";
         }
         close => { root.close(); }
@@ -146,8 +146,8 @@ export component CalendarsDialog inherits Rectangle {
                         width: 12px;
                         height: 12px;
                         border-radius: self.width / 2;
-                        background: calendar.color-index >= 0 ? CalendarAgendaStyle.color(calendar.color-index) : transparent;
-                        border-width: calendar.color-index >= 0 ? 0px : 1.5px;
+                        background: calendar.color == transparent ? transparent : CalendarColors.mark(calendar.color);
+                        border-width: calendar.color == transparent ? 1.5px : 0px;
                         border-color: AppTheme.muted;
                         opacity: calendar.subscribed ? 1 : 0.55;
                     }
@@ -243,20 +243,17 @@ export component CalendarsDialog inherits Rectangle {
     }
 }
 
-// Chooses the color a calendar shows in, over the list of calendars: one
-// of those the calendar view draws calendars in.
+// Chooses the color a calendar shows in, over the list of calendars.
 export component CalendarColorDialog inherits Rectangle {
     in property <string> name;
-    // The color chosen, as CalendarAgendaStyle numbers them, or -1.
-    in-out property <int> color-index: -1;
+    // The color chosen, or transparent.
+    in-out property <color> chosen-color;
     // Why the change failed, while the dialog stays open.
     in property <string> error;
     // The color is being saved, which can't be called off.
     in property <bool> busy;
     callback cancel;
     callback submit;
-
-    private property <[string]> color-names: [@tr("Blue"), @tr("Purple"), @tr("Orange"), @tr("Green")];
 
     accessible-role: groupbox;
     accessible-label: heading.text;
@@ -305,23 +302,11 @@ export component CalendarColorDialog inherits Rectangle {
                     wrap: word-wrap;
                 }
                 Rectangle { height: 14px; }
-                HorizontalLayout {
-                    spacing: 12px;
-                    alignment: start;
-                    accessible-role: list;
-                    accessible-label: heading.text;
-                    for color-name[index] in root.color-names : ProfileColorChoice {
-                        width: 32px;
-                        height: 32px;
-                        value: CalendarAgendaStyle.color(index);
-                        selected: root.color-index == index;
-                        label: color-name;
-                        chosen => {
-                            if !root.busy {
-                                root.color-index = index;
-                            }
-                        }
-                    }
+                CalendarColorPicker {
+                    label: heading.text;
+                    current: root.chosen-color;
+                    enabled: !root.busy;
+                    chosen(color) => { root.chosen-color = color; }
                 }
                 if root.error != "" : VerticalLayout {
                     padding-top: 10px;
@@ -340,7 +325,7 @@ export component CalendarColorDialog inherits Rectangle {
                     cancel-label: @tr("Cancel");
                     can-cancel: !root.busy;
                     confirm-label: @tr("Save");
-                    can-confirm: !root.busy && root.color-index >= 0;
+                    can-confirm: !root.busy && root.chosen-color != transparent;
                     cancelled => { root.cancel(); }
                     confirmed => { root.submit(); }
                 }

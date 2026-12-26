@@ -1,5 +1,6 @@
 import { SavedSearchUi } from "../saved-searches.slint";
 import { SidebarViewsUi } from "../sidebar-views.slint";
+import { CalendarColors } from "../calendar-colors.slint";
 import { SidebarRowSurface, SidebarStyle } from "sidebar-row.slint";
 import { AccountProblem, AccountStatus, MailboxRole, MailDragApi, SidebarViewChoice, SidebarVisibility } from "../models.slint";
 import { AccountStatusPanel, AccountStatusText } from "account-status.slint";
@@ -915,7 +916,7 @@ export component SidebarColorToggle inherits Rectangle {
             width: 12px;
             height: 12px;
             source: Icons.check;
-            colorize: white;
+            colorize: CalendarColors.check(root.calendar-color);
             image-fit: contain;
             accessible-role: none;
         }

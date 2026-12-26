@@ -442,6 +442,14 @@ impl Device {
             .replace("https://dav.example.com", "")
     }
 
+    async fn colors(&self) -> Vec<String> {
+        self.calendars()
+            .await
+            .into_iter()
+            .map(|calendar| calendar.color.unwrap_or_default())
+            .collect()
+    }
+
     async fn run(&self, sql: &'static str) {
         self.db
             .write(move |conn| Ok(conn.execute_batch(sql)?))
@@ -538,6 +546,47 @@ async fn a_deleted_calendar_goes_at_a_second_check_without_an_error() {
     // New events have a calendar to go to.
     assert!(device.calendars().await[0].is_default);
     assert_eq!(device.events().await.len(), 1);
+}
+
+/// The first color a calendar had stayed for good (#602).
+#[tokio::test]
+async fn a_color_changed_on_the_server_is_taken_over() {
+    let server = Server::with(&["work", "family"]);
+    let mut device = Device::synced(&server).await;
+    device
+        .run("UPDATE calendars SET enabled = 0 WHERE display_name = 'family'")
+        .await;
+    let colored = |answer: String, color: &str| {
+        answer.replace(
+            "</d:displayname>",
+            &format!("</d:displayname><a:calendar-color>{color}</a:calendar-color>"),
+        )
+    };
+    let mut told = device.bus.subscribe();
+    for (there, here) in [("#3478F6FF", "#3478f6"), ("#E87924", "#e87924")] {
+        server.answer_instead(HOME, 207, &colored(server.list(), there));
+        device.check(&server).await;
+        assert!(told.try_recv().is_ok());
+        assert_eq!(device.colors().await, [here, here]);
+    }
+    // One chosen here that the server couldn't keep stays.
+    device
+        .run("UPDATE calendars SET color = '#112233', color_here = 1 WHERE display_name = 'work'")
+        .await;
+    server.answer_instead(HOME, 207, &colored(server.list(), "#26a269"));
+    device.check(&server).await;
+    assert_eq!(device.colors().await, ["#112233", "#26a269"]);
+    // A calendar that is in no list says its color itself.
+    device
+        .run(
+            "UPDATE calendar_connections SET principal_url = NULL, home_set_url = NULL;
+             UPDATE calendars SET enabled = 1",
+        )
+        .await;
+    let itself = multistatus(&server.calendar("/home/family/", "family", false));
+    server.answer_instead("/home/family/", 207, &colored(itself, "#8b5cf6"));
+    assert!(device.check(&server).await.changed);
+    assert_eq!(device.colors().await, ["#112233", "#8b5cf6"]);
 }
 
 #[tokio::test]

@@ -7,7 +7,7 @@ use crate::calendar_editor::new_event_times;
 use crate::{
     AppWindow, CalendarAgendaFilterRow, CalendarAgendaRow, CalendarBar, CalendarDay,
     CalendarEditorCalendars, CalendarEditorForm, CalendarEditorTarget, CalendarEventRow,
-    CalendarSourceRow, CalendarTimedBlock, CalendarWeekDay, I18n,
+    CalendarSourceRow, CalendarTimedBlock, CalendarWeekDay, I18n, calendar_colors,
     calendar_layout::{self, EventSpan},
     date_format::{self, DateFormats, DateStyle},
 };
@@ -36,7 +36,8 @@ pub(crate) struct LocalCalendarEvent {
     pub(crate) given_end: Option<i64>,
     pub(crate) end: NaiveDateTime,
     pub(crate) start_minutes: i32,
-    pub(crate) color_index: i32,
+    /// The color it shows in while its calendar isn't known.
+    pub(crate) color: slint::Color,
     pub(crate) all_day: bool,
     pub(crate) account_id: i64,
     pub(crate) calendar_id: Option<i64>,
@@ -499,39 +500,6 @@ pub(crate) fn choose_editor_account(app: &AppWindow, account_id: i64) {
     form.set_most_reminders(if microsoft { 1 } else { 5 });
 }
 
-/// Map arbitrary provider colors onto the four event palettes currently used
-/// by the Slint calendar. This keeps Google's Birthdays/holiday colors
-/// visually consistent instead of assigning colors from database row ids.
-pub(crate) fn calendar_color_index(color: &str, fallback_id: i64) -> i32 {
-    let parsed = color
-        .strip_prefix('#')
-        .filter(|hex| hex.len() >= 6)
-        .and_then(|hex| u32::from_str_radix(&hex[..6], 16).ok());
-    let Some(rgb) = parsed else {
-        return i32::try_from(fallback_id.rem_euclid(4)).unwrap_or_default();
-    };
-    let sample = (
-        ((rgb >> 16) & 0xff) as i32,
-        ((rgb >> 8) & 0xff) as i32,
-        (rgb & 0xff) as i32,
-    );
-    const PALETTE: [(i32, i32, i32); 4] = [
-        (52, 120, 246),
-        (139, 92, 246),
-        (232, 121, 36),
-        (38, 162, 105),
-    ];
-    PALETTE
-        .iter()
-        .enumerate()
-        .min_by_key(|entry| {
-            let (red, green, blue) = *entry.1;
-            (sample.0 - red).pow(2) + (sample.1 - green).pow(2) + (sample.2 - blue).pow(2)
-        })
-        .map(|(index, _)| index as i32)
-        .unwrap_or_default()
-}
-
 pub(crate) fn core_calendar_event(event: CalendarEvent) -> LocalCalendarEvent {
     let start = if event.all_day {
         Utc.timestamp_millis_opt(event.starts_at)
@@ -579,8 +547,7 @@ pub(crate) fn core_calendar_event(event: CalendarEvent) -> LocalCalendarEvent {
         } else {
             start.time().hour() as i32 * 60 + start.time().minute() as i32
         },
-        color_index: i32::try_from(event.calendar_id.unwrap_or(event.account_id).rem_euclid(4))
-            .unwrap_or_default(),
+        color: calendar_colors::shown("", event.calendar_id.unwrap_or(event.account_id)),
         all_day: event.all_day,
         account_id: event.account_id,
         calendar_id: event.calendar_id,
@@ -877,6 +844,7 @@ pub(crate) fn apply_agenda(
     let mut filters = vec![CalendarAgendaFilterRow {
         id: -1,
         name: local_calendar_label(app),
+        color: calendar_colors::shown("", 0),
         checked: !state.agenda_hidden.contains(&-1),
         ..Default::default()
     }];
@@ -904,7 +872,7 @@ pub(crate) fn apply_agenda(
                     .map(|account| account.email.clone())
                     .unwrap_or_default()
                     .into(),
-                color_index: calendar_color_index(&source.color, source.id),
+                color: calendar_colors::shown(&source.color, source.id),
                 checked: !state.agenda_hidden.contains(&source.id),
             }),
     );
@@ -989,9 +957,9 @@ fn event_row(
         },
         iso_date: event.date.format("%Y-%m-%d").to_string().into(),
         date_label: formats.date(DateStyle::WeekdayMedium, event.date).into(),
-        color_index: source
-            .map(|source| calendar_color_index(&source.color, source.id))
-            .unwrap_or(event.color_index),
+        color: source
+            .map(|source| calendar_colors::shown(&source.color, source.id))
+            .unwrap_or(event.color),
         all_day: event.all_day,
         provider: source
             .map(|source| source.provider)
@@ -1281,8 +1249,7 @@ pub(crate) fn apply_calendar(app: &AppWindow, state: &LocalCalendarState, today:
                 has_avatar: account_row.is_some_and(|row| row.has_avatar),
                 avatar_tone: account_row.map_or(-1, |row| row.avatar_tone),
                 provider: source.provider.into(),
-                color: source.color.clone().into(),
-                color_index: calendar_color_index(&source.color, source.id),
+                color: calendar_colors::shown(&source.color, source.id),
                 read_only: source.read_only,
                 enabled: source.enabled,
                 is_default: source.is_default,
@@ -1476,7 +1443,7 @@ mod tests {
             ),
             end: starts + ChronoDuration::minutes(duration),
             start_minutes: start,
-            color_index: id.rem_euclid(4),
+            color: calendar_colors::shown("", i64::from(id)),
             all_day,
             account_id: 0,
             calendar_id: None,
@@ -2224,14 +2191,6 @@ mod tests {
         assert_eq!(app.get_calendar_agenda_filter_count(), 1);
     }
 
-    #[test]
-    fn provider_colors_map_to_the_nearest_calendar_palette() {
-        assert_eq!(calendar_color_index("#4285f4", 9), 0);
-        assert_eq!(calendar_color_index("#f6bf26", 9), 2);
-        assert_eq!(calendar_color_index("#33b679", 9), 3);
-        assert_eq!(calendar_color_index("not-a-color", 9), 1);
-    }
-
     /// An event over several days shows on each of them in every view, also
     /// when it began in an earlier week (#394).
     #[test]
@@ -2425,7 +2384,13 @@ mod tests {
         apply_calendar(&app, &state, today);
         let title = app.global::<crate::AppTheme>().get_title().to_argb_u8();
         let without = draw(-1);
-        let is_ink = |p: &slint::Rgb8Pixel| (p.r, p.g, p.b) == (title.red, title.green, title.blue);
+        // How far the pixel is from the title's color. Where a letter covers
+        // all but a hundredth of it, the ground decides how that rounds.
+        let off_ink = |p: &slint::Rgb8Pixel| {
+            let red = p.r.abs_diff(title.red);
+            red.max(p.g.abs_diff(title.green))
+                .max(p.b.abs_diff(title.blue))
+        };
         for minutes in (600..630).step_by(3) {
             let with = draw(minutes);
             assert!(with != without);
@@ -2433,7 +2398,7 @@ mod tests {
                 without
                     .iter()
                     .zip(&with)
-                    .all(|(before, after)| !is_ink(before) || is_ink(after)),
+                    .all(|(before, after)| off_ink(before) > 0 || off_ink(after) <= 1),
                 "at minute {minutes}"
             );
         }

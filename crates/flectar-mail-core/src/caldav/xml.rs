@@ -376,6 +376,15 @@ pub fn propfind_access() -> String {
         .into()
 }
 
+/// Gives a calendar the color `#rrggbb`, in the property of Apple's Calendar
+/// that other apps and servers took up.
+pub fn proppatch_color(color: &str) -> String {
+    format!(
+        r#"<?xml version="1.0" encoding="utf-8"?>
+<d:propertyupdate xmlns:d="DAV:" xmlns:a="http://apple.com/ns/ical/"><d:set><d:prop><a:calendar-color>{color}</a:calendar-color></d:prop></d:set></d:propertyupdate>"#
+    )
+}
+
 /// An event's Schedule-Tag (RFC 6638 §3.2.10).
 pub fn propfind_schedule_tag() -> String {
     r#"<?xml version="1.0" encoding="utf-8"?>
@@ -383,11 +392,12 @@ pub fn propfind_schedule_tag() -> String {
         .into()
 }
 
-/// What a cycle asks of each calendar first: whether it changed, and who
-/// owns it and what the user may do with it now (RFC 3744 §5.1, §5.4).
+/// What a cycle asks of each calendar first: whether it changed, its color,
+/// and who owns it and what the user may do with it now (RFC 3744 §5.1,
+/// §5.4).
 pub fn propfind_ctag() -> String {
     r#"<?xml version="1.0" encoding="utf-8"?>
-<d:propfind xmlns:d="DAV:" xmlns:cs="http://calendarserver.org/ns/"><d:prop><cs:getctag/><d:sync-token/><d:current-user-privilege-set/><d:owner/><d:current-user-principal/></d:prop></d:propfind>"#
+<d:propfind xmlns:d="DAV:" xmlns:cs="http://calendarserver.org/ns/" xmlns:a="http://apple.com/ns/ical/"><d:prop><cs:getctag/><d:sync-token/><a:calendar-color/><d:current-user-privilege-set/><d:owner/><d:current-user-principal/></d:prop></d:propfind>"#
         .into()
 }
 
@@ -674,6 +684,7 @@ END:VCALENDAR</c:calendar-data>
             report_sync_collection("tok&<>"),
             report_calendar_query(),
             report_multiget(&["/a b.ics".into(), "/c&d.ics".into()]),
+            proppatch_color("#3b87e0"),
         ] {
             let mut reader = Reader::from_str(&body);
             let mut buf = Vec::new();

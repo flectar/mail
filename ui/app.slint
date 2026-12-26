@@ -70,6 +70,7 @@ import { LinkWarning } from "link-warning.slint";
 export { StoreDamage } from "store-damage.slint";
 import { StoreDamage } from "store-damage.slint";
 import { DialogBack } from "dialog-back.slint";
+export { CalendarColorChoice, CalendarColors } from "calendar-colors.slint";
 export { EventReminderChoice, EventReminders } from "event-reminders.slint";
 import { AppIcon, AppIconVariant } from "app-icon.slint";
 import { AgentAccess } from "agent-access.slint";
@@ -3057,7 +3058,6 @@ export component AppWindow inherits Window {
             height: parent.height;
             compact: root.compact-layout;
             sidebar-collapsed <=> root.calendar_sidebar_collapsed;
-            dark-mode: root.dark-mode;
             month-days: root.calendar_month_days;
             week-days: root.calendar_week_days;
             month-bars: root.calendar_month_bars;

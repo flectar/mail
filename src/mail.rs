@@ -4645,6 +4645,13 @@ impl CoreMailSource {
             .map_err(|error| error.to_string())
     }
 
+    pub async fn set_calendar_color(&self, calendar_id: i64, color: &str) -> Result<(), String> {
+        self.core
+            .set_calendar_color(calendar_id, color)
+            .await
+            .map_err(|error| error.to_string())
+    }
+
     pub fn cancel_oauth(&self) {
         self.core.cancel_oauth();
     }

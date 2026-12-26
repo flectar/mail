@@ -105,6 +105,27 @@ pub async fn sync_connection(
     Ok(synced)
 }
 
+/// Take over the colors the connection's calendars have in Outlook now.
+/// Whether any changed here.
+pub(crate) async fn take_colors(
+    db: &Db,
+    token: &str,
+    account_id: i64,
+    connection_id: i64,
+) -> Result<bool> {
+    let listed = graph::list_calendars(Owner::Account(account_id), token).await?;
+    db.write(move |conn| {
+        let mut changed = false;
+        for calendar in repo::caldav::connection_calendars(conn, connection_id)? {
+            let there = listed.iter().find(|there| there.id == calendar.url);
+            let color = there.and_then(|there| there.hex_color.as_deref());
+            changed |= repo::caldav::take_server_color(conn, calendar.id, color)?;
+        }
+        Ok(changed)
+    })
+    .await
+}
+
 /// Push the changes routed to this connection via Graph. Updates are
 /// unconditional PATCHes (Graph offers no If-Match on delegated events) of
 /// the fields edited here, so a field changed in Outlook meanwhile keeps

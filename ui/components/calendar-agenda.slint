@@ -12,12 +12,7 @@ import { ListScrollbar } from "hide-on-scroll.slint";
 import { Icons, PressSurface } from "../look.slint";
 import { PopupMenuSpace } from "popup-menu.slint";
 import { WindowChrome } from "../window-chrome.slint";
-
-export global CalendarAgendaStyle {
-    public pure function color(index: int) -> color {
-        return index == 0 ? #3478f6 : index == 1 ? #8b5cf6 : index == 2 ? #e87924 : #26a269;
-    }
-}
+import { CalendarColors } from "../calendar-colors.slint";
 
 export global CalendarAgendaNavigation {
     pure callback index([CalendarAgendaRow], string) -> int;
@@ -102,9 +97,9 @@ export component CalendarAgendaFilter inherits Rectangle {
                                 height: 18px;
                                 border-radius: LayoutMetrics.check-radius;
                                 border-width: 1px;
-                                border-color: CalendarAgendaStyle.color(filter.color-index);
-                                background: filter.checked ? CalendarAgendaStyle.color(filter.color-index) : transparent;
-                                Image { visible: filter.checked; x: 3px; y: 3px; width: 12px; height: 12px; source: Icons.check; colorize: white; }
+                                border-color: CalendarColors.mark(filter.color);
+                                background: filter.checked ? self.border-color : transparent;
+                                Image { visible: filter.checked; x: 3px; y: 3px; width: 12px; height: 12px; source: Icons.check; colorize: CalendarColors.check(parent.border-color); }
                             }
                             filter-name := Text { x: 36px; y: filter.account == "" ? max(14px, (52px - self.height) / 2) : 6px; width: parent.width - 44px; height: max(24px, self.preferred-height); text: filter.name; color: AppTheme.heading; font-size: TypeScale.body; overflow: elide; vertical-alignment: center; }
                             filter-account := Text { x: 36px; y: filter-name.y + filter-name.height - 1px; width: parent.width - 44px; height: max(17px, self.preferred-height); text: filter.account; color: AppTheme.secondary; font-size: TypeScale.caption; overflow: elide; }
@@ -269,8 +264,8 @@ export component CalendarAgenda inherits Rectangle {
                         border-radius: self.width / 2;
                         // Hollow while it waits for an answer.
                         border-width: agenda-row.pending ? 1px : 0px;
-                        border-color: CalendarAgendaStyle.color(entry.event.color-index);
-                        background: agenda-row.pending ? transparent : CalendarAgendaStyle.color(entry.event.color-index);
+                        border-color: CalendarColors.mark(entry.event.color);
+                        background: agenda-row.pending ? transparent : self.border-color;
                         opacity: agenda-row.cancelled || agenda-row.declined ? 0.5 : 1;
                     }
                     VerticalBox {
@@ -287,13 +282,13 @@ export component CalendarAgenda inherits Rectangle {
                         width: min(160px, max(80px, agenda-list.visible-width / 5));
                         height: 26px;
                         border-radius: LayoutMetrics.small-radius;
-                        background: CalendarAgendaStyle.color(entry.event.color-index).with-alpha(AppTheme.dark ? 0.16 : 0.08);
+                        background: CalendarColors.fill(entry.event.color);
                         HorizontalBox {
                             padding-left: 8px;
                             padding-right: 8px;
                             spacing: 6px;
                             cross-axis-alignment: center;
-                            Image { width: 12px; height: 12px; source: Icons.calendar; colorize: CalendarAgendaStyle.color(entry.event.color-index); }
+                            Image { width: 12px; height: 12px; source: Icons.calendar; colorize: CalendarColors.mark(entry.event.color); }
                             Text { text: entry.event.calendar != "" ? entry.event.calendar : @tr("Local calendar"); color: AppTheme.body; font-size: TypeScale.caption; overflow: elide; horizontal-stretch: 1; }
                         }
                     }

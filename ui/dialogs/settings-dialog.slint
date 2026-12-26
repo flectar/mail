@@ -6686,7 +6686,7 @@ export component SettingsDialog inherits Rectangle {
             }
             if CalendarsUi.step == "color" : CalendarColorDialog {
                 name: CalendarsUi.step-name;
-                color-index <=> CalendarsUi.step-color;
+                chosen-color <=> CalendarsUi.step-color;
                 error: CalendarsUi.step-error;
                 busy: CalendarsUi.busy;
                 cancel => { CalendarsUi.step = ""; }

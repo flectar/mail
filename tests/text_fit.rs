@@ -356,7 +356,7 @@ fn calendar_event(id: i32, title: &str, day_index: i32) -> CalendarEventRow {
         title: title.into(),
         detail: "Conference room 2 · Alex Morgan".into(),
         iso_date: format!("2026-10-{:02}", 19 + day_index).into(),
-        color_index: id % 4,
+        color: slint::Color::from_rgb_u8(0xb3, 0x9d, 0xdb),
         provider: "CalDAV".into(),
         account: "alex.morgan@example.com".into(),
         calendar: "Work".into(),
@@ -678,7 +678,7 @@ fn apply_fixture(app: &AppWindow) {
         account_name: "Alex Morgan".into(),
         email: "alex.morgan@example.com".into(),
         provider: "CalDAV".into(),
-        color: "#3b82f6".into(),
+        color: slint::Color::from_rgb_u8(0xb3, 0x9d, 0xdb),
         enabled: true,
         is_default: true,
         last_synced: "Synced 2 minutes ago".into(),
@@ -1154,6 +1154,17 @@ fn states() -> Vec<State> {
                 app.set_calendar_view_mode("week".into());
                 let label =
                     translate("View details for {}").replace("{}", "Quarterly planning review");
+                press_labelled(app, &label);
+            })
+        },
+        State {
+            dismiss: Some("Close"),
+            // A phone's calendar has no sidebar to open them from.
+            desktop_only: true,
+            ..state("calendar details", |app| {
+                app.set_active_view("calendar".into());
+                app.set_calendar_view_mode("week".into());
+                let label = translate("View details for {}").replace("{}", "Work");
                 press_labelled(app, &label);
             })
         },

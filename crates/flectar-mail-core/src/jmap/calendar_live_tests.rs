@@ -1444,7 +1444,7 @@ mod switch {
                     let home =
                         calendar.display_name.as_deref().map(str::trim) == Some(named.trim());
                     if home {
-                        repo::caldav::set_calendar_color(conn, calendar.id, Some("#123456"))?;
+                        repo::caldav::set_calendar_color(conn, calendar.id, "#123456", true)?;
                         repo::caldav::set_default_calendar(conn, 1, calendar.id)?;
                     }
                 }

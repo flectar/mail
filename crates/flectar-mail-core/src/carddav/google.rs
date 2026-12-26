@@ -158,7 +158,7 @@ fn refusal(response: &DavResponse) -> Option<CoreError> {
 
 /// The reasons of a Google JSON error, in its older `errors` list or its
 /// newer `details`.
-fn reasons(body: &str) -> Vec<String> {
+pub(crate) fn reasons(body: &str) -> Vec<String> {
     let Ok(value) = serde_json::from_str::<serde_json::Value>(body) else {
         return Vec::new();
     };
