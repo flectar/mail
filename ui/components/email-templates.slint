@@ -205,7 +205,7 @@ export component EmailTemplates inherits Rectangle {
             x: 0px;
             y: root.head-height;
             width: parent.width;
-            height: parent.height - root.head-height;
+            height: panel.inner-height - root.head-height;
 
             new-button := Button {
                 x: 16px;
@@ -349,7 +349,7 @@ export component EmailTemplates inherits Rectangle {
             x: 18px;
             y: root.head-height + 14px;
             width: parent.width - 36px;
-            height: parent.height - root.head-height - 28px;
+            height: panel.inner-height - root.head-height - 28px;
             padding: 0px;
             spacing: 8px;
 
