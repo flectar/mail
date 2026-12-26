@@ -6309,7 +6309,8 @@ mod tests {
             map_submission_error(jmap_client::Error::Transport(error.unwrap_err())),
             CoreError::SendUncertain(_)
         ));
-        drop(listener);
+        let (port, _port_in_use) = crate::net::closed_loopback_port();
+        let url = format!("http://127.0.0.1:{port}/jmap/");
         let error = http.post(&url).send().await.unwrap_err();
         let error = map_submission_error(jmap_client::Error::Transport(error));
         assert!(!matches!(error, CoreError::SendUncertain(_)), "{error}");

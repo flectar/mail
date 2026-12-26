@@ -624,7 +624,8 @@ async fn a_service_that_does_not_answer_in_time_is_busy() {
     assert_eq!(got.unwrap_err(), TranslationError::TooMany);
 
     // Nobody listens there.
-    drop(listener);
+    let (port, _port_in_use) = crate::net::closed_loopback_port();
+    let url = format!("http://127.0.0.1:{port}/");
     let long = Duration::from_secs(30);
     let got = send(url::Url::parse(&url).unwrap(), Auth::None, None, long).await;
     assert_eq!(got.unwrap_err(), TranslationError::Unreachable);
