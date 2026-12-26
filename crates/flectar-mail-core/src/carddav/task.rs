@@ -13,7 +13,7 @@ use crate::{
     net::proxy::Owner,
     oauth::tokens::TokenProvider,
     sync::pacing::SOONEST,
-    sync::server_wait::{Check, ListFailures, ServerWait, next_check},
+    sync::server_wait::{Check, ListFailures, Reasons, ServerWait, next_check, now},
     waiting::large_step,
 };
 use tokio::sync::{mpsc, watch};
@@ -24,6 +24,7 @@ const COLLECTION_REFRESH: std::time::Duration = std::time::Duration::from_secs(6
 /// The looks at which address books there are.
 #[derive(Debug, Default)]
 struct Looks {
+    /// When the last was, by [`now`].
     last: Option<Instant>,
     /// The last didn't say what every home set has.
     failed: Option<ListFailures>,
@@ -35,13 +36,15 @@ struct Looks {
 impl Looks {
     fn due(&self) -> bool {
         let wait = self.failed.map_or(COLLECTION_REFRESH, ListFailures::wait);
-        self.last.is_none_or(|last| last.elapsed() >= wait)
+        self.last
+            .is_none_or(|last| now().saturating_duration_since(last) >= wait)
     }
 
     /// Someone asks for a check: a look that failed is repeated in it, unless
     /// that was only just.
     fn asked(&mut self) {
-        if self.failed.is_some() && self.last.is_some_and(|last| last.elapsed() >= SOONEST) {
+        let over = |last: Instant| now().saturating_duration_since(last) >= SOONEST;
+        if self.failed.is_some() && self.last.is_some_and(over) {
             self.last = None;
         }
     }
@@ -59,7 +62,7 @@ impl Looks {
             ),
         };
         *self = Self {
-            last: Some(Instant::now()),
+            last: Some(now()),
             failed,
             said,
         };
@@ -78,6 +81,7 @@ fn ends_cycle(error: &CoreError) -> bool {
 pub struct CardDavTaskHandle {
     pub account_id: i64,
     tx: mpsc::Sender<()>,
+    reasons: Reasons,
     abort: tokio::task::AbortHandle,
     cycles: watch::Receiver<Cycles>,
 }
@@ -90,7 +94,16 @@ struct Cycles {
 }
 
 impl CardDavTaskHandle {
+    /// Have a cycle run now, as someone asked for it or did something that
+    /// needs it.
     pub fn nudge(&self) {
+        self.reasons.note_asked();
+        let _ = self.tx.try_send(());
+    }
+
+    /// As [`Self::nudge`], as the network came back or changed.
+    pub fn network_back(&self) {
+        self.reasons.note_return();
         let _ = self.tx.try_send(());
     }
 
@@ -119,6 +132,8 @@ pub fn spawn(
 ) -> CardDavTaskHandle {
     let (tx, mut rx) = mpsc::channel(1);
     let (cycles, seen) = watch::channel(Cycles::default());
+    let reasons = Reasons::default();
+    let handed = reasons.clone();
     let task = tokio::spawn(async move {
         // The first cycle refreshes them: the app may not run for as long as
         // a refresh takes to come due.
@@ -130,16 +145,18 @@ pub fn spawn(
             let interval = crate::sync::engine::configured_sync_interval(&db).await;
             let (at, check) =
                 next_check(last, interval, wait.again_at(), *front.borrow_and_update());
-            let check = tokio::select! {
+            let mut check = tokio::select! {
                 biased;
                 nudged = rx.recv() => match nudged {
-                    Some(()) => Check::Asked,
+                    Some(()) => reasons.take(Check::Woken),
                     None => break,
                 },
                 _ = tokio::time::sleep_until(at) => check,
                 Ok(()) = front.changed() => continue,
             };
-            while rx.try_recv().is_ok() {}
+            while rx.try_recv().is_ok() {
+                check = reasons.take(check);
+            }
             last = Instant::now();
             cycles.send_modify(|cycles| cycles.started += 1);
             if wait.sits_out(check) {
@@ -188,6 +205,7 @@ pub fn spawn(
     CardDavTaskHandle {
         account_id,
         tx,
+        reasons: handed,
         abort: task.abort_handle(),
         cycles: seen,
     }
@@ -927,6 +945,7 @@ mod tests {
         let handle = CardDavTaskHandle {
             account_id: 1,
             tx,
+            reasons: Reasons::default(),
             abort: tokio::spawn(async {}).abort_handle(),
             cycles: seen,
         };
@@ -949,6 +968,28 @@ mod tests {
         assert!(futures::poll!(sync.as_mut()).is_pending());
         cycles.send_modify(|cycles| cycles.finished += 1);
         assert!(futures::poll!(sync.as_mut()).is_ready());
+    }
+
+    /// The network's return isn't someone who asks, and hides none who does.
+    #[tokio::test]
+    async fn the_network_s_return_is_not_a_check_someone_asked_for() {
+        let (handle, mut nudges, _cycles) = handle();
+        handle.network_back();
+        assert!(nudges.try_recv().is_ok(), "the task is nudged");
+        assert_eq!(handle.reasons.take(Check::Woken), Check::Returned);
+        handle.network_back();
+        handle.nudge();
+        assert!(nudges.try_recv().is_ok(), "the task is nudged");
+        assert_eq!(handle.reasons.take(Check::Woken), Check::Asked);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn the_address_books_are_looked_at_again_after_a_night() {
+        let mut looks = Looks::default();
+        looks.went(&Ok(true));
+        assert!(!looks.due());
+        crate::net::sleep_for(COLLECTION_REFRESH);
+        assert!(looks.due());
     }
 
     #[tokio::test]

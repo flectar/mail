@@ -20,6 +20,10 @@ const KINDS: &[(&str, &str)] = &[
     ("exchange error: ", "exchange"),
     ("Microsoft needs permission to ", "needs_send_permission"),
     ("send status uncertain: ", "send_uncertain"),
+    (
+        "Another app has scheduled this message. Cancel it there to send it from here.",
+        "scheduled_elsewhere",
+    ),
     ("smtp error: ", "smtp"),
     ("tls error: ", "tls"),
     ("auth failed: ", "auth"),
@@ -895,6 +899,7 @@ mod tests {
             },
             CoreError::NeedsSendPermission(crate::SendPermission::Upload),
             CoreError::SendUncertain(text()),
+            CoreError::ScheduledElsewhere,
             CoreError::Smtp(text()),
             CoreError::Tls(text()),
             CoreError::CertificateNameMismatch(Box::new(CertificateMismatch {
@@ -976,6 +981,7 @@ mod tests {
             | CoreError::SmtpAuthPolicy { .. }
             | CoreError::NeedsSendPermission(_)
             | CoreError::SendUncertain(_)
+            | CoreError::ScheduledElsewhere
             | CoreError::Smtp(_)
             | CoreError::Tls(_)
             | CoreError::CertificateNameMismatch(_)

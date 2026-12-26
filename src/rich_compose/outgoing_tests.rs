@@ -155,7 +155,7 @@ fn message(subject: &str, plain: &str, html: Option<&str>) -> ParsedBody {
     .unwrap();
     // The reader can synthesize HTML from plain text. Check the original
     // MIME type here, before parsing the message for display.
-    let fields = header_fields(&raw);
+    let fields = header_fields(&raw, &[]);
     let content_type = fields
         .iter()
         .find(|(name, _)| name.eq_ignore_ascii_case("Content-Type"))

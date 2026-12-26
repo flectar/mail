@@ -259,7 +259,8 @@ async fn a_label_the_server_never_hears_of_goes_on_any_mail() {
         let found = core.messages_with_label(vec![shared], label).await.unwrap();
         assert_eq!(found, labeled);
     }
-    assert!(queued(&core).await.is_empty());
+    // It is kept for Undo.
+    assert_eq!(queued(&core).await, ["add_label"]);
 }
 
 /// Labeling and copying ask nothing of mail that is so already.

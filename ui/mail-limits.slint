@@ -25,8 +25,9 @@ export global MailLimitsUi {
     in property <MailLimits> checked;
     // The Trash the list shows keeps its mail, so it can't be emptied.
     in property <bool> trash-kept;
-    // A key asked for something the mail doesn't allow, which a notice says.
-    callback refused();
+    // A key asked for an action that the row's mail doesn't allow, which a
+    // notice says.
+    callback refused(id: int, action: string);
 
     // Whether mail with these limits leaves its folder by the action.
     public pure function leaves(limits: MailLimits, action: string) -> bool {

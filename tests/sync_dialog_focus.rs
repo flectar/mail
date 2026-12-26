@@ -2,6 +2,7 @@
 //! a step removes the control that had it, so keys reach the dialog and not
 //! the button that opened it behind the scrim.
 
+use i_slint_core::window::WindowInner;
 use slint::platform::{
     Key, Platform, PointerEventButton, WindowAdapter, WindowEvent,
     software_renderer::{MinimalSoftwareWindow, RepaintBufferType},
@@ -14,6 +15,7 @@ slint::slint! {
     import { Button } from "../ui/components/button.slint";
     import { InviteDeviceDialog, JoinDeviceDialog, SyncUi } from "../ui/device-sync.slint";
     export { SyncUi } from "../ui/device-sync.slint";
+    export { FormFocus } from "../ui/form-focus.slint";
 
     export component SyncFocusHarness inherits Window {
         preferred-width: 600px;
@@ -68,6 +70,10 @@ fn harness() -> (SyncFocusHarness, Rc<MinimalSoftwareWindow>) {
     let window = MinimalSoftwareWindow::new(RepaintBufferType::ReusedBuffer);
     slint::platform::set_platform(Box::new(Headless(window.clone()))).unwrap();
     let ui = SyncFocusHarness::new().unwrap();
+    let weak = ui.as_weak();
+    ui.global::<FormFocus>().on_step_back(move || {
+        WindowInner::from_pub(weak.unwrap().window()).focus_previous_item();
+    });
     ui.window().set_size(slint::PhysicalSize::new(600, 700));
     ui.show().unwrap();
     (ui, window)

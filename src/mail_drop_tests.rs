@@ -199,6 +199,128 @@ fn drops_resolve_by_scope_not_by_mailbox_name() {
     assert!(drop(other_sent, 2, 31).is_err());
 }
 
+/// Drafts can't go to another account, so nothing of their conversation does.
+#[test]
+fn drafts_are_dropped_only_in_their_account() {
+    let (_alive, mut state) = inbox();
+    let mut other = mailbox(Scope::Folder(20), 20, "Projects");
+    other.account_id = 2;
+    state.mailboxes.push(other);
+    let dropped = |state: &InboxState, scope, account_id, folder_id| {
+        let item = MailDragItem {
+            message_id: state.messages[0].id,
+            account_id: 1,
+        };
+        resolve_single_mail_drop(state, &item, scope, account_id, folder_id)
+            .map(|(_, target, _)| target)
+    };
+    let elsewhere = Scope::Folder(20);
+    assert_eq!(
+        dropped(&state, elsewhere, 2, 20),
+        Ok(MailTarget::Thread(77))
+    );
+    state.messages[0].label = "DRAFT".into();
+    assert!(dropped(&state, elsewhere, 2, 20).is_err());
+    assert_eq!(
+        dropped(&state, account(StandardMailbox::Trash), 1, 11),
+        Ok(MailTarget::Drafts(77))
+    );
+    // Nor to an archive or to Spam while they are in Drafts.
+    let archive = account(StandardMailbox::Archive);
+    state.mailboxes.push(mailbox(archive, 15, "Archive"));
+    assert!(dropped(&state, archive, 1, 15).is_ok());
+    state.messages[0].rights = RowRights::ALL.for_drafts(false);
+    assert!(dropped(&state, archive, 1, 15).is_err());
+}
+
+/// Of a selection with a draft, the draft stays where it can't go and the rest
+/// goes.
+#[test]
+fn a_draft_does_not_keep_other_mail_from_moving() {
+    let (_alive, mut state) = inbox();
+    let archive = account(StandardMailbox::Archive);
+    let spam = account(StandardMailbox::Spam);
+    let mut elsewhere = mailbox(Scope::Folder(20), 20, "Projects");
+    elsewhere.account_id = 2;
+    state.mailboxes.extend([
+        mailbox(archive, 15, "Archive"),
+        mailbox(spam, 16, "Spam"),
+        elsewhere,
+    ]);
+    let received = state.messages[0].clone();
+    let draft = MailMessage {
+        id: received.id + 1,
+        thread_id: Some(78),
+        rights: RowRights::ALL.for_drafts(false),
+        ..received.clone()
+    };
+    state.messages.push(draft.clone());
+    let targets = [
+        (archive, 1, 15),
+        (Scope::Unified(StandardMailbox::Archive), -1, -1),
+        (spam, 1, 16),
+        (Scope::Unified(StandardMailbox::Spam), -1, -1),
+        (Scope::Folder(20), 2, 20),
+    ];
+    let goes = |state: &InboxState, rows: &[&MailMessage], (scope, account_id, folder_id)| {
+        let payload = MailDragPayload {
+            items: rows
+                .iter()
+                .map(|row| MailDragItem {
+                    message_id: row.id,
+                    account_id: 1,
+                })
+                .collect(),
+            past_loaded: false,
+            copies: false,
+        };
+        let operations = resolve_mail_drop(state, &payload, scope, account_id, folder_id)?;
+        Ok::<_, String>(
+            operations
+                .into_iter()
+                .map(|(id, ..)| id)
+                .collect::<Vec<_>>(),
+        )
+    };
+    for target in targets {
+        let both = goes(&state, &[&draft, &received], target);
+        assert_eq!(both, Ok(vec![received.id]), "{target:?}");
+        assert!(goes(&state, &[&draft], target).is_err(), "{target:?}");
+        // Past the loaded rows there may be mail that goes.
+        let payload = MailDragPayload {
+            items: vec![MailDragItem {
+                message_id: draft.id,
+                account_id: 1,
+            }],
+            past_loaded: true,
+            copies: false,
+        };
+        let (scope, account_id, folder_id) = target;
+        let loaded = resolve_mail_drop(&state, &payload, scope, account_id, folder_id);
+        assert!(loaded.unwrap().is_empty(), "{target:?}");
+    }
+    // A folder of its own account takes both.
+    let folder = (Scope::Folder(12), 1, 12);
+    assert_eq!(
+        goes(&state, &[&draft, &received], folder),
+        Ok(vec![draft.id, received.id])
+    );
+
+    // The move picker goes by the same.
+    let state = Rc::new(RefCell::new(state));
+    for (scope, account_id, folder_id) in targets {
+        let moved = perform_mail_move(
+            &state,
+            std::slice::from_ref(&draft),
+            Scope::UNIFIED_INBOX,
+            scope,
+            account_id,
+            folder_id,
+        );
+        assert!(moved.is_err(), "{scope:?}");
+    }
+}
+
 /// Mail of a mailbox someone shares, whose Inbox (10) keeps its mail and whose
 /// folder 14 takes none: a drop copies it to where other mail would move.
 #[test]

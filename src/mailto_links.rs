@@ -1,5 +1,6 @@
 //! Opening mailto links, whether clicked in a message or handed over by the
-//! system when Flectar Mail is the default email app.
+//! system when Flectar Mail is the default email app, and what other apps
+//! share on Android.
 //!
 //! Links wait until the mail store is ready and an account can send, then
 //! each opens the main window's composer pre-filled for the user to review;
@@ -9,7 +10,7 @@
 //! their own are left alone.
 
 use super::*;
-use flectar_mail_core::mailto::{self, Mailbox, Mailto};
+use flectar_mail_core::mailto::{self, Extras, Mailbox, Mailto};
 use std::collections::VecDeque;
 
 #[cfg(target_os = "macos")]
@@ -66,9 +67,30 @@ const IDENTITY_RETRIES: u32 = 50;
 /// More links than this waiting at once are ignored.
 const MAX_PENDING_LINKS: usize = 16;
 
+/// What another app hands over to write a message with: a mailto link, fields
+/// beside it, and files.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Shared {
+    /// The mailto link, when a tap on one started this.
+    pub link: Option<String>,
+    pub extras: Extras,
+    /// The files' addresses, which only the host's document provider reads
+    /// ([`crate::documents::DocumentProvider::copy_shared`]).
+    pub files: Vec<String>,
+}
+
+/// A message waiting to open.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Waiting {
+    message: Mailto,
+    files: Vec<String>,
+    /// Whether another app shared it, rather than a link asking for it.
+    shared: bool,
+}
+
 #[derive(Default)]
 struct Links {
-    pending: VecDeque<Mailto>,
+    pending: VecDeque<Waiting>,
     composers: Option<Rc<composer::Composers>>,
     scheduled: bool,
     /// Retries spent waiting for the open message's sender identity.
@@ -81,9 +103,25 @@ fn queue_links<S: AsRef<str>>(
     links: &mut Links,
     uris: impl IntoIterator<Item = S>,
 ) -> (usize, usize, usize) {
+    queue_messages(
+        links,
+        uris.into_iter().map(|uri| {
+            Some(Waiting {
+                message: mailto::parse(uri.as_ref())?,
+                files: Vec::new(),
+                shared: false,
+            })
+        }),
+    )
+}
+
+fn queue_messages(
+    links: &mut Links,
+    messages: impl IntoIterator<Item = Option<Waiting>>,
+) -> (usize, usize, usize) {
     let (mut queued, mut unreadable, mut dropped) = (0_usize, 0_usize, 0_usize);
-    for uri in uris {
-        match mailto::parse(uri.as_ref()) {
+    for message in messages {
+        match message {
             Some(message) if links.pending.len() < MAX_PENDING_LINKS => {
                 links.pending.push_back(message);
                 queued += 1;
@@ -95,6 +133,26 @@ fn queue_links<S: AsRef<str>>(
     (queued, unreadable, dropped)
 }
 
+/// The message `shared` asks for, or `None` when its link can't be read.
+/// Only something shared brings files: a link never attaches any.
+fn shared_message(shared: Shared) -> Option<Waiting> {
+    let link = shared.link.as_deref();
+    let mut message = match link {
+        Some(link) => mailto::parse(link)?,
+        None => Mailto::default(),
+    };
+    message.fill_in(&shared.extras);
+    Some(Waiting {
+        message,
+        shared: link.is_none(),
+        files: if link.is_none() {
+            shared.files
+        } else {
+            Vec::new()
+        },
+    })
+}
+
 thread_local! {
     static LINKS: RefCell<Links> = RefCell::default();
 }
@@ -104,6 +162,12 @@ thread_local! {
 /// them, with its notices for links that are too many or too long.
 pub fn open_external_links(uris: impl IntoIterator<Item = String>) {
     crate::notifications::open_mail_links(uris.into_iter().collect());
+}
+
+/// Start a message with what another app shared, which a host receives on
+/// another thread. It waits and opens as links do.
+pub fn open_shared(shared: Shared) {
+    crate::notifications::open_shared(shared);
 }
 
 /// Connect the composers. Links received before this wait for them.
@@ -131,17 +195,30 @@ pub(super) fn receive_from_macos(app: &AppWindow) {
 }
 
 /// Open mailto links in the composer as soon as it can take them. `source`
-/// says how they arrived ("message", "launch", "forwarded", "apple-event" or
-/// "host") for the diagnostic line.
+/// says how they arrived ("message", "launch", "forwarded", "apple-event",
+/// "host" or "share") for the diagnostic line.
 pub(super) fn open<S: AsRef<str>>(
     app: &AppWindow,
     source: &'static str,
     uris: impl IntoIterator<Item = S>,
 ) {
-    let (received, unreadable, dropped) = LINKS.with(|links| {
-        let mut links = links.borrow_mut();
-        queue_links(&mut links, uris)
-    });
+    let counts = LINKS.with(|links| queue_links(&mut links.borrow_mut(), uris));
+    opened(app, source, counts);
+}
+
+/// Open what another app shared, as `open` opens links.
+pub(super) fn open_from_share(app: &AppWindow, shared: Shared) {
+    let message = shared_message(shared);
+    let counts = LINKS.with(|links| queue_messages(&mut links.borrow_mut(), [message]));
+    opened(app, "share", counts);
+}
+
+/// Report what came of queueing links, and open what waits.
+fn opened(
+    app: &AppWindow,
+    source: &'static str,
+    (received, unreadable, dropped): (usize, usize, usize),
+) {
     if received + unreadable + dropped > 0 {
         // Whether a link reached the application, without any of its
         // content, like the FLECTAR_RENDERER lines.
@@ -194,7 +271,7 @@ fn open_pending_after(app: &AppWindow, delay: Duration) {
 }
 
 fn open_pending(app: &AppWindow) {
-    while let Some((message, composers)) = LINKS.with(|links| {
+    while let Some((waiting, composers)) = LINKS.with(|links| {
         let links = links.borrow();
         Some((links.pending.front()?.clone(), links.composers.clone()?))
     }) {
@@ -205,10 +282,10 @@ fn open_pending(app: &AppWindow) {
             // Without an account to send from, a link is dropped, as
             // Thunderbird does, rather than opening much later.
             LINKS.with(|links| links.borrow_mut().pending.clear());
-            app.set_sync_status(UiMessage::plain("Add an account to send mail."));
+            crate::undo::warn(app, UiMessage::plain("Add an account to send mail."));
             return;
         }
-        let saved_previous = match make_room(app, &composers) {
+        let saved_previous = match make_room(app, &composers, waiting.shared) {
             Room::Free => false,
             Room::Saved => true,
             Room::Busy => return,
@@ -219,7 +296,7 @@ fn open_pending(app: &AppWindow) {
             }
         };
         LINKS.with(|links| links.borrow_mut().identity_waits = 0);
-        if !compose(app, &composers, &message, saved_previous) {
+        if !compose(app, &composers, waiting, saved_previous) {
             return;
         }
         LINKS.with(|links| links.borrow_mut().pending.pop_front());
@@ -231,8 +308,9 @@ enum Room {
     Free,
     /// What the user was writing went to Drafts.
     Saved,
-    /// The open message is sending or could not be saved (its notice says
-    /// why); the link opens when it closes.
+    /// The open message is sending, waits for files that a draft would lose,
+    /// or could not be saved, or it is a signature or a template. The link
+    /// opens when that is over.
     Busy,
     /// The open message's sender identity is still loading, as right after
     /// another link opened it; saving it now would fail.
@@ -240,7 +318,7 @@ enum Room {
 }
 
 /// Close a blank composer, or save what the user is writing to Drafts.
-fn make_room(app: &AppWindow, composers: &Rc<composer::Composers>) -> Room {
+fn make_room(app: &AppWindow, composers: &Rc<composer::Composers>, shared: bool) -> Room {
     let Some(session) = composers.in_app() else {
         return Room::Free;
     };
@@ -251,6 +329,17 @@ fn make_room(app: &AppWindow, composers: &Rc<composer::Composers>) -> Room {
     if ui.get_sending() {
         return Room::Busy;
     }
+    // Neither has a draft to go to.
+    if session.writes_signature() || session.writes_template() {
+        tell_waiting(app, &ui, until_closed(shared));
+        return Room::Busy;
+    }
+    // Saved now, the message would lose these files for good.
+    if session.awaits_own_files() {
+        tell_waiting(app, &ui, until_files_are_in(shared));
+        return Room::Busy;
+    }
+    crate::input_method::finish_word(host.window());
     if session.is_blank() {
         ui.invoke_close();
         return if ui.get_open() {
@@ -273,24 +362,68 @@ fn make_room(app: &AppWindow, composers: &Rc<composer::Composers>) -> Room {
         false,
     );
     if ui.get_open() {
-        app.set_sync_status(UiMessage::plain(
-            "The email link will open when you close this message.",
-        ));
+        tell_waiting(app, &ui, until_closed(shared));
         return Room::Busy;
     }
     Room::Saved
 }
 
+/// Says that something waits. A phone shows no notice of the main window over
+/// an open message, so there the message says it.
+fn tell_waiting(app: &AppWindow, ui: &ComposerUi<'_>, notice: UiMessage) {
+    if app.get_compact_layout() {
+        ui.set_notice(notice, false);
+    } else {
+        crate::undo::warn(app, notice);
+    }
+}
+
+/// For a message that couldn't be saved, and a signature or a template.
+fn until_closed(shared: bool) -> UiMessage {
+    if shared {
+        UiMessage::plain("What you shared will open when you close this.")
+    } else {
+        UiMessage::plain("The email link will open when you close this.")
+    }
+}
+
+fn until_files_are_in(shared: bool) -> UiMessage {
+    if shared {
+        UiMessage::plain("What you shared will open once this message's files are in.")
+    } else {
+        UiMessage::plain("The email link will open once this message's files are in.")
+    }
+}
+
+/// What a message says that opened over another one.
+pub(super) fn saved_previous_notice() -> UiMessage {
+    UiMessage::plain("The message you were writing was saved to Drafts.")
+}
+
 fn compose(
     app: &AppWindow,
     composers: &Rc<composer::Composers>,
-    message: &Mailto,
+    waiting: Waiting,
     saved_previous: bool,
 ) -> bool {
     let Some(session) = composers.open_new(app, "") else {
         return false;
     };
-    fill(composers, &session, message, saved_previous)
+    if !fill(composers, &session, &waiting.message, saved_previous) {
+        return false;
+    }
+    if waiting.shared
+        && waiting.files.is_empty()
+        && waiting.message == Mailto::default()
+        && let Some(host) = session.host()
+    {
+        host.ui().set_notice(
+            UiMessage::plain("Nothing you shared could be added to this message."),
+            true,
+        );
+    }
+    session.attach_shared(waiting.files);
+    true
 }
 
 /// A link clicked in a conversation's window: its message starts in a
@@ -356,10 +489,7 @@ fn fill(
             false,
         );
     } else if saved_previous {
-        ui.set_notice(
-            UiMessage::plain("The message you were writing was saved to Drafts."),
-            false,
-        );
+        ui.set_notice(saved_previous_notice(), false);
     }
     true
 }
@@ -442,6 +572,41 @@ mod tests {
         );
         assert_eq!((queued, unreadable, dropped), (0, 1, 1));
         assert_eq!(links.pending.len(), MAX_PENDING_LINKS);
+    }
+
+    #[test]
+    fn only_something_shared_brings_files() {
+        let files = vec!["content://photos/1".to_owned()];
+        let extras = Extras {
+            to: vec!["extra@example.com".into()],
+            subject: Some("Subject".into()),
+            ..Extras::default()
+        };
+        let shared = shared_message(Shared {
+            link: None,
+            extras: extras.clone(),
+            files: files.clone(),
+        })
+        .unwrap();
+        assert!(shared.shared);
+        assert_eq!(shared.files, files);
+        assert_eq!(shared.message.subject.as_deref(), Some("Subject"));
+
+        let link = shared_message(Shared {
+            link: Some("mailto:".into()),
+            extras,
+            files: files.clone(),
+        })
+        .unwrap();
+        assert!(!link.shared);
+        assert!(link.files.is_empty());
+        assert_eq!(link.message.to[0].email, "extra@example.com");
+
+        let unreadable = shared_message(Shared {
+            link: Some("https://example.com".into()),
+            ..Shared::default()
+        });
+        assert_eq!(unreadable, None);
     }
 
     fn mailbox(name: Option<&str>, email: &str) -> Mailbox {
