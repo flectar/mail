@@ -436,6 +436,14 @@ text and the font collection waiting for its window in a box. The system gives
 every thread room for all thread-local values and clears it, 2.1 KB for these
 two, while only the window's thread uses them.
 
+`0042-supplied-images.patch` adds `Image::from_supplied_rgb8()`. The image holds a
+size and a closure, and a renderer that draws it gets the pixels from the closure
+each time, so the app can keep them packed in between without the image changing.
+It rides on `ImageInner::BackendStorage`, in a type of its own, so no enum and no
+renderer changes. The software and the FemtoVG renderer show such an image. The
+Skia renderer keeps its own type there and shows nothing, so the app makes none on
+Android and iOS.
+
 `0043-dependencies-in-one-block.patch` keeps what a binding depends on in one
 block of memory. Each dependency was an allocation of its own, 24 bytes that
 took 48, and the app has over eleven thousand. A binding with a single one now

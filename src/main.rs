@@ -154,6 +154,8 @@ pub use privacy_consent::PrivacyConsent;
 mod oauth_browser;
 mod older_encryption;
 mod open_messages;
+#[cfg(desktop)]
+mod packed_tiles;
 pub mod pdf_preview;
 mod photo_shrink;
 mod plain_text_view;
@@ -2753,6 +2755,10 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
     );
     #[cfg(desktop)]
     gpu_start::returned();
+    #[cfg(desktop)]
+    if !use_wgpu {
+        packed_tiles::enable();
+    }
     // The platform layer installs the mobile backend and names its renderer.
     #[cfg(mobile)]
     let (use_wgpu, cpu_renderer) = (false, platform::select_renderer()?);
@@ -10396,6 +10402,8 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
             state.kept.release_caches(until);
         }
         mail_view_model::release_sender_images();
+        #[cfg(desktop)]
+        packed_tiles::pack_all();
         let core = state.borrow().core.clone();
         pressure_runtime.spawn_task(async move {
             if let Some(core) = core {
@@ -10418,7 +10426,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
             .upgrade()
             .and_then(|state| state.try_borrow().ok()?.core.clone());
         if let Some(core) = core {
-            idle_runtime.spawn(async move {
+            idle_runtime.spawn_task(async move {
                 // A trim of its own, as the one that follows here doesn't
                 // wait for the stores.
                 let freed = core.file_core().release_read_pages().await;
@@ -10427,6 +10435,8 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
                 }
             });
         }
+        #[cfg(desktop)]
+        packed_tiles::pack_resting();
     });
 
     if start_hidden {
